@@ -8,8 +8,9 @@ import { printOf } from "../src/hosts/sql-meter.ts";
 // Cap each bucket at 64 steps and growth at ceil(1.1 × base) + 8. With 64 fixed buckets,
 // pion-scale-gate also requires ≤1.05× the steps for 10× the chats in both cores.
 const perBucket: Record<string, number> = {
-  "0edc647cf3c124a6": 64, "7e83c32f0390c8d5": 112, "57f2775884008c2f": 144,
-  "785b2b2abca5b0e0": 64, "13ddab5e01114ef1": 160, "09d28254d0beb999": 144,
+  "0edc647cf3c124a6": 64, "c61c5cea607498d5": 112, "57f2775884008c2f": 144,
+  "785b2b2abca5b0e0": 64, "ef2ac674f59d1911": 160, "09d28254d0beb999": 144,
+  "0c54ce0b6232b6b1": 144, "49679e04c6bc9c9b": 144,
 };
 export type Buckets = Record<string, number>;
 

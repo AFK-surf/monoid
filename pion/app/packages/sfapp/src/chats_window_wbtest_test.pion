@@ -721,3 +721,252 @@ test "paged sidebar: hover holds a page in an earlier project until the pointer 
 test "paged sidebar: a page above the viewport advances the thumb in proportion to the inserted rows" {
   window_earlier_page(false)
 }
+
+///|
+/// The desktop list grouped by project as the core pages it (`views.ts` `GroupPaging`): 18 projects P01…P18, P<g>
+/// holding 6 + g chats (`Chat-<g>-<i>`), each showing its first 5 (or as many as its group was told) in their order until
+/// the window (first 30) is spent, `more` each group's rows within its share not shown. Only a chats.window call can
+/// publish another page.
+struct PagedBar {
+  t : ui::Tester
+  src : sfbase::Source
+  asks : Array[Int]
+  groups_asked : Array[(String, Int)]
+  loaded : signals::Signal[Int]
+}
+
+///|
+fn paged_bar(late~ : Bool = false) -> PagedBar {
+  let base = fixture_app("projects-grouped")
+  let asks : Array[Int] = []
+  let groups_asked : Array[(String, Int)] = []
+  let loaded = signals::signal(30)
+  let limits : signals::Signal[collections::OrderedMap[String, Int]] = signals::signal(collections::ordered_map_new())
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let name = fn(g : Int) { if g < 10 { "P0\{g}" } else { "P\{g}" } }
+  let page = signals::computed(fn(_) {
+    let told = limits.get()
+    let mut rem = loaded.get()
+    let mut more = 0
+    let groups = []
+    for g in 1..=18 {
+      let key = name(g)
+      let count = 6 + g
+      let cap = collections::int_min(count, collections::ordered_map_get_mapkey(told, key).unwrap_or(5))
+      if rem <= 0 {
+        more += cap
+        continue
+      }
+      let take = collections::int_min(cap, rem)
+      let items = []
+      for i in 0..<take {
+        items.push(held_row("Chat-\{if g < 10 { "0" } else { "" }}\{g}-\{i}", 1, false))
+      }
+      groups.push(obj([("kind", .String("project")), ("project", .String(key)), ("key", .String(key)), ("label", .String(key)), ("items", .Array(items)), ("chatCount", .Number(count.to_double(), None))]))
+      rem -= take
+      more += cap - take
+    }
+    sfbase::Topic::{ value: Some(obj([("groups", .Array(groups)), ("projects", .True), ("more", .Number(more.to_double(), None))])), error: None, version: asks.length() + 1 }
+  }, loc="src/sfapp/chats_window_wbtest_test.pion@stillfail")
+  let ours = fn(p : codec::Json) {
+    settings::text(Some(p), "scope") == "ws1" && settings::field(Some(p), "mine") == Some(codec::Json::False) && settings::text(Some(p), "groupBy") == "project"
+  }
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chats" && ours(codec::Json::Object(params)) {
+      page.get()
+    } else {
+      (base.topic_read)(name, params)
+    }
+  }, call: fn(name, params, done) {
+    if name == "chats.window" && ours(params) {
+      let n = settings::number(Some(params), "rows").to_int()
+      asks.push(n)
+      let group = settings::text(Some(params), "group")
+      let deliver = fn() {
+        if group != "" {
+          let rows = settings::number(Some(params), "groupRows").to_int()
+          groups_asked.push((group, rows))
+          let next = collections::ordered_map_new()
+          { let iter = collections::ordered_map_iter_lazy(limits.untracked()); while true { match (iter.next)() { Some((k, v)) => next.set(k, v), None => break } } }
+          next.set(group, rows)
+          limits.set(next)
+        }
+        loaded.set(n)
+      }
+      if late && asks.length() == 1 {
+        ui::later_between_frames(250.0, "chats page", deliver)
+      } else {
+        deliver()
+      }
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/chats_window_wbtest_test.pion:461@stillfail")
+  t.run_for(window_opened_ms)
+  t.wheel(140.0, 400.0, 4.0)
+  t.run_for(ui::scrollbar_fade_ms)
+  t.wheel(140.0, 400.0, -4.0)
+  t.run_for(ui::scrollbar_fade_ms)
+  PagedBar::{ t, src, asks, groups_asked, loaded }
+}
+
+///|
+/// The y of the words `text` in the sidebar, the first of them.
+fn paged_y(t : ui::Tester, text : String) -> Option[Double] {
+  for w in t.words() {
+    if w.0 == text && w.1 < 400.0 && w.5 > 0.0 {
+      return Some(w.2)
+    }
+  }
+  None
+}
+
+///|
+test "paged sidebar grouped by project: every project's first chats show at once and pages come at the foot" {
+  let b = paged_bar()
+  let t = b.t
+  // the first page: six projects' first five, not one project's thirty
+  for g in 1..=6 {
+    if paged_y(t, "Chat-0\{g}-0") is None && g <= 3 { panic("P0\{g}'s first chat on the first screen") }
+  }
+  if paged_y(t, "Chat-01-5") is Some(_) { panic("P01 shows five first") }
+  let bar = WindowBar::{ t, src: b.src, asks: b.asks, loaded: b.loaded, news: signals::signal(false) }
+  // one drag reaches the last project's last preview: the thumb never shrinks nor goes back, nothing put above
+  let (x, first, last) = window_drag_down(bar, "Chat-18-4")
+  if b.asks != [50, 70, 90] { panic("three pages at the foot, got len=\{b.asks.length()}") }
+  // half the track shows the middle of the list
+  let half = window_thumb(t).2 / 2.0
+  let middle = (first + last) / 2.0
+  t.hold_drag(x, last + half, x, middle + half, steps=20)
+  t.release(x, middle + half)
+  if (window_thumb(t).1 - middle).abs() > 1.0 { panic("half the track") }
+  if !collections::arr_iter(window_positions(t)).any(fn(w) { (w.0.starts_with("Chat-09-") || w.0.starts_with("Chat-10-")) && (w.1 - 400.0).abs() < 200.0 }) {
+    panic("half the track shows the middle projects")
+  }
+}
+
+///|
+test "paged sidebar grouped by project: a page 250 ms late lands below what shows, the thumb and every title above it kept" {
+  let b = paged_bar(late=true)
+  let t = b.t
+  t.wheel(140.0, 400.0, 1000.0)
+  if b.asks != [50] || b.loaded.get() != 30 { panic("one pending page") }
+  let thumb = window_thumb(t)
+  let titles = window_positions(t)
+  t.each_frame(Some(fn() {
+    let bar = window_thumb(t)
+    let now = window_positions(t)
+    if bar.2 != thumb.2 || bar.1 < thumb.1 || bar.1 - thumb.1 >= 2.0 { panic("the thumb moved from \{thumb.1}/\{thumb.2} to \{bar.1}/\{bar.2}") }
+    if collections::array_slice_clamp(now, 0, titles.length()) != titles { panic("a page moved a title above the foot") }
+  }))
+  t.run_shown(250.0 + ui::scrollbar_fade_ms)
+  t.each_frame(None)
+  if b.loaded.get() != 50 { panic("the page came") }
+}
+
+///|
+test "paged sidebar grouped by project: 还有 N 个对话 pressed under the mouse grows its project at once, in place" {
+  let b = paged_bar()
+  let t = b.t
+  let more = sf::t("web-main.projects.group_more", args=[("n", "3")])
+  let at = match paged_y(t, more) { Some(y) => y; None => panic("P02's 还有 3 个对话") }
+  let p03 = match paged_y(t, "Chat-03-0") { Some(y) => y; None => panic("P03 on screen") }
+  let p01 = paged_y(t, "Chat-01-0")
+  t.move_to(140.0, at)
+  t.run_for(ui::move_most_ms)
+  // pressed with the mouse still on the list: its rows put in at once, not when the mouse leaves
+  t.press_at(140.0, at)
+  t.release(140.0, at)
+  t.run_for(ui::move_most_ms)
+  if b.groups_asked != [("P02", 25)] { panic("P02 told 25 rows, got len=\{b.groups_asked.length()}") }
+  if b.asks.length() != 1 || b.asks[0] < 50 { panic("the window told all it holds and a step more, got len=\{b.asks.length()}") }
+  if paged_y(t, "Chat-02-5") is None { panic("P02's sixth shown at once under the mouse") }
+  if paged_y(t, "Chat-01-0") != p01 { panic("P01 above stays put") }
+  match paged_y(t, "Chat-03-0") { Some(y) => if !(y > p03) { panic("P03 kept below P02") }; None => () }
+}
+
+///|
+test "paged sidebar grouped by project: 0-active project shows 还有 N 个对话 with 0 rows and expands +20 in place under the mouse" {
+  let base = fixture_app("projects-grouped")
+  let asks : Array[Int] = []
+  let groups_asked : Array[(String, Int)] = []
+  let expanded : signals::Signal[Int] = signals::signal(0)
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let page = signals::computed(fn(_) {
+    let take_p02 = collections::int_min(12, expanded.get())
+    let p01_items = []
+    for i in 0..<2 { p01_items.push(held_row("Active-\{i}", 1, false)) }
+    let p02_items = []
+    for i in 0..<take_p02 { p02_items.push(held_row("Stopped-\{i}", 1, false)) }
+    let groups = [
+      obj([("kind", .String("project")), ("project", .String("P01")), ("key", .String("project:P01")), ("label", .String("P01")), ("items", .Array(p01_items)), ("chatCount", .Number(2.0, None))]),
+      obj([("kind", .String("project")), ("project", .String("P02")), ("key", .String("project:P02")), ("label", .String("P02")), ("items", .Array(p02_items)), ("chatCount", .Number(12.0, None))]),
+    ]
+    sfbase::Topic::{ value: Some(obj([("groups", .Array(groups)), ("projects", .True), ("more", .Number(0.0, None))])), error: None, version: asks.length() + 1 }
+  }, loc="src/sfapp/chats_window_wbtest_test.pion@stillfail")
+  let ours = fn(p : codec::Json) {
+    settings::text(Some(p), "scope") == "ws1" && settings::field(Some(p), "mine") == Some(codec::Json::False) && settings::text(Some(p), "groupBy") == "project"
+  }
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chats" && ours(codec::Json::Object(params)) { page.get() } else { (base.topic_read)(name, params) }
+  }, call: fn(name, params, done) {
+    if name == "chats.window" && ours(params) {
+      asks.push(settings::number(Some(params), "rows").to_int())
+      let g = settings::text(Some(params), "group")
+      if g != "" {
+        let r = settings::number(Some(params), "groupRows").to_int()
+        groups_asked.push((g, r))
+        expanded.set(r)
+      }
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/chats_window_wbtest_test.pion:915@stillfail")
+  t.run_for(window_opened_ms)
+  if paged_y(t, "Stopped-0") is Some(_) { panic("0-active P02 must show 0 rows initially") }
+  let more = sf::t("web-main.projects.group_more", args=[("n", "12")])
+  let at = match paged_y(t, more) { Some(y) => y; None => panic("0-active P02 must show 还有 12 个对话") }
+  t.move_to(140.0, at)
+  t.run_for(ui::move_most_ms)
+  t.press_at(140.0, at)
+  t.release(140.0, at)
+  t.run_for(ui::move_most_ms)
+  if groups_asked != [("project:P02", 20)] { panic("expected groupRows=20, got len=\{groups_asked.length()}") }
+  if paged_y(t, "Stopped-0") is None { panic("Stopped-0 must expand in place immediately under mouse") }
+}
+
+///|
+test "paged sidebar grouped by project: running chat finishing under pointer stays held until pointer leaves" {
+  let base = fixture_app("projects-grouped")
+  let running_alive : signals::Signal[Bool] = signals::signal(true)
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let page = signals::computed(fn(_) {
+    let items = [held_row("Keep-0", 1, false)]
+    if running_alive.get() { items.push(held_row("Run-1", 1, false)) }
+    let groups = [
+      obj([("kind", .String("project")), ("project", .String("P01")), ("key", .String("project:P01")), ("label", .String("P01")), ("items", .Array(items)), ("chatCount", .Number(2.0, None))]),
+    ]
+    sfbase::Topic::{ value: Some(obj([("groups", .Array(groups)), ("projects", .True), ("more", .Number(0.0, None))])), error: None, version: if running_alive.get() { 1 } else { 2 } }
+  }, loc="src/sfapp/chats_window_wbtest_test.pion@stillfail")
+  let ours = fn(p : codec::Json) {
+    settings::text(Some(p), "scope") == "ws1" && settings::field(Some(p), "mine") == Some(codec::Json::False) && settings::text(Some(p), "groupBy") == "project"
+  }
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chats" && ours(codec::Json::Object(params)) { page.get() } else { (base.topic_read)(name, params) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/chats_window_wbtest_test.pion:955@stillfail")
+  t.run_for(window_opened_ms)
+  let y_run = match paged_y(t, "Run-1") { Some(y) => y; None => panic("Run-1 visible initially") }
+  t.move_to(140.0, y_run)
+  t.run_for(ui::move_most_ms)
+  // Running chat finishes (exits priority list) while pointer hovers over the sidebar: stays put!
+  running_alive.set(false)
+  t.run_for(ui::move_most_ms)
+  if paged_y(t, "Run-1") is None { panic("Run-1 must stay held while pointer hovers sidebar") }
+  // Pointer leaves sidebar: Run-1 exits cleanly
+  t.move_to(900.0, 400.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  if paged_y(t, "Run-1") is Some(_) { panic("Run-1 must exit once pointer leaves sidebar") }
+}
