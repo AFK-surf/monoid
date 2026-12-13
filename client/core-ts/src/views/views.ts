@@ -53,7 +53,7 @@ import { timed } from "../spent.ts";
 import type { Value, Watch } from "../store.ts";
 import { arr as arrU, deepFreeze, equal, fromUtf8, get as getU, isObject, shaped, shapedAs, sharedValue } from "../util.ts";
 import { keptOs, osIcon } from "../station-os.ts";
-import { ofAddress } from "../workspace.ts";
+import { ofAddress, stationRoster } from "../workspace.ts";
 import { presentHistory } from "../history.ts";
 import { sentFrom, sentHead } from "../sent-from.ts";
 export { sentFrom };
@@ -1309,6 +1309,12 @@ const connectsPartOf = (v: Value | undefined): J => {
   return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0, directory: arr(get(o, "connectDirectory")), platforms: present.connectPlatforms(o) };
 };
 
+/// Compare the complete address, including empty ids and ids containing slashes.
+function listsStation(workspace: unknown, scope: string, station: unknown): boolean {
+  const prefix = `${scope}/`;
+  return typeof station === "string" && station.startsWith(prefix) && stationRoster(workspace).has(station.slice(prefix.length));
+}
+
 /// The parts of a station's overview its page asks alone (`stationPart`) that are of its settings (data.ts
 /// overviewSettings): made of those alone.
 const SETTINGS_PARTS = new Set(["automaticDecisions", "archiving"]);
@@ -2291,7 +2297,7 @@ export class Views implements Owner {
   readonly #idle = new Set<string>();
 
   /// Watches what the view needs now and lets go of the rest.
-  #sync(view: Topic): void {
+  #sync(view: Topic, sources?: Topic[]): void {
     const live = this.#views.get(topicKey(view));
     if (!live) return;
     // (a page not shown keeps no agent's history or archived-list sweep running: `idle`)
@@ -2303,7 +2309,7 @@ export class Views implements Owner {
     } else {
       live.lastWanted = undefined;
       wanted = new Map(
-        this.#sources(view, live.opening)
+        (sources ?? this.#sources(view, live.opening))
           .filter((t) => !idle || (t.topic !== "live" && t.topic !== "archivedRows"))
           .map((t) => [topicKey(t), t] as [string, Topic]),
       );
@@ -2396,10 +2402,14 @@ export class Views implements Owner {
         scope = view.scope as string;
         perStation = (s) => (s === view.station ? [{ topic: "link", station: s }, { topic: "overview", station: s }, { topic: "host", station: s }, { topic: "hostLive", station: s }, { topic: "way", station: s }] : []);
         break;
-      case "stationPart":
-        scope = view.scope as string;
-        perStation = (s) => (s === view.station ? [{ topic: "overview", station: s }] : []);
-        break;
+      case "stationPart": {
+        const scope = view.scope as string;
+        const workspace: Topic = { topic: "workspace", workspace: scope };
+        const ws = this.value(workspace);
+        if (ws === undefined || !("ok" in ws) || !listsStation(ws.ok, scope, view.station)) return [workspace];
+        const link: Topic = { topic: "link", station };
+        return this.#core.store.select(link, stationOnline) ? [workspace, link, { topic: "overview", station }] : [workspace, link];
+      }
       case "stationUpdates":
         // (each station's own software, of what is kept beside its overview: views/station-updates.ts; the versions let be)
         scope = view.scope as string;
@@ -3331,7 +3341,12 @@ export class Views implements Owner {
   compute(view: Topic): Value | undefined {
     const live = this.#views.get(topicKey(view));
     if (live === undefined) return undefined;
-    timed(`${view.topic}.sources`, () => untracked(() => this.#sync(view)));
+    timed(`${view.topic}.sources`, () => {
+      // Track the one station's online state so a reconnect restores its overview watch even if the held part
+      // hasn't changed. Starting or dropping watches must not add dependencies of its own.
+      const sources = view.topic === "stationPart" ? this.#sources(view) : undefined;
+      untracked(() => this.#sync(view, sources));
+    });
     const out = timed(`${view.topic}.make`, () => this.#compute(view));
     if (view.topic !== "chat" || out === undefined || !("ok" in out)) return out;
     const v = out.ok as J;
@@ -3501,11 +3516,7 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const ws = this.value({ topic: "workspace", workspace: scope });
         if (ws === undefined || !("ok" in ws)) return ws;
-        const hasStation = arr(get(ws.ok, "stations")).some((s) => {
-          const id = str(get(s, "id"));
-          return id !== null && `${scope}/${id}` === view.station;
-        });
-        if (!hasStation) return { ok: null };
+        if (!listsStation(ws.ok, scope, view.station)) return { ok: null };
         // (the automatic decisions and archiving of what is kept of them beside the overview, and profiles / machine
         // logins of its profiled slice, made as the whole makes them: never the whole)
         const parts = this.#stationShownOf(view.station as string);

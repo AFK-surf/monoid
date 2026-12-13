@@ -492,3 +492,56 @@ test("a station from before that says the policy is in force since, its link nev
   assert.equal(placed(r.place("ws1/mm1")), "ws1/mm2");
   assert.equal(r.asked.length, 2, "the send asked it");
 });
+
+test("automatic mode reads no stationPart and newChat builds the enforcing pool once", () => {
+  const off = rig([]);
+  assert.equal(off.choose.autoMode("ws1"), false);
+  assert.equal(rig([ALL[1]], undefined, { overview: { rig1: { schedulingEnforced: true } } }).choose.autoMode("ws1"), false);
+  off.store.set({ topic: "stations", scope: "ws1" }, { ok: [{ online: true, acceptAutoChats: true }] });
+  assert.equal(off.choose.autoMode("ws1"), true, "an opt-in need not name an address");
+
+  const rows = [ALL[0], ALL[1], { ...ALL[2], acceptAutoChats: false }];
+  const r = rig(rows, undefined, { profiles: { office: [], mm1: [] }, overview: { mm1: { schedulingEnforced: true } } });
+  const parts: unknown[] = [];
+  const get = r.store.get.bind(r.store);
+  r.store.get = (topic) => {
+    if (topic.topic === "stationPart" && topic.part === "profiles") parts.push(topic.station);
+    return get(topic);
+  };
+  assert.equal(r.choose.autoMode("ws1"), true);
+  assert.deepEqual(parts, []);
+  const page = r.view();
+  assert.deepEqual([page.autoStation, page.autoPoolCount, page.station.id], [true, 2, "office"]);
+  assert.deepEqual(parts, ["ws1/office", "ws1/mm1", "ws1/office"], "both for the pool, the winner for display");
+  r.choose.pickNew("ws1", { station: "mm1" });
+  assert.equal(r.choose.autoMode("ws1"), false);
+  r.choose.pickNew("ws1", { autoStation: true });
+  const record = { id: "fixed", home: "office", autoStation: true, stations: ["office"] };
+  r.inner.data.put("choice", "ws:ws1:preset", { id: record.id, record }, false);
+  assert.equal(r.choose.autoMode("ws1"), false, "a station binding wins over explicit auto");
+  off.store.set({ topic: "stations", scope: "ws1" }, { ok: [] });
+  off.inner.data.put("choice", "ws:ws1:preset", { id: record.id, record: { ...record, stations: [] } }, false);
+  assert.equal(off.choose.autoMode("ws1"), true, "preset auto with no pool");
+});
+
+test("a bound model follows the first listed joined flag, even for a nested station address", () => {
+  const station = { ...ALL[2], station: "ws1/nested/mm1" };
+  const r = rig([station, ALL[3]]);
+  const ws = { topic: "workspace", workspace: "ws1" };
+  r.store.watch(ws, () => {});
+  const record = { id: "bound", home: "office", model: { model: OPUS, runtime: "claude" } };
+  r.inner.data.put("choice", "ws:ws1:preset", { id: record.id, record }, false);
+  const joined = { id: "mm1", joined: true };
+  const home = { id: "mm1", joined: false };
+  const show = (rows: J[]) => {
+    r.store.set(ws, { ok: { stations: [{ id: "nested/mm1", joined: true }, ...rows, { id: "mm2" }] } });
+    const page = r.view();
+    assert.equal(page.presetModel, true);
+    return [page.station.id, page.stations.map((s: J) => s.id)];
+  };
+  for (const first of [home, { id: "mm1" }, { id: "mm1", joined: 1 }]) {
+    assert.deepEqual(show([first, joined]), ["mm1", ["mm1", "mm2"]]);
+  }
+  assert.deepEqual(show([joined, home]), ["mm2", ["mm2"]]);
+  assert.deepEqual(show([home]), ["mm1", ["mm1", "mm2"]]);
+});

@@ -26,7 +26,7 @@ import { pendingKeyMade } from "./views/local.ts";
 import { type PresetRecord, type Stars, RecordRefusal, isGone, mergeStars } from "./preset-records.ts";
 import { cachedPick, heldOf, presetProjectsHeld, starredKeys, starsHeld } from "./presets-kept.ts";
 import { work } from "./work.ts";
-import { ofAddress } from "./workspace.ts";
+import { ofAddress, stationRoster } from "./workspace.ts";
 import { full, weight, type Busy } from "../../../shared/station-busy.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -44,6 +44,8 @@ function offersUltrafast(overview: unknown, modelId: unknown, accounts: J[], all
 const TABLE = "choice";
 /// Sentinel kept in `ws:<scope>:last` when new chats are automatically load-balanced across allowlisted stations.
 const AUTO_STATION = "__auto__";
+const acceptsAuto = (s: J): boolean => s.acceptAutoChats === true && s.mode !== "tasks";
+const chatStation = (s: J): boolean => s.mode !== "tasks" && typeof s.station === "string";
 
 /// Where `newChat.place` put a new chat (choose-place.ts): the station's address, whether the workspace's scheduler
 /// chose it, and what was picked for it on the station the page showed.
@@ -973,7 +975,7 @@ export class Choose implements Owner {
 
   /// Online stations in `online` explicitly opted into automatic assignment (never tasks-only rigs).
   #allowlisted(online: J[]): J[] {
-    return online.filter((s) => s.acceptAutoChats === true && s.mode !== "tasks");
+    return online.filter(acceptsAuto);
   }
 
   /// The least busy station in `pool` (shared/station-busy.ts: agents running and CPU) that runs `pm` (or any station in `pool` when `pm` is null, without reading other stations' overviews).
@@ -1032,13 +1034,16 @@ export class Choose implements Owner {
   }
 
   /// Whether `scope`'s new chats are currently load-balanced across the workspace's allowlisted stations.
-  #isAutoMode(scope: string, online: J[], picked = this.#pickedOne(scope)): boolean {
+  #isAutoMode(scope: string, online: J[], picked: { p: J } | undefined, pool?: J[], last?: string): boolean {
     const binds = picked === undefined ? null : presetBinds(picked.p);
     if (binds !== null && binds.stations !== null) return false;
-    const kept = this.#kept(scope);
+    const kept = last ?? this.#kept(scope);
     if (kept === AUTO_STATION) return true;
     const presetAuto = picked !== undefined && get(picked.p, "autoStation") === true;
-    return kept === "" && (this.#autoPool(online, this.#allowlisted(online)).length > 0 || presetAuto);
+    if (kept !== "") return false;
+    // An enforcing chat station belongs to the fallback even if no station has profiles.
+    const any = pool !== undefined ? pool.length > 0 : online.some(acceptsAuto) || online.some((s) => chatStation(s) && this.enforcing(s));
+    return any || presetAuto;
   }
 
   /// The scope's stations up now, each its row (StationRow); an error (null: not known yet; a string: why it failed).
@@ -1070,15 +1075,16 @@ export class Choose implements Owner {
     const [online, any] = found;
     view.any = any;
     const allowlisted = this.#allowlisted(online);
-    view.autoPoolCount = this.#autoPool(online, allowlisted).length;
+    const autoPool = this.#autoPool(online, allowlisted);
+    view.autoPoolCount = autoPool.length;
     const picked = this.#pickedOne(scope);
     const binds = picked === undefined ? null : presetBinds(picked.p);
-    const autoMode = this.#isAutoMode(scope, online, picked);
+    const autoMode = this.#isAutoMode(scope, online, picked, autoPool, rawKept);
     view.autoStation = autoMode;
     let station: J;
     if (autoMode) {
       // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `#autoPool`)
-      station = this.#pickBest(this.#autoPool(online, allowlisted), scope, binds?.model ?? null);
+      station = this.#pickBest(autoPool, scope, binds?.model ?? null);
       view.down = false;
       view.stations = online;
     } else {
@@ -1258,8 +1264,7 @@ export class Choose implements Owner {
     const overview = this.#modelOverview(addr);
     const scope = ofAddress(addr);
     const ws = this.#env.store.value({ topic: "workspace", workspace: scope });
-    const row = ws !== undefined && "ok" in ws ? arr(get(ws.ok, "stations")).find((s) => get(s, "id") === stationId(addr)) : undefined;
-    const joined = get(row, "joined") === true;
+    const joined = ws !== undefined && "ok" in ws && stationRoster(ws.ok).get(stationId(addr)) === true;
     const unserved = arr(get(overview, "profiles")).some((p) => get(p, "enabled") !== false && !profileServes(p, scope, joined));
     const available = unserved ? servingIn(overview, scope, joined) : overview;
     return stationModels(available, this.#env.now()) as J[];
@@ -1567,10 +1572,11 @@ export class Choose implements Owner {
     if (!Array.isArray(found)) throw CoreError.invalid(t("core-logic.choose.error.no_stations_yet"));
     const online = found[0];
     const picked = this.#pickedOne(scope);
-    const current = this.#isAutoMode(scope, online, picked)
+    const auto = this.#isAutoMode(scope, online, picked);
+    const current = auto
       ? this.#pickAuto(this.#autoPool(online, this.#allowlisted(online)), scope, picked === undefined ? null : presetBinds(picked.p).model)
       : (this.#held(scope) ?? online[0]);
-    if (current === undefined) throw CoreError.invalid(t(this.#isAutoMode(scope, online, picked) ? "core-logic.choose.error.auto_empty" : "core-logic.choose.error.none_online"));
+    if (current === undefined) throw CoreError.invalid(t(auto ? "core-logic.choose.error.auto_empty" : "core-logic.choose.error.none_online"));
     return typeof current.id === "string" ? current.id : "";
   }
 
@@ -1725,7 +1731,7 @@ export class Choose implements Owner {
   /// placing the chat where it will (choose-place.ts); else none.
   #autoPool(online: J[], allowlisted: J[]): J[] {
     if (allowlisted.length > 0) return allowlisted;
-    const full = online.filter((s) => s.mode !== "tasks" && typeof s.station === "string");
+    const full = online.filter(chatStation);
     if (!full.some((s) => this.enforcing(s))) return [];
     const runs = full.filter((s) => arr(this.#profilesShown(s.station)).length > 0);
     return runs.length > 0 ? runs : full;
@@ -1912,7 +1918,7 @@ export class Choose implements Owner {
     const scope = ofAddress(station);
     if (acceptedKey !== undefined && (acceptedKey === "" || this.#next.get(scope)?.key === acceptedKey)) this.#next.delete(scope);
     const found = this.#online(scope);
-    if (Array.isArray(found) && this.#isAutoMode(scope, found[0])) {
+    if (Array.isArray(found) && this.#isAutoMode(scope, found[0], this.#pickedOne(scope))) {
       this.#autoRecent.set(scope, stationId(station));
     }
     const key = `ws:${scope}:frequent`;
@@ -3003,7 +3009,7 @@ export class Choose implements Owner {
       case "new": {
         const scope = ofAddress(station);
         const found = this.#online(scope);
-        const keepAuto = Array.isArray(found) && this.#isAutoMode(scope, found[0]);
+        const keepAuto = Array.isArray(found) && this.#isAutoMode(scope, found[0], this.#pickedOne(scope));
         this.pickNew(scope, {
           ...(keepAuto ? {} : { station: stationId(station) }),
           model: next.model,
