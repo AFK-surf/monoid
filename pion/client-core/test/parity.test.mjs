@@ -432,6 +432,88 @@ test("Module B: collections.ts (all SPECS, keyOf, diffKeyed, applyKeyed, heavier
 });
 
 // ---------------------------------------------------------------------------
+// Module B2: an array that grew with its last item changed (`delta.ts` `grown`, `delta.pion` `diff_grown`): a
+// streamed reply's real Markdown tree (`md.ast`) crossing block after block, as `delta.diff` and as the `chat` topic's
+// keyed diff, and seeded arrays whose items change and grow. The ops are the same bytes in both cores (keys in order)
+// and each core's applier makes the next value of them.
+// ---------------------------------------------------------------------------
+test("Module B2: a grown array's changed last item and append — streamed Markdown + 300 seeded fuzz", async () => {
+  const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+  const same = async (oldV, nextV, topic, label) => {
+    const tsOps = topic ? collectionsTs.diffKeyed(oldV, nextV, collectionsTs.specOf({ topic })) : deltaTs.diff(oldV, nextV);
+    const piOps = topic ? await rpc.call("collections.diffKeyed", { old: oldV, next: nextV, topic }) : await rpc.call("delta.diff", { old: oldV, next: nextV });
+    assert.equal(canon(piOps), canon(tsOps), `${label}: ops differ`);
+    const tsApplied = topic ? collectionsTs.applyKeyed(structuredClone(oldV), tsOps) : deltaTs.apply(structuredClone(oldV), tsOps);
+    const piApplied = await rpc.call(topic ? "collections.applyKeyed" : "delta.apply", { value: oldV, ops: piOps });
+    assert.equal(canon(tsApplied), canon(nextV), `${label}: TS apply`);
+    assert.equal(canon(piApplied), canon(nextV), `${label}: Pion apply`);
+    counts.moduleB += 3;
+    return tsOps;
+  };
+  const rng = makeRng(20261213);
+  const words = ["delta", "`diff_at`", "**hot**", "_stream_", "[docs](https://example.com/a)", "UI 线程", "$x^2$", "~~old~~", "😀"];
+  const sentence = (n) => Array.from({ length: n }, () => rng.pick(words)).join(" ") + ".";
+  const kinds = [
+    () => "## " + sentence(3),
+    () => sentence(30),
+    () => "```ts\n" + Array.from({ length: 6 }, (_, i) => `const v${i} = f(${i});`).join("\n") + "\n```",
+    () => Array.from({ length: 4 }, () => "- " + sentence(6)).join("\n"),
+    () => "| a | b |\n|---|---|\n" + Array.from({ length: 5 }, (_, i) => `| ${i} | ${sentence(3)} |`).join("\n"),
+  ];
+  const blocks = Array.from({ length: 16 }, (_, i) => kinds[i % kinds.length]());
+  const snaps = [];
+  for (let k = 4; k < 16; k++) snaps.push([...blocks.slice(0, k), blocks[k].slice(0, Math.floor(blocks[k].length / 2))].join("\n\n"));
+  const trees = [];
+  for (const text of snaps) trees.push({ text, md: await rpc.call("md.ast", { text }) });
+  const message = (seq, t) => ({ seq, outgoing: false, thread: 1, text: t.text, attachments: [], md: t.md });
+  const earlier = [message(1, trees[0]), message(2, trees[1])];
+  let patched = 0;
+  for (let i = 1; i < trees.length; i++) {
+    const md = await same({ md: trees[i - 1].md }, { md: trees[i].md }, null, `md step ${i}`);
+    if (md.some((op) => "append" in op) && md.some((op) => op.path.length > 1)) patched++;
+    const chat = (t) => ({ messages: [...earlier, message(3, t)], outbox: [], opened: [] });
+    await same(chat(trees[i - 1]), chat(trees[i]), "chat", `chat step ${i}`);
+  }
+  assert.ok(patched >= trees.length - 2, `the streamed steps patch and append (${patched} of ${trees.length - 1})`);
+  // a keyed list whose key is there twice, grown: by place, its changed item with the items' spec
+  await same([{ station: "s", id: "1", title: "a" }, { station: "s", id: "1", title: "b" }], [{ station: "s", id: "1", title: "a" }, { station: "s", id: "1", title: "c" }, { station: "s", id: "2", title: "d" }], "chatRows", "duplicate keys grown");
+  const item = (depth) => {
+    const k = rng.int(0, depth > 1 ? 2 : 4);
+    if (k === 0) return rng.int(0, 99);
+    if (k === 1 || k === 2) return sentence(rng.int(0, 6));
+    if (k === 3) return Array.from({ length: rng.int(0, 5) }, () => item(depth + 1));
+    return { a: item(depth + 1), b: sentence(rng.int(1, 4)) };
+  };
+  const change = (v, depth) => {
+    if (Array.isArray(v) && v.length > 0 && rng.next() < 0.6) {
+      const out = v.slice();
+      const at = rng.next() < 0.7 ? out.length - 1 : rng.int(0, out.length - 1);
+      out[at] = change(out[at], depth + 1);
+      if (rng.next() < 0.5) for (let n = rng.int(1, 2); n > 0; n--) out.push(item(depth + 1));
+      return out;
+    }
+    if (v !== null && typeof v === "object" && !Array.isArray(v)) return { ...v, a: change(v.a, depth + 1) };
+    return item(depth);
+  };
+  let grownRounds = 0;
+  for (let round = 0; round < 300; round++) {
+    const old = Array.from({ length: rng.int(1, 8) }, () => item(0));
+    const next = old.slice();
+    // mostly the last item alone (a streamed reply's), else any (whole)
+    if (rng.next() < 0.7) next[next.length - 1] = change(next[next.length - 1], 0);
+    else for (let n = rng.int(1, Math.min(3, old.length)); n > 0; n--) {
+      const at = rng.int(0, next.length - 1);
+      next[at] = change(next[at], 0);
+    }
+    for (let n = rng.int(1, 3); n > 0; n--) next.push(item(0));
+    const ops = await same({ md: old }, { md: next }, null, `fuzz round ${round}`);
+    if (ops.some((op) => "append" in op) && ops.some((op) => !("append" in op))) grownRounds++;
+    await same({ messages: [{ seq: 1, outgoing: false, md: old }], outbox: [], opened: [] }, { messages: [{ seq: 1, outgoing: false, md: next }], outbox: [], opened: [] }, "chat", `fuzz chat round ${round}`);
+  }
+  assert.ok(grownRounds >= 60, `rounds patched and appended: ${grownRounds} of 300`);
+});
+
+// ---------------------------------------------------------------------------
 // Module C: protocol.ts + digest.ts vs packages/protocol/src/{protocol,delta}.pion
 // ---------------------------------------------------------------------------
 test("Module C: protocol.ts (all 103 TOPICS, parseClientMessage, topicKey, topicStation, isView) + digest.ts", async () => {

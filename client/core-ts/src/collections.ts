@@ -3,7 +3,7 @@
 // is; a row that moved is a `move`; a new one a `put` before its neighbour; one gone a `drop`. The rest of the value
 // changes by the old ops (delta.ts). A list whose keys are not each once there (or not all there) goes the old way.
 import { type AnyOp, type Key, type KeyedOp, applyKeyed, keyOf } from "../../delta-apply.ts";
-import { type Op, type Segment, diffAt, jsonLength, largerThan } from "./delta.ts";
+import { type Op, type Segment, diffAt, grown, jsonLength, largerThan } from "./delta.ts";
 import type { Topic } from "./protocol.ts";
 import { compareKeys, equal, isObject, sharedValue } from "./util.ts";
 import { walked, work } from "./work.ts";
@@ -110,10 +110,7 @@ function at(path: Segment[], old: unknown, next: unknown, spec: Spec | null, ops
       for (let i = 0; i < old.length; i++) at([...path, i], old[i], next[i], spec?.item ?? null, ops);
       return;
     }
-    if (old.length < next.length && old.every((v, i) => equal(v, next[i]))) {
-      ops.push({ path: [...path], append: next.slice(old.length) });
-      return;
-    }
+    if (old.length < next.length && grown(path, old, next, ops, (p, o, n, sub) => at([...p], o, n, spec?.item ?? null, sub))) return;
   }
   if (equal(old, next)) return;
   ops.push({ path: [...path], set: next });

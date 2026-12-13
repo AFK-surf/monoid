@@ -80,6 +80,37 @@ test("a_key_twice_goes_the_old_way", () => {
   assert.deepEqual(apply(structuredClone(old), ops as never), next);
 });
 
+test("a_streamed_message_crossing_a_block_patches_its_last_block_and_appends_the_next", () => {
+  const block = (i: number, end = i * 100 + 90) => ["p", [[i * 100, end]], { words: `block ${i} `.repeat(20) }];
+  const message = (seq: number, md: unknown[]) => ({ seq, outgoing: false, text: "t", md });
+  const earlier = Array.from({ length: 5 }, (_, i) => message(i + 1, [block(0)]));
+  const done = Array.from({ length: 20 }, (_, i) => block(i));
+  const old = { messages: [...earlier, message(6, [...done, block(20, 2040)])], outbox: [], opened: [] };
+  const next = { messages: [...earlier, message(6, [...done, block(20), block(21, 2120)])], outbox: [], opened: [] };
+  const ops = diffKeyed(old, next, specOf({ topic: "chat", station: "s", thread: 1 }));
+  assert.deepEqual(ops, [
+    {
+      path: ["messages"],
+      key: ["seq", "outgoing"],
+      patch: [6, false],
+      ops: [
+        { path: ["md", 20, 1, 0, 1], set: 2090 },
+        { path: ["md"], append: [block(21, 2120)] },
+      ],
+    },
+  ]);
+  const applied = applyKeyed(old, ops) as typeof old;
+  assert.deepEqual(applied, next);
+  // the blocks that did not change are the objects they were
+  for (let i = 0; i < 20; i++) assert.equal(applied.messages[5]!.md[i], old.messages[5]!.md[i]);
+  // a keyed list of an item spec whose key is there twice grows by place: its changed item diffed with the items' spec
+  const rows = [row("s", "1"), row("s", "1", "b")];
+  const grown = [row("s", "1"), row("s", "1", "c"), row("s", "2")];
+  const keyed = diffKeyed(rows, grown, specOf({ topic: "chatRows", station: "s" }));
+  assert.deepEqual(keyed, [{ path: [1, "title"], set: "c" }, { path: [], append: [row("s", "2")] }]);
+  assert.deepEqual(applyKeyed(structuredClone(rows), keyed), grown);
+});
+
 test("a_history_going_back_a_page_puts_its_items_before_and_leaves_the_rest_as_they_were", () => {
   const item = (key: string, text = key) => ({ key, entries: [1, 1], body: { kind: "text", content: { text, md: [["p", [text]]], subagent: false } } });
   const history = (items: ReturnType<typeof item>[]) => ({ items, live: [], edge: "", empty: false, loaded: true });
