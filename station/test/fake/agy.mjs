@@ -121,6 +121,14 @@ async function signIn() {
     await new Promise(() => {});
   }
   const url = 'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&code_challenge=311aMcnjlIZigwJvlJ11zPjRZcH3mLzipvgAYB_hEgc&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=Jn-JRaj4nQfYyaCSr9NcnA';
+  // FAKE_AGY_UNIFIED: as a later `agy` that no longer heeds AGY_UNIFIED_LOGIN=0. "menu": its unified sign-in asked instead
+  // of the way to sign in; "plan" / "plan-for": the old way, but once its code went in a plan to pick (without or with
+  // the account named).
+  const unified = process.env.FAKE_AGY_UNIFIED ?? '';
+  if (unified === 'menu') {
+    process.stdout.write('\u001b[?1049h Sign in to your account\n\n > 1. Continue with Google\n   2. Use enterprise SSO\n');
+    await new Promise(() => {});
+  }
   process.stdout.write('\u001b[?1049h Welcome to the Antigravity CLI. You are currently not signed in.\n\n Select login method:\n > 1. Google OAuth\n2. Use a Google Cloud project\n');
   let typed = '';
   let step = 'menu';
@@ -183,6 +191,9 @@ async function signIn() {
       } else if (step === 'cloud') {
         step = 'gcp-code';
         codeAsked();
+      } else if (step === 'code' && line !== 'bad' && unified.startsWith('plan')) {
+        step = 'plan';
+        process.stdout.write(`\u001b[2J ${unified === 'plan-for' ? 'Select a plan for lin@example.com:' : 'Select a plan:'}\n > 1. Google AI Pro\n   2. Google AI Ultra\n`);
       } else if (step === 'code' && line !== 'bad') {
         token({ token: { access_token: `ya29.${line}`, token_type: 'Bearer' }, auth_method: 'oauth', id_token_email: 'someone@gmail.com' });
         step = 'in';

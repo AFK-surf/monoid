@@ -7,6 +7,7 @@ import "station_common"
 import "station_drivers"
 import "station_tools"
 import "station_ops"
+import "station_sys"
 
 // Every projection in one publish uses the same inputs. Visibility and login
 // jobs are still decided for each viewer. Only the displayed email of each
@@ -168,6 +169,31 @@ pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base
   )
 }
 
+// The command to sign a subscription profile in on the station's machine (profiles.ts `loginCommand`, character for
+// character): a Google AI Ultra plan's harness's own; one on the machine's own login where the machine's is; else each
+// runtime's with the profile's own home.
+fn profile_login_command(runtime : String, kind : String, plan : String, dir : String, machine : Bool, os_name~ : String = station_sys::os_name()) -> String {
+  if machine { return match runtime { "claude" => "claude auth login"; "codex" => "codex login"; _ => "" } }
+  match station_drivers::ultra_plan_of(runtime, kind, plan) {
+    Some(h) => return station_drivers::ultra_login_command(h, dir)
+    None => ()
+  }
+  let kiro = dir + "/kiro"
+  match runtime {
+    "claude" => "CLAUDE_CONFIG_DIR=" + dir + " claude auth login"
+    "codex" => "CODEX_HOME=" + dir + " codex login"
+    "grok" => "GROK_HOME=" + dir + "/grok grok login --device-auth"
+    "devin" => "XDG_DATA_HOME=" + dir + "/devin/data devin auth login --force-manual-token-flow"
+    "agy" => "AGY_UNIFIED_LOGIN=0 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 SSH_CLIENT='127.0.0.1 0 0' HOME=" + dir + "/agy agy"
+    "kiro" => if os_name == "darwin" {
+      "HOME=" + kiro + "/mac-home KIRO_HOME=" + kiro + " kiro-cli login --use-device-flow"
+    } else {
+      "XDG_DATA_HOME=" + kiro + "/data KIRO_HOME=" + kiro + " kiro-cli login --use-device-flow"
+    }
+    _ => ""
+  }
+}
+
 fn profile_view_with(
   data : String,
   p : base_codec::Json,
@@ -232,14 +258,7 @@ fn profile_view_with(
   let machine = prop(p,"machine") is Bool(true)
   let subscription = kind == "subscription"
   let used_by = if enabled { connects_used_by(p,models,connects,home) } else { [] }
-  let login_command = if !subscription { "" } else if machine {
-    match runtime { "claude" => "claude auth login"; "codex" => "codex login"; _ => "" }
-  } else {
-    match station_drivers::ultra_plan_of(runtime, kind, field(access,"plan")) {
-      Some(h) => station_drivers::ultra_login_command(h, dir)
-      None => match runtime { "claude" => "CLAUDE_CONFIG_DIR=" + dir + " claude auth login"; "codex" => "CODEX_HOME=" + dir + " codex login"; _ => "" }
-    }
-  }
+  let login_command = if !subscription { "" } else { profile_login_command(runtime, kind, field(access,"plan"), dir, machine) }
   // (Fast: a Codex subscription, or a Claude Code Anthropic key, OpenRouter key or subscription, whose Fast needs its
   // usage credits on: agents/profiles.ts `takesFast`, `fastNeedsCredits`)
   let takes_fast = if runtime == "codex" { subscription } else if runtime == "claude" { kind == "anthropic-api" || subscription || (kind == "api-provider" && field(access,"provider") == "openrouter") } else { false }
