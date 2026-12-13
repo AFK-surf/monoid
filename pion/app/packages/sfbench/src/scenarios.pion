@@ -762,20 +762,20 @@ pub fn run_s4_desktop_history_toggle(opts : RunOptions) -> ScenarioResult {
 
   // Phase open1
   run_phase(fn() {
-    tabs_sig.set(tabs_open_json("s-c1"))
     sfdesk::side_change(src, r, "open", Some("s-c1"))
+    tabs_sig.set(tabs_open_json("s-c1"))
   }, open1_samples)
 
   // Phase close1
   run_phase(fn() {
-    tabs_sig.set(tabs_closed_json())
     sfdesk::side_change(src, r, "close", Some("s-c1"))
+    tabs_sig.set(tabs_closed_json())
   }, close1_samples)
 
   // Phase open2
   run_phase(fn() {
-    tabs_sig.set(tabs_open_json("s-c1"))
     sfdesk::side_change(src, r, "open", Some("s-c1"))
+    tabs_sig.set(tabs_open_json("s-c1"))
   }, open2_samples)
 
   for s in open1_samples { all_samples.push(s) }

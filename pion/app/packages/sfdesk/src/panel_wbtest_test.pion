@@ -60,6 +60,66 @@ test "the side panel at rest cuts nothing past its left edge: its edge's handle,
 }
 
 ///|
+test "the side panel's column slides on whole device pixels at 1.5x: its left edge and the words at it never on a fraction of one" {
+  side_slide_reset()
+  let open = signals::signal(false)
+  let src = sfbase::made_source()
+  let whole = 400.0
+  let scale = 1.5
+  panel_own.width.set(Some(whole))
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.row(.Is(true), loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+    root.box(fn(page) { page.grow(.Is(1.0), loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+    root.box(fn(col) {
+      col.reacts(fn() { open.get() }, fn(on) { side_slides(col, src, "test", "test", on) })
+      let at = fn() { side_col(src, col, "test", open.get()) }
+      col
+      .shrink(.Is(0.0), loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+      .width(.By(fn() { Some(at()) }), loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+      .clips(.Is(true), loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+      |> ignore
+      col.box(fn(p) {
+        p
+        .width(.Is(Some(whole)), loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+        .words(.Is("at its edge"), loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=2560.0, h=1392.0, scale=scale, platform=3, loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+  t.set_frame_period(1000.0 / 144.0)
+  t.draw()
+  let right = 2560.0
+  let on_grid = fn(v : Double) { let px = v * scale; (px - px.round()).abs() < 0.000001 }
+  let mut mid = 0
+  // opened, then closed: every frame of each way
+  for step in 0..<2 {
+    let opening = step == 0
+    side_changing("test", if opening { [] } else { ["a"] }, "a", opening)
+    open.set(opening)
+    let mut tick = t.time()
+    for _ in 0..<90 {
+      tick += 1000.0 / 144.0
+      t.frame_at(tick)
+      match t.shown_of("at its edge") {
+        Some((x, _, _, _)) => {
+          if x > right - whole + 0.5 && x < right - 0.5 {
+            mid += 1
+          }
+          if !on_grid(x) { panic("the column's edge off the device pixel grid: x=\{dmath::format_double_shortest(x)}") }
+        }
+        Option::None => ()
+      }
+    }
+  }
+  if !(mid >= 20) { panic("too few frames mid-slide: \{mid}") }
+  side_slide_reset()
+}
+
+///|
 test "jobs tab and popover state (picked, output, open) is isolated per chat window and cleared on reset" {
   jobs_reset()
   let w0 = jobs_own_for(0)
