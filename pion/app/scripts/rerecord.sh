@@ -10,7 +10,7 @@
 #
 # Change a page a recorded flow goes through, and record its trace again with this: never pin its replay as known red.
 #
-# Its host is Linux's (scripts/linux.sh, STILLFAIL_CORE=ts: the Hermes core the traces were made with; STILLFAIL_RERECORD=1:
+# Its host is Linux's (scripts/linux.sh on the Pion core; STILLFAIL_RERECORD=1:
 # packages/stillfail_host_rerecord, the one app that takes scripted runs, which no release carries), whose text
 # the trace keeps (textrec): a replay lays out with the recording's own text answers, so it is the same on every
 # machine. A flow made on a Mac's window (its trace's settings `platform` 0, `inset` 1: the wide ones) is the Mac's
@@ -170,11 +170,11 @@ fi
 # ---------------------------------------------------------------- the app and the local still.fail
 
 if [ -z "${RERECORD_NOBUILD:-}${RERECORD_EXE:-}" ]; then
-  echo "rerecord: building the recording app (scripts/linux.sh, STILLFAIL_CORE=ts STILLFAIL_RERECORD=1)"
-  STILLFAIL_CORE=ts STILLFAIL_RERECORD=1 bash "$AD/linux.sh" build > "$TMP/build.log" 2>&1 || { tail -30 "$TMP/build.log"; die "the app did not build"; }
+  echo "rerecord: building the recording app (scripts/linux.sh, STILLFAIL_RERECORD=1)"
+  STILLFAIL_RERECORD=1 bash "$AD/linux.sh" build > "$TMP/build.log" 2>&1 || { tail -30 "$TMP/build.log"; die "the app did not build"; }
 fi
 EXE=${RERECORD_EXE:-$A/out/pion-ui/linux-rerecord/stillfail}
-[ -x "$EXE" ] || die "no $EXE (scripts/linux.sh build, STILLFAIL_CORE=ts STILLFAIL_RERECORD=1)"
+[ -x "$EXE" ] || die "no $EXE (scripts/linux.sh build, STILLFAIL_RERECORD=1)"
 
 export E2E_WORK="${E2E_WORK:-$(cd "$ROOT/.." && pwd)/e2e-local}"
 export E2E_STATION="${E2E_STATION:-/tmp/mbui-e2e-$(id -u)}"

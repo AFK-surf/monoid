@@ -195,7 +195,7 @@ fn Host::dispatch(self : Host) -> Unit {
       app_core::HostEffect::SubmitAuth(url) =>
       tui_host::complete_auth_callback(url, fn(result) { self.auth_result(result) })
       app_core::HostEffect::CancelAuth => tui_host::cancel_auth()
-      app_core::HostEffect::Suspend => tty::suspend()
+      app_core::HostEffect::Suspend => { let _ = tty::suspend() }
       app_core::HostEffect::Quit => self.running = false
     }
   }

@@ -246,6 +246,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.unread == b.unread &&
   physical_equal(a.people, b.people) &&
   physical_equal(a.agents, b.agents) &&
+  physical_equal(a.inline_previews, b.inline_previews) &&
   physical_equal(a.elsewhere, b.elsewhere) &&
   a.more == b.more &&
   a.newer == b.newer &&

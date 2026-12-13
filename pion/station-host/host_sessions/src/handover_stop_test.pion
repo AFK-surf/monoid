@@ -260,7 +260,7 @@ test "handover stop: shared Codex host follows switching A and running B across 
   let acct_box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
   let acct_box = match acct_box_r { Ok(m) => m; Err(e) => panic(e) }
   let acct = AccountRunner::new(acct_box, host_runtime::CancelToken::new(), Channel::new(4), id=codex_id)
-  debug_assert(acct.handed.send("s-codex-a\tt-codex-a\tpending\ns-codex-b\tt-codex-b"), "send codex handed for both A and B")
+  debug_assert(acct.handed.send("s-codex-a\tt-codex-a\tpending\ns-codex-b\tt-codex-b\t\"tu-b\""), "send codex handed for both A and B")
   owner.accounts.set("cx", acct)
 
   // Session A is mid-switch (`owner.switching` + `owner.stopping`), while B continues normally on the shared host.
@@ -286,6 +286,7 @@ test "handover stop: shared Codex host follows switching A and running B across 
     }
   }
   debug_assert(write_handover_file(run, snaps).is_ok(), "write_handover_file")
+  debug_assert(db.exec("UPDATE sessions SET profile='next' WHERE key='s-codex-b'").is_ok(), "new profile for the next turn")
 
   // Real successor startup sequence: claim_handover_file -> take_up_left_from(handed_turns=Some(claimed.turns)) -> adopt_cut_off_turns_with.
   let (claimed, err) = claim_handover_file(run)
@@ -297,6 +298,7 @@ test "handover stop: shared Codex host follows switching A and running B across 
   debug_assert(take_up_left_from(db, owner2, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns), runtimes=claimed.runtimes).is_ok(), "take_up_left_from ok")
   debug_assert(owner2.left.contains(codex_id), "shared codex runner kept in owner2.left")
   let left_meta = match base_codec::json_parse(owner2.left[codex_id].agent) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  debug_assert(field(prop(left_meta, "turnIds"), "s-codex-b") == "tu-b", "successor can steer the shared turn")
   let left_sessions = string_items(prop(left_meta, "sessions"))
   debug_assert(field(left_meta, "profile") == "cx", "shared runner on the original Codex profile")
   let row = match db.first("SELECT * FROM sessions WHERE key='s-codex-a'", []) { Ok(Some(r)) => r; _ => panic("A") }
@@ -715,7 +717,7 @@ test "handover stop: a cancelled prompted turn is interrupted before detach, or 
     let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: if mode == "pending" { "" } else { "rt-a" }, cancel_at: -1L, interrupt_sent: mode == "sent", thread_id: a.resume, restarting: false, fresh: false }
     state.turns.set(a.key, turn)
     state.pending.set(3, Answer::Started(turn))
-    codex_follow(state, run, handover_codex_request(b))
+    codex_follow(state, run, handover_codex_request(b), "")
     host_runtime::cancel(a.stop)
     host_runtime::cancel(account.leave)
     host_runtime::cancel(account.stop)
@@ -735,7 +737,8 @@ test "handover stop: a cancelled prompted turn is interrupted before detach, or 
     let back = codex_handed_of(said)
     debug_assert(back.length() == 2, "both turns reported")
     for item in back {
-      let (key, id, pending) = item
+      let (key, id, remote, pending) = item
+      debug_assert(remote == (if key == a.key && mode != "pending" { "rt-a" } else { "" }), "only A may have a remote turn id")
       debug_assert(pending == (key == a.key && id == a.turn && mode == "pending"), "only A awaiting its id needs an interrupt")
     }
   }
@@ -751,7 +754,7 @@ test "handover stop: inherited Codex interrupt targets the first started id on t
     let a = warm_input("thread-a")
     let b = RunnerInput::{ ..warm_input("thread-b"), key: "chat:b", turn: "t-2" }
     let state = arh_codex_state(a)
-    let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [handover_codex_request(a), handover_codex_request(b)] }
+    let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [(handover_codex_request(a), ""), (handover_codex_request(b), "")] }
     let stopping = mode == "stop" || mode == "stop-relay" || mode.starts_with("legacy-")
     let pending = !mode.starts_with("legacy-") && !mode.starts_with("sent")
     codex_restore_interrupt(run.interrupts, a.turn, a.stop, stopping, !stopping && mode != "fresh-relay", pending)
@@ -776,11 +779,24 @@ test "handover stop: inherited Codex interrupt targets the first started id on t
     host_runtime::cancel(account.leave)
     let handed = codex_hand_over(account, state, run, script.io().write)
     debug_assert(handed.length() == (if mode == "terminal" { 1 } else { 2 }), "only live turns handed on")
-    for t in handed { debug_assert(t.2 == (t.0 == a.key && mode.ends_with("relay") && pending), "pending survives only until sent or ended") }
+    for t in handed { debug_assert(t.3 == (t.0 == a.key && mode.ends_with("relay") && pending), "pending survives only until sent or ended") }
     if mode == "switch" || mode == "stop" || mode == "legacy-stop" {
       debug_assert(script.given.length() == 1 && script.given[0].contains("turn/interrupt") && script.given[0].contains("thread-a") && script.given[0].contains("rt-a"), "interrupt A exactly once")
     } else {
       debug_assert(script.given.length() == 0, "no spurious interrupt: " + mode)
     }
+  }
+}
+
+test "Codex reports distinguish a pending interrupt from a remote turn id named pending" {
+  let reports = codex_handed_of("a\tta\nb\ttb\tpending\nc\ttc\t\"pending\"\nd\ttd\t\"\"\tpending")
+  debug_assert(reports.length() == 4, "read old and new reports together")
+  debug_assert(reports[0].2 == "" && !reports[0].3, "old report")
+  debug_assert(reports[1].2 == "" && reports[1].3, "old pending interrupt")
+  debug_assert(reports[2].2 == "pending" && !reports[2].3, "quoted turn id")
+  debug_assert(reports[3].2 == "" && reports[3].3, "pending interrupt with no turn id yet")
+  for prefix in [CODEX_LEFT_ON, CODEX_LEFT_PENDING] {
+    let said = prefix + "codex-cc\tremote"
+    debug_assert(codex_left_runner(said) == "codex-cc" && codex_left_parts(said).1 == "remote", "separate runner and remote turn")
   }
 }

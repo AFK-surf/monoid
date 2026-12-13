@@ -141,7 +141,7 @@ fn ProfileLogins::pool_recent_of(self : ProfileLogins, id : String) -> Option[ba
   for r in self.pool_recent_now() {
     if field(r, "id") == id {
       let err = host_upkeep::pool_login_word(match prop(r, "error") { Str(e) => Some(e); _ => None })
-      return Some(pool_snapshot_json(id, field(r, "runtime"), field(r, "profile_id"), field(r, "state"), None, None, err, pool_num(r, "started_at"), pool_num(r, "expires_at"), pool_num(r, "code_seq_applied")))
+      return Some(host_upkeep::pool_with_browser(pool_snapshot_json(id, field(r, "runtime"), field(r, "profile_id"), field(r, "state"), None, None, err, pool_num(r, "started_at"), pool_num(r, "expires_at"), pool_num(r, "code_seq_applied")),self.pool_browser_available(),false))
     }
   }
   None
@@ -151,8 +151,13 @@ fn ProfileLogins::pool_recent_of(self : ProfileLogins, id : String) -> Option[ba
 // Node's format: its public fields, then `ended_at`; said as ended once written).
 fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_codec::Json, keep~ : Bool = true) -> Unit {
   let now = host_shim::wall_ms()
-  e.ended = Some(s)
+  e.ended = Some(host_upkeep::pool_with_browser(s,self.pool_browser_available(),false))
   e.ended_at = now
+  if let Some(p) = self.pending.get(e.key) {
+    if p.event_id == e.run {
+      p.page.end_pool_browser(match field(s,"state") { "done" => "done"; "cancelled" => "cancelled"; _ => "error" })
+    }
+  }
   if !keep { return }
   let rec : Array[(String, base_codec::Json)] = []
   match s { Obj(xs) => { for kv in xs { if kv.0 != "url" && kv.0 != "user_code" { rec.push(kv) } } }; _ => () }
@@ -218,7 +223,7 @@ fn ProfileLogins::pool_restore(self : ProfileLogins) -> Unit { let _ = self.pool
 // failed where it could not be (its home removed); one whose profile a person signed in again here is replaced
 // (pool-login.ts `#snapshot`).
 fn ProfileLogins::pool_snapshot(self : ProfileLogins, e : PoolLoginEntry) -> base_codec::Json {
-  match e.ended { Some(j) => return pool_with_applied(j, e.applied); None => () }
+  match e.ended { Some(j) => return host_upkeep::pool_with_browser(pool_with_applied(j, e.applied),self.pool_browser_available(),false); None => () }
   let s = match self.pending.get(e.key) {
     None => pool_snapshot_json(e.id, e.runtime, e.profile, "failed", None, None, Some(host_upkeep::POOL_WORD_GONE), e.started_at, e.expires_at, e.applied)
     Some(p) if p.event_id != e.run => pool_snapshot_json(e.id, e.runtime, e.profile, "failed", None, None, Some(host_upkeep::POOL_WORD_REPLACED), e.started_at, e.expires_at, e.applied)
@@ -246,7 +251,11 @@ fn ProfileLogins::pool_snapshot(self : ProfileLogins, e : PoolLoginEntry) -> bas
     }
   }
   if pool_login_terminal(field(s, "state")) { self.pool_end(e, s) }
-  s
+  let open = match self.pending.get(e.key) {
+    Some(p) if p.event_id == e.run => p.page.pool_browser().is_some()
+    _ => false
+  }
+  host_upkeep::pool_with_browser(s,self.pool_browser_available(),open)
 }
 
 // The sign-in said now (`GET /v1/pool/state`'s `login`), none for none: one ended longer than POOL_LOGIN_KEPT_MS ago
@@ -478,7 +487,13 @@ fn ProfileDoor::pool_configured(self : ProfileDoor, words : host_upkeep::Words, 
     let (now_left, now_pool) = q.pool_role_state()
     if op.left_gen != logins.pool_seen_left || !op.is_pool || !now_pool {
       logins.pool_seen_left = op.left_gen
-      match logins.pool_login { Some(e) if e.ended.is_none() => { let _ = logins.pool_cancel(e.id) }; _ => () }
+      match logins.pool_login {
+        Some(e) if e.ended.is_none() => {
+          if let Some(p) = logins.pending.get(e.key) { if p.event_id == e.run { p.page.end_pool_browser("not_pool") } }
+          let _ = logins.pool_cancel(e.id)
+        }
+        _ => ()
+      }
     }
     let ask = match base_codec::json_parse(op.login) {
       Ok(j) => match host_upkeep::parse_pool_login_directive(j) { Ok(a) => Some(a); Err(_) => None }

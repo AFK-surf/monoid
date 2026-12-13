@@ -20,6 +20,7 @@
 
 import assert from "node:assert/strict";
 import { buildPion, nodeSql, spaced } from "./parity-b6d2-budgets-support.mjs";
+import { MD_LAYOUT } from "../../../client/core-ts/src/db/md-layout.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -48,8 +49,8 @@ const KNOWN_PLAN_GAPS = {
   "chat_list.pion:SELECT station, id, json FROM changing ORDER BY station, id #4943c2": "SCAN changing USING INDEX sqlite_autoindex_changing_1",
   "chat_list.pion:SELECT id, json, confirmed FROM workspace ORDER BY id #9997cc": "SCAN workspace USING INDEX sqlite_autoindex_workspace_1",
   "jobs_kept.pion:SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIM #ee2177": "SCAN job",
-  "md.pion:SELECT coalesce(sum(size), 0) FROM md_kept #e1a0e9": "SCAN md_kept",
-  "md.pion:SELECT station, key, size FROM md_kept ORDER BY used #d9b30e": "SCAN md_kept USING INDEX md_kept_used",
+  "md.pion:SELECT coalesce(sum(size), 0) FROM md_kept #e1a0e9": "SCAN md_kept USING COVERING INDEX md_kept_of",
+  "md.pion:SELECT station, key, size FROM md_kept ORDER BY used, station, key #ab1ca4": "SCAN md_kept USING COVERING INDEX md_kept_used",
   "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex #c082b3": "SCAN said USING INDEX said_at",
   "slack_said.pion:SELECT DISTINCT station, session FROM transcript #d3f073": "SCAN transcript USING COVERING INDEX transcript_n",
   "slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633": "USE TEMP B-TREE FOR ORDER BY",
@@ -362,6 +363,12 @@ test("no store statement reads chat whole, and the others' gaps are the known on
   const db = dbs[3].sql.raw;
   // (made only as a station's logs are first counted in parts: `transcript_room.pion` `log_count_cursor_ddl`)
   db.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID");
+  // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
+  db.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)");
+  // Only present during the bounded copy. Check both ordered range plans against the real shadow.
+  db.exec("SAVEPOINT md_copy_plan");
+  db.exec(MD_LAYOUT.MD_START);
+  db.exec("DELETE FROM meta WHERE key = 'md_kept_copy'");
   const plan = (sql) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
   const gaps = {};
   const chatGaps = {};
@@ -400,6 +407,7 @@ test("no store statement reads chat whole, and the others' gaps are the known on
     }
   }
   if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ chatGaps, gaps, unprepared, tsGaps }, null, 1));
+  db.exec("ROLLBACK TO md_copy_plan; RELEASE md_copy_plan");
   assert.deepEqual(chatScans, KNOWN_CHAT_SCANS, "a statement reads chat whole (KNOWN_CHAT_SCANS only falls)");
   assert.deepEqual(chatGaps, KNOWN_CHAT_PLAN_GAPS, "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)");
   assert.deepEqual(unprepared, KNOWN_UNPREPARED, "statements that do not prepare (KNOWN_UNPREPARED only falls)");
@@ -497,6 +505,7 @@ test("the threads behind among the first are found by three small sets, by one p
         runTs: () => tsStore.entriesFillBatch("w/a", [1, 2]),
         runPion: (s) => pion.call(s, "l5real.history", { what: "entriesBatch", station: "w/a", ids: [1, 2] }, false),
         params: ["[1,2]", "w/a"],
+        sameSql: false,
       },
       {
         label: "threadPage",
@@ -525,13 +534,19 @@ test("the threads behind among the first are found by three small sets, by one p
       await op.runPion(captureSql(sql, pionRan));
       const pionStmt = pionRan.filter((s) => !s.includes("sqlite_master"))[0];
       assert.ok(tsStmt && pionStmt, `${name} ${op.label}: captured both SQL statements`);
-      assert.equal(spaced(pionStmt), spaced(tsStmt), `${name} ${op.label}: identical SQL in TS and Pion`);
+      if (op.sameSql !== false) {
+        assert.equal(spaced(pionStmt), spaced(tsStmt), `${name} ${op.label}: identical SQL in TS and Pion`);
+      }
       const rows = sql.raw.prepare(`EXPLAIN QUERY PLAN ${pionStmt}`).all(...op.params);
       if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ plan: `${name}:${op.label}`, rows: rows.map((r) => r.detail) }));
       if (op.exactPlan) {
         assert.deepEqual(rows.map((r) => String(r.detail).replace("COVERING INDEX chat_recent", "INDEX chat_recent")), op.exactPlan, `${name}: ${op.label}`);
       } else {
         assert.deepEqual(badOf(rows), [], `${name}: ${op.label} plan has no scan or temp B-tree: ${JSON.stringify(rows.map((r) => r.detail))}`);
+      }
+      if (op.label === "entriesBatch") {
+        const correlated = rows.filter((r) => String(r.detail).includes("CORRELATED SCALAR SUBQUERY")).length;
+        assert.equal(correlated, 3, `${name}: entriesBatch evaluates lo/hi once each (3 correlated subqueries, not 5)`);
       }
     }
     sql.close();

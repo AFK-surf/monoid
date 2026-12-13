@@ -94,7 +94,7 @@ pub fn lock_prompts(core : Core, free : Bool) -> Unit {
 
 ///|
 /// Show the device and what it asks for before revealing the code. Close when this request ends.
-fn pair_sheet(core : Core, r : codec::Json) -> Unit {
+pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
   let rv = Some(r)
   let device = text(rv, "device")
   let ask = ask_of(r)
@@ -102,7 +102,7 @@ fn pair_sheet(core : Core, r : codec::Json) -> Unit {
   let live = fn() { now() is Some(Some(_)) }
   let accepted = signals::signal(false)
   // (put up once: closed by hand or by the core's drop alike, not again)
-  prompts_closed.push(ask)
+  if !prompts_closed.contains(ask) { prompts_closed.push(ask) }
   // A request from the same device may have replaced this one while the panel closes.
   let mut finished = false
   let finish = fn(deny : Bool) {

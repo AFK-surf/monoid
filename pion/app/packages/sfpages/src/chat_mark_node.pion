@@ -132,6 +132,29 @@ fn waiting_look(v : view::View) -> Unit {
 /// word (`lead_text`), what follows the lead (`rest`); `alert` (a message that did not go) in red. A lead said as an
 /// icon stands in the title's mark's column (its tip in `tips`, saying what it is); waiting's and watching's move.
 pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> String, lead : () -> String, lead_text : () -> String, rest : () -> String, alert : () -> Bool) -> Unit {
+  parent.pick(fn() { state_line_kind(text, lead, lead_text) }, fn(p, which) {
+    p.shrink(.Is(1.0), loc="src/sfpages/chat_mark_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+    state_line_content(p, which, tips, text, lead, lead_text, rest, alert)
+  }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+}
+
+///|
+fn state_line_kind(text : () -> String, lead : () -> String, lead_text : () -> String) -> String {
+  match lead() {
+    "need" | "done" | "archive" => "static"
+    "wait" | "watch" => lead()
+    "decision" if lead_text() != "" && text().starts_with(lead_text()) => "decision"
+    _ => ""
+  }
+}
+
+///|
+fn state_line_content(p : view::View, which : String, tips : sf::TipLayer, text : () -> String, lead : () -> String, lead_text : () -> String, rest : () -> String, alert : () -> Bool, fill_w~ : Bool = true) -> Unit {
+  // A chat row sizes this flex item itself. Full would give it a zero
+  // basis and override the width it keeps when the project name fits.
+  let line_style = fn(s : ui::Style) {
+    if fill_w { s } else { ui::Style::{ ..s, base: ui::Patch::{ ..s.base, w: Option::None } } }
+  }
   let turn = fn() { lead() == "decision" || lead() == "need" }
   let words = fn() {
     let look = sf::theme().chat_list
@@ -143,94 +166,72 @@ pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> St
       look.state_quiet
     }
   }
-  parent.pick(fn() {
-    match lead() {
-      "need" | "done" | "archive" => "static"
-      "wait" | "watch" => lead()
-      "decision" if lead_text() != "" && text().starts_with(lead_text()) => "decision"
-      _ => ""
-    }
-  }, fn(p, which) {
-    // (giving way along its row: its words one line cut short where the row has not the room)
-    p.shrink(.Is(1.0), loc="src/sfpages/chat_mark_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-    match which {
-      "" => sf::words_node(p, text, words, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-      "decision" =>
-      p.box(fn(r) {
-        sf::style_node(r, fn() { state_row() }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-        sf::words_node(r, lead_text, fn() { words().then(sf::theme().chat_list.state_lead) }, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-        sf::words_node(r, fn() { utf16::clamped_view(text(), start=utf16::len(lead_text())) }, fn() {
-          words().then(state_rest_cut)
-        }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-        |> ignore
+  match which {
+    "" => sf::styled_words(p, text, words) |> ignore
+    "decision" => {
+      sf::style_node(p, fn() { line_style(state_row()) }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+      sf::words_node(p, lead_text, fn() { words().then(sf::theme().chat_list.state_lead) }, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+      sf::words_node(p, fn() { utf16::clamped_view(text(), start=utf16::len(lead_text())) }, fn() {
+        words().then(state_rest_cut)
       }, loc="src/sfpages/chat_mark_node.pion@stillfail")
       |> ignore
-      icon => {
-        let icon_kind = fn() { if icon == "static" { lead() } else { icon } }
-        let label = fn() {
-          match icon_kind() {
-            "watch" => text()
-            "need" => sf::t("web-main.chatMark.alert")
-            "done" => sf::t("web-main.status.done")
-            "archive" => sf::t("web-main.chatMark.settled")
-            _ => sf::t("web-main.status.waiting")
-          }
-        }
-        let ink = fn() {
-          let p = sf::theme().p
-          if alert() {
-            p.red
-          } else if turn() {
-            p.text
-          } else {
-            p.muted
-          }
-        }
-        p.box(fn(line) {
-          sf::style_node(line, state_lead_line, loc="src/sfpages/chat_mark_node.pion@stillfail")
-          // (read out whole)
-          line.says(.By(fn() { Some(view::said(view::Role::Text, label=text())) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-          line.box(fn(slot) {
-            sf::style_node(slot, fn() { state_slot() }, in_row=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
-            slot.says(.By(fn() { Some(view::said(.Image, label=label())) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-            if icon == "static" {
-              lead_icon_static_node(slot, icon_kind, ink)
-            } else {
-              lead_icon_node(slot, icon, ink)
-            }
-            sf::tip_node(tips, slot, label, within=true) |> ignore
-          }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-          |> ignore
-          line.show(fn() { rest() != "" }, fn(r) {
-            r.shrink(.Is(1.0), loc="src/sfpages/chat_mark_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-            sf::words_node(r, rest, words, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-          }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-        }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-        |> ignore
-      }
     }
-  }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+    icon => {
+      let icon_kind = fn() { if icon == "static" { lead() } else { icon } }
+      let label = fn() {
+        match icon_kind() {
+          "watch" => text()
+          "need" => sf::t("web-main.chatMark.alert")
+          "done" => sf::t("web-main.status.done")
+          "archive" => sf::t("web-main.chatMark.settled")
+          _ => sf::t("web-main.status.waiting")
+        }
+      }
+      let ink = fn() {
+        let p = sf::theme().p
+        if alert() {
+          p.red
+        } else if turn() {
+          p.text
+        } else {
+          p.muted
+        }
+      }
+      sf::style_node_and(p, fn() { line_style(state_lead_line()) }, text, fn(label) {
+        p.says(.Is(Some(view::said(view::Role::Text, label=label))), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+      p.box(fn(slot) {
+        sf::style_node_and(slot, state_slot, label, fn(name) {
+          slot.says(.Is(Some(view::said(.Image, label=name))), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        }, in_row=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
+        if icon == "static" {
+          lead_icon_static_node(slot, icon_kind, ink)
+        } else {
+          lead_icon_node(slot, icon, ink)
+        }
+        sf::tip_node(tips, slot, label, within=true) |> ignore
+      }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+      |> ignore
+      p.show(fn() { rest() != "" }, fn(r) {
+        r.shrink(.Is(1.0), loc="src/sfpages/chat_mark_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        sf::styled_words(r, rest, words) |> ignore
+      }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+    }
+  }
 }
 
 ///|
 /// Static single-icon variant of `lead_icon_node` (`need`/`done`/`archive`) that updates its icon shape in place
 /// via `name_now` so recycled chat rows avoid tearing down `state_line_node` across status kinds.
 fn lead_icon_static_node(parent : view::View, lead : () -> String, ink : () -> Int64) -> Unit {
-  parent.box(fn(b) {
-    b
-    .width(.Is(Some(state_icon)), loc="src/sfpages/chat_mark_node.pion@stillfail")
-    .height(.Is(Some(state_icon)), loc="src/sfpages/chat_mark_node.pion@stillfail")
-    .offset(.Is((-state_icon_out, 0.0)), loc="src/sfpages/chat_mark_node.pion@stillfail")
-    |> ignore
-    sf::icon_node(b, "check", state_icon, .By(ink), name_now=fn() {
-      match lead() {
-        "need" => "bell"
-        "done" => "check"
-        other => other
-      }
-    }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-    |> ignore
+  sf::icon_node(parent, "check", state_icon, .By(ink), name_now=fn() {
+    match lead() {
+      "need" => "bell"
+      "done" => "check"
+      other => other
+    }
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .offset(.Is((-state_icon_out, 0.0)), loc="src/sfpages/chat_mark_node.pion@stillfail")
   |> ignore
 }
 
@@ -312,8 +313,9 @@ pub fn row_agents_node(parent : view::View, tips : sf::TipLayer, agents : () -> 
   let groups = fn() { sfbase::agent_groups(agents()) }
   let said = fn() { collections::arr_filter(collections::arr_map(agents(), fn(a) { a.text }), fn(s) { s != "" }).join(sf::t("web-main.list.separator")) }
   parent.show(fn() { groups().length() > 0 }, fn(g) {
-    sf::style_node(g, fn() { aside_agents() }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-    g.says(.By(fn() { Some(view::said(.Image, label=said())) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+    sf::style_node_and(g, aside_agents, said, fn(label) {
+      g.says(.Is(Some(view::said(.Image, label=label))), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/chat_mark_node.pion@stillfail")
     // (slot-indexed 0..<aside_most so recycled chat rows reuse agent-mark nodes in place across makers)
     let shown = fn() { collections::arr_mapi(collections::arr_iter(groups()).take(aside_most).collect(), fn(i, x) { (i, x) }) }
     g.each(shown, fn(e) { e.0 }, fn(slot, entry) {
@@ -339,8 +341,9 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
   let faces = fn(a : view::View) {
     a.show(with_people, fn(g) {
       let l = sf::theme().chat_list
-      sf::style_node(g, fn() { aside_faces() }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-      g.says(.By(fn() { Some(view::said(.Image, label=item().people_text)) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+      sf::style_node_and(g, aside_faces, fn() { item().people_text }, fn(label) {
+        g.says(.Is(Some(view::said(.Image, label=label))), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/chat_mark_node.pion@stillfail")
       let shown_count = fn() {
         let len = item().people.length()
         if len > aside_most {

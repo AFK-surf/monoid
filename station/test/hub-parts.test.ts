@@ -867,6 +867,28 @@ test("a live rate is in a new snapshot and clears after output has been quiet", 
   await hub.close();
 });
 
+test("Claude ignores a subagent request when reporting the main phase", () => {
+  const live = new LiveFromClaude();
+  const status = { type: "system", subtype: "status", status: "requesting" };
+  assert.deepEqual(live.feed({ ...status, parent_tool_use_id: "task" }), []);
+  assert.deepEqual(live.feed({ ...status, parent_tool_use_id: "" }), [{ kind: "phase", phase: "requesting" }]);
+  assert.deepEqual(live.feed(status), [{ kind: "phase", phase: "requesting" }]);
+});
+
+test("Claude closes unfinished thinking once at the next message", () => {
+  const live = new LiveFromClaude();
+  const feed = (event: object) => live.feed({ type: "stream_event", event });
+  const message = (id: string) => feed({ type: "message_start", message: { id } });
+  const start = { type: "content_block_start", index: 0, content_block: { type: "thinking" } };
+  message("m1");
+  feed(start);
+  assert.deepEqual(message("m2"), [{ kind: "end", id: "m1:0" }, { kind: "phase", phase: "responding" }]);
+  feed(start);
+  assert.deepEqual(feed({ type: "content_block_stop", index: 0 }), [{ kind: "end", id: "m2:0" }]);
+  assert.deepEqual(live.state().blocks, []);
+  assert.deepEqual(message("m3"), [{ kind: "phase", phase: "responding" }]);
+});
+
 test("thinking left out of the stream has a rate too, by the tokens its empty deltas say, over the time each covers", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   // As Claude Code 2.1 streams an Opus 5.5 turn: a thinking block whose deltas say no words, only `estimated_tokens`.

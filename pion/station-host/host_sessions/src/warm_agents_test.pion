@@ -77,11 +77,11 @@ test "a DeepSeek Harness process with its session open is prompted at once; one 
   let script = ScriptedIo::new([], fn(line : String) -> Option[String] { if line.contains("\"op\":\"prompt\"") { Some(end) } else { None } })
   let spec = warm_spec(station_drivers::RuntimeKind::Dsh)
   let input = warm_input("")
-  let ran = dsh_exchange(DshProcess::new(script.io(), true), spec, user_line("hi"), host_runtime::CancelToken::new(), input)
+  let ran = dsh_exchange(BridgeProcess::new(script.io(), true), spec, user_line("hi"), host_runtime::CancelToken::new(), input)
   debug_assert(ran.is_ok(), "ended: " + match ran { Err(e) => e; Ok(_) => "" })
   debug_assert(script.given.length() == 1 && script.given[0].contains("\"op\":\"prompt\""), "only its prompt: " + script.given.join(""))
   let followed = ScriptedIo::new(["{\"ev\":\"event\",\"type\":\"tool/call\",\"data\":{}}", end], fn(_ : String) -> Option[String] { None })
-  let again = dsh_exchange(DshProcess::new(followed.io(), true), spec, "", host_runtime::CancelToken::new(), warm_input(""))
+  let again = dsh_exchange(BridgeProcess::new(followed.io(), true), spec, "", host_runtime::CancelToken::new(), warm_input(""))
   debug_assert(again.is_ok() && followed.given.length() == 0, "followed to its end, nothing written")
 }
 
@@ -89,12 +89,12 @@ test "a DeepSeek Harness process still opening its session is no one's to follow
   let opened = "{\"id\":\"open\",\"session\":\"s-1\"}"
   // (its open answered: the prompt written, open from then on)
   let answered = ScriptedIo::new([opened], fn(_ : String) -> Option[String] { None })
-  let p = DshProcess::new(answered.io(), false)
+  let p = BridgeProcess::new(answered.io(), false)
   let _ = dsh_exchange(p, warm_spec(station_drivers::RuntimeKind::Dsh), user_line("hi"), host_runtime::CancelToken::new(), warm_input(""))
   debug_assert(p.opened && !p.opening && answered.given.length() == 2 && answered.given[1].contains("\"op\":\"prompt\""), "open, then prompted: " + answered.given.join(""))
   // (the station stops before it answers: neither open nor prompted, so never left running for the next process)
   let unanswered = ScriptedIo::new([], fn(_ : String) -> Option[String] { None })
-  let q = DshProcess::new(unanswered.io(), false)
+  let q = BridgeProcess::new(unanswered.io(), false)
   let _ = dsh_exchange(q, warm_spec(station_drivers::RuntimeKind::Dsh), user_line("hi"), host_runtime::CancelToken::new(), warm_input(""))
   debug_assert(!q.opened && q.opening, "still opening")
 }

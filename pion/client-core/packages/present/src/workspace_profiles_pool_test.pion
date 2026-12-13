@@ -65,6 +65,14 @@ test "an account pool's copy is its own row, usable by its station's word on the
   wpp_must(!cj_true(away, "usable"), "unusable when the pool is not reached")
   wpp_must(cj_string(cj_at(away, "state"), "text") == Some("AFK Pool 离线"), "the pool named, AFK Pool by default") // non-ui: test data
 
+  let mini_offline = ProfilesStation::{ ..mini, online: false }
+  let offline = wpp_row(cj_arr(workspace_profiles([office, mini_offline], "zh", ""), "items"))
+  wpp_must(cj_string(cj_at(offline, "state"), "text") == Some("离线"), "the first copy is offline") // non-ui: test data
+  let second = wpp_station("a", "office", wpp_copy(",\"reachable\":false,\"poolName\":\"AFK Pool\""))
+  let mixed = wpp_row(cj_arr(workspace_profiles([mini_offline, second], "zh", ""), "items"))
+  wpp_must(cj_string(mixed, "stationId") == Some("b"), "the first copy can still represent the row")
+  wpp_must(cj_string(cj_at(mixed, "state"), "text") == Some("AFK Pool 离线"), "the online copy cannot reach the pool") // non-ui: test data
+
   let info = StationInfo::{ address: "w/b", id: "b", name: "mini", emoji: None, icon: None, os_icon: false, online: true, last_seen: None, version: base_codec::Json::Null, joined: false }
   let shown = wpp_json("{\"profiles\":[" + wpp_copy(",\"reachable\":true") + "]}")
   let (_, states) = station_profile_summary(shown, info, [info], "zh")

@@ -177,7 +177,7 @@ test "chat_body_shape exits reuse for proposal when projects_on, and multi-slice
   cp_reset()
   let src = cp_source(fn(_, _, done) { done(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))) })
   let msg = sfbase::message_of(cp_proposal_msg(11, multi_slice=true))
-  let row : ChatBodyRow = ChatBodyRow::{ entry: sfbase::Entry::Said(msg), gap: .Apart, slices: 3 }
+  let row : ChatBodyRow = ChatBodyRow::new(sfbase::Entry::Said(msg), .Apart)
   let cv_on = cp_chat_view(true, [cp_proposal_msg(11, multi_slice=true)])
   let cv_off = cp_chat_view(false, [cp_proposal_msg(11, multi_slice=true)])
   let tips = sf::TipLayer::new(fn() { Option::None })

@@ -286,28 +286,14 @@ fn seal_save_for_devices(
   if allowed_devices.length() == 0 {
     return Err(Refused(409, "no app device is registered for this owner in the workspace lock"))
   }
-  let rows : Array[Map[String, base_codec::Json]] = []
-  match tx.all("SELECT device, body FROM vault_box_signers WHERE ws=? ORDER BY device, signer", [text(ws)]) {
-    Ok(rs) => {
-      for r in rs { rows.push(r) }
-    }
-    Err(_) => ()
+  let rows = match tx.all("SELECT device, body FROM vault_box_signers WHERE ws=? ORDER BY device, signer", [text(ws)]) {
+    Ok(rs) => rs
+    Err(_) => return Err(Refused(409, "no device encryption key is set up for this workspace in security mode"))
   }
-  match tx.all("SELECT device, body FROM vault_boxes WHERE ws=? ORDER BY device", [text(ws)]) {
-    Ok(rs) => {
-      for r in rs { rows.push(r) }
-    }
-    Err(_) => {
-      if rows.length() == 0 {
-        return Err(Refused(409, "no device encryption key (vault_boxes) is set up for this workspace in security mode"))
-      }
-    }
-  }
-  // Merge `vault_box_signers` and legacy `vault_boxes` by `(device, sig.key)` keeping the highest `at`
-  // (1:1 with Node `mergeBoxCerts` / Pion `merge_box_certs`), so a rolling-downgrade box rotation under the
-  // same signing key never seals to both the replaced box and the new box.
-  let best_by_slot : Map[String, (Int64, String, String)] = Map::new()
-  let slot_order : Array[String] = []
+  let aad = "stillfail-vault-save/1\x00" + ws + "\x00" + req_id
+  let plain = base_codec::json_stringify(staged_fields).to_bytes()
+  let sealed : Array[base_codec::Json] = []
+  let seen_pairs : Array[String] = []
   for r in rows {
     let dev = row_text(r, "device")
     if !allowed_devices.contains(dev) { continue }
@@ -330,42 +316,15 @@ fn seal_save_for_devices(
     if !owns_dev { continue }
     let box_key = field(body, "box")
     if !station_vault::usable_box_key(box_key) { continue }
-    let at_val = match base_codec::json_get(body, "at") {
-      Some(Num(d, _)) => d.to_int64()
-      _ => 0L
-    }
-    let slot = dev + "\x00" + sig_key
-    match best_by_slot.get(slot) {
-      Some((cur_at, _, _)) => {
-        if at_val >= cur_at {
-          best_by_slot.set(slot, (at_val, dev, box_key))
-        }
-      }
-      None => {
-        best_by_slot.set(slot, (at_val, dev, box_key))
-        slot_order.push(slot)
-      }
-    }
-  }
-  let aad = "stillfail-vault-save/1\x00" + ws + "\x00" + req_id
-  let plain = base_codec::json_stringify(staged_fields).to_bytes()
-  let sealed : Array[base_codec::Json] = []
-  let seen_pairs : Array[String] = []
-  for si in 0..<slot_order.length() {
-    match best_by_slot.get(slot_order[si]) {
-      Some((_, dev, box_key)) => {
-        let dedup = dev + "\x00" + box_key
-        if seen_pairs.contains(dedup) { continue }
-        seen_pairs.push(dedup)
-        let ct = seal_to_box(box_key, aad, plain)?
-        sealed.push(base_codec::json_obj([
-          ("device", text(dev)),
-          ("box", text(box_key)),
-          ("secret", text(ct)),
-        ]))
-      }
-      None => ()
-    }
+    let dedup = dev + "\x00" + box_key
+    if seen_pairs.contains(dedup) { continue }
+    seen_pairs.push(dedup)
+    let ct = seal_to_box(box_key, aad, plain)?
+    sealed.push(base_codec::json_obj([
+      ("device", text(dev)),
+      ("box", text(box_key)),
+      ("secret", text(ct)),
+    ]))
   }
   if sealed.length() == 0 {
     return Err(Refused(409, "no lock-verified device encryption key is registered for this owner in security mode; set up a device box key or call secret_save without a value so they can type it in"))
@@ -778,14 +737,14 @@ pub fn request_delete_in_db(
 pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, expected_owner : String = "") -> Result[MutationCard, String] {
   let is_plain = plain_library(w, self.data, caller.workspace)
   let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), expected_owner=expected_owner, frozen=Some(self.actor.handover.frozen))
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }
 
 pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : String, person : String) -> Result[String,String] {
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
   let listed = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] {
     let session = authenticate(db,caller,home)?
     listing_owner(db,session,person)
@@ -801,7 +760,7 @@ pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : Strin
 pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
   let is_plain = plain_library(w, self.data, caller.workspace)
   let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_describe_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
@@ -810,7 +769,7 @@ pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : 
 pub fn VaultDoor::delete(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
   let is_plain = plain_library(w, self.data, caller.workspace)
   let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_delete_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }

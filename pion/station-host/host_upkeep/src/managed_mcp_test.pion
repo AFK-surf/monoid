@@ -565,3 +565,23 @@ test "a transport failure of an outbound mcp.changed starts the peer's grace; a 
   m.changed_told("ws-1", "aaaa1111", true, false, 1000000L, pk, "k1")
   debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 1, "an answer ends it")
 }
+
+test "managed MCP reserves a digest once per workspace and peer before dispatch" {
+  let m = snap_manager("")
+  let queue : Channel[DigestAsk] = Channel::new(0)
+  for _i in 0..<100 { m.queue_digest(queue, "w", "a", "first") }
+  m.queue_digest(queue, "other", "a", "second")
+  m.queue_digest(queue, "w", "b", "third")
+  for name in ["first", "second", "third"] {
+    match queue.try_recv() {
+      Ok(Some(q)) => debug_assert(q.name == name, "one digest per key, in order")
+      _ => panic("missing digest")
+    }
+  }
+  debug_assert(queue.try_recv() is Err(_), "no repeated work")
+  queue.close()
+  m.queue_digest(queue, "w", "c", "closed")
+  let held = m.peer_inflight.lock()
+  debug_assert(held.length() == 3 && !held.contains(peer_sync_key("w", "c")), "closed queue releases the claim")
+  m.peer_inflight.unlock()
+}

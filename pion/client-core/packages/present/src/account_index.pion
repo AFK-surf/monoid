@@ -49,9 +49,10 @@ pub fn account_share_of(listed : Array[base_codec::Json]) -> AccountShare {
 }
 
 /// Whether a listed copy is left out of the workspace's accounts: its share's host not seen, yet the host is up and its
-/// overview read (`hostUp`: a copy whose host hosts it no more).
+/// overview read (`hostUp`: a copy whose host hosts it no more). A pool's copy is never dropped here.
 pub fn account_dropped(p : base_codec::Json, share : Option[AccountShare], host_up_read : Bool) -> Bool {
-  if cj_string(cj_at(p, "share"), "role") != Some("user") {
+  let sh = cj_at(p, "share")
+  if cj_string(sh, "role") != Some("user") || ps_pooled(sh) {
     return false
   }
   match share {
@@ -62,12 +63,16 @@ pub fn account_dropped(p : base_codec::Json, share : Option[AccountShare], host_
 
 /// The key of the account a listed profile of station `address` is (`workspaceProfiles`' `key`).
 pub fn account_key(p : base_codec::Json, address : String, share : Option[AccountShare]) -> String {
+  let sh = cj_at(p, "share")
+  if ps_pooled(sh) {
+    return "pool:" + cj_string(sh, "id").unwrap_or("")
+  }
   match share {
     Some(i) => {
       let shared = if i.host { i.account } else if i.copies.length() == 1 { Some(i.copies[0]) } else { None }
       match shared {
         Some(a) => a
-        None => "share:" + cj_string(cj_at(p, "share"), "id").unwrap_or("")
+        None => "share:" + cj_string(sh, "id").unwrap_or("")
       }
     }
     None =>

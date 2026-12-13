@@ -37,6 +37,7 @@ export function safeUploadName(id: string, name: string): string {
 /// `#upgradeFrom12`); a database of another version is refused.
 export const SCHEMA_VERSION = 13;
 
+// Keep the commas where SQLite puts them after ADD COLUMN so sqlite_schema.sql matches upgraded databases.
 export const SCHEMA = `
 ${ENROLLMENT_TABLES}
 ${ANNOUNCEMENT_TABLE}
@@ -52,7 +53,7 @@ CREATE TABLE IF NOT EXISTS archive_policy (
   policy TEXT NOT NULL,
   author TEXT NOT NULL,
   summary TEXT NOT NULL
-);
+, ws TEXT);
 CREATE TABLE IF NOT EXISTS archive_verdicts (
   thread INTEGER PRIMARY KEY,
   version INTEGER NOT NULL,
@@ -97,7 +98,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   cwd TEXT,
   original_runtime TEXT,
   conv TEXT
-);
+, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER);
 -- The sessions shown (store.ts LIVE_SESSIONS): what the station's own periodic work goes over; the archived ones only grow.
 CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;
 -- Live sessions by profile (rows.ts LIVE_ON_PROFILE, LIVE_WITNESSES_ON_PROFILES): O(log N) covering seek per profile.
@@ -126,7 +127,7 @@ CREATE TABLE IF NOT EXISTS threads (
   project TEXT,
   project_locked INTEGER NOT NULL DEFAULT 0,
   tags TEXT,
-  default_hidden INTEGER NOT NULL DEFAULT 0,
+  default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER,
   UNIQUE (surface, channel, thread_ts)
 );
 CREATE TABLE IF NOT EXISTS thread_sessions (
@@ -314,7 +315,7 @@ CREATE TABLE IF NOT EXISTS turns (
   about_n INTEGER,
   about_ts TEXT,
   wait_watch INTEGER
-);
+, profile TEXT, person TEXT, thread INTEGER);
 -- A session's turns, by when they started: every list of chats and sessions counts each session's turns and takes its
 -- latest (sessionStats); without it each scanned every turn of every session (some 160 ms a list on a busy station).
 CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_key, started_at);
@@ -460,7 +461,7 @@ CREATE TABLE IF NOT EXISTS usage (
   calls INTEGER NOT NULL DEFAULT 1,
   context INTEGER,
   context_window INTEGER
-);
+, rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS usage_at ON usage (at);
 -- A session's calls (session_usage, accounts.ts lastContexts) read without the rest.
 CREATE INDEX IF NOT EXISTS usage_session ON usage (session, at);
@@ -485,7 +486,7 @@ CREATE TABLE IF NOT EXISTS usage_files (
   session TEXT,
   offset INTEGER NOT NULL,
   model TEXT
-);
+, counter_cutoff INTEGER, counter_anchor TEXT, speed TEXT);
 -- Chats an agent opened for another (chat_create, sessions/opened.ts): the session opened (child) and the one that
 -- opened it (parent), each by its station ('' for this one) and key, with the key the opener gave the call. The station
 -- of either keeps a row: the child's to tell its parent how its turns end, the parent's to know its children by. The
@@ -501,7 +502,7 @@ CREATE TABLE IF NOT EXISTS opened_chats (
   title TEXT,
   link TEXT,
   state TEXT,
-  created_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER,
   PRIMARY KEY (child_station, child)
 );
 CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);
@@ -954,6 +955,26 @@ export const DEFAULT_HIDDEN_ASKED = `CREATE TRIGGER IF NOT EXISTS default_hidden
 WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN
   UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;
 END;`;
+
+/// Keep the last agent post for Pion progress reminders across handovers (silent_progress.pion).
+/// Both engines start recording new posts on upgrade without reading the message history.
+export function addProgressLastPost(db: DatabaseSync): void {
+  const hasObject = db.prepare("SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?");
+  if (hasObject.get("table", "progress_last_post") && hasObject.get("trigger", "progress_last_post_add")) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS progress_last_post (author TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS progress_last_post_add AFTER INSERT ON entries
+WHEN NEW.author_kind='agent' AND NEW.kind='message' BEGIN
+  INSERT INTO progress_last_post(author,at) VALUES(NEW.author,NEW.at)
+  ON CONFLICT(author) DO UPDATE SET at=excluded.at WHERE excluded.at>progress_last_post.at;
+END;`);
+    db.exec("COMMIT");
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
+}
 
 /// add_watch_column: the column watching jobs came with (jobs.watch).
 export function addWatchColumn(db: DatabaseSync): void {

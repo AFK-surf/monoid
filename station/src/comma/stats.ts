@@ -63,14 +63,35 @@ export type Moved = { threads: Set<number>; sessions: Set<string>; whole: boolea
 /// `usage`: that station's spending changed too (its `comma.changed` said so), read of it alone.
 export type MovedSaid = { station?: string; threads?: readonly number[]; sessions?: readonly string[]; usage?: boolean };
 
-/// The chats a chats-only build asks by key, at most: past them it reads every station whole.
+/// The most keys asked of one station. Past that, only this station is read whole.
 export const MOVED_MOST = 64;
+
+function readWhole(m: Moved): void {
+  m.whole = true;
+  m.threads.clear();
+  m.sessions.clear();
+}
+
+/// Keep a station's distinct keys until its next read or notification must cover every chat.
+export function noteMoved(m: Moved, keys?: MovedSaid): void {
+  if (m.whole) return;
+  if (keys?.threads === undefined && keys?.sessions === undefined) return readWhole(m);
+  for (const t of keys.threads ?? []) {
+    if (Number.isSafeInteger(t) && t > 0) m.threads.add(t);
+    if (m.threads.size + m.sessions.size > MOVED_MOST) return readWhole(m);
+  }
+  for (const k of keys.sessions ?? []) {
+    if (typeof k === "string") m.sessions.add(k);
+    if (m.threads.size + m.sessions.size > MOVED_MOST) return readWhole(m);
+  }
+}
 
 /// Whether a build reads 31-day usage (`outflowUsage`) of every station in addition to chats (`outflowChats`). Fast
 /// chat/read nudges only refresh chats so active workspaces do not trigger full 31-day usage scans every second across
 /// all peers. `moved`: only these stations (`""`: this one), each only the chats that moved unless `whole`.
-/// `usageOf`: the usage of these stations too (read with no chats of them unless `moved` names them, or is none).
-export type ReadOptions = { usage?: boolean; moved?: ReadonlyMap<string, Moved>; usageOf?: ReadonlySet<string> };
+/// `usageOf`: the usage of these stations too (read with no chats of them unless `moved` names them, or is none),
+/// from `usageFrom` (default `from`) while chats keep `from`.
+export type ReadOptions = { usage?: boolean; moved?: ReadonlyMap<string, Moved>; usageOf?: ReadonlySet<string>; usageFrom?: number };
 
 /// What a build reads: this station's rows, and those of each other station of the workspace that answered
 /// (`unread`, the ids of those that did not: their rows stay as they were).
@@ -116,6 +137,10 @@ function statusOf(chat: Json): string {
 /// noon gave that day's afternoon alone and wrote it over the whole day's rows.
 export const buildFrom = (now: number): number => Math.floor((now - BUILD_DAYS * DAY_MS) / DAY_MS) * DAY_MS;
 
+/// Where a spending-only refresh reads usage from: yesterday's UTC midnight (two UTC days), keeping older days for the
+/// hourly whole build (`buildFrom`) while avoiding 31-day scans on every minute's spend.
+export const recentUsageFrom = (now: number): number => Math.floor(now / DAY_MS) * DAY_MS - DAY_MS;
+
 const BUILD_ROW_YIELD = 2_000;
 const LOOKUP_BATCH = 500;
 const KNOWN_CACHE_FLOOR = 100_000;
@@ -155,7 +180,7 @@ function addStatsUsageRow(
 ): void {
   if (typeof r?.day !== "string" || typeof r?.session !== "string" || r.day < fromDay) return;
   const row = {
-    day: r.day, session: r.session, thread: r.thread ?? null, person: who(people[r.person], r.person ?? null), personRef: r.person ?? null,
+    day: r.day, session: r.session, thread: r.thread ?? null, person: who(typeof r.person === "string" && Object.hasOwn(people, r.person) ? people[r.person] : null, r.person ?? null), personRef: r.person ?? null,
     account: r.account ?? null, runtime: r.runtime, model: r.model ?? null, calls: r.calls, input: r.input, cacheRead: r.cacheRead,
     cacheWrite: r.cacheWrite, output: r.output, cost: r.cost ?? null, fast: r.fast === true, ...station,
   };
@@ -847,9 +872,7 @@ export class CommaStats {
     if (moved.usage === true) this.#spent.add(at);
     let m = this.#moved.get(at);
     if (m === undefined) { m = { threads: new Set(), sessions: new Set(), whole: false }; this.#moved.set(at, m); }
-    if (moved.threads === undefined && moved.sessions === undefined) { m.whole = true; return; }
-    for (const t of moved.threads ?? []) if (Number.isSafeInteger(t) && t > 0) m.threads.add(t);
-    for (const k of moved.sessions ?? []) if (typeof k === "string") m.sessions.add(k);
+    noteMoved(m, moved);
   }
 
   /// What moved since it was last taken, now taken.
@@ -908,9 +931,7 @@ export class CommaStats {
     }
     const now = wall.now();
     const from = buildFrom(now);
-    // A chats-only build reads only what moved (outflow.ts `ChatKeys`) while that is known and few, and the spending of
-    // the stations said to have spent; a build with usage, one after a change said without what moved, or past
-    // MOVED_MOST reads every station's chats whole.
+    // Unknown changes and full usage builds cover all stations. Otherwise each station has its own key limit.
     const taken = this.#takeMoved();
     let moved: Map<string, Moved> | undefined;
     const usageOf = includeUsage || taken.spent.size === 0 ? undefined : taken.spent;
@@ -919,13 +940,16 @@ export class CommaStats {
       // nothing is built. One never noted (a retry, `rebuildIfUnread`) is read whole.
       const by = new Map([...taken.by].filter(([, m]) => m.whole || m.threads.size + m.sessions.size > 0));
       if (by.size === 0 && usageOf === undefined) return;
-      let count = 0;
-      for (const m of by.values()) count += m.threads.size + m.sessions.size;
-      if (count <= MOVED_MOST) moved = by;
+      moved = by;
     }
-    this.#building = this.#read(from, now, { usage: includeUsage, ...(moved === undefined ? {} : { moved }), ...(usageOf === undefined ? {} : { usageOf }) })
+    const usageFrom = !includeUsage && usageOf !== undefined ? recentUsageFrom(now) : from;
+    this.#building = this.#read(from, now, {
+      usage: includeUsage,
+      ...(moved === undefined ? {} : { moved }),
+      ...(usageOf === undefined ? {} : { usageOf, usageFrom }),
+    })
       .then(async ({ stations, unread, valid }) => {
-        await this.#applyBuild(stations, unread, from, valid, includeUsage, moved);
+        await this.#applyBuild(stations, unread, usageFrom, valid, includeUsage, moved);
         if (this.#closed || (valid !== undefined && !valid())) return;
         // A station not read this time is read again: what moved of it, or all of it after a build of every station's
         // chats; its spending, when that was what was read of it.

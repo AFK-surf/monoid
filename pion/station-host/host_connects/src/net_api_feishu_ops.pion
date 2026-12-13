@@ -727,7 +727,7 @@ pub fn feishu_working_update(
   }
 }
 
-/// Finalizes a Feishu working status card: `PUT`/`PATCH` Done when the agent spoke, otherwise `DELETE` with Done fallback.
+/// Finalizes a Feishu working status card: always `PUT`/`PATCH` Done, never `DELETE` / recall (FB-145).
 pub fn feishu_working_finish(
   w : World,
   data : String,
@@ -737,19 +737,11 @@ pub fn feishu_working_finish(
   card_id : String,
   msg_id : String,
   next_seq : Int,
-  spoke : Bool,
   done_summary : String,
   done_body : String,
 ) -> Unit {
   if card_id == "" && msg_id == "" { return }
-  let recalled = if !spoke && msg_id != "" {
-    feishu_api_call(w, data, connect_id, want_ws, home_ws, "DELETE /open-apis/im/v1/messages/" + group_url_encode(msg_id), base_codec::json_null()).is_ok()
-  } else {
-    false
-  }
-  if !recalled {
-    feishu_working_update(w, data, connect_id, want_ws, home_ws, card_id, msg_id, next_seq, done_body, summary_text=done_summary)
-  }
+  feishu_working_update(w, data, connect_id, want_ws, home_ws, card_id, msg_id, next_seq, done_body, summary_text=done_summary)
 }
 
 let FEISHU_INBOUND_PARENTS : Mutex[Map[String, String]] = Mutex::new(Map::new())

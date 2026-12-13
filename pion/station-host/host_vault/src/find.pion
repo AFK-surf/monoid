@@ -387,31 +387,25 @@ fn admitted_box_devices(
   let admitted : Map[String, Bool] = Map::new()
   if allowed_devices.length() == 0 { return admitted }
   let lv = station_vault::lock_view_of(st)
-  let check_rows = fn(rows : Array[Map[String, base_codec::Json]]) -> Unit {
-    for r in rows {
-      let dev = row_text(r, "device")
-      if !allowed_devices.contains(dev) { continue }
-      let body = match base_codec::json_parse(row_text(r, "body")) { Ok(j) => j; Err(_) => continue }
-      if field(body, "ws") != ws || field(body, "device") != dev { continue }
-      let form_body = station_rules_bridge::base_to_form(body)
-      if !station_vault::cert_ok_for_lock(st, form_body) { continue }
-      let sig_key = match base_codec::json_get(body, "sig") { Some(s) => field(s, "key"); None => "" }
-      let signers = vault::signers_of(lv, sig_key)
-      for si in 0..<signers.length() {
-        if signers[si].0 == owner_sub && signers[si].1 == dev {
-          admitted.set(dev, true)
-          break
-        }
+  let rows = match db.all("SELECT device, body FROM vault_box_signers WHERE ws=? ORDER BY device, signer", [text(ws)]) {
+    Ok(rs) => rs
+    Err(_) => return admitted
+  }
+  for r in rows {
+    let dev = row_text(r, "device")
+    if !allowed_devices.contains(dev) { continue }
+    let body = match base_codec::json_parse(row_text(r, "body")) { Ok(j) => j; Err(_) => continue }
+    if field(body, "ws") != ws || field(body, "device") != dev { continue }
+    let form_body = station_rules_bridge::base_to_form(body)
+    if !station_vault::cert_ok_for_lock(st, form_body) { continue }
+    let sig_key = match base_codec::json_get(body, "sig") { Some(s) => field(s, "key"); None => "" }
+    let signers = vault::signers_of(lv, sig_key)
+    for si in 0..<signers.length() {
+      if signers[si].0 == owner_sub && signers[si].1 == dev {
+        admitted.set(dev, true)
+        break
       }
     }
-  }
-  match db.all("SELECT device, body FROM vault_box_signers WHERE ws=? ORDER BY device, signer", [text(ws)]) {
-    Ok(rs) => check_rows(rs)
-    Err(_) => ()
-  }
-  match db.all("SELECT device, body FROM vault_boxes WHERE ws=? ORDER BY device", [text(ws)]) {
-    Ok(rs) => check_rows(rs)
-    Err(_) => ()
   }
   admitted
 }
@@ -424,8 +418,7 @@ fn choose_owner_vault(
   sub : String,
   allowed_devices : Array[String],
 ) -> Result[String, GrantError] {
-  let has_boxes = db.has_schema("table", "vault_boxes").unwrap_or(false) ||
-  db.has_schema("table", "vault_box_signers").unwrap_or(false)
+  let has_boxes = db.has_schema("table", "vault_box_signers").unwrap_or(false)
   let admitted = if has_boxes { admitted_box_devices(db, st.ws, st, sub, allowed_devices) } else { Map::new() }
   if has_boxes && admitted.length() == 0 {
     return Ok("")

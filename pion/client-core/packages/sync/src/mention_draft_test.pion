@@ -310,3 +310,26 @@ test "mention_draft: board draft encoding:1 and visible<4000 serialized>4000 ref
     Err(why) => md_must(false, "stripped record should still parse: " + why)
   }
 }
+
+test "mention_draft: boardDrafts expands known legacy marks without writing the records" {
+  let core = bp_core(effect::Runtime::new(), CarryStation::new())
+  let url = "https://app.still.fail/w/" + XS_B + "/s/sb1/chats/old-b"
+  let station = OPS_WS + "/st1"
+  let draft = fn(id : String, title : String, extra : String) {
+    "{\"id\":\"" + id + "\",\"title\":\"" + title + "\",\"station\":\"" + station + "\",\"stationName\":\"\"" + extra + "}"
+  }
+  let unknown = draft("d2", "@[NoSuch]", "")
+  let encoded = draft("d3", "@[Deploy]", ",\"encoding\":1")
+  let raw = draft("d1", "检查 @[Deploy]", "")
+  let put = bp_call(core, 1, "board.drafts", "{\"workspace\":\"" + OPS_WS + "\",\"drafts\":[" + raw + "," + unknown + "," + encoded + "]}")
+  md_must(put.contains("\"ok\":true"), put)
+  let kept = bp_pref(core, "boardDrafts")
+  let topic_fields = "\"scope\":\"" + OPS_WS + "\""
+  md_must(sr_sub(core, 2, "boardDrafts", topic_fields).contains(raw), "missing legacy card")
+  core.take_device_touched()
+  core.refs_keep([("Deploy", url)], into=Some(OPS_WS))
+  md_must(core.take_device_touched().contains("boardDrafts"), "refs did not refresh the board")
+  let shown = sr_sub(core, 3, "boardDrafts", topic_fields)
+  md_must(shown.contains(draft("d1", "检查 [Deploy](" + url + ")", ",\"encoding\":1")) && shown.contains(unknown) && shown.contains(encoded), shown)
+  md_must(kept.contains("检查 @[Deploy]") && bp_pref(core, "boardDrafts") == kept, "board projection changed storage")
+}

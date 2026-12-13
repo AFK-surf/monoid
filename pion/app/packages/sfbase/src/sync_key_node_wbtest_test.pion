@@ -29,6 +29,47 @@ fn sync_key_said(t : ui::Tester, words : String) -> Bool {
 }
 
 ///|
+test "sync key node: a parked page waits to read sync state until it wakes" {
+  for pair in [(false, false), (false, true), (true, false), (true, true)] {
+    let (along, finished) = pair
+    let visible = signals::signal(true)
+    let syncing = signals::signal(Some("正在同步 · 还剩 3 个对话"))
+    let reads = signals::ref_new(0)
+    let t = ui::Tester::new(fn(_) { }, w=200.0, h=100.0)
+    ui::set_view_app(fn(root) {
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      root.each(fn() { if visible.get() { [1] } else { [] } }, fn(k) { k }, fn(page, _) {
+        page.row(.Is(true)) |> ignore
+        sync_key_node(page, tips, 34.0, 20.0, fn() {
+          reads.v += 1
+          syncing.get()
+        }, along_row=along)
+      }, at_once=true, keeps=fn() { [1] })
+    })
+    t.draw()
+    t.run_for(sf::later_ms / 2.0)
+    if reads.v == 0 || t.query(.Status) is Some(_) { panic("expected the sync mark to be waiting") }
+    visible.set(false)
+    t.draw()
+    let before = reads.v
+    let current = "正在同步 · 还剩 1 个对话"
+    syncing.set(if finished { Option::None } else { Some(current) })
+    t.run_for(sf::later_ms)
+    if reads.v != before { panic("extra sync reads while parked: \{reads.v - before} (along=\{along}, finished=\{finished})") }
+    visible.set(true)
+    t.draw()
+    if sync_key_said(t, "正在同步 · 还剩 3 个对话") { panic("the old sync status flashed on wake") }
+    if finished && t.query(.Status) is Some(_) { panic("a completed sync appeared on the first frame") }
+    t.run_for(motion::presence_in_ms)
+    if finished {
+      if t.query(.Status) is Some(_) { panic("a completed sync reappeared on wake") }
+    } else if !sync_key_said(t, current) {
+      panic("the sync mark did not show the current status on wake")
+    }
+  }
+}
+
+///|
 test "sync key node: a moment's catching up shows nothing; once it has gone on, it turns; all here, it ticks, stands, then goes" {
   let syncing = signals::signal(Some("正在同步 · 还剩 3 个对话"))
   let t = sync_key_tester(syncing)

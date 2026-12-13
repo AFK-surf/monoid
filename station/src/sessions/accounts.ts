@@ -5,14 +5,14 @@ import { ultrafastModel, type ModelSpeed } from "../../../client/core-ts/src/mod
 // allowances: `setHealth`); which ran into their allowance lately is kept here.
 import type { Clock } from "effect";
 import { log } from "../ops/log.ts";
-import { tr, type Lang, stationLang } from "../ops/i18n.ts";
-import { code, type NoticeCode, render } from "../ops/notice-code.ts";
+import { Said, tr, type Lang, stationLang } from "../ops/i18n.ts";
+import { CodedRefusal, code, type NoticeCode, render } from "../ops/notice-code.ts";
 import { CONTEXT_RUNTIMES, checkContext } from "./context-cap.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
-import { type HubConfig, noProfileHere, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
+import { type HubConfig, noProfileHere, noProfileHereCode, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
-import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, roomToMove, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
+import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, lastSeat, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, roomToMove, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
 import { accountRestricted, isCreditFailure, type RuntimeKind } from "../agents/runtime.ts";
 import { accessKind, billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
@@ -54,7 +54,18 @@ export type SessionChange = { runtime?: string; profile?: string | null; profile
 /// A profile as a session's runtime starts on it, with its spelling of the session's model.
 export type RunOn = Profile & { spelling(model: string): string | null };
 
-/// Thrown when every available subscription account is at its configured active-session concurrency cap.
+/// Choosing a profile without an explicit model must keep the same default. ACP ids are literal.
+function keepsDefaultModel(runtime: RuntimeKind, a: Profile, b: Profile): boolean {
+  const left = a.model ?? null;
+  const right = b.model ?? null;
+  return left === right || (runtime !== "acp" && left !== null && right !== null && sameModel(left, right));
+}
+
+/// A conversation waits for the account that owns its context. A new chat waits only when no account can take it.
+export const capChoiceNotice = (key: string | undefined) =>
+  key === "station.notice.accountCapChoice" || key === "station.notice.accountCapProtectionChoice";
+
+type CapWait = { account: string; choice: boolean; notified: boolean };
 export class AccountCapError extends Error {
   readonly sessionCap = true;
   readonly profile: string;
@@ -62,8 +73,9 @@ export class AccountCapError extends Error {
   readonly active: number;
   readonly cap: number;
   readonly protection: boolean;
+  readonly wait?: CapWait;
 
-  constructor(profile: string, profileId: string, active: number, cap: number, protection = false) {
+  constructor(profile: string, profileId: string, active: number, cap: number, protection = false, wait?: CapWait) {
     super(`account ${profile} reached concurrency cap (${active}/${cap})`);
     this.name = "AccountCapError";
     this.profile = profile;
@@ -71,6 +83,7 @@ export class AccountCapError extends Error {
     this.active = active;
     this.cap = cap;
     this.protection = protection;
+    this.wait = wait;
   }
 }
 
@@ -338,6 +351,46 @@ export class Accounts {
     return this.deps.config().profiles.find((p) => p.id === id)?.runtimes.includes("agy") === true || windowsOf(quota).some((w) => w?.scope === "gemini" || w?.scope === "3p");
   }
 
+  /// For one synchronous decision enumeration only. Keep raw reads local to it: the login may change
+  /// asynchronously, and even a second request for the same profile advances the cooldown clock.
+  healthReader(): (id: string) => ProfileHealth {
+    const raw = new Map<string, ProfileHealth>();
+    const read = (id: string) => {
+      let h = raw.get(id);
+      if (!h) {
+        h = this.health(id);
+        raw.set(id, h);
+      }
+      return h;
+    };
+    // A non-numeric checkedAt never wins a comparison, but stays put if it was the starting
+    // success (the profile's own, otherwise the first in config order).
+    const first = new Map<string, ProfileHealth["quota"]>();
+    const latest = new Map<string, ProfileHealth["quota"]>();
+    let indexed = false;
+    return (id) => {
+      const health = { ...read(id) };
+      const key = this.accountKey(id, health);
+      if (key.startsWith("account:") && health.quota?.state !== "blocked") {
+        if (!indexed) {
+          for (const p of this.deps.config().profiles) {
+            const h = read(p.id);
+            if (h.quota?.state !== "ok") continue;
+            const account = this.accountKey(p.id, h);
+            if (!first.has(account)) first.set(account, h.quota);
+            const at = Number(h.quota.checkedAt ?? 0);
+            if (!Number.isNaN(at) && (!latest.has(account) || at > Number(latest.get(account)!.checkedAt ?? 0))) latest.set(account, h.quota);
+          }
+          indexed = true;
+        }
+        if (health.quota?.state !== "ok" && first.has(key)) health.quota = first.get(key);
+        const best = latest.get(key);
+        if (best && Number(best.checkedAt ?? 0) > Number(health.quota?.checkedAt ?? 0)) health.quota = best;
+      }
+      return this.applyCooldowns(health, key);
+    };
+  }
+
   healthOf(id: string): ProfileHealth {
     const health: ProfileHealth = { ...this.health(id) };
     const key = this.accountKey(id, health);
@@ -351,6 +404,10 @@ export class Accounts {
         if (health.quota?.state !== "ok" || Number(candidate.quota.checkedAt ?? 0) > Number(health.quota.checkedAt ?? 0)) health.quota = candidate.quota;
       }
     }
+    return this.applyCooldowns(health, key);
+  }
+
+  private applyCooldowns(health: ProfileHealth, key: string): ProfileHealth {
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const at = this.spent.get(key);
     if (at !== undefined) {
@@ -562,6 +619,12 @@ export class Accounts {
     return this.addRemoteActive(this.countByAccount(list));
   }
 
+  /// Count aliases, peers and earlier waiters for the same account, excluding our own reservation.
+  underCap(profile: Profile, key: string, ahead = 0): boolean {
+    const active = this.activeMap(key).get(this.accountKey(profile.id)) ?? 0;
+    return !isSessionCapped(profile, this.accountMaxSessions(profile.id), active + ahead);
+  }
+
   /// Whether session `key`, moved off its account, has room on profile `p` for `model` (pool.ts `roomToMove`), the
   /// sessions with a process there counted (`load`: `loadMap(key)`). One billed per use always has.
   private roomOn(p: Profile, model: string | null | undefined, load: Map<string, number>): boolean {
@@ -569,9 +632,10 @@ export class Accounts {
     return roomToMove(this.healthFor(p.id, model).quota, load.get(this.accountKey(p.id)) ?? 0, this.deps.clock.currentTimeMillisUnsafe());
   }
 
-  /// Chooses the profile a session runs on (pool.ts); `except`: the session it is chosen for, whose own process is not
-  /// counted.
-  pick(candidates: Profile[], model: string | null | undefined, strict: boolean, except?: string, excludeCapped?: ReadonlySet<string>): Profile {
+  /// An existing session excludes its own process from the count. Only a new chat leaves the last seat free.
+  pick(candidates: Profile[], model: string | null | undefined, strict: boolean, forSession?: string | { newChat: RuntimeKind }, excludeCapped?: ReadonlySet<string>): Profile {
+    const except = typeof forSession === "string" ? forSession : undefined;
+    const runtime = typeof forSession === "object" ? forSession.newChat : undefined;
     const load = this.loadMap(except);
     const active = this.activeMap(except);
     const profile = pickProfile(
@@ -579,6 +643,9 @@ export class Accounts {
       model,
       {
         health: (id) => this.healthFor(id, model),
+        preferSpare: runtime ? (p, first) => p.runtimes.includes(runtime) && !this.sameAccount(p.id, first.id) &&
+          (!!model || keepsDefaultModel(runtime, first, p)) && !this.toolsOutOf(p.id, runtime) &&
+          !this.liveCheckOmitsModel(p, runtime, model ?? first.model) : undefined,
         load: (id) => load.get(this.accountKey(id)) ?? 0,
         active: (id) => {
           const base = active.get(this.accountKey(id)) ?? 0;
@@ -598,6 +665,40 @@ export class Accounts {
     return profile;
   }
 
+  /// The same model on a different subscription of this runtime, within the chat's allowed set. Check this again
+  /// at the press, and after waiting for a remote grant. Never use the legacy unlisted-model fallback for a move.
+  capAlternatives(row: SessionRow): Profile[] {
+    const runtime = runtimeNamed(row.runtime);
+    if (!runtime || row.profilePinned || this.deps.config().disabledRuntimes.includes(runtime)) return [];
+    const current = this.profile(row.profile);
+    if (!current || !this.allows(row.key, current) || !this.can(row.profile, row.model) || billedPerUse(current)) return [];
+    const model = row.model ?? current.model;
+    const now = this.deps.clock.currentTimeMillisUnsafe();
+    const active = this.activeMap(row.key);
+    const load = this.loadMap(row.key);
+    return this.others(row).filter((p) => {
+      if (billedPerUse(p) || this.sameAccount(row.profile, p.id) || this.toolsOutOf(p.id, runtime) ||
+          (row.profiles?.length && !row.profiles.includes(p.id)) || !serves(p, model) || this.liveCheckOmitsModel(p, runtime, model) ||
+          (row.model === null && !keepsDefaultModel(runtime, current, p))) return false;
+      const health = this.healthFor(p.id, model);
+      return !health.hostUnreachable && !quotaUnavailable(health) && usable(health, now) &&
+        !urgency(health.quota, now).crowded && hasHeadroom(health.quota, now) && this.roomOn(p, model, load) &&
+        !isSessionCapped(p, this.accountMaxSessions(p.id), active.get(this.accountKey(p.id)) ?? 0);
+    });
+  }
+
+  waitingOn(row: SessionRow, active: number, cap: number, protection: boolean): AccountCapError {
+    const store = this.deps.store;
+    const last = store.latestTurnWithProfile(row.key);
+    const notified = last?.profile === row.profile && last.summary.detail === "other: session_cap" &&
+      last.summary.outcome === "failed" && last.summary.about != null;
+    const about = notified ? last.summary.about : null;
+    const choice = about ? capChoiceNotice(store.getEntry(about.thread, about.seq)?.noticeCode?.key) : this.capAlternatives(row).length > 0;
+    return new AccountCapError(this.profile(row.profile)?.name ?? row.profile, row.profile, active, cap, protection, {
+      account: this.accountKey(row.profile), choice, notified,
+    });
+  }
+
   /// Whether session `key` may run on `profile` (its workspace's).
   allows(key: string, profile: Profile): boolean {
     return profile.enabled !== false && (this.deps.allows?.(key, profile) ?? true);
@@ -614,9 +715,9 @@ export class Accounts {
   /// not answer now (`hostUnreachable`), which it waits for there. A move is told (`moved`, said in its chat) unless
   /// `quiet`: a change by hand says its own. `across` (before a turn): none of its runtime's able to run it now, it
   /// goes on on another runtime's that runs its model and can, as `spend` moves it when a turn ran into the allowance
-  /// (`takeAcross`), rather than first running a turn into a limit it knows of. `forceCap`: bypasses account
-  /// concurrency caps after the user explicitly starts a queued chat.
-  runOn(key: string, holding = false, quiet = false, across = false, forceCap = false, excludeCapped?: ReadonlySet<string>): RunOn {
+  /// (`takeAcross`), rather than first running a turn into a limit it knows of. A retry on a choice authorizes
+  /// only its named profile. A legacy retry may be for a different account (e.g. failover after a rate limit).
+  runOn(key: string, holding = false, quiet = false, across = false, admission: boolean | string = false, excludeCapped?: ReadonlySet<string>): RunOn {
     const { store } = this.deps;
     const row = store.getSession(key);
     if (!row) throw new Error(`unknown session ${key}`);
@@ -626,18 +727,19 @@ export class Accounts {
     if (config.disabledRuntimes.includes(runtime)) throw new Error(tr(stationLang(), "station.runtime.disabled", { runtime: runtimeTitle(runtime) }));
     const all = config.profiles.filter((p) => p.runtimes.includes(runtime));
     const workspaceCandidates = all.filter((p) => this.allows(key, p));
+    const forceCap = admission === true || admission === row.profile;
     // Left to the station, none of its runtime's able to run its model now: one of another runtime's that can.
     const elsewhere = (kept: string[] | null, onlyPaid = false, avoidCrowdedCapped = false, maxApiPriority?: number): RunOn | null => {
       if (!across || row.profilePinned || kept !== null || row.model === null) return null;
-      const next = this.takeAcross(key, row, null, "session taken on by another runtime's profile", quiet, onlyPaid, forceCap, avoidCrowdedCapped, excludeCapped, undefined, maxApiPriority);
+      const next = this.takeAcross(key, row, null, "session taken on by another runtime's profile", quiet, onlyPaid, admission === true, avoidCrowdedCapped, excludeCapped, undefined, maxApiPriority);
       return next ? withSpelling(next) : null;
     };
     if (workspaceCandidates.length === 0) {
       const moved = elsewhere(null);
       if (moved) return moved;
+      if (all.length === 0) throw new Said(code("station.refused.profile.noneForRuntime", { runtime: runtimeTitle(runtime) }));
+      throw new Said(noProfileHereCode(runtime, all));
     }
-    // Profiles there are, none of them for its workspace: said so, for people to allow one.
-    if (workspaceCandidates.length === 0 && all.length > 0) throw new Error(noProfileHere(stationLang(), runtime, all));
     const [pooled, keptProfiles] = this.poolFor(row, workspaceCandidates);
     if (row.speed === "ultrafast" && (pooled.length === 0 || (row.profilePinned && !pooled.some((p) => p.id === row.profile)))) {
       throw new Error(tr(stationLang(), "station.speed.ultrafast_unavailable"));
@@ -684,11 +786,10 @@ export class Accounts {
     if (!candidates.some(fits)) {
       const moved = elsewhere(keptProfiles);
       if (moved) return moved;
-      throw new Error(
-        row.model !== null
-          ? tr(stationLang(), "station.session.noProfileForModel", { model: row.model, runtime: runtimeTitle(runtime) })
-          : `no profile has any model enabled for ${runtimeTitle(runtime)}; enable a model on a profile first`,
-      );
+      if (row.model === null) {
+        throw new CodedRefusal(`no profile has any model enabled for ${runtimeTitle(runtime)}; enable a model on a profile first`, { errorCode: code("station.refused.profile.noModelEnabled", { runtime: runtimeTitle(runtime) }) });
+      }
+      throw new Error(tr(stationLang(), "station.session.noProfileForModel", { model: row.model, runtime: runtimeTitle(runtime) }));
     }
     const keeps = current && this.can(current.id, row.model) && fits(current);
     let among = candidates;
@@ -696,7 +797,18 @@ export class Accounts {
     let why = current ? "its own cannot run it" : "its own is not one it may run on";
     if (current && keeps) {
       const paid = (p: Profile) => !billedPerUse(p);
-      if (!forceCap && !holding && capped(current)) {
+      // A retry or reply to a queued chat authorizes its own account alone. Keep a previously warmed first
+      // input eligible for the same soft preference as a chat just made.
+      if (forceCap && paid(current)) return withSpelling(current);
+      // A terminal conversation can have no station turns. Only reconsider an existing id we opened here.
+      const spare = !forceCap && !holding && !admitted && !row.cwd && lastSeat(capOf(current), activeOf(current)) && !store.hasTurns(key) &&
+          (!row.runtimeSessionId || store.ranOn(key, row.runtimeSessionId) === current.id)
+        ? this.capAlternatives(row).filter((p) => !capped(p) && !lastSeat(capOf(p), activeOf(p))) : [];
+      if (spare.length > 0) {
+        among = spare;
+        why = "leaving the last slot for a returning chat";
+      } else if (!forceCap && !holding && capped(current)) {
+        if (store.hasRunInContext(row)) throw this.waitingOn(row, activeOf(current), capOf(current) ?? 1, this.accountInProtection(current.id));
         const uncappedPaid = candidates.filter((p) => p.id !== current.id && fits(p) && this.can(p.id, row.model) && paid(p) && !capped(p));
         if (uncappedPaid.length > 0) {
           among = uncappedPaid;
@@ -790,7 +902,7 @@ export class Accounts {
           if (current && fits(current) && signsIn(this.healthOf(current.id))) return withSpelling(current);
         }
       }
-      if (best === 2 && !row.profilePinned && !forceCap) {
+      if (best === 2 && !row.profilePinned && admission !== true) {
         const usablePaid = among.filter((p) => !billedPerUse(p));
         if (usablePaid.length > 0 && usablePaid.every(capped)) {
           const moved = elsewhere(keptProfiles, true);
@@ -800,7 +912,6 @@ export class Accounts {
         }
       }
     }
-    if (candidates.length === 0) throw new Error(`session ${key}: no profile runs ${row.runtime}`);
     const next = this.pick(among, row.model, false, key, excludeCapped);
     const keptNow = this.keptPool(row, keptProfiles);
     if (next.id !== row.profile || keptNow !== (row.profiles ?? null)) {
@@ -1363,7 +1474,8 @@ export class Accounts {
       const candidates = all.filter((p) => this.allows(key, p));
       if (candidates.length === 0) throw new Error(noProfileHere(lang, target, all));
       if (!candidates.some((p) => serves(p, model))) {
-        throw new Error(model !== null ? t("station.session.noProfileForModel", { model, runtime: runtimeTitle(target) }) : `no profile has any model enabled for ${runtimeTitle(target)}`);
+        if (model === null) throw new CodedRefusal(`no profile has any model enabled for ${runtimeTitle(target)}`, { errorCode: code("station.refused.profile.noModelEnabled", { runtime: runtimeTitle(target) }) });
+        throw new Error(t("station.session.noProfileForModel", { model, runtime: runtimeTitle(target) }));
       }
       const pick = (pool: Profile[]) => {
         if (target !== "codex" || change.speed !== "ultrafast") return this.pick(pool, model, true, key);

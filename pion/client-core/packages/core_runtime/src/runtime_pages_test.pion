@@ -79,11 +79,12 @@ fn rp_held(h : Harness, entries : Array[(Int, String)], letters : Array[(Int, St
     if stmt == "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n" {
       return Some(range(entries))
     }
-    if stmt.starts_with("SELECT n, json FROM entry") && stmt.contains("n BETWEEN 1 AND ? AND (json_array_length") {
-      let to = sql::col_int(p, 2)
+    if stmt.starts_with("SELECT n, json FROM entry") && stmt.contains("n BETWEEN ? AND ? AND (json_array_length") {
+      let low = sql::col_int(p, 2)
+      let to = sql::col_int(p, 3)
       let out : Array[base_codec::Json] = []
       for x in entries {
-        if x.0 >= 1 && x.0 <= to && (x.1.contains("://") || x.1.contains("\"attachments\"") || x.1.contains("\"edit\"")) {
+        if x.0 >= low && x.0 <= to && (x.1.contains("://") || x.1.contains("\"attachments\"") || x.1.contains("\"edit\"")) {
           out.push(base_codec::json_arr([base_codec::json_int(x.0), base_codec::json_str(x.1)]))
         }
       }
@@ -107,6 +108,13 @@ fn rp_held(h : Harness, entries : Array[(Int, String)], letters : Array[(Int, St
     if stmt == "SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n" {
       return Some(range(letters))
     }
+    if stmt == "SELECT count(*), (SELECT min(n) FROM entry WHERE station = ?1 AND thread = ?2), (SELECT max(n) FROM entry WHERE station = ?1 AND thread = ?2) FROM entry WHERE station = ?1 AND thread = ?2 HAVING count(*) > 0" {
+      let len = entries.length()
+      if len == 0 { return Some([]) }
+      let lo = base_codec::json_int(entries[0].0)
+      let hi = base_codec::json_int(entries[len - 1].0)
+      return Some([base_codec::json_arr([base_codec::json_int(len), lo, hi])])
+    }
     if stmt == "SELECT count(*), coalesce(max(n), 0) FROM entry WHERE station = ? AND thread = ?" {
       return Some(span(entries))
     }
@@ -117,7 +125,7 @@ fn rp_held(h : Harness, entries : Array[(Int, String)], letters : Array[(Int, St
       let up_to = sql::col_int(p, 2)
       let out : Array[base_codec::Json] = []
       for x in entries {
-        if x.0 <= up_to {
+        if x.0 >= sql::col_int(p, 3) && x.0 <= up_to {
           match base_codec::json_parse(x.1) {
             base_codec::JsonParseResult::Ok(v) =>
             if present::cj_text(v, "kind") == Some("message") && present::cj_text(v, "authorKind") == Some("person") {
@@ -189,9 +197,11 @@ fn rp_show_pages(h : Harness, entries : Array[(Int, String)], letters : Array[(I
   answer_workspace(h, IT_WS1, [IT_ST1])
   let station = IT_WS1 + "/" + IT_ST1
   sess.station_online.set(station, true)
-  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+  let last = base_codec::json_int(3)
+  h.canned.set("SELECT last FROM thread WHERE station = ? AND id = ?", [base_codec::json_arr([last])])
+  h.canned.set(store::sql_thread_one(), [
     base_codec::json_arr([
-      base_codec::json_int(42), base_codec::json_int(3), base_codec::json_int(3), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(42), last, base_codec::json_int(3), base_codec::json_int(0), base_codec::json_int(1),
       base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Lead\",\"lettersLast\":1,\"sessions\":[{\"session\":\"k1\"}]}"),
     ]),
   ])
@@ -203,6 +213,18 @@ fn rp_show_pages(h : Harness, entries : Array[(Int, String)], letters : Array[(I
   send(h, sess, "{\"id\":63,\"subscribe\":{\"topic\":\"imageNear\"," + at + ",\"path\":\"/tmp/shot.png\"}}")
   let _ = drain_and_emit(sess)
   (sess, station)
+}
+
+test "runtime: entry gap outline uses the thread last even when it leads the held maximum" {
+  let h = Harness::new()
+  let entries = [
+    (1, "{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"one\",\"at\":1790000000000}"),
+    (2, "{\"n\":2,\"kind\":\"message\",\"thread\":42,\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"two\",\"at\":1790000001000}"),
+  ]
+  let _ = rp_show_pages(h, entries, [])
+  let said = emitted_text()
+  rp_must(h.ran.contains("SELECT last FROM thread WHERE station = ? AND id = ?"), "read the thread last")
+  rp_must(said.contains("\"id\":60,\"value\":{\"days\":[") && said.contains("\"held\":2,\"of\":3,\"whole\":false"), "summary ahead: " + said)
 }
 
 test "runtime: page dependencies coalesce under load and wake for a write inside the last page" {
@@ -289,7 +311,17 @@ test "runtime: a chat's outline, letters, things and images near one, of all it 
   for id in 60..=63 { rp_must(emitted("\"id\":" + id.to_string() + ",") == 0, "no unrelated output") }
   // more of it read: told again
   pion_rt_test_emitted_clear()
-  entries.push((4, "{\"n\":4,\"kind\":\"message\",\"thread\":42,\"ts\":\"4\",\"authorKind\":\"person\",\"author\":\"bo@example.com\",\"text\":\"ok\",\"at\":1790000004000}"))
+  // Let the same SQL write update both the held rows and the entry generation.
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt != "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)" { return None }
+    rp_must(sql::col_text(p, 0) == station && sql::col_int(p, 1) == 42, "right chat")
+    entries.push((sql::col_int(p, 2), sql::col_text(p, 3)))
+    Some([base_codec::json_null()])
+  })
+  let fourth = (4, "{\"n\":4,\"kind\":\"message\",\"thread\":42,\"ts\":\"4\",\"authorKind\":\"person\",\"author\":\"bo@example.com\",\"text\":\"ok\",\"at\":1790000004000}")
+  let before = sess.core.db.table_generation("entry")
+  rp_must(store::log_put(sess.core.db, "entry", station, 42, [fourth]) is sql::SqlResult::Ok(_), "put fourth entry")
+  rp_must(sess.core.db.table_generation("entry") > before && entries.length() == 4 && entries[3] == fourth, "fourth entry committed")
   sess.core.outbox.tell(sync::CoreEvent::EntryAdded(station, 42, store::Entry::of_json(4, base_codec::json_obj([])), None))
   let _ = drain_and_emit(sess)
   for id in 60..=63 {

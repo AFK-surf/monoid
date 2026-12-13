@@ -256,7 +256,7 @@ fn handle_connect_inbound_in_db(
           if refused != "" { return Err(reject(CONNECT_REFUSED + refused)) }
           let run = inbound_run(data, ev, hub_bind, auto, picked=picked)
           if run.runtime == "acp" && (picked.is_none() || !run.pinned || run.profile == "") {
-            return Err(reject("The ACP connect must bind one enabled profile that serves its model in the home workspace"))
+            return Err(reject(ACP_REFUSED))
           }
           let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
           let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
@@ -462,7 +462,7 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
       ("model", if ev.explicit_model != "" { base_codec::json_str(ev.explicit_model) } else { base_codec::json_null() }),
     ])
     match w {
-      Some(world) => match tier_pick(world, db, owner, cfg, ws, explicit_bind) {
+      Some(world) => match tier_pick(world, db, owner, cfg, ws, explicit_bind, new_chat=true) {
         Some(r) => Some(r)
         None => Some(tier_run(data, explicit_bind))
       }
@@ -471,7 +471,7 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
   } else {
     match auto {
       Some(a) => match w {
-        Some(world) => tier_pick(world, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null()))
+        Some(world) => tier_pick(world, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null()), new_chat=true)
         None => None
       }
       None => match local_connect_bind(cfg, ev.connect_id) {
@@ -516,6 +516,9 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      // (a thread whose messages are taken again is told anew should its chats be refused again: Node's `workspace.ts`
+      // clears its mark as the thread recovers)
+      away_told_clear(away_key_of(ws.unwrap_or(""), ev.connect_id, ev.channel, ev.thread_ts))
       for item in said { cloud_notify_said_entries(w, db, data, owner, item.0, [item.1], now) }
       for key in made { chat_made(owner, key, now) }
       remote_meta_warm_inbound(owner.stop, data, ws.unwrap_or(""), ev.connect_id, ev.author, owner.box)
@@ -530,11 +533,14 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       v
     }
     Err(e) => {
-      match ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       match w { Some(world) => io_eprintln(world, "connect inbound error: " + e); None => () }
+      // (a Telegram message whose new chat is refused for good is told, and acked only once its notice went or Telegram
+      // can never take it, so the bot's offset moves on and no update waits behind it for ever, and one whose notice
+      // failed for now comes again, as Node's post-then-ack does. Any other error is not acked: the update comes again)
+      // (a refusal handed back to the caller is acked there, once it is settled: connect_route_refused)
       match refusal {
         Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
-        _ => connect_refused_told(owner, home, ev, e)
+        _ => connect_refused_settled(owner, home, ev, e)
       }
       false
     }
@@ -941,6 +947,8 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                       }
                       Err(outcome.error)
                     }
+                  } else if job.is_telegram {
+                    telegram_post_job_message(w, job, staged_files)
                   } else if job.is_slack {
                     slack_post_with_files(w, job, staged_files)
                   } else {
@@ -949,11 +957,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                       None => None
                     }
                     let (feishu_reply_ts, feishu_in_thread, feishu_card_ts) = resolve_feishu_reply_target(job.data, job.connect_id, job.reply_ts_opt, job.explicit_reply_to)
-                    let res = host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, staged_files, card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
-                    if res.is_ok() {
-                      feishu_mark_spoke(job.stands, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""))
-                    }
-                    res
+                    host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, staged_files, card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
                   }
                 }
               }
@@ -1140,16 +1144,16 @@ fn try_post_connect_async(
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
   let is_plugin = match existing { Some(row) => text_column(row, "surface").starts_with("plugin:"); None => false }
-  let (is_slack, is_comma, is_group, is_weixin, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
+  let (is_slack, is_comma, is_group, is_weixin, is_telegram, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
     Some(row) => {
       let surf = text_column(row, "surface")
       let cid = text_column(row, "connect")
       let ch = text_column(row, "channel")
       let tts = text_column(row, "thread_ts")
       let tid_n = match sql_db::row_val(row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
-      (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
+      (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), surf.starts_with("telegram:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
     }
-    None => (false, false, false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
+    None => (false, false, false, false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
   }
   if card_raw.is_some() && about.is_some() {
     return Some(Some(text_result("omit about when posting a new card", true)))
@@ -1182,6 +1186,7 @@ fn try_post_connect_async(
     is_comma: is_comma,
     is_group: is_group,
     is_weixin: is_weixin,
+    is_telegram: is_telegram,
     is_plugin: is_plugin,
     session_workspace: session_workspace,
     channel: channel,

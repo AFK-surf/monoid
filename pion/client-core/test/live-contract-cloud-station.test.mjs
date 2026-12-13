@@ -28,6 +28,9 @@ import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
 import { registerMultiAccountTests } from "./live-contract-multi-account.mjs";
 import { registerHubTests } from "./live-contract-hub.mjs";
+import { digest as rowDigest } from "../../../client/core-ts/src/digest.ts";
+import { changed } from "../../../station/src/api/routes/changed.ts";
+import { json as stationJson } from "../../../station/src/api/request.ts";
 import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,9 +91,12 @@ const CLOUD = {
 const runtimeCompatTs = read("station/src/api/runtime-compat.ts");
 const agentRuntimeTs = read("station/src/agents/runtime.ts");
 const eventRoutesTs = read("station/src/api/routes/events.ts");
+const chatRoutes = read("station/src/api/routes/chats.ts");
 const stationRequestsTs = read("client/core-ts/src/station/requests.ts");
 const stationLinkTs = read("client/core-ts/src/station/link.ts");
 const STATION = {
+  entries: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/entries$/`),
+  letters: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/letters$/`),
   oldestCore: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "OLDEST_CORE"),
   countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
   buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
@@ -113,6 +119,10 @@ const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "c
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
+  ["station/src/api/routes/chats.ts", chatRoutes, [
+    'read(r, "entries", { viewer: r.viewer, thread: Number(id), params: r.query })',
+    'read(r, "letters", { viewer: r.viewer, thread: Number(id), params: r.query })',
+  ]],
   ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
     '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
@@ -123,7 +133,10 @@ const SAID = [
 
   ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
-  ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
+  ["station/src/api/routes/sessions.ts", sessionRoutes, [
+    String.raw`method: "POST", pattern: /^\/changed\/threads$/, handle: (r) => changed(read, r, "threads", threadsOf(r), "id")`,
+  ]],
+  ["station/src/api/routes/accounts.ts", paceRoutes, ['v: param(r, "v"),', 'sinceRev: param(r, "sinceRev"),', 'compact: param(r, "compact"),']],
   ["station/src/api/routes/presets.ts", presetRoutes, [
     String.raw`pattern: /^\/presets\/others$/`,
     "records: await presets.others(wsOf(r), askerOf(r))",
@@ -327,9 +340,15 @@ after(() => {
 class Core {
   constructor(dataDir, origin, extraEnv = {}) {
     const libDirs = [path.join(repoRoot, "client/target/debug"), shellLibDir].join(":");
+    const env = { ...process.env, DYLD_LIBRARY_PATH: libDirs, LD_LIBRARY_PATH: libDirs, MBUI_KEYS_IN_FILES: "1", ...extraEnv };
+    if (process.platform === "linux") {
+      // Keep the test driver off the host's session bus. D-Bus accepts each UTF-8 byte as %HH.
+      const socket = Buffer.from(path.join(buildDir, "no-session-bus")).toString("hex").replace(/../g, "%$&");
+      env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${socket}`;
+    }
     this.proc = spawn(driverBin, [dataDir, origin], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, DYLD_LIBRARY_PATH: libDirs, LD_LIBRARY_PATH: libDirs, MBUI_KEYS_IN_FILES: "1", ...extraEnv },
+      env,
     });
     this.buf = "";
     this.messages = [];
@@ -807,6 +826,10 @@ class Loopback {
       return this.#json(res, 200, { moved: [], complete: true }, headers);
     }
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
+    if (method === "POST" && p === "/copies/compact") {
+      if (raw !== "{}") return this.#refuse(res, `POST ${p}: expected an empty JSON object`, 400, "bad_request");
+      return this.#json(res, 202, { accepted: true }, headers);
+    }
     // the workspace's scheduling policy and what it would decide (pion/station-host scheduling_door.pion), read-only
     if (method === "GET" && p === "/scheduling/policy") {
       return this.#json(res, 200, { ok: true, epoch: 2, policyHash: "a".repeat(64), policy: { version: 1, mode: "shadow", pools: [], rules: [] }, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } }, headers);
@@ -866,7 +889,39 @@ class Loopback {
         return;
       }
     }
+    if (this.revisions && method === "GET") {
+      const { thread, page } = this.revisions;
+      if (p === "/threads") return this.#json(res, 200, [thread], headers);
+      if (p === "/threads/1") return this.#json(res, 200, thread, headers);
+      if (p === "/sessions") return this.#json(res, 200, [], headers);
+      for (const log of ["entries", "letters"]) {
+        if (STATION[log].exec(p)?.[1] !== "1") continue;
+        if (url.searchParams.has("revisedAfter")) {
+          const through = log === "entries" ? thread.entryRevision : thread.letterRevision;
+          if (!through || url.search !== "?revisedAfter=0&limit=8" || req.headers["idempotency-key"] || req.headers["stillfail-wake"]) {
+            return this.#refuse(res, "invalid revision read " + p + url.search, 400, "bad_request");
+          }
+          return this.#json(res, 200, { ...page(log, "new"), revisedThrough: through }, headers);
+        }
+        if (url.search === "?after=1&limit=50") return this.#json(res, 200, { last: 1, [log]: [] }, headers);
+        if (url.search === "?limit=50" || url.search === "?from=1&to=1") return this.#json(res, 200, page(log, "old"), headers);
+        return this.#refuse(res, "invalid history read " + p + url.search, 400, "bad_request");
+      }
+    }
     if (this.history && method === "GET" && p === "/threads") return this.#json(res, 200, this.history.threads, headers);
+    if (this.history && method === "POST" && p === "/changed/threads") {
+      const read = async (_request, _op, { held, id }) => {
+        const order = this.history.threads.map(row => row[id]);
+        const rows = this.history.threads.filter(row => held[row[id]] !== rowDigest(row));
+        return stationJson(200, JSON.stringify({ order, rows }));
+      };
+      const request = { method, path: p, headers: req.headers, body: Buffer.from(raw), query: [], lang: "en" };
+      changed(read, request, "threads", {}, "id").then(answer => {
+        res.writeHead(answer.status, { ...headers, ...answer.headers });
+        res.end(answer.body);
+      }, err => res.destroy(err));
+      return;
+    }
     if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, [], headers);
     if (this.history && method === "POST" && p === "/batch") {
       const { gets } = JSON.parse(raw);
@@ -902,6 +957,9 @@ class Loopback {
       }
     }
     if (method === "GET" && p === "/lock") return this.#json(res, 200, { serves: ["told"], head: null, entries: [] }, headers);
+    if (method === "GET" && p === "/threads/1" && this.threadPage) {
+      return this.#json(res, 200, { id: 1, last: this.threadPage.last }, headers);
+    }
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
     }
@@ -1288,6 +1346,81 @@ test("live contract: telemetry splits UTF-8 request bodies before the Cloud limi
   }
 });
 
+test("live contract: attachment revisions update an open chat and its letters", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-revisions-"));
+  signedIn(dir, station);
+  const thread = { id: 1, last: 1, read: 1, unread: 0, letters: 1, lettersLast: 1, sessions: [{ thread: 1, session: "s-1", connect: "ember", joinedAt: 1 }] };
+  const entry = { thread: 1, n: 1, kind: "message", ts: "1.0", authorKind: "agent", author: "s-1", text: "[report](a.html)", at: 1 };
+  const letter = { ...entry, ts: "l1", letter: { way: "out", title: "Notes", link: null }, text: "Notes\n\nSee attached" };
+  const page = (log, version) => {
+    const file = log === "entries" ? { name: "a.html", inlinePreview: version } : { name: "note.txt" };
+    const attachments = [{ ...file, path: "/" + version + "/" + file.name, size: 3 }];
+    return { last: 1, [log]: [{ ...(log === "entries" ? entry : letter), attachments }] };
+  };
+  station.revisions = { thread, page };
+  let core = new Core(dir, "");
+  const requests = () => station.seen.filter((e) => e.path.startsWith("/threads")).map((e) => e.path + e.url.search);
+  const state = { step: "connect", dump: () => JSON.stringify(requests()) };
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+    } finally { db.close(); }
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD })).error);
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.connecting, true);
+    assert.equal(ok.station, `${WS}/${STATION_ID}`);
+    await station.heard((e) => e.path === "/events");
+    await station.heard((e) => e.path === "/threads");
+    for (const [id, topic] of [[10, "chat"], [11, "chatLetters"]]) {
+      core.send({ id, subscribe: { topic, station: ok.station, thread: 1 } });
+    }
+    const shown = async (version) => {
+      for (const [id, name] of [[10, "a.html"], [11, "note.txt"]]) {
+        state.step = version + " " + name;
+        const path = "/" + version + "/" + name;
+        const message = () => {
+          const v = viewOf(core, id);
+          return id === 10 ? v?.messages?.[0] : v?.chats?.[0]?.letters?.[0];
+        };
+        const frame = await core.waitFor((m) => m.id === id && (m.error || message()?.attachments?.[0]?.path === path), state.step);
+        assert.ok(!frame.error, JSON.stringify(frame));
+        assert.equal(message().seq, 1);
+        assert.ok(!message().said);
+        if (id === 11) assert.equal(message().attachments[0].pv, undefined);
+        if (id === 10 && version === "new") {
+          const pv = createHash("sha256").update(version).digest().subarray(0, 8).toString("base64").replace(/=$/, "");
+          assert.equal(message().attachments[0].pv, pv);
+        }
+      }
+    };
+    await shown("old");
+    assert.ok(!requests().some((p) => p.includes("revisedAfter")));
+    Object.assign(thread, { entryRevision: 11, letterRevision: 19 });
+    station.pushSse("chat-changed", { thread: 1 }, "abc.1");
+    await shown("new");
+    assert.deepEqual(requests().filter((p) => p.includes("revisedAfter")).sort(), [
+      "/threads/1/entries?revisedAfter=0&limit=8", "/threads/1/letters?revisedAfter=0&limit=8",
+    ]);
+    assert.ok(!station.seen.some((e) => /\/(files|parts|peek|open)$/.test(e.path)));
+    assert.deepEqual(station.broken, []);
+  } finally {
+    console.log("revision requests", requests());
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("live contract: a station's stream, chats, lock and a message sent, each saying the build both ways", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();
   station.cloudDown = true;
@@ -1308,6 +1441,9 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1");
     const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
     assert.equal(lock.url.searchParams.get("after"), "-1");
+    const compact = await core.call(11, "copies.compact", { station: STATION_ID });
+    assert.deepEqual(compact.ok, { accepted: true }, JSON.stringify(compact));
+    await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
@@ -1770,6 +1906,73 @@ function readAccountDb(dir, read) {
   const db = new DatabaseSync(path.join(dir, file), { readOnly: true });
   try { return read(db); } finally { db.close(); }
 }
+
+test("live contract: POST /changed/threads sends the held digests and applies only the changed rows after missed events", { timeout: 20_000 }, async t => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-threads-"));
+  signedIn(dir, station);
+  let core = new Core(dir, "");
+  const state = { step: "keep the roster" };
+  try {
+    await core.waitFor(m => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+    } finally {
+      db.close();
+    }
+    const first = [1, 2, 3].map(id => ({ id, title: `讨论 ${id}`, last: 1, sortAt: 1700000000000 + id }));
+    station.history = {
+      threads: first,
+      answer(gets) {
+        const answers = gets.map(get => {
+          const thread = Number(/^\/threads\/(\d+)\/entries/.exec(get)?.[1]);
+          assert.ok(thread > 0, get);
+          return { status: 200, body: { last: 1, entries: [{ thread, n: 1, kind: "message", text: "Hello" }] } };
+        });
+        return { headers: { "content-type": "application/json" }, body: JSON.stringify({ answers }) };
+      },
+    };
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor(m => m.id === 0 && m.auth);
+    await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.station, `${WS}/${STATION_ID}`);
+    state.step = "the first list was committed and its history requested";
+    const list = e => e.path === "/threads" || e.path === "/changed/threads";
+    const initial = await station.heard(list);
+    assert.equal(`${initial.method} ${initial.path}`, "GET /threads");
+    await station.heard(e => e.path === "/batch");
+    state.step = "read changed threads after a gap";
+    station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];
+    station.pushSse("missed", {});
+    const ask = await station.heard(e => list(e) && e !== initial);
+    assert.equal(`${ask.method} ${ask.path}`, "POST /changed/threads");
+    assert.equal(ask.headers[STATION.readsHeader], "1");
+    assert.equal(ask.headers["content-type"], "application/json");
+    assert.equal(ask.headers["idempotency-key"], undefined);
+    assert.deepEqual(JSON.parse(ask.raw), { held: Object.fromEntries(first.map(row => [row.id, rowDigest(row)])) });
+    // Only the committed delta can start a history read for thread 4.
+    state.step = "the new thread is listed";
+    await station.heard(e => e.path === "/batch" && JSON.parse(e.raw).gets.some(g => g.startsWith("/threads/4/entries")));
+    core.proc.stdin.end();
+    await core.exited;
+    assert.deepEqual(station.seen.filter(list), [initial, ask]);
+    assert.deepEqual(readAccountDb(dir, db => db.prepare("SELECT id, listed, json FROM thread WHERE station=? ORDER BY id")
+      .all(ok.station).map(row => [row.id, row.listed, JSON.parse(row.json).title])),
+      [[1, 1, "讨论 1"], [2, 1, "Updated"], [3, 0, "讨论 3"], [4, 1, "New"]]);
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 for (const scenario of ["shared", "marks", "stream", "retell"]) {
   const testName = scenario === "stream" ? "shared SSE rewords an already saved chat as the language changes"

@@ -309,23 +309,11 @@ fn handle_auth_failure_ended(
 ) -> Bool {
   let turn_kind = match db.first("SELECT kind FROM turns WHERE id=?", [base_codec::json_str(run.turn)]) { Ok(Some(r)) => text_column(r, "kind"); _ => "input" }
   match auth_failure_outcome(w_opt, db, owner, key, run.profile, turn_kind, error_msg, now_ms, tried=run.tried) {
-    AuthSwitched(next_prof, row, _) => {
-      owner.borrow.release_slot(key)
-      if failover_needs_borrowed_handoff(w_opt, owner, key, next_prof, text_column(row, "runtime"), text_column(row, "ws")) { return false }
+    AuthSwitched(_, row, _) => {
       let next_tried : Array[String] = []
       for t in run.tried { next_tried.push(t) }
       if !has_name(next_tried, run.profile) { next_tried.push(run.profile) }
-      let res = match on_start {
-        Some(cb) => cb(row, run.turn, run.prompt, next_tried)
-        None => match (w_opt, group_opt) {
-          (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, row, key, run.turn, run.prompt, false, next_tried)
-          _ => Ok(())
-        }
-      }
-      match res {
-        Ok(_) => true
-        Err(open_err) => handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, run.prompt, open_err, run.relaunch_pending(), run.thread_id, run.trigger_ts, now_ms, on_start=on_start, prior_tried=next_tried)
-      }
+      begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(row, run, next_tried, on_start), now_ms)
     }
     AuthAwaitCheck => {
       owner.borrow.release_slot(key)
@@ -343,36 +331,40 @@ fn handle_auth_failure_ended(
   }
 }
 
-// Single DB settlement core for suspended auth-recheck turns when settled outside the live actor loop
-// (e.g. `stop_session_at`, `delete_profile`, `archive_chat_at`). Always writes `ended_at`, `outcome`, `detail`,
-// clears `sessions.running=0`, and marks `owner.inbox_changed=true` so queued messages drain via `deliver_pending`.
-fn settle_suspended_turn_db(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  wt : SuspendedAuthTurn,
-  outcome : String,
-  detail : String,
-  now_ms : Int64,
-  mark_failed_input : Bool,
-) -> Unit {
-  if mark_failed_input {
-    match wt.run.pending { Some(p) => owner.failed_input.set(wt.key, p.newest); None => () }
+// A session has at most one suspended turn. Only an auth recheck retains a Running and its mailbox.
+fn has_suspended_turn(owner : TurnOwner, key : String) -> Bool {
+  owner.failover.pending_borrowed_failover.contains(key) || owner.failover.pending_afresh_carry.contains(key) || has_auth_recheck_waiter(owner, key)
+}
+
+fn take_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
+  match owner.failover.pending_borrowed_failover.get(key) {
+    Some(p) => { let _ = owner.failover.pending_borrowed_failover.remove(key); return Some(p.turn) }
+    None => ()
   }
-  let _ = owner.nudging.remove(wt.key)
+  match owner.failover.pending_afresh_carry.get(key) {
+    Some((_, p)) => { let _ = owner.failover.pending_afresh_carry.remove(key); return Some(p.turn) }
+    None => ()
+  }
+  match take_auth_recheck_waiter(owner, key) { Some(wt) => Some(wt.run.turn); None => None }
+}
+
+fn settle_waiting_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, outcome : String, detail : String, now_ms : Int64) -> Unit {
+  owner.borrow.release_slot(key)
+  let _ = owner.nudging.remove(key)
   let _ = db.run(
     "UPDATE turns SET ended_at=?1, outcome=?2, detail=?3 WHERE id=?4 AND session_key=?5 AND ended_at IS NULL",
-    [sql_db::int64_to_json(now_ms), base_codec::json_str(outcome), base_codec::json_str(detail), base_codec::json_str(wt.run.turn), base_codec::json_str(wt.key)],
+    [sql_db::int64_to_json(now_ms), base_codec::json_str(outcome), base_codec::json_str(detail), base_codec::json_str(turn), base_codec::json_str(key)],
   )
-  let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(wt.key)])
-  surface_asked(db, owner, wt.key)
+  let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)", [base_codec::json_str(key)])
+  surface_asked(db, owner, key)
   owner.inbox_changed = true
-  wake_turn_waiters(owner, wt.key)
+  wake_turn_waiters(owner, key)
 }
 
 fn stop_suspended_auth_turn(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Bool {
-  match take_auth_recheck_waiter(owner, key) {
-    Some(wt) => {
-      settle_suspended_turn_db(db, owner, wt, "aborted", "other: stopped", now_ms, false)
+  match take_suspended_turn(owner, key) {
+    Some(turn) => {
+      settle_waiting_turn(db, owner, key, turn, "aborted", "other: stopped", now_ms)
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       true
     }
@@ -381,13 +373,35 @@ fn stop_suspended_auth_turn(db : sql_db::Db, owner : TurnOwner, key : String, no
 }
 
 fn abort_auth_recheck_for_session(db : sql_db::Db, owner : TurnOwner, key : String, detail : String, now_ms : Int64) -> Unit {
-  match take_auth_recheck_waiter(owner, key) {
-    Some(wt) => settle_suspended_turn_db(db, owner, wt, "aborted", detail, now_ms, false)
+  match take_suspended_turn(owner, key) {
+    Some(turn) => settle_waiting_turn(db, owner, key, turn, "aborted", detail, now_ms)
     None => ()
   }
 }
 
+fn settle_pending_launches(owner : TurnOwner, profile : Option[String], settle : (String, String) -> Unit) -> Unit {
+  let keys = owner.failover.pending_borrowed_failover.keys()
+  for key in owner.failover.pending_afresh_carry.keys() { keys.push(key) }
+  for key in keys {
+    let row = match owner.failover.pending_borrowed_failover.get(key) {
+      Some(p) => p.row
+      None => match owner.failover.pending_afresh_carry.get(key) {
+        Some((_, p)) => p.row
+        None => continue
+      }
+    }
+    if profile.is_some() && profile != Some(text_column(row, "profile")) { continue }
+    match take_suspended_turn(owner, key) {
+      Some(turn) => settle(key, turn)
+      None => ()
+    }
+  }
+}
+
 fn fail_auth_recheck_for_profile(db : sql_db::Db, owner : TurnOwner, profile_id : String, detail : String, now_ms : Int64) -> Unit {
+  settle_pending_launches(owner, Some(profile_id), fn(key, turn) {
+    settle_waiting_turn(db, owner, key, turn, "failed", detail, now_ms)
+  })
   let waiters = match owner.failover.auth_recheck_waiters.get(profile_id) {
     Some(xs) => {
       let _ = owner.failover.auth_recheck_waiters.remove(profile_id)
@@ -396,7 +410,7 @@ fn fail_auth_recheck_for_profile(db : sql_db::Db, owner : TurnOwner, profile_id 
     None => return
   }
   for wt in waiters {
-    settle_suspended_turn_db(db, owner, wt, "failed", detail, now_ms, false)
+    settle_waiting_turn(db, owner, wt.key, wt.run.turn, "failed", detail, now_ms)
   }
 }
 
@@ -489,11 +503,13 @@ fn auth_recheck_decision(db : sql_db::Db, done : ProfileDone, accepted : Bool) -
 // `pending`, `thread_id`, and `trigger_ts` on the resumed active run.
 fn settle_auth_recheck_failed_switch(
   w_opt : Option[World],
+  s_opt : Option[Scope],
+  engine : SessionEngine,
   db : sql_db::Db,
   owner : TurnOwner,
   wt : SuspendedAuthTurn,
   now_ms : Int64,
-  on_start : (Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String],
+  on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
 ) -> Bool {
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(wt.key)]) {
     Ok(Some(r)) => r
@@ -517,21 +533,7 @@ fn settle_auth_recheck_failed_switch(
     Some(pair) => pair
     None => return false
   }
-  owner.borrow.release_slot(wt.key)
-  if failover_needs_borrowed_handoff(w_opt, owner, wt.key, next.id, text_column(updated, "runtime"), text_column(updated, "ws")) {
-    return false
-  }
-  match on_start(updated, wt.run.turn, wt.run.prompt, next_tried) {
-    Ok(_) => {
-      if owner.active.contains(wt.key) {
-        owner.active[wt.key].pending = wt.run.relaunch_pending()
-        owner.active[wt.key].thread_id = wt.run.thread_id
-        owner.active[wt.key].trigger_ts = wt.run.trigger_ts
-      }
-      true
-    }
-    Err(_) => false
-  }
+  begin_failover(w_opt, s_opt, engine, db, owner, wt.key, failover_launch(updated, wt.run, next_tried, on_start), now_ms)
 }
 
 fn settle_auth_recheck_waiters(
@@ -557,16 +559,7 @@ fn settle_auth_recheck_waiters(
     if owner.active.contains(wt.key) || owner.stopping.get(wt.key) == Some(wt.run.turn) { continue }
     if !should_retry {
       let resumed = if !stale_only {
-        settle_auth_recheck_failed_switch(
-          Some(w),
-          db,
-          owner,
-          wt,
-          owner.wall_ms(w),
-          fn(row : Map[String, base_codec::Json], turn : String, prompt : String, tried : Array[String]) -> Result[Unit, String] {
-            start_runner(w, s, engine, db, owner, row, wt.key, turn, prompt, false, tried)
-          },
-        )
+        settle_auth_recheck_failed_switch(Some(w), Some(s), engine, db, owner, wt, owner.wall_ms(w), None)
       } else {
         false
       }
@@ -583,16 +576,9 @@ fn settle_auth_recheck_waiters(
     let retry_tried : Array[String] = []
     for t in wt.run.tried { retry_tried.push(t) }
     retry_tried.push(wt.run.profile)
-    match start_runner(w, s, engine, db, owner, row, wt.key, wt.run.turn, wt.run.prompt, false, retry_tried) {
-      Ok(_) => if owner.active.contains(wt.key) {
-        owner.active[wt.key].pending = wt.run.relaunch_pending()
-        owner.active[wt.key].thread_id = wt.run.thread_id
-        owner.active[wt.key].trigger_ts = wt.run.trigger_ts
-      }
-      Err(_) => {
-        finish_suspended_auth_turn_no_deliver(w, s, engine, db, owner, wt)
-        need_deliver = true
-      }
+    if !begin_failover(Some(w), Some(s), engine, db, owner, wt.key, failover_launch(row, wt.run, retry_tried, None), owner.wall_ms(w)) {
+      finish_suspended_auth_turn_no_deliver(w, s, engine, db, owner, wt)
+      need_deliver = true
     }
   }
   if need_deliver {

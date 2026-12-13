@@ -105,6 +105,27 @@ const outcome = (events: RuntimeEvent[], k = 0) => (ends(events)[k] as Extract<R
 const starts = (dump: string) => readFileSync(dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const stdin = (dump: string) => readFileSync(`${dump}.stdin`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
+test("Codex closes unfinished reasoning on steer, replacement and tool start", () => {
+  let live = new LiveFromCodex();
+  const ended: string[] = [];
+  const start = (type: string, id: string) => {
+    for (const event of live.feed("item/started", { item: { type, id } })) {
+      if (event.kind === "end") ended.push(event.id);
+    }
+  };
+  for (let i = 0; i < 8; i++) {
+    start("reasoning", "rs_" + i);
+    live = new LiveFromCodex(live.state());
+    if (i % 2 === 0) start("userMessage", "steer_" + i);
+  }
+  start("commandExecution", "cmd");
+  live.feed("item/completed", { item: { type: "commandExecution", id: "cmd" } });
+  assert.deepEqual(live.state(), { open: [], phase: "requesting" });
+  assert.deepEqual(ended, Array.from({ length: 8 }, (_, i) => "rs_" + i));
+  const legacy = { open: ["pending"], phase: null };
+  assert.deepEqual(new LiveFromCodex(legacy).state(), legacy);
+});
+
 // Each test has its own driver, profile and runners: they run side by side.
 describe("the Codex driver", { concurrency: true }, () => {
   test("the software page only updates the installation this profile actually runs", { skip: process.platform === "win32" }, async () => {
@@ -1104,6 +1125,82 @@ describe("the Codex driver", { concurrency: true }, () => {
     assert.equal(starts(p.dump).length, 1);
   });
 
+  test("a Codex installation check that finishes after handover cannot request a repair", async () => {
+    const missing = Promise.withResolvers<{ binary: string; helper: string }>();
+    let reported = false;
+    const first = driver({ missingHost: () => missing.promise, incompleteInstallation: () => { reported = true; } });
+    const opening = first.open(options(profile()), listen().push);
+    first.detach();
+    missing.resolve({ binary: "/codex", helper: "/codex-code-mode-host" });
+    await assert.rejects(opening, /agents were let go/);
+    assert.equal(reported, false);
+  });
+
+  test("a Codex open that crosses handover cannot take the runner back", async () => {
+    const probing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<null>();
+    // Adopt the first thread so this driver's first version check is the one we hold.
+    const seed = driver();
+    const p = profile();
+    const a = listen();
+    const one = await seed.open(options(p), a.push);
+    await one.prompt("hold:1");
+    await a.until((e) => said(e).includes("d0 "));
+    await seed.freeze();
+    const initial = one.snapshot();
+    seed.detach();
+    await allLeft();
+
+    const first = driver({ installedVersion: () => {
+      probing.resolve();
+      return release.promise;
+    } });
+    const resume = options(p, { resume: one.id() });
+    const running = await first.adopt(resume, initial, listen().push);
+    const opening = first.open(options(p), listen().push);
+    await probing.promise;
+    await first.freeze();
+    const snapshot = running.snapshot();
+    first.detach();
+    await allLeft();
+
+    const next = driver();
+    const b = listen();
+    const taken = await next.adopt(resume, snapshot, b.push);
+    release.resolve(null);
+    await assert.rejects(opening, /agents were let go/);
+    await assert.rejects(first.open(options(p), listen().push), /agents were let go/);
+    await assert.rejects(first.adopt(resume, snapshot, listen().push), /agents were let go/);
+    assert.equal(first.ownedRunners().size, 0);
+    assert.equal(await taken.steer("finish"), true);
+    await b.until(ended(1));
+    assert.deepEqual(outcome(b.events), { kind: "completed" });
+    assert.equal(b.events.some((e) => e.type === "closed"), false);
+    assert.equal(starts(p.dump).length, 1);
+  });
+
+  test("a driver detached during Codex replay leaves the runner for the next driver", async () => {
+    const first = driver();
+    const p = profile();
+    const a = listen();
+    const one = await first.open(options(p), a.push);
+    await one.prompt("hold:1");
+    await a.until((e) => said(e).includes("d0 "));
+    first.detach();
+    await allLeft();
+
+    const resume = options(p, { resume: one.id() });
+    const middle = driver({ takeUpBytes: 1, taking: () => middle.detach() });
+    await assert.rejects(middle.adopt(resume, null, listen().push), /agents were let go/);
+    assert.equal(middle.ownedRunners().size, 0);
+    const b = listen();
+    const taken = await driver().adopt(resume, null, b.push);
+    assert.equal(await taken.steer("finish"), true);
+    await b.until(ended(1));
+    assert.deepEqual(outcome(b.events), { kind: "completed" });
+    assert.equal(starts(p.dump).length, 1);
+  });
+
   test("a Pion switch never adopts a different runner of the same profile", async () => {
     const first = driver();
     const p = profile();
@@ -1666,4 +1763,29 @@ test("shut down as a session opens: no app-server started after, the open refuse
   await assert.rejects(opening, /not started: the station's agents were let go/);
   assert.deepEqual(existsSync(p.dump) ? starts(p.dump).filter((s) => s.argv[0] === "app-server") : [], [], "no app-server started");
   assert.deepEqual(existingRunners(data).map((r) => r.id).filter((id) => id.includes(p.id)), []);
+});
+
+test("retireProfile kills an idle codex app-server immediately instead of waiting WARM_MS, and drains a busy one to exit on turn end", async () => {
+  const d = driver();
+  // 1) Idle app-server: killed immediately on retireProfile.
+  const pIdle = profile();
+  const sIdle = await d.open(options(pIdle), () => {});
+  await sIdle.dispose();
+  assert.equal(d.ownedRunners().size, 1, "idle app-server normally stays warm");
+  await d.retireProfile(pIdle.id);
+  assert.equal(d.ownedRunners().size, 0, "retireProfile kills idle app-server immediately");
+
+  // 2) Busy app-server: marked draining (no new turn joins), killed as soon as residual turn ends.
+  const pBusy = profile();
+  const { push, until } = listen();
+  const sBusy = await d.open(options(pBusy), push);
+  await sBusy.prompt("hold:3");
+  await d.retireProfile(pBusy.id);
+  assert.equal(d.ownedRunners().size, 1, "residual turn not killed mid-flight");
+  await sBusy.abort();
+  await until(ended(1));
+  await sBusy.dispose();
+  // Wait briefly for drain's end(host) to finish.
+  for (let i = 0; i < 40 && d.ownedRunners().size > 0; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(d.ownedRunners().size, 0, "draining app-server exits immediately after residual turn finishes");
 });

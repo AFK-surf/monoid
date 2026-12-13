@@ -9,6 +9,7 @@ import type { Data } from "./data.ts";
 import { CoreError } from "./error.ts";
 import * as format from "./format.ts";
 import { t } from "./i18n.ts";
+import { canUpdateStation } from "./views/station-updates.ts";
 import * as ops from "./ops.ts";
 import * as present from "./present.ts";
 import type { Owner } from "./core/routing.ts";
@@ -23,9 +24,9 @@ import { type SafeModeBlock, type StationSafeGuard, safeModeBlockFor } from "./v
 import { profileServes } from "./views/profile-scope.ts";
 import { pendingKeyMade } from "./views/local.ts";
 import { type PresetRecord, type Stars, RecordRefusal, isGone, mergeStars } from "./preset-records.ts";
-import { type Who, fromBefore, heldOf, presetProjectsHeld, starredKeys, starsHeld } from "./presets-kept.ts";
+import { cachedPick, heldOf, presetProjectsHeld, starredKeys, starsHeld } from "./presets-kept.ts";
 import { work } from "./work.ts";
-import { ofAddress } from "./workspace.ts";
+import { ofAddress, stationRoster } from "./workspace.ts";
 import { full, weight, type Busy } from "../../../shared/station-busy.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -43,6 +44,8 @@ function offersUltrafast(overview: unknown, modelId: unknown, accounts: J[], all
 const TABLE = "choice";
 /// Sentinel kept in `ws:<scope>:last` when new chats are automatically load-balanced across allowlisted stations.
 const AUTO_STATION = "__auto__";
+const acceptsAuto = (s: J): boolean => s.acceptAutoChats === true && s.mode !== "tasks";
+const chatStation = (s: J): boolean => s.mode !== "tasks" && typeof s.station === "string";
 
 /// Where `newChat.place` put a new chat (choose-place.ts): the station's address, whether the workspace's scheduler
 /// chose it, and what was picked for it on the station the page showed.
@@ -783,8 +786,6 @@ export type ChooseEnv = {
   agent: (station: string, key: string) => J;
   /// Whether `station`'s overview is read and unreadable by this core (views.ts `overviewUnreadable`).
   overviewUnreadable?: (station: string) => boolean;
-  /// Who the device is in a workspace (views/presets.ts `whoIn`); null while no account reaches it.
-  who?: (scope: string) => Who | null;
   /// Someone else's preset of a workspace as last read (views/presets.ts `othersFound`).
   othersFound?: (scope: string, id: string) => PresetRecord | undefined;
   /// The person starred or unstarred a model in a workspace: carried to its stations (views/presets.ts `carryAll`).
@@ -974,7 +975,7 @@ export class Choose implements Owner {
 
   /// Online stations in `online` explicitly opted into automatic assignment (never tasks-only rigs).
   #allowlisted(online: J[]): J[] {
-    return online.filter((s) => s.acceptAutoChats === true && s.mode !== "tasks");
+    return online.filter(acceptsAuto);
   }
 
   /// The least busy station in `pool` (shared/station-busy.ts: agents running and CPU) that runs `pm` (or any station in `pool` when `pm` is null, without reading other stations' overviews).
@@ -1033,13 +1034,16 @@ export class Choose implements Owner {
   }
 
   /// Whether `scope`'s new chats are currently load-balanced across the workspace's allowlisted stations.
-  #isAutoMode(scope: string, online: J[], picked = this.#pickedOne(scope)): boolean {
+  #isAutoMode(scope: string, online: J[], picked: { p: J } | undefined, pool?: J[], last?: string): boolean {
     const binds = picked === undefined ? null : presetBinds(picked.p);
     if (binds !== null && binds.stations !== null) return false;
-    const kept = this.#kept(scope);
+    const kept = last ?? this.#kept(scope);
     if (kept === AUTO_STATION) return true;
     const presetAuto = picked !== undefined && get(picked.p, "autoStation") === true;
-    return kept === "" && (this.#autoPool(online, this.#allowlisted(online)).length > 0 || presetAuto);
+    if (kept !== "") return false;
+    // An enforcing chat station belongs to the fallback even if no station has profiles.
+    const any = pool !== undefined ? pool.length > 0 : online.some(acceptsAuto) || online.some((s) => chatStation(s) && this.enforcing(s));
+    return any || presetAuto;
   }
 
   /// The scope's stations up now, each its row (StationRow); an error (null: not known yet; a string: why it failed).
@@ -1071,15 +1075,16 @@ export class Choose implements Owner {
     const [online, any] = found;
     view.any = any;
     const allowlisted = this.#allowlisted(online);
-    view.autoPoolCount = this.#autoPool(online, allowlisted).length;
+    const autoPool = this.#autoPool(online, allowlisted);
+    view.autoPoolCount = autoPool.length;
     const picked = this.#pickedOne(scope);
     const binds = picked === undefined ? null : presetBinds(picked.p);
-    const autoMode = this.#isAutoMode(scope, online, picked);
+    const autoMode = this.#isAutoMode(scope, online, picked, autoPool, rawKept);
     view.autoStation = autoMode;
     let station: J;
     if (autoMode) {
       // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `#autoPool`)
-      station = this.#pickBest(this.#autoPool(online, allowlisted), scope, binds?.model ?? null);
+      station = this.#pickBest(autoPool, scope, binds?.model ?? null);
       view.down = false;
       view.stations = online;
     } else {
@@ -1195,10 +1200,7 @@ export class Choose implements Owner {
       const short = model.shortIfShorter(m);
       view.pick = { value: { model: m, runtime: text(lent.runtime) ?? view.pick.value.runtime, effort: text(lent.effort), fast: lent.fast, context: lent.context, profile: null }, valueOption: { name: model.name(m), ...(short !== null ? { shortName: short } : {}), maker: present.maker(m), runtimes: [] }, efforts: [] };
     }
-    // The person's own presets, to pick from where the page's control opens (its menu: each by its name, and the
-    // station it was made on): as the device holds them (views/presets.ts), whatever station is up, and those a station
-    // from before up now lists that they made; others' only at a press (`otherPresets`). The one picked, theirs or
-    // someone else's, whichever station it is of.
+    // The person's own presets are available offline. Others are read on press, with the pick kept locally.
     const stationNames = new Map<string, string>();
     for (const s of this.#listed(scope)) {
       const sName = typeof s.name === "string" ? s.name : "";
@@ -1207,7 +1209,7 @@ export class Choose implements Owner {
     }
     const usage = this.#presetUsage(scope);
     const presetProjects = presetProjectsHeld(this.#record(`ws:${scope}:presetProjects`));
-    view.presets = this.#ownPresets(scope, online, usage).map(({ p, station: at, stationName }) => {
+    view.presets = this.#ownPresets(scope, usage, stationNames).map(({ p, station: at, stationName }) => {
       const pid = text(get(p, "id")) ?? "";
       const used = (usage.get(pid)?.count ?? 0) > 0;
       const prefProject = presetProjects?.[pid]?.project ?? null;
@@ -1262,8 +1264,7 @@ export class Choose implements Owner {
     const overview = this.#modelOverview(addr);
     const scope = ofAddress(addr);
     const ws = this.#env.store.value({ topic: "workspace", workspace: scope });
-    const row = ws !== undefined && "ok" in ws ? arr(get(ws.ok, "stations")).find((s) => get(s, "id") === stationId(addr)) : undefined;
-    const joined = get(row, "joined") === true;
+    const joined = ws !== undefined && "ok" in ws && stationRoster(ws.ok).get(stationId(addr)) === true;
     const unserved = arr(get(overview, "profiles")).some((p) => get(p, "enabled") !== false && !profileServes(p, scope, joined));
     const available = unserved ? servingIn(overview, scope, joined) : overview;
     return stationModels(available, this.#env.now()) as J[];
@@ -1352,7 +1353,7 @@ export class Choose implements Owner {
         isTooOld &&
         this.#env.store.select({ topic: "link", station: stationAddr }, linkUp) &&
         arr(get(this.#modelOverview(stationAddr), "updates")).some(
-          (u) => get(u, "id") === "station" && get(u, "updatable") === true,
+          (u) => get(u, "id") === "station" && canUpdateStation(u),
         );
       return safeModeBlockFor(guard, id, version, linkOld, canUpdate);
     }
@@ -1496,13 +1497,6 @@ export class Choose implements Owner {
     return rows;
   }
 
-  /// What station `address` from before lists (its `presets` topic, as it said them last), where the device holds it
-  /// is one (presets-kept.ts `before`); none of any other.
-  #listedBefore(scope: string, address: string, before: string[]): J[] {
-    if (!before.includes(stationId(address))) return [];
-    return arr(get(this.#env.store.get({ topic: "presets", station: address }), "presets"));
-  }
-
   /// Local usage records for presets in `scope`, keyed by preset id.
   #presetUsage(scope: string): Map<string, { count: number; last: number }> {
     const map = new Map<string, { count: number; last: number }>();
@@ -1521,12 +1515,9 @@ export class Choose implements Owner {
     this.#env.data.put(TABLE, key, recordPresetUsage(arr(this.#record(key)), id, weight, this.#env.now()), false);
   }
 
-  /// The person's own presets in `scope` as the new chat's page lists them: the device's live records (frequently/recently
-  /// used first, otherwise by when each was made), then those a station from before up now (`online`) lists that they made
-  /// (their email) and the device holds nothing of; each with the station it was made on (its address and name).
-  #ownPresets(scope: string, online: J[], usage: Map<string, { count: number; last: number }> = this.#presetUsage(scope)): { p: J; station: string; stationName: string }[] {
+  /// Live records, frequently and recently used first, otherwise in creation order.
+  #ownPresets(scope: string, usage: Map<string, { count: number; last: number }>, names: Map<string, string>): { p: J; station: string; stationName: string }[] {
     const held = heldOf(this.#env.data, scope);
-    const names = new Map(this.#listed(scope).map((s) => [typeof s.station === "string" ? s.station : "", typeof s.name === "string" ? s.name : ""]));
     const live = Object.values(held.records).filter((r): r is PresetRecord => !isGone(r));
     live.sort((a, b) => {
       const ua = usage.get(a.id);
@@ -1539,18 +1530,7 @@ export class Choose implements Owner {
       }
       return a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1);
     });
-    const out = live.map((r) => ({ p: r as J, station: `${scope}/${r.home}`, stationName: names.get(`${scope}/${r.home}`) ?? "" }));
-    const email = (this.#env.who?.(scope)?.email ?? "").toLowerCase();
-    if (email === "" || held.before.length === 0) return out;
-    for (const s of online) {
-      const at = typeof s.station === "string" ? s.station : "";
-      for (const p of this.#listedBefore(scope, at, held.before)) {
-        const id = text(get(p, "id"));
-        if (id === null || held.records[id] !== undefined || (text(get(p, "createdBy")) ?? "").toLowerCase() !== email) continue;
-        out.push({ p, station: at, stationName: typeof s.name === "string" ? s.name : "" });
-      }
-    }
-    return out;
+    return live.map((r) => ({ p: r as J, station: `${scope}/${r.home}`, stationName: names.get(`${scope}/${r.home}`) ?? "" }));
   }
 
   /// What preset `p` (made on station `at`) is shown by: its first folders' marks (each its name, its repository, its
@@ -1569,30 +1549,21 @@ export class Choose implements Owner {
       });
   }
 
-  /// The preset the scope's new chats are opened with, as last picked on this device (`ws:<scope>:preset`, `{id,
-  /// station}`, and the content of someone else's as read then, `record`): the device's record of it by its id (one of
-  /// the person's own, wherever it was made; a deleted one, none); else as a station from before lists it (`before`: its
-  /// address), the one it was picked on first; else someone else's as kept with the pick; else, picked before this
-  /// core, as its station lists it. None for none picked, or one nothing here has.
-  #pickedOne(scope: string): { p: J; station: string; before: string | null } | undefined {
+  /// Prefer the device's record (including a deletion), then the saved copy of someone else's preset.
+  /// A pick saved as {id, station} alone can still be resolved from that station's cached list.
+  #pickedOne(scope: string): { p: J; station: string } | undefined {
     const kept = this.#record(`ws:${scope}:preset`);
     if (!isObject(kept) || typeof kept.id !== "string" || kept.id === "") return undefined;
     const id = kept.id;
     const at = typeof kept.station === "string" ? kept.station : "";
     const held = heldOf(this.#env.data, scope);
     const own = held.records[id];
-    if (own !== undefined) return isGone(own) ? undefined : { p: own, station: `${scope}/${own.home}`, before: null };
-    const order = [...(held.before.includes(stationId(at)) ? [stationId(at)] : []), ...held.before.filter((x) => x !== stationId(at))];
-    for (const sid of order) {
-      const address = `${scope}/${sid}`;
-      const p = this.#listedBefore(scope, address, held.before).find((x) => get(x, "id") === id);
-      if (p !== undefined) return { p: fromBefore(p, address) ?? p, station: address, before: address };
-    }
+    if (own !== undefined) return isGone(own) ? undefined : { p: own, station: `${scope}/${own.home}` };
     const record = get(kept, "record");
-    if (isObject(record) && record.id === id && typeof record.home === "string") return { p: record, station: `${scope}/${record.home}`, before: null };
+    if (isObject(record) && record.id === id && typeof record.home === "string") return { p: record, station: `${scope}/${record.home}` };
     if (at === "") return undefined;
     const p = arr(get(this.#env.store.get({ topic: "presets", station: at }), "presets")).find((x) => get(x, "id") === id);
-    return p === undefined ? undefined : { p: fromBefore(p, at) ?? p, station: at, before: null };
+    return p === undefined ? undefined : { p: cachedPick(p, at) ?? p, station: at };
   }
 
   /// The station the scope's new chat page is on: the one picked, up or not, else the first up (its id).
@@ -1601,10 +1572,11 @@ export class Choose implements Owner {
     if (!Array.isArray(found)) throw CoreError.invalid(t("core-logic.choose.error.no_stations_yet"));
     const online = found[0];
     const picked = this.#pickedOne(scope);
-    const current = this.#isAutoMode(scope, online, picked)
+    const auto = this.#isAutoMode(scope, online, picked);
+    const current = auto
       ? this.#pickAuto(this.#autoPool(online, this.#allowlisted(online)), scope, picked === undefined ? null : presetBinds(picked.p).model)
       : (this.#held(scope) ?? online[0]);
-    if (current === undefined) throw CoreError.invalid(t(this.#isAutoMode(scope, online, picked) ? "core-logic.choose.error.auto_empty" : "core-logic.choose.error.none_online"));
+    if (current === undefined) throw CoreError.invalid(t(auto ? "core-logic.choose.error.auto_empty" : "core-logic.choose.error.none_online"));
     return typeof current.id === "string" ? current.id : "";
   }
 
@@ -1759,7 +1731,7 @@ export class Choose implements Owner {
   /// placing the chat where it will (choose-place.ts); else none.
   #autoPool(online: J[], allowlisted: J[]): J[] {
     if (allowlisted.length > 0) return allowlisted;
-    const full = online.filter((s) => s.mode !== "tasks" && typeof s.station === "string");
+    const full = online.filter(chatStation);
     if (!full.some((s) => this.enforcing(s))) return [];
     const runs = full.filter((s) => arr(this.#profilesShown(s.station)).length > 0);
     return runs.length > 0 ? runs : full;
@@ -1899,12 +1871,8 @@ export class Choose implements Owner {
     if (fast !== null) ask.fast = fast;
     if (context !== null) ask.context = context;
     if (text(get(carry, "placedTier")) !== null) ask.placedTier = carry.placedTier;
-    // The preset picked: all of it as the device holds it (`presetCopy`: each folder of this station's as it is, another
-    // station's said to be there by its name), with what it binds for the station to hold the chat to, so the chat is
-    // opened with the newest whether or not this station was brought it yet; by its id only on a station from before
-    // that lists it (as before: one from before `presetCopy` opens the chat with none).
-    // (the preset picked as the scheduler was asked, where it was: carried, never what is picked meanwhile)
-    const picked = carry !== undefined && "picked" in carry ? (carry.picked as { p: J; station: string; before: string | null } | null) ?? undefined : this.#pickedOne(scope);
+    // Send the whole preset as picked when placement was requested, even if this station lacks it.
+    const picked = carry !== undefined && "picked" in carry ? (carry.picked as { p: J; station: string } | null) ?? undefined : this.#pickedOne(scope);
     const bound = picked === undefined ? undefined : { name: text(get(picked.p, "name")) ?? "", ...presetBinds(picked.p) };
     if (bound !== undefined && bound.stations !== null && !bound.stations.includes(sid)) {
       throw CoreError.invalid(t("core-logic.choose.error.preset_station", { name: bound.name }));
@@ -1912,29 +1880,24 @@ export class Choose implements Owner {
     if (overview !== undefined && bound !== undefined && bound.model !== null && !this.#runsBound(station, bound.model)) {
       throw CoreError.invalid(t("core-logic.choose.error.preset_model_station", { name: bound.name, model: model.name(String(bound.model.model)) }));
     }
-    const online = this.#listed(scope);
     if (picked !== undefined) {
-      const id = text(get(picked.p, "id"));
-      const before = heldOf(this.#env.data, scope).before;
-      if (picked.before === station || this.#listedBefore(scope, station, before).some((x) => get(x, "id") === id)) ask.preset = id;
-      else {
-        // each folder where it is: this station's as they are, another's said to be there (by its name)
-        const names = new Map(online.map((s) => [typeof s.station === "string" ? s.station : "", typeof s.name === "string" ? s.name : ""]));
-        const dirs = arr(get(picked.p, "dirs")).map((d) => {
-          const at = text(get(d, "station")) ?? picked.station;
-          const dir: J = { path: get(d, "path"), repo: get(d, "repo") ?? null };
-          if (at !== station) dir.elsewhere = text(get(d, "stationName")) ?? (names.get(at) || stationId(at));
-          return dir;
-        });
-        ask.presetCopy = {
-          id: get(picked.p, "id"),
-          name: get(picked.p, "name"),
-          dirs,
-          instructions: get(picked.p, "instructions") ?? "",
-          ...(bound?.model ? { model: bound.model } : {}),
-          ...(bound?.stations ? { stations: bound.stations } : {}),
-        };
-      }
+      const online = this.#listed(scope);
+      // each folder where it is: this station's as they are, another's said to be there (by its name)
+      const names = new Map(online.map((s) => [typeof s.station === "string" ? s.station : "", typeof s.name === "string" ? s.name : ""]));
+      const dirs = arr(get(picked.p, "dirs")).map((d) => {
+        const at = text(get(d, "station")) ?? picked.station;
+        const dir: J = { path: get(d, "path"), repo: get(d, "repo") ?? null };
+        if (at !== station) dir.elsewhere = text(get(d, "stationName")) ?? (names.get(at) || stationId(at));
+        return dir;
+      });
+      ask.presetCopy = {
+        id: get(picked.p, "id"),
+        name: get(picked.p, "name"),
+        dirs,
+        instructions: get(picked.p, "instructions") ?? "",
+        ...(bound?.model ? { model: bound.model } : {}),
+        ...(bound?.stations ? { stations: bound.stations } : {}),
+      };
     }
     return ask;
   }
@@ -1955,7 +1918,7 @@ export class Choose implements Owner {
     const scope = ofAddress(station);
     if (acceptedKey !== undefined && (acceptedKey === "" || this.#next.get(scope)?.key === acceptedKey)) this.#next.delete(scope);
     const found = this.#online(scope);
-    if (Array.isArray(found) && this.#isAutoMode(scope, found[0])) {
+    if (Array.isArray(found) && this.#isAutoMode(scope, found[0], this.#pickedOne(scope))) {
       this.#autoRecent.set(scope, stationId(station));
     }
     const key = `ws:${scope}:frequent`;
@@ -3046,7 +3009,7 @@ export class Choose implements Owner {
       case "new": {
         const scope = ofAddress(station);
         const found = this.#online(scope);
-        const keepAuto = Array.isArray(found) && this.#isAutoMode(scope, found[0]);
+        const keepAuto = Array.isArray(found) && this.#isAutoMode(scope, found[0], this.#pickedOne(scope));
         this.pickNew(scope, {
           ...(keepAuto ? {} : { station: stationId(station) }),
           model: next.model,

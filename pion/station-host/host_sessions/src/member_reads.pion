@@ -539,8 +539,8 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
   let id = http::url_decode(parts[2].replace("+", "%2B"))
   let (keys, why) = match parts[1] {
     "sessions" => {
-      // (the batch routes beside the sessions, never a session's key: hub.ts `resume-interrupted`, `dismiss-interrupted`)
-      if parts.length() == 3 && method == "POST" && (id == "resume-interrupted" || id == "dismiss-interrupted") { return None }
+      // (the batch routes beside the sessions, never a session's key: hub.ts `resume-interrupted`, `dismiss-interrupted`, `subchats`, `delete`)
+      if parts.length() == 3 && method == "POST" && (id == "resume-interrupted" || id == "dismiss-interrupted" || id == "subchats" || id == "delete") { return None }
       if session_seen(db, viewer, id, here=true) { return None }
       ([id], "no such chat in this workspace")
     }
@@ -610,11 +610,12 @@ let READ_INDEXES_MADE : AtomicInt = AtomicInt::new(0)
 // The indexes members' reads go by, as store.ts installs them when the store opens; one installed on a store that had
 // chats before is filled lazily/in-background by ReadIndexBuilder without blocking startup or hot handover.
 pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
+  match install_progress_last_post(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_attachment_changes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_list_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_binding_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_card_post_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_cc_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_session_chat_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_cc_and_session_chat_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_archive_mark_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_card_outcomes(db) { Err(e) => return Err(e.message); Ok(_) => () }

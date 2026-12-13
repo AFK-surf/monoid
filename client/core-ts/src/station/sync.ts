@@ -30,22 +30,27 @@ import { Priority } from "../sync/scheduler.ts";
 import * as present from "../present.ts";
 import { activity as historyActivity } from "../history.ts";
 import { StationAddr } from "./addr.ts";
-import { IDEMPOTENCY_KEY, JSON_IDLE_MS, READS, Requests, httpError } from "./requests.ts";
+import { IDEMPOTENCY_KEY, JSON_IDLE_MS, READS, Requests, headerOf, httpError } from "./requests.ts";
 import { digest } from "../digest.ts";
 import { logged } from "../log-lines.ts";
 import { type Channel, Channels } from "../channels/channels.ts";
 import type * as fill from "../channels/fill.ts";
 import { COUNTED_MOST } from "../db/sessions-threads.ts";
 import { ENTRIES, LETTERS, PAGE, TRANSCRIPT, TRANSCRIPT_PAGE, entriesOf, heldIn, lettersOf, transcriptOf } from "./channel-kinds.ts";
-import { HistoryQueue, HoleProbes, type HistoryRead, type Link, Links, type LiveView, type OwedRead, LAST_SEEN, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, CHAT_PEEK_KEY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
+import { HistoryQueue, HoleProbes, type HistoryRead, type Link, Links, type LiveView, type OwedRead, type PaceLinkState, LAST_SEEN, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, CHAT_PEEK_KEY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
 import { concat, readAll, replyHeader, type StationWire } from "./wire.ts";
 import { SseParser } from "../sse.ts";
 import * as logins from "./machine-logins.ts";
 import { Relays } from "./machine-logins.ts";
+import * as revisions from "./attachment-revisions.ts";
 import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
-import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, usageHistoryRange, withPart } from "./usage-part.ts";
+import { MAX_CONCURRENT_PACE, MAX_CONCURRENT_USAGE, MAX_CONCURRENT_WORKLOAD, ReadSlots } from "./read-slots.ts";
+import { decodePaceCompact, encodePaceCompact, mergePace, paceBounds, pacePrefixSha, type MergePaceResult, type PaceTailReq } from "./pace-codec.ts";
+import { blockName, confirmIndex, indexAsk, missingBlocks, takeBlocks, takeIndex, usageIndex } from "../db/usage-days.ts";
+import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, trimHeldUsage, usageDelta, usageHistoryRange, usageMetaComplete, usageSameHistoryPrefix, usageSamePricesPrefix, withPart } from "./usage-part.ts";
+import { usageRollupKey } from "../views/usage-rollup.ts";
 import { KEPT } from "../db/kept.ts";
 import type { UsageDocMeta } from "../db/docs.ts";
 import { threadAfter, threadAfterLetters } from "./thread-after.ts";
@@ -66,129 +71,10 @@ import type { Wake } from "../wake.ts";
 export { HOST_KEY, LINK_KEY, LONG_MISSES, MISSES, OFFLINE_RETRY_MS, RECONNECT_MAX_MS, RECONNECT_MS, STREAM_IDLE_MS, STREAM_QUIET_MS, Link } from "./link.ts";
 export type { EventsFor, LiveView } from "./link.ts";
 
-export type MergePaceResult =
-  | { kind: "unchanged"; value: unknown; rev: string | null }
-  | { kind: "refetch" }
-  | { kind: "merged"; changed: boolean; value: unknown; rev: string | null };
-
-/// Merges a `GET /profiles/pace` (v1 or v2 full/unchanged/delta) answer into the previous cached PaceView,
-/// preserving unchanged profile and speed object references so downstream WeakMaps stay warm.
-export function mergePace(prev: unknown, said: unknown, prevRev: string | null): MergePaceResult {
-  if (isObject(said) && said.unchanged === true) {
-    if (prevRev !== null && prevRev !== "" && typeof said.rev === "string" && said.rev === prevRev && isObject(prev) && isObject(prev.profiles)) {
-      return { kind: "unchanged", value: prev, rev: prevRev };
-    }
-    return { kind: "refetch" };
-  }
-  if (isObject(said) && said.delta === true) {
-    if (
-      !isObject(prev) ||
-      !isObject(prev.profiles) ||
-      typeof said.base !== "string" ||
-      typeof said.rev !== "string" ||
-      said.rev === "" ||
-      said.rev === said.base ||
-      prevRev === null ||
-      prevRev === "" ||
-      said.base !== prevRev ||
-      !Array.isArray(said.keep) ||
-      !isObject(said.profiles)
-    ) {
-      return { kind: "refetch" };
-    }
-    const prevProfiles = prev.profiles as Record<string, unknown>;
-    const nextProfiles: Record<string, unknown> = {};
-    for (const id of said.keep) {
-      if (typeof id !== "string" || !(id in prevProfiles)) return { kind: "refetch" };
-      nextProfiles[id] = prevProfiles[id];
-    }
-    for (const [id, val] of Object.entries(said.profiles as Record<string, unknown>)) {
-      nextProfiles[id] = val;
-    }
-    const nextSpeedHours = "speedHours" in said ? said.speedHours : prev.speedHours;
-    const nextSpeedQuarters = "speedQuarters" in said ? said.speedQuarters : prev.speedQuarters;
-    const nextCacheHours = "cacheHours" in said ? said.cacheHours : prev.cacheHours;
-    const nextCacheQuarters = "cacheQuarters" in said ? said.cacheQuarters : prev.cacheQuarters;
-    const nextFromHour = "fromHour" in said ? said.fromHour : prev.fromHour;
-    const nextNowAt = "nowAt" in said ? said.nowAt : prev.nowAt;
-    const prevKeys = Object.keys(prevProfiles);
-    const nextKeys = Object.keys(nextProfiles);
-    let profilesSame = prevKeys.length === nextKeys.length;
-    if (profilesSame) {
-      for (const k of nextKeys) {
-        if (prevProfiles[k] !== nextProfiles[k]) { profilesSame = false; break; }
-      }
-    }
-    const same =
-      profilesSame &&
-      prev.fromHour === nextFromHour &&
-      prev.speedHours === nextSpeedHours &&
-      prev.speedQuarters === nextSpeedQuarters &&
-      prev.cacheHours === nextCacheHours &&
-      prev.cacheQuarters === nextCacheQuarters;
-    const rev = said.rev;
-    if (same) return { kind: "merged", changed: false, value: prev, rev };
-    const value: Record<string, unknown> = { profiles: nextProfiles };
-    if (nextNowAt !== undefined) value.nowAt = nextNowAt;
-    if (nextFromHour !== undefined) value.fromHour = nextFromHour;
-    if (nextSpeedHours !== undefined) value.speedHours = nextSpeedHours;
-    if (nextSpeedQuarters !== undefined) value.speedQuarters = nextSpeedQuarters;
-    if (nextCacheHours !== undefined) value.cacheHours = nextCacheHours;
-    if (nextCacheQuarters !== undefined) value.cacheQuarters = nextCacheQuarters;
-    return { kind: "merged", changed: true, value, rev };
-  }
-  if (!isObject(said) || !isObject(said.profiles)) {
-    return { kind: "refetch" };
-  }
-  const rev = typeof said.rev === "string" && said.rev !== "" ? said.rev : null;
-  const prevObj = isObject(prev) ? (prev as Record<string, unknown>) : null;
-  const prevProfiles = prevObj !== null && isObject(prevObj.profiles) ? (prevObj.profiles as Record<string, unknown>) : null;
-  const saidProfiles = said.profiles as Record<string, unknown>;
-  const nextProfiles: Record<string, unknown> = {};
-  let allProfilesRefSame = prevProfiles !== null && Object.keys(prevProfiles).length === Object.keys(saidProfiles).length;
-  for (const [id, nextP] of Object.entries(saidProfiles)) {
-    const prevP = prevProfiles?.[id];
-    if (isObject(prevP) && isObject(nextP)) {
-      const sameQuotas = equal(prevP.quotas, nextP.quotas);
-      const sameSpend = equal(prevP.spend, nextP.spend);
-      if (sameQuotas && sameSpend) {
-        nextProfiles[id] = prevP;
-        continue;
-      }
-      allProfilesRefSame = false;
-      nextProfiles[id] = {
-        ...nextP,
-        ...(sameQuotas ? { quotas: prevP.quotas } : {}),
-        ...(sameSpend ? { spend: prevP.spend } : {}),
-      };
-    } else {
-      allProfilesRefSame = false;
-      nextProfiles[id] = nextP;
-    }
-  }
-  const speedHours = prevObj !== null && equal(prevObj.speedHours, said.speedHours) ? prevObj.speedHours : said.speedHours;
-  const speedQuarters = prevObj !== null && equal(prevObj.speedQuarters, said.speedQuarters) ? prevObj.speedQuarters : said.speedQuarters;
-  // (a station from before the cache statistic says neither)
-  const cacheHours = prevObj !== null && equal(prevObj.cacheHours, said.cacheHours) ? prevObj.cacheHours : said.cacheHours;
-  const cacheQuarters = prevObj !== null && equal(prevObj.cacheQuarters, said.cacheQuarters) ? prevObj.cacheQuarters : said.cacheQuarters;
-  const same =
-    prevObj !== null &&
-    allProfilesRefSame &&
-    prevObj.fromHour === said.fromHour &&
-    speedHours === prevObj.speedHours &&
-    speedQuarters === prevObj.speedQuarters &&
-    cacheHours === prevObj.cacheHours &&
-    cacheQuarters === prevObj.cacheQuarters;
-  if (same) return { kind: "merged", changed: false, value: prevObj, rev };
-  const value: Record<string, unknown> = { profiles: nextProfiles };
-  if (said.nowAt !== undefined) value.nowAt = said.nowAt;
-  if (said.fromHour !== undefined) value.fromHour = said.fromHour;
-  if (speedHours !== undefined) value.speedHours = speedHours;
-  if (speedQuarters !== undefined) value.speedQuarters = speedQuarters;
-  if (cacheHours !== undefined) value.cacheHours = cacheHours;
-  if (cacheQuarters !== undefined) value.cacheQuarters = cacheQuarters;
-  return { kind: "merged", changed: true, value, rev };
-}
+export { mergePace, type MergePaceResult };
+export const PACE_SWR_MS = 30_000;
+export const PACE_KEEP_MS = 60_000;
+const PACE_NOW_AT_HEADER = "x-stillfail-now-at";
 
 /// A burst of `thread` events becomes one read of each thread's summary, and a burst of events naming the viewer's
 /// marks one read of them.
@@ -222,6 +108,11 @@ export const HISTORY_IDLE_BATCH = 10;
 /// asked: `#history` `idle`), or as it is opened (topics.ts `start`); what is held of any is kept.
 export const PRIORITY_THREADS = 20;
 export const PRIORITY_SESSIONS = 20;
+/// Workload windows whose ETag is held this run (`#workloadTags`), across every station.
+const WORKLOAD_TAGS_HELD = 256;
+/// The `asOf` a 304 of `GET /usage/workload` stands for (station/src/api/routes/usage.ts `WORKLOAD_AS_OF_HEADER`).
+const WORKLOAD_AS_OF_HEADER = "x-stillfail-as-of";
+
 /// Background history work shares the engine with page input. Give other work a turn after a small slice, and sooner
 /// when a few large answers already took time. The count also bounds work when a test's clock is stopped. A slice's
 /// turn is the store's (`turn`): while a page waits for its first value, the next slice waits till it has gone out.
@@ -292,19 +183,21 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const idText = (v: unknown): string | null => (typeof v === "string" ? v : typeof v === "number" ? String(v) : null);
 
 /// One `step` event, as useLiveSession applies it. `held`: how far the transcript held here goes (its last item's number
-/// and one), kept with a step as it ends. A phase event or the next main step replaces finished thinking and
-/// writing placeholders even when the transcript has not caught up. Tools and subagents can run in parallel.
+/// and one), kept with a step as it ends. A new main step replaces thinking or writing even if its end never came.
+/// Tools and subagents can run in parallel. A responding phase can follow the start of the current step.
 export function applyStep(view: LiveView, event: unknown, now: number, held = 0): void {
   const kind = str(get(event, "kind")) ?? "";
   const id = get(event, "id") ?? null;
   if (kind === "phase") {
-    view.steps = view.steps.filter((step) => !endedModelStep(step));
-    view.phase = { phase: get(event, "phase") ?? null, since: Math.round(now) };
+    const phase = get(event, "phase") ?? null;
+    const replace = phase === "requesting" || phase === "working";
+    view.steps = view.steps.filter((step) => !endedModelStep(step) && !(replace && isMainModelStep(step)));
+    view.phase = { phase, since: Math.round(now) };
   } else if (kind === "start") {
     const before = view.steps.find((s) => equal(get(s, "id"), id));
     const startedAt = get(before, "startedAt");
     const subagent = get(event, "subagent") === true;
-    view.steps = view.steps.filter((step) => !equal(get(step, "id"), id) && (subagent || !endedModelStep(step)));
+    view.steps = view.steps.filter((step) => !equal(get(step, "id"), id) && (subagent || (!endedModelStep(step) && !isMainModelStep(step))));
     const input = get(event, "input");
     const step: Record<string, unknown> = { id, step: get(event, "step") ?? null, input: typeof input === "string" ? input : "", startedAt: typeof startedAt === "number" ? startedAt : Math.round(now) };
     const tool = get(event, "tool");
@@ -317,6 +210,11 @@ export function applyStep(view: LiveView, event: unknown, now: number, held = 0)
     // On new steps: the ones there are in the live topic's value as it was made (shared).
     view.steps = view.steps.map((s) => (equal(get(s, "id"), id) && isObject(s) ? { ...s, ended: true, held } : s));
   }
+}
+
+function isMainModelStep(step: unknown): boolean {
+  const kind = get(step, "step");
+  return get(step, "subagent") !== true && (kind === "thinking" || kind === "text");
 }
 
 function endedModelStep(step: unknown): boolean {
@@ -360,9 +258,27 @@ export class StationsSync {
   readonly #usageReading = new Map<string, { link: Link; fiber: Fiber.Fiber<void, never> | null }>();
   /// Stations whose `/usage` request is out now (its HTTP answer not yet come; never its retry's wait).
   readonly #usageHttpInFlight = new Map<string, object>();
-  /// Workload windows a station already shows a kept curve for, held while its `/usage` read goes: each goes as that
-  /// read's answer comes (or it goes unsent), so a kept curve's refresh never takes the station's bulk reader from it.
+  /// Workload windows held while the station's `/usage` read goes (out, or waiting its turn): each goes as that read's
+  /// answer comes (or it goes unsent), so a window's read never takes the station's bulk reader from it.
   readonly #deferredWorkloads = new Map<string, Map<string, Topic>>();
+  /// The earliest call a station's `usage` event said was recorded since that no read has covered yet (ms), whatever link
+  /// it came on: a part read for it lost with its link (or failed) is read again from that day, never only from the
+  /// day what is held was confirmed, which a call recorded late but made before it would fall behind.
+  /// `whole`: an event said no day (or one before the 60 days: the history moved), so the next read is whole. `seq`
+  /// counts what was told, so a read begun before an event lets go of nothing it did not cover.
+  readonly #usagePending = new Map<string, { from: number | null; whole: boolean; seq: number }>();
+  /// `/usage` reads out at once across stations (by address), the rest waiting their turn (read-slots.ts).
+  readonly usageSlots = new ReadSlots(MAX_CONCURRENT_USAGE);
+  /// `/usage/workload` reads out at once across stations (by topic key), the rest waiting their turn.
+  readonly workloadSlots = new ReadSlots(MAX_CONCURRENT_WORKLOAD);
+  /// `/profiles/pace` reads out at once across stations (by address), the rest waiting their turn.
+  readonly paceSlots = new ReadSlots(MAX_CONCURRENT_PACE);
+  /// The windows waiting a workload place, by topic key.
+  #workloadsQueued = 0;
+  readonly #workloadWaiting = new Map<string, Topic>();
+  /// Each window's ETag as its station answered it (`<address>\n<workloadKey>`), asked with it again: 304 (0 B) where
+  /// nothing was written there since. Held this run, for at most `WORKLOAD_TAGS_HELD` windows.
+  readonly #workloadTags = new Map<string, string>();
   /// What the station topics want of a stream beyond what the sync wants (host samples, logs, logins, open sessions, rates).
   wanted: (address: string) => { host: boolean; logs: [string, number][]; logins?: string[]; open?: string[]; rates?: boolean } = () => ({ host: false, logs: [] });
   /// What a station holds beyond the records (link, live views, host, logs), as its readers see it change.
@@ -549,6 +465,8 @@ export class StationsSync {
       },
       gone: (address) => {
         this.channels.forget(address);
+        this.paceSlots.forget(address);
+        this.#pacePump();
       },
       links: (workspace) => this.linksWorkspace(workspace),
       later: (workspace) => this.#later(workspace),
@@ -591,6 +509,12 @@ export class StationsSync {
     });
     // Nothing left to bring of a station: what is still behind is not coming now (read again later, as the sync goes).
     core.scheduler.onIdle = (lane) => this.#lull(lane);
+    // (a lane that may start something now: a read waiting its turn behind it may take a place free)
+    core.scheduler.onReady = () => {
+      if (this.usageSlots.waiting > 0) this.#usagePump();
+      if (this.workloadSlots.waiting > 0) this.#workloadPump();
+      if (this.paceSlots.waiting > 0) this.#pacePump();
+    };
     // A job's card shown: what is held of it stays, and what its station tells of it is written though it is over.
     core.data.jobShown = (station, id) => core.store.inUse({ topic: "job", station, id });
     this.requests.onAnswered = (station, requests, bytes) => this.#links.answered(station.toString(), requests, bytes);
@@ -638,6 +562,13 @@ export class StationsSync {
         link.memory.flush(LAST_SEEN);
       } catch {
         // Best-effort flush per link so one failure does not skip the rest.
+      }
+      if (link.pace !== null && link.pace.dirty) {
+        try {
+          this.#writePaceNow(link.addr.toString(), link.pace);
+        } catch {
+          // Best-effort flush per link so one failure does not skip the rest.
+        }
       }
     }
   }
@@ -879,11 +810,13 @@ export class StationsSync {
   /// A stream opened going on from where the device was in its station's events: nothing is read again but the
   /// channels a UI shows where the stream was away, asked what came after what is held of them (what is shown does not
   /// hang on all of it having been told). Taken up from where a core before this one was, the station's history is
-  /// swept as a reading of everything would.
+  /// swept as a reading of everything would. A cursor from before attachment revisions also
+  /// needs the threads list once, even if the stream has nothing to replay.
   #goesOn(address: string, how: { away: boolean; restored: boolean }): void {
     if (how.away || how.restored) this.checkRestores(address);
     if (how.away || how.restored) this.#catchingFrom(address, true);
     if (how.away) this.#catchUpShown(address);
+    else if (this.#core.store.inUse({ topic: "stationUsage", station: address })) this.usageShown(address);
     // Its jobs' list: what the stream told since its cursor is told again (RETOLD), so a list held of before is as
     // current as a read of it once the stream goes on; read only where none was ever answered here.
     const link = this.#links.get(address);
@@ -910,6 +843,9 @@ export class StationsSync {
       }
     }
     if (how.restored && link) {
+      if (this.#core.data.of(address)?.needsAttachmentCheck(address) && !this.#core.scheduler.queued(address, `${address} threads`)) {
+        this.#enqueue(address, "threads", Priority.background, this.#read(address, { topic: "threads", station: address }, "/threads", undefined, null, 0, undefined, true));
+      }
       if (link.own === null && !this.#core.scheduler.queued(address, `${address} chats`)) {
         link.marksPending = true;
         this.#enqueue(address, "chats", Priority.shown, this.#marksWhole(address));
@@ -919,6 +855,7 @@ export class StationsSync {
       }
     }
     if (how.restored) this.#historyStart(address);
+    if (link) this.#resumeAttachments(link);
   }
 
   // ── reading what a station holds ──
@@ -964,7 +901,10 @@ export class StationsSync {
       Effect.sync(() => {
         if (read.some((r) => r._tag === "Success") && link !== undefined && this.#links.get(address) === link) this.#historyStart(address);
       }));
-    if (link) this.#core.runner.fork(lists, link.scoped);
+    if (link) {
+      this.#core.runner.fork(lists, link.scoped);
+      this.#resumeAttachments(link);
+    }
     const done = [...first, sessions, threads, ...this.#archivedChanged(address, ctx), ...usageDone];
     // What no event of the station's log keeps current (its screens, terminals and logins in its link's memory, a Slack
     // app's, the parts' own: each read again after an absence) is read in the background, behind everything else, and
@@ -1030,14 +970,70 @@ export class StationsSync {
   #tally(address: string): void {
     const link = this.#links.get(address);
     if (!link?.catching || link.catching.tallied) return;
+    const catching = link.catching;
+    if (!this.#core.scheduler.busy(address)) {
+      link.catching = null;
+      this.onChange(address, "link");
+      return;
+    }
+    if (catching.tallyCaught) return;
+    const caught = catching.tallyCaught = new Set<number>();
     const data = this.#core.data;
-    // (a chat's messages are never let go for room, `logs.ts` `openEvicted`: none of these is evicted, as the Pion core
-    // has it, `cc_history.pion` `history_tally`)
-    const behind = data.threadsBehind(address, PRIORITY_THREADS);
-    link.catching = behind.length === 0 || !this.#core.scheduler.busy(address)
-      ? null
-      : { epoch: link.catching.epoch, tallied: true, behind: new Set(behind), boosted: link.catching.boosted };
-    this.onChange(address, "link");
+    const account = data.of(address);
+    const ws = ofAddress(address);
+    const gen = this.#core.store.authGen.workspaceAuthGen(ws);
+    const current = () => this.#links.get(address) === link && link.catching === catching && data.of(address) === account;
+    const end = () => {
+      link.catching = null;
+      this.onChange(address, "link");
+    };
+    let priority: Set<number> | undefined;
+    let before: number | null = 2147483648;
+    let ids: number[] = [];
+    let at = 0;
+    const turn = (): boolean => {
+      if (!current()) return false;
+      if (!this.#core.scheduler.busy(address) || !this.reachable(address) ||
+          this.#core.pendingAuthConfirm.has(ws) || this.#core.store.authGen.workspaceAuthGen(ws) !== gen) {
+        end();
+        return false;
+      }
+      try {
+        if (!priority) {
+          priority = new Set(data.priorityThreads(address, PRIORITY_THREADS));
+          ids = [...priority];
+          if (!ids.length) { end(); return false; }
+        }
+        if (at === 0 && before !== null) {
+          const page = data.unreadPage(address, before, HISTORY_REST_THREAD_PAGE);
+          for (const id of page) if (!priority.has(id)) ids.push(id);
+          before = page.length === HISTORY_REST_THREAD_PAGE ? page[page.length - 1]! : null;
+        }
+        while (at < ids.length) {
+          const slice = ids.slice(at, at + HISTORY_REST_THREAD_PAGE);
+          at += slice.length;
+          for (const id of data.threadsBehindBatch(address, slice)) if (!caught.has(id)) catching.behind.add(id);
+          if (at < ids.length && (before !== null || ids.length > 2 * HISTORY_REST_THREAD_PAGE)) return true;
+        }
+      } catch {
+        if (current()) end();
+        return false;
+      }
+      if (before !== null) {
+        at = 0;
+        ids = [];
+        return true;
+      }
+      delete catching.tallyCaught;
+      catching.tallied = true;
+      if (!catching.behind.size) link.catching = null;
+      this.onChange(address, "link");
+      return false;
+    };
+    if (!turn()) return;
+    this.#core.runner.fork(Effect.gen({ self: this }, function* () {
+      do { yield* this.#core.store.turn(); } while (turn());
+    }), link.scoped);
   }
 
   /// A thread opened while the station is catching up (before `/threads` has tallied what is behind): prioritize its
@@ -1056,7 +1052,7 @@ export class StationsSync {
   /// A station's lane with nothing left to run: done catching up, whatever is still behind.
   #lull(address: string): void {
     const link = this.#links.get(address);
-    if (!link?.catching?.tallied) return;
+    if (!link?.catching || (!link.catching.tallied && !link.catching.tallyCaught)) return;
     link.catching = null;
     this.onChange(address, "link");
   }
@@ -1070,6 +1066,13 @@ export class StationsSync {
   /// A thread caught up on that has its latest now (or will not have it while catching up: `gone`), let go of.
   #caughtUp(address: string, id: number, gone = false): void {
     const catching = this.#links.get(address)?.catching;
+    if (catching?.tallyCaught) {
+      if (!catching.tallyCaught.has(id) && (gone || !this.#behind(address, id))) {
+        catching.tallyCaught.add(id);
+        catching.behind.delete(id);
+      }
+      return;
+    }
     if (!catching?.tallied || !catching.behind.has(id) || (!gone && this.#behind(address, id))) return;
     catching.behind.delete(id);
     if (catching.behind.size === 0) this.#links.get(address)!.catching = null;
@@ -1538,23 +1541,106 @@ export class StationsSync {
   /// as `{ unsupported: true }` so the workspace view degrades without error.
   workloadShown(topic: Topic): void {
     const address = topic.station as string;
-    const from = typeof topic.from === "number" ? topic.from : 0;
-    const to = typeof topic.to === "number" ? topic.to : 0;
-    const stepMs = typeof topic.stepMs === "number" ? topic.stepMs : 0;
-    const link = this.#links.get(address);
-    const hasKept = link !== undefined && link.memory.has(workloadKey(from, to, stepMs));
-    if (hasKept && (this.#usageHttpInFlight.has(address) || link.usageQueued)) {
-      let held = this.#deferredWorkloads.get(address);
-      if (held === undefined) this.#deferredWorkloads.set(address, (held = new Map()));
-      held.set(topicKey(topic), topic);
-      return;
+    // Behind the station's `/usage` read (out, waiting its turn, or asked again), whatever is kept of the window: the
+    // two would race on one link, and the page shows what was kept meanwhile.
+    if (this.#usageBusy(address)) return this.#deferWorkload(address, topic);
+    this.#workloadsQueued++;
+    this.#settleWoken(this.#enqueue(address, `workload ${topicKey(topic)}`, Priority.shown, this.#workload(topic)), () => {
+      this.#workloadsQueued--;
+      this.#pumpBlocks();
+    });
+  }
+
+  /// Whether the station's `/usage` read is out, holds or waits for a place, or is asked (queued in its lane).
+  #usageBusy(address: string): boolean {
+    return this.#usageHttpInFlight.has(address) || this.#links.get(address)?.usageQueued === true || this.usageSlots.holds(address) || this.usageSlots.waits(address);
+  }
+
+  #deferWorkload(address: string, topic: Topic): void {
+    let held = this.#deferredWorkloads.get(address);
+    if (held === undefined) this.#deferredWorkloads.set(address, (held = new Map()));
+    held.set(topicKey(topic), topic);
+    // The app asks for a window after the totals have settled. A prefetch may already be on the wire.
+    const active = this.#usageReading.get(address);
+    if (active?.link.usageBlocks && active.link.usageCurrent && active.fiber) this.#core.runner.interrupt(active.fiber);
+  }
+
+  /// The workload windows whose turn came are read (one no longer shown gives its place on). Each woken task, run or
+  /// dropped with its lane, settles its place as it ends (`ReadSlots.settle`), so none is held by what never runs.
+  #workloadPump(): void {
+    // (one whose lane would not run it now keeps its place in the order, taking no free one: `onReady` asks again)
+    const canRun = (key: string) => {
+      const topic = this.#workloadWaiting.get(key);
+      return topic === undefined || this.#core.scheduler.canStart(topic.station as string, `${topic.station as string} workload ${key}`, Priority.shown);
+    };
+    for (let turn = this.workloadSlots.turns(canRun); turn.length > 0; turn = this.workloadSlots.turns(canRun)) {
+      for (const key of turn) {
+        const topic = this.#workloadWaiting.get(key);
+        this.#workloadWaiting.delete(key);
+        if (topic !== undefined && this.#links.has(topic.station as string) && this.#core.store.inUse(topic)) {
+          this.#settleWoken(this.#enqueue(topic.station as string, `workload ${key}`, Priority.shown, this.#workload(topic)), () => {
+            this.workloadSlots.settle(key);
+            this.#workloadPump();
+          });
+        } else {
+          this.workloadSlots.settle(key);
+        }
+      }
     }
-    this.#enqueue(address, `workload ${topicKey(topic)}`, Priority.shown, this.#workload(topic));
+  }
+
+  // A block batch returns its place before it asks again. Let the waiting windows go first.
+  #pumpBlocks(): void {
+    if (this.usageSlots.waiting || this.#workloadsQueued || this.workloadSlots.waiting || this.workloadSlots.out || this.#deferredWorkloads.size) return;
+    for (const link of this.#links.values()) {
+      if (!link.usageBlocks || link.usageQueued || !link.usageCurrent || !link.usageDays) continue;
+      const address = link.address;
+      if (this.#usageReading.has(address) || !this.#core.store.inUse({ topic: "stationUsage", station: address })) continue;
+      link.usageQueued = true;
+      this.#enqueue(address, "usage", Priority.background, this.#usage(address));
+    }
+  }
+
+  /// The stations whose `/usage` turn came read their usage (one no longer shown gives its place on), each woken task
+  /// settling its place as it ends, run or dropped.
+  #usagePump(): void {
+    const canRun = (address: string) => !this.#links.has(address) || this.#core.scheduler.canStart(address, `${address} usage`, Priority.background);
+    for (let turn = this.usageSlots.turns(canRun); turn.length > 0; turn = this.usageSlots.turns(canRun)) {
+      for (const address of turn) {
+        const link = this.#links.get(address);
+        if (link !== undefined && this.#core.store.inUse({ topic: "stationUsage", station: address }) && this.#usageReading.get(address)?.link !== link) {
+          link.usageQueued = true;
+          this.#settleWoken(this.#enqueue(address, "usage", Priority.background, this.#usage(address)), () => {
+            this.usageSlots.settle(address);
+            // (dropped with its lane before it ran: no longer asked)
+            if (link.usageQueued && !this.usageSlots.holds(address) && !this.#usageHttpInFlight.has(address)) link.usageQueued = false;
+            this.#releaseWorkloads(address);
+            this.#usagePump();
+          });
+        } else {
+          if (link !== undefined) link.usageQueued = false;
+          this.usageSlots.settle(address);
+          this.#releaseWorkloads(address);
+        }
+      }
+    }
+  }
+
+  /// `then` once the task `done` waits on has ended, whether it ran or was dropped.
+  #settleWoken(done: Deferred.Deferred<void, CoreError>, then: () => void): void {
+    this.#core.runner.fork(Effect.andThen(Effect.ignore(Deferred.await(done)), Effect.sync(then)));
+  }
+
+  /// The station's `/usage` place given back, where its read is not out (it never went, or it was answered).
+  #usagePlaceBack(address: string): void {
+    if (this.#usageHttpInFlight.has(address)) return;
+    this.usageSlots.release(address);
+    this.#usagePump();
   }
 
   /// The station's `/usage` read is answered (or goes unsent): the windows held behind it go now.
   #releaseWorkloads(address: string): void {
-    if (this.#usageHttpInFlight.has(address)) return;
+    if (this.#usageBusy(address)) return;
     const held = this.#deferredWorkloads.get(address);
     if (held === undefined) return;
     this.#deferredWorkloads.delete(address);
@@ -1574,7 +1660,7 @@ export class StationsSync {
     const to = typeof topic.to === "number" ? topic.to : 0;
     const stepMs = typeof topic.stepMs === "number" ? topic.stepMs : 0;
     const memKey = workloadKey(from, to, stepMs);
-    return Effect.gen({ self: this }, function* () {
+    const read = Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
       if (!link || !this.reachable(address)) return;
       const ws = ofAddress(address);
@@ -1582,10 +1668,27 @@ export class StationsSync {
       const seq = this.#nextSeq(this.#workloadSeq, `${address}\n${memKey}`);
       const asOf = Math.min(to, Math.max(from, this.#core.host.nowMs()));
       const path = `/usage/workload?from=${from}&to=${to}&stepMs=${stepMs}&asOf=${asOf}`;
-      const answer = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, { quiet: true }));
+      // (asked with the window's ETag where it is kept as answered, never of a station from before: unchanged, 304, it is
+      // that answer again, as of the `asOf` the station says it stands for)
+      const tagKey = `${address}\n${memKey}`;
+      const kept = link.memory.get(memKey);
+      const heldTag = this.#workloadTags.get(tagKey);
+      const held = heldTag !== undefined && isObject(kept) && get(kept, "unsupported") !== true ? { tag: heldTag, answer: kept } : null;
+      let answerTag: string | null = null;
+      const answer = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, {
+        quiet: true,
+        held,
+        tagged: (tag) => { answerTag = tag; },
+        notModified: (headers) => {
+          const said = Number(headerOf(headers, WORKLOAD_AS_OF_HEADER));
+          return Number.isFinite(said) && isObject(kept) && said > Number(get(kept, "asOf") ?? -Infinity) ? { ...kept, asOf: said } : kept;
+        },
+      }));
       if (this.#links.get(address) !== link) return;
       if (this.#core.store.authGen.workspaceAuthGen(ws) !== authGen) return;
       if ((this.#workloadSeq.get(`${address}\n${memKey}`) ?? 0) !== seq) return;
+      // (a window's ETag kept with what it tags alone, as it is kept: none for a refusal or what is no answer)
+      this.#workloadTags.delete(tagKey);
       if (answer._tag === "Failure") {
         if (answer.failure.status === 404) {
           const fallback = { unsupported: true };
@@ -1605,48 +1708,313 @@ export class StationsSync {
       // Only an object is a window's answer (as the Pion core's `Json::Obj`): anything else is never kept over one.
       if (!isObject(answer.success)) return;
       link.errors.delete(key);
+      if (answerTag !== null) {
+        if (this.#workloadTags.size >= WORKLOAD_TAGS_HELD) this.#workloadTags.delete(this.#workloadTags.keys().next().value!);
+        this.#workloadTags.set(tagKey, answerTag);
+      }
       if (equal(link.memory.get(memKey), answer.success)) return;
       link.memory.set(memKey, answer.success);
       this.onChange(address, "log", key);
     });
+    // Behind the station's `/usage` read still (looked at again as it is about to go); then one of
+    // `MAX_CONCURRENT_WORKLOAD` places, or wait a turn (read-slots.ts): given back however the read ends.
+    return Effect.suspend(() => {
+      if (this.#usageBusy(address)) {
+        this.#deferWorkload(address, topic);
+        return Effect.void;
+      }
+      if (!this.workloadSlots.take(key)) {
+        this.#workloadWaiting.set(key, topic);
+        return Effect.void;
+      }
+      return read.pipe(Effect.ensuring(Effect.sync(() => {
+        this.workloadSlots.release(key);
+        this.#workloadPump();
+        this.#pumpBlocks();
+      })));
+    });
+  }
+
+  #paceState(address: string, link: Link): PaceLinkState {
+    if (link.pace !== null && link.pace.loaded) return link.pace;
+    let value: unknown = undefined;
+    let compact: ReturnType<typeof encodePaceCompact> | null = null;
+    let etag = "";
+    let rev = "";
+    let fromHour = 0;
+    let maxHour = 0;
+    let maxQuarter = 0;
+    let hasLegacy = false;
+    const rec = this.#core.data.profilePace(address);
+    if (rec !== undefined) {
+      const parsed = parseJson(rec.body);
+      if (parsed !== undefined) {
+        if (isObject(parsed) && parsed.compact === 1) {
+          const decoded = decodePaceCompact(parsed);
+          if (decoded !== null) {
+            value = decoded;
+            compact = parsed as ReturnType<typeof encodePaceCompact>;
+          }
+        } else if (isObject(parsed) && isObject(parsed.profiles)) {
+          value = parsed;
+          compact = encodePaceCompact(parsed);
+        }
+      }
+      if (value !== undefined) {
+        etag = rec.etag;
+        rev = rec.rev;
+        fromHour = rec.fromHour;
+        maxHour = rec.maxHour;
+        maxQuarter = rec.maxQuarter;
+      }
+    } else {
+      const legacy = this.#core.data.stationMemory(address, PACE);
+      if (isObject(legacy) && isObject(legacy.profiles)) {
+        value = legacy;
+        compact = encodePaceCompact(legacy);
+        const b = paceBounds(compact);
+        fromHour = b.fromHour;
+        maxHour = b.maxHour;
+        maxQuarter = b.maxQuarter;
+        hasLegacy = true;
+      }
+    }
+    const state: PaceLinkState = {
+      loaded: true,
+      value,
+      compact,
+      etag,
+      rev,
+      fromHour,
+      maxHour,
+      maxQuarter,
+      prefixKey: "",
+      prefixSha: "",
+      lastOkAt: null,
+      nowAt: null,
+      lastWrittenAt: null,
+      dirty: false,
+      writeDue: false,
+      writeTurn: 0,
+      swrPending: false,
+      swrTurn: 0,
+      hasLegacy,
+    };
+    link.pace = state;
+    return state;
+  }
+
+  #writePaceNow(address: string, state: PaceLinkState): void {
+    state.writeDue = false;
+    state.writeTurn++;
+    state.dirty = false;
+    if (state.value === undefined) return;
+    const compact = state.compact ?? encodePaceCompact(state.value);
+    state.compact = compact;
+    const now = this.#core.host.nowMs();
+    const dropLegacy = state.hasLegacy;
+    this.#core.data.putProfilePace(address, {
+      etag: state.etag,
+      rev: state.rev,
+      fromHour: state.fromHour,
+      maxHour: state.maxHour,
+      maxQuarter: state.maxQuarter,
+      body: JSON.stringify(compact),
+      updatedAt: now,
+    }, dropLegacy);
+    state.hasLegacy = false;
+    state.lastWrittenAt = now;
+  }
+
+  #keepPace(address: string, link: Link, state: PaceLinkState): void {
+    state.dirty = true;
+    const now = this.#core.host.nowMs();
+    if (state.lastWrittenAt !== null && now >= state.lastWrittenAt && now - state.lastWrittenAt < PACE_KEEP_MS) {
+      if (state.writeDue) return;
+      state.writeDue = true;
+      const turn = ++state.writeTurn;
+      const wait = state.lastWrittenAt + PACE_KEEP_MS - now;
+      // timer: throttle profile_pace SQLite persistence to at most once per PACE_KEEP_MS
+      this.#core.runner.fork(
+        Effect.andThen(Effect.sleep(wait), Effect.sync(() => {
+          if (this.#links.get(address) !== link || link.pace !== state) return;
+          if (state.writeDue && state.writeTurn === turn && state.dirty) this.#writePaceNow(address, state);
+        })),
+        link.scoped,
+      );
+      return;
+    }
+    this.#writePaceNow(address, state);
+  }
+
+  #pacePump(): void {
+    const canRun = (address: string) => !this.#links.has(address) || this.#core.scheduler.canStart(address, `${address} profilePace`, Priority.shown);
+    for (let turn = this.paceSlots.turns(canRun); turn.length > 0; turn = this.paceSlots.turns(canRun)) {
+      for (const address of turn) {
+        if (this.#links.has(address) && this.#core.store.inUse({ topic: "profilePace", station: address })) {
+          this.#settleWoken(this.#enqueue(address, "profilePace", Priority.shown, this.#pace(address)), () => {
+            this.paceSlots.settle(address);
+            this.#pacePump();
+          });
+        } else {
+          this.paceSlots.settle(address);
+        }
+      }
+    }
   }
 
   /// Its accounts' last hours (GET /profiles/pace, the `profilePace` topic: what the Profile overview draws), read as
   /// the overview shows them, and again while it does as the station tells its allowances read (`overview`) or its
   /// calls counted (`usage`); what was read last shows meanwhile. A station from before (404) is as one with no hours.
-  paceShown(address: string): void {
+  paceShown(address: string, force = true): void {
+    const link = this.#links.get(address);
+    if (!force && link !== undefined) {
+      const state = this.#paceState(address, link);
+      const now = this.#core.host.nowMs();
+      if (state.lastOkAt !== null && now >= state.lastOkAt && now - state.lastOkAt < PACE_SWR_MS) {
+        if (!state.swrPending) {
+          state.swrPending = true;
+          const turn = ++state.swrTurn;
+          const wait = state.lastOkAt + PACE_SWR_MS - now;
+          // timer: coalesce background SSE profilePace refreshes within PACE_SWR_MS
+          this.#core.runner.fork(
+            Effect.andThen(Effect.sleep(wait), Effect.sync(() => {
+              if (this.#links.get(address) !== link || link.pace !== state) return;
+              if (!state.swrPending || state.swrTurn !== turn) return;
+              state.swrPending = false;
+              if (this.#core.store.inUse({ topic: "profilePace", station: address })) this.paceShown(address, true);
+            })),
+            link.scoped,
+          );
+        }
+        return;
+      }
+    }
+    if (link?.pace) {
+      link.pace.swrPending = false;
+      link.pace.swrTurn++;
+    }
     this.#enqueue(address, "profilePace", Priority.shown, this.#pace(address));
   }
 
   #pace(address: string, retry = false): Effect.Effect<void, CoreError> {
     const key = topicKey({ topic: "profilePace", station: address });
-    return Effect.gen({ self: this }, function* () {
+    const runRead = Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
       if (!link || !this.reachable(address)) return;
-      const prev = link.memory.get(PACE);
-      const prevRev = !retry && prev !== undefined ? link.paceRev : null;
-      const path = prevRev !== null ? `/profiles/pace?v=2&sinceRev=${encodeURIComponent(prevRev)}` : "/profiles/pace?v=2";
-      const answer = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, { quiet: true }));
-      if (this.#links.get(address) !== link) return;
-      const said = answer._tag === "Success" ? answer.success : answer.failure.status === 404 ? { profiles: {} } : undefined;
-      if (said === undefined) return;
+      const state = this.#paceState(address, link);
+      const prev = state.value;
+      const prevRev = !retry && prev !== undefined && state.rev !== "" ? state.rev : null;
+      let path = "/profiles/pace?v=2&compact=1";
+      let held: { tag: string; answer: unknown } | null = null;
+      let reqTail: PaceTailReq | null = null;
+      if (!retry && prev !== undefined) {
+        if (state.etag !== "") {
+          const now = this.#core.host.nowMs();
+          const clientFromHour = Math.max(state.fromHour, Math.floor(now / 3_600_000) - 192);
+          const sinceHour = Math.max(clientFromHour, state.maxHour - 1);
+          const fromQuarter = (clientFromHour + 184) * 4;
+          const sinceQuarter = Math.max(fromQuarter, state.maxQuarter - 1);
+          const pKey = `${clientFromHour}:${sinceHour}:${sinceQuarter}`;
+          if (state.prefixKey !== pKey) {
+            const compact = state.compact ?? encodePaceCompact(prev);
+            state.compact = compact;
+            state.prefixSha = pacePrefixSha(compact, clientFromHour, sinceHour, sinceQuarter);
+            state.prefixKey = pKey;
+          }
+          reqTail = { fromHour: clientFromHour, sinceHour, sinceQuarter, prefix: state.prefixSha };
+          path = `/profiles/pace?v=2&compact=1&fromHour=${clientFromHour}&sinceHour=${sinceHour}&sinceQuarter=${sinceQuarter}&prefix=${state.prefixSha}`;
+          held = { tag: state.etag, answer: prev };
+        } else if (prevRev !== null) {
+          path = `/profiles/pace?v=2&compact=1&sinceRev=${encodeURIComponent(prevRev)}`;
+        }
+      }
+      let answerTag: string | null = null;
+      let wasNotModified = false;
+      let notModifiedNowAt: number | null = null;
+      const answer = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, {
+        quiet: true,
+        held,
+        tagged: (tag) => { answerTag = tag; },
+        notModified: (headers) => {
+          wasNotModified = true;
+          const rawNow = headerOf(headers, PACE_NOW_AT_HEADER);
+          const n = rawNow === null ? NaN : Number(rawNow);
+          if (Number.isFinite(n)) notModifiedNowAt = n;
+          return prev;
+        },
+      }));
+      if (this.#links.get(address) !== link || link.pace !== state) return;
+      if (answer._tag === "Failure") {
+        // Unexpected 304 without If-None-Match: reject and refetch full unconditionally once.
+        if (answer.failure.status === 304) {
+          state.etag = "";
+          state.rev = "";
+          state.prefixKey = "";
+          if (!retry) yield* this.#pace(address, true);
+          return;
+        }
+        if (answer.failure.status !== 404) return;
+      }
+      if (wasNotModified && held !== null) {
+        link.errors.delete(key);
+        state.lastOkAt = this.#core.host.nowMs();
+        if (notModifiedNowAt !== null) state.nowAt = notModifiedNowAt;
+        return;
+      }
+      const said = answer._tag === "Success" ? answer.success : { profiles: {} };
       link.errors.delete(key);
-      const merged = mergePace(prev, said, prevRev);
+      const merged = mergePace(prev, said, prevRev, reqTail);
       if (merged.kind === "refetch") {
-        link.paceRev = null;
+        state.etag = "";
+        state.rev = "";
+        state.prefixKey = "";
         if (!retry) yield* this.#pace(address, true);
         return;
       }
-      link.paceRev = merged.rev;
-      if (merged.kind === "unchanged" || !merged.changed) return;
-      link.memory.set(PACE, merged.value);
+      state.lastOkAt = this.#core.host.nowMs();
+      const nextEtag = answerTag ?? "";
+      const nextRev = merged.rev ?? "";
+      const metaChanged = nextEtag !== state.etag || nextRev !== state.rev;
+      state.etag = nextEtag;
+      state.rev = nextRev;
+      if (merged.kind === "unchanged" || !merged.changed) {
+        if (metaChanged && state.value !== undefined) this.#keepPace(address, link, state);
+        return;
+      }
+      state.value = merged.value;
+      state.compact = encodePaceCompact(merged.value);
+      const b = paceBounds(state.compact);
+      state.fromHour = b.fromHour;
+      state.maxHour = b.maxHour;
+      state.maxQuarter = b.maxQuarter;
+      state.prefixKey = "";
+      this.#keepPace(address, link, state);
       this.onChange(address, "log", key);
+    });
+    if (retry) return runRead;
+    return Effect.suspend(() => {
+      if (!this.paceSlots.take(address)) return Effect.void;
+      return runRead.pipe(Effect.ensuring(Effect.sync(() => {
+        this.paceSlots.release(address);
+        this.#pacePump();
+      })));
     });
   }
 
   /// The accounts' hours as the station said them last; undefined while it has not.
   pace(address: string): unknown {
-    return this.#links.get(address)?.memory.get(PACE);
+    const link = this.#links.get(address);
+    if (link !== undefined) return this.#paceState(address, link).value;
+    const rec = this.#core.data.profilePace(address);
+    if (rec !== undefined) {
+      const parsed = parseJson(rec.body);
+      if (parsed !== undefined) {
+        if (isObject(parsed) && parsed.compact === 1) return decodePaceCompact(parsed) ?? undefined;
+        if (isObject(parsed) && isObject(parsed.profiles)) return parsed;
+      }
+    }
+    return this.#core.data.stationMemory(address, PACE);
   }
 
   #presets(address: string): Effect.Effect<void, CoreError> {
@@ -2020,6 +2388,7 @@ export class StationsSync {
       const me = this.#me(address) ?? "";
       const wantScope = isOverview ? overviewScope(me) : "";
       const heldTag = !forceWhole && isOverview && this.#core.data.hasOverviewDoc(address) ? this.#core.data.syncTag(address, "overview") : null;
+      const moves = isOverview ? this.#core.views?.local.moveSequence() : undefined;
       const startOverviewDirty = link.overviewDirtyGen;
       const useTag = heldTag !== null && heldTag.scope === wantScope ? heldTag : null;
       let responseTag: string | null = null;
@@ -2039,6 +2408,7 @@ export class StationsSync {
               )
             : this.#whole(link, topic, path, ctx, noHedge),
       );
+      if (this.#links.get(address) !== link || (isOverview && moves !== undefined && moves < link.moveReadAfter)) return;
       const key = topicKey(topic);
       if (answer._tag === "Success") {
         if (this.#core.store.readGen(topic).authGen !== gen.authGen) return;
@@ -2055,6 +2425,7 @@ export class StationsSync {
             link.errors.delete(key);
             this.#core.confirmWorkspaceAuth?.(ofAddress(address), topic, gen.authGen);
             this.#retell(address, read);
+            if (moves !== undefined) this.#core.views.local.confirmAsked(address, moves);
             this.#paid(address, link, topic.topic, epoch);
             return;
           }
@@ -2063,11 +2434,22 @@ export class StationsSync {
           this.#core.data.putOverviewWithTag(address, answer.success.value, true, saveTag);
           this.#core.confirmWorkspaceAuth?.(ofAddress(address), topic, gen.authGen);
           this.#retell(address, read);
+          if (moves !== undefined) this.#core.views.local.confirmAsked(address, moves);
           this.#paid(address, link, topic.topic, epoch);
           return;
         }
         link.errors.delete(key);
         this.#core.data.set(topic, answer.success.value, true, answer.success.changed);
+        if (topic.topic === "threads" && Array.isArray(answer.success.value)) {
+          // Include held rows of an incremental answer. Another read can have learned the
+          // revision without ever having received its page. Do this before paying the event cursor.
+          for (const view of answer.success.value) {
+            if (!get(view, "entryRevision") && !get(view, "letterRevision")) continue;
+            const id = u64(get(view, "id"));
+            if (id !== null && !link.changedThreads.has(id)) this.#attachments(link, id, view);
+          }
+          this.#core.data.of(address)?.checkedAttachments(address);
+        }
         this.#core.confirmWorkspaceAuth?.(ofAddress(address), topic, gen.authGen);
         if (topic.topic === "jobs" && !link.jobsRead) {
           link.jobsRead = true;
@@ -2187,6 +2569,13 @@ export class StationsSync {
       link.usageCurrent = false;
       if (forceWhole) link.usageForceWhole = true;
       link.usageFrom = from === null || link.usageFrom === null ? null : Math.min(link.usageFrom ?? Infinity, from);
+    }
+    if (from !== null || forceWhole) {
+      const was = this.#usagePending.get(address) ?? { from: null, whole: false, seq: 0 };
+      const now = this.#core.host.nowMs();
+      const windowFrom = dayOf(now, this.#core.host.utcOffsetMin(now)).from - 59 * 86_400_000;
+      const whole = was.whole || from === null || from < windowFrom;
+      this.#usagePending.set(address, { from: whole ? was.from : Math.min(was.from ?? Infinity, from!), whole, seq: was.seq + 1 });
     }
     if (!this.#core.store.inUse({ topic: "stationUsage", station: address })) return [];
     if (this.#usageReading.get(address)?.link === link) return [];
@@ -2520,19 +2909,39 @@ export class StationsSync {
 
   /// Lightweight scalar usage metadata for incremental eligibility and `fleet` `remoteRuns` checks,
   /// reading cached `usageRollup` + `station.confirmed` (or SQL `json_extract`) without parsing 60-day JSON.
-  #usageMeta(address: string, offset?: number): UsageDocMeta | null {
+  /// `withSyncTimes` (default true): with when it was confirmed and last read whole. False skips that read only where a
+  /// rollup was found (what `fleet`'s `hasRemoteRuns` look needs); with none, the document's own meta is read as before.
+  #usageMeta(address: string, offset?: number, withSyncTimes = true): UsageDocMeta | null {
     if (offset !== undefined) {
-      const rollup = this.#core.data.of(address)?.kept.one(KEPT.usageRollup, [address], `7:${offset}`);
+      // (the windows' rollups say the same of what is held: one already in memory (the 30 days' on a cold open at 30)
+      // is read before the 7 days' is read of the database)
+      const kept = this.#core.data.of(address)?.kept;
+      let rollup: unknown;
+      for (const [d, days] of [[KEPT.usageRollup, 7], [KEPT.usageRollup30, 30]] as const) {
+        const known = kept?.known(d, [address], usageRollupKey(offset, days));
+        if (known !== null && known !== undefined && isObject(known.value)) {
+          rollup = known.value;
+          break;
+        }
+      }
+      // (none yet: the one the page shows is read, which it reads too)
+      if (rollup === undefined) {
+        const at30 = this.#core.store.liveTopics().find((t) => t.topic === "usage" && (t.days === 7 || t.days === 30))?.days === 30;
+        rollup = kept?.one(at30 ? KEPT.usageRollup30 : KEPT.usageRollup, [address], usageRollupKey(offset, at30 ? 30 : 7));
+      }
       if (rollup !== undefined && isObject(rollup)) {
-        const confirmed = this.#core.data.stationConfirmed(address, "usage");
+        const from = typeof get(rollup, "from") === "number" ? (rollup.from as number) : null;
+        // (when it was confirmed and last read whole: its few bytes beside the 60 days, read as the read is decided)
+        const whole = withSyncTimes ? this.#core.data.usageConfirmedWhole(address, from) : { confirmed: null, wholeAt: null, tz: null };
         return {
-          from: typeof get(rollup, "from") === "number" ? (rollup.from as number) : null,
+          from,
           detailsPreparing: get(rollup, "detailsPreparing") === true,
           historyPending: get(rollup, "historyPending") === true,
           hasHistory: get(rollup, "hasHistory") === true,
           historyUnavailable: get(rollup, "historyUnavailable") === true,
           hasRemoteRuns: get(rollup, "hasRemoteRuns") === true,
-          confirmed,
+          reading: get(rollup, "reading") === true,
+          ...whole,
         };
       }
     }
@@ -2563,7 +2972,12 @@ export class StationsSync {
       if (link.usageQueued) return;
       const now = this.#core.host.nowMs();
       const offset = this.#core.host.utcOffsetMin(now);
-      const meta = this.#usageMeta(address, offset);
+      // (whether the remote runs are held: the rollup says it, nothing more read)
+      if (link.usageDays) {
+        const db = this.#core.data.of(address);
+        if (db && usageIndex(db, address)?.remote) return;
+      }
+      const meta = link.usageDays ? null : this.#usageMeta(address, offset, false);
       if (meta === null || !meta.hasRemoteRuns) {
         link.usageCurrent = false;
         link.usageFrom = null;
@@ -2575,6 +2989,8 @@ export class StationsSync {
 
   /// A topic kept after its last viewer is eventually stopped. A preparation which is still open goes with it.
   usageHidden(address: string): void {
+    const link = this.#links.get(address);
+    if (link?.usageBlocks) link.usageCurrent = false;
     const active = this.#usageReading.get(address);
     if (!active) return;
     this.#usageReading.delete(address);
@@ -2590,15 +3006,21 @@ export class StationsSync {
     topic: Topic,
     path: string,
     options: {
+      daily?: (value: unknown, tag: string | null) => "ok" | "refresh" | "error";
       shape?: (answer: unknown) => { value: unknown; saveTag?: boolean } | null;
       onNotModified?: () => "matched" | "mismatch" | "error";
       ifNoneMatch?: string | null;
       tagScope?: string | null;
       ctx?: SpanContext | null;
       attempt?: number;
+      /// What is read covers (from when, ms; whole), as of what was told (`#usagePending`'s `seq`): a pending event it
+      /// covers is let go of once it is taken, written down.
+      covers?: { from: number; whole: boolean; seq: number };
+      /// A whole read's: when and in what zone it was read, written down beside it (its `usage_meta` row).
+      whole?: { at: number; tz: number };
     } = {},
   ): Effect.Effect<void, CoreError> {
-    const { shape, onNotModified, ifNoneMatch = null, tagScope = null, ctx = null, attempt = 0 } = options;
+    const { shape, onNotModified, ifNoneMatch = null, tagScope = null, ctx = null, attempt = 0, covers, whole } = options;
     return Effect.sync(() => {
       const link = this.#links.get(address);
       if (!link) return;
@@ -2612,6 +3034,7 @@ export class StationsSync {
       if (previous?.fiber) this.#core.runner.interrupt(previous.fiber);
       const active: { link: Link; fiber: Fiber.Fiber<void, never> | null } = { link, fiber: null };
       this.#usageReading.set(address, active);
+      const streams = link.streamsOpened;
       const ws = ofAddress(address);
       const readGen = this.#core.store.authGen.workspaceAuthGen(ws);
       const stillHere = () => {
@@ -2624,6 +3047,8 @@ export class StationsSync {
         return true;
       };
       const timeout = () => new CoreError("timeout", t("core-logic.mesh.timed_out"));
+      // Whether what was read was taken: written down (or confirmed by a 304).
+      let taken = false;
       const read = Effect.scoped(Effect.gen({ self: this }, function* () {
         const reply = yield* Effect.timeoutOrElse(
           this.requests.stream(link.addr, path, ctx, { accept: "application/json", ifNoneMatch }),
@@ -2634,6 +3059,7 @@ export class StationsSync {
             return yield* Effect.fail(new CoreError("bad_response", "unexpected 304 without If-None-Match"));
           }
           if (!stillHere() || !this.#core.store.inUse(topic)) return false;
+          if (link.streamsOpened !== streams && (options.daily || link.usageDays)) return true;
           const status304 = onNotModified();
           if (status304 === "error") {
             return yield* Effect.fail(new CoreError("db_error", "304 confirm write failed"));
@@ -2646,6 +3072,7 @@ export class StationsSync {
           }
           link.errors.delete(topicKey(topic));
           this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
+          taken = true;
           return true;
         }
         const responseTag = replyHeader(reply, "etag") ?? null;
@@ -2655,6 +3082,22 @@ export class StationsSync {
         const told = (value: unknown): "ok" | "stop" | "invalid" => {
           if (!stillHere() || !this.#core.store.inUse(topic)) return "stop";
           if (!isObject(value)) return "invalid";
+          if (link.streamsOpened !== streams && (options.daily || link.usageDays)) return "ok";
+          if (options.daily) {
+            const result = options.daily(value, responseTag);
+            if (result === "error") return "invalid";
+            if (result === "refresh") {
+              link.usageCurrent = false;
+              link.usageForceWhole = true;
+              if (link.usageMismatch) return "invalid";
+              link.usageMismatch = true;
+              return "ok";
+            }
+            taken = true;
+            link.errors.delete(topicKey(topic));
+            this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
+            return "ok";
+          }
           if (shape) {
             if (!Array.isArray(get(value, "rows"))) {
               return "invalid";
@@ -2673,10 +3116,11 @@ export class StationsSync {
             const shaped = shape(value);
             if (shaped === null) return "ok";
             const tag: SyncTagRecord | null = shaped.saveTag && responseTag !== null && tagScope !== null ? { etag: responseTag, scope: tagScope } : null;
-            this.#core.data.putUsageWithTag(address, shaped.value, true, tag, true);
+            taken = this.#core.data.putUsageWithTag(address, shaped.value, true, tag, true);
           } else {
             const tag: SyncTagRecord | null = get(value, "detailsPreparing") !== true && responseTag !== null && tagScope !== null ? { etag: responseTag, scope: tagScope } : null;
-            this.#core.data.putUsageWithTag(address, value, true, tag, true);
+            // (read whole: when and in what zone, kept in a small row beside it (`usage_meta`), which no part read moves)
+            taken = this.#core.data.putUsageWithTag(address, value, true, tag, true, get(value, "detailsPreparing") !== true ? whole : undefined);
           }
           this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
           return "ok";
@@ -2718,13 +3162,20 @@ export class StationsSync {
       const settled = () => {
         if (this.#usageHttpInFlight.get(address) !== active) return;
         this.#usageHttpInFlight.delete(address);
+        this.#usagePlaceBack(address);
         this.#releaseWorkloads(address);
       };
       const work = Effect.gen({ self: this }, function* () {
         const answer = yield* Effect.result(read);
-        settled();
-        if (!stillHere()) return;
+        if (!stillHere()) return settled();
         if (answer._tag === "Success" && answer.success) {
+          // (a pending event this read covered is read: let go of where it was written down, nothing told since, and it
+          // was not refetched whole instead)
+          const pending = this.#usagePending.get(address);
+          if (pending !== undefined && covers !== undefined && taken && pending.seq === covers.seq && link.usageForceWhole !== true) {
+            if (covers.whole) this.#usagePending.delete(address);
+            else if (!pending.whole && pending.from !== null && covers.from <= pending.from) this.#usagePending.delete(address);
+          }
           const hadRemoteRuns = link.usageInFlightRemoteRuns;
           link.usageInFlightRemoteRuns = false;
           this.#usageReading.delete(address);
@@ -2735,12 +3186,16 @@ export class StationsSync {
             link.usageCurrent = false;
             link.usageFrom = null;
           }
+          // (what is asked again is asked before the windows held behind this read are let go: they wait for it)
           if (!link.usageCurrent && this.#core.store.inUse(topic) && !link.usageQueued) {
             link.usageQueued = true;
             this.#enqueue(address, "usage", Priority.background, this.#usage(address));
           }
+          settled();
+          this.#pumpBlocks();
           return;
         }
+        settled();
         link.usageInFlightRemoteRuns = false;
         link.usageCurrent = false;
         link.usageFrom = null;
@@ -2778,18 +3233,39 @@ export class StationsSync {
       const link = this.#links.get(address);
       if (link) link.usageQueued = false;
       if (link && this.#usageReading.get(address)?.link === link) return Effect.void;
-      const changed = link?.usageFrom;
-      const forceWhole = link?.usageForceWhole === true;
-      if (link) {
-        link.usageCurrent = true;
-        link.usageFrom = undefined;
-        link.usageForceWhole = false;
+      // Before its stream first opened it is not known whether the station reads usage by day: a whole read then would
+      // put the days kept here away. Its stream opening reads it (`#goesOn`).
+      if (link && link.usageDays === null && link.streamsOpened === 0) {
+        const db = this.#core.data.of(address);
+        if (db && usageIndex(db, address)) return Effect.void;
       }
+      // One of `MAX_CONCURRENT_USAGE` places, or wait a turn (read-slots.ts), what it is to read left as it is.
+      if (link && !this.usageSlots.take(address)) {
+        link.usageQueued = true;
+        return Effect.void;
+      }
+      const blocks = link?.usageDays && link.usageCurrent && link.usageBlocks;
+      if (blocks && (this.#deferredWorkloads.has(address) || this.#workloadsQueued || this.workloadSlots.out || this.workloadSlots.waiting)) {
+        this.#usagePlaceBack(address);
+        this.#releaseWorkloads(address);
+        return Effect.void;
+      }
+      const pending = this.#usagePending.get(address);
+      const changed = link?.usageFrom;
+      const pendingSeq = pending?.seq ?? 0;
       const DAY_MS = 86_400_000;
       const now = this.#core.host.nowMs();
       const offset = this.#core.host.utcOffsetMin(now);
       const today = dayOf(now, offset);
       const from = today.from - 59 * DAY_MS;
+      // (an event that said no day, or one before the 60 days as they are now (it may have slid out of them while it
+      // waited its turn), pending: whole, which a whole read taken lets go of)
+      const forceWhole = link?.usageForceWhole === true || (pending !== undefined && (pending.whole || pending.from === null || pending.from < from));
+      if (link) {
+        link.usageCurrent = true;
+        link.usageFrom = undefined;
+        link.usageForceWhole = false;
+      }
       const remoteFrom = Math.max(from, today.from - 8 * DAY_MS);
       const topic: Topic = { topic: "stationUsage", station: address };
       const wantRemoteRuns =
@@ -2799,10 +3275,8 @@ export class StationsSync {
         link.usageWantRemoteRuns = false;
         link.usageInFlightRemoteRuns = wantRemoteRuns;
       }
-      const isMetaComplete = (m: { detailsPreparing: boolean; historyPending: boolean; hasHistory: boolean; historyUnavailable: boolean } | null) =>
-        m !== null && !m.detailsPreparing && !m.historyPending && (m.hasHistory || m.historyUnavailable);
       let metaRead = false;
-      let metaVal: { from: number | null; detailsPreparing: boolean; historyPending: boolean; hasHistory: boolean; historyUnavailable: boolean } | null = null;
+      let metaVal: UsageDocMeta | null = null;
       const getMeta = () => {
         if (!metaRead) {
           metaRead = true;
@@ -2813,36 +3287,123 @@ export class StationsSync {
       // P2-3: Always pass `remoteFrom` even with `remoteRuns=0` so older stations ignoring `remoteRuns=0` keep an 8-day bound.
       const rrQuery = wantRemoteRuns ? `&remoteFrom=${remoteFrom}` : `&remoteRuns=0&remoteFrom=${remoteFrom}`;
 
-      // 1. Live SSE `usage` event incremental refresh (changed >= from, same day window, !forceWhole).
-      if (!forceWhole && typeof changed === "number" && changed >= from) {
-        const meta = getMeta();
-        if (isMetaComplete(meta) && meta!.from === from) {
-          const part = dayOf(changed, offset);
-          const path = `/usage?from=${part.from}&tz=${offset}${rrQuery}`;
+      if (link?.usageDays) {
+        const db = this.#core.data.of(address);
+        if (!db) { link.usageCurrent = false; return Effect.void; }
+        const range = usageHistoryRange(now, offset);
+        const path = `/usage?from=${from}&tz=${offset}&history=1&historyFrom=${range.from}&historyTo=${range.to}${rrQuery}&daily=index`;
+        const index = usageIndex(db, address);
+        const lang = currentLang();
+        const valid = () => {
+          const at = this.#core.host.nowMs();
+          return this.#core.data.of(address) === db && lang === currentLang() && offset === this.#core.host.utcOffsetMin(at) && today.from === dayOf(at, offset).from;
+        };
+        const accepted = () => {
+          link.usageBlocks = usageIndex(db, address)?.complete === false;
+          if (!link.usageBlocks) link.usageMismatch = false;
+          return "ok" as const;
+        };
+        if (blocks && index && index.lang === lang && index.tz === offset && index.path === path && !forceWhole) {
+          const asked = missingBlocks(db, address, index);
+          if (asked.length) {
+            return this.#usageRead(address, topic, `/usage?tz=${offset}&daily=blocks&parts=${asked.map(blockName).join(",")}`, {
+              ctx, attempt,
+              daily: (v) => {
+                if (!valid()) return "refresh";
+                const result = takeBlocks(db, address, index, asked, v, this.#core.host.nowMs());
+                if (result !== "ok") return result;
+                link.usageMismatch = false;
+                return accepted();
+              },
+            });
+          }
+        }
+        link.usageBlocks = false;
+        const tag = !forceWhole && index?.path === path && index.lang === lang ? index.etag : null;
+        // What is held of the rows before the last day and of the owners is asked with, never after a mismatch.
+        const asked = forceWhole || link.usageMismatch ? "" : indexAsk(index, path, lang);
+        return this.#usageRead(address, topic, path + asked, {
+          ctx, attempt, covers: { from, whole: true, seq: pendingSeq }, ifNoneMatch: tag,
+          onNotModified: () => {
+            if (!index || !valid() || index.etag !== usageIndex(db, address)?.etag) return "mismatch";
+            if (!confirmIndex(db, address, index, this.#core.host.nowMs())) return "error";
+            accepted();
+            return "matched";
+          },
+          daily: (v, etag) => {
+            if (!valid()) return "refresh";
+            const took = takeIndex(db, address, v, path, etag, lang, offset, this.#core.host.nowMs(), from, dayOf(from, offset).day);
+            return took === "refresh" ? took : took ? accepted() : "error";
+          },
+        });
+      }
+
+      // 1. Only the days since what is held was last confirmed (`usageDelta`): a live `usage` event's earliest changed
+      // day, or, on a cold start, a stream opened afresh or a day rolled over, the day the held read was confirmed (less a
+      // minute). Read conditionally on its own `sync_tag`: an idle station answers 304 (0 B), a busy one its last days.
+      // A database from before what is held was confirmed under a tag (no `sync_tag`) reads it whole, as it did, rather
+      // than read what is held to find out (its `json_extract` on 60 days).
+      const usageTag = this.#core.data.syncTag(address, "usage");
+      const resumable = typeof changed === "number" ? changed >= from : usageTag !== null;
+      if (!forceWhole && resumable) {
+        const delta = usageDelta(getMeta(), {
+          from,
+          now,
+          offset,
+          changed: typeof changed === "number" ? changed : null,
+          pending: pending?.from ?? null,
+          wantRemoteRuns,
+          tag: usageTag?.scope ?? null,
+        });
+        if (delta !== null) {
+          const range = usageHistoryRange(now, offset);
+          const historyQuery = delta.history ? `&history=1&historyFrom=${range.from}&historyTo=${range.to}` : "";
+          const path = `/usage?from=${delta.part.from}&tz=${offset}${historyQuery}${rrQuery}`;
+          // (what is held is known by its revision and tag, never read here: a cold open's part reads parse no 60 days
+          // before their answers come)
           const beforeRev = this.#core.data.usageDocRev(address);
-          const beforeRef = this.#core.data.shared(topic);
           const beforeTag = this.#core.data.syncTag(address, "usage");
           const beforeTagKey = beforeTag ? `${beforeTag.etag}\0${beforeTag.scope}` : "";
-          const put = (answer: unknown) => {
-            const curTag = this.#core.data.syncTag(address, "usage");
-            const curTagKey = curTag ? `${curTag.etag}\0${curTag.scope}` : "";
-            const held = this.#core.data.shared(topic);
-            const sameBaseline =
-              this.#core.data.usageDocRev(address) === beforeRev &&
-              held === beforeRef &&
-              curTagKey === beforeTagKey;
-            if (sameBaseline && holdsWhole(held, from) && sameDetailCoverage(held, answer) && sameOwnersCoverage(held, answer, part.day)) {
-              return { value: withPart(held, answer, part.day, part.from, remoteFrom, remoteFrom), saveTag: false };
-            }
-            // P1-3: Baseline changed in-flight or coverage mismatch -> force full 60d refetch instead of stitching.
+          const deltaTag = beforeTag !== null && beforeTag.scope === path ? beforeTag : null;
+          const refetchWhole = () => {
             if (link) {
               link.usageCurrent = false;
               link.usageFrom = null;
               link.usageForceWhole = true;
             }
+          };
+          const put = (answer: unknown) => {
+            const curTag = this.#core.data.syncTag(address, "usage");
+            const curTagKey = curTag ? `${curTag.etag}\0${curTag.scope}` : "";
+            const held = this.#core.data.shared(topic);
+            const sameBaseline = this.#core.data.usageDocRev(address) === beforeRev && curTagKey === beforeTagKey;
+            const base = sameBaseline && delta.rolled && isObject(held) ? trimHeldUsage(held as Record<string, unknown>, from, offset) : held;
+            // (its history came and says of each day before the part what what is held says, where it was asked)
+            const historyHolds = !delta.history || usageSameHistoryPrefix(held, answer, dayOf(from, offset).day, delta.part.day);
+            // (and prices the days held before the part as what is held does: a price changed since changes their costs)
+            const pricesHold = usageSamePricesPrefix(held, answer, delta.part.day);
+            const sameFrom = get(answer, "from") === undefined || get(answer, "from") === delta.part.from;
+            if (sameBaseline && historyHolds && pricesHold && sameFrom && holdsWhole(base, from) && sameDetailCoverage(base, answer) && sameOwnersCoverage(base, answer, delta.part.day)) {
+              return { value: withPart(base, answer, delta.part.day, delta.part.from, remoteFrom, remoteFrom), saveTag: true };
+            }
+            // Baseline changed in-flight or coverage mismatch: read the 60 days whole instead of stitching.
+            refetchWhole();
             return null;
           };
-          return this.#usageRead(address, topic, path, { shape: put, ctx, attempt });
+          return this.#usageRead(address, topic, path, {
+            covers: { from: delta.part.from, whole: false, seq: pendingSeq },
+            shape: put,
+            onNotModified: () => {
+              if (deltaTag === null) return "mismatch";
+              const res = this.#core.data.touchStationConfirmedIfTagMatches(address, "usage", this.#core.host.nowMs(), deltaTag.etag, deltaTag.scope);
+              if (res === "mismatch") refetchWhole();
+              return res;
+            },
+            ifNoneMatch: deltaTag?.etag ?? null,
+            tagScope: path,
+            ctx,
+            attempt,
+          });
         }
       }
 
@@ -2852,10 +3413,12 @@ export class StationsSync {
       const path = `/usage?from=${from}&tz=${offset}&history=1&historyFrom=${range.from}&historyTo=${range.to}${rrQuery}&allowPartial=1`;
       const heldTag = !forceWhole ? this.#core.data.syncTag(address, "usage") : null;
       const useTag =
-        heldTag !== null && heldTag.scope === path && (() => { const m = getMeta(); return isMetaComplete(m) && m!.from === from; })()
+        heldTag !== null && heldTag.scope === path && (() => { const m = getMeta(); return usageMetaComplete(m) && m!.from === from; })()
           ? heldTag
           : null;
       return this.#usageRead(address, topic, path, {
+        covers: { from, whole: true, seq: pendingSeq },
+        whole: { at: now, tz: offset },
         onNotModified: () => {
           if (useTag === null) return "mismatch";
           return this.#core.data.touchStationConfirmedIfTagMatches(address, "usage", this.#core.host.nowMs(), useTag.etag, useTag.scope);
@@ -2865,7 +3428,10 @@ export class StationsSync {
         ctx,
         attempt,
       });
-    }).pipe(Effect.ensuring(Effect.sync(() => this.#releaseWorkloads(address))));
+    }).pipe(Effect.ensuring(Effect.sync(() => {
+      this.#usagePlaceBack(address);
+      this.#releaseWorkloads(address);
+    })));
   }
 
   /// A station's history onto the device: first, in the background, the entries of its latest threads and those with
@@ -3210,7 +3776,13 @@ export class StationsSync {
   /// `read` of a thread's entries as a read of its station's history, the read after it while items come.
   #historyReadAs(address: string, id: number, read: fill.Read): HistoryRead {
     const asked = this.channels.batchedAs(entriesOf(address, id), read);
-    return { path: asked.path, apply: (a, _gen, window) => (asked.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) }) > 0 ? this.#entriesNext(address, id, window) : null) };
+    return {
+      path: asked.path,
+      apply: (a, _gen, window) => {
+        asked.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
+        return asked.progressed ? this.#entriesNext(address, id, window) : null;
+      },
+    };
   }
 
   /// A thread's next read after a page of it came (`channels.ts` `next`): of its kept span where it is small, else of
@@ -3236,8 +3808,8 @@ export class StationsSync {
     const read = this.channels.batched(channel, headHint);
     if (read === null) return null;
     const apply = (a: { status: number; body: unknown }, _gen: number, window: { used: boolean }) => {
-      const came = read.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
-      if (came <= 0) return null;
+      read.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
+      if (!read.progressed) return null;
       return channel.kind === ENTRIES ? this.#entriesNext(channel.station, Number(channel.id), window) : this.#channelRead(channel);
     };
     return { path: read.path, apply };
@@ -3385,7 +3957,10 @@ export class StationsSync {
   }
 
   #threadGone(address: string, id: number): void {
+    this.#caughtUp(address, id, true);
     this.#dropChatPeek(address, { threads: [id] }, true);
+    this.#links.get(address)?.changedThreads.delete(id);
+    this.#links.get(address)?.dirty.delete(id);
     this.#core.data.dropThread(address, id);
     this.#remake(address, { threads: [id] });
     const link = this.#links.get(address);
@@ -3413,8 +3988,11 @@ export class StationsSync {
     if (streamReadGen !== undefined && curGen !== streamReadGen) return;
     const effectiveReadGen = streamReadGen ?? curGen;
     if (SEARCHED.has(name)) this.#searchStale(address);
-    const paceRelevant = name === "overview" || name === "usage" || (name === "overview-patch" && overviewPatchTouches(data, "profiles"));
-    if (paceRelevant && core.store.inUse({ topic: "profilePace", station: address })) this.paceShown(address);
+    const paceForce = name === "overview-patch" && overviewPatchTouches(data, "profiles");
+    const paceBackground = name === "overview" || name === "usage";
+    if ((paceForce || paceBackground) && core.store.inUse({ topic: "profilePace", station: address })) {
+      this.paceShown(address, paceForce);
+    }
     // An archive and restore can be coalesced: there may be no second removal in the shared-row stream.
     if (name === "session" || name === "session-removed") {
       const session = str(get(data, "key"));
@@ -3442,7 +4020,9 @@ export class StationsSync {
     }
     if (RETOLD.has(name)) {
       this.#retold.told(address, name, data, effectiveReadGen);
-      this.#held(address, name, data, true, effectiveReadGen);
+      // The station sends replay-end before recomputing the overview for this device (events.ts).
+      // Neither a replay nor reapplying an event over an HTTP response establishes current progress.
+      this.#held(address, name, data, true, effectiveReadGen, !again);
       // A session at work: what a message sent to it waited for (send-trace.ts), as its live events said it before the
       // stream told those of the sessions shown alone (`spare`).
       if (!again && name === "session" && (get(data, "running") === true || get(data, "process") === "running")) {
@@ -3461,10 +4041,15 @@ export class StationsSync {
         // Its summary as held before what was said goes into its channel (which takes its `last` on to it).
         const was = this.#core.data.of(address)?.thread(address, id);
         const before = isObject(was) ? { ...was } : undefined;
-        // As it happened: it comes in with a motion; told again on resuming, it was said before and is caught up on.
-        if (!again) {
-          this.onTold(address, id, entries);
-          if (entries.some((e) => {
+        // A summary can get ahead of its entries. Only suppress arrivals for real
+        // replacements, using the comparison already made by the log writer. A channel
+        // let go for room still announces what was said even though it writes nothing.
+        let replaced: Set<number> | undefined;
+        this.channels.told(entriesOf(address, id), items, null, n => (replaced ??= new Set()).add(n));
+        const fresh = replaced ? entries.filter(e => !replaced?.has(u64(get(e, "n")) ?? 0)) : entries;
+        if (!again && fresh.length > 0) {
+          this.onTold(address, id, fresh);
+          if (fresh.some((e) => {
             const authorKind = str(get(e, "authorKind"));
             const role = str(get(e, "role"));
             const from = str(get(e, "from"));
@@ -3475,12 +4060,19 @@ export class StationsSync {
           }
         }
         // Its rows, as what was said makes them (told again on top of a read asked before it, as the station's own were).
-        this.#retold.told(address, "said", data, effectiveReadGen);
-        this.#held(address, "said", data, true, effectiveReadGen);
-        // Into its channel: the thread goes that far at once (the rest of its summary is read below), and a gap what
-        // was told left is read. A chat let go for room (and not opened since) is not kept current: what it said is
-        // read when it is opened. History older than what is held comes with the station's (#history).
-        this.channels.told(entriesOf(address, id), items);
+        if (fresh.length > 0) {
+          const said = fresh.length === entries.length ? data : { id, entries: fresh };
+          this.#retold.told(address, "said", said, effectiveReadGen);
+          this.#held(address, "said", said, true, effectiveReadGen);
+        }
+        if (before && replaced) {
+          const files = revisions.tail(before, items);
+          if (files && files !== "merged" && replaced.has(files.last)) {
+            const update = { id, ...files };
+            this.#retold.told(address, "thread-files", update, effectiveReadGen);
+            this.#held(address, "thread-files", update, true, effectiveReadGen);
+          }
+        }
         // Its summary for the viewer, brought on by what was said (thread-after.ts): the station leaves it to the device.
         // Where it cannot be made here, read.
         const link = this.#links.get(address);
@@ -3490,7 +4082,7 @@ export class StationsSync {
           // (`before` a copy of what is held: the summary told again unchanged is not written again)
           if (next !== before) this.putThread(address, next);
           link.viewed.set(id, Math.max(link.viewed.get(id) ?? 0, u64(get(next, "last")) ?? 0));
-          link.dirty.delete(id);
+          if (!link.changedThreads.has(id)) link.dirty.delete(id);
           return;
         }
         const viewed = link?.viewed.get(id);
@@ -3620,7 +4212,7 @@ export class StationsSync {
 
   /// What a stream told of what reads bring too (RETOLD) into what is held: as it is told, and again on top of what a
   /// read asked before it brought (`#retell`).
-  #held(address: string, name: string, data: unknown, details = true, streamReadGen?: number): void {
+  #held(address: string, name: string, data: unknown, details = true, streamReadGen?: number, live = false): void {
     const core = this.#core;
     if (streamReadGen !== undefined && core.store.authGen.workspaceAuthGen(ofAddress(address)) !== streamReadGen) return;
     switch (name) {
@@ -3729,6 +4321,17 @@ export class StationsSync {
         }
         return;
       }
+      case "thread-files": {
+        // A complete push can correct the latest message while a summary is out. Retell
+        // only its public file metadata and only over the very same summary.
+        const id = u64(get(data, "id"));
+        if (id === null) return;
+        const held = core.data.of(address)?.thread(address, id);
+        if (!held?.lastMessage || held.last !== get(data, "last") || held.lastMessage.seq !== get(data, "seq") ||
+            held.entryRevision !== get(data, "revision") || equal(held.lastMessage.attachments, get(data, "attachments"))) return;
+        const lastMessage = { ...held.lastMessage, attachments: get(data, "attachments") };
+        return core.data.putThread(address, { ...held, lastMessage });
+      }
       case "said": {
         // What was said in a chat: the viewer's marks read again where they may have changed, and its row made again.
         const link = this.#links.get(address);
@@ -3781,11 +4384,21 @@ export class StationsSync {
         // What changes which rows there are and what they say, and only the station can say (a chat's sessions, its
         // settings, who the viewer is on Slack): those of a chat read again, or all of them.
         const thread = u64(get(data, "thread"));
-        if (thread !== null) this.#dropChatPeek(address, { threads: [thread] });
+        if (thread !== null) {
+          this.#dropChatPeek(address, { threads: [thread] });
+          // Remember the read in the very burst which advances the stream cursor.
+          if (streamReadGen !== undefined) this.#retold.told(address, "attachment-check", data, streamReadGen);
+          const changed = this.#links.get(address)?.changedThreads;
+          if (!changed?.has(thread)) {
+            changed?.add(thread);
+            const db = core.data.of(address);
+            if (db) revisions.check(db, address, thread);
+          }
+          this.#markDirty(address, thread);
+        }
         if (this.#links.get(address)?.own) {
           // Its sessions or shares changed: its summary and marks read again; or anything (settings): all the marks.
           if (thread === null) return this.#marksRead(address, { whole: true });
-          this.#markDirty(address, thread);
           return this.#marksRead(address, { threads: [thread] });
         }
         // Its marks not read yet: all of it read as they are.
@@ -3824,6 +4437,7 @@ export class StationsSync {
         const ovLink = this.#links.get(address);
         if (ovLink) ovLink.overviewDirtyGen++;
         core.data.set(t, data);
+        if (live && isObject(data)) core.views?.local.movesCurrent(address);
         core.confirmWorkspaceAuth?.(ws, t, streamReadGen);
         return;
       }
@@ -3840,6 +4454,7 @@ export class StationsSync {
         const profilesPatch = isObject(rawPP) && Array.isArray(rawPP.set) ? { set: rawPP.set as unknown[] } : null;
         const prev = core.data.syncTag(address, "overview");
         if (!malformedPP && core.data.patchOverview(address, set, del, profilesPatch)) {
+          if (live && overviewPatchTouches(data, "move")) core.views?.local.movesCurrent(address);
           // If patchOverview modified the doc it already cleared sync_tag; bump overviewDirtyGen whenever sync_tag went away.
           if (prev !== null && core.data.syncTag(address, "overview") === null) {
             const ovLink = this.#links.get(address);
@@ -4763,6 +5378,74 @@ export class StationsSync {
     }
   }
 
+  /// Recover only unfinished reads. Keyset paging keeps a failed read from blocking another.
+  #resumeAttachments(link: Link, after = revisions.prefix): void {
+    const { address } = link;
+    this.#enqueue(address, "attachment-pending", Priority.background, Effect.sync(() => {
+      const db = this.#core.data.of(address);
+      if (!db || this.#links.get(address) !== link || !this.reachable(address)) return;
+      const rows = db.sql.all("SELECT kind FROM station WHERE address = ? AND kind > ? AND kind < ? ORDER BY kind LIMIT 16", [address, after, revisions.prefixEnd]);
+      for (const [key] of rows) {
+        const id = Number(String(key).slice(revisions.prefix.length));
+        if (!Number.isSafeInteger(id) || id < 1) continue;
+        const target = revisions.goal(db, address, id);
+        if (revisions.any(target)) this.#queueAttachments(link, id, target);
+        else {
+          link.changedThreads.add(id);
+          if (!link.dirty.has(id)) this.#enqueue(address, `thread/${id}`, Priority.background, this.#threadSummary(address, id));
+        }
+      }
+      if (rows.length === 16) this.#resumeAttachments(link, String(rows[15]![0]));
+    }));
+  }
+
+  #attachments(link: Link, id: number, view: unknown, checked = false): void {
+    const { address } = link;
+    const db = this.#core.data.of(address);
+    if (!db) return;
+    const target = revisions.remember(db, address, id, view, checked);
+    if (target) this.#queueAttachments(link, id, target);
+  }
+
+  #queueAttachments(link: Link, id: number, target: revisions.Revisions, only?: revisions.Log): void {
+    const { address } = link;
+    for (const log of [0, 1] as const) {
+      if (!target[log] || (only !== undefined && log !== only)) continue;
+      // Same prefix as the summary: an opened chat raises this task too. One page per turn.
+      this.#enqueue(address, `thread/${id}/revise/${log}`, Priority.background, Effect.gen({ self: this }, function* () {
+        const db = this.#core.data.of(address);
+        if (!db || this.#links.get(address) !== link || !this.reachable(address)) return;
+        const goal = revisions.goal(db, address, id)[log];
+        const after = revisions.done(db, address, id)[log];
+        if (after >= goal) return;
+        const table = revisions.logs[log];
+        const key = String(id);
+        // No local copy: the channel's first normal read already includes the corrections.
+        if (db.evicted(table, address, key) || !db.logEnds(table, address, key)) {
+          revisions.apply(db, address, id, log, null, goal);
+          return;
+        }
+        const topic = { topic: "thread", station: address, thread: id };
+        const gen = this.#core.store.readGen(topic);
+        const revision = db.rewriteOf(table, address, key);
+        const path = `/threads/${id}/${log ? "letters" : "entries"}?revisedAfter=${after}&limit=${revisions.limit}`;
+        const result = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, { quiet: true, noHedge: true }));
+        if (this.#links.get(address) !== link || this.#core.data.of(address) !== db ||
+            this.#core.store.readGen(topic).authGen !== gen.authGen || result._tag === "Failure") return;
+        const current = revisions.goal(db, address, id);
+        if (current[log] !== goal || revisions.done(db, address, id)[log] !== after) return;
+        if (db.rewriteOf(table, address, key) !== revision) return this.#queueAttachments(link, id, current, log);
+        const page = revisions.page(result.success, id, log, after);
+        if (!page) return;
+        if (revisions.apply(db, address, id, log, page.items, page.through, page.last)) {
+          link.changedThreads.add(id);
+          this.summaryOf(address, id);
+        }
+        if (page.through < goal && revisions.done(db, address, id)[log] === page.through) this.#queueAttachments(link, id, current, log);
+      }));
+    }
+  }
+
   #threadSummary(address: string, id: number): Effect.Effect<void, CoreError> {
     return this.#asked((read) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
@@ -4770,9 +5453,14 @@ export class StationsSync {
       const ws = ofAddress(address);
       const readGen = this.#core.store.authGen.workspaceAuthGen(ws);
       const view = yield* Effect.result(this.requests.call(link.addr, "GET", `/threads/${id}`, null, { quiet: true }));
+      if (this.#links.get(address) !== link || this.#core.store.authGen.workspaceAuthGen(ws) !== readGen) return;
+      if (this.#retold.since(read, address).some(e =>
+        (e.name === "attachment-check" && get(e.data, "thread") === id) || (e.name === "thread-removed" && get(e.data, "id") === id))) return;
       if (view._tag === "Success") {
-        if (this.#core.store.authGen.workspaceAuthGen(ws) !== readGen) return;
+        if (get(view.success, "id") !== id) return;
         this.putThread(address, view.success);
+        const changed = link.changedThreads.delete(id);
+        if (changed || revisions.any(revisions.versions(view.success))) this.#attachments(link, id, view.success, changed);
         this.#core.confirmWorkspaceAuth?.(ws, { topic: "thread", station: address, thread: id }, readGen);
       } else if (view.failure.status === 404) this.#threadGone(address, id);
       this.#retell(address, read);
@@ -4932,6 +5620,13 @@ export class StationsSync {
           // A file of the memory changed since it was read (`memory.put`'s 409): the memory read again, so the page
           // offering to read it again has the newer version, the station telling nothing of it otherwise.
           if (result.failure.status === 409 && current.effect.kind === "memory") yield* Effect.ignore(this.afterWrite(address, current.effect, null, readGen));
+          if (result.failure.status === 409 && current.path === "/copies/settings") {
+            const expected = get(current.body, "expectedS3Version");
+            const cleanupConfirmation = result.failure.coded?.key === "station.refused.copies.cleanupPending" && !!result.failure.forceToken;
+            if (get(current.body, "forceRemovePending") === true || (typeof expected === "string" && expected !== "" && !cleanupConfirmation)) {
+              this.#core.runner.fork(this.afterWrite(address, current.effect, null, readGen), this.#links.get(address)?.scoped);
+            }
+          }
           return yield* Effect.fail(result.failure);
         }
         yield* this.afterWrite(address, current.effect, result.success, readGen);
@@ -5094,6 +5789,11 @@ export class StationsSync {
     }
   }
 
+  /// Read once after the station accepts a move. Retries follow the same path as every other overview read.
+  overviewNow(address: string): Effect.Effect<void, CoreError> {
+    return this.#read(address, { topic: "overview", station: address }, "/overview");
+  }
+
   /// Brings what a successful write changed up to date before it answers.
   afterWrite(address: string, effect: OpEffect, answer: unknown, readGen: number): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
@@ -5233,7 +5933,14 @@ export class StationsSync {
     let changes = 0;
     let next: Deferred.Deferred<void> | null = null;
     let watch: { drop(): void } | null = null;
+    // A replacement may arrive while runtimes update. A late reply cannot put the station back in this batch.
+    const replacement = (v: unknown) => get(v, "id") === "station" && get(v, "overridden") === true;
+    let skipStation = false;
+    const observe = (updates: unknown) => {
+      if (Array.isArray(updates) && updates.some(replacement)) skipStation = true;
+    };
     const changed = () => {
+      observe(get(this.#core.data.get(topic), "updates"));
       changes++;
       if (next) Deferred.doneUnsafe(next, Exit.void);
     };
@@ -5244,15 +5951,21 @@ export class StationsSync {
       const updates = get(overview, "updates");
       if (!Array.isArray(updates)) return yield* Effect.fail(CoreError.invalid(t("station.core.updatesUnsupported")));
       if (updates.some((v) => get(v, "state") === "updating")) return yield* Effect.fail(CoreError.invalid(t("station.core.updateBusy")));
-      const selected = updates.filter((v) => get(v, "installed") === true && get(v, "updatable") === true && (get(v, "newer") === true || get(v, "downgrade") === true || get(v, "state") === "failed"));
+      const selected = updates.filter((v) =>
+        get(v, "installed") === true && get(v, "updatable") === true &&
+        !replacement(v) &&
+        (get(v, "newer") === true || get(v, "downgrade") === true || get(v, "state") === "failed")
+      );
       // A stable sort: the station last.
       selected.sort((a, b) => Number(get(a, "id") === "station") - Number(get(b, "id") === "station"));
       let answer: unknown = updates;
       for (const item of selected) {
         const id = str(get(item, "id"));
         if (id === null) return yield* Effect.fail(CoreError.invalid(t("station.core.noSoftwareId")));
+        if (id === "station" && skipStation) break;
         const updateReadGen = this.#core.store.authGen.workspaceAuthGen(ofAddress(address));
         answer = yield* this.requests.call(addr, "POST", "/updates", { id }, { ctx });
+        observe(answer);
         yield* this.afterWrite(address, { kind: "overview" }, answer, updateReadGen);
         if (id === "station") break;
         const deadline = this.#core.host.nowMs() + 15 * 60_000;

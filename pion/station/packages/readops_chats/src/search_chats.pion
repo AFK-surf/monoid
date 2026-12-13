@@ -9,9 +9,55 @@ import "jscase"
 import "readops_core"
 import "sql_db"
 
-let SEARCH_CHAT_LIST_SQL : String = "SELECT t.*, e.at AS said_at,\n    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text,\n    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text,\n    (SELECT json_group_array(json_object('session', x.session, 'connect', x.connect, 'joinedAt', x.joined_at,\n       'title', x.title, 'archivedAt', x.archived_at, 'ws', x.ws, 'runtime', x.runtime, 'model', x.model, 'effort', x.effort,\n       'running', x.running, 'createdBy', x.created_by, 'present', x.present))\n     FROM (SELECT m.session, m.connect, m.joined_at, a.title, a.archived_at, a.ws, a.runtime, a.model, a.effort, a.running, a.created_by, a.key IS NOT NULL AS present\n       FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id\n       ORDER BY m.joined_at, m.rowid) x) AS members\n  FROM threads t\n  LEFT JOIN sessions h ON h.key = t.home\n  LEFT JOIN thread_state s ON s.thread = t.id\n  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'\n  WHERE ?1 IS NULL OR CASE\n    WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1\n    WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?1\n    ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session\n                 WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?1)\n  END ORDER BY COALESCE(e.at, t.created_at) DESC, COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC"
+let SEARCH_CHAT_MEMBERS : String = "(SELECT json_group_array(json_object('session', x.session, 'connect', x.connect, 'joinedAt', x.joined_at,\n" +
+"       'title', x.title, 'archivedAt', x.archived_at, 'ws', x.ws, 'runtime', x.runtime, 'model', x.model, 'effort', x.effort,\n" +
+"       'running', x.running, 'createdBy', x.created_by, 'present', x.present))\n" +
+"     FROM (SELECT m.session, m.connect, m.joined_at, a.title, a.archived_at, a.ws, a.runtime, a.model, a.effort, a.running, a.created_by, a.key IS NOT NULL AS present\n" +
+"       FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id\n" +
+"       ORDER BY m.joined_at, m.rowid) x) AS members"
 
-let SEARCH_CHAT_LIST_KEYS_SQL : String = "SELECT t.*, e.at AS said_at, (SELECT json_group_array(json_object('session', x.session, 'connect', x.connect, 'joinedAt', x.joined_at,\n       'title', x.title, 'archivedAt', x.archived_at, 'ws', x.ws, 'runtime', x.runtime, 'model', x.model, 'effort', x.effort,\n       'running', x.running, 'createdBy', x.created_by, 'present', x.present))\n     FROM (SELECT m.session, m.connect, m.joined_at, a.title, a.archived_at, a.ws, a.runtime, a.model, a.effort, a.running, a.created_by, a.key IS NOT NULL AS present\n       FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id\n       ORDER BY m.joined_at, m.rowid) x) AS members\n  FROM threads t\n  LEFT JOIN sessions h ON h.key = t.home\n  LEFT JOIN thread_state s ON s.thread = t.id\n  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'\n  WHERE ?1 IS NULL OR CASE\n    WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1\n    WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?1\n    ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session\n                 WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?1)\n  END ORDER BY COALESCE(e.at, t.created_at) DESC, COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC"
+let CHAT_FROM : String = "FROM threads t\n" +
+"  LEFT JOIN sessions h ON h.key = t.home\n" +
+"  LEFT JOIN thread_state s ON s.thread = t.id\n" +
+"  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'"
+
+let CHAT_SCOPE : String = "?1 IS NULL OR CASE\n" +
+"    WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1\n" +
+"    WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?1\n" +
+"    ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session\n" +
+"                 WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?1)\n" +
+"  END"
+
+let CHAT_ORDER : String = "ORDER BY COALESCE(e.at, t.created_at) DESC, COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC"
+
+let PAGE_ORDER : String = "ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC"
+
+let SEARCH_CHAT_DETAILS : String = SEARCH_CHAT_MEMBERS + "\n  " + CHAT_FROM + "\n  WHERE " + CHAT_SCOPE + " " + CHAT_ORDER
+
+let SEARCH_CHAT_LIST_SQL : String = "SELECT t.*, e.at AS said_at,\n" +
+"    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text,\n" +
+"    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text,\n" +
+"    " + SEARCH_CHAT_DETAILS
+
+let SEARCH_CHAT_LIST_KEYS_SQL : String = "SELECT t.*, e.at AS said_at, " + SEARCH_CHAT_DETAILS
+
+// One snapshot for the narrow count and page. Reapply the four keys after joining
+// the wide rows. An archived home counts only if it belongs to this thread.
+let SEARCH_CHAT_PAGE_SQL : String = "WITH scoped AS MATERIALIZED (\n" +
+"  SELECT t.id, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said, t.created_at\n" +
+"  " + CHAT_FROM + "\n  WHERE (" + CHAT_SCOPE + ")\n" +
+"    AND (?3 IS NULL OR (CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ?3)\n" +
+"    AND (?4 IS NULL OR (t.hidden_at IS NOT NULL OR\n" +
+"      (h.archived_at IS NOT NULL AND EXISTS (\n" +
+"        SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home))) = ?4)\n" +
+"), page AS MATERIALIZED (\n" +
+"  SELECT p.* FROM scoped p " + PAGE_ORDER + " LIMIT ?5 OFFSET ?6\n" +
+")\n" +
+"SELECT c.page_total, t.*, " + SEARCH_CHAT_MEMBERS + "\n" +
+"FROM (SELECT COUNT(*) AS page_total FROM scoped) c\n" +
+"LEFT JOIN page p ON TRUE\n" +
+"LEFT JOIN threads t ON t.id = p.id\n" +
+PAGE_ORDER
 
 let SEARCH_CHAT_TEXTS_BATCH_SQL : String = "SELECT CAST(j.value AS INTEGER) AS id,\n    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = s.thread AND m.n = s.said_n), '') END AS said_text,\n    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = s.thread AND m.n = s.person_n) AS first_text\n  FROM json_each(?1) j\n  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'"
 
@@ -66,6 +112,39 @@ pub fn last_said_text(
     },
     readops_core::map_sql_err,
   )
+}
+
+// Only ordinary reader requests can use SQL pagination. Leave coercions to the
+// original path, including fractional and out-of-range offsets.
+fn page_args(args : base_codec::Json, limit : Double, offset : Int) -> Bool {
+  if !(limit >= 1.0 && limit <= 500.0 && limit.to_int().to_double() == limit) {
+    return false
+  }
+  // The Node hub omits unused filters. peer_chat_list sends empty strings
+  // for model and creator and JSON null for an absent project or archive flag.
+  for key in ["model", "createdBy"] {
+    match readops_core::json_val(args, key) {
+      None | Some(base_codec::Json::Str("")) => ()
+      _ => return false
+    }
+  }
+  match readops_core::json_val(args, "query") {
+    Some(base_codec::Json::Str("")) => ()
+    _ => return false
+  }
+  match readops_core::json_val(args, "project") {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) => ()
+    _ => return false
+  }
+  match readops_core::json_val(args, "archived") {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => ()
+    _ => return false
+  }
+  match readops_core::json_val(args, "offset") {
+    None => true
+    Some(base_codec::Json::Num(n, _)) => n >= 0.0 && offset.to_double() == n
+    _ => false
+  }
 }
 
 /// `ops-sessions.ts` `searchChatList`.
@@ -132,9 +211,28 @@ pub fn search_chat_list(
       let session_order : Array[String] = []
       let mut total = 0
       let sql = if need_texts_in_sql { SEARCH_CHAT_LIST_SQL } else { SEARCH_CHAT_LIST_KEYS_SQL }
-      let rows = match sp_db.all(sql, ws_scope) {
-        Ok(rs) => rs
-        Err(e) => return Err(readops_core::map_sql_err(e))
+      let page = if query == "" && page_args(args, limit, offset) {
+        let project = readops_core::json_val_or_null(args, "project")
+        let archived = match filter_archived {
+          Some(b) => base_codec::json_int(if b { 1 } else { 0 })
+          None => base_codec::json_null()
+        }
+        match sp_db.all(SEARCH_CHAT_PAGE_SQL, [
+          ws_scope[0], ws_scope[1], project, archived, base_codec::json_int(limit.to_int()), base_codec::json_int(offset),
+        ]) {
+          Ok(rs) => Some(rs)
+          // Only SQLite name resolution of the new predicates on an old schema.
+          Err(e) if e.code == 1 && (e.message == "no such column: t.project" || e.message == "no such column: t.hidden_at") => None
+          Err(e) => return Err(readops_core::map_sql_err(e))
+        }
+      } else { None }
+      let paged = page is Some(_)
+      let rows = match page {
+        Some(rs) => rs
+        None => match sp_db.all(sql, ws_scope) {
+          Ok(rs) => rs
+          Err(e) => return Err(readops_core::map_sql_err(e))
+        }
       }
       let member = fn(m : base_codec::Json, k : String) -> base_codec::Json {
         readops_core::json_val_or_null(m, k)
@@ -142,6 +240,14 @@ pub fn search_chat_list(
       let candidates : Array[(Map[String, base_codec::Json], Array[base_codec::Json])] = []
       for i in 0..<rows.length() {
         let row = rows[i]
+        if paged {
+          // COUNT(*) supplies one row even for an empty or out-of-range page.
+          match readops_core::field(row, "page_total") {
+            base_codec::Json::Num(n, _) => total = n.to_int()
+            _ => ()
+          }
+          if readops_core::field(row, "id") is base_codec::Json::Null { continue }
+        }
         let members : Array[base_codec::Json] = match readops_core::field(row, "members") {
           base_codec::Json::Str(s) => {
             match sql_db::parse_json(s) {
@@ -150,6 +256,10 @@ pub fn search_chat_list(
             }
           }
           _ => []
+        }
+        if paged {
+          candidates.push((row, members))
+          continue
         }
         match filter_archived {
           Some(want_archived) => {
@@ -306,8 +416,8 @@ pub fn search_chat_list(
             continue
           }
         }
-        total = total + 1
-        if total > offset && threads.length().to_double() < limit {
+        if !paged { total = total + 1 }
+        if paged || (total > offset && threads.length().to_double() < limit) {
           let title_null = match readops_core::field(row, "title") {
             base_codec::Json::Null => true
             _ => false

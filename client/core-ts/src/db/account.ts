@@ -1,3 +1,5 @@
+import { copyMdPart, mdLayout, MD_LAYOUT } from "./md-layout.ts";
+import { ENTRY_THING_FILL_KEY, entryThingStep, openEntryThings } from "./entry-things.ts";
 // One signed-in account's database: the tables of db/schema.ts, read by indexed queries, written by
 // one writer. Everything here is synchronous (the host's SQLite is), on the core's one thread.
 //
@@ -52,17 +54,29 @@ import {
   parse,
   placesFor,
 } from "./collection.ts";
+import { ensureProfilePace, ensureUsageBlocks } from "./schema.ts";
 import { DocsStore, type SyncTagRecord, type UsageDocMeta } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
-import { KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
+import { type KeptHost, KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
 import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, chatFindFillPart, ensureChatFind } from "./chat-find.ts";
 import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
-import { type ChatColumnsMade, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureThreadUnreadOnOpen, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
+import { CHAT_COUNTS_REMAKE } from "./chat-counts.ts";
+import { CreatingAccount, type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, dropLogCountCursor, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureMdKeptBytes, ensureThreadUnreadOnOpen, mdKeptTriggers, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
 import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
 export type { SlackSaidRange };
+
+export type ProfilePaceRecord = {
+  etag: string;
+  rev: string;
+  fromHour: number;
+  maxHour: number;
+  maxQuarter: number;
+  body: string;
+  updatedAt: number;
+};
 
 export {
   Collection,
@@ -104,6 +118,8 @@ export class AccountDb {
   /// Whether `chat_find` and `chat_find_gram` were verified/created at open (false when read-only or disk-full rollback).
   readonly chatFindVerified: boolean = false;
   readonly #runner: Runner;
+  /// The connection stores and kept values use: while a fresh account is created, its one transaction (`CreatingAccount`).
+  #using: Sql;
   #inTx = false;
   /// The stations whose events wrote in this transaction. A write outside an event has no known station.
   #fromStation: string | null = null;
@@ -164,6 +180,13 @@ export class AccountDb {
   readonly #derive: Derive;
   /// The chat indexes of `#pendingChat` not made yet: reads naming them run without (schema.ts `asBuilt`).
   readonly #unbuilt = new Set<string>();
+  #profilePaceTableChecked = false;
+  #profilePaceTableExists = false;
+  #profilePaceEnsured = false;
+
+  chatIndexReady(index: string): boolean {
+    return this.chatColumnsMade !== null && !this.#unbuilt.has(index);
+  }
   /// What each step of this database's open took, ms (`Data` `OpenTiming`): zero where not timed (no `now`).
   readonly openSteps: Record<string, number> = {};
   /// Whether a resumable background `slack_said` `bot`/`group`/`comma` backfill is pending (`meta`).
@@ -173,6 +196,9 @@ export class AccountDb {
   #pendingSlackIdentity = false;
   /// Whether a resumable background `said.fill` backfill is pending (`meta`).
   #pendingSaidFill = false;
+  #pendingEntryThings = false;
+  #pendingMd: ReturnType<typeof mdLayout> = null;
+  #legacyEntryThings = false;
 
   constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive, now?: () => number) {
     const timed = <T>(step: string, f: () => T): T => {
@@ -187,11 +213,15 @@ export class AccountDb {
     this.sub = sub;
     this.name = name;
     this.sql = sql;
+    this.#using = sql;
     this.#runner = runner;
     this.#derive = derive;
     this.found = versionOf(sql);
-    this.kept = new KeptValues({
-      sql,
+    const using = () => this.#using;
+    const keptHost = {
+      get sql() {
+        return using();
+      },
       write: (fn) => this.#write(fn),
       run: (q, params) => void this.#run(q, params),
       cache: this.#cache,
@@ -200,63 +230,112 @@ export class AccountDb {
         return v === null ? undefined : v;
       },
       record: (d, owner) => (d.source.table === "chat" ? this.chat(owner[0], owner[1]) : d.source.table === "station" ? this.stationDoc(owner[0], d.source.kind ?? "overview") : this.overviewProfiled(owner[0])),
-    });
-    this.readOnly = !timed("migrate", () => migrate(sql));
+    } satisfies KeptHost;
+    this.kept = new KeptValues(keptHost);
 
-    const env: DbEnv = {
-      sql,
-      readOnly: this.readOnly,
-      kept: this.kept,
-      cache: this.#cache,
-      derive,
-      unbuilt: this.#unbuilt,
-      full: () => this.#full,
-      failed: () => this.#failed !== null,
-      write: (fn) => this.#write(fn),
-      run: (q, params) => this.#run(q, params),
-      tell: (topic) => this.#tell(topic),
-      tellChat: (station, id, before, after) => this.#tellChat(station, id, before, after),
-      tellChatRead: (station, archived, id, before, after, ordBefore, ordAfter) => this.#tellChatRead(station, archived, id, before, after, ordBefore, ordAfter),
-      tellLogChange: (key, entry) => void this.#changes.logs.set(key, entry),
-      tellFreed: (station, session) => void this.#changes.freed.push([station, session]),
-      tellCame: (station, session) => void this.#changes.came.push([station, session]),
-      listed: (station, list) => this.listed(station, list),
-      markListed: (station, list, confirmed, changed) => this.#markListed(station, list, confirmed, changed),
-      bumpRev: (station, list) => this.#bumpRev(station, list),
-      loadedList: (station, kind) => this.#loadedList(station, kind),
-      byKey: (found, all, byKey, keyOf, make) => this.#byKey(found, all, byKey, keyOf, make),
-      cached: (key, json, make, read) => this.#cached(key, json, make, read),
-    };
+    const fresh = this.found === 0 && sql.all("SELECT 1 FROM sqlite_master LIMIT 1").length === 0;
+    if (fresh) sql.exec("BEGIN IMMEDIATE");
+    try {
+      const opening = fresh ? new CreatingAccount(sql) : sql;
+      this.readOnly = !timed("migrate", () => migrate(opening));
 
-    this.#docs = new DocsStore(env);
-    this.#slack = new SlackSaidStore(env);
-    this.#logs = new LogsStore(env, this.#slack);
-    this.#keptCache = new KeptCacheStore(env, this.#logs);
-    this.#jobs = new JobsStore(env);
-    this.#chats = new ChatsStore(env, (station, key) => this.#sessions.summary(station, key));
-    this.#sessions = new SessionsThreadsStore(env, {
-      summaryCame: (station, key, summary) => this.#chats.summaryCame(station, key, summary),
-      readRows: (station, thread, n) => this.#chats.readRows(station, thread, n),
-      tellLog: (table, station, id, put) => this.#logs.tellLog(table, station, id, put),
-      forgetEntries: (station, thread) => this.#logs.forgetEntries(station, thread),
-    });
+      const env = {
+        get sql() {
+          return using();
+        },
+        readOnly: this.readOnly,
+        kept: this.kept,
+        cache: this.#cache,
+        derive,
+        unbuilt: this.#unbuilt,
+        full: () => this.#full,
+        failed: () => this.#failed !== null,
+        write: (fn) => this.#write(fn),
+        run: (q, params) => this.#run(q, params),
+        tell: (topic) => this.#tell(topic),
+        tellChat: (station, id, before, after) => this.#tellChat(station, id, before, after),
+        tellChatRead: (station, archived, id, before, after, ordBefore, ordAfter) => this.#tellChatRead(station, archived, id, before, after, ordBefore, ordAfter),
+        tellLogChange: (key, entry) => void this.#changes.logs.set(key, entry),
+        tellFreed: (station, session) => void this.#changes.freed.push([station, session]),
+        tellCame: (station, session) => void this.#changes.came.push([station, session]),
+        listed: (station, list) => this.listed(station, list),
+        markListed: (station, list, confirmed, changed) => this.#markListed(station, list, confirmed, changed),
+        bumpRev: (station, list) => this.#bumpRev(station, list),
+        loadedList: (station, kind) => this.#loadedList(station, kind),
+        byKey: (found, all, byKey, keyOf, make) => this.#byKey(found, all, byKey, keyOf, make),
+        cached: (key, json, make, read) => this.#cached(key, json, make, read),
+      } satisfies DbEnv;
 
+      this.#docs = new DocsStore(env);
+      this.#slack = new SlackSaidStore(env);
+      this.#logs = new LogsStore(env, this.#slack);
+      this.#keptCache = new KeptCacheStore(env, this.#logs);
+      this.#jobs = new JobsStore(env);
+      this.#chats = new ChatsStore(env, (station, key) => this.#sessions.summary(station, key));
+      this.#sessions = new SessionsThreadsStore(env, {
+        summaryCame: (station, key, summary) => this.#chats.summaryCame(station, key, summary),
+        readRows: (station, thread, n) => this.#chats.readRows(station, thread, n),
+        tellLog: (table, station, id, put) => this.#logs.tellLog(table, station, id, put),
+        forgetEntries: (station, thread) => this.#logs.forgetEntries(station, thread),
+        forgetRevisions: (station, thread) => {
+          this.dropStationDoc(station, `memory\nattachmentRevision/${thread}`, null);
+          this.dropStationDoc(station, `memory\nattachmentPending/${thread}`, null);
+        },
+      });
+
+      this.#using = opening;
+      this.chatFindVerified = this.#open(opening, derive, timed);
+      if (fresh) opening.exec("COMMIT");
+      this.#using = sql;
+    } catch (error) {
+      this.#using = sql;
+      if (fresh) {
+        try {
+          sql.exec("ROLLBACK");
+        } catch {
+          // SQLite already rolled back.
+        }
+      }
+      throw error;
+    }
+    this.#bursts = Effect.runSync(Queue.unbounded<void>());
+    // The one write fiber: a burst is committed once what started it has run.
+    this.#writer = runner.fork(Effect.forever(Effect.andThen(Queue.take(this.#bursts), Effect.andThen(Effect.yieldNow, Effect.sync(() => this.#commit())))));
+  }
+
+  #open(sql: Sql, derive: Derive, timed: <T>(step: string, f: () => T) => T): boolean {
+    let verified = false;
     const snapshot = timed("readSchemaSnapshot", () => readSchemaSnapshot(sql));
+    this.#legacyEntryThings = snapshot.indexes.has("entry_things");
+    this.#profilePaceTableChecked = true;
+    this.#profilePaceTableExists = snapshot.tables.has("profile_pace");
+    let keptMakings: Map<string, unknown> | undefined;
     if (!this.readOnly) {
       try {
-        this.sql.exec("PRAGMA journal_size_limit = 8388608");
+        sql.exec("PRAGMA journal_size_limit = 8388608");
       } catch {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
-      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?, ?, ?, ?, ?, ?, ?)", [
+      ensureUsageBlocks(sql, snapshot);
+      ensureProfilePace(sql, snapshot);
+      this.#profilePaceEnsured = true;
+      this.#profilePaceTableExists = true;
+      // (what is kept beside records, as each was made: `kept <table>`, read here for `kept.open`)
+      const keptKeys = KEPT_ALL.map((d) => `kept ${d.table}`);
+      const metaKeys = [
         SLACK_SAID_BOT_BACKFILL_KEY,
         CHAT_REMAKE,
+        CHAT_COUNTS_REMAKE,
         CHAT_MADE_KEY,
         SAID_FILL_KEY,
+        ENTRY_THING_FILL_KEY,
         SLACK_FILL_KEY,
         SLACK_WHO_FILL_KEY,
         SLACK_IDENTITY_FILL_KEY,
-      ]);
+        ...keptKeys,
+      ];
+      const metaRows = sql.all(`SELECT key, value FROM meta WHERE key IN ('account', ${metaKeys.map(() => "?").join(", ")})`, metaKeys);
+      keptMakings = new Map(metaRows.filter((r) => keptKeys.includes(String(r[0]))).map((r) => [String(r[0]), r[1]]));
       let hadAccount = false;
       let botBackfillDone = false;
       let chatRemake = false;
@@ -275,7 +354,7 @@ export class AccountDb {
         else if (r[0] === SLACK_WHO_FILL_KEY) slackWhoPending = true;
         else if (r[0] === SLACK_IDENTITY_FILL_KEY) slackIdentityPending = true;
       }
-      if (!hadAccount) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
+      if (!hadAccount) sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [this.sub]);
       timed("ensureLetters", () => ensureLetters(sql, snapshot));
       try {
         this.#pendingLogNumbers = timed("ensureLogNumbersOnOpen", () => ensureLogNumbersOnOpen(sql, snapshot));
@@ -291,6 +370,13 @@ export class AccountDb {
           if (name === "entry_edit") this.#unbuilt.add(name);
         }
       }
+      try {
+        const ready = openEntryThings(sql, snapshot, false, metaRows.some(r => r[0] === ENTRY_THING_FILL_KEY));
+        if (ready) this.#logs.markEntryThingsReady();
+        this.#pendingEntryThings = !ready || this.#legacyEntryThings;
+      } catch {
+        // The install rolled back or could not begin. Read through entry until the next open.
+      }
       this.#pendingSaidFill = saidFillPending;
       timed("openParts", () => this.#docs.openParts(false, snapshot));
       timed("openDetail", () => this.#sessions.openDetail(false, snapshot));
@@ -301,19 +387,21 @@ export class AccountDb {
         // No room to make it: the first threads are found by FIRST this time.
       }
       // (after the tables they are kept beside, station_part's: ensureOverviewParts)
-      timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot));
+      timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot, keptMakings));
       try {
         // (what finds each chat, beside it: made by the Pion core, kept by the triggers here: chat-find.ts)
         timed("ensureChatFind", () => ensureChatFind(sql, snapshot));
-        this.chatFindVerified = true;
+        verified = true;
       } catch {
         // No room to make it: fall back cleanly without touching `chat_find` / `chat_find_gram`.
       }
       try {
         const later: string[] = [];
         this.chatColumnsMade = timed("ensureChatColumns", () => ensureChatColumns(sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }), waiting: derive.waiting?.({ agents }) ?? false }), snapshot, later, chatMadeMeta));
+        if (metaRows.some((r) => r[0] === CHAT_COUNTS_REMAKE) && !later.includes(CHAT_COUNTS_REMAKE)) later.push(CHAT_COUNTS_REMAKE);
+        this.#chats.chatCountsReady = !later.includes(CHAT_COUNTS_REMAKE);
         this.#pendingChat = later;
-        for (const name of later) if (name !== CHAT_REMAKE && name !== CHAT_DERIVE) this.#unbuilt.add(name);
+        for (const name of later) if (name !== CHAT_COUNTS_REMAKE && name !== CHAT_REMAKE && name !== CHAT_DERIVE) this.#unbuilt.add(name);
       } catch (e) {
         // (a chat's document SQLite cannot read as JSON: the database is not as written, made again: `data.ts` `#openFile`)
         if (e instanceof Error && /malformed JSON/.test(e.message)) throw e;
@@ -338,16 +426,30 @@ export class AccountDb {
       this.#pendingSlackIdentity = slackIdentityPending || slackOpened.backfillIdentity;
       timed("openEvicted", () => this.#logs.openEvicted(snapshot));
       timed("openLogBytes", () => this.#keptCache.openLogBytes(snapshot));
+      this.#pendingMd = mdLayout(snapshot.tables, snapshot.indexes);
       timed("openMediaTables", () => this.#keptCache.openMediaTables(snapshot));
     } else {
+      if (snapshot.tables.has("meta")) {
+        const counts = chatCountsMatch(snapshot) && snapshot.indexes.get("chat_unmade")?.endsWith("WHERE made IS NULL") === true;
+        const things = snapshot.tables.has("entry") && openEntryThings(sql, snapshot, true, false);
+        if (counts || things) {
+          try {
+            const markers = sql.all("SELECT key, value FROM meta WHERE key IN (?, ?)", [CHAT_COUNTS_REMAKE, ENTRY_THING_FILL_KEY]);
+            if (things && !markers.some(([key]) => key === ENTRY_THING_FILL_KEY)) this.#logs.markEntryThingsReady();
+            this.#chats.chatCountsReady = counts && !markers.some(([key]) => key === CHAT_COUNTS_REMAKE) &&
+              sql.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1").length === 0;
+          } catch {
+            // A newer schema may have changed its metadata or chat columns. Read the original rows.
+          }
+        }
+      }
+      if (!snapshot.indexes.has("chat_recent")) this.#unbuilt.add("chat_recent");
       this.#logs.openSaid(true, snapshot);
       this.#docs.openParts(true, snapshot);
       this.#sessions.openDetail(true, snapshot);
       if (threadUnreadMade(this.sql, snapshot) && snapshot.indexes.has("chat_recent")) this.#sessions.firstFound();
     }
-    this.#bursts = Effect.runSync(Queue.unbounded<void>());
-    // The one write fiber: a burst is committed once what started it has run.
-    this.#writer = runner.fork(Effect.forever(Effect.andThen(Queue.take(this.#bursts), Effect.andThen(Effect.yieldNow, Effect.sync(() => this.#commit())))));
+    return verified;
   }
 
   // ── writing ──
@@ -730,10 +832,34 @@ export class AccountDb {
     const out: Task[] = [];
     for (const name of this.#pendingChat) {
       if (name === CHAT_REMAKE) out.push({ name: "chat.remake", step: (ctx) => this.#remakeStep(ctx) });
+      else if (name === CHAT_COUNTS_REMAKE) out.push({ name: "chat.counts", step: (ctx) => this.#countsStep(ctx) });
       else if (name === CHAT_DERIVE) out.push({ name: "chat.derive", step: (ctx) => this.#deriveStep(ctx) });
       else out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureChatLater(this.sql, name)) });
     }
     for (const name of this.#pendingLogNumbers) out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureLogNumberIndex(this.sql, name, true)) });
+    if (this.#pendingEntryThings) out.push({ name: "entry.things", step: (ctx) => {
+      const w = ctx.within(() => entryThingStep(this.sql, ctx.n, this.#legacyEntryThings));
+      if (!("done" in w)) return w;
+      if (!w.done) this.#logs.markEntryThingsReady();
+      return { more: w.done };
+    } });
+    this.#pendingEntryThings = false;
+    const layout = this.#pendingMd;
+    this.#pendingMd = null;
+    if (layout === "copy") out.push({ name: "md.copy", step: (ctx) => {
+      const w = ctx.within(() => copyMdPart(this.sql, ctx.n, () => this.#switchMd(true)));
+      if (!("done" in w)) return w;
+      return { more: w.done };
+    } });
+    if (layout) out.push({ name: "md.swap", step: (ctx) => {
+      const w = ctx.within(() => {
+        if (layout === "index") this.sql.exec(MD_LAYOUT.MD_REINDEX);
+        // A failed or refused copy can also release the dependency. Only a committed end marker permits the switch.
+        else if (this.sql.all(MD_LAYOUT.MD_CURSOR)[0]?.[0] === 1) this.#switchMd(false);
+      });
+      if (!("done" in w)) return w;
+      return { more: false };
+    } });
     if (this.#pendingSaidFill) out.push({ name: "said.fill", step: (ctx) => this.#saidFillStep(ctx) });
     if (this.#pendingSlackFill) out.push({ name: "slack.fill", step: (ctx) => this.#slackFillStep(ctx) });
     if (this.#pendingSlackWho) out.push({ name: "slack.who", step: (ctx) => this.#slackWhoStep(ctx) });
@@ -889,7 +1015,6 @@ export class AccountDb {
     if (!("done" in w)) return w;
     this.#unbuilt.delete(name);
     if (name === "entry_person") this.#logs.markEntryPersonReady();
-    if (name === "entry_things") this.#logs.markEntryThingsReady();
     if (name === THREAD_UNREAD_NAME) this.#sessions.firstFound();
     return { more: false };
   }
@@ -906,6 +1031,13 @@ export class AccountDb {
       this.onCommit({ topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] });
     }
     return { more: w.done };
+  }
+
+  #countsStep(ctx: StepCtx): Stepped {
+    const w = ctx.within(() => rebuildChatCounts(this.sql));
+    if (!("done" in w)) return w;
+    this.#chats.chatCountsReady = true;
+    return { more: false };
   }
 
   /// One page of `chat.remake` (`schema.ts` `remakeChatTagsStep`): reconciles `chat_agent` and `chat_tag` a page at a
@@ -980,6 +1112,24 @@ export class AccountDb {
     return { more: res.status === "more" };
   }
 
+  // The old table is the sole source of counts until this transaction. A completed count stays
+  // exact across the switch. A partial one loses its cursor and starts over under log.bytes.
+  // Where the counts' tables could not be made (openLogBytes), only the table moves.
+  #switchMd(empty: boolean): void {
+    const sql = this.sql;
+    const counts = sql.all(MD_LAYOUT.MD_COUNTS)[0]?.[0] === 2;
+    const counted = counts && !empty && sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = 'md_kept' AND station = ''").length > 0;
+    dropLogCountCursor(sql, "md_kept");
+    sql.exec(empty ? "DROP TABLE md_kept; " + MD_LAYOUT.MD_TABLE : MD_LAYOUT.MD_SWITCH);
+    if (!counts) return;
+    if (counted) {
+      for (const [, stmt] of mdKeptTriggers()) sql.exec(stmt);
+    } else {
+      ensureMdKeptBytes(sql, new Map());
+      this.#keptCache.forgetMdCount();
+    }
+  }
+
   /// The logs not counted yet counted, `n` rows of one station's a step (kept-cache.ts `countLogsStep`).
   logBytesTask(): Task | null {
     if (this.readOnly || this.#closed || !this.#keptCache.logsToCount()) return null;
@@ -1019,7 +1169,8 @@ export class AccountDb {
     return out;
   }
 
-  /// Background backfill of missing `usage_rollup` rows on upgraded or timezone-changed DBs, 1 station per step.
+  /// Background backfill of missing `usage_rollup` / `usage_rollup_30` rows on upgraded or timezone-changed DBs, 1 station
+  /// per step.
   usageRollupTask(
     onStationDone?: (address: string, fallback: boolean) => void,
     validate?: (built: J) => boolean,
@@ -1030,12 +1181,13 @@ export class AccountDb {
     return {
       name: "usage.rollup",
       step: () => {
-        const curKey = this.kept.makerKeyOf(KEPT.usageRollup) ?? "";
+        const curKey = `${this.kept.makerKeyOf(KEPT.usageRollup) ?? ""}\u0001${this.kept.makerKeyOf(KEPT.usageRollup30) ?? ""}`;
         if (curKey !== lastKey) {
           lastKey = curKey;
           after = "";
         }
-        const res = this.kept.backfillOne(KEPT.usageRollup, ([addr]) => this.stationDoc(addr, "usage"), after, validate);
+        // (a station's 7- and 30-day rollups made of its 60 days read once)
+        const res = this.kept.backfillSome([KEPT.usageRollup, KEPT.usageRollup30], ([addr]) => this.stationDoc(addr, "usage"), after, validate);
         after = res.nextAfter;
         if (res.addr !== undefined) onStationDone?.(res.addr, res.fallback === true);
         return { more: res.more };
@@ -1138,10 +1290,14 @@ export class AccountDb {
   workspace(id: string): J { return this.#docs.workspace(id); }
   workspaceMemberships(id: string): J { return this.#docs.workspaceMemberships(id); }
   putWorkspace(id: string, value: J, confirmed: number | null): void { this.#docs.putWorkspace(id, value, confirmed); }
-  dropWorkspace(id: string): void { this.#docs.dropWorkspace(id); }
+  dropWorkspace(id: string): void {
+    this.#docs.dropWorkspace(id);
+    this.dropWorkspaceProfilePace(id);
+  }
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }
   stationDoc(station: string, kind: string): J { return this.#docs.stationDoc(station, kind); }
   preloadWorkspaceStationDocs(workspace: string, kind: string, addresses: readonly string[]): void { this.#docs.preloadWorkspaceStationDocs(workspace, kind, addresses); }
+  nearestWindowDocs(addresses: readonly string[], prefix: string, from: number, to: number, stepMs: number): Map<string, J> { return this.#docs.nearestWindowDocs(addresses, prefix, from, to, stepMs); }
   stationConfirmed(station: string, kind: string): number | null { return this.#docs.stationConfirmed(station, kind); }
   allStationsWithUsage(): string[] {
     const rows = this.sql.all("SELECT address FROM station WHERE kind = 'usage'", []);
@@ -1150,6 +1306,7 @@ export class AccountDb {
     return out;
   }
   stationUsageMeta(station: string): UsageDocMeta | null { return this.#docs.stationUsageMeta(station); }
+  usageConfirmedWhole(station: string, heldFrom: number | null): { confirmed: number | null; wholeAt: number | null; tz: number | null } { return this.#docs.usageConfirmedWhole(station, heldFrom); }
   usageDocRev(station: string): number { return this.#docs.usageDocRev(station); }
   touchStationConfirmed(station: string, kind: "overview" | "usage", confirmed: number, tag?: SyncTagRecord | null): void { this.#docs.touchStationConfirmed(station, kind, confirmed, tag); }
   touchStationConfirmedIfTagMatches(station: string, kind: "overview" | "usage", confirmed: number, sentEtag: string, sentScope: string) {
@@ -1173,6 +1330,71 @@ export class AccountDb {
   overviewModelFields(station: string): J { return this.#docs.overviewModelFields(station); }
   boundStationDocs(station: string, prefix: string, most: number): void { this.#docs.boundStationDocs(station, prefix, most); }
   dropWorkspaceStationDocs(workspace: string | null, prefix: string): void { this.#docs.dropWorkspaceStationDocs(workspace, prefix); }
+
+  #hasProfilePaceTable(): boolean {
+    if (!this.#profilePaceTableChecked) {
+      this.#profilePaceTableChecked = true;
+      this.#profilePaceTableExists = this.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'").length > 0;
+    }
+    return this.#profilePaceTableExists;
+  }
+
+  profilePace(station: string): ProfilePaceRecord | undefined {
+    if (!this.#hasProfilePaceTable()) return undefined;
+    const rows = this.sql.all(
+      "SELECT etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address = ?",
+      [station],
+    );
+    if (rows.length === 0) return undefined;
+    const r = rows[0]!;
+    return {
+      etag: String(r[0] ?? ""),
+      rev: String(r[1] ?? ""),
+      fromHour: Number(r[2] ?? 0),
+      maxHour: Number(r[3] ?? 0),
+      maxQuarter: Number(r[4] ?? 0),
+      body: String(r[5] ?? ""),
+      updatedAt: Number(r[6] ?? 0),
+    };
+  }
+
+  putProfilePace(station: string, rec: ProfilePaceRecord, dropLegacy = false): void {
+    this.#write(() => {
+      if (!this.#profilePaceEnsured) {
+        ensureProfilePace(this.sql);
+        this.#profilePaceEnsured = true;
+        this.#profilePaceTableChecked = true;
+        this.#profilePaceTableExists = true;
+      }
+      this.sql.run(
+        "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [station, rec.etag, rec.rev, rec.fromHour, rec.maxHour, rec.maxQuarter, rec.body, rec.updatedAt],
+      );
+      if (dropLegacy) {
+        // Clean up legacy hot-table row once migrated into dedicated `profile_pace`.
+        this.sql.run("DELETE FROM station WHERE address = ? AND kind = 'memory\nprofilePace'", [station]);
+        this.#cache.delete(K("st", station, "memory\nprofilePace"));
+      }
+    });
+  }
+
+  dropProfilePace(station: string): void {
+    if (!this.#hasProfilePaceTable()) return;
+    this.#write(() => {
+      this.sql.run("DELETE FROM profile_pace WHERE address = ?", [station]);
+    });
+  }
+
+  dropWorkspaceProfilePace(workspace: string | null): void {
+    if (!this.#hasProfilePaceTable()) return;
+    this.#write(() => {
+      if (workspace === null) {
+        this.sql.run("DELETE FROM profile_pace");
+      } else {
+        this.sql.run("DELETE FROM profile_pace WHERE address >= ? AND address < ?", [`${workspace}/`, `${workspace}0`]);
+      }
+    });
+  }
   slackApp(station: string, connect: string): J { return this.#docs.slackApp(station, connect); }
   putSlackApp(station: string, connect: string, value: J, confirmed: number | null): void { this.#docs.putSlackApp(station, connect, value, confirmed); }
   draft(station: string, chat: string): J { return this.#docs.draft(station, chat); }
@@ -1191,12 +1413,34 @@ export class AccountDb {
   // ── lists ──
 
   /// Whether a station's list has been read (else it is not known: undefined, not empty).
-  listed(station: string, list: ListKind): boolean {
+  listed(station: string, list: ListKind, withPart = false): boolean {
+    return this.#hasList(station, list, withPart);
+  }
+
+  #hasList(station: string, list: ListKind | "attachmentRevisions", withPart = false): boolean {
     const key = K("listed", station, list);
     if (this.#cache.has(key)) return this.#cache.get(key) === true;
-    const known = this.sql.all("SELECT 1 FROM list WHERE station = ? AND list = ?", [station, list]).length > 0;
+    const joined = withPart && list === "chats" ? this.#docs.chatListWithPart(station) : undefined;
+    const known = joined ?? this.sql.all("SELECT 1 FROM list WHERE station = ? AND list = ?", [station, list]).length > 0;
     this.#cache.set(key, known);
     return known;
+  }
+
+  /// A core that kept a cursor before it knew about attachment revisions could already
+  /// have acknowledged a correction. Only a station with cached messages needs a check.
+  needsAttachmentCheck(station: string): boolean {
+    return this.listed(station, "threads") && !this.#hasList(station, "attachmentRevisions") &&
+      (this.sql.all("SELECT 1 FROM entry WHERE station = ? LIMIT 1", [station]).length > 0 ||
+       this.sql.all("SELECT 1 FROM letter WHERE station = ? LIMIT 1", [station]).length > 0);
+  }
+
+  /// Keep this with the list's pending revisions, without announcing a new list to views.
+  checkedAttachments(station: string): void {
+    if (this.#lost.has(null) || this.#lost.has(station) || this.#hasList(station, "attachmentRevisions")) return;
+    this.#write(() => {
+      this.#run("INSERT INTO list (station, list) VALUES (?, 'attachmentRevisions')", [station]);
+      this.#cache.set(K("listed", station, "attachmentRevisions"), true);
+    });
   }
 
   /// How often a station's sidebar rows changed (what a change made here waits on: views/local.ts).
@@ -1367,6 +1611,11 @@ export class AccountDb {
   dropChatsOf(station: string, session: string): void { this.#chats.dropChatsOf(station, session); }
   chatFound<P>(read: ChatRead<P>, p: P, wants: (cols: SqlRow) => boolean = () => true): ChatFound[] { return this.#chats.chatFound(read, p, wants); }
   chatRecords(found: ChatFound[]): void { this.#chats.chatRecords(found); }
+  countStations<P extends { station: string }>(read: ChatRead<P>, p: P, stations: string[]): Map<string, SqlRow[]> {
+    if (this.#chats.chatCountsReady && read.counted && stations.length > 1) return this.#chats.countStations(read, p, stations);
+    return new Map(stations.map((station) => [station, this.chatCounted(read, { ...p, station })]));
+  }
+
   chatCounted<P>(read: ChatRead<P>, p: P, params?: readonly SqlValue[]): SqlRow[] { return this.#chats.chatCounted(read, p, params); }
   heldChat(station: string, id: string): J { return this.#chats.heldChat(station, id); }
   chat(station: string, id: string): J { return this.#chats.chat(station, id); }
@@ -1399,6 +1648,7 @@ export class AccountDb {
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] { return this.#sessions.sessionsToRead(station, keys); }
   thread(station: string, id: number): J { return this.#sessions.thread(station, id); }
   listedThread(station: string, id: number): J { return this.#sessions.listedThread(station, id); }
+  listedThreadForSession(station: string, session: string): number | null { return this.#sessions.listedThreadForSession(station, session); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
   threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
   entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] { return this.#sessions.entriesFillBatch(station, ids); }
@@ -1407,6 +1657,7 @@ export class AccountDb {
   unreadPage(station: string, before: number, most: number): number[] { return this.#sessions.unreadPage(station, before, most); }
   threadPage(station: string, before: number | null, most: number): [number, number][] { return this.#sessions.threadPage(station, before, most); }
   sessionPage(station: string, after: string | null, most: number): [string, number][] { return this.#sessions.sessionPage(station, after, most); }
+  threadsBehindBatch(station: string, ids: readonly number[]): number[] { return this.#sessions.threadsBehindBatch(station, ids); }
   threadsBehind(station: string, first: number): number[] { return this.#sessions.threadsBehind(station, first); }
   threadFirst(station: string, id: number, first: number): boolean { return this.#sessions.threadFirst(station, id, first); }
   threadLast(station: string, id: number): number { return this.#sessions.threadLast(station, id); }
@@ -1420,6 +1671,7 @@ export class AccountDb {
 
   // ── jobs ──
 
+  jobForMove(station: string, id: string): J { return this.#jobs.jobForMove(station, id); }
   job(station: string, id: string): J { return this.#jobs.job(station, id); }
   setJobs(station: string, list: J[], confirmed: number | null): void { this.#jobs.setJobs(station, list, confirmed); }
   putJob(station: string, job: J, open: boolean, keepClosed = true): boolean { return this.#jobs.putJob(station, job, open, keepClosed); }
@@ -1459,15 +1711,21 @@ export class AccountDb {
   logGrown(table: LogTable, station: string, id: string): number { return this.#logs.logGrown(table, station, id); }
   logUnbrokenLowStep(table: LogTable, station: string, id: string): { done: true; low: number } | { done: false } { return this.#logs.logUnbrokenLowStep(table, station, id); }
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, J> { return this.#logs.logRange(table, station, id, from, to); }
+  thingsSnapshot(station: string, thread: number, to: number): ReturnType<LogsStore["thingsSnapshot"]> { return this.#logs.thingsSnapshot(station, thread, to); }
   logThings(station: string, thread: number, to: number): Map<number, J> { return this.#logs.logThings(station, thread, to); }
   peopleEntries(station: string, thread: number, upTo: number): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntries(station, thread, upTo); }
-  peopleOutline(station: string, thread: number, upTo: number): { seq: number; at: number | null; author: string }[] { return this.#logs.peopleOutline(station, thread, upTo); }
+  peopleOutline(station: string, thread: number, upTo: number, low = 1): { seq: number; at: number | null; author: string }[] { return this.#logs.peopleOutline(station, thread, upTo, low); }
   peopleEntriesOf(station: string, thread: number, upTo: number, seqs: readonly number[]): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntriesOf(station, thread, upTo, seqs); }
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null { return this.#logs.logSpan(table, station, id); }
   primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void { this.#logs.primeLogSpan(table, station, id, span); }
   logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined { return this.#logs.logSpanKept(table, station, id); }
+  entryPresent(station: string, id: string, from: number, to: number): boolean { return this.#logs.entryPresent(station, id, from, to); }
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number { return this.#logs.logCount(table, station, id, from, to); }
-  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void { this.#logs.putLog(table, station, id, items, cutAfter, keep); }
+  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false, replaced?: (n: number) => void): void { this.#logs.putLog(table, station, id, items, cutAfter, keep, false, replaced); }
+  rewriteOf(table: string, station: string, id: string): number { return this.#logs.rewriteOf(table, station, id); }
+  reviseHeld(table: "entry" | "letter", station: string, id: string, items: [number, J][]): void {
+    this.#logs.putLog(table, station, id, items, null, false, true);
+  }
   /// As `putLog`, its commit waiting up to `ms` (`soon`).
   putLogSoon(ms: number, table: LogTable, station: string, id: string, items: [number, J][]): void { this.soon(ms, () => this.#logs.putLog(table, station, id, items, null)); }
   discardTranscriptFrom(ms: number, station: string, id: string, start: number): void {
@@ -1483,6 +1741,7 @@ export class AccountDb {
   // ── kept media, markdown cache & cache usage ──
 
   keptFile(station: string, session: string, name: string, kind: string, at: number): { type: string; bytes: string } | null { return this.#keptCache.keptFile(station, session, name, kind, at); }
+  dropKeptFile(station: string, session: string, name: string, kind: string): void { this.#keptCache.dropKeptFile(station, session, name, kind); }
   hasKeptFile(station: string, session: string, name: string, kind: string): boolean { return this.#keptCache.hasKeptFile(station, session, name, kind); }
   keepFile(station: string, session: string, name: string, kind: string, type: string, bytes: string, at: number): void { this.#keptCache.keepFile(station, session, name, kind, type, bytes, at); }
   hasMd(station: string, key: string): boolean { return this.#keptCache.hasMd(station, key); }
@@ -1524,6 +1783,7 @@ export class AccountDb {
       }
       if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name = 'log_use'").length > 0) this.sql.run("DELETE FROM log_use WHERE station = ?", [station]);
       if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name = 'sync_tag'").length > 0) this.sql.run("DELETE FROM sync_tag WHERE station = ?", [station]);
+      if (this.#hasProfilePaceTable()) this.sql.run("DELETE FROM profile_pace WHERE address = ?", [station]);
       this.#slack.forgetStation(station, (session) => this.#logs.tellLog("slack", station, session));
       this.#sessions.forgetStation(station);
       this.#keptCache.forgetStation(station);

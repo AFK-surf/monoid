@@ -6,6 +6,29 @@ import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
 import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
 
+// Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
+/** Of every workspace (null), of one, or of those listed (the console's page of them: one bound for any number). */
+function stationScope(workspace: string | readonly string[] | null) {
+  if (workspace === null) return { sql: "", args: [] };
+  if (typeof workspace === "string") return { sql: " AND m.workspace = ?", args: [workspace] };
+  return { sql: " AND m.workspace IN (SELECT value FROM json_each(?))", args: [JSON.stringify(workspace)] };
+}
+
+/** The read of DirectoryDb `stationViews` (its plan held by test/admin-scale.test.ts). */
+export function stationViewsQuery(workspace: string | readonly string[] | null): [string, SqlStorageValue[]] {
+  const scope = stationScope(workspace);
+  // With many equal enrollment times, SQLite can otherwise scan and sort the whole index for each row.
+  return [`SELECT m.workspace, m.station AS id, m.name, m.emoji, m.icon, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
+      m.rowid <> (SELECT o.rowid FROM station_members o INDEXED BY station_members_whole_by_station
+        WHERE o.station = m.station AND o.rig IS NULL ORDER BY o.enrolled_at, o.rowid LIMIT 1) AS joined
+    FROM station_members m LEFT JOIN stations s ON s.id = m.station
+    WHERE m.rig IS NULL${scope.sql} ORDER BY m.enrolled_at, m.rowid`, scope.args];
+}
+
+/** Rows SQLite returned to this isolate's Directory so far, into JavaScript (test/admin-scale.test.ts holds the
+ * console's reads to a page's worth by it: no table brought back whole; what SQLite reads within a query is not counted). */
+export const rowsRead = { n: 0 };
+
 /** Shared SQLite access and read-only queries used across directory domain modules. */
 export class DirectoryDb {
   readonly ctx: DurableObjectState;
@@ -16,7 +39,9 @@ export class DirectoryDb {
   }
 
   rows(query: string, ...args: SqlStorageValue[]): Row[] {
-    return this.ctx.storage.sql.exec(query, ...args).toArray() as Row[];
+    const rows = this.ctx.storage.sql.exec(query, ...args).toArray() as Row[];
+    rowsRead.n += rows.length;
+    return rows;
   }
 
   one(query: string, ...args: SqlStorageValue[]): Row | undefined {
@@ -142,10 +167,9 @@ export class DirectoryDb {
    * The stations of a workspace (of every workspace, grouped by the caller, without one), as its views list them: named
    * there, `joined` where it is not the station's home (a station in one workspace says nothing of it).
    */
-  stationViews(workspace: string | null): (StationView & { workspace: string })[] {
-    return this.rows(`SELECT m.workspace, m.station AS id, m.name, m.emoji, m.icon, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
-        EXISTS (SELECT 1 FROM station_members o WHERE o.station = m.station AND o.rig IS NULL AND (o.enrolled_at < m.enrolled_at OR (o.enrolled_at = m.enrolled_at AND o.rowid < m.rowid))) AS joined
-      FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE (? IS NULL OR m.workspace = ?) AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid`, workspace, workspace)
+  stationViews(workspace: string | readonly string[] | null): (StationView & { workspace: string })[] {
+    const [sql, args] = stationViewsQuery(workspace);
+    return this.rows(sql, ...args)
       .map(({ joined, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}) })) as unknown as (StationView & { workspace: string })[];
   }
 
@@ -156,10 +180,12 @@ export class DirectoryDb {
   }
 
   /** The rigs of a workspace (of every workspace, grouped by the caller, without one), each with its person (who added it). */
-  rigViews(workspace: string | null): RigView[] {
+  rigViews(workspace: string | readonly string[] | null): RigView[] {
+    const scope = stationScope(workspace);
     const rows = this.rows(`SELECT m.workspace, m.station AS id, m.name, m.enrolled_at, m.enrolled_by AS owner, COALESCE(u.email, '') AS owner_email, COALESCE(u.name, '') AS owner_name, s.last_seen, s.version
-      FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by WHERE (? IS NULL OR m.workspace = ?) AND m.rig = 1 ORDER BY m.enrolled_at, m.rowid`, workspace, workspace);
-    return (workspace === null ? rows : rows.map(({ workspace: _, ...rig }) => rig)) as unknown as RigView[];
+      FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by
+      WHERE m.rig = 1${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args);
+    return (typeof workspace !== "string" ? rows : rows.map(({ workspace: _, ...rig }) => rig)) as unknown as RigView[];
   }
 
   meshRelays(): MeshRelay[] {
@@ -240,7 +266,7 @@ export interface DirectoryHost {
   lockRequestCount(workspace: string, sub: string, role: Role): number;
   lockTurnedOff(workspace: string, genesis: string, after: number): unknown[];
   lockAfter(workspace: string, after: number): unknown[];
-  appendLockInternal(workspace: string, raw: unknown, fork?: boolean, cas?: boolean): Promise<LockHead | null>;
+  appendLockInternal(workspace: string, raw: unknown): Promise<LockHead | null>;
   stationSeesSub(station: string, sub: string, workspace?: string): boolean;
   resetFixesMarked(): void;
   resetDevicesSeen(of?: { workspace: string } | { sub: string }): void;

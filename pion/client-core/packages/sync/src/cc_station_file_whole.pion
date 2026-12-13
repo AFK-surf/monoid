@@ -69,6 +69,16 @@ fn ClientCore::kept_file(self : ClientCore, st : String, session : String, name 
   Some((sql::col_text(r, 0), sql::col_text(r, 2)))
 }
 
+fn ClientCore::drop_kept_file(self : ClientCore, st : String, session : String, name : String, kind : String) -> Unit {
+  match self.db.run(FILE_KEPT_DROP, [kj_str(st), kj_str(session), kj_str(name), kj_str(kind)]) {
+    sql::SqlResult::Ok(changed) => if changed > 0 {
+      self.forget_drawn_file(st, session, Some(name))
+      self.chat_told_again()
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
 /// Keeps what a chat shows small as its station sent it (`bytes`: base64); past `FILES_KEPT`, the least lately shown go.
 pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, name : String, kind : String, type_ : String, bytes : String) -> Unit {
   if bytes.length() > FILE_KEPT_MOST {

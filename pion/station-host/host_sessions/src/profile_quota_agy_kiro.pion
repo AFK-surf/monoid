@@ -382,7 +382,7 @@ pub fn agy_quota_of_output(stdout : String, stderr : String, words : host_upkeep
         None => ()
       }
       if agy_location_ineligible(said) {
-        return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.agyLocation", [])), now))
+        return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.agyLocationUnavailable", [])), now))
       }
       let detail = clip_keeping_links(said, 300)
       if agy_auth_failure(detail) {
@@ -434,7 +434,7 @@ fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, dea
   // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
   env_set.set("USERPROFILE", home + "/agy")
   env_set.set("ANTIGRAVITY_GEMINI_DIR", home + "/agy/.gemini")
-  env_set.set("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+  env_set.set(station_drivers::AGY_NO_UPDATES_VAR, station_drivers::AGY_NO_UPDATES_VALUE)
   env_set.set("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
   env_set.set("SSH_CLIENT", "127.0.0.1 0 0")
   // (Google's endpoint a stand-in is given for, the CLI's too: agy-quota.ts `CLOUD_CODE_URL`)

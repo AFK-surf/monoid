@@ -1,0 +1,266 @@
+// One patrol starts two clocks. A long storage.ts round must not delay the disk samples in
+// agents.ts and rig/main.ts. Only the disk worker waits for the sessions actor's remote callbacks.
+// Forewarn still owns the station's runner sweep and WAL. Only rigs need a runner sweep here.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_ops"
+
+/// A whole station's sessions, as the patrol asks them for a room or an idle session's lease.
+pub struct PatrolSessions {
+  pub orphan_lease : (String, () -> Result[Unit, String]) -> Result[Bool, String]
+  pub maintenance : SessionMaintenance
+}
+
+/// The sessions actor and a rig both run the same remote tasks program.
+pub enum RemoteMaintenance {
+  Round(Int64, Option[Int64]) // now, total bytes
+  Relieve(Int64, Int64, Bool, ReliefDone) // now, total bytes, critical pressure, completion
+}
+
+// Completion and shutdown both wake the worker through the same reactor. The actor never
+// waits for a receiver, even if the worker has already timed out or the station is stopping.
+pub struct ReliefDone {
+  signal : host_runtime::CancelToken
+  success : AtomicInt
+}
+
+pub fn ReliefDone::new() -> ReliefDone {
+  ReliefDone::{ signal: host_runtime::CancelToken::new(), success: AtomicInt::new(0) }
+}
+
+pub fn ReliefDone::result(self : ReliefDone) -> Option[Bool] {
+  if host_runtime::cancelled(self.signal) { Some(self.success.load() == 1) } else { None }
+}
+
+pub fn RemoteMaintenance::finish(self : RemoteMaintenance, ok : Bool) -> Unit {
+  if let Relieve(_, _, _, done) = self {
+    // The sole sender is the actor (or the caller if the mailbox refused the ask).
+    if host_runtime::cancelled(done.signal) { return }
+    if ok { done.success.store(1) }
+    host_runtime::cancel(done.signal)
+  }
+}
+
+fn wait_for_upkeep(w : World, stop : host_runtime::CancelToken, signal : host_runtime::CancelToken, timeout : Int) -> Result[Unit, String] {
+  let token = host_runtime::CancelToken::any(stop, signal)
+  if !host_runtime::cancelled(token) {
+    let poll : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, token)?
+    let waited = poll.wait(w, timeout)
+    poll.close(w)
+    let _ = waited?
+  }
+  if host_runtime::cancelled(stop) { return Err("upkeep cancelled") }
+  if !host_runtime::cancelled(signal) { return Err("upkeep timed out") }
+  Ok(())
+}
+
+/// What the patrol asks of the sessions actor, or of a rig's remoting (host_main gives it).
+pub struct Patrol {
+  /// None on a task-only rig.
+  pub sessions : Option[PatrolSessions]
+  /// jobs/jobs.ts `upkeep`, asked and not waited for.
+  pub jobs : () -> Unit
+  pub remote : (RemoteMaintenance) -> Unit
+  pub error : (String) -> Unit
+}
+
+/// What the patrol reads of the machine: its clock and the disk of `<data>` (free, total).
+pub struct PatrolWorld {
+  pub now : () -> Int64
+  pub mono_now : () -> Int64
+  pub disk : () -> Option[(Int64, Int64)]
+}
+
+pub fn PatrolWorld::system(w : World, data : String) -> PatrolWorld {
+  PatrolWorld::{
+    now: fn() -> Int64 { clock_now_ms(w) },
+    mono_now: fn() -> Int64 { clock_monotonic_us() / 1000L },
+    disk: fn() -> Option[(Int64, Int64)] { disk_space(data) },
+  }
+}
+
+pub struct PatrolState {
+  mut next : Int64
+  repo_packs : RepoPackState
+  pass : PassGate
+}
+
+pub fn PatrolState::new(started : Int64, pass : PassGate = PassGate::new()) -> PatrolState {
+  PatrolState::{ next: started + station_jobs::UPKEEP_FIRST_MS, repo_packs: RepoPackState::new(), pass }
+}
+
+pub fn patrol_tick(
+  w : World,
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  p : Patrol,
+  lock : Mutex[Int],
+  st : PatrolState,
+  world : PatrolWorld,
+) -> Unit {
+  if host_runtime::cancelled(t) || (world.mono_now)() < st.next { return }
+  upkeep_round(w, t, db, data, p, lock, st, world)
+  st.next = (world.mono_now)() + station_jobs::UPKEEP_EVERY_MS
+}
+
+// agents.ts `relieving`: the next sample is due diskEvery(tier) after this one finishes.
+pub fn relieve_if_low(
+  w : World,
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  p : Patrol,
+  lock : Mutex[Int],
+  world : PatrolWorld,
+  clones_active : () -> Bool = fn() -> Bool { false },
+) -> Int64 {
+  let (free, total) = match (world.disk)() {
+    Some(d) => d
+    None => return station_ops::DISK_EVERY_MS
+  }
+  if total <= 0L || host_runtime::cancelled(t) { return station_ops::DISK_EVERY_MS }
+  let tier = station_ops::disk_tier(free, total)
+  let delay = station_ops::disk_every(tier)
+  if tier is Ok { return delay }
+  let low = station_ops::disk_low(total)
+  let now = (world.now)()
+  renewables(w, t, data, now)
+  if host_runtime::cancelled(t) { return delay }
+  let done = ReliefDone::new()
+  (p.remote)(RemoteMaintenance::Relieve(now, total, free < low, done))
+  match wait_for_upkeep(w, t, done.signal, 120000) {
+    Err(e) => {
+      if !host_runtime::cancelled(t) { (p.error)("upkeep: remote relief: " + e) }
+      return delay
+    }
+    Ok(_) => ()
+  }
+  if free >= low || done.result() != Some(true) { return delay }
+  let sessions = match p.sessions {
+    Some(ss) => ss
+    None => return delay
+  }
+  // Only a fresh reading after both remote passes can authorize a full pass.
+  let fresh = match (world.disk)() {
+    Some((bytes, size)) if size > 0L && bytes >= 0L && bytes < low => bytes
+    _ => return delay
+  }
+  match relieve_low_disk_full(w, t, db, data, (world.now)(), fn() -> Option[Int64] { Some(fresh) }, low, sessions.maintenance, lock, on_error=p.error, now_end=Some(world.now), clones_active=clones_active) {
+    Err(e) => (p.error)("upkeep: the disk not relieved: " + e)
+    Ok(_) => ()
+  }
+  delay
+}
+
+// storage.ts `renewables`: what is made again when asked for, let go of sooner.
+fn renewables(w : World, t : host_runtime::CancelToken, data : String, now : Int64) -> Unit {
+  cap_thumbs(data, station_jobs::THUMBS_CAP / 4L)
+  remove_stale_entries(w, t, data, data + "/node", ".part-", station_jobs::HOUR_MS, now)
+  keep_newest_files(w, data, "config.json.bak-", station_jobs::CONFIG_BACKUPS_KEPT)
+  clean_orphan_marks(w, data + "/transcript-marks")
+}
+
+fn upkeep_state(w : World, data : String, lock : Mutex[Int], p : Patrol) -> base_codec::Json {
+  let _ = lock.lock()
+  let fields = state_fields(w, data)
+  lock.unlock()
+  match fields {
+    Ok(fs) => base_codec::json_obj(fs)
+    Err(e) => {
+      (p.error)("upkeep: " + e)
+      base_codec::json_obj([])
+    }
+  }
+}
+
+fn due(state : base_codec::Json, key : String, now : Int64, every : Int64) -> Bool {
+  match station_common::json_int64_field(state, key) {
+    Some(at) => now - at >= every
+    None => true
+  }
+}
+
+fn cap_thumbs(data : String, cap : Int64) -> Unit {
+  let dir = data + "/thumbs"
+  if stat(dir).kind == 1 { let _ = station_jobs::cap_by_age(station_jobs::sys_fs(), dir, cap) }
+}
+
+fn rotate_log(path : String, cap : Int64) -> Result[Unit, String] {
+  if stat(path).kind != 2 { return Ok(()) }
+  let tmp = stat(path + ".1.tmp").kind
+  if tmp != 0 && tmp != 2 { return Err("invalid log rotation file") }
+  match station_jobs::rotate_in_place(station_jobs::sys_fs(), path, cap) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+// storage.ts `#round`, in its order. A step that fails is said and the next goes on (`#step`).
+fn upkeep_round(
+  w : World,
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  p : Patrol,
+  lock : Mutex[Int],
+  st : PatrolState,
+  world : PatrolWorld,
+) -> Unit {
+  let now = (world.now)()
+  let state = upkeep_state(w, data, lock, p)
+  let daily = due(state, "lastRepoBranchesAt", now, station_jobs::REPO_BRANCHES_EVERY_MS)
+  let steps : Array[(String, () -> Result[Unit, String])] = [
+    ("station log", fn() -> Result[Unit, String] { rotate_log(data + "/stillfail.log", station_jobs::STATION_LOG_CAP) }),
+    ("update log", fn() -> Result[Unit, String] { if stat(data + "/run").kind != 1 { return Ok(()) }; rotate_log(data + "/run/update.log", station_jobs::UPDATE_LOG_CAP) }),
+    ("runners", fn() -> Result[Unit, String] {
+      // (a rig's: a whole station's are swept by its forewarn patrol)
+      if p.sessions.is_none() { let _ = patrol_runner_sweep(data, now, t) }
+      Ok(())
+    }),
+    ("jobs", fn() -> Result[Unit, String] { (p.jobs)(); Ok(()) }),
+    ("remote", fn() -> Result[Unit, String] {
+      let total = match (world.disk)() {
+        Some((_, tt)) if tt > 0L => Some(tt)
+        _ => None
+      }
+      (p.remote)(RemoteMaintenance::Round(now, total))
+      Ok(())
+    }),
+    ("thumbs", fn() -> Result[Unit, String] { cap_thumbs(data, station_jobs::THUMBS_CAP); Ok(()) }),
+    ("copilot model homes", fn() -> Result[Unit, String] {
+      remove_stale_entries(w, t, data, data + "/run", "copilot-models-", station_jobs::NODE_PART_MS, now)
+      Ok(())
+    }),
+    // (node parts, config backups, transcript marks, board files, repo worktrees, daily repo branches, repo bundles)
+    ("files", fn() -> Result[Unit, String] { let _ = run_upkeep_pass(w, t, data, now, lock, st.pass)?; Ok(()) }),
+    ("orphan session rooms", fn() -> Result[Unit, String] {
+      let sessions = match p.sessions {
+        Some(ss) => ss
+        None => return Ok(())
+      }
+      if !due(state, "lastOrphanRoomsAt", now, station_jobs::ORPHAN_ROOM_EVERY_MS) { return Ok(()) }
+      let _ = lock.lock()
+      let saved = save_field(w, data, "lastOrphanRoomsAt", base_codec::json_int64(now))
+      lock.unlock()
+      saved?
+      let _ = prune_orphan_rooms_now(w, t, db, data, now, sessions.orphan_lease)?
+      Ok(())
+    }),
+    ("repo packs", fn() -> Result[Unit, String] {
+      let _ = run_repo_packs_upkeep(w, t, st.repo_packs, data, now, daily, lock, p.error, clones_active=fn() -> Bool { st.pass.clones.load() > 0 })
+      Ok(())
+    }),
+  ]
+  for step in steps {
+    if host_runtime::cancelled(t) { return }
+    match (step.1)() {
+      Err(e) => (p.error)("upkeep: " + step.0 + " not held to its bound: " + e)
+      Ok(_) => ()
+    }
+  }
+}

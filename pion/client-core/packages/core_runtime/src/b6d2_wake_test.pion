@@ -24,10 +24,13 @@ test "load.wake_http_fanout: a resumed stream only requests visible data after f
       paths.push(path)
       let body = if path.starts_with("/chats?marks") { "{\"reads\":{},\"pins\":{}}" }
       else if path.starts_with("/chats?shared") || path == "/threads" || path == "/sessions" { "[]" }
+      else if path == "/projects/info" { "{\"projects\":{}}" }
       else if path == "/passwords/requests" { "{\"requests\":[],\"history\":[]}" }
       else if path == "/vault/plain" { "{\"items\":[{\"id\":\"sample\"}]}" }
       else if path.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else if path == "/git-identities" { "{\"me\":{}}" }
+      else if path == "/presets/kept" || path == "/presets/others" { "{\"records\":[]}" }
+      else if path == "/stars" { "{\"stars\":{}}" }
       else { "{}" }
       k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
     },

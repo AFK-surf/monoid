@@ -44,7 +44,7 @@ jobs:
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -54,7 +54,7 @@ jobs:
             pion/app/scripts/platform
             pion/station/scripts/ensure-pionc.sh
       # (the pin's toolchain, as ensure-pionc.sh keeps it: the Pion station's cache when the two pins are one)
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}

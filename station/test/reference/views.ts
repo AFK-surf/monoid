@@ -688,9 +688,10 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   const of = scope !== null ? scope.threads : archived ? null : store.threadsOfShown(s);
   const jobNameThreads = () => scope?.jobNameMembers === undefined ? store.threadsForChatNames(s, of)
     : (scope.jobNameThreads ??= store.threadsForChatNames(s, of, scope.jobNameMembers));
+  const needSaid: number[] = [];
   const selected: ListedThread[] = titlesOnly
     ? jobNameThreads().map((t) => ({ ...t, summary: null }))
-    : store.listThreads(s, "", null, of, "none").map((t) => ({ thread: t.thread, sessions: t.sessions, lastAt: t.lastMessage?.createdAt ?? 0, summary: t }));
+    : store.listThreads(s, "", null, of, "none", undefined, needSaid).map((t) => ({ thread: t.thread, sessions: t.sessions, lastAt: t.lastMessage?.createdAt ?? 0, summary: t }));
   const threads = selected.filter((t) => t.sessions.some((m) => all.has(m.session)));
   const titleTexts = new Map<number, string | null>();
   const nameText = (t: ListedThread): string | null => {
@@ -703,17 +704,20 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   // Per agent: the Slack thread it came from (the latest one it is in), whether it has an internal chat, and who wrote
   // in its Slack threads (a row is mine for them).
   const origins = new Map<string, ListedThread>();
+  const originTimes = new Map<string, number>();
   const chatted = new Set<string>();
   const chattedConvs = new Set<string>();
   const spoke = new Map<string, Json[]>();
   for (const t of threads) {
     if (t.thread.surface === STILLFAIL_SURFACE && listed(t) && t.thread.home !== null) chattedConvs.add(t.thread.home);
+    const sourceAt = t.thread.surface !== STILLFAIL_SURFACE && t.summary ? store.sourceActivity(t.summary) : t.lastAt;
     const writers = t.thread.surface !== STILLFAIL_SURFACE && t.summary !== null ? people(t.summary.people) : [];
     for (const m of t.sessions) {
       if (t.thread.surface === STILLFAIL_SURFACE) {
         if (listed(t) || t.thread.home === m.session) chatted.add(m.session);
       } else {
         if (!origins.has(m.session)) origins.set(m.session, t);
+        originTimes.set(m.session, Math.max(sourceAt, originTimes.get(m.session) ?? sourceAt));
         if (writers.length > 0) spoke.set(m.session, [...(spoke.get(m.session) ?? []), ...writers]);
       }
     }
@@ -729,9 +733,9 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   // Each card view below can need its old posts. Ask once for the list, rather than retrying it once per chat.
   store.requireCardPosts(s, carded);
   const saidByThread = new Map<number, ReturnType<typeof store.saidOf>>();
-  const needSaid: number[] = [];
   for (const t of titlesOnly || skipSaid ? [] : itemThreads) {
-    try { saidByThread.set(t.thread.id, store.saidOf(s, t.thread.id)); }
+    const choice = t.summary?.sidebar;
+    try { saidByThread.set(t.thread.id, choice === undefined ? store.saidOf(s, t.thread.id) : store.sidebarBoundary(choice)); }
     catch (error) {
       if (!(error instanceof store.SaidUnavailable)) throw error;
       needSaid.push(...error.threads);
@@ -786,9 +790,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       last,
       unread: false,
       mine: false,
-      lastActiveAt: Math.max(t.thread.createdAt, t.lastAt, Number(store.one(s,
-        `SELECT at FROM letters WHERE thread = ?1 AND n =
-         (SELECT n FROM letter_deliveries WHERE thread = ?1 ORDER BY n DESC LIMIT 1)`, t.thread.id)?.at ?? 0)),
+      lastActiveAt: Math.max(t.thread.createdAt, t.lastAt),
       connect: from === null ? null : slackConnectOf(from),
       origin: origin_,
       // Who is in it, for the row's pictures: who started it, and everyone who wrote in it.
@@ -886,6 +888,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     if (ms === undefined) { convOrder.push(anchor); convMembers.set(anchor, (ms = [])); }
     if (!ms.includes(key)) ms.push(key);
   }
+  const external: Json[] = [];
   for (const anchor of convOrder) {
     const rawMs = convMembers.get(anchor)!;
     const ms = [...rawMs].sort((a, b) => {
@@ -901,12 +904,15 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     const own = x.title === null ? "" : trim(x.title);
     const named = own !== "" ? { thread: { surface: STILLFAIL_SURFACE, title: own } } : from !== null && origin_ !== null ? { thread: from.thread, firstText: nameText(from), channelName: origin_.channelName } : { thread: { surface: STILLFAIL_SURFACE } };
     const starter = creator(x.createdBy);
-    let lastActiveAt = x.lastActiveAt;
+    let sourceAt = originTimes.get(anchor);
+    let sessionAt = x.lastActiveAt;
     const mineOf: Json[] = [];
     const commaConnects: string[] = [];
     for (const mk of ms) {
       const mx = shown.get(mk)!;
-      if (mx.lastActiveAt > lastActiveAt) lastActiveAt = mx.lastActiveAt;
+      const at = originTimes.get(mk);
+      if (at !== undefined && (sourceAt === undefined || at > sourceAt)) sourceAt = at;
+      sessionAt = Math.max(sessionAt, mx.lastActiveAt);
       const st = creator(mx.createdBy);
       if (st !== null) mineOf.push(st);
       mineOf.push(...(spoke.get(mk) ?? []));
@@ -947,7 +953,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       last: null,
       unread: false,
       mine: false,
-      lastActiveAt,
+      lastActiveAt: sourceAt ?? sessionAt,
       connect: x.connect === STILLFAIL_CONNECT ? null : x.connect,
       origin: origin_,
       people: peopleArr,
@@ -959,8 +965,10 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     row.named = named;
     row.mineOf = mineOf.filter((p) => p !== null);
     if (archived) row.archived = archivedOf(x);
-    rows.push(row);
+    external.push(row);
   }
+  external.sort((a, b) => b.lastActiveAt - a.lastActiveAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const row of external) rows.push(row);
   // A job uses only the name and agents; its chat's links and shares are not part of that answer.
   if (titlesOnly) return scope === null ? rows : rows.filter((row) => scope.rows.has(String(row.id)));
   // Of the items read alone (a change's), theirs alone.

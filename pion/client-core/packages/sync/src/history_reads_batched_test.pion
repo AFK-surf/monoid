@@ -221,6 +221,7 @@ test "history_start deterministic barrier cancels stale sweep after slice 1 with
   let rt = effect::Runtime::new()
   let core_box : Array[Option[ClientCore]] = [None]
   let total_batches : Array[Int] = [0]
+  let warm_batches = [0]
   let thread_ids_calls : Array[Int] = [0]
   let batches_before_sweep2_ids : Array[Int] = [-1]
   let triggered : Array[Bool] = [false]
@@ -231,6 +232,7 @@ test "history_start deterministic barrier cancels stale sweep after slice 1 with
         batches_before_sweep2_ids[0] = total_batches[0]
       }
     }
+    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each") { warm_batches[0] = warm_batches[0] + 1 }
     if stmt == store::sql_history_entries_batch() {
       total_batches[0] = total_batches[0] + 1
       match core_box[0] {
@@ -273,10 +275,10 @@ test "history_start deterministic barrier cancels stale sweep after slice 1 with
   core.history_start(DL_ST)
   rt.advance(0)
   hrb_must(triggered[0], "barrier fired on slice 1")
-  // Exact accounting: sweep 1 slice 1 (1) + sweep 2 first (20 + 44 + 64 + 2) + sweep 2 idle (20 + 44 + 64 + 2) = 9.
-  // If sweep 1 failed to cancel, batches_before_sweep2_ids would be 4 and total_batches would be 12.
+  // Sweep 1 seeds 20. Sweep 2 reuses those 20, fills 44 + 64 + 2 and reuses all four slices at idle.
   hrb_must(batches_before_sweep2_ids[0] == 1, "expected exactly 1 batch before sweep 2 started, got " + batches_before_sweep2_ids[0].to_string())
-  hrb_must(total_batches[0] == 9, "expected exact total_batches == 9, got " + total_batches[0].to_string())
+  hrb_must(total_batches[0] == 4, "expected four cold batches, got " + total_batches[0].to_string())
+  hrb_must(warm_batches[0] == 5, "expected five warm batches, got " + warm_batches[0].to_string())
   hrb_must(core.history_link(DL_ST).sweep == 2, "sweep 2 active")
   hrb_must(core.history_link(DL_ST).first_done == 2, "sweep 2 completed")
   hrb_must(hrb_count_entry_numbers(sh.ran) == 0, "zero entry_numbers scans")
@@ -288,7 +290,7 @@ test "history_idle_on releases station lane on Preempt so focused task runs befo
   let order : Array[String] = []
   let idle_slices : Array[Int] = [0]
   let (core, _sh) = hrb_open_with_hook(rt, fn(_op : String, stmt : String) -> Option[shell::AskResult] {
-    if stmt == store::sql_history_entries_batch() {
+    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each") || stmt == store::sql_history_entries_batch() {
       match core_box[0] {
         Some(c) if c.history_link(DL_ST).first_done == 1 => {
           idle_slices[0] = idle_slices[0] + 1
@@ -380,7 +382,7 @@ test "consecutive 5-page backfill uses incremental entry_spans cache with zero r
       es.push(base_codec::json_obj([("thread", base_codec::json_int(42)), ("n", base_codec::json_int(n)), ("text", base_codec::json_str("m"))]))
     }
     let body = base_codec::json_obj([("last", base_codec::json_int(250)), ("entries", base_codec::json_arr(es))])
-    let nexts = core.history_apply_entries_group(station, [(42, "/threads/42/entries", body)], false)
+    let nexts = core.history_apply_entries_group(station, [(42, if pi == 0 { TRead::Latest } else { TRead::Range(from_n, to_n, false) }, body)], false)
     let got_next = if nexts.length() > 0 { nexts[0].path() } else { "" }
     hrb_must(got_next == expected_next[pi], "page " + pi.to_string() + " next=" + got_next + " expected=" + expected_next[pi])
   }
@@ -388,12 +390,12 @@ test "consecutive 5-page backfill uses incremental entry_spans cache with zero r
   hrb_must(hrb_count_entry_numbers(sh.ran) == 0, "zero entry_numbers scans across 5 consecutive pages")
 }
 
-test "history_entries_batch SQL error during history_idle_on fails closed and keeps rest_owed true" {
+test "history_threads_last_batch SQL error during history_idle_on fails closed and keeps rest_owed true" {
   let rt = effect::Runtime::new()
   let core_box : Array[Option[ClientCore]] = [None]
   let fail_idle_batch : Array[Bool] = [true]
   let (core, _sh) = hrb_open_with_hook(rt, fn(_op : String, stmt : String) -> Option[shell::AskResult] {
-    if fail_idle_batch[0] && stmt == store::sql_history_entries_batch() {
+    if fail_idle_batch[0] && stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each") {
       match core_box[0] {
         Some(c) if c.history_link(DL_ST).first_done == 1 => {
           return Some(shell::AskResult::Err(shell::ShellError::{ message: "database is locked" }))
@@ -469,7 +471,7 @@ test "entry_span_committed does not advance cached span when database is read-on
   }
   hrb_must(still_empty, "read-only DB must leave cached empty span untouched")
   match core.history.entry_spans.get(entry_span_key(station, 77)) {
-    Some(c) => hrb_must(c.entry_gen == before_gen && c.span.is_none(), "entry_gen and span unchanged on read-only DB")
+    Some(span) => hrb_must(core.history.entry_span_gen == before_gen && span.is_none(), "entry_gen and span unchanged on read-only DB")
     None => hrb_must(false, "cached slot must remain present")
   }
 }

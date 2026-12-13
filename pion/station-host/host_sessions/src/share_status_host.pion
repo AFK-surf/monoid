@@ -408,7 +408,21 @@ fn drain_borrow_wake(
   for id in placed { let _ = profiles.shared_changed(db, id) }
   let ev_changed = profiles.drain_share_events_at(Some(w), db, owner, owner.wall_ms(w))
   if placed.length() > 0 || ev_changed { publish() }
-  owner.borrow.drain(w)
+  let changed = owner.borrow.drain(w)
+  if changed {
+    for k in owner.borrow.ready_resumes() { replay_parked(w, s, engine, db, owner, k) }
+  }
+  changed
+}
+
+// Take a snapshot before replay. A second resume on the same account may need to ask again.
+fn Borrowing::ready_resumes(self : Borrowing) -> Array[String] {
+  let ready : Array[String] = []
+  for entry in self.parked {
+    let (k, _) = entry
+    if self.lent.contains(k) && !ready.contains(k) { ready.push(k) }
+  }
+  ready
 }
 
 // Handles FB-68 provider account-restriction error on local or borrowed profiles:

@@ -620,7 +620,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
       Request::Notice(k, t, msg) if k == "k-rec" && t == "r-3" && msg.contains("started afresh") => saw_fresh_notice = true
       Request::Ended(k, t, None, _) if k == "k-rec" && t == "r-3" => saw_fresh_ok = true
       Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-4" && why == "agent stopped" => saw_cancel_stopped = true
-      Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-5" && why == "Codex app-server stopped" => saw_eof_stopped = true
+      Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-5" && why == "Codex app-server disconnected" => saw_eof_stopped = true
       Request::Renewed(p, why) if p == "p-rec" && why == "Codex app-server stopped" => saw_renew_stopped = true
       _ => ()
     }
@@ -628,7 +628,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   debug_assert(saw_fresh_notice, "2nd bare Bad Request strike emitted fresh-context Notice")
   debug_assert(saw_fresh_ok, "fresh thread turn r-3 completed cleanly")
   debug_assert(saw_cancel_stopped, "cancelled turn r-4 ended with agent stopped")
-  debug_assert(saw_eof_stopped, "EOF failed in-flight turn r-5 with Codex app-server stopped")
+  debug_assert(saw_eof_stopped, "EOF preserved the disconnect reason for r-5")
   debug_assert(saw_renew_stopped, "EOF failed pending renewal with Codex app-server stopped")
 
   let log_text = match station_sys::read_file_strict(req_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }

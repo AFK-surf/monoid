@@ -167,7 +167,7 @@ fn adopt_cut_off_turns_with(
     match turn_left_under_way(db, key, handed.get(key)) {
       // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
       // person so a crash loop never runs on by itself)
-      Some(turn) if auto_resume_cut_off || (crash_resume && crash_resumable(db, key)) => {
+      Some(turn) if (auto_resume_cut_off || (crash_resume && crash_resumable(db, key))) && session_runtime_of(db, key) != "mar" => {
         let tid = match db.first("SELECT thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
           Ok(Some(r)) => int_column(r, "thread")
           _ => 0L
@@ -229,9 +229,11 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
 
 // A turn the station's start cut off taken up again in its thread (hub.ts `resumeInterrupted` at start), or left to be
 // resumed by hand (its retry notice bound to it, the session marked interrupted) where it cannot be. Its one entry: a
-// start (maintenance.pion), a hold let go of, and a resume kept while its local Claude login was read
+// start (maintenance.pion), a hold let go of, and a resume kept while its login was read or lent
 // (claude_handed.pion `replay_parked`), which comes back here as it was asked.
 fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
+  // A local read completes by profile, a loan by profile and workspace. Keep the same
+  // stop-aware hold for both, and read the session again after the reply.
   auto_resume_turn_with(
     Some(w),
     db,
@@ -239,7 +241,12 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
     key,
     turn,
     tid,
-    fn(row : Map[String, base_codec::Json]) -> Bool { local_claude_reading(w, owner, text_column(row, "profile"), text_column(row, "runtime")) },
+    fn(row : Map[String, base_codec::Json]) -> Bool {
+      let profile = text_column(row, "profile")
+      let runtime = text_column(row, "runtime")
+      let ws = text_column(row, "ws")
+      owner.borrow.waits(w, owner, profile, runtime, ws)
+    },
     fn(row : Map[String, base_codec::Json], words : String, pending : Option[PendingInput]) -> Result[Unit, (Int, String)] {
       resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=true, pending=pending)
     },
@@ -248,7 +255,7 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
 }
 
 // `launch_auto_resume_turn`'s steps, `reading` and `resume` given: a session running or held here, archived, handed,
-// coming, retired or handed over is let be; one whose local Claude login is being read is kept (`ParkedResume`) to come
+// coming, retired or handed over is let be; one whose login is being read or lent is kept (`ParkedResume`) to come
 // back here once it is; otherwise resumed with what waits for it, and where that fails left to be resumed by hand.
 fn auto_resume_turn_with(
   w_opt : Option[World],
@@ -270,8 +277,16 @@ fn auto_resume_turn_with(
     Ok(Some(r)) => r
     _ => return
   }
+  if text_column(srow, "runtime") == "mar" { return }
   // (its place not held, it is not kept: resumed now, its login not at hand failing it as below)
-  let keep = match park { Some(f) => f; None => fn(profile : String, p : Parked) -> Bool { park_for_login(owner, profile, key, turn, p) } }
+  let keep = match park {
+    Some(f) => f
+    None => fn(profile : String, p : Parked) -> Bool {
+      let k = lend_key(profile, text_column(srow, "ws"))
+      let loan = owner.borrow.asking(k) || owner.borrow.copilot_asking.contains(k)
+      park_for_login_with(owner, profile, key, turn, p, fn() -> Result[Running, String] { held_run(profile, turn, [], "") }, wait_key=if loan { Some(k) } else { None })
+    }
+  }
   if tid > 0L && reading(srow) && keep(text_column(srow, "profile"), ParkedResume(key, ResumeAfterRestart(turn, tid))) { return }
   let (words, pending_input) = auto_resume_prompt_for(db, owner, key)
   let ok = if tid > 0L {
@@ -425,7 +440,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   owner.warm.set(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
-  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
+  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: is_steerable_runtime(kind, text_column(on, "runtime"), false), stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0 })
   owner.borrow.adopt_slot(w, owner.data, key, profile)
   owner.borrow.sync_local_active(owner)
   let stop = slot.stop
@@ -437,7 +452,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     let link = move link
     let planned = move planned
     let env = match left_agent_env(runners, id) { Some((_, e)) => e; None => [] }
-    let followed = WarmTurn::{ input: input, prompt: "", warm_only: false }
+    let followed = WarmTurn::{mar: None, input: input, prompt: "", warm_only: false }
     // (what a Claude process holds is not known: the profile's token now may be one rotated since it started)
     let agent = match planned {
       Some(spec) => {

@@ -1229,6 +1229,63 @@ test("R3 Core-TS regressions: host.collate private receiver, 4KiB note delta & 2
   }
 });
 
+test("a tasks-only refusal falls back to the next full station by its code, by its text only without one", async () => {
+  const run = async (refusal: () => CoreError) => {
+    const t = setup();
+    try {
+      t.set(workspace(), { id: "ws", name: "Sync", stations: [{ id: "s1", name: "S1", online: true, mode: "full" }, { id: "s2", name: "S2", online: true, mode: "full" }] });
+      t.set(overview("ws/s1"), { connects: [], profiles: [], features: ["projects"] });
+      t.set(overview("ws/s2"), { connects: [], profiles: [], features: ["projects"] });
+      const asked: string[] = [];
+      const inner = {
+        provider: { kind: "stillfail" },
+        data: t.data,
+        views: t.views,
+        store: t.store,
+        host: t.host,
+        router: { owners: [] },
+        workspaces: { owner: () => "u1" },
+        accounts: { list: () => [{ sub: "u1", email: "u1@x.com" }] },
+        scheduler: { enqueue: () => {} },
+        presets: { changed: () => {} },
+        stations: {
+          also: [] as any[],
+          link: (a: string) => ({ addr: { toString: () => a } }),
+          reachable: () => true,
+          requests: {
+            call: (addr: { toString(): string }, method: string, path: string) => {
+              if (method === "PUT" && path === "/projects/info") {
+                asked.push(addr.toString());
+                return asked.length === 1 ? Effect.fail(refusal()) : Effect.succeed({ projects: {} });
+              }
+              return Effect.succeed({ projects: {} });
+            },
+          },
+        },
+      } as any;
+      installProjects(inner);
+      await Effect.runPromise(
+        Effect.result(handlers.projects!(inner, { kind: "projects", name: "updateInfo", scope: "ws", params: { scope: "ws", name: "p", note: "n" } } as any, (() => {}) as any, ["c", 1] as any, null as any)),
+      );
+      return asked.length;
+    } finally {
+      t.store.runner.shutdown();
+    }
+  };
+  const coded = (key: string, message: string) => {
+    const e = new CoreError("http_403", message, 403);
+    e.coded = { key };
+    return e;
+  };
+  // A code says it whatever language the message is in (zh has neither "rig" nor "tasks").
+  assert.equal(await run(() => coded("station.refused.rig.tasksOnly", "这是任务站点，不管理项目")), 2);
+  // Another code is no fallback, even where its message mentions a rig.
+  assert.equal(await run(() => coded("station.refused.workspace.managersOnly", "only a rig can do this")), 1);
+  // A station from before codes: by its text.
+  assert.equal(await run(() => new CoreError("http_403", "a tasks station does not manage projects", 403)), 2);
+  assert.equal(await run(() => new CoreError("http_403", "read-only viewer", 403)), 1);
+});
+
 test("R4 Core-TS regressions: deterministic hash cursor + staleCursor, <=4KiB note shrink/expand with 24 URLs, __legacy__ cleanup, and surgical 403 rollback", async () => {
   // 1a. 1000 projects & 1000 tags: 5x page-1 recomputes produce identical nextCursor, 0 dups, 1000/1000 union
   // 1b. >16 distinct snapshots evict old cursor -> staleCursor: true, items: []

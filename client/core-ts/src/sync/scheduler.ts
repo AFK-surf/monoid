@@ -64,6 +64,9 @@ export class Scheduler {
   readonly #boosts = new Map<string, [readonly string[], number]>();
   /// Told when a lane has nothing left to run, a task of it just over.
   onIdle: (lane: string) => void = () => {};
+  /// Told when what a lane may start may have changed: a task of it over, cancelled or dropped, a request in a person's
+  /// sight ended, what a UI makes urgent moved.
+  onReady: (lane: string) => void = () => {};
 
   constructor(runner: Runner, scoped: Scoped) {
     this.#runner = runner;
@@ -155,6 +158,25 @@ export class Scheduler {
     return task === undefined ? undefined : this.#effective(task);
   }
 
+  /// Whether a task of `key` asked now at `priority` would start at once in `lane` (as `#pump` would start it): none of
+  /// its key running, none waiting there as urgent or more, and the lane's room for it free.
+  canStart(lane: string, key: string, priority: number): boolean {
+    const l = this.#lanes.get(lane);
+    if (l === undefined) return true;
+    if (l.running.has(key)) return false;
+    const p = this.#boosted(key, priority);
+    for (const w of l.waiting) if (w.key !== key && this.#effective(w) >= p) return false;
+    const busy = l.running.size;
+    if (p >= Priority.focused) return busy < l.width + URGENT_ROOM;
+    if (p > Priority.background) return busy < l.width;
+    if (p > Priority.idle) {
+      if (busy >= l.width || l.foreground > 0 || this.#above(l, Priority.background)) return false;
+      for (const w of l.running.values()) if (this.#effective(w) <= Priority.background) return false;
+      return true;
+    }
+    return busy === 0 && l.foreground === 0 && !this.#above(l, Priority.idle);
+  }
+
   /// Whether a lane has anything to run, or running.
   busy(lane: string): boolean {
     const l = this.#lanes.get(lane);
@@ -174,6 +196,7 @@ export class Scheduler {
       l.foreground--;
       this.#pump(l, lane);
       if (l.foreground === 0 && l.running.size === 0 && l.waiting.length === 0) this.onIdle(lane);
+      this.onReady(lane);
     };
   }
 
@@ -231,6 +254,7 @@ export class Scheduler {
               Deferred.doneUnsafe(task.done, exit);
               this.#pump(lane, name);
               if (lane.running.size === 0 && lane.waiting.length === 0) this.onIdle(name);
+              this.onReady(name);
             }),
           ),
           Effect.onInterrupt(() =>
@@ -239,6 +263,7 @@ export class Scheduler {
               Deferred.doneUnsafe(task.done, Effect.interrupt);
               this.#pump(lane, name);
               if (lane.running.size === 0 && lane.waiting.length === 0) this.onIdle(name);
+              this.onReady(name);
             }),
           ),
         ),
@@ -254,7 +279,10 @@ export class Scheduler {
     if (prefixes === null) this.#boosts.delete(who);
     else this.#boosts.set(who, [prefixes, priority]);
     // (raised to the urgent, it may go on now in the room kept for them; let go, it waits its turn again)
-    for (const [name, lane] of this.#lanes) this.#pump(lane, name);
+    for (const [name, lane] of this.#lanes) {
+      this.#pump(lane, name);
+      this.onReady(name);
+    }
   }
 
   /// Cancels the queued or running task of `key` in `lane`, freeing its slot at once.
@@ -287,6 +315,7 @@ export class Scheduler {
     if (!changed) return;
     this.#pump(l, lane);
     if (l.foreground === 0 && l.running.size === 0 && l.waiting.length === 0) this.onIdle(lane);
+    this.onReady(lane);
   }
 
   /// Drops what waits in a lane (a station no longer reached, a signed-out account): those waiting on it are told.
@@ -294,6 +323,7 @@ export class Scheduler {
     const l = this.#lanes.get(lane);
     if (!l) return;
     for (const w of l.waiting.splice(0)) Deferred.doneUnsafe(w.done, Effect.fail(why));
+    this.onReady(lane);
   }
 
   /// What waits and runs, for tests: `lane key@priority`, as urgent as each is now.

@@ -28,6 +28,7 @@ pub struct XsharePlace {
 pub struct XshareAsked {
   pub to : Array[String]
   pub write : Bool
+  pub idle_ms : Option[Int64]
   /// Which asking this is: an answer lets go only of its own, never of one asked after it.
   pub seq : Int
 }
@@ -251,15 +252,15 @@ fn xshare_place(all : Array[XsharePlace], id : String) -> Option[XsharePlace] {
   None
 }
 
-/// What a thread says it is shared with (`held`): the workspaces and their names, and whether to write.
-fn xshare_held(thread : Option[base_codec::Json]) -> (Array[(String, String)], Bool) {
+/// What a thread says it is shared with (`held`): the workspaces and their names, whether to write, and idleMs.
+fn xshare_held(thread : Option[base_codec::Json]) -> (Array[(String, String)], Bool, Option[Int64]) {
   let to : Array[(String, String)] = []
   let x = match thread {
     Some(t) => match base_codec::json_get(t, "xshare") {
       Some(base_codec::Json::Obj(f)) => base_codec::Json::Obj(f)
-      _ => return (to, false)
+      _ => return (to, false, None)
     }
-    None => return (to, false)
+    None => return (to, false, None)
   }
   match base_codec::json_get(x, "to") {
     Some(base_codec::Json::Arr(ws)) => {
@@ -276,7 +277,11 @@ fn xshare_held(thread : Option[base_codec::Json]) -> (Array[(String, String)], B
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  (to, write)
+  let idle_ms = match base_codec::json_get(x, "idleMs") {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n.floor() && n <= 9007199254740991.0 => Some(n.to_int64())
+    _ => None
+  }
+  (to, write, idle_ms)
 }
 
 /// The session a chat's sharing is kept by on its station: its thread's own (`home`), else its first (`sessionOf`).
@@ -320,7 +325,7 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
   if others.length() == 0 {
     return None
   }
-  let (now_to, now_write) = xshare_held(Some(thread))
+  let (now_to, now_write, now_idle) = xshare_held(Some(thread))
   let name_of = fn(id : String) -> String {
     match xshare_place(others, id) {
       Some(p) => p.name
@@ -345,10 +350,8 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
       xs
     }
   }
-  let write = match asked {
-    Some(a) => a.write
-    None => now_write
-  }
+  let write = match asked { Some(a) => a.write; None => now_write }
+  let idle_ms = if ids.length() == 0 { None } else { match asked { Some(a) => match a.idle_ms { Some(ms) => Some(ms); None => now_idle }; None => now_idle } }
   let to : Array[base_codec::Json] = []
   let names : Array[String] = []
   for i in 0..<ids.length() {
@@ -402,14 +405,13 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
     fields.push(("on", base_codec::json_bool(ids.contains(others[i].id))))
     offered.push(base_codec::json_obj(fields))
   }
-  Some(base_codec::json_obj([
-    ("session", base_codec::json_str(session)),
-    ("text", base_codec::json_str(text)),
-    ("to", base_codec::json_arr(to)),
-    ("write", base_codec::json_bool(write)),
-    ("may", base_codec::json_bool(may)),
-    ("places", base_codec::json_arr(offered)),
-  ]))
+  let out_fields : Array[(String, base_codec::Json)] = [
+    ("session", base_codec::json_str(session)), ("text", base_codec::json_str(text)),
+    ("to", base_codec::json_arr(to)), ("write", base_codec::json_bool(write)),
+    ("may", base_codec::json_bool(may)), ("places", base_codec::json_arr(offered)),
+  ]
+  match idle_ms { Some(ms) => out_fields.push(("idleMs", base_codec::json_int64(ms))); None => () }
+  Some(base_codec::json_obj(out_fields))
 }
 
 /// A chat's view with its sharing put in (`views.ts` `chatView`: `v.xshare`), as its thread is kept here.
@@ -608,6 +610,7 @@ struct XshareAskingOf {
   thread : Option[Int]
   to : Array[String]
   write : Bool
+  idle_ms : Option[Int64]
   before : Option[(Array[(String, String)], Bool)]
   prefer : Option[String]
   // one workspace more, the rest as its station keeps them (`chat.xshareAdd`)
@@ -717,10 +720,7 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
     Some(t) => self.xshare_thread(station, t)
     None => None
   }
-  let (before_to, _) = match a.before {
-    Some(b) => b
-    None => xshare_held(kept)
-  }
+  let (before_to, _) = match a.before { Some(b) => b; None => { let (t, w, _) = xshare_held(kept); (t, w) } }
   // Those it is shared with that the viewer is not in stay: they are not ticked or unticked here.
   let to : Array[String] = []
   for i in 0..<a.to.length() {
@@ -830,7 +830,7 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
   self.xshare.seq += 1
   let seq = self.xshare.seq
   self.xshare.last_seq.set(key, seq)
-  self.xshare.asked.set(key, XshareAsked::{ to, write: a.write, seq })
+  self.xshare.asked.set(key, XshareAsked::{ to, write: a.write, idle_ms: a.idle_ms, seq })
   self.xshare_told(station, thread)
   let held_releases : Array[() -> Unit] = []
   let release_holds = fn() -> Unit {
@@ -865,10 +865,12 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
     ]))
   }
   // (the conversation shared, so a station refuses where the session's key would give another: 409)
-  let body = match thread {
-    Some(th) => base_codec::json_obj([("thread", base_codec::json_num(th.to_double())), ("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))])
-    None => base_codec::json_obj([("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))])
+  let body_fields : Array[(String, base_codec::Json)] = match thread {
+    Some(th) => [("thread", base_codec::json_num(th.to_double())), ("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))]
+    None => [("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))]
   }
+  match a.idle_ms { Some(ms) => body_fields.push(("idleMs", base_codec::json_int64(ms))); None => () }
+  let body = base_codec::json_obj(body_fields)
   let on_answer = fn(r : XshareAnswer) -> Unit {
     let answer = match r {
       XshareAnswer::Answered(j) => j
@@ -1292,6 +1294,7 @@ fn ClientCore::call_chat_xshare(self : ClientCore, id : Int64, params : base_cod
     param("thread", ParamKind::U64, ParamMode::Opt),
     param("to", ParamKind::Strings, ParamMode::Req),
     param("write", ParamKind::Bool, ParamMode::Default),
+    param("idleMs", ParamKind::U64, ParamMode::Opt),
   ]) {
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -1319,14 +1322,9 @@ fn ClientCore::call_chat_xshare(self : ClientCore, id : Int64, params : base_cod
     None => None
   }
   self.xshare_share(XshareAskingOf::{
-    station,
-    session: param_str(p, "session"),
-    thread,
-    to,
-    write: param_bool(p, "write"),
-    before: None,
-    prefer: None,
-    add: None,
+    station, session: param_str(p, "session"), thread, to,
+    write: param_bool(p, "write"), idle_ms: param_opt_int(p, "idleMs"),
+    before: None, prefer: None, add: None,
   }, self.xshare_reply(id))
   None
 }
@@ -1362,6 +1360,10 @@ fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, wo
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
+  match self.moving_share_refusal(station, session, row) {
+    Some(e) => { k(Err(e)); return }
+    None => ()
+  }
   let names = self.xshare_places()
   let before : Array[(String, String)] = []
   for i in 0..<was_to.length() {
@@ -1378,7 +1380,7 @@ fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, wo
   if !to.contains(workspace) {
     to.push(workspace)
   }
-  self.xshare_share(XshareAskingOf::{ station, session, thread, to, write: was_write, before: Some((before, was_write)), prefer, add: Some(workspace) }, k)
+  self.xshare_share(XshareAskingOf::{ station, session, thread, to, write: was_write, idle_ms: None, before: Some((before, was_write)), prefer, add: Some(workspace) }, k)
 }
 
 /// `chat.xshareAdd {station, id, workspace, prefer?}`.

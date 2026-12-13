@@ -932,26 +932,33 @@ fn ClientCore::adb_personal_join_k(
           k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
           return
         }
-        match step {
-          CloudLockStep::Done(j) => {
-            match cloud_lock_entries_of(j) {
-              Some(entries) if entries.length() > 0 && self.person_lock_entries.length() > 0 => {
-                self.personal_eval_cloud_root_diff(sub, self.personal_pinned(), entries, [])
-              }
-              _ => ()
+        let resume = fn() {
+          if self.personal_standing() == "member" && self.lock_writes.personal.non_cas_head.is_some() {
+            let told2 = self.personal_non_cas_head_approvers()
+            if told2.length() > 0 {
+              self.personal_begin_k(Some(told2), k, begin_seq=Some(seq))
+            } else {
+              k(Err(personal_err("personal_no_approvers", i18n::tr(self.lang, "core-misc.personal.unknown", []))))
             }
-          }
-          CloudLockStep::Refused(_, _, _) => ()
-        }
-        if self.personal_standing() == "member" && self.lock_writes.personal.non_cas_head.is_some() {
-          let told2 = self.personal_non_cas_head_approvers()
-          if told2.length() > 0 {
-            self.personal_begin_k(Some(told2), k, begin_seq=Some(seq))
           } else {
-            k(Err(personal_err("personal_no_approvers", i18n::tr(self.lang, "core-misc.personal.unknown", []))))
+            self.personal_begin_k(None, k, begin_seq=Some(seq))
           }
-        } else {
-          self.personal_begin_k(None, k, begin_seq=Some(seq))
+        }
+        match step {
+          CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
+            Some(entries) if entries.length() > 0 && self.person_lock_entries.length() > 0 => {
+              // As in refreshNonCasHeadApprovers, the first read after restart can already contain the approval.
+              let root = self.person_lock_root()
+              self.personal_cloud_join_k(fence, root, entries, fn() {
+                self.personal_eval_cloud_root_diff(sub, self.personal_pinned(), entries, [])
+                resume()
+              }, fn(r) {
+                match r { Ok(_) => resume(); Err(e) => k(Err(e)) }
+              })
+            }
+            _ => resume()
+          }
+          CloudLockStep::Refused(_, _, _) => resume()
         }
       })
       return

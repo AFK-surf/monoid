@@ -413,20 +413,30 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
   r
 }
 
+// What a closed card's request asks (marks.ts `closeCard`): the thread, the entry number and the option chosen (its label, its id,
+// or both), or the refusal in `words`: `station.admin.badN`, `station.admin.badOption`; a thread or a body that is none is the
+// generic one (Node's `input()`).
+fn closed_card_asked(words : host_upkeep::Words, thread : String, body : String) -> Result[(Int64, Int64, String, Option[String]), host_http::Reply] {
+  let tid_i64 = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => n; _ => return Err(said(400,"invalid thread")) }
+  let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return Err(generic(400,"invalid JSON")) }
+  let n_i64 = match base_codec::json_get(parsed,"n") {
+    Some(Num(v,_)) if v >= 1.0 && v <= 9007199254740991.0 && v.to_int64().to_double() == v => v.to_int64()
+    _ => return Err(said_coded(words, 400, "station.admin.badN"))
+  }
+  let label = match base_codec::json_get(parsed,"option") { Some(Str(s)) => s.trim(); _ => "" }
+  let option_id = match base_codec::json_get(parsed,"optionId") { Some(Str(x)) if x.trim() != "" => Some(x.trim()); _ => None }
+  if label == "" && option_id is None { return Err(said_coded(words, 400, "station.admin.badOption")) }
+  Ok((tid_i64, n_i64, label, option_id))
+}
+
 // `lang`: who chose's (`stillfail-lang`), "" the station's; `read`: their streams, told the card closed and read as it closes
 // (marks.ts: `setRead` after `closeCard`).
 fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None, role : String = "owner", ws : Option[String] = None, hooks : Option[HookFeed] = None, lang~ : String = "", read~ : Option[MemberEvents] = None) -> host_http::Reply {
-  let tid_i64 = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => n; _ => return reply(400,"invalid thread") }
+  // (the words said to who chose: marks.ts `closeCard`'s `station.admin.badN` / `badOption`, in their language)
+  let words = match owner { Some(o) => host_upkeep::config_lang(w, o.data); None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }.in_lang(lang)
+  let (tid_i64, n_i64, label, option_id) = match closed_card_asked(words, thread, body) { Ok(a) => a; Err(rep) => return rep }
   let id = sql_db::int64_to_json(tid_i64)
-  let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return reply(400,"invalid JSON") }
-  let n_i64 = match base_codec::json_get(parsed,"n") {
-    Some(Num(v,_)) if v >= 1.0 && v.to_int64().to_double() == v => v.to_int64()
-    _ => return reply(400,"invalid n")
-  }
   let n = sql_db::int64_to_json(n_i64)
-  let label = match base_codec::json_get(parsed,"option") { Some(Str(s)) => s.trim(); _ => "" }
-  let option_id = match base_codec::json_get(parsed,"optionId") { Some(Str(x)) if x.trim() != "" => Some(x.trim()); _ => None }
-  if label == "" && option_id is None { return reply(400,"missing option") }
   // (a part's own card, the managed MCP servers' (`mcpServer`): who may choose on it is the part's to say, marks.ts)
   let mcp_card : Option[(McpServers, base_codec::Json, String)] = match owner {
     Some(o) => match o.mcp {
@@ -442,7 +452,13 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     None => None
   }
   match mcp_card {
-    Some((m,c,ts)) => match m.may(c,role,ws,tid_i64,ts) { Some(why) => return reply(403,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(why))]))); None => () }
+    Some((m,c,ts)) => match m.may(c,role,ws,tid_i64,ts) {
+      Some((why, key)) => return match key {
+        "station.refused.mcp.askGone" => coded(403, why, "station.refused.mcp.askGone")
+        _ => coded(403, why, "station.refused.mcp.approveManagersOnly")
+      }
+      None => ()
+    }
     None => ()
   }
   let move_card : Option[(base_codec::Json, String)] = match owner {
@@ -459,7 +475,6 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     (Some((c, ts)), Some(o)) => match move_card_may(o.data, c, role, ws, tid_i64, ts) { Some(why) => return reply(403, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))]))); None => () }
     _ => ()
   }
-  let words = match owner { Some(o) => host_upkeep::config_lang(w, o.data); None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }.in_lang(lang)
   let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, clock_now_ms(w), option_id, hooks=hooks, chosen_words=fn(label : String) -> String { words.tr("station.card.chosen", [("option", label)]) }, told=read)
   match r {
     Ok((card_ts, kept_label, matched_id)) => {
@@ -503,7 +518,11 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
       }
       reply(200,base_codec::json_stringify(base_codec::json_obj([("closedCard",base_codec::json_obj([("thread",id),("n",n)]))])))
     }
-    Err(err) => reply(409,err.message)
+    Err(err) => if err.message == "card does not offer that choice" || err.message == "the card has changed" {
+      said_coded(words, 409, "station.admin.waitChanged")
+    } else {
+      said(409, err.message)
+    }
   }
 }
 

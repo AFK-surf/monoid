@@ -49,6 +49,7 @@ export const skip = binary === null ? "the station's reader (stillfail-pion) is 
   : false;
 
 export const mainTs = fileURLToPath(new URL("../../../../station/src/main.ts", import.meta.url));
+let nodeCache: string | undefined;
 
 // ── what a run leaves: its directories and processes, ended as the file ends ──
 export const dirs: string[] = [];
@@ -406,8 +407,15 @@ export class Twins {
     writeFileSync(join(app, "BUILD"), "9700\n");
     // (Node's reader given to Node alone, as main.js runs: the launcher takes STILLFAIL_PION_READER for a mesh front's
     // program, and these stations bind their mesh each of their own)
-    if (kind === "node") writeFileSync(join(app, "station", "main.js"), `process.env.STILLFAIL_PION_READER = ${JSON.stringify(binary)};\nawait import(${JSON.stringify(pathToFileURL(mainTs).href)});\n`);
-    else rmSync(join(app, "station", "main.js"), { force: true });
+    if (kind === "node") {
+      // Each launch starts a fresh Node process. Only the compile cache is shared within this test file.
+      nodeCache ??= fresh("node-cache");
+      writeFileSync(join(app, "station", "main.js"), `import { enableCompileCache } from "node:module";
+process.env.STILLFAIL_PION_READER = ${JSON.stringify(binary)};
+enableCompileCache(${JSON.stringify(nodeCache)});
+await import(${JSON.stringify(pathToFileURL(mainTs).href)});
+`);
+    } else rmSync(join(app, "station", "main.js"), { force: true });
   }
 
   /// `o.peer`: a peer of the others' (a move's), its mesh bound on `127.0.0.1:0` and announced via `wirePeers()`, and
@@ -536,7 +544,8 @@ export type Made = { key: string; thread: number };
 
 /// A message to the session: its agent's turn runs `do` (a script of the fake's), and the answers of its
 /// MCP calls are read back once that turn has ended.
-export async function turn(twins: Twins, made: Made[], name: string, calls: [string, string][], ended: (s: Station, m: Made) => boolean | Promise<boolean> = () => true, idempotencyKey?: string) {
+export async function turn(twins: Twins, made: Made[], name: string, calls: [string, string][], ended: (s: Station, m: Made) => boolean | Promise<boolean> = () => true,
+  send?: string | ((s: Station, thread: number) => Promise<Answer>)) {
   writeFileSync(join(twins.scripts, `${name}.sh`), script(calls));
   const answers: Record<string, any>[] = [];
   for (const [i, s] of twins.stations.entries()) {
@@ -551,7 +560,8 @@ export async function turn(twins: Twins, made: Made[], name: string, calls: [str
     };
     const times = () => done().filter((x) => x === name).length;
     const before = times();
-    const sent = await s.ask("POST", `/threads/${m.thread}/messages`, { text: `do: ${name}` }, idempotencyKey ? { "idempotency-key": idempotencyKey } : {});
+    const sent = typeof send === "function" ? await send(s, m.thread)
+      : await s.ask("POST", `/threads/${m.thread}/messages`, { text: `do: ${name}` }, send ? { "idempotency-key": send } : {});
     assert.ok(sent.status >= 200 && sent.status < 300, `${s.kind}: ${sent.text}; ${s.tail()}`);
     await until(`${s.kind}: the turn of ${name} ran its script`, () => times() > before, s.tail);
     await until(`${s.kind}: the turn of ${name} ended with a state`, () => settled(s, m.key) && ended(s, m), s.tail);

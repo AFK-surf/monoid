@@ -152,6 +152,20 @@ function emptyMap(): CachedProjectsInfoMap {
   return Object.create(null) as CachedProjectsInfoMap;
 }
 
+/// A damaged station answer must never normalize to a deletion of the last good snapshot.
+function projectInfoReceipt(reply: unknown): CachedProjectsInfoMap | undefined {
+  const projects = get(reply, "projects");
+  if (!isObject(projects)) return undefined;
+  for (const name of Object.keys(projects)) {
+    if (name === "") continue;
+    const entry = projects[name];
+    if (!isObject(entry)) return undefined;
+    if (entry.note != null && typeof entry.note !== "string") return undefined;
+    if (entry.refs != null && (!Array.isArray(entry.refs) || entry.refs.some((ref) => typeof ref !== "string"))) return undefined;
+  }
+  return normalizeInfoMap(projects);
+}
+
 function normalizeInfoMap(raw: unknown): CachedProjectsInfoMap {
   const out = emptyMap();
   if (!isObject(raw)) return out;
@@ -299,7 +313,7 @@ function parseDetailCursor(cursor: unknown): { kind: "note" | "refs"; offset: nu
 
 type StationListed = { address: string };
 
-/// Aggregates workspace projects from SQLite `chat_listed` covering index (`CHAT_READS.projectSummary`)
+/// Aggregates workspace projects from SQLite `chat_counts` (`CHAT_READS.projectSummary`)
 /// merged with cached `PROJECTS.jsonl` metadata, paginated by bounded snapshot cursor within `PAGE_BYTE_BUDGET` (<= 32 KiB)
 /// so live reorders during pagination produce zero duplicates and zero omissions.
 export function projectsView(
@@ -313,9 +327,10 @@ export function projectsView(
   let unclassifiedCount = 0;
   let crossCount = 0;
   const agg = new Map<string, { chatCount: number; runningCount: number; waitingCount: number; alertCount: number; askingCount: number; unreadCount: number; latestActiveAt: number }>();
-  for (const s of stations) {
-    if (!data.listed(s.address, "chats")) continue;
-    for (const row of data.chatCounted(CHAT_READS.projectSummary, { station: s.address })) {
+  const listed = stations.filter((s) => data.listed(s.address, "chats")).map((s) => s.address);
+  const summaries = data.chatCountsByStation(CHAT_READS.projectSummary, listed, (station) => ({ station }));
+  for (const station of listed) {
+    for (const row of summaries.get(station) ?? []) {
       const proj = row[0];
       const count = Number(row[1] ?? 0);
       const running = Number(row[2] ?? 0);
@@ -438,9 +453,10 @@ export function projectDetailView(
   let runningCount = 0;
   let waitingCount = 0;
   let latestActiveAt = 0;
-  for (const s of stations) {
-    if (!data.listed(s.address, "chats")) continue;
-    for (const row of data.chatCounted(CHAT_READS.projectSummary, { station: s.address })) {
+  const listed = stations.filter((s) => data.listed(s.address, "chats")).map((s) => s.address);
+  const summaries = data.chatCountsByStation(CHAT_READS.projectSummary, listed, (station) => ({ station }));
+  for (const station of listed) {
+    for (const row of summaries.get(station) ?? []) {
       if (row[0] !== name) continue;
       chatCount += Number(row[1] ?? 0);
       runningCount += Number(row[2] ?? 0);
@@ -781,7 +797,8 @@ function askWorkspace(
       if (r._tag === "Success") return { station, res: r.success };
       lastErr = r.failure;
       // Fall back to another full station when caller did not pin a station and the station lacks the route (404) or is a tasks/rig station (403).
-      const isTasksRefusal = r.failure.status === 403 && /rig|tasks/i.test(r.failure.message);
+      // By its code (the message is in the person's language); only a station from before codes by its text.
+      const isTasksRefusal = r.failure.status === 403 && (r.failure.coded !== undefined ? r.failure.coded.key === "station.refused.rig.tasksOnly" : /rig|tasks/i.test(r.failure.message));
       if (preferred === undefined && (fromBeforeRoute(r.failure) || isTasksRefusal)) continue;
       return yield* Effect.fail(r.failure);
     }
@@ -814,8 +831,9 @@ export function fetchProjectsInfo(inner: Inner, address: string): Effect.Effect<
     }
     // Discard stale GET if an authoritative write occurred or a newer GET for this same station was started while in flight.
     if (st.gen !== startGen || st.reqSeq.get(address) !== seq) return;
+    const incoming = projectInfoReceipt(res.success);
+    if (!incoming) return;
     st.loadedStations.add(address);
-    const incoming = normalizeInfoMap(get(res.success, "projects"));
     st.byStation.set(address, incoming);
     persistWorkspaceInfo(inner, ws, st);
   });
@@ -1013,10 +1031,14 @@ export function install(inner: Inner): void {
           if ("refs" in p && p.refs !== undefined) body.refs = p.refs;
           if (p.delete === true) body.delete = true;
           const { station, res } = yield* askWorkspace(core, ws, str(p.station) ?? undefined, "PUT", "/projects/info", body);
+          const incoming = projectInfoReceipt(res);
+          if (!incoming) {
+            core.scheduler.enqueue(station, `projectsInfo/${station}`, Priority.background, Effect.ignore(fetchProjectsInfo(core, station)));
+            return yield* Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
+          }
           const st = infoStateOf(core, ws);
           st.gen++;
           st.loadedStations.add(station);
-          const incoming = normalizeInfoMap(get(res, "projects"));
           st.byStation.set(station, incoming);
           for (const snap of st.byStation.values()) {
             if (body.delete === true) delete snap[name];

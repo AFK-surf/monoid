@@ -3,9 +3,12 @@ import { exportJWK, exportPKCS8, generateKeyPair, jwtVerify, SignJWT } from "jos
 import { ulid } from "ulid";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import type { MailMessage } from "../src/mail.ts";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { brotliCompressSync } from "node:zlib";
 import { NOW_MS, workerScripts } from "./bundles.ts";
+
+const rulesWasmBytes = readFileSync(new URL("../../pion/rules/js/rules.wasm", import.meta.url));
 
 // workerd keeps a WebSocket's TCP connection open some ten seconds after a close the Worker began (Cloudflare does
 // not), and the ws client miniflare hands sockets through says "close" only once it ends: a test waiting on a close
@@ -204,7 +207,10 @@ export async function harness(
       }, {
         ...common,
         name: "api",
-        script: scripts.api,
+        modules: [
+          { type: "ESModule", path: "api.js", contents: scripts.api },
+          { type: "CompiledWasm", path: "rules.wasm", contents: rulesWasmBytes },
+        ],
         routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...adminHosts.map((host) => `${host}/v1/*`)],
         bindings: {
         PUBLIC_ORIGIN: origin,

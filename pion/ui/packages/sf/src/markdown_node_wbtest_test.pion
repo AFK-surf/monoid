@@ -998,3 +998,94 @@ test "Markdown reuses a list piece across plain and checked items" {
   guard words.length() == md_list_piece_items && collections::arr_iter(words).all(fn(w) { w.alive() }) else { panic("rebuilt list words") }
   guard t.audit().is_empty() else { panic(t.audit().join(" | ")) }
 }
+
+///|
+test "Markdown cell conversion keeps one text run and follows changes to styles and rich content" {
+  let found : signals::Signal[Array[String]] = signals::signal([])
+  let serif = signals::signal(false)
+  let face : signals::Signal[Option[Int]] = signals::signal(Option::None)
+  let mono : signals::Signal[Option[Int]] = signals::signal(Option::None)
+  let title = signals::signal("讨论")
+  // Inspect runs before layout drops empty words or resolves a font face.
+  let md = MdNode::{
+    size: fn() { 13.0 },
+    line: fn() { 0.0 },
+    apart: false,
+    ink: fn() { theme().p.text },
+    document: false,
+    bleed: fn() { 0.0 },
+    bleed_end: fn() { 0.0 },
+    copy: false,
+    code_keys: false,
+    fit: false,
+    paths: true,
+    found: fn() { found.get() },
+    found_at: fn() { None },
+    lit: fn() { ("", 0L) },
+    lits: fn() { [] },
+    before: fn() { 0 },
+    on_link: fn(_) { },
+    on_link_hold: None,
+    on_link_shown: None,
+    link_cards: None,
+    chat_title: fn(_) { Some(title.get()) },
+    code: fn(_) { None },
+    files: fn(_) { Some(PlacedNode::{ draw: fn(_) { }, image: Some((0.5, fn(_, _) { })) }) },
+    places: true,
+    screens: None,
+    block_at: 0,
+    table_rows: None,
+    rows_by: None,
+    across_of: fn(_) { view::Scroll::across() },
+    tracks_of: fn(_) { None },
+    text_face: fn() { face.get() },
+    code_face: fn() { mono.get() },
+    typography: fn() { md_typography_default },
+    serif: fn() { serif.get() },
+  }
+  if !md_inlines_runs(md, [], 400).is_empty() { panic("empty cell gained a run") }
+  for s in ["", " \t\n", "中文"] {
+    let cell = [MdInline::Text(s)]
+    if md_cell_images(md, cell) is Some(_) { panic("text became an image") }
+    if md_inlines_runs(md, cell, 599) != [text::plain(s)] { panic("plain text changed") }
+    if md_inlines_runs(md, cell, 600) != [text::bold(s)] { panic("bold text changed") }
+  }
+  let image = MdInline::Image("a.jpg", "图")
+  if md_cell_images(md, [MdInline::Text(" "), image]) is None { panic("missing image after a space") }
+  let pair = [MdInline::Text("中"), MdInline::Text("文")]
+  if md_inlines_runs(md, pair, 400) != [text::plain("中"), text::plain("文")] { panic("merged two text runs") }
+  let plain = [MdInline::Text("中文")]
+  let input = signals::signal(plain)
+  let runs = signals::computed(fn(_) { md_inlines_runs(md, input.get(), 400) })
+  if runs.get() != [text::plain("中文")] { panic("unexpected initial style") }
+  found.set(["文"])
+  if runs.get() != [text::plain("中"), text::span("文", weight=600)] { panic("missing match") }
+  serif.set(true)
+  if !runs.get()[0].serif || !runs.get()[1].serif { panic("missing serif style") }
+  face.set(Some(7))
+  let prose = fn(s : String) { text::span(s, serif=true, face=Some(7)) }
+  if runs.get() != [prose("中"), text::span("文", weight=600, serif=true, face=Some(7))] { panic("match lost its face") }
+  found.set([])
+  if runs.get() != [prose("中文")] { panic("stale match") }
+
+  let href = "https://app.example.com/o/ws1/st1/c-1"
+  let chat = MdInline::Link(href, [MdInline::Text(href)], LinkTo::{ ..no_link_to, chat: true, bare: true })
+  let rich = [MdInline::Text("看"), chat, MdInline::Emph([MdInline::Text("注")]), MdInline::Code("x"), image]
+  if md_cell_images(md, rich) is Some(_) { panic("mixed content became an image row") }
+  input.set(rich)
+  let mention = fn(s : String) { text::span(s, serif=true, face=Some(7), color=theme().p.accent_text, link=href) }
+  let expected = fn(name : String, code : Option[Int]) {
+    [prose("看"), mention("@"), mention(name), text::span("注", emph=true, color=theme().p.muted, serif=true, face=Some(7)), text::span("x", code=true, face=code), text::span("图", link="a.jpg", serif=true, face=Some(7))]
+  }
+  if runs.get() != expected("讨论", None) { panic("lost rich content") }
+  mono.set(Some(8))
+  if runs.get() != expected("讨论", Some(8)) { panic("wrong code face") }
+  title.set("更新")
+  if runs.get() != expected("更新", Some(8)) { panic("stale chat title") }
+  input.set(plain)
+  if runs.get() != [prose("中文")] { panic("stale rich content") }
+  face.set(Option::None)
+  if runs.get() != [text::span("中文", serif=true)] { panic("stale text face") }
+  serif.set(false)
+  if runs.get() != [text::plain("中文")] { panic("stale text style") }
+}

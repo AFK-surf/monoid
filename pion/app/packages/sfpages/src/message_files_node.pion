@@ -142,8 +142,7 @@ fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
                     // (its box as its data says it, at most the width given, bound to both; the same nodes whatever its
                     // data comes to say, a picture sent from here told its size as the core's row takes it over keeping
                     // its flight and how it came in: what shows of it bound inside, message_image_node)
-                    let size = fn() { media_size(a(), image_least, image_min_side, room.width()) }
-                    message_image_node(p, src, place, a, by, at, fn() { size().0 }, fn() { size().1 }, flies=sent_flies(fly, part, from_now(p)))
+                    message_image_node(p, src, place, a, by, at, fn(ra) { media_size(ra, image_least, image_min_side, room.width()) }, flies=sent_flies(fly, part, from_now(p)))
                   }
                   "video" => {
                     // (made anew for another file, its still read for the file it is made for; its size bound)

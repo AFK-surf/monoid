@@ -459,6 +459,8 @@ pub fn listed_row_stood(
   members : Members,
   archive_hint : String,
   lang : String,
+  station : String = "",
+  fails_gone : Array[String] = [],
 ) -> ListedStood {
   let agents = j_arr(cards, "agents")
   let stated : Array[base_codec::Json] = []
@@ -516,7 +518,13 @@ pub fn listed_row_stood(
   (archive_hint != "reviewed" || (j_bool(stood_row, "archiveReviewed") && j_bool(stood_row, "archiveRecommended")))
   let fields : Array[(String, base_codec::Json)] = []
   state_line_fields(line_for_viewer(row_state_line(stood_row, lang), cards, me, members, lang), fields)
-  match stage_fields(cards, me, lang=lang) {
+  // (its stage as the failures the viewer let go of `station`'s chats leave it, `goneIn`: read only where some are)
+  let staged = if fails_gone.length() > 0 {
+    stage_fields(cards, me, gone=Some(fails_gone), failure_id=Some(failure_key_of(station, cards)), lang=lang)
+  } else {
+    stage_fields(cards, me, lang=lang)
+  }
+  match staged {
     base_codec::Json::Obj(fs) => {
       for f in fs { fields.push(f) }
     }
@@ -538,8 +546,9 @@ pub fn listed_chat_row(
   unread : Option[Int],
   archive_hint : String,
   lang : String,
+  fails_gone : Array[String] = [],
 ) -> base_codec::Json {
-  let (row, _, _, _, _) = build_listed_chat(brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks, db_unread=unread, archive_hint=archive_hint, lang=lang)
+  let (row, _, _, _, _) = build_listed_chat(brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks, db_unread=unread, archive_hint=archive_hint, lang=lang, fails_gone~)
   row
 }
 

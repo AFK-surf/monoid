@@ -326,6 +326,7 @@ fn Live::end_said(self : Live, out : Array[js_json::JValue]) -> Unit {
 /// A prompt was given: the turn is with the model.
 pub fn Live::prompted(self : Live) -> Array[js_json::JValue] {
   let out : Array[js_json::JValue] = []
+  self.end_said(out)
   self.to_phase("requesting", out)
   out
 }
@@ -454,6 +455,7 @@ fn Live::result(
     }
   }
   if !has_fg_call {
+    self.end_said(out)
     self.to_phase("requesting", out)
   }
 }

@@ -43,6 +43,8 @@ pub struct StationRowsMemo {
   homes : Map[String, (String, Map[String, String])]
   fits_checked : Map[String, Bool]
   choose_row_parts : Map[String, (Int64, Option[base_codec::Json])]
+  mut chat_parts : Map[String, base_codec::Json]
+  mut chat_parts_gen : (Int, Int64, Int64)
   last_seen_kept : Map[String, Option[Double]]
   mut last_seen_db_id : Int
   mut last_seen_gen : Int64
@@ -62,6 +64,8 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
     homes: Map::new(),
     fits_checked: Map::new(),
     choose_row_parts: Map::new(),
+    chat_parts: Map::new(),
+    chat_parts_gen: (-1, -1L, -1L),
     last_seen_kept: Map::new(),
     last_seen_db_id: -1,
     last_seen_gen: -1L,
@@ -78,7 +82,8 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
 /// What the rows read of the stations' tables: their write generations (non-overview `station` docs preserve `station_ov_gen`).
 fn rows_tables_of(db : sql::Sql) -> String {
   db.id.to_string() + "/" + store::station_overview_gen_sync(db).to_string() + "/" +
-  db.table_generation("station_part").to_string() + "/" + db.table_generation("station_fit").to_string()
+  db.table_generation("station_part").to_string() + "/" + db.table_generation("station_fit").to_string() + "/" +
+  db.table_generation("station_part_profiles").to_string()
 }
 
 /// What the rows read of the stations' tables on this core.
@@ -88,12 +93,18 @@ fn ClientCore::rows_tables(self : ClientCore) -> String {
 
 /// Every write to the stations' tables up to now said by a full reset (`invalidate_overview_cache("")`).
 fn ClientCore::rows_accounted_now(self : ClientCore) -> Unit {
-  self.overview_cache.station_rows.accounted = self.rows_tables()
+  let tables = self.rows_tables()
+  self.overview_cache.station_rows.accounted = tables
+  self.overview_cache.borrow_accounted = if self.db.is_read_only() { "" } else { tables }
 }
 
 /// Conditionally advance `accounted` across a single accounted overview write (`before` -> `after`), so an earlier
 /// unaccounted write on another station is never swallowed.
-fn ClientCore::rows_account_step(self : ClientCore, before : String, after : String) -> Unit {
+fn ClientCore::rows_account_step(self : ClientCore, station : String, before : String, after : String) -> Unit {
+  self.overview_cache.drop_borrow(station)
+  if !self.db.is_read_only() && self.overview_cache.borrow_accounted == before {
+    self.overview_cache.borrow_accounted = after
+  }
   if self.overview_cache.station_rows.accounted == before {
     self.overview_cache.station_rows.accounted = after
   }
@@ -181,4 +192,79 @@ fn ClientCore::rows_checked(self : ClientCore, ws : String, kept : base_codec::J
     ("stillfail.count", base_codec::json_int(self.overview_cache.station_rows.mismatched)),
   ])
   false
+}
+
+// Overview triggers write station_part without a separate table bump.
+// Direct writes to the part do not advance the overview generation.
+fn chat_parts_gen(db : sql::Sql) -> (Int, Int64, Int64) {
+  (db.id, store::station_overview_gen_sync(db), db.table_generation("station_part"))
+}
+
+/// Share only the raw, stored part. Recheck access and show pending changes on each read.
+fn ClientCore::chat_station_part(
+  self : ClientCore,
+  st : String,
+  reuse : Bool,
+  keep : Map[String, base_codec::Json],
+) -> Option[base_codec::Json] {
+  if !self.can_read_station_key(st, "chats:" + st) { return None }
+  let memo = self.overview_cache.station_rows
+  let hit = if reuse { memo.chat_parts.get(st) } else { None }
+  let (part, cache) = match hit {
+    Some(raw) => (raw, true)
+    None => match store::station_part_source(self.db, st, "part") {
+      sql::SqlResult::Ok((Some(text), kept)) => {
+        self.overview_parses += 1L
+        (store::station_part_parsed(text), kept)
+      }
+      _ => return None
+    }
+  }
+  if part is base_codec::Json::Null { return None }
+  if cache { keep.set(st, part) }
+  Some(self.puts_overview_shown(st, part, whole=false))
+}
+
+/// A single row must not replace the list's other stations. Bound additions outside the list.
+fn ClientCore::chat_row_part(self : ClientCore, st : String) -> Option[base_codec::Json] {
+  let db = self.db
+  if db.is_closed() || !workspace_db_trusted(db) { return self.overview_part(st, "part") }
+  let memo = self.overview_cache.station_rows
+  let gen = chat_parts_gen(db)
+  if memo.chat_parts_gen != gen {
+    memo.chat_parts.clear()
+    memo.chat_parts_gen = gen
+  }
+  if memo.chat_parts.length() >= OVERVIEW_PARTS_STATIONS && !memo.chat_parts.contains(st) {
+    return self.overview_part(st, "part")
+  }
+  let shown = self.chat_station_part(st, true, memo.chat_parts)
+  if db.is_closed() || !workspace_db_trusted(db) || gen != chat_parts_gen(db) {
+    memo.chat_parts.clear()
+  }
+  shown
+}
+
+/// A list replaces the set of visible stations.
+fn ClientCore::chat_station_parts(self : ClientCore, stations : Array[views::StationBrief]) -> Map[String, base_codec::Json] {
+  let memo = self.overview_cache.station_rows
+  let db = self.db
+  let gen = chat_parts_gen(db)
+  let reuse = !db.is_closed() && workspace_db_trusted(db) && memo.chat_parts_gen == gen
+  let keep : Map[String, base_codec::Json] = Map::new()
+  let shown : Map[String, base_codec::Json] = Map::new()
+  for brief in stations {
+    let st = brief.address
+    match self.chat_station_part(st, reuse, keep) {
+      Some(part) => shown.set(st, part)
+      None => ()
+    }
+  }
+  if !db.is_closed() && workspace_db_trusted(db) && gen == chat_parts_gen(db) {
+    memo.chat_parts_gen = gen
+    memo.chat_parts = keep
+  } else {
+    memo.chat_parts.clear()
+  }
+  shown
 }

@@ -389,6 +389,7 @@ fn writing_cache_trim(kept : Writing) -> Unit {
       cached.value.following.dispose()
       if collections::ordered_map_get_mapkey(writings, cached.key) is Some(w) && physical_equal(w, cached.value) {
         writings.remove(cached.key)
+        refs_drop(cached.key)
       }
     }
   })
@@ -661,6 +662,12 @@ fn writing_probe_draft(src : Source, w : Writing) -> Unit {
       w.state.probe_in_flight = false
     })
   }
+}
+
+///|
+/// Text writes may still be pending when a board saves the field itself.
+pub fn Writing::pending_text(self : Writing) -> Int {
+  self.state.in_flight_text
 }
 
 ///|
@@ -1215,6 +1222,14 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
   }
 
   let snap = (w.state.text.get(), w.state.quotes.get(), w.state.files.get())
+  let has_words = match words {
+    Some(t) => words::js_space_trim(t) != ""
+    Option::None => words::js_space_trim(snap.0) != "" || words::js_space_trim(w.field.composed_said()) != ""
+  }
+  if !has_words && snap.1.is_empty() && snap.2.is_empty() {
+    done(Option::None)
+    return
+  }
   w.taken = Some(snap)
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if station != "" {
@@ -1303,6 +1318,11 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
   }
   let run_take = fn() {
     if !kept_words && w.state.legacy_unedited && w.state.draft_id != "" && w.state.content_rev >= 0.0 {
+      if src.read_only {
+        toast_later(read_only_words)
+        done(Option::None)
+        return
+      }
       let mig_text = {
         let cur = refs_serialized(w.key, w.field)
         if cur != "" { cur } else { snap.0 }
@@ -1315,9 +1335,14 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
         ("ifContentRev", codec::Json::Number(w.state.content_rev, Option::None)),
         ("ifLegacy", codec::Json::True),
       ])
+      signals::start_batch()
+      w.pending.set(w.pending.get() + 1)
+      clear_local(w)
+      signals::end_batch()
       (src.call)("composer.text", codec::Json::Object(mig_params), fn(mr) {
         match mr {
           Ok(mv) => {
+            signals::start_batch()
             writing_ack(w.state, mv)
             w.state.legacy_unedited = false
             w.state.encoding = 1
@@ -1330,14 +1355,19 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
               }
               _ => ()
             }
-            do_take(true)
+            do_take(false)
+            w.pending.set(w.pending.get() - 1)
+            signals::end_batch()
           }
           Err(e) => {
+            signals::start_batch()
+            w.pending.set(w.pending.get() - 1)
             if settings::text(Some(e), "code") == "draft_changed" {
               w.state.adopted = -1
               writing_probe_draft(src, w)
             }
             fail_take(settings::text(Some(e), "message"), .Synced, true)
+            signals::end_batch()
           }
         }
       })

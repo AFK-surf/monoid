@@ -187,6 +187,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "stillfail.log.1", class: "bounded-ephemeral", what: "the station's log before its last cut", maxBytes: STATION_LOG_CAP, reclaim: "Upkeep rotateInPlace" },
   { name: "stillfail.log.1.tmp", class: "bounded-ephemeral", what: "a cut of the log being written", maxBytes: STATION_LOG_CAP, reclaim: "Upkeep rotateInPlace" },
   { name: "config.json", class: "authoritative", what: "the station's settings" },
+  { name: "bootstrap.json", class: "authoritative", what: "one-shot local station bootstrap state (updates/bootstrap.ts)" },
   { name: "config.json.bak-*", class: "bounded-ephemeral", what: "settings as they were before a change", reclaim: `Upkeep: the newest ${CONFIG_BACKUPS_KEPT} kept` },
   { name: "presence.json", class: "bounded-ephemeral", what: "whether the station is online (older stations)", maxBytes: MiB },
   { name: "model-catalog.json", class: "bounded-ephemeral", what: "the models' catalog as last read", maxBytes: 16 * MiB },
@@ -203,6 +204,8 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "feishu-registrations.json", class: "authoritative", what: "Feishu's registrations" },
   { name: "group-threads.json", class: "authoritative", what: "what the group connects heard of their IM servers" },
   { name: "weixin-state.json", class: "authoritative", what: "WeChat connects' sync cursors and context tokens" },
+  { name: "telegram-state.json", class: "authoritative", what: "Telegram connects' update offsets and pairing codes" },
+  { name: "telegram-names.json", class: "authoritative", what: "what Telegram calls people and chats" },
   { name: "weixin-registrations.json", class: "authoritative", what: "WeChat's QR registrations" },
   { name: "windows.json", class: "authoritative", what: "Windows' install settings" },
   { name: "uninstalled", class: "authoritative", what: "taken away here, its data kept (stillfail uninstall, the app's 卸载本机 Station; an install removes it)" },
@@ -256,6 +259,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "remote", class: "session-bound", what: "other stations' tasks here and tasks started from here", reclaim: "jobs/remote.ts sweep, relieve, budget, expire" },
   { name: "thumbs", class: "bounded-ephemeral", what: "thumbnails of images", maxBytes: THUMBS_CAP, reclaim: "Upkeep capByAge" },
   { name: "transcript-marks", class: "bounded-ephemeral", what: "where transcripts' entries are (read/transcripts.ts)", reclaim: "Upkeep orphanMarks" },
+  { name: ".retiring", class: "bounded-ephemeral", what: "session directories atomically renamed aside when cascade delete exceeds its inline cleanup budget", reclaim: "sessions/lifecycle.ts runBatchFsCleanup, ops/storage.ts cleanRetiring" },
 ];
 
 /// The manifest's entry for a top-level name, if it has one.
@@ -346,6 +350,23 @@ export async function removeStale(dir: string, prefix: string, maxAgeMs: number,
     gone.push(n);
   }
   return gone;
+}
+
+/// Removes leftover entries under `<data>/.retiring/*` from prior cascade deletes (called on startup / upkeep).
+export async function cleanRetiring(dir: string): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  const removed: string[] = [];
+  for (const name of names) {
+    const p = join(dir, name);
+    await rm(p, { recursive: true, force: true }).catch(() => undefined);
+    removed.push(name);
+  }
+  return removed;
 }
 
 /// The files of drafts of 待派发 started or deleted (`dir` is board-files: <person>/.gone/<draft>/<file>,
@@ -1074,6 +1095,7 @@ export class Upkeep {
     await this.#step("config backups", () => keepNewest(data, "config.json.bak-", CONFIG_BACKUPS_KEPT));
     await this.#step("transcript marks", () => orphanMarks(join(data, "transcript-marks")));
     await this.#step("board files", () => goneBoardFiles(join(data, "board-files"), BOARD_FILES_GONE_MS, now));
+    await this.#step("retiring", () => cleanRetiring(join(data, ".retiring")));
     await this.#step("repo worktrees", () => pruneRepoWorktrees(data));
     await this.#step("repo bundles", () => pruneExpiredRepoBundles(data, now));
     let stateChanged = false;

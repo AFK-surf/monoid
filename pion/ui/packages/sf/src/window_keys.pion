@@ -43,6 +43,13 @@ pub fn window_keys_bar_over_now() -> Double {
 }
 
 ///|
+/// Distance from the bottom of the 36pt window-controls capsule to the bottom of a wide top bar
+/// (identical on Bar and Tape: `(wide_bar_h - hairline_h - window_keys_pill_h) / 2 + hairline_h = 5.0pt`).
+pub fn window_keys_bar_below() -> Double {
+  (wide_bar_h - hairline_h - window_keys_pill_h) / 2.0 + hairline_h
+}
+
+///|
 /// How far in from the window's side the pill holding the buttons stands when symmetric with its top inset (`9.0`,
 /// matching `bar_keys_top() - window_keys_pill_pad + window_keys_bar_extra` and Small's
 /// `(window_keys_band - window_keys_pill_h) / 2.0`).

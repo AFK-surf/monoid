@@ -185,9 +185,9 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
       let out = match res {
         Err(e) => Err(e)
         Ok(card) => {
-          match sql_db::Db::attach(self.door.data + "/stillfail.db") {
+          match attach_host_db(self.door.data + "/stillfail.db") {
             Ok(db) => {
-              let posted = post_request_card(w, db, session, caller.workspace, card.request_id, card.text, card.card_json, box=Some(self.box))
+              let posted = post_request_card(db, session, caller.workspace, card.request_id, card.text, card.card_json, box=Some(self.box))
               db.close()
               match posted {
                 Ok(_) => Ok(card.reply_text)

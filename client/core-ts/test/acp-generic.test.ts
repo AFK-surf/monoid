@@ -15,7 +15,7 @@ import * as modelsView from "../src/views/models.ts";
 type J = any;
 
 test("acp runtime label, short name, fallback efforts, and profile.add op", () => {
-  assert.equal(format.RUNTIMES.at(-1), "acp");
+  assert.equal(format.RUNTIMES[12], "acp");
   assert.equal(format.runtimeLabel("acp"), "ACP");
   assert.equal(format.runtimeShort("acp"), "ACP");
   assert.deepEqual(fallback("acp"), []);

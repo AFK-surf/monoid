@@ -130,8 +130,8 @@ test "runtime: the stations' list updates an offline station's relative time acr
   read_me(h, sess)
   answer_me(h, [IT_WS1])
   let ws_body =
-    "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-off\",\"name\":\"Off\",\"online\":false,\"last_seen\":" +
-    seen_sec.to_string() + "}]}"
+  "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-off\",\"name\":\"Off\",\"online\":false,\"last_seen\":" +
+  seen_sec.to_string() + "}]}"
   match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
     Some(c) => h.reply(c, 200, ws_body)
     None => panic("no GET /v1/workspaces/" + IT_WS1 + " held")

@@ -107,6 +107,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["devices", vec("DeviceRow")],
   ], { doc: "A workspace's devices (设备; the `devices` topic; client/core-ts/src/devices.ts): what agents use that runs no station, attached to a station or a person's phone." }),
   RigsView: struct([
+    ["ownDeviceCount", opt("u32"), { doc: "Trusted apps on this account, only when this device is one." }],
     ["locked", "bool", { doc: "The workspace is in security mode: a rig counts once its person signed for it (`vouched`)." }],
     ["app", "bool", { doc: "Whether this device can sign as its person at all: an app's (a web page keeps no key of their own lock)." }],
     ["personal", "String", { doc: "This device on its person's own lock: none | member | outside | replaced. A rig is added, granted and changed only by a member." }],

@@ -1,6 +1,7 @@
 // Chat rows, declared indexed reads, head/count queries, and moved-chat tracking (account.ts).
 import type { SqlRow, SqlValue } from "../host.ts";
 import { glanced, work } from "../work.ts";
+import { countRows } from "./chat-counts.ts";
 import { CHAT_READS, rowColumns, type ChatRead } from "./chat-reads.ts";
 import {
   type ChatCols,
@@ -47,6 +48,7 @@ export type SharedMarkKind = "read" | "pin" | "kept" | "hidden" | "muted" | "dis
 const CHATS_COMPARED_BY_KEY = 8;
 
 export class ChatsStore {
+  chatCountsReady = false;
   readonly #env: DbEnv;
   readonly #summaryOf: (station: string, key: string) => J;
   /// Each station's chat list (`chats`, `archived`) as it was last written, by K(list, station), each row by its id
@@ -678,8 +680,27 @@ export class ChatsStore {
     }
   }
 
+  /// Only the stations with an invalid answer come here. Each answer keeps its own revision.
+  countStations<P>(read: ChatRead<P>, p: P, stations: string[]): Map<string, SqlRow[]> {
+    const out = new Map<string, SqlRow[]>();
+    if (!read.counted) return out;
+    const [statement, args] = read.counted(p, stations);
+    for (const row of countRows((q, params) => this.#env.sql.all(asBuilt(q, this.#env.unbuilt), params), statement, args)) {
+      const station = String(row[0]);
+      let rows = out.get(station);
+      if (!rows) out.set(station, (rows = []));
+      rows.push(row.slice(1));
+    }
+    for (const station of stations) if (!out.has(station)) out.set(station, read.emptyCount ? [[0, null, null]] : []);
+    return out;
+  }
+
   /// What a declared read of counts or columns answers (chat-reads.ts), as SQLite gives it.
   chatCounted<P>(read: ChatRead<P>, p: P, params?: readonly SqlValue[]): SqlRow[] {
+    if (this.chatCountsReady && read.counted) {
+      const station = String((params ?? read.params(p))[0]);
+      return this.countStations(read, p, [station]).get(station)!;
+    }
     return this.#env.sql.all(asBuilt(read.sql, this.#env.unbuilt), params ?? read.params(p));
   }
 

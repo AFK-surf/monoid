@@ -72,7 +72,9 @@ struct FailoverState {
   // Background tasks stopped with a session's leaving process, keyed by session key.
   stopped_tasks : Map[String, Array[BackgroundTask]]
   // Suspended rate-limit switches awaiting WaitPool subagent transcript carrying.
-  pending_afresh_carry : Map[String, PendingAfreshCarry]
+  pending_afresh_carry : Map[String, (String, PendingFailover)]
+  // Turns whose input may already have been delivered. Only their own continuation may restart them.
+  pending_borrowed_failover : Map[String, PendingFailover]
   // Point-lookup toggle for `should_carry_subagents` (true in production; tests may exercise fallback scan).
   mut afresh_use_point_lookup : Bool
   // Optional deterministic override for the target runtime session ID during subagent carry tests.
@@ -113,6 +115,7 @@ fn FailoverState::new() -> FailoverState {
     waits: None,
     stopped_tasks: Map::new(),
     pending_afresh_carry: Map::new(),
+    pending_borrowed_failover: Map::new(),
     afresh_use_point_lookup: true,
     afresh_next_id: None,
     deferred_runner_launches: Map::new(),

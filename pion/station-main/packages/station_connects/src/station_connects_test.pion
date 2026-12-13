@@ -1847,11 +1847,13 @@ test "Wave B3b: Feishu CardKit status card lifecycle, fallback, close_card, and 
     None => debug_assert(false, "expected status card still tracked")
   }
 
-  // 3. Mark spoke -> finish with doneCard (PUT sequence=2)
-  fc.mark_status_spoke(tref)
+  // 3. Finish with doneCard (PUT sequence=2), never recalled via DELETE even when nothing was posted (FB-145)
   mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
   debug_assert(fc.update_status_card(tr, tref, Some("om_user_1"), "", Some("https://app.still.fail/h"), i64(35000)) is Ok(()), "CardKit done card updated")
   debug_assert(fc.status_cards.get(tkey) is None, "status card cleared after finish")
+  for req in mock.http_reqs {
+    debug_assert(req.method != "DELETE", "status card must never be recalled via DELETE (FB-145)")
+  }
 
   // 4. close_card & edit_message & settled card templates
   mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
@@ -1962,7 +1964,7 @@ test "Wave B3b R2: Slack standsAt only under the bot's message, close_card retry
   mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
   debug_assert(sc.close_card(tr, "C1", "1700.5", "Q?", "Closed") is Ok(()), "retry close_card succeeds")
 
-  // P1-7: Feishu i18n idle detection & mark_status_spoke before card open
+  // P1-7: Feishu i18n idle detection
   debug_assert(feishu_is_idle_status("Thinking…"), "en Thinking… is idle")
   debug_assert(feishu_is_idle_status("正在思考…"), "zh 正在思考… is idle")
   debug_assert(feishu_is_idle_status("Custom Catalog Idle", extra_idle=["Custom Catalog Idle"]), "extra_idle catalog string matched")

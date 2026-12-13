@@ -60,7 +60,31 @@ export const LOGS_KEPT = 40;
 export const MEMORY = "agentMemory";
 /// The workspace's presets on the station as it answered GET /presets last (the `presets` topic), in the link's memory.
 export const PRESETS = "presets";
-/// Its accounts' last hours as it answered GET /profiles/pace last (the `profilePace` topic), in the link's memory.
+import type { PaceCompact } from "./pace-codec.ts";
+
+export type PaceLinkState = {
+  loaded: boolean;
+  value: unknown;
+  compact: PaceCompact | null;
+  etag: string;
+  rev: string;
+  fromHour: number;
+  maxHour: number;
+  maxQuarter: number;
+  prefixKey: string;
+  prefixSha: string;
+  lastOkAt: number | null;
+  nowAt: number | null;
+  lastWrittenAt: number | null;
+  dirty: boolean;
+  writeDue: boolean;
+  writeTurn: number;
+  swrPending: boolean;
+  swrTurn: number;
+  hasLegacy: boolean;
+};
+
+/// Its accounts' last hours as it answered GET /profiles/pace last (the `profilePace` topic), persisted in `profile_pace`.
 export const PACE = "profilePace";
 /// What a web link in a message is, as the station answered GET /link-preview for it last (the `linkPreview` topic), in
 /// the link's memory: the latest few kept (each may carry its page's icon and picture inline).
@@ -274,6 +298,9 @@ export class Link {
   /// The generation of the stream that opened last: one opening (or waiting to try again) is never begun again for a
   /// change; each try asks as it is wanted then, and it is looked at again as it opens (`openEvents`).
   openedGeneration = -1;
+  /// How many times a stream of it opened (each one, a stream back in the same reconnect loop too): what a read answered
+  /// without what it asked is asked again on the next.
+  streamsOpened = 0;
   replaced: Fiber.Fiber<void, never> | null = null;
   /// The sessions shown, the latest first (`OPEN_MOST`): those a stream opened asks again (`openWithKept`).
   recentOpen: string[] = [];
@@ -307,6 +334,8 @@ export class Link {
   ratesSupported: boolean | null = null;
   /// Threads whose summaries are read again once a burst of events is over.
   readonly dirty = new Set<number>();
+  /// A chat-changed requires a station summary even if a concurrent append accounts for every n.
+  readonly changedThreads = new Set<number>();
   /// Unlisted sessions whose detail has been read on this link so stale cached turns reconcile once per connection.
   readonly unlistedRead = new Set<string>();
   flushing = false;
@@ -321,6 +350,10 @@ export class Link {
   /// logins, jobs' logs…), kept with them (memory.ts).
   readonly memory: Memory;
   /// Whether the usage held is as the station has it: read since it last said its usage changed.
+  /// Whether its stream says it reads usage by day (`stillfail-usage-days`): null till a stream of this run opened.
+  usageDays: boolean | null = null;
+  usageBlocks = false;
+  usageMismatch = false;
   usageCurrent = false;
   /// Since the usage held was read: when the earliest call the station recorded since was made, as it said (what is
   /// read again of it, from that day on); null where it said a change without when (all of it), none where it said none.
@@ -343,6 +376,8 @@ export class Link {
   sharedReadSeq = 0;
   /// Monotonic dirty counters for in-flight conditional GET (`304`) race protection.
   overviewDirtyGen = 0;
+  // Keep the lower bound after confirmation too. Older answers must never replace the new overview.
+  moveReadAfter = 0;
   marksDirtyGen = 0;
   sharedDirtyGen = 0;
   /// Conditional validators staged until `#made` commits `shared_meta` / `shared_mark` in one SQLite transaction.
@@ -387,8 +422,8 @@ export class Link {
   sharedChangesRefused: number | null = null;
   /// Verified station build from the open stream's `stillfail-build` header (null if unknown).
   build: string | null = null;
-  /// Revision token of the last `GET /profiles/pace?v=2` response held in `memory` (in-memory only, never persisted).
-  paceRev: string | null = null;
+  /// Compact profile pace state (in-memory view + persisted `profile_pace` ETag/rev/bounds + 60s write/30s SWR state).
+  pace: PaceLinkState | null = null;
   /// When the station said it has no POST /batch (one from before): its history is read a request a read a while.
   batchRefused: number | null = null;
   /// What is left of the sweep of its history under way (#history), and what the sweep asked (each read once).
@@ -413,7 +448,7 @@ export class Link {
   /// was, until the threads it found behind have their latest on the device. Before it has looked (`tallied`), what is
   /// behind is not known; null once caught up, or while it is not reached. `epoch` and `boosted` deduplicate
   /// opened-thread priority refreshes within one catching period.
-  catching: { epoch: number; tallied: boolean; behind: Set<number>; boosted: Set<number> } | null = null;
+  catching: { epoch: number; tallied: boolean; tallyCaught?: Set<number>; behind: Set<number>; boosted: Set<number> } | null = null;
   catchingEpoch = 0;
   /// Whether its open jobs' list was answered on this link (sync.ts `#read` of `jobs`): only then is a job it has not
   /// one it has none of (topics.ts `job`: gone), not one still to come.
@@ -901,7 +936,7 @@ export class Links {
     );
   }
 
-  setLink(address: string, value: Record<string, unknown>): void {
+  setLink(address: string, value: Record<string, unknown>, opening = false): void {
     const link = this.#links.get(address);
     if (!link) return;
     const state = value.state;
@@ -915,6 +950,14 @@ export class Links {
     // Gone as its update takes it down: said so from the moment it goes, not only once it is taken for offline.
     if (state !== "online" && value.cause !== "lock" && value.cause !== "network" && this.#updating(address)) value = { ...value, cause: "updating" };
     link.state = value;
+    if ((state === "online") !== (was === "online") && this.#core.views?.anyMoving(address)) {
+      link.moveReadAfter = this.#core.views.local.checkMoves(address);
+      // An open stream can recover from missed pings without going through snapshot or resume.
+      if (state === "online" && !opening) this.#core.runner.fork(Effect.ignore(this.#core.stations.overviewNow(address)), link.scoped);
+    } else if (state === "online" && was !== "online") {
+      // The last move may have finished while down. Keep the lower bound for late answers.
+      this.#core.views?.local.movesCurrent(address);
+    }
     // Not reached: nothing is being caught up on (its stream says so again once it opens).
     if (state !== "online") link.catching = null;
     this.#told.changed(address, "link");
@@ -981,8 +1024,13 @@ export class Links {
       link.replaced = link.events.fiber;
     }
     const generation = ++link.generation;
+    // The link's wait is the new one's from here: one the one before waited (to try again) shows no more, before the new
+    // one may set its own as it starts, and is told once it is in place (`link.events`).
+    const waited = link.diag !== null && (link.diag.retryAt !== null || link.diag.retryWaitMs !== null);
+    if (waited) this.#setDiag(link, { retryAt: null, retryWaitMs: null }, false);
     const fiber = this.#core.runner.fork(this.#follow(link, wants, generation, handover), link.scoped);
     link.events = { fiber, wants };
+    if (waited) this.#told.changed(address, "link");
   }
 
   /// The stream's path for `wants`, each session asked for from the transcript items held; `since`: the last event the
@@ -1077,7 +1125,8 @@ export class Links {
             // Still opening as the UI comes back from being away since before: tried anew.
             const dropped = Effect.flatMap(
               core.wakes.until((w) => {
-                if (!w.forTarget(address)) return false;
+                // (one its successor took over from leaves the wake to the successor's own)
+                if (!w.forTarget(address) || link.generation !== generation) return false;
                 self.#noteWake(link, w);
                 if (w.suspectsConnections() || w.dropsRequest(sent)) {
                   if (!(!races && w.dropsRequest(sent))) self.#retrying(address);
@@ -1091,10 +1140,20 @@ export class Links {
             // station killed and started anew, its connection left open here: every open waited on it for good).
             const slow = Effect.sleep(STREAM_IDLE_MS).pipe(Effect.as({ slow: true } as const)); // timer: a timeout
             const streamReadGen = core.store.authGen.workspaceAuthGen(ofAddress(address));
-            const opened = yield* Effect.raceAllFirst([Effect.result(self.#requests.stream(link.addr, path, span.context)), dropped, slow]);
+            // Stopped while it opened (its successor opened, or the link went): its try ends, said so.
+            const opened = yield* Effect.raceAllFirst([Effect.result(self.#requests.stream(link.addr, path, span.context)), dropped, slow]).pipe(
+              Effect.onInterrupt(() => Effect.sync(() => span.cancel())),
+            );
+            // Its successor took over meanwhile: it touches nothing of the link (the way, the state, the successor's wait),
+            // however this one's try ended.
+            if (link.generation !== generation) {
+              span.cancel();
+              return { done: true } as const;
+            }
             if ("slow" in opened) {
               self.#requests.wire.reset?.(link.addr);
               span.fail();
+              span.set("error.type", "timeout");
               span.end();
               if (self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen)) {
                 hurriedWakeGen = link.wakeGen;
@@ -1116,8 +1175,6 @@ export class Links {
               span.end();
               return { again: true, why: GONE } as const;
             }
-            // Its successor took over meanwhile.
-            if (link.generation !== generation) return { done: true } as const;
             if (link.replaced) {
               core.runner.interrupt(link.replaced as Fiber.Fiber<unknown, unknown>);
               link.replaced = null;
@@ -1154,10 +1211,19 @@ export class Links {
             const streamBuild = replyHeader(opened.success, BUILD_HEADER);
             if (typeof streamBuild === "string" && streamBuild !== "") link.build = streamBuild;
             // Live events are not in the event log. Even a resumed stream gives a new snapshot of running sessions.
+            const daily = replyHeader(opened.success, "stillfail-usage-days") === "1";
+            if (daily || link.usageDays) {
+              link.usageCurrent = false;
+              link.usageBlocks = false;
+              link.usageForceWhole ||= !daily;
+            }
+            link.usageDays = daily;
             self.#told.ratesOpened(address, replyHeader(opened.success, LIVE_RATES) === "1");
             self.#setDiag(link, { misses: 0, slowBackoff: false, retryAt: null, retryWaitMs: null, downAt: null, cloudDown: core.status.cloudDown() }, false);
             if (!handing && link.state.state !== "online") self.#told.freshOpening?.(address);
-            self.setLink(address, { state: "online" });
+            // (counted before its readers are told it is online: what they asked on the stream before is asked again)
+            link.streamsOpened++;
+            self.setLink(address, { state: "online" }, !handing);
             // What it is wanted for changed while it opened: taken over once by one asking as it is wanted now.
             link.openedGeneration = generation;
             if (link.events && link.generation === generation && !covers(link.events.wants, self.#wants(address))) {
@@ -1422,9 +1488,10 @@ export class Links {
             return { again: woke || authFast || postWakeHurry || postFreezeIdle || (!authRotated && standing && lasted >= RECONNECT_MS && brief <= 1), hurry, why, lasted, bytes: opened.success.came?.bytes ?? read, read, events } as const;
           }),
         );
-        if ("done" in ended) return;
+        // Its successor took over as it ended: what comes next (the wait, what it says of the link) is the successor's.
+        if ("done" in ended || link.generation !== generation) return;
         // (ended: the next try is one opening, asking as it is wanted then)
-        if (link.generation === generation) link.openedGeneration = -1;
+        link.openedGeneration = -1;
         if ("again" in ended) {
           previous = "lasted" in ended
             ? { why: ended.why ?? "", lasted: ended.lasted ?? 0, bytes: ended.bytes ?? 0, read: ended.read ?? 0, events: ended.events ?? 0 }
@@ -1471,6 +1538,9 @@ export class Links {
             back.pipe(Effect.as("back" as const)),
           ),
         );
+        // Its successor took over while it waited (opened anew, its own try failed and waiting in turn): its wait, its
+        // tries and what woke it are the successor's to say, never this one's.
+        if (link.generation !== generation) return;
         self.#told.freshBackoff?.(address, Math.max(0, core.host.monotonicMs() - waitFromMono), offline);
         const byWake = woken !== null && woken !== "back";
         if (byWake) self.#noteWake(link, woken.wake);

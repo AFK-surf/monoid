@@ -56,11 +56,15 @@ fn chat_read_whole_seq(rs : ChatBodyNow, w : String, whole_slice : Int) -> Doubl
   let mut i = rs.last_index_of(w).unwrap_or(-1)
   while i >= 0 {
     match rs.get(rs.keys[i]) {
-      Option::Some(at) if (match at.entry { .Said(m) => true, _ => false }) => match at.entry { .Said(m) => if rs.keys[i] != w || whole_slice >= rs.slices(w) - 1 {
-        return m.notice_last_seq
-      } else {
-        i = i - 1
-      }, _ => panic("unreachable") }
+      Option::Some(at) => match at.entry {
+        .Said(m) => if rs.keys[i] != w || whole_slice >= rs.slices(w) - 1 {
+          return m.notice_last_seq
+        } else {
+          i = i - 1
+        }
+        .NoticeGroup(g) => return g.last_notice_seq
+        _ => i = i - 1
+      }
       _ => i = i - 1
     }
   }
@@ -134,7 +138,11 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     while j >= 0 {
       match collections::opt_map(rs.get(rs.keys[j]), fn(row) { row.entry }) {
         Some(.Said(m)) => {
-          a.last = m.seq
+          a.last = m.notice_last_seq
+          break
+        }
+        Some(.NoticeGroup(g)) => {
+          a.last = g.last_notice_seq
           break
         }
         _ => j = j - 1
@@ -151,6 +159,10 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
           match collections::opt_map(rs.get(rs.keys[k]), fn(row) { row.entry }) {
             Some(.Said(m)) => {
               end_seq = m.notice_last_seq
+              break
+            }
+            Some(.NoticeGroup(g)) => {
+              end_seq = g.last_notice_seq
               break
             }
             _ => k = k - 1
@@ -306,9 +318,24 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     (rows.rest_unwatched)()
     rest()
   }
+  let park = v.lent(sfbase::covered_park_lent)
+  let covered_at = signals::ref_new(-1)
+  let covered = fn() {
+    let cv = signals::untracked(view)
+    if sfbase::in_front_of(here_wid) {
+      chat_read_focus(src, r, cv, a, false, quiet)
+    }
+    chat_read_place(src, r, cv, a, exact=true)
+  }
   v.on_rest(fn() {
     if collections::ordered_map_get_mapkey(chat_reads, k) is Some(now) && physical_equal(now, a) {
+      // Rest hooks run in reverse order. Read the live position before the body stops a glide.
       (a.refresh)()
+      // The outer each can park the page before the shows reaction runs.
+      if drawn_once.v && v.alive() && park is Some(p) && signals::untracked(p.on_active_stack) {
+        covered_at.v = p.left_gen.v
+        covered()
+      }
     }
     resting.v = true
     // (put by never drawn (an entry over another of its chat, kept left before a frame drew it): nothing told of it
@@ -340,6 +367,11 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         chat_reads.set(k, a)
         a.told_focus = ""
       }
+      // On return from a cover, sight_now still holds the old frame. place.wake forces a fresh sight after layout.
+      if park is Some(p) && p.left_gen.v == covered_at.v {
+        covered_at.v = -1
+        return
+      }
       if place.sight_now() is Some(s) {
         seen(s)
       }
@@ -358,11 +390,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         // (and where it was left as it was covered, to the pixel, a glide still going or not: the page under another
         // may be let go before it is drawn again)
         (a.refresh)()
-        let cv = signals::untracked(view)
-        if sfbase::in_front_of(here_wid) {
-          chat_read_focus(src, r, cv, a, false, quiet)
-        }
-        chat_read_place(src, r, cv, a, exact=true)
+        covered()
       }
       return
     }
@@ -393,26 +421,23 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
   FindList::{
     showing: fn() {
       guard collections::ordered_map_get_mapkey(chat_reads, k) is Some(a) && a.sight is Some((s, rs)) else { return (-1.0, -1.0) }
-      let seq = fn(key : String) {
-        match collections::opt_map(rs.get(key), fn(row) { row.entry }) {
-          Some(.Said(m)) => Some(m.seq)
-          _ => None
-        }
-      }
+      (rs.seqs.follow)()
+      let first_seq_of = fn(key : String) { collections::opt_map(rs.said_seqs(key), fn(pair) { pair.0 }) }
+      let last_seq_of = fn(key : String) { collections::opt_map(rs.said_seqs(key), fn(pair) { pair.1 }) }
       let (from, to) = match (rs.index_of(s.first), rs.index_of(s.last)) {
         (Some(a), Some(b)) => (a, b)
         _ => return (-1.0, -1.0)
       }
       let mut first = -1.0
       for let mut i = from; i <= to; i = i + 1 {
-        if seq(rs.keys[i]) is Some(q) {
+        if first_seq_of(rs.keys[i]) is Some(q) {
           first = q
           break
         }
       }
       let mut last = -1.0
       for let mut i = to; i >= from; i = i - 1 {
-        if seq(rs.keys[i]) is Some(q) {
+        if last_seq_of(rs.keys[i]) is Some(q) {
           last = q
           break
         }
@@ -429,18 +454,85 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
     },
     drawn: fn(words, seqs) {
       guard collections::ordered_map_get_mapkey(chat_reads, k) is Some(a) && a.sight is Some((_, rs)) else { return collections::ordered_map_new() }
-      let out : collections::OrderedMap[Double, Int] = collections::ordered_map_new()
-      for key in rs.keys {
-        match rs.get(key) {
-          Option::Some(at) if (match at.entry { .Said(m) => true, _ => false }) => match at.entry { .Said(m) => if seqs.contains(m.seq) {
-            out.set(m.seq, find_times_drawn(m, words))
-          }, _ => panic("unreachable") }
+      chat_find_drawn(rs, words, seqs)
+    },
+  }
+}
+
+///|
+/// Read bodies only for the hits requested, and only where this sight has a row for them.
+fn chat_find_drawn(rs : ChatBodyNow, words : Array[String], seqs : Array[Double]) -> collections::OrderedMap[Double, Int] {
+  let out : collections::OrderedMap[Double, Int] = collections::ordered_map_new()
+  guard !seqs.is_empty() else { return out }
+  let index = rs.seq_index()
+  let group_rows : collections::OrderedMap[String, ChatBodyRow] = collections::ordered_map_new()
+  let group_seqs : collections::OrderedMap[String, Array[Double]] = collections::ordered_map_new()
+  let group_want : collections::OrderedMap[String, collections::OrderedMap[Double, Bool]] = collections::ordered_map_new()
+  let add_group = fn(key : String, row : ChatBodyRow, seq : Double) {
+    match group_want.get(key) {
+      Some(want) => if !want.contains(seq) {
+        want.set(seq, true)
+        if group_seqs.get(key) is Some(arr) {
+          arr.push(seq)
+        }
+      }
+      None => {
+        let want : collections::OrderedMap[Double, Bool] = collections::ordered_map_new()
+        want.set(seq, true)
+        group_rows.set(key, row)
+        group_seqs.set(key, [seq])
+        group_want.set(key, want)
+      }
+    }
+  }
+  for seq in seqs {
+    if index.exact.get(seq) is Some(pair) {
+      if group_rows.get(pair.1) is Some(row) {
+        add_group(pair.1, row, seq)
+      } else if rs.get(pair.1) is Some(row) {
+        match row.entry {
+          .Said(m) if m.seq == seq => out.set(seq, find_times_drawn(m, words))
+          .NoticeGroup(_) => add_group(pair.1, row, seq)
           _ => ()
         }
       }
-      out
-    },
+      continue
+    }
+    for fold in index.folds {
+      if fold.0 < seq && seq <= fold.1 {
+        if group_rows.get(fold.2) is Some(row) {
+          add_group(fold.2, row, seq)
+          break
+        } else if rs.get(fold.2) is Some(row) && row.entry is .NoticeGroup(_) {
+          add_group(fold.2, row, seq)
+          break
+        }
+      }
+    }
   }
+  let it = collections::ordered_map_iter_lazy(group_rows)
+  while true {
+    match (it.next)() {
+      Some((key, row)) => {
+        guard row.entry is .NoticeGroup(g) && group_seqs.get(key) is Some(wanted) && group_want.get(key) is Some(want) else { continue }
+        let ms = if g.items.length() > 0 {
+          g.items
+        } else {
+          match row.group_loader {
+            Some(l) => (l.load_seqs)(wanted)
+            Option::None => []
+          }
+        }
+        for m in ms {
+          if want.contains(m.seq) {
+            out.set(m.seq, find_times_drawn(m, words))
+          }
+        }
+      }
+      None => break
+    }
+  }
+  out
 }
 
 ///|
@@ -516,7 +608,7 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
         a.last
       } else {
         match chat_said_ends(src, r, fn() { v }).1 {
-          Some(m) => m.seq
+          Some(m) => m.notice_last_seq
           Option::None => a.last
         }
       },

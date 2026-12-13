@@ -118,11 +118,13 @@ test("managed MCP servers: a shared stdio server's tools reach both stations' ch
     assert.deepEqual([shown.transport, shown.shared, shown.tools, shown.toolCount, shown.error], ["stdio", true, ["ping", "grow"], 2, null]);
     assert.ok(!JSON.stringify(viewA).includes("supersecretvalue"), "its secrets masked");
     await given(
-      "B's server ready",
+      "B's server ready and A's ping in B's catalog",
       async () => {
         const l = await servers(ownerB);
         lastServersB = l;
-        return ready(l, "tools");
+        // A reports ready before it sends its tools to B.
+        const tools = readJson(join(b.data, "mcp-catalog.json"))?.peers?.w1?.[a.id]?.servers?.tools?.tools;
+        return ready(l, "tools") && Array.isArray(tools) && tools.some((tool) => tool.name === "ping");
       },
       () => `${detail()}\nlast B servers: ${JSON.stringify(lastServersB)}`,
     );

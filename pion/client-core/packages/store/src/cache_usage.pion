@@ -136,7 +136,7 @@ pub fn CacheUsageRead::step(self : CacheUsageRead) -> Bool {
     let rows = self.page("tbl, station, id, bytes", "log_bytes", ["tbl", "station", "id"])
     for r in rows {
       let tbl = sql::col_text(r, 0)
-      if tbl == "entry" {
+      if tbl == "entry" || tbl == "entry_preview" {
         match cu_thread_of(sql::col_text(r, 2)) {
           Some(th) => {
             let c = self.of(sql::col_text(r, 1), th)

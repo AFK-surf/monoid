@@ -28,7 +28,7 @@ fn st_viewer(ws : String) -> Viewer {
 
 fn st_ask(inbox : PlaneInbox, token : Int64, path : String, key : String, ws : String = "w1") -> MemberAsk {
   let headers = base_codec::json_stringify(base_codec::json_obj([("idempotency-key", base_codec::json_str(key))]))
-  MemberAsk::{ viewer: st_viewer(ws), method: "POST", path: path, headers: headers, body: "{\"text\":\"hi\"}", token: token, inbox: inbox, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0) }
+  MemberAsk::{ viewer: st_viewer(ws), method: "POST", path: path, headers: headers, body: "{\"text\":\"hi\"}", token: token, inbox: inbox, completion: None, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0) }
 }
 
 // As delivery.pion `message` writes one: the message and its answer in one transaction; its `n`, or the error.

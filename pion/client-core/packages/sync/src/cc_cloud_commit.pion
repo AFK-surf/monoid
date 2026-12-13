@@ -838,9 +838,6 @@ pub fn ClientCore::commit_cloud_workspace(
       ws_scope == "" || ws_scope == ws.id
     })
   }
-  // (its stations may have changed, one taken out: what is pending of the person's own lock brought as they stand now,
-  // `stationsChanged`)
-  self.personal_stations_changed()
   // (its stations known now: those to wait behind the workspace in view said to wait before anything reads them)
   self.stations_known(ws.id)
   self.sync_workspace_station_online(ws.id, ws.stations)

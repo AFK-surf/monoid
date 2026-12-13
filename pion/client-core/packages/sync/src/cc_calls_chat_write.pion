@@ -233,6 +233,17 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Ok(u) => self.uploads_now(u)
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
   }
+  let has_attachments = match attachments {
+    base_codec::Json::Arr(xs) => xs.length() > 0
+    _ => false
+  }
+  let has_quotes = match quotes {
+    base_codec::Json::Arr(xs) => xs.length() > 0
+    _ => false
+  }
+  if !has_attachments && uploads.length() == 0 && !has_quotes && trim_ws_cm(text).length() == 0 {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "station.admin.emptyMessage"))))
+  }
   let no_chat = Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.no_chat"))))
   let restore = self.local_outbox.restore_target(station, None, Some(session))
   let queued = fn() -> base_codec::Json {
@@ -259,8 +270,21 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
         Ok(Some(qid)) => {
           self.start_send_trace(station, idem, None, Some(session))
           let failed = match self.local_outbox.pending_of(session) { Some(op) => op.failed.is_some(); None => false }
-          if failed || !self.local_outbox.online || self.station_down(station) || self.local_outbox.transport_for(station).is_none() {
-            self.local_outbox.send_failed(station, idem)
+          // (the same reads in the same order as before: the first that holds is why its send ends)
+          let blocked = if failed {
+            Some(SendFailure::PendingFailed)
+          } else if !self.local_outbox.online {
+            Some(SendFailure::Offline)
+          } else if self.station_down(station) {
+            Some(SendFailure::StationDown)
+          } else if self.local_outbox.transport_for(station).is_none() {
+            Some(SendFailure::StationUnregistered)
+          } else {
+            None
+          }
+          match blocked {
+            Some(why) => self.local_outbox.send_failed(station, None, Some(session), idem, why)
+            None => ()
           }
           return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
         }

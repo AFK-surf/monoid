@@ -11,16 +11,16 @@ import "station_store"
 
 // Session `key` (its row `row`) on account `profile` of its runtime, not pinned, keeping to the accounts it kept to
 // (accounts.ts `keptPool`): only while still on `from` where one is given. Rows changed.
-fn switch_session_profile(db : sql_db::Db, key : String, row : Map[String, base_codec::Json], profile : String, from~ : Option[String] = None) -> Result[Int, sql_db::SqlError] {
+fn switch_session_profile(db : sql_db::Db, key : String, row : Map[String, base_codec::Json], profile : String, from~ : Option[String] = None, allow_pinned~ : Bool = false) -> Result[Int, sql_db::SqlError] {
   let kept = parse_session_profiles(row)
-  station_store::set_session_profile(db, key, profile, false, profiles=Some(if kept.length() > 0 { Some(kept) } else { None }), from=from)
+  station_store::set_session_profile(db, key, profile, false, profiles=Some(if kept.length() > 0 { Some(kept) } else { None }), from=from, allow_pinned~)
 }
 
 // Session `key` (its row `row`) on account `profile` of runtime `runtime` (accounts.ts:1129-1138): the runtime session
 // it ran in recorded with the account it ran on first, its model kept, its effort where the runtime offers it for that
 // model, its Fast and context cap where the runtime has them, kept to no set of accounts, its context noted before let
 // go of. Only while still on `from` where one is given. Rows changed.
-fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String, row : Map[String, base_codec::Json], runtime : String, profile : String, at : Int64, from~ : Option[String] = None) -> Result[Int, sql_db::SqlError] {
+fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String, row : Map[String, base_codec::Json], runtime : String, profile : String, at : Int64, from~ : Option[String] = None, allow_pinned~ : Bool = false) -> Result[Int, sql_db::SqlError] {
   let model = optional(text_column(row, "model"))
   let effort = match optional(text_column(row, "effort")) {
     Some(e) if model_efforts_for_connect(cfg, profile_checks_from_db(db), runtime, model, None).contains(e) => Some(e)
@@ -39,9 +39,10 @@ fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String,
       model,
       effort,
       if runtime == "codex" || runtime == "claude" { row_flag(row, "fast") } else { None },
-      if runtime == "claude" || runtime == "codex" || runtime == "agy" { row_whole(row, "context") } else { None },
+      if runtime == "claude" || runtime == "codex" || runtime == "agy" || runtime == "mar" { row_whole(row, "context") } else { None },
       profiles=Some(None),
       from=from,
+      allow_pinned~,
     )?
     if changed == 0 { return Err(sql_db::sql_error(SWITCHED_NOTHING, "the session was not on the account it was to leave")) }
     let _ = t.run("UPDATE sessions SET context_before = NULL WHERE key = ?1", [base_codec::json_str(key)])?

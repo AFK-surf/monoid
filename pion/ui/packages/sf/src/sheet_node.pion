@@ -439,6 +439,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // foot drawn back stands over it, so none of it shows under the foot on that way (the host's sheet holds what it
     // holds in its height as it goes): a box drawn up as far as the foot is, cutting, what it holds drawn back down
     // as far)
+    // (its cut drawn up `sheet_stack_over` into the empty room over it (under its title: bar_row's and title_row's foot
+    // padding; else the page's own top padding), what it holds put back down as far: laid out where it was, what stands
+    // out over its top (a segmented control's lifted lens, a slider's droplet) not cut flat there)
     let body_box = fn(page : view::View, grows : Bool, nodes : Bool, shows : () -> Bool, across : () -> Double, lays : () -> Double, off : () -> (Double, Double), make : (view::View) -> Unit) {
       page.box(fn(o) {
         // (one made of nodes that does not show, laid aside from the sheet's top as tall as it is, gives way in
@@ -446,8 +449,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         o
         .padding(.By(fn() {
           let inset = sheet_float_inset * across()
-          (inset, 0.0, inset, 0.0)
+          (inset, sheet_stack_over, inset, 0.0)
         }), loc="src/controls/sheet_node.pion:body_inset@ui")
+        .margin(.Is((0.0, -sheet_stack_over, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui")
         .offset(.By(off), loc="src/controls/sheet_node.pion:body_offset@ui")
         // (laid out anew at its resting/target width in the trigger frame that declares the step,
         // without masking per-frame drag/resize continuity where `lays` stays steady)
@@ -1608,8 +1612,12 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 } else {
                   body_box(page, false, true, shows, page_across, body_lays, body_offset, fn(b) {
                     let scroll = view::Scroll::new()
+                    // (its scroll's cut drawn up into the room body_box's is, what it holds put back down as far, its
+                    // bar clear of it)
                     b.shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
-                    b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
+                    b.margin(.Is((0.0, -sheet_stack_over, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
+                    b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), bar_clear=fn() { (sheet_stack_over, 0.0) }, fn(s) {
+                      s.padding(.Is((0.0, sheet_stack_over, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
                       said(s)
                       // (in from its sides as the host's sheet has a panel's: a form a share of the window tall laying
                       // out its own sides, its words as far in as a sheet's, whatever opened it (full_width), and so

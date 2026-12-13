@@ -1044,10 +1044,11 @@ test "r2 zz2: release tools_retry_deferred then stop during held must not start 
   assert_run(!r2_started(s), "ZZ2 TOOLS_LOST turn started after stop")
 }
 
-test "r2 zz3: ensure_agent swallows a holding failure as MB catch does" {
+test "r2 zz3: ensure_agent checks profile selection after a holding failure" {
   let s = r2_new()
   let a = s.actors.actor("s1", "claude")
   a.agent = Some(Agent::{ generation: 1, handle: 4 })
+  a.profile = sessions_core::jstr("profile-1")
   let mut got = "none"
   s.actors.current.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     s.actors.current.ensure_agent_k(a, fn(ex : effect::Exit[Agent]) -> Unit {
@@ -1059,12 +1060,17 @@ test "r2 zz3: ensure_agent swallows a holding failure as MB catch does" {
       k(effect::Exit::Succeeded(()))
     })
   })
-  s.drive(fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+  s.drive(fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
     if f == "agent.holding" {
       return Some(Err(base_codec::json_obj([("message", sessions_core::jstr("boom"))])))
     }
+    if f == "node.profileId" {
+      assert_run(args.length() == 2 && is_opt_json_false(Some(args[0])), "treat failed holding probe as false")
+      return Some(Ok(a.profile))
+    }
     Some(Ok(base_codec::json_null()))
   })
+  assert_run(s.has_rpc("node.profileId"), "must check profile selection")
   assert_run(got == "ok", "ZZ3 got " + got)
 }
 

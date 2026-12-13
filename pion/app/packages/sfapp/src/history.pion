@@ -128,7 +128,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
     held.box(fn(gap) { gap.height(.Is(Some(6.0)), loc="src/sfapp/history.pion@stillfail") |> ignore }, loc="src/sfapp/history.pion@stillfail") |> ignore
     // How it runs is picked in the same panel as elsewhere in the app.
     run_row_node(held, a, fn(from) {
-      sfpages::open_triple_panel(src, r.station, "session:" + key, from, saved=sf::t("web-pages.chat.pickSaved"))
+      sfpages::open_triple_panel(src, r.station, "session:" + key, from, saved=sf::t("web-pages.chat.pickSaved"), chat=r)
     })
     facts(held, 12.0, fn(b) {
       sf::fact_row_node(b, labels[0], said(fn() { settings::text(s(), "runtimeText") }), loc="src/sfapp/history.pion@stillfail")
