@@ -12,7 +12,19 @@ const opts: OpenOptions = {
 
 test("MAR keeps benign session variables and excludes provider credentials", () => {
   const keep = { CUSTOM: "value", SSH_AUTH_SOCK: "/example/socket", GH_TOKEN: "test", API_KEY_FILE: "example", TMPDIR: "/example", NO_PROXY: "local", HTTPS_PROXY: "http://proxy", GIT_AUTHOR_NAME: "Dev" };
-  assert.deepEqual(marEnv({ ...keep, OPENAI_API_KEY: "private", ANTHROPIC_BASE_URL: "private", STILLFAIL_DSH_KEY: "private", ANTHROPIC_API_KEY: "private", STILLFAIL_MCP_TOKEN: "private" }), keep);
+  assert.deepEqual(marEnv({
+    ...keep,
+    OPENAI_API_KEY: "private",
+    ANTHROPIC_BASE_URL: "private",
+    STILLFAIL_DSH_KEY: "private",
+    ANTHROPIC_API_KEY: "private",
+    STILLFAIL_MCP_TOKEN: "private",
+    MOONSHOT_API_KEY: "private",
+    KIMI_API_KEY: "private",
+    OPENROUTER_API_KEY: "private",
+    OPENCODE_GO_API_KEY: "private",
+    OPENCODE_API_KEY: "private",
+  }), keep);
 });
 
 test("MAR local models do not need a catalog entry", async () => {

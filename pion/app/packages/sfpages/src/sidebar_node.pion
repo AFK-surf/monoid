@@ -106,6 +106,8 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
     |> ignore
     p
     .grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:107:5-108:19@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail")
     .min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:107:5-109:31@stillfail")
     // (gone by half way, what the search finds coming in after: never the lists' words and its seen one over another)
     .alpha(.By(fn() { sf::dmax(0.0, 1.0 - 2.0 * away()) }), loc="src/sfpages/sidebar_node.mbt:107:5-111:55@stillfail")
@@ -218,7 +220,7 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
       // own, kept by the list's key: list_scroll)
       // (at once: a list made as it is first shown, or as the filter's menu opens, takes no way down the lane)
       lane.show(fn() { shown_once[i].get() }, at_once=true, fn(l) {
-        l.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:227:9-227:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:227:9-227:50@stillfail") |> ignore
+        l.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:227:9-227:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:227:9-227:50@stillfail") |> ignore
         if i < list_filters.length() {
           let lane_sd = if i < lane_docked.length() { Some(lane_docked[i]) } else { None }
           chats_pane_node(l, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows, hovered, sticky_docked?=lane_sd)
@@ -875,7 +877,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       list_fade.go_from(v, 0.05, 1.0, motion::tween(motion::presence_in_ms, ease=.Out), loc="src/sfpages/sidebar_node.mbt:964:9-964:89@stillfail")
     }
   }, at_start=false)
-  v.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:969:3-969:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:969:3-969:44@stillfail").alpha(.By(fn() { list_fade.shown(v) }), loc="src/sfpages/sidebar_node.mbt:969:3-969:83@stillfail") |> ignore
+  v.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:969:3-969:18@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:969:3-969:44@stillfail").alpha(.By(fn() { list_fade.shown(v) }), loc="src/sfpages/sidebar_node.mbt:969:3-969:83@stillfail") |> ignore
   // (a chat's row in line `line`, its key as it is now (`key`: "r/" and its name, another's as the row is taken for
   // another, View::scrolls_window's reused): as its chat is now, the last it was where it is gone from the list (its
   // archive's 撤销 offered in its line, made again as that is scrolled back to))

@@ -483,16 +483,23 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     if (about === null) throw new Error(`about must be the ts of a message in ${threadAddress(thread.thread.channel, thread.thread.threadTs)} (or leave it out), got ${ts}`);
     if (kind?.kind === "need_help" && card !== null) throw new Error("a new card is this post's question: omit about so the wait points to it");
   }
-  // Messages in this thread the agent has not read: the post may no longer fit them, so it is held back and they come
-  // to the agent first; it sends the post as written by its id, or writes another.
-  const unseen = existing === null ? [] : unseenIn(hub, key, existing.thread.id, Number.MAX_SAFE_INTEGER);
-  if (existing !== null && unseen.length > 0) {
-    const thread = existing;
+  // The post may no longer fit messages in this thread the agent has not read.
+  const unseen = existing === null ? null : unseenIn(hub, key, existing.thread.id, Number.MAX_SAFE_INTEGER);
+  if (existing !== null && unseen !== null && unseen.ts.length > 0) {
+    const address = threadAddress(existing.thread.channel, existing.thread.threadTs);
     const id = held.id ?? hold(hub, key);
     const { kind: _k, need: _n, done: _d, about: _a, for: _f, seconds: _s, watch: _w, ...post } = held.args;
     hub.heldPosts.get(key)!.set(id, post);
-    const one = unseen.length === 1;
-    return `${NOT_POSTED} ${one ? "a message" : "messages"} you had not read came in ${threadAddress(thread.thread.channel, thread.thread.threadTs)} (ts ${unseen.join(", ")}), and ${one ? "it comes" : "they come"} to you next; no state was recorded. Held as ${id}. After reading ${one ? "it" : "them"}, if this post still stands as written, call chat_post with to, send="${id}" and the state the turn now ends with (kind and what goes with it, about), without writing it again; otherwise post what fits now.`;
+    const { ts, pending, unread } = unseen;
+    if (pending.length > 0 && actorOf(hub, key)?.hasStaleTurn()) {
+      const read = unread.length ? ` Read the messages already delivered (ts ${unread.join(", ")}) in this turn.` : "";
+      return `${NOT_POSTED} no state was recorded. Held as ${id}. This turn cannot receive the pending messages in ${address} (ts ${pending.join(", ")}) during handover.${read}` +
+        " Do not wait or retry here. Save your work safely and end this turn normally without claiming unfinished work is done." +
+        " In the next turn, reassess only after receiving and reading the new messages." +
+        ` If the post still fits as written, call chat_post with only to, send="${id}" and any state for that turn. If the ID is gone or the post no longer fits, write a new post.`;
+    }
+    const one = ts.length === 1;
+    return `${NOT_POSTED} ${one ? "a message" : "messages"} you had not read came in ${address} (ts ${ts.join(", ")}), and ${one ? "it comes" : "they come"} to you next; no state was recorded. Held as ${id}. After reading ${one ? "it" : "them"}, if this post still stands as written, call chat_post with to, send="${id}" and the state the turn now ends with (kind and what goes with it, about), without writing it again; otherwise post what fits now.`;
   }
   if (held.id !== null) hub.heldPosts.get(key)?.delete(held.id);
   // Slack gets the files in the thread below the text. An app made before it could upload (no files:write) links to
@@ -695,10 +702,10 @@ function hold(hub: Hub, key: string): string {
 
 /// The ts of the messages in the thread before entry `n` that the session has not read: not yet given to it, or given to
 /// its running turn but not yet read by its model.
-function unseenIn(hub: Hub, key: string, thread: number, n: number): string[] {
+function unseenIn(hub: Hub, key: string, thread: number, n: number) {
   const pending = hub.store.pendingBefore(key, thread, n);
   const unread = (actorOf(hub, key)?.unreadIn(thread, n) ?? []).map((m) => m.message.ts);
-  return [...new Set([...pending, ...unread])];
+  return { pending, unread, ts: [...new Set([...pending, ...unread])] };
 }
 
 /// Whether a call that ends the turn may also stop its model: a message steered into the turn and not read yet needs one
@@ -708,7 +715,7 @@ export const nothingUnread = (hub: Hub, key: string) => actorOf(hub, key)?.hasUn
 /// Messages said in the thread before the agent's post (entry `n`) that it had not read when it wrote it, as the post's
 /// result says them: they come to it next, written without seeing the post. Empty when none.
 function unreadBefore(hub: Hub, key: string, thread: number, n: number): string {
-  const ts = unseenIn(hub, key, thread, n);
+  const { ts } = unseenIn(hub, key, thread, n);
   if (ts.length === 0) return "";
   const one = ts.length === 1;
   return ` Before this post went up, ${one ? "a message" : "messages"} you had not read yet came in this thread (ts ${ts.join(", ")}): written without seeing your post, ${one ? "it comes" : "they come"} to you next.`;

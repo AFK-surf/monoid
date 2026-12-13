@@ -197,6 +197,19 @@ async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<strin
   return `${isReading ? "1" : "0"}\0${sigs.join("\0")}\0${namesSigOf(names)}\0${catalog().version}`;
 }
 
+// Daily reads name at most 16 pages. Only an index for a full 60-day
+// window can say that the dates it leaves out have no usage.
+function validParts(parts: string): boolean {
+  if (parts.length > 16 * 21) return false;
+  const keys = parts.split(",");
+  return keys.length <= 16 && new Set(keys).size === keys.length && keys.every((key) => {
+    if (!/^\d{4}-\d\d-\d\d\.(0|[1-9]\d{0,8})$/.test(key)) return false;
+    const day = key.slice(0, 10); // cap: YYYY-MM-DD before the part number
+    const ms = Date.parse(day);
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === day; // cap: compare the date without the time
+  });
+}
+
 /// GET /usage and /usage/workload, the usage part's (usage/module.ts): `reading`, whether the counter is still reading what was spent.
 export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: () => boolean): Route[] => {
   const etagCache = new Map<string, { etag: string; dbSig: string; auxSig: string }>();
@@ -236,8 +249,19 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
       }
       const history = param(r, "history") === "1";
       const remoteRuns = param(r, "remoteRuns") !== "0";
+      const daily = param(r, "daily"), parts = param(r, "parts");
+      if (daily === "index") {
+        if (parts !== undefined || !history || historyTo === null || historyTo - from !== 60n * 86_400_000n || to !== I64_MAX)
+          throw new Refused(400, "invalid usage window");
+      } else if (daily === "blocks") {
+        if (!parts || !validParts(parts)) throw new Refused(400, "invalid usage parts");
+      } else if (daily !== undefined) throw new Refused(400, "invalid usage request");
       const isReading = reading();
+      const prefix = param(r, "prefix"), owners = param(r, "owners");
       const args = { lang: r.lang, from: String(from), to: String(to), tz: String(clamped), reading: isReading, viewer: r.viewer, history, remoteRuns,
+        ...(daily === "index" && prefix?.length === 64 ? { prefix } : {}),
+        ...(daily === "index" && owners?.length === 64 ? { owners } : {}),
+        ...(daily !== undefined ? { daily, ...(parts !== undefined ? { parts } : {}) } : {}),
         ...(remoteFrom !== null ? { remoteFrom: String(remoteFrom) } : {}),
         ...(historyFrom !== null && historyTo !== null ? { historyRange: { from: String(historyFrom), to: String(historyTo) } } : {}) };
       const run = (request: Request) => read(request, "usage", args);
@@ -245,7 +269,7 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
       // as the event it waits for.
       if ((r.headers["accept"] ?? "").includes("text/event-stream")) return followedUsage(r, run);
 
-      const extra = `${r.lang}\0${String(from)}\0${String(to)}\0${String(clamped)}\0${history ? "1" : "0"}\0${historyFrom !== null ? String(historyFrom) : ""}\0${historyTo !== null ? String(historyTo) : ""}\0${remoteRuns ? "1" : "0"}\0${remoteFrom !== null ? String(remoteFrom) : ""}\0${isReading ? "1" : "0"}`;
+      const extra = `${r.lang}\0${String(from)}\0${String(to)}\0${String(clamped)}\0${history ? "1" : "0"}\0${historyFrom !== null ? String(historyFrom) : ""}\0${historyTo !== null ? String(historyTo) : ""}\0${remoteRuns ? "1" : "0"}\0${remoteFrom !== null ? String(remoteFrom) : ""}\0${isReading ? "1" : "0"}${daily === undefined ? "" : `\0${daily}\0${parts ?? ""}`}`;
       const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
 
       // Pre-check 304 without calling reader when DB + aux file/names/catalog signatures are provably unchanged.
@@ -265,7 +289,10 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
 
       const ans = await run(r);
       if (ans.status === 200 && Buffer.isBuffer(ans.body)) {
-        const tag = s1aTag("usage", r.viewer, extra, ans.body);
+        // The reader puts the logical index digest first. Keep the exact i64s
+        // and profile strings on the wire without parsing the whole index.
+        const digest = daily === "index" ? /^\{"indexSha":"([a-f0-9]{64})"/.exec(ans.body.toString("ascii", 0, 78))?.[1] : undefined;
+        const tag = s1aTag("usage", r.viewer, extra, digest ?? ans.body);
         if (beforeDbSig !== null && beforeAuxSig !== null && store) {
           const afterDbSig = store.usageDbSig();
           const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;

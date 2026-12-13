@@ -309,6 +309,10 @@ pub struct OverviewCache {
   new_chat_reads : Map[String, Map[String, Bool]]
   /// Each station's overview's version as its row reads it (`cc_station_rows_memo.pion`): moved as it is let go of.
   row_versions : Map[String, Int64]
+  /// Per-station `(rows_tables(), row_bumped)` already invalidated, so a hook + frame tally (or same-burst
+  /// `[overview, overview-patch]`) for the same overview table generations skips duplicate invalidation while still
+  /// allowing a later `bump_row=true` upgrade.
+  invalidated_tables : Map[String, (String, Bool)]
   /// Moved as every overview, or a workspace's, is let go of: every row made again.
   mut row_epoch : Int64
   /// The stations' rows as last made (`cc_station_rows_memo.pion`).
@@ -351,6 +355,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     reading: None,
     new_chat_reads: Map::new(),
     row_versions: Map::new(),
+    invalidated_tables: Map::new(),
     row_epoch: 0L,
     station_rows: StationRowsMemo::new(),
     overviews_read: 0,
@@ -385,6 +390,7 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.new_chat_reads.clear()
   self.row_epoch += 1L
   self.row_versions.clear()
+  self.invalidated_tables.clear()
   self.station_rows.rows.clear()
   self.station_rows.homes.clear()
   self.station_rows.fits_checked.clear()
@@ -438,6 +444,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
   for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
+  for st in self.invalidated_tables.keys() { if owns(st) { self.invalidated_tables.remove(st) } }
   self.row_epoch += 1L
   self.station_rows.rows.clear()
   self.station_rows.homes.clear()
@@ -492,6 +499,12 @@ pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String
     self.rows_accounted_now()
   } else {
     self.overview_cache.drop_station(station, bump_row=bump_row)
+    let tables = self.rows_tables()
+    let prev_bumped = match self.overview_cache.invalidated_tables.get(station) {
+      Some((prev_t, b)) if prev_t == tables => b
+      _ => false
+    }
+    self.overview_cache.invalidated_tables.set(station, (tables, prev_bumped || bump_row))
     // (what it says of the moves asked here of its chats: cc_moving_gate.pion `moves_asked_heard`)
     if self.any_move_asked(station) {
       self.moves_asked_heard(station, self.moving_part(station))

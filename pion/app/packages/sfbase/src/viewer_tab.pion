@@ -58,7 +58,7 @@ pub fn opens_in_viewer(a : Attachment) -> Bool {
 /// window's 移到侧边): where the shell has a side panel for the page in view (Shell's `beside_room`, followed as it
 /// changes: beside_room_now), and it opens there.
 pub fn beside_offered(path : String, name : String) -> Bool {
-  opens_beside(path, name) && beside_room_now.get()
+  !chat_display() && opens_beside(path, name) && beside_room_now.get()
 }
 
 ///|
@@ -467,6 +467,7 @@ struct PlayAsked {
 /// of the same file (opened by another key: sfdesk's view_beside), the one asked of then. Its tab drawn in front
 /// already (the same file asked again), no node is made for it: its viewer told here.
 fn beside_open(tab : String, at : Double, plays? : Bool, how? : Option[(Double, Double, Bool)], full? : Bool) -> Bool {
+  if chat_display() { return false }
   let plays = match plays { Some(x) => x, None => true }
   let how = match how { Some(x) => x, None => Option::None }
   let full = match full { Some(x) => x, None => false }
@@ -575,6 +576,7 @@ pub fn tab_players_pause(chat? : String) -> Unit {
 /// 移到侧边 (the whole window's bar): viewer `vw`'s file beside the page, it closed at once (no flight back: it goes to
 /// the tab); a film or a song played there from where it was. Where the shell has nowhere to put it, it stays.
 pub fn Viewer::move_beside(self : Viewer, src : Source) -> Unit {
+  if chat_display() { return }
   // (where it is, played on there only where it plays here: paused here, there paused; at the speed and as loud as
   // here)
   let (at, plays, how) = match self.media {
@@ -1555,6 +1557,7 @@ fn Viewer::window_tab(self : Viewer) -> TabFull {
 /// (no draft's, nothing kept only while the app runs), not one a tab of the chat holds already, where the host opens
 /// windows of this run. Followed.
 pub fn Viewer::window_offered(self : Viewer) -> Bool {
+  if chat_display() { return false }
   let f = self.window_tab()
   !self.closing &&
   self.station != "" &&
@@ -1661,6 +1664,7 @@ fn viewer_from_tab(f : TabFull) -> Bool {
   tab_viewer_revokes.set(tab_viewer_revokes.untracked() + 1)
   was.let_go()
   close_now()
+  preview_choice.v += 1
   viewer.set(Some(v))
   true
 }

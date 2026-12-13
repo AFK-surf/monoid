@@ -149,8 +149,20 @@ fn vw_drain_frames(sess : ParityCoreSession) -> Array[base_codec::Json] {
     vw_push_wire(out, item.0)
   }
   // (the turns after it, the app sending nothing: what finds each chat made and the messages a search looks for walked,
-  // a step a turn, as `core_runtime` does)
-  while sess.core.chat_find_turn() || sess.core.search_said_turn() {}
+  // a step a turn, as `core_runtime` does; then the wakes due now, as its drain's next turn fires them
+  // (`fork_after_message`), each told as a frame of its own; the virtual clock never moves)
+  for _ in 0..<512 {
+    while sess.core.chat_find_turn() || sess.core.search_said_turn() {}
+    if sess.rt.next_timer() != Some(sess.rt.now()) {
+      break
+    }
+    sess.rt.advance(0)
+    let _ = sess.rt.run_ready()
+    for item in sess.core.drain_pending_wire_events() {
+      vw_push_wire(out, item.0)
+    }
+    frame_told(sess, true, true, true)
+  }
   let _ = sess.rt.run_ready()
   for item in sess.core.drain_pending_wire_events() {
     vw_push_wire(out, item.0)

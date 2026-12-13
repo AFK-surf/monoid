@@ -79,6 +79,7 @@ import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.t
 import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
 import { localDay, usageAccountMetaSig, usageAllowances, usagePricesView, usageView, usageViewCore, type Source, type UsageViewCore } from "./usage.ts";
+import { usageDetails, usageIndex } from "../db/usage-days.ts";
 import { usageCsv } from "./usage-csv.ts";
 import { usageSummary } from "./usage-summary.ts";
 import { buildUsageRollups, isUsageRollupTag, rollupCoversToday, type UsageRollup, usageRollupKey } from "./usage-rollup.ts";
@@ -2795,7 +2796,14 @@ export class Views implements Owner {
       if ("err" in stations) throw stations.err;
       throw new CoreError("unavailable", t("core-views.usage.note.reading"));
     }
-    const sources = this.#usageSources(stations);
+    const sources = this.#usageSources(scope, stations);
+    for (const { address, value } of sources) {
+      const db = this.#core.data.of(address);
+      if (db && this.#core.store.isAuthorized({ topic: "stationUsage", station: address }) && usageIndex(db, address) &&
+          (!value || !("ok" in value) || get(value.ok, "detailsPreparing") === true)) {
+        throw new CoreError("unavailable", t("core-views.usage.note.reading"));
+      }
+    }
     const now = this.#core.host.nowMs();
     const offset = this.#core.host.utcOffsetMin(now);
     const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
@@ -2807,11 +2815,18 @@ export class Views implements Owner {
   /// Each station's usage as last read, offline or not: a link that drops for a moment never takes a station's spending
   /// out of the totals (2026-12-01: a phone on a cellular network saw a 38-station workspace's week jump between $50k
   /// and $80k as its links came and went). The view says which are offline (views/usage.ts).
-  #usageSources(stations: StationInfo[]): Source[] {
-    return stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: this.value({ topic: "stationUsage", station: s.address }) }));
+  #usageSources(scope: string, stations: StationInfo[]): Source[] {
+    const db = stations.length > 0 ? this.#core.data.of(stations[0]!.address) : undefined;
+    db?.preloadWorkspaceStationDocs(scope, "usage_index", stations.map((s) => s.address));
+    return stations.map((s) => {
+      const topic = { topic: "stationUsage", station: s.address };
+      const stDb = !s.online && this.#core.store.isAuthorized(topic) ? this.#core.data.of(s.address) : undefined;
+      const value = stDb && usageIndex(stDb, s.address) ? this.#core.store.value(topic, () => usageDetails(stDb, s.address, true)) : this.value(topic);
+      return { address: s.address, name: s.name, online: s.online, value };
+    });
   }
 
-  #usageRollupSources(stations: StationInfo[], today: string, offset: number, days: number): Source[] {
+  #usageRollupSources(scope: string, stations: StationInfo[], today: string, offset: number, days: number): Source[] {
     const key = usageRollupKey(offset, days);
     const authIdx: number[] = [];
     const owners: [string][] = [];
@@ -2824,12 +2839,19 @@ export class Views implements Owner {
         keys.push(key);
       }
     }
+    const db = owners.length ? this.#core.data.of(owners[0]![0]) : undefined;
+    db?.preloadWorkspaceStationDocs(scope, "usage_summary", owners.map(([a]) => a));
     const keptRows = owners.length > 0 ? this.#core.data.keptMany(days === 30 ? KEPT.usageRollup30 : KEPT.usageRollup, owners, keys) : [];
     const keptByStation = new Map<number, J>();
     const missingRow = new Set<number>();
     const missCheckAddrs: string[] = [];
     for (let j = 0; j < authIdx.length; j++) {
       const idx = authIdx[j]!;
+      const remote = db?.stationDoc(stations[idx]!.address, "usage_summary");
+      if (remote) {
+        if (remote.tz === offset && isUsageRollupTag(remote.rollup) && rollupCoversToday(remote.rollup, today)) keptByStation.set(idx, remote.rollup);
+        continue;
+      }
       const v = keptRows[j];
       if (isUsageRollupTag(v) && rollupCoversToday(v, today)) {
         keptByStation.set(idx, v);
@@ -3744,7 +3766,7 @@ export class Views implements Owner {
         const days = typeof view.days === "number" ? view.days : 7;
         const today = localDay(now, offset);
         const useRollup = view.prices !== true && (days === 7 || days === 30) && view.only == null && (view.day == null || view.day === "") && view.all !== true;
-        const sources = useRollup ? this.#usageRollupSources(stations, today, offset, days) : this.#usageSources(stations);
+        const sources = useRollup ? this.#usageRollupSources(scope, stations, today, offset, days) : this.#usageSources(scope, stations);
         if (view.prices === true) return { ok: usagePricesView(sources, days, now, offset) };
         const wsOk = this.ok({ topic: "workspace", workspace: scope });
         const members_ = arr(get(wsOk, "members"));
@@ -3806,6 +3828,8 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
+        const usageDb = stations.length > 0 ? this.#core.data.of(stations[0]!.address) : undefined;
+        usageDb?.preloadWorkspaceStationDocs(scope, "usage_index", stations.map((s) => s.address));
         // what they did over the last 7 days, of the stations online: the rest of the card (fleet.ts) counts those alone
         const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
         const now = this.#core.host.nowMs();

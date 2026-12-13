@@ -4,6 +4,7 @@
 import "base_codec"
 import "i18n"
 import "protocol"
+import "usage_summary"
 
 let USAGE_PARTS : Int = 3
 
@@ -11,7 +12,7 @@ let USAGE_PARTS : Int = 3
 /// and grouping (a rollup adds a day's calls before the days, the 60-day view call by call), to the same total, said in
 /// dollars after.
 pub fn usage_nano(cost : Double) -> Double {
-  (cost * 1.0e9 + 0.5).floor()
+  usage_summary::usage_nano(cost)
 }
 
 pub struct UsageSum {
@@ -44,39 +45,11 @@ pub struct StationUsageIndex {
 }
 
 fn uv_json_obj_to_map(j : base_codec::Json) -> Map[String, base_codec::Json] {
-  let out : Map[String, base_codec::Json] = Map::new()
-  match j {
-    base_codec::Json::Obj(fields) => {
-      // Iterate backwards so first matching field wins on duplicate keys (exact `cj_get`/`cj_at` semantics).
-      let mut i = fields.length()
-      while i > 0 {
-        i -= 1
-        let (k, v) = fields[i]
-        out.set(k, v)
-      }
-    }
-    _ => ()
-  }
-  out
+  usage_summary::object_map(j)
 }
 
 fn uv_json_obj_to_owners_map(j : base_codec::Json) -> Map[String, String] {
-  let out : Map[String, String] = Map::new()
-  match j {
-    base_codec::Json::Obj(fields) => {
-      let mut i = fields.length()
-      while i > 0 {
-        i -= 1
-        let (k, v) = fields[i]
-        match v {
-          base_codec::Json::Str(o) if o != "" && o != USAGE_AUTOMATED => out.set(k, o)
-          _ => out.remove(k)
-        }
-      }
-    }
-    _ => ()
-  }
-  out
+  usage_summary::owners_map(j)
 }
 
 fn uv_day_epoch_ms(day : String) -> Option[Int64] {

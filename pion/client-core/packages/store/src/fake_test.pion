@@ -48,6 +48,7 @@ struct FakeDb {
   entry_thing_schema : Map[String, String]
   mut has_said : Bool
   mut pending_station_index : Bool
+  mut usage_blocks : Bool
   // `chat`'s columns and `chat_tag`'s (none while it is not there), and the triggers on `chat` by name.
   chat_cols : Array[String]
   chat_tag_cols : Array[String]
@@ -102,6 +103,7 @@ fn FakeDb::new() -> FakeDb {
     entry_thing_schema: Map::new(),
     has_said: false,
     pending_station_index: false,
+    usage_blocks: false,
     chat_cols: fake_chat_base_cols(),
     chat_tag_cols: [],
     derived_chats: 0,
@@ -205,6 +207,11 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     for name in ["station_part", "station_part_profiles"] {
       rows.push(base_codec::json_arr([base_codec::json_str(name), base_codec::json_null()]))
     }
+    if self.usage_blocks {
+      for name in ["usage_block", "usage_index_drop", "station_usage_days_kind_address"] {
+        rows.push(base_codec::json_arr([base_codec::json_str(name), base_codec::json_null()]))
+      }
+    }
     for name in self.entry_thing_schema.keys() {
       rows.push(base_codec::json_arr([base_codec::json_str(name), base_codec::json_str(self.entry_thing_schema.get(name).unwrap_or(""))]))
     }
@@ -232,6 +239,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     }
     if stmt == sql_ensure_pending_station() {
       self.pending_station_index = true
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt == sql_ensure_usage_blocks() {
+      self.usage_blocks = true
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == migrations()[0] {

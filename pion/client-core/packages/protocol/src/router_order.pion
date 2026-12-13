@@ -337,6 +337,67 @@ pub fn Subscriptions::in_sub_order[T](self : Subscriptions[T], ids : Array[Int64
   ordered
 }
 
+/// Whether `sub` holds a value sent under the generations now, with nothing refused or asked since: what it is told
+/// next may be a change of that value.
+fn Slice1Router::holds_sent_value(self : Slice1Router, sub : ActiveSub) -> Bool {
+  let (ag, vg) = self.gens(sub.topic)
+  sub.last_value.is_some() && sub.last_error.is_none() && sub.asked.is_none() && sub.auth_gen == ag && sub.vault_gen == vg
+}
+
+/// As `force_matching`, but a subscription whose topic `quiet` picks and that holds a value sent under the
+/// generations now (`holds_sent_value`) is read once and told only what changed of that value, or nothing where nothing
+/// did (`refresh_sub_read`: keyed or not, whole where the change weighs more); a wait or a refusal read for it goes as
+/// `force_matching` sends it, what was sent let go of. With `hold`, such a subscription is passed over, not read.
+/// Every other goes whole as `force_matching` sends it.
+pub fn Slice1Router::refresh_or_force_matching(
+  self : Slice1Router,
+  names : Option[Array[String]],
+  pick : (Topic) -> Bool,
+  quiet : (Topic) -> Bool,
+  hold : Bool,
+  emit : (Topic, CoreEvent) -> Unit,
+) -> Unit {
+  let start = self.sub_serial
+  let ids = match names { Some(list) => self.ids_for_names(list); None => self.subs.order.ids() }
+  for id in ids {
+    let sub = match self.subs.get(id) { Some(s) => s; None => continue }
+    if sub.born > start || !pick(sub.topic) || !self.current(sub) {
+      continue
+    }
+    let changes = quiet(sub.topic) && self.holds_sent_value(sub)
+    // (`quiet` may have replaced it under the same id: staging the one now would mark that one's first read)
+    if !self.current(sub) || (changes && hold) || !self.stage_refresh(id) || !self.current(sub) {
+      continue
+    }
+    if !changes {
+      self.invalidate_sub_cache_by_id(id)
+      if self.current(sub) && self.refresh_sub_force(id) is Some((t, ev)) && self.current(sub) {
+        emit(t, ev)
+      }
+      continue
+    }
+    let read = self.evaluate_read(id, sub.topic)
+    if !self.current(sub) {
+      continue
+    }
+    let told = match read.0 {
+      CoreEvent::Value(_, _, _) =>
+      match self.refresh_sub_read(sub, read) {
+        Some(ev) => Some((sub.topic, ev))
+        None => None
+      }
+      _ => {
+        self.invalidate_sub_cache_by_id(id)
+        self.forget_sent(sub)
+        self.force_read(sub, read)
+      }
+    }
+    if told is Some((t, ev)) && self.current(sub) {
+      emit(t, ev)
+    }
+  }
+}
+
 /// The named and arbitrary-predicate paths use the same delivery steps.
 /// A callback can replace a later reader with the very same id and topic.
 pub fn Slice1Router::force_matching(

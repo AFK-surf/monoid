@@ -279,6 +279,7 @@ fn ClientCore::workload_pump(self : ClientCore) -> Unit {
 fn ClientCore::workload_place_back(self : ClientCore, k : String) -> Unit {
   self.workload_places.release(k)
   self.workload_pump()
+  self.pump_usage_blocks()
 }
 
 /// What was found nearest a window of a workspace: read once a station (found or not), a station's read again as a
@@ -425,6 +426,7 @@ fn ClientCore::fetch_station_workload(
   // `MAX_CONCURRENT_WORKLOAD` places, or wait a turn (`read_slots.pion`): given back however the read ends.
   if self.usage_busy_for(station) {
     self.station_workloads_deferred.set(k, (station, from_ms, to_ms, step_ms))
+    match self.station_usage.slots.get(station) { Some(s) if s.current => s.yield_block(); _ => () }
     return
   }
   if !self.workload_places.take(k) {
@@ -628,6 +630,7 @@ fn ClientCore::want_station_workload(
 ) -> Unit {
   if self.usage_busy_for(station) {
     self.station_workloads_deferred.set(workload_cache_key_cc(station, from_ms, to_ms, step_ms), (station, from_ms, to_ms, step_ms))
+    match self.station_usage.slots.get(station) { Some(s) if s.current => s.yield_block(); _ => () }
     return
   }
   self.fetch_station_workload(station, from_ms, to_ms, step_ms, force)
@@ -649,7 +652,7 @@ fn ClientCore::usage_http_settled(self : ClientCore, station : String, req_id : 
   self.usage_place_back(station)
   // (once this answer is handled, its follow-up asked first: a refetch whole or a read again keeps the windows waiting)
   // timer: none waits; the answer's own turn ends first
-  self.rt.after_with(0, fn() -> Unit { self.release_deferred_workloads(station) }, false, "usage:settled:" + station)
+  self.rt.after_with(0, fn() -> Unit { self.release_deferred_workloads(station); self.pump_usage_blocks() }, false, "usage:settled:" + station)
 }
 
 /// The windows held behind the station's `/usage` read go now (it was answered, or never went).

@@ -367,7 +367,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
       Option::None => 0.0
     }
   }
-  v.grow(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail") |> ignore
+  v.grow(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail") |> ignore
   // (a chat's made as nodes inside, as what the page is: a new chat its own, a chat once it has become one in place,
   // Nav::become, its nodes, at once, the one in the other's place)
   // (which chat the page is, by its station and session, "" while a new chat; as it was once its entry is gone)
@@ -389,7 +389,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
     }
     if held.v && was.v != "" { "\u{3}" + was.v } else { was.v }
   }, fn(col, chat) {
-    col.grow(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail") |> ignore
+    col.grow(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail") |> ignore
     let made = if chat == "" { None } else { signals::untracked(fn() { app.nav.page_of(serial) }) }
     match made {
       Some((Chat(r), _)) if chat.starts_with("\u{3}") => {

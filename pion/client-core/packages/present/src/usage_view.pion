@@ -803,10 +803,10 @@ pub fn usage_view_core(
         _ => ()
       }
       let mut emitted_chats = 0
-      let ordered_chats : Array[(Int, String, base_codec::Json)] = []
+      let ordered_chats : Array[(Int, Option[String], base_codec::Json)] = []
       for rc in cj_arr(v_doc, "chats") {
         let mut win_ord = 2147483647
-        let mut first_session = ""
+        let mut first_session : Option[String] = None
         match cj_get(rc, "days") {
           Some(base_codec::Json::Obj(days_fs)) => {
             for dkv in days_fs {
@@ -814,7 +814,7 @@ pub fn usage_view_core(
               let o = match cj_num(dkv.1, "ord") { Some(n) => n.to_int(); None => 0 }
               if o < win_ord {
                 win_ord = o
-                first_session = cj_string(dkv.1, "firstSession").unwrap_or("")
+                first_session = cj_string(dkv.1, "firstSession")
               }
             }
           }
@@ -856,13 +856,13 @@ pub fn usage_view_core(
                   let c_title = if kt == "" { i18n::tr(lang, "core-views.new_chat") } else { kt }
                   let sub_parts : Array[String] = []
                   match place { Some(pl) => sub_parts.push(pl); None => () }
-                  let win_managed = if first_session != "" { first_session.starts_with(USAGE_CMFT_SESSION) } else { cj_true(rc, "managed") }
+                  let win_managed = match first_session { Some(s) => s.starts_with(USAGE_CMFT_SESSION); None => cj_true(rc, "managed") }
                   if win_managed { sub_parts.push("Comma for Teams") } else {
                     match cj_string(rc, "surface") { Some(sv) => match usage_surface_name(sv, lang) { Some(sn) => sub_parts.push(sn); None => () }; None => () }
                   }
                   if cj_true(rc, "archived") { sub_parts.push(i18n::tr(lang, "core-views.usage.archived")) }
                   let rc_home = cj_string(rc, "home").unwrap_or("")
-                  let home = if rc_home != "" { rc_home } else { first_session }
+                  let home = if rc_home != "" { rc_home } else { first_session.unwrap_or("") }
                   let page = if home != "" { base_codec::json_obj([("station", base_codec::json_str(s.address)), ("session", base_codec::json_str(home))]) } else { base_codec::Json::Null }
                   let fresh = UsageItem::{ key: chat_key, title: c_title, sub: if sub_parts.length() > 0 { Some(sub_parts.join(" · ")) } else { None }, plan: None, deleted: false, extra: [("chat", page)], sum: uv_new_sum() }
                   chats_map.set(chat_key, fresh); chats_order.push(chat_key)

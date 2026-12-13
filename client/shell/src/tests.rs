@@ -1203,6 +1203,56 @@ fn answers_of_a_closed_endpoint() {
     });
 }
 
+#[test]
+fn closing_with_an_unanswered_dial_notifies_the_peer_and_releases_the_port() {
+    use std::time::{Duration, Instant};
+    use tokio::time::timeout;
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test";
+        let key = [41u8; 32];
+        let bind = |at: &str| inner.run("iroh.bind", json!({ "relayUrls": [], "alpns": [hex::encode(alpn)], "bindAddr": at }), Some(key.to_vec()));
+        let id = bind("127.0.0.1:0").await.unwrap().json["id"].as_u64().unwrap();
+        let sockets = inner.run_sync("iroh.sockets", &json!({ "id": id })).unwrap();
+        let fixed = sockets.as_array().unwrap().iter().filter_map(Value::as_str).find(|s| s.starts_with("127.0.0.1:")).unwrap();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(SecretKey::from_bytes(&key).public().as_bytes()), "ips": [fixed] })).unwrap();
+        let peer = mesh_transport::pq_endpoint_builder().relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let (accepted, connected) = tokio::join!(inner.run("iroh.accept", json!({ "id": id }), None), peer.connect(addr, alpn));
+        let taken = accepted.unwrap().json["id"].as_u64().unwrap();
+        let established = connected.unwrap();
+
+        // Observe the actual Initial before closing. The bound socket never replies.
+        let quiet = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let silent = json!({ "id": hex::encode(SecretKey::from_bytes(&[42; 32]).public().as_bytes()), "ips": [quiet.local_addr().unwrap().to_string()] });
+        let dial = tokio::spawn({
+            let inner = inner.clone();
+            async move { inner.run("iroh.connect", json!({ "id": id, "addr": silent }), Some(alpn.to_vec())).await }
+        });
+        let mut buf = [0u8; 2048];
+        let (size, from) = timeout(Duration::from_secs(2), quiet.recv_from(&mut buf)).await.unwrap().unwrap();
+        assert!(size >= 1200);
+        assert_eq!(from.to_string(), fixed);
+        assert!(!dial.is_finished());
+        assert!(established.close_reason().is_none());
+
+        let start = Instant::now();
+        inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(250), "endpoint close took {elapsed:?}");
+        let again = bind(fixed).await.unwrap().json["id"].as_u64().unwrap();
+        assert!(inner.run_sync("iroh.sockets", &json!({ "id": again })).unwrap().as_array().unwrap().contains(&json!(fixed)));
+        assert!(matches!(inner.handle(taken), Ok(Handle::Gone { .. })));
+        assert_eq!(dial.await.unwrap().err().as_deref(), Some("the endpoint is closed"));
+        let reason = timeout(Duration::from_secs(1), established.closed()).await.unwrap();
+        assert!(matches!(reason, iroh::endpoint::ConnectionError::ApplicationClosed(_)), "{reason:?}");
+        inner.run("iroh.close", json!({ "id": again, "forget": true }), None).await.unwrap();
+        peer.close().await;
+    });
+}
+
 /// An endpoint closed (`iroh.close`, let go or kept as closed) is bound again at its fixed port at once, though its
 /// accepting was waiting in iroh's `accept`, a connection it took is kept for the core, one coming is held unanswered and
 /// an `iroh.accept` waits on it (its answer then the end). Each of those held a clone of the endpoint (or of its sockets)

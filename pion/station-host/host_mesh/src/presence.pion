@@ -150,7 +150,6 @@ pub fn PlaneInbox::own_ports(self : PlaneInbox, ports : Array[Int]) -> Bool {
   self.input.send(move message)
 }
 
-// Stops the plane while the shell still carries its calls; waits `ms` at most without blocking on a full `input`.
 pub fn PlaneInbox::network_changed(self : PlaneInbox) -> Bool { let msg = PlaneMessage::NetworkChanged; self.input.send(move msg) }
 
 // The station's cloud origin switched from a legacy still.fail one to monoid's (station_cloud `switch_to_monoid_origin`).
@@ -166,11 +165,18 @@ pub fn PlaneInbox::switch_origin(self : PlaneInbox, origin : String) -> Result[B
   }
 }
 
+// Only the first caller sends to the dedicated stop slot. Wake recv_next after publishing
+// the request. A full input already has work to wake the plane.
+fn PlaneInbox::request_stop(self : PlaneInbox, done : Channel[Bool]) -> Unit {
+  let _ = self.stop_ch.send(done)
+  let _ = self.input.try_send(PlaneMessage::ProbeWake)
+}
+
+// Stops the plane while the shell still carries its calls; waits `ms` at most without blocking on a full `input`.
 pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   let done : Channel[Bool] = Channel::new(1)
   if self.stopping.fetch_add(1) == 0 {
-    // Guaranteed non-blocking: `stop_ch` has capacity 1 and at most one caller sends to it.
-    let _ = self.stop_ch.send(done)
+    self.request_stop(done)
     let _ = done.recv_timeout(if ms < 0L { 0L } else { ms })
   }
   // (what the shell still answers for it is let go: nobody reads it any more)

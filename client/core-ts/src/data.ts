@@ -7,6 +7,7 @@
 // out; each database's writer says which topics a burst changed, and the store pushes what changed (keyed deltas).
 import { Deferred, Effect, Fiber, Queue, Semaphore } from "effect";
 import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } from "./db/schema.ts";
+import { usageDetails } from "./db/usage-days.ts";
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { Maint, type MaintEvent, type Quiet, type Task, errorKind, keptKey, keptOf, specOf } from "./db/maintenance.ts";
 import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
@@ -1903,7 +1904,7 @@ export class Data {
         if (this.#overlaid(station)) return this.shown(topic);
         return this.#rawOverview(topic);
       case "stationUsage":
-        return db.stationDoc(station, "usage");
+        return usageDetails(db, station);
       case "drive":
         return db.stationDoc(station, driveDoc(s("root"), s("path")));
       case "session":
@@ -2347,7 +2348,11 @@ export class Data {
     if (topic.topic === "stationUsage") {
       const station = String(topic.station);
       const db = this.of(station);
-      if (db && db.stationDoc(station, "usage") !== undefined) db.dropStationDoc(station, "usage", topic);
+      this.#clearUsageRollupFallback(station);
+      db?.batch(() => {
+        db.dropStationDoc(station, "usage_index", topic);
+        db.dropStationDoc(station, "usage", topic);
+      });
       return;
     }
     if (topic.topic === "drive") {

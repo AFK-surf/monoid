@@ -821,7 +821,7 @@ test "inline preview correction updates a side page and a full page" {
   let id = sfbase::service_key("ws1/st1", "file:s-c1\n" + path)
   let side = fn() { collections::opt_unwrap(sfbase::service_files.get(id)) }
   let site = fn() { collections::opt_unwrap(collections::opt_unwrap(sfbase::service_pages.get(id)).site) }
-  let full = fn() { collections::opt_unwrap(sfbase::viz_frames.get("full/ws1/st1/s-c1/" + path)) }
+  let full = fn() { collections::opt_unwrap(sfbase::viz_frames.get(sfbase::display_prefix("full") + "ws1/st1/s-c1/" + path)) }
   let old_site = site().id()
   let old_full = full().view.id()
   if side().html != html.untracked() || full().html != html.untracked() { panic("copies did not open") }
@@ -865,7 +865,7 @@ fn corrected_page(side : Bool, removed : Bool) -> Unit {
     if side {
       collections::opt_map(sfbase::service_files.get(sfbase::service_key("ws1/st1", "file:" + key + "\n" + file)), fn(f) { f.html })
     } else {
-      collections::opt_map(sfbase::viz_frames.get("full/ws1/st1/" + key + "/" + file), fn(f) { f.html })
+      collections::opt_map(sfbase::viz_frames.get(sfbase::display_prefix("full") + "ws1/st1/" + key + "/" + file), fn(f) { f.html })
     }
   }
   t.click(.Button, label=sfbase::viz_tr(if side { "android-misc.viz.openAside" } else { "android-misc.viz.fullscreen" }))

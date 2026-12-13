@@ -326,6 +326,10 @@ export class Link {
   /// logins, jobs' logs…), kept with them (memory.ts).
   readonly memory: Memory;
   /// Whether the usage held is as the station has it: read since it last said its usage changed.
+  /// Whether its stream says it reads usage by day (`stillfail-usage-days`): null till a stream of this run opened.
+  usageDays: boolean | null = null;
+  usageBlocks = false;
+  usageMismatch = false;
   usageCurrent = false;
   /// Since the usage held was read: when the earliest call the station recorded since was made, as it said (what is
   /// read again of it, from that day on); null where it said a change without when (all of it), none where it said none.
@@ -1183,6 +1187,13 @@ export class Links {
             const streamBuild = replyHeader(opened.success, BUILD_HEADER);
             if (typeof streamBuild === "string" && streamBuild !== "") link.build = streamBuild;
             // Live events are not in the event log. Even a resumed stream gives a new snapshot of running sessions.
+            const daily = replyHeader(opened.success, "stillfail-usage-days") === "1";
+            if (daily || link.usageDays) {
+              link.usageCurrent = false;
+              link.usageBlocks = false;
+              link.usageForceWhole ||= !daily;
+            }
+            link.usageDays = daily;
             self.#told.ratesOpened(address, replyHeader(opened.success, LIVE_RATES) === "1");
             self.#setDiag(link, { misses: 0, slowBackoff: false, retryAt: null, retryWaitMs: null, downAt: null, cloudDown: core.status.cloudDown() }, false);
             if (!handing && link.state.state !== "online") self.#told.freshOpening?.(address);

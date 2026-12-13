@@ -5180,9 +5180,6 @@ fn vault_actions_room() -> ui::Style {
 // origin: message_decision_node.mbt:1187:1:31:31
 let settled_line_h : Double = 18.0
 
-// origin: message_files.mbt:49:1:36:48
-let named_open_serial : signals::Ref[Int] = signals::ref_new(0)
-
 // origin: message_files.mbt:303:5:36:36
 pub let coming_after_ms : Double = 300.0
 
@@ -6983,31 +6980,32 @@ let proj_s3 : Double = ui::Space::S3.px()
 let proj_s4 : Double = ui::Space::S4.px()
 
 // origin: publish.mbt:81:1:31:31
-let publishing : Publishing = Publishing::{
-  of: signals::signal(Option::None),
-  opened: signals::signal(0),
-  read: signals::signal(0, same=fn(a, b) { a == b }),
-  preview: signals::signal(Option::None),
-  error: signals::signal("", same=fn(a, b) { a == b }),
-  selected: sf::LiveMap::new(),
-  off: sf::LiveMap::new(),
-  busy: signals::signal(false, same=fn(a, b) { a == b }),
-  copied: signals::signal(0, same=fn(a, b) { a == b }),
-  viz_at: collections::ordered_map_new(),
-  viz_made: signals::signal(0),
-  sighted: signals::signal(0),
-  viz_failed: collections::ordered_map_new(),
-  stills: collections::ordered_map_new(),
-  walk: signals::signal(Option::None),
-  todo: [],
-  walks: 0,
-  page: Option::None,
-  copying: false,
-  picked: Option::None,
-}
+let pictures : signals::Ref[Publishing] = signals::ref_new(new_publishing())
 
-// origin: publish.mbt:221:1:29:29
-let publish_shot : String = "publish/picture"
+fn new_publishing() -> Publishing {
+  Publishing::{
+    of: signals::signal(Option::None),
+    opened: signals::signal(0),
+    read: signals::signal(0, same=fn(a, b) { a == b }),
+    preview: signals::signal(Option::None),
+    error: signals::signal("", same=fn(a, b) { a == b }),
+    selected: sf::LiveMap::new(),
+    off: sf::LiveMap::new(),
+    busy: signals::signal(false, same=fn(a, b) { a == b }),
+    copied: signals::signal(0, same=fn(a, b) { a == b }),
+    viz_at: collections::ordered_map_new(),
+    viz_made: signals::signal(0),
+    sighted: signals::signal(0),
+    viz_failed: collections::ordered_map_new(),
+    stills: collections::ordered_map_new(),
+    walk: signals::signal(Option::None),
+    todo: [],
+    walks: 0,
+    page: Option::None,
+    copying: false,
+    picked: Option::None,
+  }
+}
 
 // origin: publish.mbt:276:5:42:42
 pub let publish_viz_settle_ms : Double = 600.0
@@ -7025,7 +7023,7 @@ let publishing_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Opt
 pub let publish_in_ms : Double = 140.0
 
 // origin: publish.mbt:678:1:52:52
-let publish_copied_shown : signals::Signal[Bool] = signals::signal(false)
+let publish_copied_shown : signals::Ref[signals::Signal[Bool]] = signals::ref_new(signals::signal(false))
 
 // origin: publish.mbt:812:1:33:33
 let publish_foot_key : String = "foot"
@@ -18777,10 +18775,14 @@ let ws_tail_gap : Double = 12.0
 pub let ws_more_icon : Double = 16.0
 
 // origin: xshare.mbt:21:1:27:27
-let xsharing : XSharing = XSharing::{
-  ticked: signals::signal([]),
-  write: signals::signal(false),
-  read: signals::signal(false),
+let xshares : signals::Ref[XSharing] = signals::ref_new(new_xsharing())
+
+fn new_xsharing() -> XSharing {
+  XSharing::{
+    ticked: signals::signal([]),
+    write: signals::signal(false),
+    read: signals::signal(false),
+  }
 }
 
 // origin: xshare.mbt:161:1:28:28
@@ -18860,6 +18862,13 @@ let init_chat_window_moved : Unit = {
 // origin: scheduling_page.pion
 // (what each window's shell holds of the workspace's policy: scheduling_page.pion's SchedState, kept apart by shell)
 let sched : signals::Ref[SchedState] = signals::ref_new(sched_state_new())
+
+let init_display_sharing : Unit = {
+  sfbase::display_kept_ref(pictures, new_publishing)
+  sfbase::display_kept_ref(publishing_src, fn() { None })
+  sfbase::display_kept_ref(publish_copied_shown, fn() { signals::signal(false) })
+  sfbase::display_kept_ref(xshares, new_xsharing)
+}
 
 let init_sched_shells : Unit = {
   sfbase::shell_kept_ref(sched, sched_state_new)

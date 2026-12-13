@@ -864,12 +864,23 @@ pub fn Slice1Router::refresh_sub_force(self : Slice1Router, id : Int64) -> Optio
     Some(s) => s
     None => return None
   }
+  self.forget_sent(sub)
+  self.force_read(sub, self.evaluate_read(id, sub.topic))
+}
+
+/// What was sent of `sub` let go of: the next it is told goes whole (`refresh_sub_force`).
+fn Slice1Router::forget_sent(self : Slice1Router, sub : ActiveSub) -> Unit {
   self.kept.forget(sub.topic)
   self.clear_active_kept_tokens(sub.topic)
   self.note_sent(sub, None)
   sub.asked = None
   sub.unseen_change = false
-  let (value, reads_chats, stamp) = self.evaluate_read(id, sub.topic)
+}
+
+/// `read` told `sub` whole, what was sent of it let go of first (`forget_sent`).
+fn Slice1Router::force_read(self : Slice1Router, sub : ActiveSub, read : (CoreEvent, Bool, Option[String])) -> Option[(Topic, CoreEvent)] {
+  let id = sub.id
+  let (value, reads_chats, stamp) = read
   if !self.current(sub) { return None }
   if reads_chats { self.chat_reads.promote(sub) }
   sub.retained_stamp = stamp

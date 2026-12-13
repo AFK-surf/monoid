@@ -1027,16 +1027,16 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
         if (d >= first) stationActiveChats += cnt;
       }
       let emittedChats = 0;
-      const orderedChats: { rc: (typeof value.chats)[number]; winOrd: number; firstSession: string }[] = [];
+      const orderedChats: { rc: (typeof value.chats)[number]; winOrd: number; firstSession: string | undefined }[] = [];
       for (const rc of value.chats) {
         let winOrd = Number.MAX_SAFE_INTEGER;
-        let firstSession = "";
+        let firstSession: string | undefined;
         for (const [d, cday] of Object.entries(rc.days)) {
           if (!byDay.has(d)) continue;
           const ord = typeof cday.ord === "number" ? cday.ord : 0;
           if (ord < winOrd) {
             winOrd = ord;
-            firstSession = typeof cday.firstSession === "string" ? cday.firstSession : "";
+            firstSession = typeof cday.firstSession === "string" ? cday.firstSession : undefined;
           }
         }
         if (winOrd !== Number.MAX_SAFE_INTEGER) orderedChats.push({ rc, winOrd, firstSession });
@@ -1050,8 +1050,8 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
           if (!at) continue;
           if (chatItem === undefined) {
             const title = rc.title || t("core-views.new_chat");
-            const winManaged = firstSession !== "" ? firstSession.startsWith(CMFT_SESSION) : rc.managed;
-            const winHome = rc.home !== "" ? rc.home : firstSession;
+            const winManaged = firstSession?.startsWith(CMFT_SESSION) ?? rc.managed;
+            const winHome = rc.home !== "" ? rc.home : firstSession ?? "";
             const sub = [place, winManaged ? "Comma for Teams" : surfaceName(rc.surface), rc.archived ? t("core-views.usage.archived") : null].filter((x) => x !== null);
             const page: J = winHome !== "" ? { station: s.address, session: winHome } : null;
             chatItem = { key: chatKey, title, sub: sub.length > 0 ? sub.join(" · ") : null, extra: { chat: page }, sum: new Sum() };
