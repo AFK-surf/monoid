@@ -2,10 +2,10 @@ import "host_connects"
 import "host_runtime"
 
 // A file's download from Telegram ends when its connect stops (`host_connects::tg_file_get`, what `telegram_download` does
-// once `getFile` answered): a loopback stand-in for the file's server takes the request and says nothing until the stop
-// is given. Then it answers with a whole file: a request the stop cuts short has returned without it, and one the stop
-// does not reach takes the file and fails the test, never waits for one. Event-driven: the stop is given once the server
-// has the request, the answer once the stop is given, and nothing waits on a clock.
+// once `getFile` answered): a loopback stand-in for the file's server takes the request and then writes nothing. It only
+// reads until the client side closes the socket (EOF), which comes once the stop is given and the request is cut short.
+// The request must return a transport error with no answer (status 0), never a file. Event-driven: the stop is given
+// once the server has the request, the server ends once the client is gone, and nothing waits on a clock.
 
 fn tg_stop_mock_read_request(w : World, fd : Int) -> Unit {
   let mut acc = ""
@@ -23,21 +23,18 @@ fn test_telegram_download_stop_e2e(w : World) -> Result[Unit, String] {
   let port = tcp_local_port(w, listener)
   let url = "http://127.0.0.1:" + port.to_string() + "/file/bot1:x/photos/a.jpg"
   let got_request : Channel[Int] = Channel::new(1)
-  let stop_given : Channel[Int] = Channel::new(1)
   let client_gone : Channel[Int] = Channel::new(1)
   let outcome : Channel[Result[Unit, String]] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
   let fd = host_runtime::subscribe(stop)
   scope(w, fn(s : Scope) -> Unit {
-    // the file's server: takes the request, answers only once the stop was given, then waits for the client to go
+    // the file's server: takes the request, writes nothing, then waits for the client to go (EOF)
     spawn(s, fn() -> Unit {
       let client = tcp_accept(w, listener)
       if client < 0 { return }
       tg_stop_mock_read_request(w, client)
       let _ = got_request.send(1)
-      let _ = stop_given.recv()
-      let _ = tcp_write(w, client, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx")
-      let _ = tcp_read(w, client, 1)
+      while tcp_read(w, client, 1) != "" {}
       tcp_close(w, client)
       let _ = client_gone.send(1)
     })
@@ -45,13 +42,13 @@ fn test_telegram_download_stop_e2e(w : World) -> Result[Unit, String] {
     spawn(s, fn() -> Unit {
       let out : Result[Unit, String] = match host_connects::tg_file_get("1:x", url, 1048576L, fd) {
         Ok(_) => Err("a stopped request gave a file")
-        Err(_) => Ok(())
+        // (the transport names no cause: a stop, a deadline and a closed socket all say "HTTP request failed", status 0, no answer)
+        Err(e) => if e.status == 0 { Ok(()) } else { Err("a stopped request got an answer: status " + e.status.to_string()) }
       }
       let _ = outcome.send(out)
     })
     let _ = got_request.recv()
     host_runtime::cancel(stop)
-    let _ = stop_given.send(1)
     let _ = client_gone.recv()
   })
   tcp_close(w, listener)
