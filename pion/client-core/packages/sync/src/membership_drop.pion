@@ -381,7 +381,7 @@ pub fn merge_host_pending_purges(
     }
     _ => ()
   }
-  if account_sub.length() > 0 && purges.keys().length() > 0 {
+  if account_sub.length() > 0 && purges.length() > 0 {
     out_fields.push((account_sub, encode_account_purges_obj(purges)))
   }
   base_codec::json_obj(out_fields)
@@ -391,7 +391,7 @@ fn encode_meta_pending_purge_entries_doc(
   account_sub : String,
   purges : Map[String, PendingPurgeEntry],
 ) -> base_codec::Json {
-  if account_sub.length() == 0 || purges.keys().length() == 0 {
+  if account_sub.length() == 0 || purges.length() == 0 {
     return base_codec::json_obj([])
   }
   base_codec::json_obj([(account_sub, encode_account_purge_entries_obj(purges))])

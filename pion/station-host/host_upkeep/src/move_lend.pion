@@ -239,7 +239,7 @@ fn omitted_third_station_account_needs(
 /// Remove dangling `accounts <id>` needs from chat items when `account_items` omitted a third-station
 /// login borrowed by both stations (`station/src/move/scheduler.ts:342-350`).
 fn prune_dangling_account_needs(chats : Array[base_codec::Json], omitted : Map[String, Bool]) -> Array[base_codec::Json] {
-  if omitted.keys().length() == 0 { return chats }
+  if omitted.length() == 0 { return chats }
   let out : Array[base_codec::Json] = []
   for chat in chats {
     let needs = match jget(chat, "needs") { Arr(xs) => xs; _ => [] }

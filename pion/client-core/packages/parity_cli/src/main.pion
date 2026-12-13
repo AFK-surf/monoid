@@ -649,7 +649,7 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
         access_expires: exp,
       })
     }
-    let sess_opt : Option[Map[String, String]] = if sessions.keys().length() > 0 { Some(sessions) } else { None }
+    let sess_opt : Option[Map[String, String]] = if sessions.length() > 0 { Some(sessions) } else { None }
     return ok_resp(sync::serialize_stored_accounts(list, sessions=sess_opt))
   }
   if op == "membership.generateUlid" {

@@ -893,7 +893,7 @@ fn ClientCore::with_chats_moves(self : ClientCore, v : base_codec::Json, ws : St
       moves.set(station, moving)
     }
   }
-  if moves.keys().length() == 0 {
+  if moves.length() == 0 {
     return v
   }
   let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
