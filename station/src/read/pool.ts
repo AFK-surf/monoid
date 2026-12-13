@@ -71,7 +71,7 @@ export type CloudBack = {
 const SLOW_MS = 2_000;
 
 /// `held`: the read it is answering, if any.
-type Slot = { worker: ReaderLike; held: Asked | null; idle?: () => void; retiring?: boolean; catalogVersion: number; engine?: TelemetryEngine; spawnedAt?: number };
+type Slot = { worker: ReaderLike; held: Asked | null; idle?: () => void; retiring?: boolean; catalogVersion: number; engine?: TelemetryEngine; spawnedAt?: number; ready?: boolean; slowUs?: number };
 
 /// A read in line or being answered: when it was asked and when a reader took it, and the reader it is best read in (a
 /// session's history, where its reading stands in memory).
@@ -84,10 +84,45 @@ type Asked = {
   background: boolean;
   at: number;
   took: number;
+  givenMono?: number;
+  giveToPostMs?: number;
+  giveToReadyMs?: number;
   onTag?: (tag: string) => void;
   resolve: (text: Text) => void;
   reject: (error: Error) => void;
 };
+
+// Durations are nested intervals on two different clocks. Only the --data handshake declares
+// that a well-formed answer with no timing ended below the threshold.
+const DATA_SLOW_US = 200_000;
+function wholeDuration(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+const answerFields = new Set(["id", "body", "status", "error", "errorCode", "etag", "prepareUpJobs",
+  "prepareWorkspaceUpJobs", "sql", "readerUs", "readerCpuUs", "attachUs"]);
+function readerTimes(answer: Answer, slowUs: number | undefined, elapsedMs: number) {
+  if (slowUs !== DATA_SLOW_US) return {};
+  const success = Buffer.isBuffer(answer.body) && answer.text === undefined && answer.error === undefined &&
+    answer.status === undefined && answer.errorCode === undefined &&
+    (answer.etag === undefined || typeof answer.etag === "string") &&
+    (answer.prepareUpJobs === undefined || typeof answer.prepareUpJobs === "string") &&
+    (answer.prepareWorkspaceUpJobs === undefined || answer.prepareWorkspaceUpJobs === true);
+  const failure = answer.body === undefined && answer.text === undefined && typeof answer.error === "string" &&
+    typeof answer.status === "number" && Number.isInteger(answer.status) && answer.status >= 400 && answer.status <= 599 &&
+    answer.etag === undefined && answer.prepareUpJobs === undefined && answer.prepareWorkspaceUpJobs === undefined &&
+    (answer.errorCode === undefined || validCode(answer.errorCode));
+  if ((!success && !failure) || Object.keys(answer).some(key => !answerFields.has(key)) ||
+      (answer.sql !== undefined && typeof answer.sql !== "string")) return {};
+  if (!("readerUs" in answer) && !("readerCpuUs" in answer) && !("attachUs" in answer)) {
+    return answer.sql === undefined ? { readerUnderUs: slowUs } : {};
+  }
+  const { readerUs, readerCpuUs, attachUs } = answer;
+  // Allow one millisecond for differences in the clocks' resolution.
+  if (!wholeDuration(readerUs) || readerUs < slowUs || readerUs > elapsedMs * 1000 + 1000 ||
+      ("attachUs" in answer && (!wholeDuration(attachUs) || attachUs > readerUs))) return {};
+  return { readerUs, ...(wholeDuration(readerCpuUs) && readerCpuUs <= readerUs + 1000 ? { readerCpuUs } : {}), ...(attachUs !== undefined ? { attachUs } : {}) };
+}
 
 /// A read's answer: its text, or its bytes as the reader gave them (never decoded where they are only passed on:
 /// `readBytes`).
@@ -427,7 +462,15 @@ export class Readers {
         const ms = wall.now() - (slot.spawnedAt ?? begun);
         const engine = slotEngine();
         const ready = answer.ready !== null && typeof answer.ready === "object" ? (answer.ready as Record<string, unknown>) : null;
-        if (ms >= 1_000) log.warn("readers", "a reader started slowly", { ...(engine !== null ? { engine } : {}), mode: "data", ms, line: line === this.asked ? "asked" : line === this.pages ? "pages" : line === this.tail ? "tail" : line === this.places ? "places" : line === this.log ? "log" : line === this.moved ? "moved" : "told", ...(ready ?? {}) });
+        const loadedMs = ready?.loadedMs, openedMs = ready?.openedMs;
+        if (slot.ready) slot.slowUs = undefined;
+        if (!slot.retiring && !slot.ready) {
+          slot.ready = true;
+          if (Object.keys(answer).length === 1 && !Array.isArray(ready) && wholeDuration(loadedMs) &&
+              wholeDuration(openedMs) && ready?.slowUs === DATA_SLOW_US) slot.slowUs = DATA_SLOW_US;
+          if (slot.held?.givenMono !== undefined) slot.held.giveToReadyMs = wall.mono() - slot.held.givenMono;
+        }
+        if (ms >= 1_000) log.warn("readers", "a reader started slowly", { ...(engine !== null ? { engine } : {}), mode: "data", ms, line: line === this.asked ? "asked" : line === this.pages ? "pages" : line === this.tail ? "tail" : line === this.places ? "places" : line === this.log ? "log" : line === this.moved ? "moved" : "told", ...(wholeDuration(loadedMs) ? { loadedMs } : {}), ...(wholeDuration(openedMs) ? { openedMs } : {}) });
         return;
       }
       // An abandoned read may finish while its reader is being stopped. Do not give that reader another read until it exits.
@@ -435,6 +478,7 @@ export class Readers {
       const asked = slot.held;
       slot.held = null;
       if (asked !== null && asked.ask.id === answer.id) {
+        const callbackMono = wall.mono();
         const now = wall.now();
         const execMs = now - asked.took;
         const engine = slotEngine();
@@ -445,7 +489,16 @@ export class Readers {
         // tag `background: true` so telemetry tells sweeps apart from foreground reads.
         const slow = asked.background ? execMs > SLOW_MS : now - asked.at > SLOW_MS;
         const changedList = asked.ask.op === "changed" && asked.ask.args !== null && typeof asked.ask.args === "object" && typeof (asked.ask.args as { op?: unknown }).op === "string" ? (asked.ask.args as { op: string }).op : null;
-        if (slow) log.warn("readers", "a read went slowly", { ...(engine !== null ? { engine } : {}), mode: "data", op: asked.ask.op, ...(changedList !== null ? { list: changedList } : {}), ...(asked.session !== null ? { session: asked.session, home: asked.home === slot } : {}), ...(asked.background ? { background: true } : {}), told: line.told, waitedMs: asked.took - asked.at, ms: execMs, ...(typeof answer.sql === "string" && answer.sql !== "" ? { sql: answer.sql } : {}) });
+        if (slow) {
+          const giveToAnswerMs = callbackMono - asked.givenMono!;
+          log.warn("readers", "a read went slowly", { ...(engine !== null ? { engine } : {}), mode: "data", op: asked.ask.op, ...(changedList !== null ? { list: changedList } : {}), ...(asked.session !== null ? { session: asked.session, home: asked.home === slot } : {}), ...(asked.background ? { background: true } : {}), told: line.told,
+            waitedMs: asked.took - asked.at, ms: execMs,
+            giveToAnswerMs, ...(asked.giveToPostMs !== undefined ? { giveToPostMs: asked.giveToPostMs } : {}),
+            ...(asked.giveToReadyMs !== undefined ? { giveToReadyMs: asked.giveToReadyMs } : {}),
+            ...readerTimes(answer, slot.slowUs, giveToAnswerMs),
+            ...(typeof answer.sql === "string" && answer.sql !== "" ? { sql: answer.sql } : {}),
+          });
+        }
         // A background read rests its line as long as it took before the next: one after another, a history brought on
         // read 40 MB of a transcript in 10 s on a station short of memory (2026-11-03), every write and read waiting on the
         // disk meanwhile.
@@ -1169,6 +1222,7 @@ export class Readers {
     slot.idle = undefined;
     slot.held = asked;
     asked.took = wall.now();
+    asked.givenMono = wall.mono();
     if (asked.session !== null) {
       // Where its reading will stand.
       this.homes.delete(asked.session);
@@ -1188,6 +1242,8 @@ export class Readers {
     }
     this.onGive?.(asked.ask);
     slot.worker.postMessage(asked.ask);
+    // A synchronous reference reader may already have answered and been given the next ask.
+    if (slot.held === asked) asked.giveToPostMs = wall.mono() - asked.givenMono;
   }
 
   /// Told each ask as it goes to a reader, for a test's scale gate alone (test/scale-reads.test.ts: what crosses to the
