@@ -11,7 +11,9 @@ import "store"
 
 // data.ts HEARD_FLUSH_MS. A shorter account deadline takes precedence.
 let HEARD_FLUSH_MS : Int = 5000
-let MIRROR_FLUSH_MS : Int = 250
+// A station's mirror writes share one commit at most this late: as `TRANSCRIPT_FLUSH_MS`, under `HEARD_FLUSH_MS` and the
+// shell's `DB_WAIT`. A local outbox entry reconciled, `Burst::in_tx`, a stop and the app hidden commit at once.
+let MIRROR_FLUSH_MS : Int = 2000
 
 struct MirrorSoon {
   mut commit_timer : Option[(() -> Unit) -> (() -> Unit)]

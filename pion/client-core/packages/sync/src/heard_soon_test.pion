@@ -107,13 +107,13 @@ test "heard: thread data and position commit or roll back together" {
   let start = sh.ran.length()
   heard_event(ev, 1, "thread", "{\"id\":7,\"entries\":[{\"n\":1,\"kind\":\"msg\",\"text\":\"first\"}]}")
   heard_check(heard_count(sh, start, "COMMIT") == 0 && heard_count(sh, start, "BEGIN IMMEDIATE") == 1, "deferred in one shared transaction")
-  heard_elapsed(core, 250)
+  heard_elapsed(core, 2000)
   heard_check(heard_count(sh, start, "COMMIT") == 1 && heard_count(sh, start, "BEGIN IMMEDIATE") == 1, "just one transaction")
-  heard_check(heard_reopen(sh, "heard-thread") == Some("af.1"), "position committed at 250ms")
+  heard_check(heard_reopen(sh, "heard-thread") == Some("af.1"), "position committed at 2000ms")
   sh.fail_commits = 1
   let next = wire::Event::{ id: Some("af.2"), name: "thread", data: "{\"id\":7,\"entries\":[{\"n\":2,\"kind\":\"msg\",\"text\":\"second\"}]}" }
   heard_check(ev.apply_sse_batch([next]) is sql::SqlResult::Ok(_), "buffered before deferred commit")
-  heard_elapsed(core, 250)
+  heard_elapsed(core, 2000)
   heard_check(store::history_entry_numbers(core.db, OR_ST, 7) == [1], "second entry rolled back")
   heard_check(ev.last_event_id == Some("af.1") && ev.cursor.since() == Some("af.1"), "stream position restored")
   heard_check(heard_reopen(sh, "heard-thread") == Some("af.1"), "durable position restored")

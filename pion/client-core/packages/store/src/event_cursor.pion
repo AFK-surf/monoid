@@ -206,19 +206,21 @@ pub fn heard_read(db : sql::Sql, workspace : String, address : String) -> Option
   }
 }
 
-fn heard_params(workspace : String, address : String, id : String) -> Array[base_codec::Json] {
-  [
-    base_codec::json_str(workspace),
-    base_codec::json_str(heard_pref_key(address)),
-    base_codec::json_str(base_codec::json_stringify(base_codec::json_str(id))),
-  ]
-}
-
 /// Write the position with the records that its events changed.
+/// A `heard:` key is neither a vault, lock nor usual-choice key, so the preference row cache and those keys' logical
+/// generations are kept across the write as `put_workspace_pref` keeps them (a later rollback drops all of them).
 pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, id : String) -> sql::SqlResult[Unit] {
-  match b.run(sql_pref_put(), params=heard_params(workspace, address, id)) {
+  let before_gen = b.db.table_generation("workspace_pref")
+  let key = heard_pref_key(address)
+  let raw = base_codec::json_stringify(base_codec::json_str(id))
+  match b.run(sql_pref_put(), params=[base_codec::json_str(workspace), base_codec::json_str(key), base_codec::json_str(raw)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(_) => {
+      logical_pref_cache_preserved(b.db, "vault_pref_gen", before_gen)
+      logical_pref_cache_preserved(b.db, "choice_usual_pref_gen", before_gen)
+      row_cache_on_workspace_pref_write(b.db, before_gen, workspace, key, Some(raw))
+      sql::SqlResult::Ok(())
+    }
   }
 }
 
@@ -227,10 +229,12 @@ pub fn heard_put_soon(
   db : sql::Sql, workspace : String, address : String, id : String, schedule : (() -> Unit) -> (() -> Unit),
   deadline_ms : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
-  match db.run_soon(sql_pref_put(), heard_params(workspace, address, id), schedule, deadline_ms=deadline_ms) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  if db.is_read_only() || db.is_closed() {
+    return sql::SqlResult::Ok(())
   }
+  db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    heard_put_in_burst(b, workspace, address, id)
+  }, deadline_ms=deadline_ms)
 }
 
 /// Station `address`'s cursor written down alone (a reading done, a list paid): its own transaction.
