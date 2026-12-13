@@ -404,7 +404,7 @@ let context_menus : signals::Ref[signals::Signal[Array[Int]]] = signals::ref_new
 let context_now : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
 
 // origin: context_menu.mbt:71:1:43:43
-let context_said : signals::Signal[Int] = signals::signal(0)
+let context_said : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
 
 // origin: context_menu.mbt:76:1:43:62
 let context_menus_gone : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
@@ -413,7 +413,7 @@ let context_menus_gone : collections::OrderedMap[Int, Bool] = collections::order
 let context_count : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: context_menu.mbt:85:1:49:49
-let context_copying : signals::Signal[String] = signals::signal("")
+let context_copying : signals::Ref[signals::Signal[String]] = signals::ref_new(signals::signal(""))
 
 // origin: context_menu.mbt:450:1:31:31
 let context_menu_w : Double = 180.0

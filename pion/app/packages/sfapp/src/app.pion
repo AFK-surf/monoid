@@ -1488,7 +1488,7 @@ fn lone_closed(q : view::View) -> Unit {
 fn lone_chat_escape(root : view::View, wid : Int) -> Bool {
   guard wid > 0 && ui::current_window_id() == wid && sfbase::window_here_page(wid) is Some(.Chat(r)) else { return false }
   guard ui::window_tree_of(wid) is Some(tree) && tree.modal_top() is None else { return false }
-  if sf::presenting() || sf::menu_open_key() != "" || sfbase::preview_open() || ui::picked_now() is Some(_) { return false }
+  if sf::presenting() || sf::menu_open_key() != "" || sfbase::preview_open() || sfpages::publish_open() || sfbase::viz_full_open() || ui::picked_now() is Some(_) { return false }
   if collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) && w.field.focused() && w.field.composing() {
     return false
   }
@@ -1559,6 +1559,11 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")
     |> ignore
+    if sfbase::window_here_page(wid) is Some(.Chat(_)) {
+      sfpages::publish_layer_node(root, src)
+      sfbase::viz_full_layer_node(root, src)
+      wide_viewer(root, src)
+    }
     sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
     sfdesk::context_menu_node(root)
     ui::field_menu_bar(root) |> ignore

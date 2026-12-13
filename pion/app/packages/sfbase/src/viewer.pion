@@ -793,6 +793,23 @@ pub fn preview_rest() -> Double {
 }
 
 ///|
+/// A file mentioned by name is checked before it opens. Only the latest choice on the originating page still
+/// counts. The navigation stack may change independently underneath a standalone chat.
+pub fn peek_for_preview(src : Source, params : codec::Json, f : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  preview_choice.v += 1
+  let choice = preview_choice.v
+  let owner = preview_display()
+  let page = fn() { if chat_display() { window_here_page(owner.id) } else { Some(app.nav.top()) } }
+  let from = page()
+  let checked = owner.answer(fn(answer : Result[codec::Json, codec::Json]) {
+    guard choice == preview_choice.v && from is Some(_) && page() == from && viewer.untracked() is None else { return }
+    // Errors are toasts belonging to the window too.
+    if chat_display() { ui::as_window(owner.id, fn() { f(answer) }) } else { f(answer) }
+  })
+  register_preview(fn() { (src.call)("file.peek", params, checked) })
+}
+
+///|
 /// Opens `a` of the chat on `station` (kept by the session `key`); `steps`: what an image steps through; `named`: a
 /// file a message names by its path (`a.path`), not one sent with it. Where the shell has a side panel for the page in
 /// view (Shell's `beside`), a tab there, whatever it is (a picture stepping through its chat's there, marked there; a
@@ -803,6 +820,7 @@ pub fn preview_rest() -> Double {
 /// viewer, what the tabs beside the page play paused; `start`: where a film or a song starts there (ms), else where it
 /// was left.
 pub fn open_preview(station : String, key : String, a : Attachment, drive? : Option[DriveFile], steps? : Stepping, named? : Bool, at? : String, beside? : Bool, full? : Bool, start? : Double, return_to_viewer? : Bool) -> Unit {
+  preview_choice.v += 1
   let drive = match drive { Some(x) => x, None => Option::None }
   let steps = match steps { Some(x) => x, None => .NoSteps }
   let named = match named { Some(x) => x, None => false }
@@ -818,7 +836,7 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
     (None, Some(_)) => false
     (None, None) => pressed_full
   }
-  let beside = beside.unwrap_or(true)
+  let beside = !chat_display() && beside.unwrap_or(true)
   if beside && opens_beside(a.path, a.name) && !(pressed_full && opens_in_viewer(a)) {
     let tab = view_tab_key(station, key, a, drive, named)
     tab_facts_said(tab, a)
@@ -862,7 +880,7 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   } else {
     close_now()
   }
-  tab_players_pause()
+  if !chat_display() { tab_players_pause() }
   pv_strip.leaving = Option::None
   let v = new_viewer(station, key, a, drive, steps, named=named, at=at)
   // (from its start too, where that is where it was asked from: a tab's 全屏 at 0:00)
@@ -1286,6 +1304,15 @@ fn PreviewOut::rest_at(self : PreviewOut, now : Double, frame : Int) -> Double {
 /// What moves, as Ctx::moving is told it (Moving).
 fn PreviewOut::as_moving(self : PreviewOut) -> ui::Moving {
   ui::Moving::new(fn(now, frame) { self.rest_at(now, frame) })
+}
+
+///|
+/// The display itself is going away. Its neighbours will never be reused by another step in the strip.
+fn release_preview() -> Unit {
+  close_now()
+  let near = pv_strip.near.values()
+  pv_strip.near.clear()
+  for v in near { v.let_go() }
 }
 
 ///|
@@ -3248,10 +3275,11 @@ fn preview_shown(key : String, but? : Viewer) -> Bool {
   }
   any_live_shell(fn() {
     shows(viewer.untracked()) ||
+    shows(pv_under.untracked()) ||
     shows(pv_leaving.untracked()) ||
     collections::ordered_map_values_iter(pv_strip.near).any(fn(n) { shows(Some(n)) }) ||
     collections::opt_map(pv_strip.leaving, fn(l) { l.picture == key }).unwrap_or(false)
-  })
+  }, include_chats=true)
 }
 
 ///|
