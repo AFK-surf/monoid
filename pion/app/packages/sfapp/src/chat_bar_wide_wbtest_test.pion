@@ -1816,9 +1816,14 @@ test "大屏, 中屏: under the bar a soft scroll edge, as tall as it and 16 mor
                 let bands = collections::arr_filter(t.drawn_instances(), fn(a) {
                   (a[0] - ex).abs() < 0.5 && (a[1] - ey).abs() < 0.5 && (a[2] - ew).abs() < 0.5 && (a[3] - eh).abs() < 0.5
                 })
+                let own_keys = ui::window_keys_own_now()
                 if collections::arr_iter(bands).any(fn(a) { a[5] == 5.0 || a[5] == 6.0 }) ||
                 !collections::arr_iter(bands).any(fn(a) {
-                  a[5] == 0.0 && a[55] < 0.0 && title_band_alpha(a, y + h) >= 0.9 && title_band_alpha(a, ey + eh) == 0.0
+                  let keys_ok = !own_keys || (
+                    title_band_alpha(a, ey + bar_h - sf::window_keys_bar_below()) >= 0.9 &&
+                    (scale != 1.0 || (-a[55] - sf::title_fade_length(sf::window_keys_bar_below(), 16.0)).abs() < 0.01)
+                  )
+                  a[5] == 0.0 && a[55] < 0.0 && title_band_alpha(a, y + h) >= 0.9 && title_band_alpha(a, ey + eh) == 0.0 && keys_ok
                 }) {
                   panic("wide chat title has no smooth opaque ground over the messages")
                 }

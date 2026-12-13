@@ -176,7 +176,7 @@ test "composer over messages: clicking inside its field clears a previous messag
 fn composer_cover_backdrop(t : ui::Tester) -> Array[Array[Double]] {
   let (gx, gy, gw, gh) = composer_cover_glass_box(t)
   collections::arr_filter(t.drawn_instances(), fn(a) {
-    a[5] == 0.0 && a[53] < 0.0 && a[0] <= gx && a[2] >= gw &&
+    a[5] == 0.0 && a[53] != 0.0 && a[0] <= gx && a[2] >= gw &&
     a[1] < gy && a[1] + a[3] > gy + gh / 2.0
   })
 }
@@ -185,7 +185,7 @@ fn composer_cover_backdrop(t : ui::Tester) -> Array[Array[Double]] {
 fn composer_cover_visible_fade(t : ui::Tester) -> Array[Array[Double]] {
   let (gx, gy, gw, gh) = composer_cover_glass_box(t)
   collections::arr_filter(t.drawn_instances(), fn(a) {
-    a[5] == 0.0 && a[53] < 0.0 && a[0] <= gx && a[2] >= gw &&
+    a[5] == 0.0 && a[53] != 0.0 && a[0] <= gx && a[2] >= gw &&
     a[1] < gy + gh
   })
 }

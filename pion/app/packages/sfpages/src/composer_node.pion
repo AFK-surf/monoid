@@ -661,7 +661,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
 ///|
 /// What the chat holds fades out behind the expanded composer, so a picture or a busy message passing under its glass
 /// does not drown what is being written: the page's own ground, starting clear `composer_backdrop_over` above the
-/// composer's drawn top edge and fading linearly over `composer_backdrop_fade` to nearly solid behind its glass and
+/// composer's drawn top edge and fading smoothly over `composer_backdrop_fade` to nearly solid behind its glass and
 /// seam. With keyboard and mouse it appears only while expanded (`morph == 1`), sliding up from below the foot as it
 /// expands and sliding back below the viewport when collapsed to a single-line capsule; with a soft keyboard it comes
 /// and goes with the keyboard.
