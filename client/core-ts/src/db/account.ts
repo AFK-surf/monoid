@@ -223,6 +223,10 @@ export class AccountDb {
       const opening = fresh ? new CreatingAccount(sql) : sql;
       this.readOnly = !timed("migrate", () => migrate(opening));
 
+        forgetRevisions: (station, thread) => {
+          this.dropStationDoc(station, `memory\nattachmentRevision/${thread}`, null);
+          this.dropStationDoc(station, `memory\nattachmentPending/${thread}`, null);
+        },
       const env = {
         get sql() {
           return using();
@@ -1285,12 +1289,33 @@ export class AccountDb {
 
   /// Whether a station's list has been read (else it is not known: undefined, not empty).
   listed(station: string, list: ListKind, withPart = false): boolean {
+    return this.#hasList(station, list, withPart);
+  }
+
+  #hasList(station: string, list: ListKind | "attachmentRevisions", withPart = false): boolean {
     const key = K("listed", station, list);
     if (this.#cache.has(key)) return this.#cache.get(key) === true;
     const joined = withPart && list === "chats" ? this.#docs.chatListWithPart(station) : undefined;
     const known = joined ?? this.sql.all("SELECT 1 FROM list WHERE station = ? AND list = ?", [station, list]).length > 0;
     this.#cache.set(key, known);
     return known;
+  }
+
+  /// A core that kept a cursor before it knew about attachment revisions could already
+  /// have acknowledged a correction. Only a station with cached messages needs a check.
+  needsAttachmentCheck(station: string): boolean {
+    return this.listed(station, "threads") && !this.#hasList(station, "attachmentRevisions") &&
+      (this.sql.all("SELECT 1 FROM entry WHERE station = ? LIMIT 1", [station]).length > 0 ||
+       this.sql.all("SELECT 1 FROM letter WHERE station = ? LIMIT 1", [station]).length > 0);
+  }
+
+  /// Keep this with the list's pending revisions, without announcing a new list to views.
+  checkedAttachments(station: string): void {
+    if (this.#lost.has(null) || this.#lost.has(station) || this.#hasList(station, "attachmentRevisions")) return;
+    this.#write(() => {
+      this.#run("INSERT INTO list (station, list) VALUES (?, 'attachmentRevisions')", [station]);
+      this.#cache.set(K("listed", station, "attachmentRevisions"), true);
+    });
   }
 
   /// How often a station's sidebar rows changed (what a change made here waits on: views/local.ts).
@@ -1571,7 +1596,11 @@ export class AccountDb {
   logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined { return this.#logs.logSpanKept(table, station, id); }
   entryPresent(station: string, id: string, from: number, to: number): boolean { return this.#logs.entryPresent(station, id, from, to); }
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number { return this.#logs.logCount(table, station, id, from, to); }
-  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void { this.#logs.putLog(table, station, id, items, cutAfter, keep); }
+  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false, replaced?: (n: number) => void): void { this.#logs.putLog(table, station, id, items, cutAfter, keep, false, replaced); }
+  rewriteOf(table: string, station: string, id: string): number { return this.#logs.rewriteOf(table, station, id); }
+  reviseHeld(table: "entry" | "letter", station: string, id: string, items: [number, J][]): void {
+    this.#logs.putLog(table, station, id, items, null, false, true);
+  }
   /// As `putLog`, its commit waiting up to `ms` (`soon`).
   putLogSoon(ms: number, table: LogTable, station: string, id: string, items: [number, J][]): void { this.soon(ms, () => this.#logs.putLog(table, station, id, items, null)); }
   discardTranscriptFrom(ms: number, station: string, id: string, start: number): void {

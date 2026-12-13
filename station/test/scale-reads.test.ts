@@ -25,6 +25,7 @@ import { type Run, type Sums, dropOneFails, held, judge, pagesOver, said, wouldB
 import { wall } from "../src/ops/fibers.ts";
 import type { Ask } from "../src/read/mb-reader.ts";
 import { ARGS_ONLY, READ_OPS, Readers } from "../src/read/pool.ts";
+import { Store } from "../src/store/store.ts";
 import { SERVED_ROUTES } from "../src/mesh/served.ts";
 import { fixtureOf } from "./scale-fixture-file.ts";
 import { DAYS, SCALE_WS, SIZES, T0, type ScaleSize } from "./scale-fixture.ts";
@@ -356,6 +357,48 @@ test("every read the reader answers is measured, or said why not", () => {
   const measuredOps = new Set(asks(SIZES.one, 1).map(([, op]) => op));
   assert.deepEqual(READ_OPS.filter((op) => !measuredOps.has(op) && NOT_MEASURED[op] === undefined), [], "reads neither measured nor in NOT_MEASURED");
   assert.deepEqual(Object.keys(NOT_MEASURED).filter((op) => measuredOps.has(op) || (!READ_OPS.includes(op) && op !== "checkpoint")), [], "NOT_MEASURED names a read measured, or none the reader answers");
+});
+
+// Scale the number of corrections on the same thread. Asking near the end must seek
+// directly into each log even when nearly the entire revision range precedes the cursor.
+test("revised entries and letters seek past earlier corrections", async () => {
+  const measure = async (count: number) => {
+    const data = mkdtempSync(join(tmpdir(), "scale-corrections-"));
+    dirs.push(data);
+    const store = Store.open(join(data, "stillfail.db"));
+    try {
+      store.db.exec(`
+        INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1);
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<${count})
+          INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,i,'message','person','pat@example.com','test',i FROM seq;
+        INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter)
+          SELECT thread,n,n,author_kind,author,text,at,'{}' FROM entries;
+        UPDATE entries SET attachments='[]';
+        UPDATE letters SET attachments='[]';
+      `);
+    } finally { store.close(); }
+    const readers = new Readers(data, 1);
+    const runs: Record<string, Run & { pages: number }> = {};
+    try {
+      for (const [op, through] of [["entries", count], ["letters", count * 2]] as const) {
+        const args = { thread: 1, params: { revisedAfter: String(through - 8), limit: "8" }, viewer };
+        await readers.read(op, args, "en");
+        await readers.meterAll({ take: true, cold: true });
+        const page = JSON.parse(await readers.read(op, args, "en"));
+        const { sql, pages } = summed(await readers.meterAll({ take: true }), new Map(), op);
+        assert.equal(page.revisedThrough, through);
+        assert.equal(page[op].length, 8);
+        runs[op] = { sql, pages, out: page[op].length };
+      }
+    } finally { readers.close(); }
+    return runs;
+  };
+  const one = await measure(SIZES.one.chats);
+  const big = await measure(BIG.chats);
+  for (const op of ["entries", "letters"]) {
+    assert.deepEqual(judge(op, "corrections", one[op]!, big[op]!), []);
+    assert.equal(pagesOver(op, "corrections", one[op]!, big[op]!), null);
+  }
 });
 
 test("what each read runs and touches follows what it answers, not how large the station is", async () => {

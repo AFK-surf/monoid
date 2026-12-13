@@ -8,6 +8,57 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
+test "shared upload revisions follow the transfer transaction at the original message numbers" {
+  let dir = lw_temp_dir("revisions")
+  let db = cold_ok(sql_db::Db::create(dir+"/stillfail.db"),"open")
+  let _ = cold_ok(station_store::init_schema(db),"schema")
+  cold_ok(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','shared',1)"),"thread")
+  let source = lw_mk_room(dir,"a")
+  for pair in [("a",source),("b",lw_mk_room(dir,"b"))] {
+    let (key,room) = pair
+    lw_insert_session(db,key,"claude",room,room,"id-"+key)
+    let _ = cold_ok(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'ember',1)",[base_codec::json_str(key)]),"join")
+  }
+  cold_ok(db.exec("UPDATE sessions SET ws='home'"),"workspace")
+  let from = session_uploads_dir(dir,"a",source)+"/pic.png"
+  let _ = cold_ok(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at,attachments) VALUES(1,1,'message','agent','a','pic',1,json_array(json_object('path',?1)))",[base_codec::json_str(from)]),"entry")
+  cold_ok(db.exec("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) SELECT thread,7,'1',author_kind,author,text,at,'{}',attachments FROM entries"),"letter")
+  let plan = cold_ok(visit_shared(db,dir,"a","home",None),"plan")
+  debug_assert(plan.transfers.length()==1 && plan.transfers[0].to!=from,"one new path")
+  let check = fn(path : String, changed : Bool) -> Unit {
+    for pair in [("entries",1L),("letters",7L)] {
+      let (table,n) = pair
+      let row = match db.first("SELECT json_extract(attachments,'$[0].path') AS path FROM "+table+" WHERE thread=1 AND n=?",[sql_db::int64_to_json(n)]) {
+        Ok(Some(r)) => r
+        _ => panic("missing message")
+      }
+      debug_assert(text_column(row,"path")==path,"path at original n")
+    }
+    let rows = cold_ok(db.all("SELECT letter,n,rev FROM attachment_changes WHERE thread=1 ORDER BY rev",[]),"attachment revisions")
+    debug_assert(rows.length()==(if changed { 2 } else { 0 }),"both revisions")
+    if changed {
+      for pair in [(0,1L),(1,7L)] {
+        let (i,n) = pair
+        let row = rows[i]
+        debug_assert(station_store::json_i64(sql_db::row_val(row,"letter"))==Some(i.to_int64()) &&
+          station_store::json_i64(sql_db::row_val(row,"n"))==Some(n) &&
+          station_store::json_i64(sql_db::row_val(row,"rev"))==Some(i.to_int64()+1L),"original number and new revision")
+      }
+    }
+  }
+  for rollback in [true,false] {
+    let result = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+      let _ = visit_shared(t,dir,"a","home",Some(plan))?
+      check(plan.transfers[0].to,true)
+      if rollback { Err(sql_db::sql_error(1,"undo")) } else { Ok(()) }
+    })
+    debug_assert(result.is_err()==rollback,"transaction")
+    check(if rollback { from } else { plan.transfers[0].to },!rollback)
+  }
+  db.close()
+  lw_rm(dir)
+}
+
 test "shared uploads follow surviving members without changing the writer" {
   for external in [false,true] {
     let dir = lw_temp_dir("shared")

@@ -27,7 +27,7 @@ after(() => {
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("view-work [1] 3-scale 48/48 causes stay O(1)-in-held on ranked search and emit verified frames", { timeout: 180_000 }, async () => {
+test("view-work [1] 3-scale 49/49 causes stay O(1)-in-held on ranked search and emit verified frames", { timeout: 180_000 }, async () => {
   await runViewWork3Scale(bin);
 });
 

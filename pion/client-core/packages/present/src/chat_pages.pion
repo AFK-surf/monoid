@@ -55,9 +55,12 @@ pub fn public_entry(e : base_codec::Json) -> base_codec::Json {
   let mut out = files
   let mut changed = false
   for i in 0..<files.length() {
-    if cj_get(files[i], "inlinePreview").is_none() { continue }
+    let source = cj_get(files[i], "inlinePreview").is_some()
+    let version = cj_get(files[i], "pv").is_some()
+    if !source && !version { continue }
     if !changed { out = files.copy(); changed = true }
-    out[i] = cj_without(files[i], "inlinePreview")
+    if source { out[i] = cj_without(out[i], "inlinePreview") }
+    if version { out[i] = cj_without(out[i], "pv") }
   }
   if changed { cj_with(e, "attachments", base_codec::json_arr(out)) } else { e }
 }

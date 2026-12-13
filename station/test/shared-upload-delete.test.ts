@@ -422,6 +422,35 @@ function pairedRooms(r: Rig, authorWs: string | null, survivorWs: string | null)
   return { a, b, from, path, roomA, roomB, thread };
 }
 
+test("shared upload revisions follow the transfer transaction at the original message numbers", async t => {
+  const r = new Rig();
+  t.after(() => r.close());
+  const { a, from, path, thread } = pairedRooms(r, null, null);
+  const { db } = r.store;
+  db.prepare(`INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments)
+    SELECT thread,7,ts,author_kind,author,text,at,'{}',attachments FROM entries WHERE thread=? AND ts='1'`).run(thread);
+  const revisions = () => db.prepare("SELECT letter,n,rev FROM attachment_changes WHERE thread=? ORDER BY rev")
+    .all(thread).map(row => [row.letter, row.n, row.rev]);
+  const letter = () => db.prepare("SELECT json_extract(attachments,'$[0].path') AS path FROM letters WHERE thread=? AND n=7").get(thread)?.path;
+  await withPreparedUploads(r.store, r.dir, a, null, (transfers, apply) => {
+    const to = transfers[0]!.to;
+    assert.notEqual(to, from);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      apply();
+      assert.deepEqual([path(), letter()], [to, to]);
+      assert.deepEqual(revisions(), [[0, 1, 1], [1, 7, 2]]);
+    } finally {
+      db.exec("ROLLBACK");
+    }
+    assert.deepEqual([path(), letter()], [from, from]);
+    assert.deepEqual(revisions(), []);
+    r.store.deleteSession(a, true, undefined, undefined, transfers, apply);
+    assert.deepEqual([path(), letter()], [to, to]);
+    assert.deepEqual(revisions(), [[0, 1, 1], [1, 7, 2]]);
+  });
+});
+
 for (const [authorWs, survivorWs] of [["home", null], [null, "home"]] as const) {
   test(`the shared picture follows a survivor in the home workspace (${authorWs ?? "implicit"} author)`, async t => {
     const r = new Rig({ workspaces: ["home", "other"] });

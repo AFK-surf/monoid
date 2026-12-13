@@ -253,12 +253,14 @@ fn ClientCore::silent_older_step(self : ClientCore, st : String, th : Int, slot 
     }
     _ => { release(); return }
   }
+  let cut = self.revision_cut(st)
   let sent = self.station_get_k(st, entries_path(th, read), "chat-open-backfill", fn(got : StationGot) -> Unit {
     if !current() { release(); return }
     let mut more = false
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match self.station_events(st) {
-        Some(ev) => match ev.apply_thread_entries(th, body, quiet=true) {
+        Some(ev) if ev.revisions.stale(th, cut) => more = true
+        Some(ev) => match ev.apply_thread_entries(th, body, quiet=true, cut=cut) {
           sql::SqlResult::Ok(n) if current() => {
             if n > 0 {
               self.page_thread_changed(st, th)

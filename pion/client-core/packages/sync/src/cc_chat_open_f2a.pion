@@ -51,6 +51,7 @@ fn ClientCore::maybe_prioritize_catching_thread(
         tk(effect::Exit::Succeeded(()))
         return
       }
+      let summary_cut = self.revision_cut(st)
       let sent = self.station_get_k(st, "/threads/" + th.to_string(), "f2a-thread", fn(got : StationGot) -> Unit {
         if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) || !slot_alive() {
           tk(effect::Exit::Succeeded(()))
@@ -58,7 +59,7 @@ fn ClientCore::maybe_prioritize_catching_thread(
         }
         match got {
           StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
-            let _ = self.put_station_thread_summary(st, th, body)
+            let _ = self.put_station_thread_summary(st, th, body, cut=summary_cut)
             if catch_up_entries {
               self.run_f2a_continuation_k(st, th, acct, my_slot_id, ws, gen, 0, fn() -> Unit {
                 if self.account_epoch == acct && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) && slot_alive() {
@@ -131,13 +132,14 @@ fn ClientCore::run_f2a_continuation_k(
     }
   }
   let path = entries_path(th, TRead::After(held_max))
+  let cut = self.revision_cut(st)
   let sent = self.station_get_k(st, path, "f2a-entries", fn(got : StationGot) -> Unit {
     if !current() { done(); return }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
         let came = present::hw_arr(body, "entries").length()
         let ok = match self.station_events(st) {
-          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true) {
+          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true, cut=cut) {
             sql::SqlResult::Ok(_) => true
             sql::SqlResult::Err(_) => false
           }

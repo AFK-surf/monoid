@@ -70,8 +70,8 @@ export type Held = {
   /// Whether the channel holds at least one item in `from ..= to`.
   present?(channel: Channel, from: number, to: number): boolean;
   /// Items into a channel, by number, in place of those held under the same numbers. `cutAfter`: nothing past it is
-  /// kept.
-  put(channel: Channel, items: [number, unknown][], cutAfter: number | null): void;
+  /// kept. A push can ask which items actually changed an existing row.
+  put(channel: Channel, items: [number, unknown][], cutAfter: number | null, replaced?: (n: number) => void): void;
   /// Whether a channel is left as it is: let go for room, and not shown since.
   letGo(channel: Channel): boolean;
   /// How far a channel goes as far as is known (0: nothing says), and that it goes at least to `n`.
@@ -125,8 +125,8 @@ export class Channels {
     this.#reach = reach;
   }
 
-  #put(c: Channel, items: [number, unknown][], cutAfter: number | null = null): void {
-    if (items.length > 0 || cutAfter !== null) timed(`put.${c.kind.name}`, () => this.#held.put(c, items, cutAfter));
+  #put(c: Channel, items: [number, unknown][], cutAfter: number | null = null, replaced?: (n: number) => void): void {
+    if (items.length > 0 || cutAfter !== null) timed(`put.${c.kind.name}`, () => this.#held.put(c, items, cutAfter, replaced));
   }
 
   // ── what says how far a channel goes ──
@@ -134,11 +134,11 @@ export class Channels {
   /// Items told as they were added (the push): the channel goes that far, and they are put; a hole they leave in what
   /// is held is read at once. `cutAfter`: the channel was written anew up to there, and nothing past it is kept. One
   /// left as it is stays so.
-  told(c: Channel, items: [number, unknown][], cutAfter: number | null = null): void {
+  told(c: Channel, items: [number, unknown][], cutAfter: number | null = null, replaced?: (n: number) => void): void {
     const newest = Math.max(-1, ...items.map(([n]) => n));
     if (newest >= 0) this.#held.raise(c, newest);
     if (this.#held.letGo(c)) return;
-    this.#put(c, items, cutAfter);
+    this.#put(c, items, cutAfter, replaced);
     this.settle(c);
   }
 

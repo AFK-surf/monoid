@@ -4,7 +4,7 @@
 // `pion/client-core/scripts/gen-view-work-corpus.mjs`.
 //
 // Proves across all 3 scales — `(shown=1, held=1)`, `(shown=3, held=1)`, `(shown=1, held=3)`:
-//   1. All 48/48 `CAUSES` variants run with 0 unsupported inputs and 0 errors.
+//   1. All 49/49 `CAUSES` variants run with 0 unsupported inputs and 0 errors.
 //   2. Every frame-emitting cause emits its expected topic frames (including the 7 newly closed causes:
 //      `sample`, `approved`, `used`, `item`, `carried`, `rates`, `subchat`, plus `file`, `boardDraft`,
 //      `member`, `release`, `renamed`, and `message six pages`), and the 3 legitimately quiet causes
@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { brotliDecompressSync } from "node:zlib";
+import { checkRevisionApplied, heldAfter } from "./real-size-replay.mjs";
 import { Pion, buildPion } from "./parity-b6d2-budgets-support.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +37,7 @@ const EXPECTED_QUIET_CAUSES = new Set([
 
 // Key topic frames that MUST be emitted by each cause at every scale.
 const REQUIRED_FRAMES = {
+  attachmentRevision: ["chat"],
   renamed: ["search", "chatSearch", "chats", "chats grouped", "chatSubchats q"],
   sample: ["resources", "stationNet"],
   file: ["drive", "driveBrowse phone", "driveBrowse columns"],
@@ -75,6 +77,7 @@ const OVER_SHOWN = {
   member: ["rows", "bytes"],
   updating: ["rows", "bytes"],
   subchat: ["rows", "bytes"],
+  attachmentRevision: ["rows", "bytes"],
 };
 
 // Explicit only-falls ratchet allowlist for `held ×3` (`s11 -> s13`), mirroring TS `OVER_CHATS`.
@@ -83,8 +86,7 @@ const OVER_SHOWN = {
 const OVER_HELD = {
   quota: ["rows", "bytes"],
   minute: ["rows", "bytes"],
-  archived: ["rows"],
-  renamed: ["rows"],
+  renamed: ["rows", "bytes"],
   grown: ["bytes"],
   file: ["rows", "bytes"],
   device: ["rows", "bytes"],
@@ -286,6 +288,25 @@ function emptyCounts() {
   };
 }
 
+// Hold the correction to the original page and the last summary the station sent before it.
+function checkVisibleRevision(scale, run) {
+  const { chatStation: station, chatThread: thread } = scale;
+  const revisions = run.causes.filter((c) => c.key === "attachmentRevision");
+  assert.equal(revisions.length, run.long ? 0 : 1);
+  if (run.long) return;
+  const previous = run.causes.slice(0, run.causes.indexOf(revisions[0])).flatMap((c) => c.ops);
+  const summary = previous.findLast(({ args: a }) => a.station === station && a.event === "thread" && a.body.id === thread).args.body;
+  const original = run.initialEntries.entries.find((e) => e.n === 276);
+  const path = ".stillfail/uploads/276-screenshot-corrected.png";
+  const entry = { ...original, attachments: [{ ...original.attachments[0], path }] };
+  assert.equal(original.attachments[0].path, ".stillfail/uploads/276-screenshot.png");
+  assert.deepEqual(revisions[0].ops, [
+    { op: "viewwork.stationReply", args: { station, path: "/threads/" + thread, body: { ...summary, entryRevision: 1 } } },
+    { op: "viewwork.stationReply", args: { station, path: "/threads/" + thread + "/entries?revisedAfter=0&limit=8", body: { last: summary.last, entries: [entry], revisedThrough: 1 } } },
+    { op: "viewwork.stationEvent", args: { station, event: "chat-changed", body: { thread } } },
+  ]);
+}
+
 async function runScaleWorker({ parityBin, scale, mode }) {
   const dir = mkdtempSync(path.join(os.tmpdir(), `vw-3scale-${scale.id}-${mode}-`));
   const pion = new Pion(parityBin);
@@ -374,8 +395,11 @@ async function runScaleWorker({ parityBin, scale, mode }) {
       const dbPath = path.join(dir, run.long ? "long.sqlite" : "short.sqlite");
       writeFileSync(dbPath, rawDb);
       try {
-        const { call, ids, nextId } = await setupRig(pion, dbPath, scale, run);
+        checkVisibleRevision(scale, run);
+        const { call, ids, nextId, first } = await setupRig(pion, dbPath, scale, run);
+        const chat = first.filter((frame) => ids.get(frame.id) === "chat");
         for (const cause of run.causes) {
+          const prior = chat.length;
           const counts = emptyCounts();
           const note = ({ ok, count }) => {
             assert.ok(ok !== undefined, `parity_cli returned error on ${scale.id}/${cause.key}`);
@@ -383,6 +407,7 @@ async function runScaleWorker({ parityBin, scale, mode }) {
             for (const frame of Array.isArray(ok) ? ok : []) {
               const topic = ids.get(frame?.id);
               if (!topic) continue;
+              if (topic === "chat") chat.push(frame);
               if (!counts.sent.includes(topic)) counts.sent.push(topic);
               counts.wireBytes += Buffer.byteLength(JSON.stringify(frame));
               counts.ops += frame.delta?.length ?? 1;
@@ -394,6 +419,13 @@ async function runScaleWorker({ parityBin, scale, mode }) {
             note(await call(step.op, args));
           }
           note(await call("viewwork.advance", { ms: cause.advanceMs }));
+          if (cause.key === "attachmentRevision") {
+            checkRevisionApplied(dbPath, cause.ops);
+            const image = (value) => value.messages.find((m) => m.seq === 276).attachments[0].path;
+            const before = await heldAfter(pion, undefined, chat.slice(0, prior));
+            assert.equal(image(before), ".stillfail/uploads/276-screenshot.png");
+            assert.equal(image(await heldAfter(pion, before, chat.slice(prior))), ".stillfail/uploads/276-screenshot-corrected.png");
+          }
           results[cause.key] = counts;
         }
       } finally {
@@ -457,10 +489,10 @@ export async function runViewWork3Scale(parityBin) {
   const corpus = JSON.parse(brotliDecompressSync(readFileSync(path.join(fixtureDir, "corpus.json.br"))).toString("utf8"));
   assert.equal(corpus.version, 1);
   assert.equal(corpus.scales.length, 3);
-  const totalAsked = corpus.scales[0].runs.reduce((n, r) => n + r.asked.length, 0);
-  const totalCauses = corpus.scales[0].runs.reduce((n, r) => n + r.causes.length, 0);
-  assert.equal(totalAsked, 94, `expected 94 ASKED requests, got ${totalAsked}`);
-  assert.equal(totalCauses, 48, `expected 48 cause variants, got ${totalCauses}`);
+  for (const scale of corpus.scales) {
+    assert.equal(scale.runs.reduce((n, r) => n + r.asked.length, 0), 96, scale.label);
+    assert.equal(scale.runs.reduce((n, r) => n + r.causes.length, 0), 49, scale.label);
+  }
 
   const spawnWorker = (scale, mode) =>
     new Promise((resolve, reject) => {
@@ -487,7 +519,7 @@ export async function runViewWork3Scale(parityBin) {
 
   const [s11, s31, s13] = scaleResults;
   for (const s of [s11, s31, s13]) {
-    assert.equal(Object.keys(s.results).length, 48, `${s.label}: expected 48 causes`);
+    assert.equal(Object.keys(s.results).length, 49, `${s.label}: expected 49 causes`);
     // Quiet sharedDelta: 0 SQLite statements, 0 rows, 0 bytes, 0 frames at every scale.
     const quiet = s.results.sharedDelta;
     assert.equal(quiet.statements, 0, `${s.label} sharedDelta statements`);
@@ -512,7 +544,7 @@ export async function runViewWork3Scale(parityBin) {
       }
     }
 
-    // Ranked search full scan MUST be strictly 0 rows and 0 bytes on all 48 causes and on `sharedDelta1Row`.
+    // Ranked search full scan MUST be strictly 0 rows and 0 bytes on all 49 causes and on `sharedDelta1Row`.
     for (const [key, r] of Object.entries(s.results)) {
       assert.equal(r.rankedSearchRows, 0, `${s.label} ${key} triggered ranked-search full scan (${r.rankedSearchRows})`);
       assert.equal(r.rankedSearchBytes, 0, `${s.label} ${key} read ranked-search full-scan bytes (${r.rankedSearchBytes})`);
@@ -527,7 +559,7 @@ export async function runViewWork3Scale(parityBin) {
     }
   }
 
-  // Cross-scale only-falls ratchet across ALL 48/48 causes for `shown ×3` (`s11 -> s31`)
+  // Cross-scale only-falls ratchet across ALL 49/49 causes for `shown ×3` (`s11 -> s31`)
   // and `held ×3` (`s11 -> s13`) across `rows`, `bytes`, `chatJsonRows`, and `rankedSearchRows`.
   const allCauses = Object.keys(s11.results);
   const ratchetFail = [];
@@ -538,7 +570,7 @@ export async function runViewWork3Scale(parityBin) {
   if (process.env.VIEW_WORK_PRINT === "1" || ratchetFail.length > 0) {
     console.log(ratchetTables);
   }
-  assert.deepEqual(ratchetFail, [], `48/48 cross-scale ratchet failed:\n${ratchetFail.join("\n")}`);
+  assert.deepEqual(ratchetFail, [], `49/49 cross-scale ratchet failed:\n${ratchetFail.join("\n")}`);
 
   // Tight upper-bound caps on the two `OVER_HELD` row deltas exposed by `#11785` (`db.row_caches`), preventing
   // unbounded `s13.rows` growth while keeping the only-falls ratchet to remove both entries once eliminated.

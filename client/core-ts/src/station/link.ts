@@ -310,6 +310,8 @@ export class Link {
   ratesSupported: boolean | null = null;
   /// Threads whose summaries are read again once a burst of events is over.
   readonly dirty = new Set<number>();
+  /// A chat-changed requires a station summary even if a concurrent append accounts for every n.
+  readonly changedThreads = new Set<number>();
   /// Unlisted sessions whose detail has been read on this link so stale cached turns reconcile once per connection.
   readonly unlistedRead = new Set<string>();
   flushing = false;

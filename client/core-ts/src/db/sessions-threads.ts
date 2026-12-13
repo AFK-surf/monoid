@@ -24,6 +24,7 @@ export type SessionsThreadsHooks = {
   readRows(station: string, thread: number, n: number): void;
   tellLog(table: string, station: string, id: string, put?: number[] | null): void;
   forgetEntries(station: string, thread: number): void;
+  forgetRevisions(station: string, thread: number): void;
 };
 
 /// The most entries a thread may hold, numbered from 0 up, for `entriesFillBatch` to count them (Pion
@@ -566,13 +567,24 @@ export class SessionsThreadsStore {
   /// Writes a thread's row (`listed` null: as it was), its membership and what shows it.
   #putThreadRow(station: string, view: J, listed: number | null, preloaded?: SqlRow | null): void {
     const id = u64(view.id)!;
-    const c = this.#threadCols(view);
+    let c = this.#threadCols(view);
     const r = preloaded !== undefined
       ? (preloaded ?? undefined)
       : this.#env.sql.all("SELECT listed, json, last, read, unread FROM thread WHERE station = ? AND id = ?", [station, id])[0];
     const isListed = listed ?? ((r?.[0] as number | undefined) ?? 0);
     if (r && r[0] === isListed && r[1] === c.json && r[2] === c.last && r[3] === c.read && r[4] === c.unread) return;
     const before = r ? (this.#env.cache.get(K("thread", station, id)) ?? parse(r[1])) : undefined;
+    // A session detail, list or summary asked before an attachment correction can arrive after it.
+    // Keep the newer metadata even when the thread has not grown.
+    if (before && ((before.entryRevision ?? 0) > (view.entryRevision ?? 0) || (before.letterRevision ?? 0) > (view.letterRevision ?? 0))) {
+      view = { ...view };
+      if (before.entryRevision > (view.entryRevision ?? 0)) {
+        view.entryRevision = before.entryRevision;
+        if (view.last <= Number(r?.[2])) view.lastMessage = before.lastMessage;
+      }
+      if (before.letterRevision > (view.letterRevision ?? 0)) view.letterRevision = before.letterRevision;
+      c = this.#threadCols(view);
+    }
     this.#env.run(
       "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       [station, id, isListed, c.last, c.read, c.unread, c.sortAt, c.createdAt, c.surface, c.first, c.json],
@@ -601,6 +613,7 @@ export class SessionsThreadsStore {
   }
 
   #deleteThread(station: string, id: number): void {
+    this.#hooks.forgetRevisions(station, id);
     const before = this.thread(station, id);
     const r = this.#env.sql.all("SELECT listed FROM thread WHERE station = ? AND id = ?", [station, id])[0];
     if (!r) return;

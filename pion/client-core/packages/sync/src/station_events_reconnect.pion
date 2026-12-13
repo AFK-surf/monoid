@@ -616,12 +616,19 @@ fn StationEvents::write_thread_one(
   view : base_codec::Json,
   listed : Option[Int],
   confirmed : Bool,
+  requested : Bool = false,
 ) -> Option[(Option[Int], Array[String])] {
+  let due : Array[Int] = []
   let affected : Array[String] = []
   if confirmed { self.rows_told_clear() }
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[Int]] {
     let (id, n) = (j_opt_u64(view, "id"), j_opt_u64(view, "read"))
+    if id is Some(v) {
+      if note_revisions(b, self.station, v.to_int(), view, due, requested=requested) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+    }
     if confirmed && id.is_some() && n.is_some() {
       let thread = id.unwrap_or(0L).to_int()
       let reported = n.unwrap_or(0L).to_int()
@@ -668,7 +675,10 @@ fn StationEvents::write_thread_one(
     }
   })
   match res {
-    sql::SqlResult::Ok(read) => Some((read, affected))
+    sql::SqlResult::Ok(read) => {
+      for th in due { (self.on_revision_due)(th) }
+      Some((read, affected))
+    }
     sql::SqlResult::Err(_) => {
       if confirmed { self.rows_told_clear() }
       None

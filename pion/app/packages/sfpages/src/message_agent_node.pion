@@ -302,12 +302,17 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     let names = m().placed
     collections::arr_filter(files(), fn(a) { !names.contains(a.name) })
   }
+  let origin = fn(msg : sfbase::Message, name : String) {
+    msg.preview_origin(here.station, here.session, name)
+  }
   let on_link = fn(h : String) {
     let now = signals::untracked(m)
     let old_here = place.here()
     match signals::untracked(fn() { placed(sf::file_name_of(h)) }) {
+      Some(a) if is_viz(a.name) && a.path == "" => ()
       Some(a) if is_viz(a.name) && !sfbase::is_mbui_viz(a.name) =>
-      sfbase::viz_open(a.name, here.station, owner_of(old_here, a), a.path, here.session, linked=true)
+      sfbase::viz_open(a.name, here.station, owner_of(old_here, a), a.path, here.session, linked=true, origin=origin(now, a.name))
+      Some(a) if is_viz(a.name) => open_file(old_here, a, at=origin(now, a.name))
       Some(a) => open_file(old_here, a, at=signals::untracked(at))
       Option::None =>
       open_agent_link(src, here.station, now.by.agent, h)
@@ -353,9 +358,37 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             match here.picture {
               Some(pic) => (pic.viz)(d, ts, a, card(a))
               Option::None =>
-              message_viz_node(d, src, here.tips, here.station, here.session, owner_of(place.here(), a), ts, a, card(a), carried=fn() {
-                if m().author_kind == "agent" { (place.view)().preview_text(a) } else { None }
-              })
+              {
+                // Markdown keeps a link's nodes across updates. Resolve its file
+                // again, and keep the binding stable through budget changes.
+                let current_file = fn() -> Option[(String, String, sfbase::Attachment, String, Option[String])] {
+                  guard placed(name) is Some(file) && file.path != "" else { return None }
+                  let owner = owner_of(place.here(), file)
+                  if owner == "" { return None }
+                  let msg = m()
+                  let agent = msg.author_kind == "agent"
+                  let version = if agent { msg.preview_version(file) } else { "" }
+                  Some((owner, msg.ts, file, version, if agent { (place.view)().preview_text(file, version=version) } else { None }))
+                }
+                let binding : signals::Signal[Option[(String, String, String, String)]] = signals::signal(None)
+                let update = sfbase::viz_placement_node(d, src, here.station, here.session)
+                let mounted = signals::ref_new(false)
+                d.reacts(fn() { (origin(m(), name), current_file()) }, fn(now) {
+                  let (source, next) = now
+                  let visible = update(source, next)
+                  let target = if visible { collections::opt_map(next, fn(item) { (item.0, item.1, item.2.path, source) }) } else { None }
+                  if mounted.v && target != binding.untracked() {
+                    viz_resize(d, fn() { binding.set(target) })
+                  } else {
+                    binding.set(target)
+                  }
+                  mounted.v = true
+                })
+                d.pick(at_once=true, fn() { binding.get() }, fn(parent, item) {
+                  guard item is Some((owner, stamp, _, source)) && signals::untracked(current_file) is Some((_, _, file, _, _)) else { return }
+                  message_viz_node(parent, src, here.tips, here.station, here.session, owner, stamp, file, card(file), origin=source, slot=d, version=fn() { match placed(name) { Some(now) => m().preview_version(now), None => "" } })
+                }, loc="src/sfpages/message_agent_node.pion@stillfail")
+              }
             }
           },
           image: Option::None,

@@ -62,6 +62,7 @@ import { installJobWorkloadEnded } from "./job-workload-ended.ts";
 import { installTurnWorkloadEnded } from "./turn-workload-ended.ts";
 import { installUsageFilesSession } from "./usage-files-session.ts";
 import { agentWriters, installAgentWriters } from "./agent-writers.ts";
+import { installAttachmentChanges } from "./attachment-changes.ts";
 import { installWorkspaceActivity, workspaceActivityReady, WORKSPACE_ACTIVITY } from "./workspace-activity.ts";
 import { installRecoverWaits, recoverWaitsReady, RECOVER_AWAKE_WAITS, RECOVER_WAITS } from "./recover-waits.ts";
 import { AWAKE_WAIT_STATUS, awakeWaitsReady, exactAwakeTime } from "./awake-waits.ts";
@@ -1009,6 +1010,7 @@ export class Store {
       installRemoteRuns(db);
       addListState(db);
       addLetters(db);
+      installAttachmentChanges(db);
       installAgentWriters(db);
       installPostBlocks(db);
       installWorkspaceActivity(db);

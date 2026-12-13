@@ -32,13 +32,13 @@ import {
   ASKED, CAUSES, LONG, WINDOWS, WINDOW_STEP, held, topicOf,
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, CHAT_MESSAGES, JOB, JOB_LOG_LINES, LETTERS_COUNT, MOVES_ASKED, OUTLINED, PEOPLE, STATIONS, UP,
   changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, thingsHeld, liveStepped, messageAdded, more, othersPresetsOf,
-  outlinedEdit, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
+  outlinedEdit, outlinedRevision, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
   chatArchived, chatRenamed, DRIVE, driveAdded, SEARCH, subchatSearchOf,
   devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, netOf, resourcesOf,
   boardDraftsChanged, changelogReleased, othersPresetsChanged, presetRecordsChanged, presetsChanged,
 } from "../../../client/core-ts/test/real-size-corpus-names.ts";
 import { buildPion } from "../test/parity-b6d2-budgets-support.mjs";
-import { CORPUS_VERSION, REAL_SIZE_DIR, SECURE_FIELDS_OF, SECURE_NAMES, differences, replayed, packed, steady, unpacked } from "../test/real-size-replay.mjs";
+import { CORPUS_VERSION, REAL_SIZE_DIR, SECURE_FIELDS_OF, SECURE_NAMES, attachmentChange, differences, replayed, packed, steady, unpacked } from "../test/real-size-replay.mjs";
 
 // (the client core's own `effect`, the one its sources run on: `Attend.load`)
 const { Effect } = await import(new URL("../../../client/core-ts/node_modules/effect/dist/index.js", import.meta.url).href);
@@ -133,7 +133,8 @@ const DOWN_SAID = "unreachable";
 /// taken up, the same for both cores: a station's `thread` event asks the searches of it shown again
 /// `SEARCH_STALE_MS` (2000) after (`station/sync.ts:261`, `#searchStale` `:1687`), each once its words settled,
 /// `SEARCH_SETTLE_MS` (150) more (`:258`, `searchShown` `:1641`).
-const MS = { subchat: 2200 };
+// Drain the in-place correction at the same instant, before the next minute refreshes unrelated pages.
+const MS = { subchat: 2200, attachmentRevision: 0 };
 
 /// Causes the rig runs otherwise than a core would, each with why, run so instead.
 const RUN = {
@@ -899,6 +900,12 @@ const reply = (path, body, station = CHAT.station) => ({ op: "budget.stationRepl
 const TOLD = {
   // (the chat of four weeks: what is said in it as its station tells a thread's entries, `thread` `{ id, entries }`)
   agent: ({ base }) => [1, 2].map((more) => event(OUTLINED.station, "thread", { id: OUTLINED.thread, entries: [outlinedWorking(base, more)[1]] })),
+  attachmentRevision: (h) => {
+    const { station, thread } = OUTLINED;
+    const threads = fixtureOf(h).find(([topic]) => topic.topic === "threads" && topic.station === station)[1];
+    const summary = threads.find((row) => row.id === thread);
+    return attachmentChange(station, summary, outlinedRevision(h.base), reply, event);
+  },
   edit: ({ base }, _long, at) => [event(OUTLINED.station, "thread", { id: OUTLINED.thread, entries: [outlinedEdit(base, at)[1]] })],
   said: ({ base }, _long, at) => [event(OUTLINED.station, "thread", { id: OUTLINED.thread, entries: [outlinedSaid(base, at)[1]] })],
   // (the dev server's log a line longer, as its `job-log` event says it for each way it is asked: station/sync.ts)
@@ -1064,10 +1071,10 @@ async function corpusOf({ causes = true, seeded = true } = {}) {
       h.t.store.runner.shutdown();
     }
   }
-  // The causes one after another on each run's rig, as the app goes on showing its pages while each happens (`down`
-  // last: a station gone stays gone): what each sends each page it reaches, and what the pages then hold. One rig a run,
+  // Willow stays down once lost. Only Maple's attachment correction follows, keeping every earlier sample at its
+  // original time. Each cause records what it sends each page it reaches and what the pages then hold. One rig a run,
   // not one a cause (real-size-asked.ts `causesOfAll`), so the replay opens each run once.
-  const order = [...Object.keys(CAUSES).filter((cause) => cause !== "down" && cause !== "modelToggle"), "down"];
+  const order = [...Object.keys(CAUSES).filter((cause) => cause !== "down" && cause !== "modelToggle" && cause !== "attachmentRevision"), "down", "attachmentRevision"];
   for (const [run, long] of causes ? Object.entries(RUNS) : []) {
     const { h, first } = await rig(long);
     try {

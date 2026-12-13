@@ -493,13 +493,13 @@ pub fn opens_declared_now() -> Option[String] {
 /// frame) asks it of what is held, declared as that says it, so what waits for the page finds it held.
 pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (String, collections::OrderedMap[String, codec::Json]) -> TopicState) -> Bool) -> Unit {
   let inspected : signals::Ref[Option[ChatRef]] = signals::ref_new(None)
-  let first_preview = fn(r : ChatRef, answer : Option[TopicState]) -> Option[(ChatRef, String, String, Double, Option[String])] {
+  let first_preview = fn(r : ChatRef, answer : Option[TopicState]) -> Option[(ChatRef, String, String, Double, Option[String], String)] {
     guard inspected.v != Some(r) && answer is Some(t) && opens_answered(t) else { return None }
     let limit = chat_first_window(window_tall.v)
     if limit == 0 && t.value is Some(_) { return None }
     inspected.v = Some(r)
-    guard t.value is Some(raw) && opening_preview(r, raw, limit) is Some((key, path, size, text)) else { return None }
-    Some((r, key, path, size, text))
+    guard t.value is Some(raw) && opening_preview(r, raw, limit) is Some((key, path, size, text, version)) else { return None }
+    Some((r, key, path, size, text, version))
   }
   v.reacts(fn() {
     match workspace_in_view(src).0 {
@@ -549,7 +549,7 @@ pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (
     }
     let held = read_held_found(src)
     let more : Array[(String, collections::OrderedMap[String, codec::Json])] = []
-    let mut preview : Option[(ChatRef, String, String, Double, Option[String])] = None
+    let mut preview : Option[(ChatRef, String, String, Double, Option[String], String)] = None
     let all = opens(w, top, fn(name, params) {
       let answer = held(name, params)
       if top is .Chat(r) && name == "chat" {
@@ -571,8 +571,8 @@ pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (
       declare_page_topic(src, d.0, d.1)
     }
     // Begin the read between frames without making it a condition for opening.
-    if preview is Some((r, key, path, size, text)) && app.nav.top() == Page::Chat(r) {
-      viz_load_of(viz_id(r.station, key, path)).ask_once(src, r.station, key, path, size, carried?=text)
+    if preview is Some((r, key, path, size, text, version)) && app.nav.top() == Page::Chat(r) {
+      viz_load_of(viz_id(r.station, key, path)).ask_once(src, r.station, key, path, size, carried?=text, version=version)
     }
   })
 }

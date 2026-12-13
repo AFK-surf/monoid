@@ -94,6 +94,10 @@ fn ClientCore::wire_station_hooks(
     }
   }
   let pages = self.chat_pages
+  events.on_revision_due = fn(th) {
+    if !events.revisions.running.contains(th) { events.revisions.moved(th) }
+    self.revision_due(events, th, false)
+  }
   events.on_entry_written = fn(th : Int, n : Int) -> Unit { invalidate_chat_entry(pages, station, th, n) }
   events.log_indices = Some(self.log_indices)
   events.shared_lang = self.lang
@@ -291,6 +295,7 @@ fn ClientCore::wire_station_hooks(
   events.set_marks_dirty_hook(fn(ev_name : String, payload : base_codec::Json) -> Unit {
     if ev_name == "chat-changed" {
       let thread = proto_int(payload, "thread")
+      if thread is Some(th) && th > 0 { self.revision_due(events, th, true) }
       let session = proto_str(payload, "session")
       if thread.is_some() || session.is_some() {
         self.check_restores(station, matching_thread=thread, matching_session=session)

@@ -690,6 +690,8 @@ pub struct StationEvents {
   mut jobs_snapshot_inflight : Int
   mut jobs_sse_journal_overflow : Bool
   jobs_sse_journal : Array[(Int64, StagedJobOp)]
+  revisions : RevisionReads
+  mut on_revision_due : (Int) -> Unit
   dirty_threads : Map[Int, Bool]
   mut resync_needed : Int
   mut marks_dirty_count : Int
@@ -882,6 +884,8 @@ pub fn StationEvents::new(
     jobs_snapshot_inflight: 0,
     jobs_sse_journal_overflow: false,
     jobs_sse_journal: [],
+    revisions: RevisionReads::new(),
+    on_revision_due: fn(_) {},
     dirty_threads: Map::new(),
     resync_needed: 0,
     marks_dirty_count: 0,
@@ -1253,6 +1257,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
   self.on_entry_numbers = fn(_, _, _) -> Unit {}
+  self.on_revision_due = fn(_) {}
   self.on_entries_committed = fn(_, _, _) -> Unit {}
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
   self.clear_row_callbacks()
