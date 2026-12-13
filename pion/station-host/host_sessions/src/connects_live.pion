@@ -537,19 +537,10 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       // (a Telegram message whose new chat is refused for good is told, and acked only once its notice went or Telegram
       // can never take it, so the bot's offset moves on and no update waits behind it for ever, and one whose notice
       // failed for now comes again, as Node's post-then-ack does. Any other error is not acked: the update comes again)
-      let for_good = ev.kind == "telegram" && inbound_refused_for_good(e)
+      // (a refusal handed back to the caller is acked there, once it is settled: connect_route_refused)
       match refusal {
-        Some(out) if e.starts_with(CONNECT_REFUSED) => {
-          out.push(e)
-          match ack { Some(ch) => { let _ = ch.send(for_good) }; None => () }
-        }
-        _ => if for_good {
-          connect_refused_told_ack(owner, home, ev, e, ack)
-        } else {
-          match ack { Some(ch) => { let _ = ch.send(false) }; None => () }
-          // (a Telegram message not acked is taken again later, so nothing is said of it: only a refusal for good is told, as Node)
-          if ev.kind != "telegram" { connect_refused_told(owner, home, ev, e) }
-        }
+        Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
+        _ => connect_refused_settled(owner, home, ev, e)
       }
       false
     }

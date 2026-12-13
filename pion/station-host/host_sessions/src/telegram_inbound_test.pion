@@ -225,3 +225,62 @@ test "a deferred file that cannot be kept rolls its message back, so the update 
   sched_must(entries() == 0L, "its message is not kept without its file")
   db.close()
 }
+
+// The scheduled-routing path (connect_peer_forward.pion `settle_connect_route_core`) hands a refused new chat back to its
+// settlement (`refusal`), which alone decides the update's ack: the refusal handler never acks it, or the offset would
+// move on before the notice went (pool full, send failed) or before a re-placed chat was handled.
+test "a refusal handed back to the scheduled-routing settlement is not acked by the handler" {
+  let (db, owner) = tgi_station("routed-held", tgi_connect("tg-a", "claude"), CAS_WEST_ONLY)
+  away_told_clear(away_key_of("w1", "tg-a", "tg_555", "tg_555"))
+  cas_enforce(db, 2L)
+  owner.cmft.pool = Some(WaitPool::new(1, 4))
+  let ack = Channel::new(1)
+  let refused : Array[String] = []
+  sched_must(!handle_connect_inbound(None, db, owner, tgi_event("tg-a", "claude", "tg_555", ack), refusal=Some(refused)), "refused for good")
+  sched_must(refused.length() == 1, "handed back, not told")
+  sched_must(tgi_pending(ack), "and not acked: the settlement decides")
+  db.close()
+}
+
+// What the settlement does with a refusal handed back: told and acked only once the notice went (pool full or notice
+// failed: not acked, so the offset stays), acked false with nothing said for a refusal for now, and for a re-placed
+// chat not acked at all until its second run settles.
+test "the scheduled-routing settlement acks a handed-back Telegram refusal only on its final handling" {
+  let again_no = fn(_why : String) -> Bool { false }
+  let home = Some("w1")
+  let good = CONNECT_REFUSED + SCHED_REFUSED
+  // (a) refused for good, pool full: not acked
+  let (db, owner) = tgi_station("settle-full", tgi_connect("tg-a", "claude"), CAS_WEST_ONLY)
+  let key = away_key_of("w1", "tg-a", "tg_555", "tg_555")
+  away_told_clear(key)
+  owner.cmft.pool = Some(WaitPool::new(1, 0))
+  let ack = Channel::new(1)
+  sched_must(!connect_route_refused(owner, home, tgi_event("tg-a", "claude", "tg_555", ack), good, again_no), "not placed again")
+  sched_must(tgi_acked(ack) == "false", "the pool is full: not acked, the update comes again")
+  sched_must(away_told_should_post(key, false), "and the thread's mark is undone")
+  // (b) refused for good, notice failed for now: not acked; sent on the next delivery: acked
+  away_told_clear(key)
+  let pool = WaitPool::new(1, 4)
+  owner.cmft.pool = Some(pool)
+  let ack2 = Channel::new(1)
+  sched_must(!connect_route_refused(owner, home, tgi_event("tg-a", "claude", "tg_555", ack2), good, again_no), "not placed again")
+  sched_must(tgi_pending(ack2) && pool.held.load() == 1, "told, and held until it went")
+  tgi_job(pool).told_done(Err(RouteNoticeFail::{ text: "Telegram: Internal Server Error", never: false }))
+  sched_must(tgi_acked(ack2) == "false", "the notice failed: not acked")
+  away_told_clear(key)
+  let ack3 = Channel::new(1)
+  sched_must(!connect_route_refused(owner, home, tgi_event("tg-a", "claude", "tg_555", ack3), good, again_no), "again")
+  tgi_job(pool).told_done(Ok(()))
+  sched_must(tgi_acked(ack3) == "true", "sent: acked")
+  // (c) refused for now (the station is full): acked false and nothing is said
+  away_told_clear(key)
+  let told = pool.held.load()
+  let ack4 = Channel::new(1)
+  sched_must(!connect_route_refused(owner, home, tgi_event("tg-a", "claude", "tg_555", ack4), CONNECT_REFUSED + CONNECT_FULL + " (why)", again_no), "not placed again")
+  sched_must(tgi_acked(ack4) == "false" && pool.held.load() == told, "not acked, nothing told")
+  // (d) placed again: nothing acked or told here; the second run's settlement does it
+  let ack5 = Channel::new(1)
+  sched_must(connect_route_refused(owner, home, tgi_event("tg-a", "claude", "tg_555", ack5), good, fn(_why : String) -> Bool { true }), "placed again")
+  sched_must(tgi_pending(ack5) && pool.held.load() == told, "not acked, not told: the turn is held")
+  db.close()
+}

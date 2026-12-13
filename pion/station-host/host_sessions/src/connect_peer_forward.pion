@@ -510,6 +510,8 @@ fn dispatch_connect_inbound_with_cb(
     Handled => false
     ForwardFailed => {
       match cb { Some(f) => f(w, false); None => () }
+      // (a Telegram update no station took is not acked: it comes again)
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       false
     }
     Local => {
@@ -696,7 +698,10 @@ fn dispatch_connect_inbound(
 
 fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundItem) -> Unit {
   match item {
-    PendingInboundItem::Direct(_, Some(cb)) => cb(w, false)
+    PendingInboundItem::Direct(ev, cb) => {
+      match cb { Some(f) => f(w, false); None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+    }
     PendingInboundItem::SlackLoginCode(slc) => { let _ = pool.submit(SlackPress(slc.err_job)) }
     _ => ()
   }
@@ -799,11 +804,11 @@ fn settle_connect_route_in_actor(
           let refused : Array[String] = []
           let delivered = handle_connect_inbound(Some(w), db, owner, ev, refusal=Some(refused))
           if refused.length() > 0 {
-            if connect_placed_again(connect_pool, waits, placed, refused[0]) {
+            let again = fn(why : String) -> Bool { connect_placed_again(connect_pool, waits, placed, why) }
+            if connect_route_refused(owner, home_workspace(w, data), ev, refused[0], again) {
               io_eprintln(w, "connect.event: this station, where the scheduling policy placed connect " + ev.connect_id + "'s fresh chat, has no account for it; asking the policy again: " + refused[0])
               return true
             }
-            connect_refused_told(owner, home_workspace(w, data), ev, refused[0])
           }
           match cb {
             Some(f) => f(w, delivered)

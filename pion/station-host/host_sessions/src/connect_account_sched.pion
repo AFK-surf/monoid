@@ -265,6 +265,27 @@ fn connect_refused_told_ack(owner : TurnOwner, home : Option[String], ev : host_
   }
 }
 
+// A refused new chat no station places again, settled: a Telegram message refused for good is told and acked once its
+// notice went; a Telegram message refused for now is acked false and nothing is said of it, so its update comes again;
+// any other kind's thread is told by the station away. `error`: the refusal, `ev.ack`: its update's.
+fn connect_refused_settled(owner : TurnOwner, home : Option[String], ev : host_connects::ConnectInboundEvent, error : String) -> Unit {
+  if ev.kind == "telegram" && inbound_refused_for_good(error) {
+    connect_refused_told_ack(owner, home, ev, error, ev.ack)
+    return
+  }
+  match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+  if ev.kind != "telegram" { connect_refused_told(owner, home, ev, error) }
+}
+
+// A new chat the scheduling policy placed here that this station refused (`why`), as its settlement takes it: placed
+// again (`again`: a fresh placement, which holds the thread's turn and acks the update once it is handled, false on a
+// forward that failed), or settled here as `connect_refused_settled` says. True: placed again.
+fn connect_route_refused(owner : TurnOwner, home : Option[String], ev : host_connects::ConnectInboundEvent, why : String, again : (String) -> Bool) -> Bool {
+  if again(why) { return true }
+  connect_refused_settled(owner, home, ev, why)
+  false
+}
+
 // A group connect's new chat as its connect binds it (`bind`: config.json's, null for none), with the runtime and
 // account it would run on and that account's model: the model and effort the connect binds come first, as for a
 // Slack or Feishu connect's chat (model_tiers.pion `inbound_run`), whether a policy is in force or not.
