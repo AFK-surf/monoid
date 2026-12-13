@@ -365,18 +365,45 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "noteCompacted" {
-    match (sdb.run)(
-      "UPDATE sessions SET compactions = COALESCE(compactions, 0) + 1 WHERE key = ?1",
-      [arg_at(args, 0)],
-    ) {
+    let at_val : Int64 = match arg_at(args, 1) {
+      base_codec::Json::Num(d, _) => d.to_int64()
+      _ => match now {
+        base_codec::Json::Num(d, _) => d.to_int64()
+        _ => 0L
+      }
+    }
+    let key_j = arg_at(args, 0)
+    let existing = match (sdb.all)("SELECT times FROM session_compactions WHERE session = ?1", [key_j]) {
+      Ok(rows) if rows.length() > 0 => builders_core::parse_compaction_times(col(rows[0], "times"))
+      _ => []
+    }
+    let updated = builders_core::append_compaction_time(existing, at_val)
+    match (sdb.run)("UPDATE sessions SET compactions = COALESCE(compactions, 0) + 1 WHERE key = ?1", [key_j]) {
       Ok(_) => ()
       Err(e) => return Err(e)
+    }
+    if updated.length() > 0 {
+      let encoded = builders_core::stringify_compaction_times(updated)
+      match (sdb.run)(
+        "INSERT INTO session_compactions (session, times) VALUES (?1, ?2) ON CONFLICT(session) DO UPDATE SET times = excluded.times",
+        [key_j, base_codec::json_str(encoded)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
     }
     self.changed_store([session_changed(key)])
     return Ok(Some(base_codec::json_null()))
   }
 
   if f == "setRuntimeSessionId" {
+    match (sdb.run)(
+      "DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)",
+      [arg_at(args, 1), arg_at(args, 0)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
     match (sdb.run)(
       "UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2",
       [arg_at(args, 1), arg_at(args, 0)],

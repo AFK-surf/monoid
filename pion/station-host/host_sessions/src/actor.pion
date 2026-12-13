@@ -1284,9 +1284,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ToolsLost(key,turn,why)) => heard_tools_lost(owner,key,turn,why)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
               Some(Compacted(key,turn)) => {
-                let _ = db.run("UPDATE sessions SET compactions = COALESCE(compactions, 0) + 1 WHERE key = ?1", [base_codec::json_str(key)])
-                told_session(owner, key)
-                let _ = handle_compacted(db,owner,key,turn,now_ms=owner.wall_ms(w))
+                let now_ms = owner.wall_ms(w)
+                match builders_core::record_session_compaction_in_db(db, key, now_ms, None) {
+                  Ok(true) => told_session(owner, key)
+                  _ => ()
+                }
+                let _ = handle_compacted(db,owner,key,turn,now_ms=now_ms)
               }
               Some(StationNotice(key,text)) => remoting.notify(key,text)
               Some(TellFixed) => if !waits.submit(Job::TellFixed(stop,data,Some(box))) { io_eprintln(w,"feedback: fixed bug reports skipped: wait pool busy") }

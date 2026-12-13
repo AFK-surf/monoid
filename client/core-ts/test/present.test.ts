@@ -388,20 +388,20 @@ test("a_session_stands_where_its_process_and_last_turn_say", () => {
   assert.deepEqual(p.waiting({ process: "warm", lastTurn: { declared: "waiting", outcome: "completed", endedAt: 5 } }), { since: 5, seconds: null, text: "等待中" });
   assert.equal(p.waiting({ process: "warm", lastTurn: { declared: "waiting", outcome: "completed", endedAt: 5, waitFor: "CI 跑完" } }).text, "等待：CI 跑完");
   let watching: J = { process: "warm", lastTurn: { declared: "waiting", outcome: "completed", endedAt: 5, waitSeconds: 600 }, watch: { names: ["盯 CI"], since: 1, at: 5 } };
-  watching = p.session(watching);
+  watching = p.session(watching, 0);
   assert.deepEqual([watching.statusText, watching.mark], ["监控中", null]);
   // Waiting on something else while a watch runs: what it waits on, at work, not the watch over it.
   let other: J = { process: "warm", lastTurn: { declared: "waiting", outcome: "completed", endedAt: 5, waitSeconds: 600, waitFor: "读中继的日志", waitWatch: false }, watch: { names: ["盯 CI"], since: 1, at: 5 } };
-  other = p.session(other);
+  other = p.session(other, 0);
   assert.deepEqual([other.statusText, other.statusLead, other.mark], ["等待：读中继的日志", "wait", "run"]);
   let saidWatch: J = { process: "warm", lastTurn: { declared: "waiting", outcome: "completed", endedAt: 5, waitSeconds: 600, waitFor: "盯 CI", waitWatch: true }, watch: { names: ["盯 CI"], since: 1, at: 5 } };
-  saidWatch = p.session(saidWatch);
+  saidWatch = p.session(saidWatch, 0);
   assert.deepEqual([saidWatch.statusText, saidWatch.statusLead, saidWatch.mark], ["监控中", "watch", null]);
   let plain: J = structuredClone(waits);
-  plain = p.session(plain);
+  plain = p.session(plain, 0);
   assert.equal(plain.statusText, "等待中");
   let said: J = { process: "warm", lastTurn: { declared: "waiting", outcome: "completed", endedAt: 5, waitSeconds: 600, waitFor: "CI 跑完" } };
-  said = p.session(said);
+  said = p.session(said, 0);
   assert.equal(said.statusText, "等待：CI 跑完");
   assert.equal(p.waiting({ process: "running", lastTurn: { declared: "waiting", outcome: "completed", endedAt: 5 } }), null);
   // Given a message while it waits: still at what it waits on until the turn the message begins, not queued between.
@@ -412,7 +412,7 @@ test("a_session_stands_where_its_process_and_last_turn_say", () => {
 });
 
 test("a_sessions_context_is_compacted_or_cleared_by_hand_between_turns_once_it_has_one", () => {
-  const can = (s: J) => { const v = p.session(s); return [v.canCompact, v.canClear]; };
+  const can = (s: J) => { const v = p.session(s, 0); return [v.canCompact, v.canClear]; };
   const both = ["compact", "clear"];
   assert.deepEqual(can({ process: "warm", runtimeSessionId: "r1", contextActions: both }), [true, true]);
   assert.deepEqual(can({ process: "cold", runtimeSessionId: "r1", contextActions: ["clear"] }), [false, true]);
@@ -424,7 +424,7 @@ test("a_sessions_context_is_compacted_or_cleared_by_hand_between_turns_once_it_h
 });
 
 test("a_sessions_context_is_cleared_by_hand_while_a_turn_that_said_it_waits_has_not_ended", () => {
-  const can = (s: J) => { const v = p.session(s); return [v.canCompact, v.canClear]; };
+  const can = (s: J) => { const v = p.session(s, 0); return [v.canCompact, v.canClear]; };
   const both = ["compact", "clear"];
   const waits = { declared: "waiting", outcome: null, endedAt: null, waitSeconds: 600 };
   // The station stops that turn first, then clears: compacting still waits for the turn to end.
@@ -541,7 +541,7 @@ test("a_profiles_models_come_by_series", () => {
 test("how_a_turn_ended_says_itself_in_words", () => {
   const words = (turn: J) => {
     let s: J = { process: "warm", lastTurn: turn };
-    s = p.session(s);
+    s = p.session(s, 0);
     return s.statusText;
   };
   assert.equal(words({ declared: "final", ending: "all_done", outcome: "completed" }), "已完成");
@@ -555,23 +555,23 @@ test("how_a_turn_ended_says_itself_in_words", () => {
   assert.equal(words({ outcome: "aborted" }), "已停止");
   assert.equal(words({ outcome: "completed" }), "出错：意外停止");
   // Without its lead (the 待处理 list's line, its dot says that much): what it needs, why it stopped.
-  const what = (turn: J) => p.rowStateLine({ agents: [p.session({ process: "warm", lastTurn: turn })] })?.[2];
+  const what = (turn: J) => p.rowStateLine({ agents: [p.session({ process: "warm", lastTurn: turn }, 0)] })?.[2];
   assert.equal(what({ declared: "block", ending: "need_help", need: "要 Stripe 的测试 key", outcome: "completed" }), "要 Stripe 的测试 key");
   assert.equal(what({ declared: "block", outcome: "completed" }), "需要你处理");
   assert.equal(what({ outcome: "failed", detail: "auth: 401" }), "账号认证失败");
   assert.equal(what({ outcome: "aborted" }), "被停止");
   assert.equal(what({ outcome: "completed" }), "意外停止");
-  const stopped = p.session({ process: "warm", lastTurn: { outcome: "aborted" } });
-  const failed = p.session({ process: "warm", lastTurn: { outcome: "failed", detail: "auth: 401" } });
+  const stopped = p.session({ process: "warm", lastTurn: { outcome: "aborted" } }, 0);
+  const failed = p.session({ process: "warm", lastTurn: { outcome: "failed", detail: "auth: 401" } }, 0);
   assert.equal(p.rowStateLine({ agents: [stopped, failed] }, false, (a) => a === stopped)?.[0], "出错：账号认证失败");
   let decided: J = { process: "warm", lastTurn: { declared: "block", ending: "need_decision", outcome: "completed" } };
-  decided = p.session(decided);
+  decided = p.session(decided, 0);
   assert.equal(decided.mark, "block");
 });
 
 test("a_decision_agent_passes_the_chat_shape", () => {
   let s: J = { key: "chat:c-decision", runtime: "codex", process: "warm", pending: 0, lastTurn: { kind: "message", startedAt: 1, declared: "block", ending: "need_decision", outcome: "completed" } };
-  s = p.session(s);
+  s = p.session(s, 0);
   const agent = { status: p.shownStatus(s), badge: p.markOf(s), session: s, profiles: [], choices: [], attention: [], turns: [], threads: [], jobs: [] };
   const checked = conform("ChatAgent", agent) as J;
   assert.ok("ok" in checked, JSON.stringify(checked));
@@ -600,7 +600,7 @@ test("a failed start with undelivered messages is failed until another attempt s
   assert.equal(p.sessionStatus(failed), "failed");
   assert.equal(p.waiting(failed), null);
   assert.equal(p.markOf(failed), "failed");
-  assert.equal(p.session(failed).statusText, "出错：无法启动 agent");
+  assert.equal(p.session(failed, 0).statusText, "出错：无法启动 agent");
   assert.equal(p.sessionStatus({ ...failed, startFailed: false }), "running");
   assert.equal(p.sessionStatus({ ...failed, process: "running" }), "running");
   assert.equal(p.sessionStatus({ process: "cold", pending: 1, lastTurn: null }), "queued");
@@ -609,7 +609,7 @@ test("a failed start with undelivered messages is failed until another attempt s
 test("a_chat_with_nothing_left_is_settled_and_says_where_it_stands", () => {
   const agent = (turn: J, process: string): J => {
     let a: J = { key: "k", process, pending: 0, lastTurn: turn };
-    a = p.session(a);
+    a = p.session(a, 0);
     return a;
   };
   const done = agent({ declared: "final", ending: "all_done", outcome: "completed" }, "warm");
@@ -703,7 +703,7 @@ test("a_chat_with_nothing_left_is_settled_and_says_where_it_stands", () => {
   assert.deepEqual([works.statusLead, works.statusRest], [undefined, undefined]);
   const failed = agent({ outcome: "failed", detail: "auth: 401" }, "warm");
   assert.deepEqual([failed.statusText, failed.statusLead], ["出错：账号认证失败", undefined]);
-  const watching = p.session({ key: "w", process: "warm", pending: 0, lastTurn: { declared: "waiting", ending: "waiting", outcome: "completed", endedAt: 5 }, watch: { every: 60 } });
+  const watching = p.session({ key: "w", process: "warm", pending: 0, lastTurn: { declared: "waiting", ending: "waiting", outcome: "completed", endedAt: 5 }, watch: { every: 60 } }, 0);
   assert.deepEqual([watching.statusText, watching.statusLead, watching.statusRest], ["监控中", "watch", "监控中"]);
 });
 
@@ -864,7 +864,7 @@ test("windows_are_named_and_marked_by_what_their_station_says_each_is_in_the_vie
 test("what_the_clients_show_is_put_in_here", () => {
   const c = { now: 1_790_467_200_000, offsetMin: 480 };
   let s: J = { runtime: "codex", model: "gpt-6-astra", effort: "medium", process: "warm", lastTurn: { declared: "block" }, firstText: "<@U1> 看看 CI" };
-  s = p.session(s);
+  s = p.session(s, 0);
   assert.deepEqual([s.statusText, s.tone, s.badgeText], ["需要你处理", "blue", "agent 已暂停，等待处理"]);
   assert.deepEqual([s.titleText, s.agentText, s.maker.id], ["看看 CI", "GPT-6 Astra · medium", "openai"]);
   assert.equal(s.modelName, "GPT-6 Astra");

@@ -1035,7 +1035,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   }, fn(p) {
     match p.0 {
       Some(g) => {
-        let ags = collections::arr_map(g.agents, fn(ag) { "\{ag.key}\u{1}\{ag.maker}\u{1}\{ag.runtime}\u{1}\{ag.who}\u{1}\{ag.model_name}\u{1}\{ag.model_short}\u{1}\{ag.effort}\u{1}\{ag.fast_text}" }).join("\u{2}")
+        let ags = collections::arr_map(g.agents, fn(ag) { "\{ag.key}\u{1}\{ag.maker}\u{1}\{ag.runtime}\u{1}\{ag.who}\u{1}\{ag.model_name}\u{1}\{ag.model_short}\u{1}\{ag.effort}\u{1}\{ag.fast_text}\u{1}\{ag.compaction_level}\u{1}\{ag.compaction_badge}" }).join("\u{2}")
         "g\u{1}\{g.station}\u{1}\{ags}\u{1}\{p.1}"
       }
       None => "s\u{1}\{p.1}"
@@ -1122,6 +1122,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             if n == 1 {
               sfpages::model_agent_segments_static(k, ag.model_name, ag.model_short, ag.effort, ag.who, fn() { small_composer_pill_words }, fast_text=ag.fast_text, drop_short=1, drop_effort=2, drop_hide=3)
             }
+            sfpages::compaction_pill_node(k, fn() { ag.compaction_level }, fn() { ag.compaction_badge })
           }
         }, loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
