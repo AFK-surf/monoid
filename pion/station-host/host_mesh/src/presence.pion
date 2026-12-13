@@ -107,6 +107,8 @@ pub struct PlaneInbox {
   // Non-blocking stop/probe slots so a full `input` never blocks shutdown or health probing.
   stop_ch : Channel[Channel[Bool]]
   stopping : AtomicInt
+  // The presence socket retired ahead of the stop (presence_retire.pion): 0 not, 1 stopping, 2 handing over.
+  retired : AtomicInt
   probe_ask : Mutex[Option[PlaneMessage]]
   reservations : Mutex[ReservedPorts]
   host_description : Mutex[String]
@@ -182,7 +184,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   self.drain_probe_ask_on_stop()
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),probe_ask:Mutex::new(None),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),probe_ask:Mutex::new(None),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -529,6 +531,7 @@ fn Plane::send_next(self : Plane,id : Int) -> Unit {
 }
 
 fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
+  if self.retire_tick(now,secs) { return }
   if now<self.next || self.opening!=0L { return }
   match self.client.ws_handle {
     None => {
@@ -577,11 +580,12 @@ fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
 }
 
 fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now : Int64,secs : Int64) -> Unit {
-  if d.id==self.opening && self.stale_open {
+  if d.id==self.opening && (self.stale_open || self.inbox.presence_retired()) {
     match station_http::decode_ws_open_done(d) { Ok(handle) => { let _=self.call("ws.close",socket_arg(handle)) }; Err(_) => () }
     self.stale_open=false
     self.opening=0L
-    self.next=now
+    // (retired: none opened again, so the loop waits on its inbox, presence_retire.pion)
+    self.next=if self.inbox.presence_retired() { now+station_cloud::BACKOFF_MAX_MS } else { now }
     return
   }
   if d.id==self.opening {
@@ -775,10 +779,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.tick(now,secs)
     p.hub_tick(clock_monotonic_us()/1000L,secs)
     p.rescue_tick(now,secs)
-    let status=p.client.last_presence_json
-    if status!="" && status!=p.last {
-      match (fs.write_private_text)(path,status) { Ok(_) => p.last=status; Err(e) => io_eprintln(w,e) }
-    }
+    match p.publish_presence(fs,path) { Err(e) => io_eprintln(w,e); Ok(_) => () }
     p.front_drain(w)
     p.drain_mesh_logs(w)
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
@@ -953,7 +954,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   p.cancel_cloud_dials()
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }
-  let _=(fs.remove_file)(path)
+  inbox.remove_presence(fs,path)
   match p.front { Some(f) => { let _=(fs.remove_file)(f.streams) }; None => () }
   match stopping {
     None => ()
