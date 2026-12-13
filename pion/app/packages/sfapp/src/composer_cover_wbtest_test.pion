@@ -176,7 +176,7 @@ test "composer over messages: clicking inside its field clears a previous messag
 fn composer_cover_backdrop(t : ui::Tester) -> Array[Array[Double]] {
   let (gx, gy, gw, gh) = composer_cover_glass_box(t)
   collections::arr_filter(t.drawn_instances(), fn(a) {
-    a[5] == 0.0 && a[53] > 0.0 && a[0] <= gx && a[2] >= gw &&
+    a[5] == 0.0 && a[53] != 0.0 && a[0] <= gx && a[2] >= gw &&
     a[1] < gy && a[1] + a[3] > gy + gh / 2.0
   })
 }
@@ -185,7 +185,7 @@ fn composer_cover_backdrop(t : ui::Tester) -> Array[Array[Double]] {
 fn composer_cover_visible_fade(t : ui::Tester) -> Array[Array[Double]] {
   let (gx, gy, gw, gh) = composer_cover_glass_box(t)
   collections::arr_filter(t.drawn_instances(), fn(a) {
-    a[5] == 0.0 && a[53] > 0.0 && a[0] <= gx && a[2] >= gw &&
+    a[5] == 0.0 && a[53] != 0.0 && a[0] <= gx && a[2] >= gw &&
     a[1] < gy + gh
   })
 }
@@ -211,7 +211,7 @@ test "composer adaptive glass shows its backdrop fade only when expanded and kee
     let (_, gy, _, _) = composer_cover_glass_box(t)
     match ({ let xs = composer_cover_backdrop(t); if xs.length() >= 1 { let a = xs[0]; Option::Some({
 
-      if !(a[53] == 64.0) { panic("assert_eq failed at composer_cover_wbtest.mbt:230: expected 64pt fade height on \{label} composer") }
+      if !(a[53] == -64.0) { panic("assert_eq failed at composer_cover_wbtest.mbt:230: expected 64pt fade height on \{label} composer") }
       if !((gy - a[1] - 16.0).abs() < 2.0) { panic("assertion failed at composer_cover_wbtest.mbt:231: expected fade top ~16pt above \{label} composer (gy=\{dmath::format_double_shortest(gy)}, fade_y=\{dmath::format_double_shortest(a[1])})") }
       (gy, a[1])
     }) } else { Option::None } }) { Option::Some(v) => v, Option::None => {
@@ -320,7 +320,7 @@ test "composer backdrop fade stays off when compact and tight above the composer
   let (_, gy, _, _) = composer_cover_glass_box(t)
   match ({ let xs = composer_cover_backdrop(t); if xs.length() >= 1 { let a = xs[0]; Option::Some({
 
-    if !(a[53] == 64.0) { panic("assert_eq failed at composer_cover_wbtest.mbt:347: expected 64pt fade height on expanded composer with over_it") }
+    if !(a[53] == -64.0) { panic("assert_eq failed at composer_cover_wbtest.mbt:347: expected 64pt fade height on expanded composer with over_it") }
     if !((gy - a[1] - 16.0).abs() < 2.0) { panic("assertion failed at composer_cover_wbtest.mbt:348: expected fade top ~16pt above expanded composer with over_it (gy=\{dmath::format_double_shortest(gy)}, fade_y=\{dmath::format_double_shortest(a[1])})") }
     t.ctx().blur()
     t.run_for(sfpages::let_go_ms + ui::move_most_ms)
@@ -350,7 +350,7 @@ test "the messages fade behind the composer only while the soft keyboard is up, 
       if pieces.length() != 1 { panic("expected one solid foot fade, got \{pieces.length()}") }
       let band = pieces[0]
       let (_, gy, _, _) = composer_cover_glass_box(t)
-      if band[53] != 64.0 || (gy - band[1] - 16.0).abs() >= 2.0 { panic("foot fade misplaced") }
+      if band[53] != -64.0 || (gy - band[1] - 16.0).abs() >= 2.0 { panic("foot fade misplaced") }
       for g in t.drawn_glass() {
         if g.4 == 5 && g.1 > 100.0 { panic("expanded foot captured a backdrop") }
       }
@@ -435,9 +435,9 @@ fn check_send_fade(keyboard_up~ : Bool = false, interrupt_open~ : Bool = false) 
     t.frame_at(t.time() + 1000.0 / 120.0)
     let mut luma = 0.0
     for a in t.drawn_instances() {
-      if a[5] == 0.0 && a[53] == 64.0 && a[0] <= 300.5 && a[0] + a[2] > 300.5 &&
+      if a[5] == 0.0 && a[53] == -64.0 && a[0] <= 300.5 && a[0] + a[2] > 300.5 &&
       a[1] <= 498.5 && a[1] + a[3] > 498.5 {
-        let ramp = sf::dmin(1.0, sf::dmax(0.0, (498.5 - a[52]) / a[53]))
+        let ramp = bar_smoothstep(0.0, 1.0, (498.5 - a[52]) / a[53].abs())
         luma = (0.2126 * a[8] + 0.7152 * a[9] + 0.0722 * a[10]) * a[11] * ramp
       }
     }

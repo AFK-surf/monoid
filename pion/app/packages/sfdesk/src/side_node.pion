@@ -383,7 +383,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         sf::dmin(14.0, under + sf::dmax(0.0, (sf::band_row_h() - line) / 2.0))
       }
       (0.0, 0.0, 0.0, fade)
-    }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    }), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     // (its top row the window's title bar where the window's buttons are in the app's top row, under what is in it: as
     // tall as their row however short the band's own top is (no buttons at its left: a Windows window), not folded;
     // the same box carries the fading ground and the draggable row)
@@ -800,7 +800,7 @@ fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) ->
         a.ground
       }
     }
-    band.fades(.Is((0.0, 0.0, 0.0, 14.0)), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    band.fades(.Is((0.0, 0.0, 0.0, 14.0)), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     band.box(fn(scrim) {
       scrim
       .over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail")
