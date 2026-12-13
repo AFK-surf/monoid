@@ -117,7 +117,8 @@ function stationOf(name: string, size: ScaleSize): string {
 const viewer = { email: "pat@example.com", home: true, workspace: SCALE_WS, slack: [], workspaces: [SCALE_WS], roles: { [SCALE_WS]: "owner" } };
 
 /// Each read asked, as reader-data.test.ts asks it, of the station's newest chat (its session `k-<n-1>`, its thread).
-function asks(size: ScaleSize, thread: number): [string, string, Record<string, unknown>][] {
+/// `mid`: where a page of the archive halfway through it begins (`<when>:<key or chat id>`, as a page before says it).
+function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Record<string, unknown>][] {
   const key = `k-${size.chats - 1}`;
   const now = T0;
   const since = T0 - (DAYS + 1) * DAY;
@@ -155,6 +156,8 @@ function asks(size: ScaleSize, thread: number): [string, string, Record<string, 
     ["saidNotices", "saidNotices", { thread, entries: [{ n: 1, kind: "message", authorKind: "person", author: "pat@example.com", text: "hello", at: now }], since: 0, lang: "en", now }],
     ["chats", "chats", { viewer, archived: false }],
     ["chats archived", "chats", { viewer, archived: true }],
+    ["chats archived page", "chats", { viewer, archived: true, page: "" }],
+    ["chats archived page mid", "chats", { viewer, archived: true, page: mid }],
     ["chatRows", "chatRows", { viewer, sessions: [key], threads: [thread], archived: false }],
     ["outflowChats", "outflowChats", { ws: { workspace: SCALE_WS, home: false }, since, limit: 1000 }],
     ["openJobs", "openJobs", { viewer }],
@@ -273,15 +276,18 @@ async function dailyUsage(readers: Readers, name: string, text: Map<string, stri
 /// Each read at `size`: what it ran and touched, and gave out.
 async function measured(name: string, size: ScaleSize, text: Map<string, string>): Promise<Record<string, Run & { pages: number }>> {
   const data = stationOf(name, size);
-  const thread = (() => {
+  const [thread, mid] = (() => {
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     try {
-      return Number((db.prepare("SELECT thread FROM thread_sessions WHERE session = ?").get(`k-${size.chats - 1}`) as { thread: number }).thread);
+      // (the archive's items as its pages go, store.ts ARCHIVED_PAGE: the last of the page before the one halfway)
+      const items = (db.prepare(ARCHIVED_ITEMS).get() as { n: number }).n;
+      const before = db.prepare(`${ARCHIVED_ORDER} LIMIT 1 OFFSET ?`).get(Math.max(0, Math.floor(items / 2 / ARCHIVE_PAGE) * ARCHIVE_PAGE - 1)) as { at: number; id: string };
+      return [Number((db.prepare("SELECT thread FROM thread_sessions WHERE session = ?").get(`k-${size.chats - 1}`) as { thread: number }).thread), `${before.at}:${before.id}`] as const;
     } finally {
       db.close();
     }
   })();
-  const list = asks(size, thread);
+  const list = asks(size, thread, mid);
   // (what the reads need built, built: every read once, on readers let go after, the machine's time running)
   Object.assign(wall, kept);
   const first = new Readers(data, 1);
@@ -342,6 +348,13 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
   }
   return out;
 }
+
+/// How many items a page of the archive has (readops_chats viewerrows.pion ARCHIVE_PAGE), and its items in the order its
+/// pages go (ARCHIVED_ITEMS_SQL).
+const ARCHIVE_PAGE = 50;
+const ARCHIVED_ORDER = `SELECT at, id FROM (SELECT key AS id, archived_at AS at FROM sessions WHERE archived_at IS NOT NULL AND (conv IS NULL OR conv = key)
+  UNION ALL SELECT CAST(id AS TEXT) AS id, hidden_at AS at FROM threads WHERE hidden_at IS NOT NULL) ORDER BY at DESC, id DESC`;
+const ARCHIVED_ITEMS = `SELECT COUNT(*) AS n FROM (${ARCHIVED_ORDER})`;
 
 /// The journey this test makes an N+1 of, to see the gate fail it (never in the tables).
 const INJECTED = "injected: a session read for each listed";
