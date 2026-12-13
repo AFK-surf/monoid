@@ -160,6 +160,45 @@ test "readops_chats archive page (50) and chatMarks own=1 (50) run in bounded SQ
   debug_assert(arch_rows.length() == 50, "expected 50 archived rows, got " + arch_rows.length().to_string())
   debug_assert(arch_calls > 0 && arch_calls <= 35, "expected bounded SQL calls for 50-item archive page, got " + arch_calls.to_string())
 
+  // Seed an active thread in another workspace plus an orphan thread id in dismissed/kept_chats
+  // to verify unscoped chatMarks filters out archived, cross-workspace, and unreferenced rows.
+  let other_at = 1700000099000.0
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('other-s-0','ember','other-s-0','Other 0','alice@example.com','claude','cc','/w','other-s-0',?1,?1,'ws_other')",
+      [base_codec::json_num(other_at)],
+    ).is_ok(),
+    "insert other ws session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(3000,'chat','CHAT','other-ts-0','Other 0','alice@example.com',?1,'other-s-0')",
+      [base_codec::json_num(other_at)],
+    ).is_ok(),
+    "insert other ws thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3000,'other-s-0','ember',?1)",
+      [base_codec::json_num(other_at)],
+    ).is_ok(),
+    "insert other ws thread_session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO dismissed(viewer,thread,n,at) VALUES('alice@example.com',3000,3,?1),('alice@example.com',9999,9,?1)",
+      [base_codec::json_num(other_at)],
+    ).is_ok(),
+    "insert hidden/orphan dismissed",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO kept_chats(viewer,thread) VALUES('alice@example.com',3000),('alice@example.com',9999)",
+      [],
+    ).is_ok(),
+    "insert hidden/orphan kept",
+  )
+
   // Measure exact SQL calls for 50-thread chatMarks (own=1).
   let marks_args = base_codec::json_obj([
     ("viewer", viewer),
@@ -172,7 +211,28 @@ test "readops_chats archive page (50) and chatMarks own=1 (50) run in bounded SQ
   let kept_arr = match base_codec::json_get(marks_doc, "kept") { Some(Arr(xs)) => xs; _ => panic("missing kept") }
   let dism_arr = match base_codec::json_get(marks_doc, "dismissed") { Some(Arr(xs)) => xs; _ => panic("missing dismissed") }
   debug_assert(kept_arr.length() == 50, "expected 50 kept threads")
+  for k in kept_arr {
+    match k {
+      Num(n, _) => {
+        let tid = n.to_int()
+        debug_assert(tid >= 2000 && tid < 2050, "unscoped kept leaked non-visible thread " + tid.to_string())
+      }
+      _ => panic("expected numeric thread id in kept")
+    }
+  }
+  let expected_dism : Map[String, Bool] = Map::new()
+  for i in 0..<50 {
+    expected_dism.set((2000 + i).to_string() + ":2", true)
+  }
   debug_assert(dism_arr.length() == 50, "expected 50 dismissed entries")
+  for d in dism_arr {
+    match d {
+      Str(s) => {
+        debug_assert(expected_dism.contains(s), "unscoped dismissed leaked non-visible entry " + s)
+      }
+      _ => panic("expected string entry in dismissed")
+    }
+  }
   debug_assert(marks_calls > 0 && marks_calls <= 20, "expected bounded SQL calls for 50-thread chatMarks own=1, got " + marks_calls.to_string())
 
   db.close()
