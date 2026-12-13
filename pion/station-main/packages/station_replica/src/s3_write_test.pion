@@ -153,3 +153,38 @@ test "S3 tracked reads distinguish missing tags from conflicts and invalid respo
   body[0] = "ab"
   check(false)
 }
+
+// R2 compresses its XML answers for a client that accepts gzip. Every upload request asks for identity and signs it.
+test "S3 upload requests ask for identity encoding and sign it" {
+  let seen : Array[String] = []
+  let client = S3Client::new(
+    sk_target("bucket", ""),
+    fn() -> Int64 { 0L },
+    fn(method : String, url : String, headers : Map[String, String], _body : Bytes) -> Result[S3HttpResponse, String] {
+      let accept = header_get_ci(headers, "accept-encoding").unwrap_or("")
+      let signed = header_get_ci(headers, "authorization").unwrap_or("").contains("accept-encoding")
+      let op = if method == "PUT" {
+        if url.contains("partNumber=") { "UploadPart" } else { "PutObject" }
+      } else if url.contains("uploads=") { "CreateMultipartUpload" } else { "CompleteMultipartUpload" }
+      seen.push(op + " " + accept + (if signed { " signed" } else { "" }))
+      let h : Map[String, String] = Map::new()
+      if accept != "identity" { h.set("content-encoding", "gzip") }
+      let text = if method == "PUT" {
+        h.set("ETag", "\"Case-2\"")
+        ""
+      } else if url.contains("uploads=") {
+        "<InitiateMultipartUploadResult><UploadId>one</UploadId></InitiateMultipartUploadResult>"
+      } else {
+        "<CompleteMultipartUploadResult><ETag>&quot;Case-2&quot;</ETag></CompleteMultipartUploadResult>"
+      }
+      Ok(S3HttpResponse::{ status: 200, headers: h, body: text.to_bytes() })
+    },
+    multipart_threshold=400000,
+    multipart_part_size=262144,
+  )
+  assert(fence_ok(client.put_tracked("one", "single".to_bytes())).etag == Some("\"Case-2\""))
+  assert(fence_ok(client.put_tracked("many", Bytes::new(524301))).etag == Some("\"Case-2\""))
+  let want = ["PutObject", "CreateMultipartUpload", "UploadPart", "UploadPart", "UploadPart", "CompleteMultipartUpload"]
+  assert(seen.length() == want.length())
+  for i in 0..<want.length() { assert(seen[i] == want[i] + " identity signed") }
+}
