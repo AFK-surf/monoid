@@ -391,14 +391,14 @@ fn push_cut(s : String) -> String {
   js_json::utf16_slice(s, 0, end) + "…"
 }
 
-fn push_arg(v : base_codec::Json, depth : Int) -> Option[base_codec::Json] {
+fn push_arg(v : base_codec::Json, depth : Int, fmt_num : (Double) -> String) -> Option[base_codec::Json] {
   match v {
     base_codec::Json::Str(s) => if js_json::utf16_len(s) <= PUSH_TAKE_TEXT { Some(base_codec::json_str(push_cut(s))) } else { None }
     // finite: NaN and the infinities give NaN
     // finite, written as JavaScript writes the number (-0 as 0, 1.0 as 1, 1e2 as 100)
     base_codec::Json::Num(n, _) => if n - n == 0.0 {
       let c = if n == 0.0 { 0.0 } else { n }
-      Some(base_codec::Json::Num(c, js_json::num_text(c)))
+      Some(base_codec::Json::Num(c, js_json::num_text_with(c, fmt_num)))
     } else {
       None
     }
@@ -421,13 +421,13 @@ fn push_arg(v : base_codec::Json, depth : Int) -> Option[base_codec::Json] {
         Some(base_codec::json_obj([("list", base_codec::json_arr(kept))]))
       }
       Some(_) => None
-      None => push_code_at(v, depth)
+      None => push_code_at(v, depth, fmt_num)
     }
     _ => None
   }
 }
 
-fn push_code_at(j : base_codec::Json, depth : Int) -> Option[base_codec::Json] {
+fn push_code_at(j : base_codec::Json, depth : Int, fmt_num : (Double) -> String) -> Option[base_codec::Json] {
   if depth > PUSH_DEPTH {
     return None
   }
@@ -489,7 +489,7 @@ fn push_code_at(j : base_codec::Json, depth : Int) -> Option[base_codec::Json] {
             return None
           }
         }
-        match push_arg(v, depth + 1) {
+        match push_arg(v, depth + 1, fmt_num) {
           Some(x) => kept.push((name, x))
           None => return None
         }
@@ -507,7 +507,12 @@ fn push_code_at(j : base_codec::Json, depth : Int) -> Option[base_codec::Json] {
 /// shape (a string over 4,000 units, a list over 100, a member it has no place for, more than 4 codes deep) or whose JSON
 /// is over 2,048 UTF-8 bytes. Node `ops/notice-code.ts` `forPush` is this, byte for byte.
 pub fn notice_for_push(c : base_codec::Json) -> Option[base_codec::Json] {
-  match push_code_at(c, 1) {
+  notice_for_push_with(c, js_json::num_text)
+}
+
+/// `notice_for_push` with the number writer given, so a binary that links no SQLite C library (the pure unit tests) can run it.
+pub fn notice_for_push_with(c : base_codec::Json, fmt_num : (Double) -> String) -> Option[base_codec::Json] {
+  match push_code_at(c, 1, fmt_num) {
     Some(out) => if base_codec::json_stringify(out).to_bytes().length() > PUSH_BYTES { None } else { Some(out) }
     None => None
   }

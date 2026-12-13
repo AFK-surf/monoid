@@ -1,4 +1,5 @@
 import "base_codec"
+import "readops_chats"
 import "sql_db"
 
 fn test_cloud_notice(session : String, seq : Int, recipient_count : Int) -> base_codec::Json {
@@ -272,4 +273,20 @@ test "post_cloud_notify_batch_with stops where the workspace changed or the stat
   // (c) removed before the first
   let r3 = post_cloud_notify_batch_with("/unused", None, many, fn(_ : String) -> Result[base_codec::Json, String] { Ok(removed) }, send)
   debug_assert(r3 == Err("this station was removed from its workspace") && posts.length() == 2, "removed before: none sent")
+}
+
+test "notice_for_push writes the numbers of a pushed code as JavaScript does, through the linked formatter" {
+  let raw = "{\"key\":\"station.notice.nums\",\"args\":{\"a\":-0,\"b\":1.0,\"c\":1e2,\"d\":1.50,\"e\":9007199254740993,\"f\":1e21}}"
+  let j = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let got = match readops_chats::notice_for_push(j) {
+    Some(out) => base_codec::json_stringify(out)
+    None => "none"
+  }
+  let want = "{\"key\":\"station.notice.nums\",\"args\":{\"a\":0,\"b\":1,\"c\":100,\"d\":1.5,\"e\":9007199254740992,\"f\":1e+21}}"
+  if got != want {
+    panic("got " + got + ", want " + want)
+  }
 }

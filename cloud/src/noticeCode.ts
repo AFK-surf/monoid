@@ -81,7 +81,7 @@ function codeAt(value: unknown, depth: number): PushCode | null {
   if (!isObject(value.args)) return null;
   const given = Object.keys(value.args);
   if (given.length === 0 || given.length !== names.size || given.some((n) => !names.has(n))) return null;
-  const args: Record<string, PushArg> = {};
+  const args: Record<string, PushArg> = Object.create(null);
   for (const n of given) {
     const v = argAt(value.args[n], depth + 1);
     if (v === null) return null;
