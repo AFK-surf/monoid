@@ -383,11 +383,13 @@ fn Sql::exec_statement(self : Sql, sql : String, index_ddl : Bool) -> SqlResult[
   }
 }
 
-fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false) -> SqlResult[Unit] {
+/// `seen`: whether what is read on this handle may change by it (a deferred batch's own commit changes nothing its
+/// writes did not already say, so the reads made since stand).
+fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true) -> SqlResult[Unit] {
   if self.read_only {
     return SqlResult::Ok(())
   }
-  self.generation += 1L
+  if seen { self.generation += 1L }
   let trimming = sql_incremental_vacuum(sql)
   if !trimming { self.note_write(sql, true, index_ddl=index_ddl) }
   match self.on_write { Some(f) => f(sql); None => () }

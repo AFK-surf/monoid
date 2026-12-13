@@ -219,8 +219,10 @@ test "an open is counted in the database before a step runs, and a register writ
   s.refuse.remove("sql.run")
   mt_must(core.maint_turn(now, Some(q), false) == Some(0L), "written this turn")
   mt_must(mt_kept(core.db, "index:entry_n") == (0, 1) && !mt_has_index(core.db, "entry_n"), "counted, the step not run yet")
+  mt_must(core.maint_last_step_name() == "", "no task stepped: none named: " + core.maint_last_step_name())
   let _ = core.maint_turn(now, Some(q), false)
   mt_must(mt_has_index(core.db, "entry_n") && mt_kept(core.db, "index:entry_n") == (0, 0), "made the turn after, nothing kept")
+  mt_must(core.maint_last_step_name() == "index:entry_n", "the step named by its task: " + core.maint_last_step_name())
   s.dispose()
 }
 

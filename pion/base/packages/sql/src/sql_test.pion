@@ -669,6 +669,19 @@ test "binary reads count once, mark through JSON and never retry failures or a p
   if !sql_strs_eq(ops, ["sql.attach", "sql.total", "sql.all.bin", "sql.all.bin", "sql.all.bin", "sql.all.bin", "sql.all.bin"]) { panic(ops.join(",")) }
 }
 
+test "soon: a deferred batch's commit leaves the write generation as its writes left it" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "seen"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let before = db.write_generation()
+  let _ = unwrap_sql(db.run_soon("INSERT first", [], schedule))
+  let written = db.write_generation()
+  if written <= before { panic("the batch's write advances the generation") }
+  let _ = unwrap_sql(db.flush_soon())
+  if db.write_generation() != written || db.soon_commit_count() != 1L { panic("its commit advanced the generation: " + db.write_generation().to_string()) }
+  if !sql_strs_eq(stand.statements(), ["BEGIN IMMEDIATE", "INSERT first", "COMMIT"]) { panic("one commit") }
+}
+
 test "soon: a borrowed burst leaves even a failed step for its caller to roll back" {
   let stand = Stand::new()
   let db = unwrap_sql(Sql::open(stand.shell, "borrow"))
