@@ -116,6 +116,32 @@ let wire_moving_at : signals::Ref[Double] = signals::ref_new(-1.0)
 /// Inclusive window after the last move on the decode clock, in milliseconds.
 let wire_moving_ms : Double = 100.0
 
+// drag_defer.pion: drag_defer_cap_ms
+/// The longest a subscription's messages wait while a finger keeps dragging, in milliseconds on decode_now_ms's clock:
+/// a drag longer than this takes them whole then, so a prefetch it set off is never kept waiting by the drag.
+let drag_defer_cap_ms : Double = 1000.0
+
+// drag_defer.pion: drag_defer_since
+/// When the first of the messages waiting now began to wait (decode_now_ms's clock); -1 none waits.
+let drag_defer_since : signals::Ref[Double] = signals::ref_new(-1.0)
+
+// drag_defer.pion: drag_flush_scheduled
+/// Whether a turn of drag_flush_tick is set (its number drag_flush_due's).
+let drag_flush_scheduled : signals::Ref[Bool] = signals::ref_new(false)
+
+// drag_defer.pion: drag_flush_due
+/// The number of the last turn of drag_flush_tick set: one set before it does nothing as it comes.
+let drag_flush_due : signals::Ref[Int] = signals::ref_new(0)
+
+// drag_defer.pion: drag_flushing
+/// Whether what waited is being taken now (flush_drag_deferred).
+let drag_flushing : signals::Ref[Bool] = signals::ref_new(false)
+
+// drag_defer.pion: drag_flush_scheduler
+/// How a turn of drag_flush_tick is set `ms` from now (the app's runtime's timer); None: nothing waits while a finger
+/// drags (a test's, a replay's), every message taken as it comes.
+let drag_flush_scheduler : signals::Ref[Option[(Int, () -> Unit) -> Unit]] = signals::ref_new(Option::None)
+
 /// Optional clock override for deterministic unit tests of `parse_wire_json`.
 let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)
 

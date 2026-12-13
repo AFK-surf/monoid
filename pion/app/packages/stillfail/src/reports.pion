@@ -698,8 +698,10 @@ fn reports_start() -> Unit {
         _ => ()
       }
       dragged_at.set(id, (x, y))
-    } else {
+    } else if collections::ordered_map_contains_mapkey(dragged_at, id) {
       dragged_at.remove(id)
+      // (a pressed mouse let go: what waited for the drag is taken in the next turn)
+      core::clear_wire_moving()
     }
   })
   // what a call in flight as the core failed says (StillFailCore.restartedText)

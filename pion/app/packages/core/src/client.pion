@@ -39,6 +39,7 @@ pub struct Sub {
   priv lists : collections::OrderedMap[String, KeyedField]
   priv mut told : Option[Array[codec::Json]]
   priv mut later : Option[Later]
+  priv mut drag_later : Option[Later]
   priv mut sub_conn : Int64
   priv mut sub_auth_gen : Int
   priv mut sub_vault_gen : Int
@@ -409,6 +410,8 @@ pub struct Client {
   priv call_auth_ctx : collections::OrderedMap[Int, (Int64, String, String, String, Int, Int, Bool)]
   priv auth_listeners : Array[(Int, (AuthScope) -> Unit)]
   priv mut next_auth_listener : Int
+  // (the subscriptions whose messages wait while a finger drags (drag_defer.pion), in the order each first waited)
+  priv drag_deferred_ids : Array[Int]
 }
 
 ///|
@@ -478,6 +481,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     call_auth_ctx: collections::ordered_map_new(),
     auth_listeners: [],
     next_auth_listener: 1,
+    drag_deferred_ids: [],
   }
 }
 
@@ -943,6 +947,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.value = Option::None
       s.held = Option::None
       s.later = Option::None
+      s.drag_later = Option::None
       self.subs.remove(s.id)
       self.keep_settled(s.id)
     } else {
@@ -955,6 +960,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.held = Option::None
       s.error = Option::None
       s.later = Option::None
+      s.drag_later = Option::None
       s.told = Option::None
       s.from = Option::None
       s.waiting = false
@@ -1154,6 +1160,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         lists: collections::ordered_map_new(),
         told: Option::None,
         later: Option::None,
+        drag_later: Option::None,
         sub_conn: self.conn_id,
         sub_auth_gen: cur_a,
         sub_vault_gen: cur_v,
@@ -1400,6 +1407,8 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
       let old_id = s.id
+      // (what waited for it while a finger dragged is the old ask's: the fresh value comes in its place)
+      s.drag_later = Option::None
       self.end_sub_wait(old_id)
       s.clear_retirement_watch()
       self.subs.remove(old_id)
@@ -1463,6 +1472,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     // older paged subscription held alive only by this one's `from`)
     if s.after_keep is Some(_) {
       s.after_keep = Option::None
+      s.drag_later = Option::None
       self.subs.remove(s.id)
       self.came_from(s)
       return
@@ -1471,6 +1481,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     // then, Client::came_from)
     if collections::ordered_map_values_iter(self.subs).any(fn(o) { o.from == Some(s.id) }) {
       s.ending = true
+      self.drag_later_ended(s)
       return
     }
     let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])
@@ -1482,10 +1493,12 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     if s.error is Option::None && !s.gen_expired && !(self.sensitive_policy)(name, s.topic) && (self.keeps)(name, s.topic) > 0 {
       s.ending = true
       s.keeping = true
+      self.drag_later_ended(s)
       m.set("keep", codec::Json::True)
       (self.send)(codec::Json::Object(m).stringify())
       return
     }
+    s.drag_later = Option::None
     self.subs.remove(s.id)
     (self.send)(codec::Json::Object(m).stringify())
   }
@@ -2677,6 +2690,7 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
         s.held = Option::None
         s.told = Option::None
         s.later = Option::None
+        s.drag_later = Option::None
         s.version = 0
         s.changed()
         self.ask(s)
@@ -2817,6 +2831,8 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         r => r.stringify()
       },)
       self.fatal_said.set(self.fatal_said.untracked() + 1)
+      // (what waited while a finger dragged is the failed core's: none of it is taken)
+      self.clear_drag_deferred()
       // What was asked of this core is not answered by the next one.
       let calls = self.calls.to_array()
       self.calls.clear()
@@ -3267,6 +3283,8 @@ pub fn Client::restarted(self : Client) -> Unit {
   self.unread_calls.clear()
   self.said_calls.clear()
   self.echo_waits.clear()
+  // (what waited while a finger dragged is the core's before: none of it is taken)
+  self.clear_drag_deferred()
   signals::start_batch()
   self.generation += 1
   self.fatal = Option::None
@@ -3376,6 +3394,7 @@ pub fn Client::reset(self : Client) -> Unit {
   self.generation += 1
   // (what was due to be let go of is the old client's: its subscriptions go with it, unsent)
   self.retire_due.clear()
+  self.clear_drag_deferred()
   self.subs.clear()
   self.by_key.clear()
   self.calls.clear()
