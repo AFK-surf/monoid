@@ -45,6 +45,8 @@ pub struct StationRowsMemo {
   choose_row_parts : Map[String, (Int64, Option[base_codec::Json])]
   mut chat_parts : Map[String, base_codec::Json]
   mut chat_parts_gen : (Int, Int64, Int64)
+  alerts_by_ws : Map[String, Map[String, base_codec::Json]]
+  mut alerts_gen : (Int, Int64, Int64)
   last_seen_kept : Map[String, Option[Double]]
   mut last_seen_db_id : Int
   mut last_seen_gen : Int64
@@ -66,6 +68,8 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
     choose_row_parts: Map::new(),
     chat_parts: Map::new(),
     chat_parts_gen: (-1, -1L, -1L),
+    alerts_by_ws: Map::new(),
+    alerts_gen: (-1, -1L, -1L),
     last_seen_kept: Map::new(),
     last_seen_db_id: -1,
     last_seen_gen: -1L,
@@ -267,4 +271,61 @@ fn ClientCore::chat_station_parts(self : ClientCore, stations : Array[views::Sta
     memo.chat_parts.clear()
   }
   shown
+}
+
+let ALERTS_EMPTY_JSON : String = "{\"connects\":[],\"profiles\":[]}"
+let ALERTS_MEMO_WORKSPACES : Int = 64
+
+fn parse_station_alerts_map(raw : Map[String, String]) -> Map[String, base_codec::Json] {
+  let parsed : Map[String, base_codec::Json] = Map::new()
+  for addr in raw.keys() {
+    match raw.get(addr) {
+      Some(text) if text != ALERTS_EMPTY_JSON => {
+        let j = store::station_part_parsed(text)
+        if !(j is base_codec::Json::Null) {
+          parsed.set(addr, j)
+        }
+      }
+      _ => ()
+    }
+  }
+  parsed
+}
+
+/// Station alerts for one workspace, batched in one SQL query and memoized by `chat_parts_gen(db)`.
+fn ClientCore::workspace_station_alerts(self : ClientCore, ws : String) -> Map[String, base_codec::Json] {
+  if ws.length() == 0 {
+    return Map::new()
+  }
+  let db = self.db
+  if db.is_closed() || !workspace_db_trusted(db) {
+    return match store::station_part_alerts_for_ws(db, ws) {
+      sql::SqlResult::Ok(raw) => parse_station_alerts_map(raw)
+      sql::SqlResult::Err(_) => Map::new()
+    }
+  }
+  let memo = self.overview_cache.station_rows
+  let gen = chat_parts_gen(db)
+  if memo.alerts_gen != gen {
+    memo.alerts_by_ws.clear()
+    memo.alerts_gen = gen
+  }
+  match memo.alerts_by_ws.get(ws) {
+    Some(cached) => return cached
+    None => ()
+  }
+  let raw = match store::station_part_alerts_for_ws(db, ws) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => return Map::new()
+  }
+  let parsed = parse_station_alerts_map(raw)
+  if db.is_closed() || !workspace_db_trusted(db) || gen != chat_parts_gen(db) {
+    memo.alerts_by_ws.clear()
+  } else {
+    if memo.alerts_by_ws.length() >= ALERTS_MEMO_WORKSPACES {
+      memo.alerts_by_ws.clear()
+    }
+    memo.alerts_by_ws.set(ws, parsed)
+  }
+  parsed
 }

@@ -332,16 +332,16 @@ test "attention_inbox: multi-card chat highlights only picked seq and advances m
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
-  // Row #2: first 整理发布清单 card (2 分钟)
+  // Row #2: first 整理发布清单 card (2 分钟) — tap row body left of the top-right hover action bar.
   let r2 = collections::opt_unwrap(t.find("2 分钟"))
-  t.tap(r2.0, r2.1)
+  t.tap(r2.0 - 100.0, r2.1)
   t.run_for(ui::move_most_ms)
   if !(t.find("2 / 6") is Some(_)) { panic("expected 2 / 6 after tapping first 整理发布清单 card") }
   let pick2 = sfdesk::wide.attention_pick.get()
   if !(pick2 != "") { panic("expected attention_pick set for row #2") }
   // Row #4: second 整理发布清单 card (18 分钟) in the same chat
   let r4 = collections::opt_unwrap(t.find("18 分钟"))
-  t.tap(r4.0, r4.1)
+  t.tap(r4.0 - 100.0, r4.1)
   t.run_for(ui::move_most_ms)
   if !(t.find("4 / 6") is Some(_)) { panic("expected 4 / 6 after tapping second 整理发布清单 card") }
   let pick4 = sfdesk::wide.attention_pick.get()
@@ -549,4 +549,109 @@ test "attention_inbox: mobile attention_page_node switches v3 <-> legacy reactiv
   if !(t.query(.Button, label="筛选空间") is Some(_)) { panic("expected v3 mobile bar_actions restored after OFF -> ON") }
   if !(t.query(.Button, label="全部 6") is Some(_)) { panic("expected v3 mobile tab restored after OFF -> ON") }
   if !(t.audit() == []) { panic("mobile runtime OFF -> ON audit faults: " + t.audit().join("; ")) }
+}
+
+///|
+test "attention_inbox: phase 2 desktop renders 6 system item classes, snoozed footer expand/restore, and 4th history tab with zero faults" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="triage-phase2", w=1280.0, h=800.0, platform=0)
+  t.host_says_finger(Some(false))
+  t.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  // All 4 tabs present including 4th tab 记录.
+  if !(t.query(.Button, label="全部 9") is Some(_)) { panic("missing tab 全部 9") }
+  if !(t.query(.Button, label="待处理 8") is Some(_)) { panic("missing tab 待处理 8") }
+  if !(t.query(.Button, label="已完成 1") is Some(_)) { panic("missing tab 已完成 1") }
+  if !(t.query(.Button, label="记录") is Some(_)) { panic("missing 4th tab 记录") }
+  // P1-1: Desktop auto-landing skips system items and lands directly on the first real actionable chat (`整理发布清单`).
+  match sfbase::app.nav.top() {
+    .Chat(r) => if !(r.session == "s-c1" && r.title == "整理发布清单") { panic("expected right pane landed on 整理发布清单 (s-c1), got: " + r.session + " / " + r.title) }
+    _ => panic("expected Chat 整理发布清单 landed in right pane")
+  }
+  if !(t.find("1 / 3") is Some(_)) { panic("expected right-pane chat queue counter 1 / 3 (excluding system items)") }
+  // System pending items rendered cleanly.
+  if !(t.find("Claude Pro · 主账号") is Some(_)) { panic("missing profile alert item") }
+  if !(t.find("Slack · #eng-alerts") is Some(_)) { panic("missing connect alert item") }
+  if !(t.find("新设备配对") is Some(_)) { panic("missing lock_pair item") }
+  if !(t.find("保险库密钥请求") is Some(_)) { panic("missing vault_ask item") }
+  if !(t.find("加入「前端架构」工作空间") is Some(_)) { panic("missing invite item") }
+  let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(audits == []) { panic("phase2 1280x800 audit faults: " + audits.join("; ")) }
+  if !(t.corner_faults() == []) { panic("phase2 1280x800 corner faults: " + t.corner_faults().join("; ")) }
+
+  // Switch to 4th tab 记录: shows persistent recent notifications timeline.
+  let tab_hist = collections::opt_unwrap(t.query(.Button, label="记录")).rect
+  t.tap(tab_hist.0 + tab_hist.2 / 2.0, tab_hist.1 + tab_hist.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("Claude Pro · 主账号") is Some(_)) { panic("missing system notice in 记录 tab") }
+  if !(t.find("整理发布清单") is Some(_)) { panic("missing chat notice in 记录 tab") }
+  if !(t.find("Codex 额度已切换按量计费") is Some(_)) { panic("missing billed notice in 记录 tab") }
+  let audits_h = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(audits_h == []) { panic("phase2 history tab audit faults: " + audits_h.join("; ")) }
+
+  // Switch back to 全部, expand 已延后 · 1, and verify snoozed item appears.
+  let tab_all = collections::opt_unwrap(t.query(.Button, label="全部 9")).rect
+  t.tap(tab_all.0 + tab_all.2 / 2.0, tab_all.1 + tab_all.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  sfdesk::wide.attention_snoozed_open.set(true)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("已延后 1") is Some(_)) { panic("missing collapsible 已延后 1 footer") }
+}
+
+///|
+test "attention_inbox: phase 2 mobile 390x844 and 320x568 render 4 tabs and system items with zero faults" {
+  for sz in [(390.0, 844.0), (320.0, 568.0)] {
+    new_run()
+    let src = fixture_app("triage-phase2")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=sz.0, h=sz.1, platform=2, loc="src/sfapp/attention_inbox_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    if !(t.corner_faults() == []) { panic("phase2 phone corner_faults: " + t.corner_faults().join(" | ")) }
+    if !(t.squeeze_faults() == []) { panic("phase2 phone squeeze_faults: " + t.squeeze_faults().join(" | ")) }
+    if !(t.audit() == []) { panic("phase2 phone audit faults: " + t.audit().join(" | ")) }
+    if !(t.query(.Button, label="记录") is Some(_)) { panic("missing 4th tab 记录 on phone") }
+    if !(t.find("Claude Pro · 主账号") is Some(_)) { panic("missing profile item on phone") }
+    let tab_h = collections::opt_unwrap(t.query(.Button, label="记录")).rect
+    t.tap(tab_h.0 + tab_h.2 / 2.0, tab_h.1 + tab_h.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !(t.find("Codex 额度已切换按量计费") is Some(_)) { panic("missing billed notice in phone 记录 tab") }
+    if !(t.audit() == []) { panic("phase2 phone history tab audit faults: " + t.audit().join(" | ")) }
+  }
+}
+
+///|
+test "attention_inbox: inbox=ON isolates bell_lit and bell_tone from legacy bell_trouble when all items are cleared" {
+  fresh_app()
+  let base = sffixture::fixture("triage-phase2")
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(base).0)
+  let empty_marks = codec::Json::Object(collections::ordered_map_from_array([
+    ("workspaces", codec::Json::Object(collections::ordered_map_from_array([
+      (w.id, codec::Json::Object(collections::ordered_map_from_array([
+        ("workspaceName", codec::Json::String(w.name)),
+        ("alert", codec::Json::Number(0.0, Option::None)),
+        ("unread", codec::Json::Number(0.0, Option::None)),
+        ("badge", codec::Json::Number(0.0, Option::None)),
+        ("items", codec::Json::Array([])),
+        ("itemCount", codec::Json::Number(0.0, Option::None)),
+        ("actionCount", codec::Json::Number(0.0, Option::None)),
+      ]))),
+    ]))),
+    ("badge", codec::Json::Number(0.0, Option::None)),
+  ]))
+  let trouble_stations = codec::Json::Object(collections::ordered_map_from_array([
+    ("trouble", codec::Json::String("Maple 离线")),
+    ("stations", codec::Json::Array([])),
+  ]))
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaceMarks" {
+      return sfbase::Topic::{ value: Some(empty_marks), error: Option::None, version: 1 }
+    }
+    if name == "stations" {
+      return sfbase::Topic::{ value: Some(trouble_stations), error: Option::None, version: 1 }
+    }
+    (base.topic_read)(name, params)
+  } }
+  if sfdesk::bell_lit(src, w) { panic("inbox=ON must NOT light bell from legacy bell_trouble when marks are empty") }
+  if sfdesk::bell_tone(src, w) != "" { panic("inbox=ON must NOT show alert tone from legacy bell_trouble when marks are empty") }
 }

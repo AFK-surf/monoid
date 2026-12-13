@@ -110,7 +110,7 @@ pub fn host_failure(lang : String, said : String, what : String = "core") -> pro
   let words = [
     "network", "connect", "dns", "resolve", "timed out", "timeout", "socket", "reset", "refused", "unreachable", "tls",
     "certificate", "fetch failed", "load failed", "offline", "econn", "etimedout", "enotfound", "eai_again", "epipe",
-    "ehostunreach", "enetunreach",
+    "ehostunreach", "enetunreach", "iroh operation failed", "no answer within ", "nothing more came within ",
   ]
   let mut networkish = false
   for i in 0..<words.length() {

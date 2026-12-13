@@ -212,3 +212,85 @@ test "wake slice: burst of slow shell answers is consumed in 32ms batches withou
   pion_rt_test_set_mono_us(0L)
   stop_runtime_session(sess)
 }
+
+test "wake slice: background run_frame_refreshes yields after first refresh at 32ms and completes on next wake" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  pion_rt_test_set_mono_us(4_000_000L)
+  let sub = "{\"id\":42,\"subscribe\":{\"topic\":\"status\"}}".to_bytes()
+  let empty = Bytes::new(0)
+  pion_core_runtime_send(bytes_data_ptr(sub), sub.length().to_int64(), bytes_data_ptr(empty), 0L)
+  let _ = pion_core_runtime_on_wake()
+  sess.telemetry.steps.count = 0
+  sess.telemetry.steps.next = 0
+
+  let ran : Array[Int] = []
+  for i in 0..<3 {
+    let idx = i
+    refresh_later(sess, "status", only=Some(fn(_topic : protocol::Topic) -> Bool {
+      pion_rt_test_set_mono_us(pion_core_mono_us() + 40_000L)
+      ran.push(idx)
+      true
+    }))
+  }
+
+  // First wake: runs only refresh 0 (40ms >= 32ms), yields with due == 0L, skips upkeep.
+  let due1 = pion_core_runtime_on_wake()
+  rws_must(ran.length() == 1 && ran[0] == 0, "first wake runs only first slow refresh, got " + ran.length().to_string())
+  rws_must(due1 == 0L, "first refresh wake returns 0L while refreshes remain, got " + due1.to_string())
+  rws_must(!rws_step_has_kind(sess, "maintenance"), "maintenance skipped on yielded refresh wake")
+
+  // Second wake: runs refresh 1 (40ms >= 32ms), yields with due == 0L.
+  let due2 = pion_core_runtime_on_wake()
+  rws_must(ran.length() == 2 && ran[1] == 1, "second wake runs refresh 1, got " + ran.length().to_string())
+  rws_must(due2 == 0L, "second refresh wake returns 0L, got " + due2.to_string())
+
+  // Third wake: runs final refresh 2 (40ms >= 32ms), defers upkeep to next wake (returns 0L).
+  let due3 = pion_core_runtime_on_wake()
+  rws_must(ran.length() == 3 && ran[2] == 2, "third wake finishes refresh 2, got " + ran.length().to_string())
+  rws_must(due3 == 0L, "third wake spent >= 32ms so defers upkeep to next wake, got " + due3.to_string())
+
+  // Fourth wake: 0ms drain, runs upkeep cleanly and returns -1L (no spin).
+  let due4 = pion_core_runtime_on_wake()
+  rws_must(due4 == -1L, "fourth wake finishes upkeep and becomes idle, got " + due4.to_string())
+  rws_must(rws_step_has_kind(sess, "maintenance"), "upkeep ran on fourth wake")
+  pion_rt_test_set_mono_us(0L)
+  stop_runtime_session(sess)
+}
+
+test "wake slice: on_wake_now defers upkeep when drain_and_emit spends >= 32ms with idle rt and no timers, then finishes without spinning" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  pion_rt_test_set_mono_us(5_000_000L)
+  let _ = pion_core_runtime_on_wake()
+  sess.telemetry.steps.count = 0
+  sess.telemetry.steps.next = 0
+
+  let ran : Array[Bool] = [false]
+  let _ = h.rt.fork_named("rws-single-slow", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    pion_rt_test_set_mono_us(pion_core_mono_us() + 40_000L)
+    ran[0] = true
+    k(effect::Exit::Succeeded(()))
+  })
+
+  // First wake: single task takes 40ms >= 32ms and completes -> rt.idle() == true and next_due == None,
+  // yet on_wake_now returns 0L and defers upkeep so background maintenance never stacks onto a full wake.
+  let due1 = pion_core_runtime_on_wake()
+  rws_must(ran[0], "slow task ran")
+  rws_must(h.rt.idle(), "runtime is idle after slow task")
+  rws_must(due1 == 0L, "full wake returns 0L to defer upkeep even when idle, got " + due1.to_string())
+  rws_must(!rws_step_has_kind(sess, "maintenance"), "maintenance deferred on full wake")
+  rws_must(!rws_step_has_kind(sess, "flush"), "flush deferred on full wake")
+
+  // Second wake: drain_and_emit takes 0ms (< 32ms), upkeep runs cleanly, and returns -1L (no spin).
+  let due2 = pion_core_runtime_on_wake()
+  rws_must(rws_step_has_kind(sess, "maintenance"), "maintenance ran on follow-up wake")
+  rws_must(rws_step_has_kind(sess, "flush"), "flush ran on follow-up wake")
+  rws_must(due2 == -1L, "follow-up wake returns -1L without spinning, got " + due2.to_string())
+  pion_rt_test_set_mono_us(0L)
+  stop_runtime_session(sess)
+}

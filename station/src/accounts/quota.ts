@@ -24,7 +24,7 @@ import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
 import { claudeAuthStatus, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
 import { profileFetch } from "../ops/agent-env.ts";
-import { codexQuotaFailure } from "../../../client/core-ts/src/codex-quota.ts";
+import { codexQuotaFailure } from "../../../shared/codex-quota.ts";
 import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./claude-reset.ts";
 import { unanswered } from "../ops/unanswered.ts";
 import { agyQuota } from "./agy-quota.ts";

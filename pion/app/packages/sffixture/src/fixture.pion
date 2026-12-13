@@ -1861,8 +1861,11 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     Some(fix_attention_marks())
     "workspaceMarks" if board_mode(f.mode) => Some(board_marks())
     "workspaceMarks" if f.mode.starts_with("home-workspaces") => Some(fix_many_workspaces_marks())
+    // (triage-phase2: Phase 2 inbox with 6 system item classes, snoozed footer, and live dismiss/snooze)
+    "workspaceMarks" if f.mode == "triage-phase2" => Some(fix_triage_phase2_marks(f_inbox_dismissed(f), f_inbox_snoozed(f)))
     // (triage-*: what a phone goes through in 待处理, cards answered in place)
     "workspaceMarks" if f.mode.starts_with("triage-") => Some(fix_triage_marks())
+    "notices" if f.mode == "triage-place" || f.mode == "triage-phase2" => Some(fix_triage_phase2_notices())
     "workspaceMarks" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([(// (each with what the other has waiting)
       "ws1", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("wait", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("alert")), ("others", codec::Json::String("done"))]))), ("ws2", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("done")), ("others", codec::Json::String("alert"))])))]))), (// what the badge counts, as the core says it (the prefs' badgeKinds, or their defaults)
@@ -2443,7 +2446,7 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
     // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
     ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
-  } else if mode == "triage-place" {
+  } else if mode == "triage-place" || mode == "triage-phase2" {
     ({ let pairs : Array[(String, Bool)] = [("inbox", true)]; collections::ordered_map_from_array(pairs) })
   } else {
     collections::ordered_map_new()
@@ -2497,6 +2500,32 @@ fn f_screen_prefs(f : Fixture) -> collections::OrderedMap[String, codec::Json] {
     Option::None => {
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       fixture_screen_prefs.set(id, m)
+      m
+    }
+  }
+}
+
+///|
+fn f_inbox_dismissed(f : Fixture) -> collections::OrderedMap[String, Bool] {
+  let id = fixture_id(f)
+  match fixture_inbox_dismissed.get(id) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+      fixture_inbox_dismissed.set(id, m)
+      m
+    }
+  }
+}
+
+///|
+fn f_inbox_snoozed(f : Fixture) -> collections::OrderedMap[String, Double] {
+  let id = fixture_id(f)
+  match fixture_inbox_snoozed.get(id) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+      fixture_inbox_snoozed.set(id, m)
       m
     }
   }
@@ -2847,6 +2876,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
         })
         return
       }
+      // chat-ask-multi-busy: hold decision.answer in-flight so offscreen capture shows checked rows + spinner + dimmed unchecked
+      if name == "decision.answer" && f.mode == "chat-ask-multi-busy" {
+        return
+      }
       // a sign-in's card answered from Bitwarden (chat-signin-bitwarden…: chat_fixture.mbt fixture_signin_bitwarden)
       if name == "password.signinFill" && f.mode.starts_with("chat-signin-bitwarden") {
         done(fixture_signin_bitwarden(f.mode, params))
@@ -3061,6 +3094,32 @@ pub fn fixture(mode : String) -> sfbase::Source {
         }
         "chat.classify" | "proposal.resolve" | "preset.setProject" | "project.updateInfo" | "project.rename" | "project.merge" =>
         fx_projects_call(f, name, params, done) |> ignore
+        "inbox.dismiss" => {
+          let key = settings::text(Some(params), "key")
+          let undo = settings::flag(Some(params), "undo")
+          if key != "" {
+            if undo { f_inbox_dismissed(f).remove(key) } else { f_inbox_dismissed(f).set(key, true) }
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        "inbox.snooze" => {
+          let key = settings::text(Some(params), "key")
+          let until = settings::number(Some(params), "until")
+          if key != "" {
+            f_inbox_snoozed(f).set(key, if until > 0.0 { until } else { 0.0 })
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        "invitation.accept" | "invitation.decline" => {
+          let iid = settings::text(Some(params), "invitation")
+          if iid != "" {
+            f_inbox_dismissed(f).set("invite:" + iid, true)
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
         "prefs.set" => {
           if settings::field(Some(params), "workspaceOrder") is Some(codec::Json::Array(order)) { f.workspace_order = codec::Json::Array(order) }
           if settings::field(Some(params), "workspacePinned") is Some(codec::Json::Array(kept)) { f.workspace_pinned = codec::Json::Array(kept) }

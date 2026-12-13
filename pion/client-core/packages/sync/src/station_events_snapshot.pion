@@ -225,11 +225,10 @@ pub fn StationEvents::apply_jobs_at_cut(
   let job_events : Array[CoreEvent] = []
   let tracked : Array[JobStatus] = []
   let next_raw_jobs : Array[(String, base_codec::Json)] = []
-  let burst = sql::Burst::new(self.db)
   // (a job listed as it is held, as it was already shown, is written and told no more: `jobs.ts` `setJobs`, which keeps
   // a row of the same place, record and chat among the open ones and tells only those that moved)
   let was_shown = self.authoritative_jobs_loaded
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut count = 0
     let held_open : Map[String, (Double, String, Option[String], Option[String])] = Map::new()
     let held_open_order : Array[String] = []
@@ -514,8 +513,7 @@ pub fn StationEvents::apply_thread_entries(
     return sql::SqlResult::Ok(0)
   }
   let before_entry = self.db.table_generation("entry")
-  let burst = sql::Burst::new(self.db)
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])])] {
+  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])])] {
     self.apply_thread_entries_in_burst(b, expected_thread, payload, quiet=quiet, around_found=around_found)
   })
   match res {
@@ -632,8 +630,7 @@ pub fn StationEvents::apply_snapshot(
   // (the station's rows read for the first time: where its notices start from, `account.ts` `#markListed`)
   let first : Array[Bool] = [false]
   self.rows_told_clear()
-  let burst = sql::Burst::new(self.db)
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut count = 0
     if has_chats_arr && (!waiting || rows.length() > 0) {
       if reconcile {
@@ -925,6 +922,7 @@ fn StationEvents::apply_shared_delta_in_burst(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(k) => k
   }
+  let held_marks = HeldMarksCache::new()
   for i in 0..<changed_rows.length() {
     let row = changed_rows[i]
     let cid = j_str(row, "id")
@@ -942,7 +940,11 @@ fn StationEvents::apply_shared_delta_in_burst(
       }
       Some(Some(newer)) => {
         self.woke.shared_delta_projected += 1
-        match self.upsert_chat_shared_in_burst(b, newer, viewer=Some(viewer), known=Some(known)) {
+        let marks = match held_marks.get(b, self.station) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(m) => m
+        }
+        match self.upsert_chat_shared_in_burst(b, newer, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(cid, true)
@@ -966,7 +968,11 @@ fn StationEvents::apply_shared_delta_in_burst(
       None => ()
     }
     self.woke.shared_delta_projected += 1
-    match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer), known=Some(known)) {
+    let marks = match held_marks.get(b, self.station) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(m) => m
+    }
+    match self.upsert_chat_shared_in_burst(b, row, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         seen.set(cid, true)
@@ -993,7 +999,11 @@ fn StationEvents::apply_shared_delta_in_burst(
     match self.shared_events.get(id) {
       Some(Some(row)) => {
         self.woke.shared_delta_projected += 1
-        match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer), known=Some(known)) {
+        let marks = match held_marks.get(b, self.station) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(m) => m
+        }
+        match self.upsert_chat_shared_in_burst(b, row, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(id, true)
@@ -1089,8 +1099,7 @@ pub fn StationEvents::apply_shared_changed_delta(
   })
   let affected : Array[String] = []
   self.rows_told_clear()
-  let burst = sql::Burst::new(self.db)
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let n = match self.apply_shared_delta_in_burst(b, changed_rows, gone_ids, viewer, affected) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(c) => c

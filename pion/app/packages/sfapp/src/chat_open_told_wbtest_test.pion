@@ -34,9 +34,9 @@ test "a chat opened is told once as its words show, the process's first as such,
     panic("its opening told as its words show")
   }
   let o = told[0]
-  if o.cancelled || !o.first || o.waiting_seen || o.wait_core_ms < 0.0 || o.wait_ws_ms < 0.0 || o.duration_ms < o.wait_core_ms {
+  if o.cancelled || !o.first || o.waiting_seen || o.open_id != 0 || o.wait_core_ms < 0.0 || o.wait_ws_ms < 0.0 || o.duration_ms < o.wait_core_ms {
     sfpages::chat_open_timing.v = Option::None
-    panic("shown, not left, the process's first, no bones, its waits within it: \{o.duration_ms} \{o.wait_core_ms} \{o.wait_ws_ms}")
+    panic("shown, not left, the process's first, no bones, open_id 0 when unset, its waits within it: \{o.duration_ms} \{o.wait_core_ms} \{o.wait_ws_ms} \{o.open_id}")
   }
   // (left after it showed: nothing more told of that opening)
   sfbase::nav_home()
@@ -319,5 +319,40 @@ test "inline preview opens two placements in reading order on the first frame wi
       }
       if dk_at(t, "检查完成") is None || !files.is_empty() || states.length() != 2 { panic("viewer did not reuse the inline attachment") }
     }
+  }
+}
+
+///|
+test "a chat opened forwards open_id from chat_open_sub_id on show and cancel, and 0 when unset" {
+  new_run()
+  if sfpages::chat_open_sub_id.v is Some(_) {
+    panic("new_run must reset chat_open_sub_id")
+  }
+  let told : Array[sfpages::ChatOpenTiming] = []
+  let src = fixture_app("home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.frame()
+  sfpages::chat_open_timing.v = Some(fn(o) { told.push(o) })
+  sfpages::chat_open_sub_id.v = Some(fn(r) { if r.session == "s-c1" { 42 } else { 0 } })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.run_for(1000.0)
+  sfpages::chat_open_timing.v = Option::None
+  sfpages::chat_open_sub_id.v = Option::None
+  if told.length() != 1 || told[0].cancelled || told[0].open_id != 42 {
+    panic("expected open_id 42 on show, got len=\{told.length()}")
+  }
+  // Cancelled while waiting still forwards current sub_id
+  let t2 = chat_open_tester(signals::ref_new(false), signals::ref_new(true))
+  let cancelled : Array[sfpages::ChatOpenTiming] = []
+  sfpages::chat_open_timing.v = Some(fn(o) { cancelled.push(o) })
+  sfpages::chat_open_sub_id.v = Some(fn(r) { if r.session == "s-c9" { 77 } else { 0 } })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c9", title: "还没来的", station_name: "Willow" })
+  t2.run_for(1000.0)
+  sfbase::nav_home()
+  t2.run_for(1000.0)
+  sfpages::chat_open_timing.v = Option::None
+  sfpages::chat_open_sub_id.v = Option::None
+  if cancelled.length() != 1 || !cancelled[0].cancelled || cancelled[0].open_id != 77 {
+    panic("expected cancelled open_id 77, got len=\{cancelled.length()}")
   }
 }

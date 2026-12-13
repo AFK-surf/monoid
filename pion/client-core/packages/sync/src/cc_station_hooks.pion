@@ -54,6 +54,7 @@ fn ClientCore::wire_station_hooks(
   let reads = self.chat_page_reads
   let db = self.db
   let history = self.history
+  sync.set_etag_cache(self.etag_cache)
   events.on_entry_numbers = fn(before, after, numbers) -> Unit {
     if db.is_read_only() { return }
     history.entry_suffix_committed(db.id, station, before, after, numbers)
@@ -429,6 +430,8 @@ fn ClientCore::wire_station_hooks(
   let chat_gen_cell = self.station_searches.chat_table_gen
   events.chat_gen_of = Some(fn() -> Int64 { chat_gen_cell.gen })
   events.set_heard_commit_timer(heard_commit_timer(self.rt))
+  events.set_mirror_commit_timer(mirror_commit_timer(self.rt))
+  events.set_should_flush_soon(fn() -> Bool { self.local_outbox.has_staged_pending() })
   // A workspace reset can replace the memo while the stream stays open.
   events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings
@@ -897,18 +900,6 @@ fn ClientCore::refresh_deferred_chats_changed(self : ClientCore, sc : ChatsChang
   }
 }
 
-fn push_unique_str_cc(xs : Array[String], v : String) -> Unit {
-  if v.length() == 0 {
-    return
-  }
-  for i in 0..<xs.length() {
-    if xs[i] == v {
-      return
-    }
-  }
-  xs.push(v)
-}
-
 fn push_unique_int_cc(xs : Array[Int], v : Int) -> Unit {
   for i in 0..<xs.length() {
     if xs[i] == v {
@@ -962,11 +953,23 @@ fn ClientCore::schedule_marks_read(
     mw.whole_retry_attempt = 0
     sync.events.marks_pending = true
   }
-  for i in 0..<sessions.length() {
-    push_unique_str_cc(mw.sessions, sessions[i])
+  if sessions.length() > 0 {
+    let seen_s : Map[String, Bool] = Map::new()
+    for i in 0..<mw.sessions.length() { seen_s.set(mw.sessions[i], true) }
+    for i in 0..<sessions.length() {
+      push_unique_str(mw.sessions, seen_s, sessions[i])
+    }
   }
-  for i in 0..<threads.length() {
-    push_unique_int_cc(mw.threads, threads[i])
+  if threads.length() > 0 {
+    let seen_t : Map[Int, Bool] = Map::new()
+    for i in 0..<mw.threads.length() { seen_t.set(mw.threads[i], true) }
+    for i in 0..<threads.length() {
+      let th = threads[i]
+      if !seen_t.contains(th) {
+        seen_t.set(th, true)
+        mw.threads.push(th)
+      }
+    }
   }
   if mw.in_flight {
     return

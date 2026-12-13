@@ -109,8 +109,8 @@ test("below-cutoff cold updates, led=1, mine=false, and other-project ticks run 
   const bRows: J[] = [];
   for (let i = 0; i < 20; i++) {
     const proj = i % 3 === 0 ? "alpha" : i % 3 === 1 ? "beta" : null;
-    aRows.push(makeRow("ws/a", `a-${i}`, now - i * 2000, { mine: true, project: proj, thread: i + 1 }));
-    bRows.push(makeRow("ws/b", `b-${i}`, now - (i * 2000 + 1000), { mine: true, project: proj, thread: i + 1 }));
+    aRows.push(makeRow("ws/a", `a-${i}`, now - i * 2000, { mine: true, project: proj, thread: i + 1, running: true }));
+    bRows.push(makeRow("ws/b", `b-${i}`, now - (i * 2000 + 1000), { mine: true, project: proj, thread: i + 1, running: true }));
   }
   aRows.push(makeRow("ws/a", "a-led", now + 1000, { mine: true, led: true, project: "alpha", thread: 99 }));
   bRows.push(makeRow("ws/b", "b-other", now + 2000, { mine: false, project: "beta", thread: 98 }));
@@ -118,7 +118,7 @@ test("below-cutoff cold updates, led=1, mine=false, and other-project ticks run 
   t.set(rows("ws/b"), bRows);
 
   const LIST = { topic: "chats", scope: "ws", mine: true, groupBy: "project" };
-  t.window(LIST, 10);
+  t.window(LIST, 15);
   t.subscribe(1, LIST);
   await t.read(u, 1);
 
@@ -133,7 +133,7 @@ test("below-cutoff cold updates, led=1, mine=false, and other-project ticks run 
   // 2) Update mine=false chat
   t.data.putChat("ws/b", makeRow("ws/b", "b-other", now + 6000, { mine: false, project: "beta", thread: 98, title: "other tick" }));
   // 3) Update below-cutoff cold chat (a-19 at now-38000 -> now-35000, tail is around now-9000, alpha max is now)
-  t.data.putChat("ws/a", makeRow("ws/a", "a-19", now - 35000, { mine: true, project: "beta", thread: 20, title: "cold tick" }));
+  t.data.putChat("ws/a", makeRow("ws/a", "a-19", now - 35000, { mine: true, project: "beta", thread: 20, title: "cold tick", running: true }));
   await t.read(u, 1);
 
   assert.equal(work.listed - listedBefore, 0, "no row projection wakeup on ignored/cold ticks");
@@ -154,8 +154,8 @@ test("in-window monotonic lastActiveAt bump maintains window and groupLatest in 
   const bRows: J[] = [];
   for (let i = 0; i < 15; i++) {
     const proj = i % 2 === 0 ? "alpha" : "beta";
-    aRows.push(makeRow("ws/a", `a-${i}`, now - i * 2000, { mine: true, project: proj, thread: i + 1 }));
-    bRows.push(makeRow("ws/b", `b-${i}`, now - (i * 2000 + 1000), { mine: true, project: proj, thread: i + 1 }));
+    aRows.push(makeRow("ws/a", `a-${i}`, now - i * 2000, { mine: true, project: proj, thread: i + 1, running: true }));
+    bRows.push(makeRow("ws/b", `b-${i}`, now - (i * 2000 + 1000), { mine: true, project: proj, thread: i + 1, running: true }));
   }
   t.set(rows("ws/a"), aRows);
   t.set(rows("ws/b"), bRows);
@@ -168,7 +168,7 @@ test("in-window monotonic lastActiveAt bump maintains window and groupLatest in 
   const runs = countStatements(t, ["ws/a", "ws/b"]);
 
   // Bump in-window chat `b-2` (currently ranked #6) to `now + 5000` (becomes #1 and raises `alpha` max).
-  t.data.putChat("ws/b", makeRow("ws/b", "b-2", now + 5000, { mine: true, project: "alpha", thread: 3, title: "b-2 hot" }));
+  t.data.putChat("ws/b", makeRow("ws/b", "b-2", now + 5000, { mine: true, project: "alpha", thread: 3, title: "b-2 hot", running: true }));
   await t.read(u, 1);
 
   assert.equal(runs.get(CHAT_READS.window.name) ?? 0, 0, "0 window SQL on monotonic in-window bump");
@@ -189,6 +189,32 @@ test("in-window monotonic lastActiveAt bump maintains window and groupLatest in 
     { mine: false, hidden: 0, watching: false, unread: false, projectMode: 0, threads: [], sessions: [], limit: 10 },
   );
   assert.equal(uncachedWin[0]!.id, "b-2");
+});
+
+test("stopped-row tick inside an unexpanded project group runs 0 grouped window SQL and 0 row wakeups", async () => {
+  const t = setup();
+  const u = ui();
+  const now = t.host.nowMs();
+  t.set(workspace(), workspaceOf(["a"], t.nowS()));
+  t.store.watch(link("ws/a"), () => {});
+  t.set(link("ws/a"), { state: "online" });
+  t.set(rows("ws/a"), [
+    makeRow("ws/a", "a-run", now, { mine: true, project: "alpha", thread: 1, running: true }),
+    makeRow("ws/a", "a-stop", now - 5000, { mine: true, project: "alpha", thread: 2 }),
+  ]);
+  const LIST = { topic: "chats", scope: "ws", groupBy: "project" };
+  t.window(LIST, 20);
+  t.subscribe(1, LIST);
+  await t.read(u, 1);
+
+  const runs = countStatements(t, ["ws/a"]);
+  const listedBefore = work.listed;
+  t.data.putChat("ws/a", makeRow("ws/a", "a-stop", now - 4000, { mine: true, project: "alpha", thread: 2, title: "stopped title tick" }));
+  await t.read(u, 1);
+
+  assert.equal(runs.get(CHAT_READS.windowGroupsActive.name) ?? 0, 0, "0 windowGroupsActive SQL on stopped-row tick");
+  assert.equal(runs.get(CHAT_READS.windowGroups.name) ?? 0, 0, "0 windowGroups SQL on stopped-row tick");
+  assert.equal(work.listed - listedBefore, 0, "0 row wakeups on stopped-row tick in unexpanded group");
 });
 
 test("#chatAnswers uses LRU so 600 unrelated named reads do not evict active quiet stations", async () => {

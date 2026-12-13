@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_http"
 import "host_runtime"
@@ -108,7 +109,7 @@ fn rewrite_preview_location(loc : String, port : Int) -> String {
 }
 
 fn preview_is_zh(w : World, data : String, accept_lang : String) -> Bool {
-  match fs_read(w, data + "/config.json") {
+  match host_native::station_text(w, data + "/config.json") {
     Ok(text) => match base_codec::json_parse(text) {
       Ok(cfg) => match station_common::json_str_field(cfg, "language") {
         Some(l) if station_common::ascii_lower(l).starts_with("zh") => return true

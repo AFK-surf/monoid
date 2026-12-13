@@ -387,7 +387,8 @@ fn handle_runner_ready(w : World, s : Scope, owner : TurnOwner, key : String, tu
   }
 }
 
-// The servers a Claude Code or Pi process mounts apart from `stillfail` (actor.ts `openOptions` `mcpServers`).
+// The servers a Claude Code, Pi or Antigravity process mounts apart from `stillfail` (actor.ts `openOptions`
+// `mcpServers`).
 fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Array[String] {
   if !mounts_apart(text_column(row, "runtime")) { return [] }
   let key = text_column(row, "key")
@@ -399,12 +400,13 @@ fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : M
   claude_mounts(owner.cmft.shadowed_servers(key), managed)
 }
 
-// Whether a runtime mounts third-party servers apart from `stillfail` (`/mcp/core`): Claude Code and Pi.
+// Whether a runtime mounts third-party servers apart from `stillfail` (`/mcp/core`): Claude Code, Pi and Antigravity
+// (actor.ts `MOUNTS_APART`), so no one budget pushes a server's tools behind `station_tool`.
 fn mounts_apart(runtime : String) -> Bool {
-  runtime == "claude" || runtime == "pi"
+  runtime == "claude" || runtime == "pi" || runtime == "agy"
 }
 
-// Whether a Claude Code or Pi process mounts the workspace's plugin tools apart (`sf_plugins` -> `/mcp/plugins`):
+// Whether a Claude Code, Pi or Antigravity process mounts the workspace's plugin tools apart (`sf_plugins` -> `/mcp/plugins`):
 // wherever the station runs plugins and the chat is no external user's; what the chat may use of them is judged as
 // they are listed and called (`mcp_plugins_scope`).
 fn claude_plugins_mounted(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {

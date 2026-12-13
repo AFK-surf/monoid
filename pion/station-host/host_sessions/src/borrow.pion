@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "host_upkeep"
@@ -408,7 +409,7 @@ fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
 
 // Renewals the share actor asked of this station's logins (Codex via its running account, Claude via OAuth refresh off-actor).
 fn claude_lend_profile_dir_from_cfg(data : String, machine_dir : String, profile : String) -> Option[(String, Bool)] {
-  let raw = match station_sys::read_file_strict(data + "/config.json") { Ok(b) => b.to_string(); Err(_) => return None }
+  let raw = match host_native::config_snapshot(data) { Ok(b) => b.raw; Err(_) => return None }
   let cfg = match base_codec::json_parse(raw) { Ok(c) => c; Err(_) => return None }
   let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return None }
   for p in entries {
@@ -495,7 +496,7 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
 fn Borrowing::homes_made(self : Borrowing, w : World, data : String) -> Unit {
   let mut any = false
   while true { match self.homes.try_recv() { Ok(Some(_)) => any = true; _ => break } }
-  if any { link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) }) }
+  if any { link_transcripts(data,host_native::station_text(w, data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) }) }
 }
 
 // The copies placed anew since asked, each once.

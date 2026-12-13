@@ -4,18 +4,21 @@
 // a BroadcastChannel and what it says back; when the tab running the core goes, the lock goes to another worker, which
 // starts the core from the same databases, and every page subscribes again (`rejoin`).
 // The holder announces the grant and answers each `hello` while the core starts. A page can freeze after any reply.
-// A worker busy in SQLite can miss a hello. Its page can ask for more time, up to 15 seconds in all.
-// The core is the TypeScript one (client/core-ts, its web host); of Rust only iroh is left,
+// Until a leader is ready, a waiting worker asks again and takes over only after a full window of silence.
+// The core is the Pion Wasm core (`pion/client-core` wasm32 via `pion-worker.ts`); of Rust only iroh is left,
 // client/iroh-wasm, loaded once the mesh is first needed while the core starts from its database.
-import { checkShared, startWeb, type WasmSqlite, wasmCapiOf, type WebCore } from "@stillfail/core-ts/web";
+import { CORE_LOCK } from "./sqlite.ts";
 import { BUILT_AT } from "./built.ts";
 import { pageChannel } from "./worker-page.ts";
 import initIroh, * as iroh from "./iroh-pkg/stillfail_iroh_wasm.js";
 import type { WorkerFault } from "./client.ts";
+import { startPionWeb, type PionCoreUrls, type PionWebCore } from "./pion-worker.ts";
 
 /// This build as the apps number theirs (`0.1.<n>`, vite.config.ts), null outside a checkout: given to the core as it
 /// starts, which says it to the stations with every request.
 declare const __BUILD__: string | null;
+/// Content hash of `/mbui/` assets (`web/vite.config.ts`, `web/build-assets.ts`).
+declare const __MBUI_VERSION__: string;
 
 // Typed by hand: the web tsconfig has the DOM lib, not the worker's.
 interface Port {
@@ -31,8 +34,7 @@ const scope = globalThis as unknown as Port & {
 
 /** This tab's worker, among the others of this origin. */
 const tab = crypto.randomUUID();
-/** The lock the worker running the core holds; each worker holds one of its own for as long as it lives. */
-const CORE_LOCK = "stillfail-core";
+/** Each worker holds one of its own for as long as it lives. */
 const TAB_LOCK = "stillfail-tab-";
 const tabLock = (id: string) => TAB_LOCK + id;
 // The channel the workers of this origin and build talk on (another build's workers retire, below).
@@ -48,7 +50,8 @@ type Relayed =
   | { from: string; to: string; up: unknown }
   | { from: string; to: string; down: unknown };
 
-let core: WebCore | null = null;
+let core: PionWebCore | null = null;
+let coreStop: (() => Promise<void>) | null = null;
 let dead = false;
 /** The worker running the core: this one once it holds the lock; null until it is known. */
 let leader: string | null = null;
@@ -96,14 +99,25 @@ function gone(client: number): void {
  * RuntimeError from then on): this core is finished. Tell this page, which
  * starts a new worker, and end this one (its lock goes to another tab's).
  */
+function closeWorker(): void {
+  relay.close();
+  builds.close();
+  const stop = coreStop;
+  coreStop = null;
+  if (stop) {
+    void stop().catch(() => {}).finally(() => scope.close());
+  } else {
+    scope.close();
+  }
+}
+
 function fatal(reason: string): void {
   if (dead) return;
   dead = true;
   closeProbe();
   console.error("still.fail core: fatal:", reason);
   toPage({ fatal: reason });
-  relay.close();
-  scope.close();
+  closeWorker();
 }
 
 /**
@@ -148,57 +162,12 @@ function retire(): void {
   dead = true;
   closeProbe();
   toPage({ retired: true });
-  builds.close();
-  relay.close();
-  scope.close();
+  closeWorker();
 }
 
 /** iroh's wasm, loaded once, the first time the core's mesh binds. */
 let irohLoaded: Promise<typeof iroh> | null = null;
 const loadIroh = () => (irohLoaded ??= initIroh().then(() => iroh));
-
-/**
- * SQLite's WASM build and its pool of OPFS files (opfs-sahpool), loaded by the worker running the core alone: the
- * pool holds every file it has, so no other worker could.
- */
-const loadSqlite = async (): Promise<WasmSqlite> => {
-  const { default: init } = await import("@sqlite.org/sqlite-wasm");
-  const sqlite3 = await init();
-  // A browser without OPFS's synchronous handles has no pool: the databases are in memory this run (the core says so).
-  const pool = await sqlite3.installOpfsSAHPoolVfs({ name: "stillfail", directory: "/stillfail-core", initialCapacity: 6 }).catch((error: unknown) => {
-    console.error("still.fail core: no OPFS pool:", error);
-    return null;
-  });
-  // A freeze can leave the pool smaller than its initial capacity. Each database needs
-  // a slot for its journal even before the first write creates it.
-  const files = new Set(pool?.getFileNames());
-  let ready = Promise.resolve();
-  return {
-    open(path) {
-      const result = ready.then(async () => {
-        if (!pool) throw new Error("OPFS is not available here");
-        const journal = path + "-journal";
-        const extra = Number(!files.has(path)) + Number(!files.has(journal));
-        await pool.reserveMinimumCapacity(files.size + extra);
-        const db = new pool.OpfsSAHPoolDb(path);
-        files.add(path).add(journal);
-        return db;
-      });
-      // The next open waits for this one. A failed open can still leave a file in the pool.
-      ready = result.then(() => {}, () => {
-        for (const name of pool?.getFileNames() ?? []) files.add(name);
-      });
-      return result;
-    },
-    memory: () => new sqlite3.oo1.DB(":memory:") as never,
-    unlink(path) {
-      const removed = pool?.unlink(path) ?? false;
-      files.delete(path);
-      return removed;
-    },
-    capi: wasmCapiOf(sqlite3),
-  };
-};
 
 // ── the page ──
 
@@ -339,7 +308,7 @@ function fromTab(id: string, message: unknown): void {
 
 // ── who runs the core ──
 
-let ready: Promise<WebCore> | null = null;
+let ready: Promise<PionWebCore> | null = null;
 /** This worker holds the lock (its core starting or running). */
 let holding = false;
 /** Each hello counts only the holder announcements and replies that follow it. */
@@ -490,6 +459,36 @@ void navigator.locks.request(tabLock(tab), () => {
   return new Promise<void>(() => {});
 }).catch(() => fatal("could not hold the tab lock"));
 
+type PionBootConfig = PionCoreUrls & { dir?: string; origin?: string };
+
+function defaultPionUrls(): PionCoreUrls {
+  const version = typeof __MBUI_VERSION__ === "string" ? __MBUI_VERSION__ : String(BUILT_AT);
+  return {
+    wasmUrl: `/mbui/core.wasm?b=${version}`,
+    rtUrl: `/mbui/pion_wasm_rt.mjs?b=${version}`,
+  };
+}
+
+// Only a development or test build takes another core, directory or origin from the worker's address or a global: a
+// release worker loads its own core.wasm for its own origin, whatever a link carries.
+function pionBootConfig(): PionBootConfig {
+  if (!import.meta.env.DEV) return defaultPionUrls();
+  const configured = (globalThis as { __STILLFAIL_PION_CORE__?: PionBootConfig }).__STILLFAIL_PION_CORE__;
+  if (configured?.wasmUrl && configured?.rtUrl) return configured;
+  const search = typeof self !== "undefined" ? self.location?.search : "";
+  const params = search ? new URLSearchParams(search) : null;
+  const wasmUrl = params?.get("pionCore");
+  const rtUrl = params?.get("pionRt");
+  const dir = params?.get("pionDir") ?? undefined;
+  const origin = params?.get("pionOrigin") ?? undefined;
+  const extra = {
+    ...(dir !== undefined ? { dir } : {}),
+    ...(origin !== undefined ? { origin } : {}),
+  };
+  if (wasmUrl && rtUrl) return { wasmUrl, rtUrl, ...extra };
+  return { ...defaultPionUrls(), ...extra };
+}
+
 async function lead(): Promise<void> {
   if (dead || holding) return;
   holding = true;
@@ -498,15 +497,32 @@ async function lead(): Promise<void> {
   // Other workers can send all their hellos before this grant. Let them wait for SQLite.
   relay.postMessage({ holder: tab } satisfies Relayed);
   const followed = leader !== null;
-  // On the test channel the page names the worker so (core/client.ts workerName): the core's words say youdid.wtf.
-  // A defect's stack goes to error tracking first (as a fault): the fatal the pages hear is its message only. What the
-  // core reports and goes on after (a database it cannot open or made again) is a fault too.
-  // In development what the core shares is frozen where it is shared: a write on it throws where it is written.
-  if (import.meta.env.DEV) checkShared(true);
-  ready = startWeb(emit, (globalThis as { name?: string }).name?.endsWith("-test") ?? false, loadIroh, (reason, error) => {
-    if (!dead) fault(error);
-    fatal(reason);
-  }, loadSqlite, fault, typeof __BUILD__ === "string" ? __BUILD__ : "", import.meta.env.DEV ? 0 : BUILT_AT);
+  const testChannel = (globalThis as { name?: string }).name?.endsWith("-test") ?? false;
+  const pion = pionBootConfig();
+  const build = typeof __BUILD__ === "string" ? __BUILD__ : "";
+  const builtAt = import.meta.env.DEV ? 0 : BUILT_AT;
+  const userAgent = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const locale = typeof navigator !== "undefined" ? (navigator.language ?? "") : "";
+  ready = startPionWeb({
+    emit,
+    testChannel,
+    loadIroh: loadIroh as never,
+    onFatal: (reason, error) => {
+      if (!dead) fault(error);
+      fatal(reason);
+    },
+    onReport: fault,
+    urls: { wasmUrl: pion.wasmUrl, rtUrl: pion.rtUrl },
+    build,
+    builtAt,
+    userAgent,
+    locale,
+    ...(pion.dir !== undefined ? { dir: pion.dir } : {}),
+    ...(pion.origin !== undefined ? { origin: pion.origin } : {}),
+  }).then(started => {
+    coreStop = started.stop;
+    return started;
+  });
   ready.catch((error: unknown) => fatal(`core failed to start: ${String(error)}`));
   const running = await ready;
   if (dead) return;

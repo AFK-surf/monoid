@@ -886,44 +886,47 @@ fn ClientCore::write_held_station_usage_json(
     (Some((at, tz)), Some(f)) => Some(store::usage_whole_meta_json(at, tz, f))
     _ => None
   }
-  let before_gen = self.db.table_generation("station")
-  match store::upsert_station_doc_with_tag(self.db, st, "usage", json, confirmed=Some(self.rt.now()), tag=tag, usage_meta_json=meta_json) {
-    sql::SqlResult::Ok(_) => {
-      written = !self.db.is_read_only()
-      self.usage_memo.usage_tags.set(st, tag)
-      self.usage_memo_note_station_doc(st, Some(doc), before_gen)
-      // P1-5: Write-through `usage_rollup` (`policy: "written"` parity with TS `KEPT.usageRollup`): the 7-day and the
-      // 30-day window's, both of the one document in hand, in one pass.
-      let offset = self.utc_offset_min
-      for made in present::build_usage_rollups(doc, offset, present::USAGE_ROLLUP_DAYS) {
-        let (d, built) = made
-        let rkey = present::usage_rollup_key(offset, days=d)
-        match built {
-          Some(rdoc) => {
-            let rjson = base_codec::json_stringify(rdoc)
-            match store::put_usage_rollup(self.db, st, rkey, rjson) {
-              sql::SqlResult::Ok(_) => {
-                self.usage_memo.rollup_backfill_failed = false
-                let can_trust_gen = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
-                self.usage_memo.next_rev += 1L
-                let rentry = UsageDocCached::{
-                  raw_json: if can_trust_gen { None } else { Some(rjson) },
-                  raw_doc: rdoc,
-                  read: present::UsageRead::Said(rdoc),
-                  index: None,
-                  rev: self.usage_memo.next_rev,
+  let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    let before_gen = self.db.table_generation("station")
+    match store::upsert_station_doc_with_tag(self.db, st, "usage", json, confirmed=Some(self.rt.now()), tag=tag, usage_meta_json=meta_json) {
+      sql::SqlResult::Ok(_) => {
+        written = !self.db.is_read_only()
+        self.usage_memo.usage_tags.set(st, tag)
+        self.usage_memo_note_station_doc(st, Some(doc), before_gen)
+        // P1-5: Write-through `usage_rollup` (`policy: "written"` parity with TS `KEPT.usageRollup`): the 7-day and the
+        // 30-day window's, both of the one document in hand, in one pass.
+        let offset = self.utc_offset_min
+        for made in present::build_usage_rollups(doc, offset, present::USAGE_ROLLUP_DAYS) {
+          let (d, built) = made
+          let rkey = present::usage_rollup_key(offset, days=d)
+          match built {
+            Some(rdoc) => {
+              let rjson = base_codec::json_stringify(rdoc)
+              match store::put_usage_rollup(self.db, st, rkey, rjson) {
+                sql::SqlResult::Ok(_) => {
+                  self.usage_memo.rollup_backfill_failed = false
+                  let can_trust_gen = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
+                  self.usage_memo.next_rev += 1L
+                  let rentry = UsageDocCached::{
+                    raw_json: if can_trust_gen { None } else { Some(rjson) },
+                    raw_doc: rdoc,
+                    read: present::UsageRead::Said(rdoc),
+                    index: None,
+                    rev: self.usage_memo.next_rev,
+                  }
+                  self.usage_memo.put_rollup(st, rkey, rentry)
                 }
-                self.usage_memo.put_rollup(st, rkey, rentry)
+                sql::SqlResult::Err(_) => ()
               }
-              sql::SqlResult::Err(_) => ()
             }
+            None => ()
           }
-          None => ()
         }
       }
+      sql::SqlResult::Err(_) => self.usage_memo.drop_stations([st])
     }
-    sql::SqlResult::Err(_) => self.usage_memo.drop_stations([st])
-  }
+    sql::SqlResult::Ok(())
+  })
   self.notify_usage_consumers(st)
   written
 }
@@ -957,11 +960,14 @@ fn ClientCore::handle_station_usage_failure(
     Some((status, body_json)) if status >= 400 && status < 500 => {
       cur_slot.inflight_req_id = 0L
       cur_slot.retry_attempt = 0
-      let before_gen = self.db.table_generation("station")
-      match store::delete_station_doc_with_tag(self.db, st, "usage") {
-        sql::SqlResult::Ok(_) => self.usage_memo_note_station_doc(st, None, before_gen)
-        sql::SqlResult::Err(_) => self.usage_memo.drop_stations([st])
-      }
+      let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+        let before_gen = self.db.table_generation("station")
+        match store::delete_station_doc_with_tag(self.db, st, "usage") {
+          sql::SqlResult::Ok(_) => self.usage_memo_note_station_doc(st, None, before_gen)
+          sql::SqlResult::Err(_) => self.usage_memo.drop_stations([st])
+        }
+        sql::SqlResult::Ok(())
+      })
       let err = station_http_error(self.lang, status, base_codec::json_stringify(body_json).to_bytes(), origin=self.cloud_origin)
       self.station_usage.errors.set(st, (status, err.message, self.station_gen(st)))
       self.notify_usage_consumers(st)
@@ -1090,7 +1096,9 @@ pub fn ClientCore::usage_auth_refreshed(self : ClientCore, st : String) -> Unit 
   slot.force_whole = true
   slot.current = false
   slot.from_state = -1L
-  let _ = store::clear_sync_tag(self.db, st, "usage")
+  let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::clear_sync_tag(self.db, st, "usage")
+  })
   self.usage_memo.usage_tags.set(st, None)
   if self.usage_in_use_for_station(st) {
     self.fetch_station_usage(st)
@@ -1334,7 +1342,13 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
             return
           }
         }
-        match store::touch_station_confirmed_if_tag_matches(self.db, st, "usage", self.rt.now(), sent_etag, sent_scope) {
+        let confirm_res = match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[store::TagConfirmResult] {
+          sql::SqlResult::Ok(store::touch_station_confirmed_if_tag_matches(self.db, st, "usage", self.rt.now(), sent_etag, sent_scope))
+        }) {
+          sql::SqlResult::Ok(r) => r
+          sql::SqlResult::Err(e) => store::TagConfirmResult::Failed(e.message)
+        }
+        match confirm_res {
           store::TagConfirmResult::Matched => {
             cur_slot.inflight_req_id = 0L
             cur_slot.retry_attempt = 0

@@ -218,8 +218,9 @@ fn profile_can_run_now(h : ProfileHealth, model : Option[String], now_ms : Int64
   quota_used_max(eff_quota, now_ms) < 100
 }
 
-/// When profile `id`, unable to run `model` now, is expected to refill (`accounts.ts` `refillOf`).
-fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, since_ms : Int64) -> Int64 {
+/// When profile `id`, unable to run `model` now, is expected to refill (`accounts.ts` `refillOf`): the last refill of its
+/// used-up windows, or, none known, when the cooldown a limit set on it ends (`spent_until`), else `since_ms` and a while.
+fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, since_ms : Int64, spent_until : Option[Int64]) -> Int64 {
   let eff_quota = quota_for_model(h.quota, model)
   let mut latest_reset : Option[Int64] = None
   match eff_quota {
@@ -240,9 +241,10 @@ fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, 
     }
     None => ()
   }
-  match latest_reset {
-    Some(ra) => ra
-    None => {
+  match (latest_reset, spent_until) {
+    (Some(ra), _) => ra
+    (None, Some(until)) if until > now_ms => until
+    _ => {
       let base = if since_ms > 0L { since_ms } else { now_ms }
       base + SPENT_FOR_MS
     }
@@ -251,7 +253,8 @@ fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, 
 
 /// Eligibility-aware `refillsAt` (`accounts.ts:1148`): computes earliest refill time across `own`,
 /// same-runtime `same`, and cross-runtime `across` candidates while skipping session-capped,
-/// disabled-runtime, and `tools_out` profiles so it never returns `now_ms` and triggers a 0ms spin.
+/// disabled-runtime, `tools_out` and spent profiles so it never returns `now_ms` and triggers a 0ms spin.
+/// `spent_until_of`: when the cooldown a limit set on a profile ends, while it lasts (`own_spent_until` the own one's).
 pub fn refills_at_for_candidates(
   own_health : ProfileHealth,
   own_runtime : String,
@@ -264,8 +267,10 @@ pub fn refills_at_for_candidates(
   disabled_runtimes : Array[String],
   tools_out : (String, String) -> Bool,
   runtimes_of : (Profile) -> Array[String],
+  own_spent_until~ : Option[Int64] = None,
+  spent_until_of~ : (String) -> Option[Int64] = fn(_ : String) -> Option[Int64] { None },
 ) -> Int64 {
-  let mut best = refill_of_profile(own_health, model, now_ms, since_ms)
+  let mut best = refill_of_profile(own_health, model, now_ms, since_ms, own_spent_until)
   let is_disabled = fn(rt : String) -> Bool {
     for d in disabled_runtimes {
       if d == rt { return true }
@@ -282,8 +287,8 @@ pub fn refills_at_for_candidates(
   for p in same {
     let h = (signals.health_fn)(p.id)
     if !profile_signs_in(h) { continue }
-    let can_now = !is_disabled(own_runtime) && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && !is_capped(p) && roomy(p, h)
-    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms) }
+    let can_now = !is_disabled(own_runtime) && !h.spent && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && !is_capped(p) && roomy(p, h)
+    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }
   for p in across {
@@ -296,8 +301,8 @@ pub fn refills_at_for_candidates(
         break
       }
     }
-    let can_now = profile_can_run_now(h, model, now_ms) && has_rt && !is_capped(p) && roomy(p, h)
-    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms) }
+    let can_now = !h.spent && profile_can_run_now(h, model, now_ms) && has_rt && !is_capped(p) && roomy(p, h)
+    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }
   best

@@ -671,3 +671,119 @@ test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfi
   let retired = select_prune_targets(family_roll, main, heads, t, never_missing)
   cache_prune_must(ids_opt(retired) == "Some([h-old, d-old])", ids_opt(retired))
 }
+
+test "a variant of a family only moved forward goes 1 hour after a newer one was read, others wait 12 hours" {
+  let h = 3600.0
+  let mb = 1000000L
+  let now = 100.0 * h
+  let main = "refs/heads/main"
+  let tc1 = "74f20717d1a813e617a5201ae539f47eb45eb0b40f44d1b17a6e6f423145e950"
+  let tc2 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let sha1 = "1267d0a8269413bef5ec5b205246d12476296c16"
+  let sha2 = "5ae7ac92ee606101a8dbb419a6a653334b9ed7ee"
+  let lock = "e84704ba90055a6a890ac9c5890045e724054d8b352583508ce1002461c5dbdb"
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 120L * mb, created: 1.0, accessed: now }
+  let ids = fn(kept : Array[Cache]) -> String { ids_of(stale_family_caches(kept, main, now)) }
+  let kind = fn(key : String) -> String { kind_of(key).unwrap_or("") }
+  // old's family, whether it only moves forward, then old read 59 minutes ago stays, 60 goes, and new never does
+  let roll = fn(old_key : String, new_key : String, fam : String, monotonic : Bool) {
+    let want = "Some(" + fam + ", true)"
+    cache_prune_must(fam_str(family_of(old_key)) == want, old_key + ": " + fam_str(family_of(old_key)))
+    cache_prune_must(fam_str(family_of(new_key)) == want, new_key + ": " + fam_str(family_of(new_key)))
+    cache_prune_must(kind(old_key) != kind(new_key), old_key + ": one kind")
+    cache_prune_must(is_monotonic_variant(kind(old_key)) == monotonic, old_key + ": monotonic")
+    cache_prune_must(is_monotonic_variant(kind(new_key)) == monotonic, new_key + ": monotonic")
+    let new = Cache::{ ..c, id: "new", key: new_key, accessed: now - 60.0 }
+    let old = Cache::{ ..c, id: "old", key: old_key }
+    if monotonic {
+      cache_prune_must(ids([Cache::{ ..old, accessed: now - 3540.0 }, new]) == "[]", old_key + ": at 59m")
+      cache_prune_must(ids([Cache::{ ..old, accessed: now - 3600.0 }, new]) == "[old]", old_key + ": at 60m")
+    } else {
+      cache_prune_must(ids([Cache::{ ..old, accessed: now - 6.0 * h }, new]) == "[]", old_key + ": at 6h")
+      cache_prune_must(ids([Cache::{ ..old, accessed: now - 12.0 * h }, new]) == "[old]", old_key + ": at 12h")
+    }
+    // the most recently read of the family never goes, however long ago
+    let newest = Cache::{ ..old, accessed: now - 24.0 * h }
+    cache_prune_must(ids([newest, Cache::{ ..new, accessed: now - 48.0 * h }]) == "[new]", old_key + ": newest")
+    cache_prune_must(ids([newest]) == "[]", old_key + ": alone")
+  }
+  // a pinned toolchain's CAS slots
+  roll(
+    "pion-cas-v2-station-pion-linux-x64-" + tc1 + "-" + lock,
+    "pion-cas-v2-station-pion-linux-x64-" + tc2 + "-" + lock,
+    "pion-cas-station-pion-linux-x64",
+    true,
+  )
+  roll(
+    "pion-ui-cas-linux-x64-v2-" + sha1 + "-" + lock,
+    "pion-ui-cas-linux-x64-v2-" + sha2 + "-" + lock,
+    "pion-ui-cas-linux-x64",
+    true,
+  )
+  roll("pion-ui-cas-linux-x64-v2-" + sha1 + "-" + lock, "pion-ui-cas-linux-x64-v3-" + sha1 + "-" + lock, "pion-ui-cas-linux-x64", true)
+  // the natives' Cargo targets by Rust version and schema, registries and Zig caches by schema
+  let shell_old = "native-shell-cargo-v2-win32-x64-1.95.0-" + lock
+  roll(shell_old, "native-shell-cargo-v2-win32-x64-1.96.0-" + lock, "native-shell-cargo-win32-x64", true)
+  roll(shell_old, "native-shell-cargo-v3-win32-x64-1.95.0-" + lock, "native-shell-cargo-win32-x64", true)
+  roll(
+    "native-mesh-cargo-v2-linux-arm64-1.95.0-" + lock,
+    "native-mesh-cargo-v2-linux-arm64-1.96.0-" + lock,
+    "native-mesh-cargo-linux-arm64",
+    true,
+  )
+  roll(
+    "native-mesh-cargo-v2-x86_64-unknown-linux-gnu-1.95.0-" + lock,
+    "native-mesh-cargo-v2-x86_64-unknown-linux-gnu-1.96.0-" + lock,
+    "native-mesh-cargo-x86_64-unknown-linux-gnu",
+    true,
+  )
+  roll("native-cargo-reg-v2-client-" + lock, "native-cargo-reg-v3-client-" + lock, "native-cargo-reg-client", true)
+  roll("native-cargo-reg-v2-client-mac-" + lock, "native-cargo-reg-v3-client-mac-" + lock, "native-cargo-reg-client-mac", true)
+  roll(
+    "native-zig-cache-v1-linux-x64-shell-" + lock,
+    "native-zig-cache-v2-linux-x64-shell-" + lock,
+    "native-zig-cache-linux-x64-shell",
+    true,
+  )
+  // one family holding several pins or images at once: two of them both kept for 12 hours
+  // (two pins of one kind, each pin's own on main: both kept 6 hours, the one not read since gone at 12)
+  let pin1 = "pion-station-toolchain-linux-x64-v1-" + tc1
+  let pin2 = "pion-station-toolchain-linux-x64-v1-" + tc2
+  cache_prune_must(kind(pin1) == kind(pin2), "pins: one kind")
+  cache_prune_must(!is_monotonic_variant(kind(pin1)), "pins: not monotonic")
+  let heads = heads_of([main])
+  let pin_new = Cache::{ ..c, id: "pin2", key: pin2, size: 3L * mb, created: now - 60.0, accessed: now - 60.0 }
+  let pin_old = Cache::{ ..c, id: "pin1", key: pin1, size: 3L * mb, created: now - 24.0 * h }
+  let at6 = select_prune_targets([Cache::{ ..pin_old, accessed: now - 6.0 * h }, pin_new], main, heads, now, never_missing)
+  cache_prune_must(ids_opt(at6) == "Some([])", "pins at 6h: " + ids_opt(at6))
+  let at12 = select_prune_targets([Cache::{ ..pin_old, accessed: now - 12.0 * h }, pin_new], main, heads, now, never_missing)
+  cache_prune_must(ids_opt(at12) == "Some([pin1])", "pins at 12h: " + ids_opt(at12))
+  roll(
+    "pion-station-toolchain-linux-x64-v1-" + tc1,
+    "pion-station-toolchain-linux-x64-v2-" + tc1,
+    "pion-station-toolchain-linux-x64",
+    false,
+  )
+  roll("pion-ui-toolchain-linux-x64-v2-" + sha1, "pion-ui-toolchain-linux-x64-v8-" + sha2, "pion-ui-toolchain-linux-x64", false)
+  roll("pion-station-git-v1-" + lock, "pion-station-git-v2-" + lock, "pion-station-git", false)
+  roll("pion-ui-git-v5-" + lock, "pion-ui-git-v6-" + lock, "pion-ui-git", false)
+  roll(
+    "apt-mbui-host-linux-875dc52b7221-bf9c7f2fe9dcddc1",
+    "apt-mbui-host-linux-131ce6adc482-bf9c7f2fe9dcddc1",
+    "apt-mbui-host-linux",
+    false,
+  )
+  roll(
+    "mbui-linux-moon-x64-20261111.127.1-909b5cbde5bde107",
+    "mbui-linux-moon-x64-20261116.133.1-909b5cbde5bde107",
+    "mbui-linux-moon-x64",
+    false,
+  )
+  // an image's version is never a Rust version
+  cache_prune_must(!is_monotonic_variant("native-shell-cargo-v2-win32-x64-20261111.127.1"), "image version")
+  cache_prune_must(!is_monotonic_variant("mbui-win-build-mono-moon"), "cut build")
+  cache_prune_must(
+    fam_str(family_of("native-cargo-reg-v2-other-" + lock)) == "Some(native-cargo-reg-other, true)",
+    "registry of the other lockfiles",
+  )
+}

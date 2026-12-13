@@ -8,8 +8,8 @@ test "chat count deltas keep separate filtered windows and drop only ambiguous g
   let f = store::ChatListFilter::{ project_mode: 1, project: "", unread: true, tag: Some("x") }
   let row = parse_json_or_null("{\"id\":\"a\",\"tags\":[\"x\"],\"unread\":true,\"thread\":42,\"session\":\"s\"}")
   let empty = parse_json_or_null("{\"id\":\"a\",\"tags\":[\"x\"],\"unread\":true,\"project\":\"\"}")
-  let cols = ListCountRow::{ pinned_at: None, ord: 0.0, session: Some("s"), thread: Some(42L), project: None, unread: true, mine: true, watched: true, hidden: false, led: false, run: false, waiting: false, old_tags: Some("[\"x\"]"), group_run: true, ask: true, alert: true, done: false, latest: 20L }
-  let done = ListCountRow::{ ..cols, session: None, thread: None, project: Some(""), group_run: false, alert: false, ask: false, done: true, latest: 10L }
+  let cols = ListCountRow::{ pinned_at: None, ord: 0.0, session: Some("s"), thread: Some(42L), project: None, unread: true, mine: true, watched: true, hidden: false, led: false, run: false, waiting: false, old_tags: Some("[\"x\"]"), group_run: true, ask: true, alert: true, done: false, active: true, latest: 20L }
+  let done = ListCountRow::{ ..cols, session: None, thread: None, project: Some(""), group_run: false, alert: false, ask: false, done: true, active: false, latest: 10L }
   let setup = fn(key : String, query : store::ChatWindowQuery) -> ListReads {
     let list = memo.list_for(key)
     list.begin(query, f, None)
@@ -64,8 +64,8 @@ test "chat count deltas preserve other stations and validate repeated keys, filt
   let f = store::chat_list_filter_none()
   let dirty = [("s","a")]
   let doc = Some(parse_json_or_null("{\"id\":\"a\"}"))
-  let row = ListCountRow::{ pinned_at: None, ord: 0.0, project: None, thread: None, session: None, unread: false, mine: false, hidden: false, led: false, watched: false, run: true, waiting: false, old_tags: None, group_run: true, ask: false, done: false, alert: false, latest: 2L }
-  let stop = ListCountRow::{ ..row, run: false, group_run: false }
+  let row = ListCountRow::{ pinned_at: None, ord: 0.0, project: None, thread: None, session: None, unread: false, mine: false, hidden: false, led: false, watched: false, run: true, waiting: false, old_tags: None, group_run: true, ask: false, done: false, alert: false, active: true, latest: 2L }
+  let stop = ListCountRow::{ ..row, run: false, group_run: false, active: false }
   let delta = Some(ListCountDelta::{ old: Some(row), next: Some(stop) })
   list.begin(q, f, None, gen=10L)
   list.counts.set("s", (1,1))
@@ -124,9 +124,9 @@ test "chat count deltas index a batch of many different groups and keep the move
   let memo = RowsMemo::new()
   let list = memo.list_for("many")
   let sums : Array[store::ChatGroupSum] = []
-  let base = ListCountRow::{ pinned_at: None, ord: 0.0, project: None, thread: None, session: None, unread: false, mine: true, hidden: false, led: false, watched: false, run: true, waiting: false, old_tags: None, group_run: true, ask: false, done: false, alert: false, latest: 1L }
+  let base = ListCountRow::{ pinned_at: None, ord: 0.0, project: None, thread: None, session: None, unread: false, mine: true, hidden: false, led: false, watched: false, run: true, waiting: false, old_tags: None, group_run: true, ask: false, done: false, alert: false, active: true, latest: 1L }
   for i in 0..<1000 {
-    sums.push(store::ChatGroupSum::{ unclassified: false, project: i.to_string(), chat_count: 1, running: 1, asking: 0, unread: 0, alert: 0, latest: 1L })
+    sums.push(store::ChatGroupSum::{ unclassified: false, project: i.to_string(), chat_count: 1, running: 1, asking: 0, unread: 0, alert: 0, active: 1, latest: 1L })
   }
   let index = list.group_positions("s", sums)
   for i in 0..<1000 {
@@ -146,7 +146,7 @@ test "chat count deltas use inherited mine for a title change and refresh overla
   let overlay = memo.list_for("apart")
   let title = Some(parse_json_or_null("{\"id\":\"a\",\"mine\":null,\"title\":\"old\"}"))
   let renamed = Some(parse_json_or_null("{\"id\":\"a\",\"mine\":null,\"title\":\"new\"}"))
-  let cols = ListCountRow::{ mine: true, session: Some("key"), thread: None, project: None, hidden: false, led: false, watched: false, unread: false, run: false, waiting: false, old_tags: None, group_run: false, ask: false, done: false, alert: false, latest: 1L, pinned_at: None, ord: 1.0 }
+  let cols = ListCountRow::{ mine: true, session: Some("key"), thread: None, project: None, hidden: false, led: false, watched: false, unread: false, run: false, waiting: false, old_tags: None, group_run: false, ask: false, done: false, alert: false, active: false, latest: 1L, pinned_at: None, ord: 1.0 }
   mine.begin(q, store::chat_list_filter_none(), None)
   mine.counts.set("s", (1,0))
   mine.body = title
@@ -188,8 +188,8 @@ test "chat count deltas keep counts through a lost maximum and forget it when a 
   list.counts.set("s", (0,0))
   let sums : Array[store::ChatGroupSum] = []
   list.group_sums.set("s", sums)
-  let first = ListCountRow::{ pinned_at: None, ord: 0.0, session: None, thread: None, project: None, unread: true, mine: true, watched: true, hidden: false, led: false, run: false, waiting: false, old_tags: None, group_run: true, ask: true, alert: true, done: false, latest: 20L }
-  let last = ListCountRow::{ ..first, project: Some(""), latest: 10L, group_run: false, ask: false, alert: false, done: true }
+  let first = ListCountRow::{ pinned_at: None, ord: 0.0, session: None, thread: None, project: None, unread: true, mine: true, watched: true, hidden: false, led: false, run: false, waiting: false, old_tags: None, group_run: true, ask: true, alert: true, done: false, active: true, latest: 20L }
+  let last = ListCountRow::{ ..first, project: Some(""), latest: 10L, group_run: false, ask: false, alert: false, done: true, active: false }
   let moved = ListCountRow::{ ..first, project: Some("b"), latest: 30L }
   list.apply_counts("s", None, Some(first))
   list.apply_counts("s", None, Some(first))

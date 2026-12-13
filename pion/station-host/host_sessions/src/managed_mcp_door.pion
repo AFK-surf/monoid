@@ -5,6 +5,7 @@ import "host_plugins"
 import "host_upkeep"
 import "sql_db"
 import "station_store"
+import "station_common"
 import "station_tools"
 
 // The station's managed MCP servers as the sessions actor serves them (sessions/agents.ts, api/routes/mcp-servers.ts,
@@ -50,11 +51,23 @@ fn listed_tools(visible : Array[station_tools::ToolDecl], runtime : String) -> b
   if runtime == "agy" {
     let fit = station_tools::fitted(visible, station_tools::AGY_TOOL_BUDGET)
     for d in fit.declared { tools.push(say(d)) }
-    if fit.indirect.length() > 0 { tools.push(say(station_tools::indirect_tool(fit.indirect))) }
+    if fit.indirect.length() > 0 { tools.push(say(station_tools::indirect_tool(fit.indirect, room=fit.room))) }
   } else {
     for d in visible { tools.push(say(d)) }
   }
   base_codec::json_obj([("tools", base_codec::json_arr(tools))])
+}
+
+// What `station_tool` with no name lists of `visible` (mcp.ts `fit`'s `indirect`): those `listed_tools` left undeclared
+// for a runtime with a budget, so the two are each other's complement; every one for a runtime with none.
+fn undeclared_lines(visible : Array[station_tools::ToolDecl], runtime : String) -> String {
+  let left = if runtime == "agy" { station_tools::fitted(visible, station_tools::AGY_TOOL_BUDGET).indirect } else { visible }
+  let lines : Array[String] = []
+  for d in left {
+    if d.name == station_tools::INDIRECT_TOOL || station_tools::is_hidden(d.name) { continue }
+    lines.push(d.name + ": " + station_tools::first_sentence(d.description))
+  }
+  station_common::join_strings(lines, "\n")
 }
 
 // A chat's `tools/list` once other stations' shared tools are asked for (`dynamicTools`).
@@ -97,7 +110,10 @@ fn McpListJob::run(self : McpListJob, w : World) -> Unit {
     }
   }
   match self.plugins { Some(t) if plugin_tools_listed(self.mcp_scope) => { match plugin_install_listed(w, t, self.ws, seen) { Some(d) => visible.push(d); None => () }; for d in plugin_decls(w, t, self.ws, seen) { visible.push(d) } }; _ => () }
-  let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: listed_tools(visible, self.runtime) }
+  // (the plugins' own mount, as a server's, within no budget: Antigravity mounts it apart too, and its `station_tool`
+  // would reach none of them there)
+  let runtime = if self.mcp_scope == "plugins" { "" } else { self.runtime }
+  let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: listed_tools(visible, runtime) }
   let _ = self.done.send(reply(200, rpc.to_json()))
 }
 

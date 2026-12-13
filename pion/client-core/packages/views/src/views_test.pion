@@ -1407,7 +1407,7 @@ fn vt_told(memo : RowsMemo, station : String, id : String, before : Option[base_
         ord, pinned_at: row_pinned_at(d), session: j_opt_str_any(d, "session"), thread: j_opt_int64(d, "thread"), project: j_opt_str_any(d, "project"), unread: j_bool(d, "unread"),
         mine: j_bool(d, "mine"), hidden: j_bool(d, "hidden"), led: is_led_subchat(d),
         watched: store::has_active_watch(j_arr(d, "agents")), latest: row_last_active(d),
-        run: false, waiting: false, old_tags: None, group_run: false, ask: false, done: false, alert: false,
+        run: false, waiting: false, old_tags: None, group_run: false, ask: false, done: false, alert: false, active: row_pinned_at(d).is_some(),
       })
     }
   }
@@ -1463,7 +1463,7 @@ test "RowsMemo::row_told isolates mine lists and updates group_sums latest in-pl
   l_mine.window = Some([])
   l_mine.counts.set("ws/st", (3, 1))
   l_mine.group_sums.set("ws/st", [
-    store::ChatGroupSum::{ unclassified: false, project: "alpha", chat_count: 2, running: 1, asking: 0, unread: 0, latest: 1000L, alert: 0 },
+    store::ChatGroupSum::{ unclassified: false, project: "alpha", chat_count: 2, running: 1, asking: 0, unread: 0, latest: 1000L, alert: 0, active: 1 },
   ])
   // 1) Explicit mine=false write must not invalidate mine=true list or group_sums.
   let other_a = parse_json_or_null("{\"id\":\"o-1\",\"mine\":false,\"project\":\"alpha\",\"lastActiveAt\":1100,\"agents\":[]}")
@@ -1483,7 +1483,7 @@ test "RowsMemo::row_told isolates mine lists and updates group_sums latest in-pl
   assert(!l_mine.group_sums.contains("ws/st"))
   // 4) Moving the latest row keeps both counts. Only the old maximum needs a read.
   l_mine.group_sums.set("ws/st", [
-    store::ChatGroupSum::{ unclassified: false, project: "alpha", chat_count: 2, running: 1, asking: 0, unread: 0, latest: 5000L, alert: 0 },
+    store::ChatGroupSum::{ unclassified: false, project: "alpha", chat_count: 2, running: 1, asking: 0, unread: 0, latest: 5000L, alert: 0, active: 1 },
   ])
   let my_c = parse_json_or_null("{\"id\":\"m-1\",\"mine\":true,\"project\":\"beta\",\"lastActiveAt\":5000,\"agents\":[]}")
   vt_told(memo, "ws/st", "m-1", Some(my_b), Some(my_c))

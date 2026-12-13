@@ -30,12 +30,10 @@ export const KNOWN_RUN = {
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 1522,
   "fleet | chats | 27b20984e9467050 | steps": 529,
   "fleet | chats | 27b20984e9467050 | stepsMax": 632,
-  "fleet | profiles | 77240084ef9a2993 | steps": 2088,
-  "fleet | profiles | 77240084ef9a2993 | stepsMax": 2088,
   "fleet | stations | 27b20984e9467050 | calls": 15,
-  "fleet | stations | 77240084ef9a2993 | steps": 2798,
-  "fleet | stations | 77240084ef9a2993 | stepsMax": 2798,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
+  "fleet | stations | a011e9354ec6a5d1 | steps": 791,
+  "fleet | stations | a011e9354ec6a5d1 | stepsMax": 791,
   "modelCache | stations | * | perOutSteps": 11121,
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | steps": 9747,
@@ -84,13 +82,11 @@ export const KNOWN_TEN = {
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 5022,
   "fleet | chats | 27b20984e9467050 | steps": 1782,
   "fleet | chats | 27b20984e9467050 | stepsMax": 2124,
-  "fleet | profiles | 77240084ef9a2993 | steps": 6008,
-  "fleet | profiles | 77240084ef9a2993 | stepsMax": 6008,
   "fleet | stations | 27b20984e9467050 | calls": 50,
   "fleet | stations | 27b20984e9467050 | stepsMax": 416,
-  "fleet | stations | 77240084ef9a2993 | steps": 9203,
-  "fleet | stations | 77240084ef9a2993 | stepsMax": 9203,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
+  "fleet | stations | a011e9354ec6a5d1 | steps": 2541,
+  "fleet | stations | a011e9354ec6a5d1 | stepsMax": 2541,
   "modelCache | stations | * | perOutSteps": 32133,
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 32133,
   "modelCache/h6 | stations | * | perOutSteps": 32133,
@@ -167,12 +163,12 @@ export const WHY = {
     "Its steps a run grow with the data (draft, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "73f69479692acd80":
     "Run once a station or a row more as the data grows (station_part). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "77240084ef9a2993":
-    "The chat list's counts (count, state) of every station in one statement, over every listed chat of each by chat_listed. Counted as read: linear in the chats; to become a count kept as rows are written. Mender: the database performance line, ordering it by what core.held shows in use.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "9d10c05ed93a7a74":
     "A station's row part (station_part.row). otherPresets at fifty stations reads one station's row again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
+  "a011e9354ec6a5d1":
+    "Per-station overview and kept profile row scan for fleet (`kept_stations_for_profiles`), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "bbab11d12e271074":
     "Run once a station or a row more as the data grows (draft). Mender: the database performance line, ordering it by what core.held shows in use.",
   "c14fb781a9157e72":

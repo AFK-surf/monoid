@@ -6,7 +6,7 @@
 // zero instead means every expired cache, even when its price is unknown.
 // The overview says the settings to members; owners and admins may PUT any of them to /context/settings.
 import { type Answer, type Request, error, genericError, json, saidError } from "../request.ts";
-import { afreshThreshold, DEFAULT_AFRESH_ABOVE } from "../../../../client/core-ts/src/cache-policy.ts";
+import { afreshThreshold, DEFAULT_AFRESH_ABOVE } from "../../../../shared/cache-policy.ts";
 import type { Route } from "../admin.ts";
 import { managesStation } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";

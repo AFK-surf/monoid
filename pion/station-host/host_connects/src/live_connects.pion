@@ -539,14 +539,12 @@ pub fn start_live_connects(
           return false
         }
       }
-      let now : Array[String] = []
       let fps : Map[String, String] = Map::new()
       for cfg in parsed_cfgs {
-        now.push(cfg.id)
         fps.set(cfg.id, connect_worker_fingerprint(data, cfg))
       }
       for id in kept.keys() {
-        let gone = !now.contains(id)
+        let gone = !fps.contains(id)
         let changed = match (kept.get(id), fps.get(id)) {
           (Some(wk), Some(cur_fp)) => !held.contains(id) && wk.fingerprint != cur_fp
           _ => false
@@ -569,7 +567,7 @@ pub fn start_live_connects(
         }
       }
       // (every one the registry lists that config.json no longer has let go, whether a worker ran it or not)
-      for id in registered(handle) { if !now.contains(id) { handle.unregister_channel(id) } }
+      for id in registered(handle) { if !fps.contains(id) { handle.unregister_channel(id) } }
       // (Comma and Group connects are not among them: their supervisors alone start/reconcile them)
       run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
       slack_reconcile_upgrades(w, s, data, handle, stop)

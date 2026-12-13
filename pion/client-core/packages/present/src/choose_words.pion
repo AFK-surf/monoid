@@ -191,16 +191,83 @@ pub fn cj_fields(v : base_codec::Json) -> Array[(String, base_codec::Json)] {
   }
 }
 
+/// Wide-object builder preserving first-seen key order and last-value-wins overwrite:
+/// zero-allocation linear fast path below 16 keys, lazily indexing to O(1) at 16+.
+struct ObjBuilder {
+  fields : Array[(String, base_codec::Json)]
+  mut index : Option[Map[String, Int]]
+}
+
+fn ObjBuilder::new() -> ObjBuilder {
+  ObjBuilder::{ fields: [], index: None }
+}
+
+fn ObjBuilder::set(self : ObjBuilder, k : String, v : base_codec::Json) -> Unit {
+  match self.index {
+    Some(m) => match m.get(k) {
+      Some(i) => { self.fields[i] = (k, v) }
+      None => {
+        m.set(k, self.fields.length())
+        self.fields.push((k, v))
+      }
+    }
+    None => {
+      for i in 0..<self.fields.length() {
+        if self.fields[i].0 == k {
+          self.fields[i] = (k, v)
+          return
+        }
+      }
+      if self.fields.length() >= 16 {
+        let m : Map[String, Int] = Map::new()
+        for i in 0..<self.fields.length() {
+          if !m.contains(self.fields[i].0) {
+            m.set(self.fields[i].0, i)
+          }
+        }
+        m.set(k, self.fields.length())
+        self.fields.push((k, v))
+        self.index = Some(m)
+      } else {
+        self.fields.push((k, v))
+      }
+    }
+  }
+}
+
+fn ObjBuilder::build(self : ObjBuilder) -> base_codec::Json {
+  base_codec::json_obj(self.fields)
+}
+
 /// `{ ...a, ...b }` of two objects.
 pub fn cj_merge(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
   let fa = cj_fields(a)
+  let fb = cj_fields(b)
+  let out : Array[(String, base_codec::Json)] = []
   for i in 0..<fa.length() {
     out.push(fa[i])
   }
-  let fb = cj_fields(b)
+  if fa.length() + fb.length() <= 16 {
+    for i in 0..<fb.length() {
+      base_codec::json_obj_set(out, fb[i].0, fb[i].1)
+    }
+    return base_codec::json_obj(out)
+  }
+  let idx : Map[String, Int] = Map::new()
+  for i in 0..<out.length() {
+    if !idx.contains(out[i].0) {
+      idx.set(out[i].0, i)
+    }
+  }
   for i in 0..<fb.length() {
-    base_codec::json_obj_set(out, fb[i].0, fb[i].1)
+    let k = fb[i].0
+    match idx.get(k) {
+      Some(at) => { out[at] = (k, fb[i].1) }
+      None => {
+        idx.set(k, out.length())
+        out.push(fb[i])
+      }
+    }
   }
   base_codec::json_obj(out)
 }

@@ -712,3 +712,31 @@ test("a_try_after_a_failed_open_asks_for_nothing_no_longer_wanted_after_a_change
     s.core.close();
   }
 });
+
+test("stream wants keep every shown session beyond the recent limit, and distinguish rates from an empty spare list", async () => {
+  const s = await started(threeSessions());
+  const sync = s.core.inner.stations;
+  const keys = Array.from({ length: 21 }, (_, i) => "key" + i);
+  const ask = async (open: string[], rates: boolean) => {
+    sync.wanted = () => ({ host: false, logs: [], open, rates });
+    sync.openEvents(S, false);
+    await s.host.time.pass(500, 20);
+    return new URL(streamOf(s), "https://example.com").searchParams;
+  };
+  try {
+    await s.host.time.pass(2_000, 40);
+    const carried = await ask([...keys, keys[0]], false);
+    assert.deepEqual(carried.getAll("open"), [...keys].sort());
+    const count = s.streams.length;
+    await ask([...keys].reverse(), false);
+    await ask([], false);
+    assert.equal(s.streams.length, count);
+    assert.equal((await ask([], true)).has("spare"), false);
+    const again = await ask([], false);
+    assert.equal(again.get("spare"), "1");
+    assert.equal(again.getAll("open").length, 4);
+    assert.deepEqual(carried.getAll("open"), [...keys].sort());
+  } finally {
+    s.core.close();
+  }
+});

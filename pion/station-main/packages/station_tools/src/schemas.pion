@@ -163,7 +163,7 @@ fn chat_post_decl() -> ToolDecl {
     [
       ("label", s_str("A short phrase that reads on its own, in their language (按今天累计, 先不改).")),
       ("detail", s_str("One line on what choosing it leads to.")),
-      ("recommended", s_bool("The one you recommend (at most one); the card shows it last.")),
+      ("recommended", s_bool("Recommended (<=1 if single-select, shown last).")),
       (
         "action",
         s_str_enum(
@@ -188,25 +188,26 @@ fn chat_post_decl() -> ToolDecl {
         base_codec::json_obj(
           [
             ("type", s_str_enum(["options", "text", "login"], "")),
-            ("login", s_str("For a login card (required): the id the login tool's start answered.")),
-            ("station", s_str("For a login card on another station's login: that station's key.")),
+            ("login", s_str("Login card (required): id returned by login start.")),
+            ("station", s_str("Login card on another station: its station key.")),
             (
               "options",
               base_codec::json_obj(
                 [
                   ("type", base_codec::json_str("array")),
-                  ("description", base_codec::json_str("For an options card (required): the answers (1 to 6).")),
+                  ("description", base_codec::json_str("Options card answers (1-6; 2-6 if multiple).")),
                   ("items", option_item),
                 ],
               ),
             ),
+            ("multiple", s_bool("Allow picking multiple options.")),
             (
               "assignee",
               s_str(
                 "The email of the person who must decide, from the conversation: the card is in their 待处理 alone. Always set it.",
               ),
             ),
-            ("placeholder", s_str("For a text card: a hint shown in the empty field (sk_test_…).")),
+            ("placeholder", s_str("Text card: hint in empty field (sk_test_…).")),
           ],
         ),
       ),

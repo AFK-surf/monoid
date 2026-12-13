@@ -788,7 +788,7 @@ pub fn apply_prefs_patch(
         }
         map_m.set(sk, entry)
       }
-      if field == "experimental" && map_m.keys().length() == 0 {
+      if field == "experimental" && map_m.length() == 0 {
         prefs.remove("experimental")
       } else {
         prefs.set(field, map_to_sorted_obj(map_m))

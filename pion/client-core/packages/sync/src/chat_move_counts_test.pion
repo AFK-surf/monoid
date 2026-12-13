@@ -72,8 +72,11 @@ test "chat move counts in one cross-station list follow the committed stream" {
   let put = wire::Event::{ name: "chat-shared", id: None, data: cf_doc(8,"c-8",8) }
   ts_must(core.events.apply_sse_batch([put]) is sql::SqlResult::Ok(1), "returned row")
   check("restored","",source,2)
+  let _ = db.flush_soon()
   s.fail_commits = 1
-  ts_must(core.events.apply_sse_batch([away]) is sql::SqlResult::Err(_), "failed commit")
+  ts_must(core.events.apply_sse_batch([away]) is sql::SqlResult::Ok(1), "buffered move")
+  ts_must(db.flush_soon() is sql::SqlResult::Err(_), "failed commit")
+  core.events.handle_deferred_commit_loss()
   ts_must(mt_rows(db, "SELECT session FROM moved").length() == 0, "rollback kept the route home")
   check("rollback",both,both,2)
   check("warm","","",2)

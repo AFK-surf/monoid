@@ -9,7 +9,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { Accounts as AccountManager, checkConfig } from "../src/accounts/index.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { contextDefaultOf, contextOfRun } from "../src/sessions/context-cap.ts";
-import { AGY_CACHE_MS, agyCacheOver, thresholdFor } from "../../client/core-ts/src/cache-policy.ts";
+import { AGY_CACHE_MS, agyCacheOver, thresholdFor } from "../../shared/cache-policy.ts";
 import { Store } from "../src/store/store.ts";
 import { testClock } from "./hub-fakes.ts";
 

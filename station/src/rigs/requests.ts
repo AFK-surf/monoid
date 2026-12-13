@@ -9,7 +9,7 @@
 // The rig says when a grant ends (its time up, idle, taken back); this station says it in the chat and to the agent.
 import type { DatabaseSync } from "node:sqlite";
 import type { Clock } from "effect";
-import { type GrantBody, type RevokeBody, type Signed, type Timeout, TIMEOUT_DEFAULT, latest, timeoutRefusal, wellFormed } from "../../../client/core-ts/src/rig-form.ts";
+import { type GrantBody, type RevokeBody, type Signed, type Timeout, TIMEOUT_DEFAULT, latest, timeoutRefusal, wellFormed } from "../../../shared/rig-form.ts";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { CodedRefusal } from "../ops/notice-code.ts";

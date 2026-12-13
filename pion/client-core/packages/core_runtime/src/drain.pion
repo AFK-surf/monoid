@@ -133,9 +133,13 @@ fn run_frame_refresh(sess : RuntimeSession, r : FrameRefresh, whole : Option[Arr
   }
 }
 
-/// The topics waiting made, the first at once, then each while the app sends nothing (or while more than
-/// `FRAME_REFRESHES_MOST` wait); whether any is left for a later turn.
-fn run_frame_refreshes(sess : RuntimeSession, whole : Option[Array[String]] = None) -> Bool {
+/// The topics waiting made, the first at once, then each while the app sends nothing and any background wake slice
+/// holds (or while more than `FRAME_REFRESHES_MOST` wait); whether any is left for a later turn.
+fn run_frame_refreshes(
+  sess : RuntimeSession,
+  whole : Option[Array[String]] = None,
+  wake_from : Int64 = -1L,
+) -> Bool {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch || sess.stopped || !frame_refreshes_may(sess) {
     q.let_go()
@@ -146,7 +150,7 @@ fn run_frame_refreshes(sess : RuntimeSession, whole : Option[Array[String]] = No
   }
   let mut first = true
   while q.head < q.waiting.length() {
-    if !first && app_waits() && q.left() <= FRAME_REFRESHES_MOST {
+    if !first && (app_waits() || (wake_from >= 0L && pion_core_mono_us() - wake_from >= WAKE_SLICE_US)) && q.left() <= FRAME_REFRESHES_MOST {
       break
     }
     first = false
@@ -262,7 +266,7 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   }
   let steps = sess.telemetry.steps
   let own = steps.own_mark
-  let wake_from = if own < 0L { pion_core_mono_us() } else { 0L }
+  let wake_from = if own < 0L { pion_core_mono_us() } else { -1L }
   let wake_yielded : Array[Bool] = [false]
   let shell_due = if own >= 0L {
     // (an app's message being taken: what it set going finished, as the TypeScript core finishes a call's own work
@@ -276,7 +280,7 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   let mut drained = false
   let frame_from = pion_core_mono_us()
   for i in 0..<slots.length() {
-    if !slots[i].stopped && drain_slot_frame(slots[i], epochs[i], if physical_equal(slots[i], sess) { whole } else { None }) {
+    if !slots[i].stopped && drain_slot_frame(slots[i], epochs[i], if physical_equal(slots[i], sess) { whole } else { None }, wake_from=wake_from) {
       drained = true
     }
   }
@@ -287,7 +291,7 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
     return next_due
   }
   // (the app's messages waiting, or this wake already spent its slice: the fibers the frames readied run in a later turn)
-  if app_waits() || wake_yielded[0] {
+  if app_waits() || wake_yielded[0] || (wake_from >= 0L && pion_core_mono_us() - wake_from >= WAKE_SLICE_US) {
     return Some(dev.sh.rt.now())
   }
   // Draining notifications can enqueue fibers (including the contact commit timer): a message's own run now, a wake's
@@ -421,7 +425,12 @@ fn earlier_due(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
 
 /// One slot's frame after the shell's turn: its core's events forwarded and the topics they touch told again. False
 /// where its account moved on (or is signed out) since `captured_epoch`: its frame let go of unsent.
-fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64, whole : Option[Array[String]]) -> Bool {
+fn drain_slot_frame(
+  sess : RuntimeSession,
+  captured_epoch : Int64,
+  whole : Option[Array[String]],
+  wake_from : Int64 = -1L,
+) -> Bool {
   // (the pages the app left behind as it was hidden, shown again by a message other than `client.focus`, which says
   // them itself as it ends: each in its turn, or at once where no frame says anything, `refresh_unseen_later`)
   if sess.refreshes.own_from < 0 {
@@ -618,6 +627,6 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64, whole : Optio
     refresh_later(sess, "lock")
   }
   if sess.db.take_full_changed() { refresh_later(sess, "status") }
-  let _ = run_frame_refreshes(sess, whole=whole)
+  let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from)
   true
 }

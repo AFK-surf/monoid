@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
-import { conformTy } from "../../../../client/core-ts/src/conform.ts";
+import { conformTy } from "../../../../shared/conform.ts";
 import { host as shownHost } from "../../../../client/core-ts/src/present.ts";
 
 setupRetireHarness();

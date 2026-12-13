@@ -3,19 +3,36 @@
 // its own (every one of the cloud's codes it says among them), and nothing kept for good by its _headers: what is kept
 // for good is its Worker's to say (cloud/src/web.ts serveAdmin), which never keeps a page under a file's name.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { build } from "vite";
 
 const root = new URL("..", import.meta.url).pathname;
 const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
 
-test("the console's build carries no core, and its first screen is small in every language", { timeout: 180_000 }, (t) => {
+test("the console's build carries no core, and its first screen is small in every language", { timeout: 180_000 }, async (t) => {
   const out = mkdtempSync(join(tmpdir(), "cloud-admin-"));
   t.after(() => rmSync(out, { recursive: true, force: true }));
-  execFileSync("pnpm", ["exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud-admin", "--outDir", out, "--emptyOutDir"], { cwd: root, stdio: "pipe" });
+  // Inspect every resolved module, including lazy pages and imports later removed by tree shaking.
+  const modules = new Set<string>();
+  await build({
+    configFile: join(root, "web/vite.config.ts"), mode: "cloud-admin", logLevel: "error",
+    build: { outDir: out, emptyOutDir: true },
+    plugins: [{
+      name: "console-inputs",
+      generateBundle() {
+        for (const id of this.getModuleIds()) modules.add(id.replaceAll("\\", "/"));
+      },
+    }],
+  });
+  assert.ok([...modules].some((id) => id.endsWith("/web/src/admin/store.ts")), "the console's actual graph");
+  // The shared sign-in page imports just its own table for each language.
+  const catalogs = [...modules].filter((id) => id.includes("/client/i18n/catalog/")).map((id) => id.slice(id.indexOf("client/i18n/catalog/")));
+  assert.deepEqual(catalogs.sort(), LANGS.map((lang) => `client/i18n/catalog/${lang}/web-login.json`).sort());
+  const forbidden = /\/(?:client\/(?:core-ts|iroh-wasm)|web\/src\/core|@sqlite\.org|sqlite-wasm|iroh-pkg)\/|\.wasm(?:\?|$)/;
+  assert.deepEqual([...modules].filter((id) => forbidden.test(id)).sort(), [], "no core, worker, SQLite, or iroh in the console's build graph");
   const assets = readdirSync(join(out, "assets"));
 
   assert.deepEqual(assets.filter((f) => /^worker-/.test(f)), [], "no core worker");

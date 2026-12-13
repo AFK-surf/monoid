@@ -328,7 +328,7 @@ test "stale accounts-v3 rows are rebuilt when profiles falls back before the ind
     params=[base_codec::json_str(DL_ST)],
   ))
   ppa_must(stored.length() == 1, "the fallback read must keep one replacement row")
-  ppa_must(sql::col_text(stored[0], 0) == "pion/1/zh/accounts-v4", "the replacement row must use accounts-v4")
+  ppa_must(sql::col_text(stored[0], 0) == "pion/1/zh/accounts-v5", "the replacement row must use accounts-v5")
   ppa_must(sql::col_text(stored[0], 1) == "pool" && sql::col_text(stored[0], 2) == "AFK Pool", "the replacement row must retain both pool fields")
 }
 

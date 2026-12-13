@@ -113,7 +113,10 @@ test "pc batch: remove before reading a returning member and repair each account
   let key = b6b_required(pcb_ok(store::pc_key_of(db, address, "p-1")))
   let kept = pcs_kept(core)
   // Exercise the overlap directly. The station supplies the same profile again after it was removed.
-  let t = PcTouched::{ allowed: Map::new(), heads: Map::new(), addresses: [address], shares: ["absent"], hosts: [], gone: [(address, "p-1")], rows: [], changed: true, keys: [] }
+  let t = PcTouched::new(true)
+  pc_push_new(t.addresses, t.addresses_seen, address)
+  pc_push_new(t.shares, t.shares_seen, "absent")
+  t.gone.push((address, "p-1"))
   pcb_ok(core.pc_regroup(b, OPS_WS, roster, t))
   pcb_ok(b.commit())
   pcs_must(pcs_kept(core) == kept, "membership restored after deletion")
