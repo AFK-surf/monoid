@@ -58,6 +58,83 @@ fn chat_keys_index_cache() -> ((Array[String]) -> (collections::OrderedMap[Strin
 }
 
 ///|
+/// Look up the first exact row for a jump and the last for drawn (the last write wins).
+/// The few notices that fold other seqs stay in row order, without expanding their ranges.
+struct ChatSeqIndex {
+  first : Option[Double]
+  greatest : Option[Double]
+  exact : collections::OrderedMap[Double, (String, String)]
+  folds : Array[(Double, Double, String)]
+}
+
+///|
+fn chat_seq_index(keys : Array[String], read : (String) -> Option[(Double, Double)]) -> ChatSeqIndex {
+  let exact : collections::OrderedMap[Double, (String, String)] = collections::ordered_map_new_cap(keys.length())
+  let folds : Array[(Double, Double, String)] = []
+  let mut first : Option[Double] = None
+  let mut greatest : Option[Double] = None
+  for key in keys {
+    guard read(key) is Some((seq, end)) else { continue }
+    if first is None {
+      first = Some(seq)
+    }
+    let hi = if end > seq { end } else { seq }
+    match greatest {
+      Some(n) if n >= hi => ()
+      _ => greatest = Some(hi)
+    }
+    let start = match exact.get(seq) { Some(pair) => pair.0; None => key }
+    exact.set(seq, (start, key))
+    if seq < end {
+      folds.push((seq, end, key))
+    }
+  }
+  ChatSeqIndex::{ first, greatest, exact, folds }
+}
+
+///|
+/// A sight keeps its own keys but reads today's rows. Share one lazy index between find and
+/// go-to for that snapshot. Follow ownership as well as each message, since a key can stay
+/// in the same place while changing from an outbox row to a message.
+struct ChatSeqs {
+  follow : () -> Unit
+  read : (String) -> Option[(Double, Double)]
+  mut cached : Option[(Array[String], signals::Computed[ChatSeqIndex])]
+}
+
+///|
+fn ChatSeqs::new(follow : () -> Unit, read : (String) -> Option[(Double, Double)]) -> ChatSeqs {
+  ChatSeqs::{ follow, read, cached: None }
+}
+
+///|
+fn ChatSeqs::clear(self : ChatSeqs) -> Unit {
+  if self.cached is Some((_, index)) {
+    index.dispose()
+    self.cached = None
+  }
+}
+
+///|
+fn ChatBodyNow::seq_index(self : ChatBodyNow) -> ChatSeqIndex {
+  let keys = self.keys
+  let seqs = self.seqs
+  if seqs.cached is Some((prev, index)) && physical_equal(prev, keys) {
+    return index.untracked()
+  }
+  seqs.clear()
+  // Capture the readers alone, never the cache that owns this computed.
+  let follow = seqs.follow
+  let read = seqs.read
+  let index = signals::computed_ref(fn(_) {
+    follow()
+    chat_seq_index(keys, read)
+  }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
+  seqs.cached = Some((keys, index))
+  index.untracked()
+}
+
+///|
 /// A chat's list as its rows read it: its keys (told only as they change) and each row by its key (told only as that
 /// row is another).
 struct ChatBodyList {
@@ -65,7 +142,7 @@ struct ChatBodyList {
   groups_ver : () -> Int
   keys_index : (Array[String]) -> (collections::OrderedMap[String, Int], collections::OrderedMap[String, Int])
   row : (String) -> Option[ChatBodyRow]
-  said_seqs : (String) -> Option[(Double, Double)]
+  seqs : ChatSeqs
   slices : (String) -> Int
   taken : () -> Int
   rest_unwatched : () -> Unit
@@ -83,6 +160,16 @@ fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatB
   let rest = match rest { Some(v) => v, None => fn() { } }
 
   let (keys_index, clear_index) = chat_keys_index_cache()
+  let seqs = ChatSeqs::new(fn() { made() |> ignore }, fn(k) {
+    match made().rows.get(k) {
+      Some(row) => match row.entry {
+        .Said(m) => Some((m.seq, m.notice_last_seq))
+        .NoticeGroup(g) => Some((g.first_seq, g.last_notice_seq))
+        _ => None
+      }
+      None => None
+    }
+  })
   ChatBodyList::{
     keys: fn() { made().keys },
     groups_ver: fn() {
@@ -97,22 +184,14 @@ fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatB
     },
     keys_index: keys_index,
     row: fn(k) { collections::ordered_map_get_mapkey(made().rows, k) },
-    said_seqs: fn(k) {
-      match made().rows.get(k) {
-        Some(row) => match row.entry {
-          .Said(m) => Some((m.seq, m.notice_last_seq))
-          .NoticeGroup(g) => Some((g.first_seq, g.last_notice_seq))
-          _ => None
-        }
-        None => None
-      }
-    },
+    seqs,
     slices: fn(k) { collections::opt_map_or(collections::ordered_map_get_mapkey(made().rows, k), 1, fn(r) { r.slices() }) },
     taken: fn() {
       made() |> ignore
       0
     },
     rest_unwatched: fn() {
+      seqs.clear()
       clear_index()
       rest()
     },
@@ -467,7 +546,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
           let (unread_at, lead_mk, followed_mk, card_mk, _, _) = marks.get()
           let own = msgs.get(mk)
           let m = if card_mk == Some(mk) {
-            match signals::untracked(card) {
+            match card() {
               Some((_, c)) => Option::Some(c)
               Option::None => own
             }
@@ -512,7 +591,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
           let own = msgs.raw(mk)
           // (the card the words sent from here answer: as parts_of has it, the same keys as its own)
           let answered = if card_mk == Some(mk) {
-            collections::opt_map(signals::untracked(card), fn(c) { c.1 })
+            collections::opt_map(card(), fn(c) { c.1 })
           } else {
             None
           }
@@ -546,7 +625,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         let p = signals::computed(fn(_) {
           let (_, _, _, card_mk, _, _) = marks.get()
           let answered = if card_mk == Some(mk) {
-            collections::opt_map(signals::untracked(card), fn(c) { c.1 })
+            collections::opt_map(card(), fn(c) { c.1 })
           } else {
             None
           }
@@ -693,9 +772,37 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
   let keys = signals::computed(fn(_) { groups.get().0 }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
   let (keys_index, clear_index) = chat_keys_index_cache()
+  let seqs = ChatSeqs::new(fn() {
+    groups.get() |> ignore
+    msgs.keys() |> ignore
+  }, fn(k) {
+    // Only the message's own row. An outbox key can belong to it once the core takes it over.
+    guard k != "line" && !k.starts_with("s:") else { return None }
+    let (_, gm, _) = groups.get()
+    match collections::ordered_map_get_mapkey(gm, k) {
+      Some(mks) if mks.length() >= 2 => {
+        guard msgs.raw(mks[0]) is Some(first_j) && msgs.raw(mks[mks.length() - 1]) is Some(last_j) else { return None }
+        let first_seq = settings::number(Some(first_j), "seq")
+        let ls = Some(last_j)
+        let last_seq = settings::number(ls, "seq")
+        Some((first_seq, sfbase::opt_number(settings::field(ls, "notice"), "lastSeq").unwrap_or(last_seq)))
+      }
+      _ => {
+        guard msg_owner.get(k) is Some(mk) else { return None }
+        if marks.get().3 == Some(mk) && card() is Some((_, m)) {
+          return Some((m.seq, m.notice_last_seq))
+        }
+        guard msgs.raw(mk) is Some(j) else { return None }
+        let s = Some(j)
+        let seq = settings::number(s, "seq")
+        Some((seq, sfbase::opt_number(settings::field(s, "notice"), "lastSeq").unwrap_or(seq)))
+      }
+    }
+  })
   // (what nothing follows let go of, from what reads the others down: each let go leaves what it read unread by it, so
   // that, where nothing else reads it, is let go of next)
   let rest_unwatched = fn() {
+    seqs.clear()
     clear_index()
     if !keys.watched() {
       keys.dispose()
@@ -837,30 +944,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         }
       }
     },
-    said_seqs: fn(k) {
-      // Only the message's own row. An outbox key can belong to it once the core takes it over.
-      guard k != "line" && !k.starts_with("s:") else { return None }
-      let (_, gm, _) = groups.get()
-      match collections::ordered_map_get_mapkey(gm, k) {
-        Some(mks) if mks.length() >= 2 => {
-          guard msgs.raw(mks[0]) is Some(first_j) && msgs.raw(mks[mks.length() - 1]) is Some(last_j) else { return None }
-          let first_seq = settings::number(Some(first_j), "seq")
-          let ls = Some(last_j)
-          let last_seq = settings::number(ls, "seq")
-          Some((first_seq, sfbase::opt_number(settings::field(ls, "notice"), "lastSeq").unwrap_or(last_seq)))
-        }
-        _ => {
-          guard msg_owner.get(k) is Some(mk) else { return None }
-          if marks.get().3 == Some(mk) && signals::untracked(card) is Some((_, m)) {
-            return Some((m.seq, m.notice_last_seq))
-          }
-          guard msgs.raw(mk) is Some(j) else { return None }
-          let s = Some(j)
-          let seq = settings::number(s, "seq")
-          Some((seq, sfbase::opt_number(settings::field(s, "notice"), "lastSeq").unwrap_or(seq)))
-        }
-      }
-    },
+    seqs,
     slices: fn(k) {
       // (a message's own row alone: its unread line and what went elsewhere after it are one each)
       guard k != "line" && !k.starts_with("s:") else { return 1 }
@@ -884,7 +968,7 @@ struct ChatBodyNow {
   key_index : collections::OrderedMap[String, Int]
   key_dup_last : collections::OrderedMap[String, Int]
   row_of : (String) -> Option[ChatBodyRow]
-  said_seqs_of : (String) -> Option[(Double, Double)]
+  seqs : ChatSeqs
   slices_of : (String) -> Int
 }
 
@@ -893,13 +977,13 @@ struct ChatBodyNow {
 fn ChatBodyList::read(self : ChatBodyList) -> ChatBodyNow {
   let ks = (self.keys)()
   let (key_index, key_dup_last) = (self.keys_index)(ks)
-  ChatBodyNow::{ keys: ks, key_index: key_index, key_dup_last: key_dup_last, row_of: self.row, said_seqs_of: self.said_seqs, slices_of: self.slices }
+  ChatBodyNow::{ keys: ks, key_index: key_index, key_dup_last: key_dup_last, row_of: self.row, seqs: self.seqs, slices_of: self.slices }
 }
 
 ///|
 /// The message's seq and the last seq its notice folds, without reading a keyed message's body.
 fn ChatBodyNow::said_seqs(self : ChatBodyNow, k : String) -> Option[(Double, Double)] {
-  (self.said_seqs_of)(k)
+  (self.seqs.read)(k)
 }
 
 ///|
