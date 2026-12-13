@@ -1,3 +1,4 @@
+import "host_native"
 // Station OTLP traces (station/src/mesh/traces.ts): W3C traceparent parsing, route ID redaction,
 // tail-sampling (failed / slowMs / alwaysKeep), batched OTLP JSON export with bounded exponential backoff retries
 // (transient/5xx/429), immediate drop on permanent 4xx, and 10-min warn rate limit.
@@ -523,8 +524,8 @@ fn post_cloud_traces_with(
   now_ms : Int64,
   send : (String, String, String) -> Result[Int, String],
 ) -> Result[Unit, String] {
-  let cloud_raw = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => b.to_string()
+  let cloud_raw = match host_native::cloud_snapshot(data) {
+    Ok(b) => b.raw
     Err(_) => return Ok(())
   }
   let cloud_doc = match base_codec::json_parse(cloud_raw) {

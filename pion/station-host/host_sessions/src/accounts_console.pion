@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_connects"
 import "host_runtime"
@@ -148,8 +149,8 @@ fn console_renew_token(
 }
 
 fn read_config_fields_local(data : String) -> Array[(String, base_codec::Json)] {
-  match station_sys::read_file_strict(data + "/config.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(Obj(fs)) => fs; _ => [] }
+  match host_native::config_snapshot(data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(Obj(fs)) => fs; _ => [] }
     Err(_) => []
   }
 }

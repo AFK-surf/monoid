@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_connects"
 import "host_http"
@@ -22,8 +23,8 @@ fn sanitize_path_segment(s : String) -> String {
 fn resolve_connect_profile(data : String, want_runtime : String, want_profile : String) -> (String, String, Option[String]) {
   let rt = if want_runtime != "" { want_runtime } else { "claude" }
   if rt == "acp" { return (rt,want_profile,None) }
-  match station_sys::read_file_strict(data + "/config.json") {
-    Ok(raw_bytes) => match base_codec::json_parse(raw_bytes.to_string()) {
+  match host_native::config_snapshot(data) {
+    Ok(raw_bytes) => match base_codec::json_parse(raw_bytes.raw) {
       Ok(cfg) => match base_codec::json_get(cfg, "profiles") {
         Some(Arr(ps)) => {
           if want_profile != "" {

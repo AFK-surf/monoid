@@ -1,3 +1,4 @@
+import "host_native"
 // Sessions-actor failover state (`station/src/sessions/accounts.ts`):
 // - transient 402/credit strike debounce (10s window, 15s -> 30s -> failover + 15m cooldown)
 // - post-rate-limit `spent_at` cooldown tracking (overage subscriptions do not prematurely clear spent)
@@ -14,7 +15,6 @@ import "station_drivers"
 import "station_ops"
 import "station_sessions"
 import "station_store"
-import "station_sys"
 
 let CREDIT_DEBOUNCE_MS : Int64 = 10000L
 let CREDIT_COOLDOWN_MS : Int64 = 15L * 60000L
@@ -553,8 +553,8 @@ fn failover_words(w : Option[World], data : String) -> host_upkeep::Words {
 fn failover_disk_json(w : Option[World], path : String) -> Result[base_codec::Json, String] {
   match w {
     Some(world) => disk_json(world, path)
-    None => match station_sys::read_file_strict(path) {
-      Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => Ok(j); Err(e) => Err(e) }
+    None => match host_native::station_disk_text(path) {
+      Ok(b) => match base_codec::json_parse(b) { Ok(j) => Ok(j); Err(e) => Err(e) }
       Err(_) => Err("read failed: " + path)
     }
   }

@@ -63,7 +63,7 @@ fn fields_drop(fields : Array[(String,base_codec::Json)], key : String) -> Unit 
   for kv in kept { fields.push(kv) }
 }
 
-// An object of config.json's to change (`{...raw.x}`): its fields, none where it is not an object.
+// An object of config.json's to change (`{..raw.x}`): its fields, none where it is not an object.
 fn fields_of(j : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
   let out : Array[(String,base_codec::Json)] = []
   match j { Some(Obj(f)) => { for kv in f { out.push(kv) } }; _ => () }

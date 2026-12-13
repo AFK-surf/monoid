@@ -1,3 +1,4 @@
+import "host_native"
 import "adb_proto"
 import "base_codec"
 import "crypto"
@@ -457,7 +458,7 @@ fn teardown_removed_workspace_phones_from_cloud(
   if phones.length() == 0 { return }
   let cloud_path = data_dir + "/mesh/cloud.json"
   let active_ws : Map[String, Bool] = Map::new()
-  match read_optional_file_strict(cloud_path) {
+  match host_native::optional_station_text(host_native::StationFile::Cloud, cloud_path) {
     Ok(None) => ()
     Err(_) => ()
     Ok(Some(raw)) => {

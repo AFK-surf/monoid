@@ -3,6 +3,7 @@
 // Forewarn still owns the station's runner sweep and WAL. Only rigs need a runner sweep here.
 
 import "base_codec"
+import "host_native"
 import "host_runtime"
 import "sql_db"
 import "station_common"
@@ -240,8 +241,8 @@ fn read_config_sys(data : String) -> base_codec::Json {
     Some(p) if p.length() > 0 => p
     _ => data + "/config.json"
   }
-  match station_sys::read_file_strict(path) {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  match host_native::station_snapshot(host_native::StationFile::Config, path) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
     Err(_) => base_codec::json_obj([])
   }
 }

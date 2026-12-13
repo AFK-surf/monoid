@@ -1,3 +1,4 @@
+import "host_native"
 // Slack Socket Mode ping/quiet liveness (5s ping / 20s stale disconnect, `station/src/slack/surface.ts`)
 // and reconcile / config-change async manifest upgrade tracker (`station/src/slack/index.ts`).
 
@@ -187,7 +188,7 @@ fn SlackUpgradeTracker::finish(self : SlackUpgradeTracker, connect_id : String, 
 }
 
 fn slack_station_workspace(w : World, data : String) -> String {
-  match fs_read(w, data + "/mesh/cloud.json") {
+  match host_native::station_text(w, data + "/mesh/cloud.json") {
     Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => j_str(j, "workspace"); Err(_) => "" }
     Err(_) => ""
   }
@@ -203,7 +204,7 @@ fn SlackUpgradeTracker::run_for_config(
   retry_if_done : Bool,
 ) -> Bool {
   if host_runtime::cancelled(stop) { return false }
-  let cfg = match fs_read(w, data + "/config.json") {
+  let cfg = match host_native::station_text(w, data + "/config.json") {
     Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return false }
     Err(_) => return false
   }
