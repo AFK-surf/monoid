@@ -17,7 +17,7 @@ import { MessageWriteBusy, Store } from "../src/store/store.ts";
 import { timeFiles, timeProcesses } from "../src/ops/file-waits.ts";
 import { WAITED_MS } from "../src/ops/waits.ts";
 import { takeQueries } from "../src/store/timed.ts";
-import { LENGTHS_GATHER_MS, sessionKey } from "../src/sessions/hub.ts";
+import { LENGTHS_BUSY_RETRY_MS, LENGTHS_GATHER_MS, sessionKey } from "../src/sessions/hub.ts";
 import { Rig, message, reply, settle, testClock } from "./hub-fakes.ts";
 import { claudeOAuthToken } from "../src/accounts/oauth.ts";
 import { findRunner } from "../src/agents/process.ts";
@@ -160,13 +160,13 @@ test("transcript length flushes yield immediately when another connection holds 
       () => r.store.setTranscriptLengths(new Map([["s0", 10], ["s1", 20]]), true),
       MessageWriteBusy,
     );
-    // Queue updates + a brand-new session while locked; timer flush must yield without stalling on busy_timeout.
+    // Queue updates + a brand-new session while locked; first-write busy tightens the 30s timer to LENGTHS_BUSY_RETRY_MS.
     r.hub.live.lengths!("s0", 50);
     r.hub.live.lengths!("s1", 49);
     r.hub.live.lengths!("s2", 7);
     // Repeating s2=7 while its first write failed with SQLITE_BUSY must not be skipped as already written.
     r.hub.live.lengths!("s2", 7);
-    await time.adjust(LENGTHS_GATHER_MS);
+    await time.adjust(LENGTHS_BUSY_RETRY_MS);
     await settle();
     // Nothing written while locked, and a newer update for s0 must supersede the deferred 50.
     assert.deepEqual(
@@ -174,9 +174,9 @@ test("transcript length flushes yield immediately when another connection holds 
       [{ session: "s0", n: 1 }, { session: "s1", n: 1 }],
     );
     r.hub.live.lengths!("s0", 55);
-    // Release the external writer; the rescheduled gather tick persists all deferred lengths.
+    // Release the external writer; the busy-retry tick persists all deferred lengths within LENGTHS_BUSY_RETRY_MS.
     locker.exec("COMMIT");
-    await time.adjust(LENGTHS_GATHER_MS);
+    await time.adjust(LENGTHS_BUSY_RETRY_MS);
     await settle();
     assert.deepEqual(
       r.store.db.prepare("SELECT session, n FROM transcript_lengths ORDER BY session").all().map((row) => ({ ...row })),
