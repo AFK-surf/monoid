@@ -46,7 +46,7 @@ pub struct StationRowsMemo {
   mut chat_parts : Map[String, base_codec::Json]
   mut chat_parts_gen : (Int, Int64, Int64)
   alerts_by_ws : Map[String, Map[String, base_codec::Json]]
-  mut alerts_gen : (Int, Int64, Int64)
+  mut alerts_gen : (Int, Int64)
   last_seen_kept : Map[String, Option[Double]]
   mut last_seen_db_id : Int
   mut last_seen_gen : Int64
@@ -69,7 +69,7 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
     chat_parts: Map::new(),
     chat_parts_gen: (-1, -1L, -1L),
     alerts_by_ws: Map::new(),
-    alerts_gen: (-1, -1L, -1L),
+    alerts_gen: (-1, -1L),
     last_seen_kept: Map::new(),
     last_seen_db_id: -1,
     last_seen_gen: -1L,
@@ -292,7 +292,13 @@ fn parse_station_alerts_map(raw : Map[String, String]) -> Map[String, base_codec
   parsed
 }
 
-/// Station alerts for one workspace, batched in one SQL query and memoized by `chat_parts_gen(db)`.
+/// What the alerts read moves by (`store::station_alerts_gen_sync`): an overview written that left every alert as it
+/// was keeps it.
+fn alerts_gen(db : sql::Sql) -> (Int, Int64) {
+  (db.id, store::station_alerts_gen_sync(db))
+}
+
+/// Station alerts for one workspace, batched in one SQL query and memoized by `alerts_gen(db)`.
 pub fn ClientCore::workspace_station_alerts(self : ClientCore, ws : String) -> Map[String, base_codec::Json] {
   if ws.length() == 0 {
     return Map::new()
@@ -305,7 +311,7 @@ pub fn ClientCore::workspace_station_alerts(self : ClientCore, ws : String) -> M
     }
   }
   let memo = self.overview_cache.station_rows
-  let gen = chat_parts_gen(db)
+  let gen = alerts_gen(db)
   if memo.alerts_gen != gen {
     memo.alerts_by_ws.clear()
     memo.alerts_gen = gen
@@ -319,7 +325,7 @@ pub fn ClientCore::workspace_station_alerts(self : ClientCore, ws : String) -> M
     sql::SqlResult::Err(_) => return Map::new()
   }
   let parsed = parse_station_alerts_map(raw)
-  if db.is_closed() || !workspace_db_trusted(db) || gen != chat_parts_gen(db) {
+  if db.is_closed() || !workspace_db_trusted(db) || gen != alerts_gen(db) {
     memo.alerts_by_ws.clear()
   } else {
     if memo.alerts_by_ws.length() >= ALERTS_MEMO_WORKSPACES {

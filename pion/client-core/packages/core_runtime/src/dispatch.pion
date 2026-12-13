@@ -96,8 +96,8 @@ fn call_changed_chat_keys(sess : RuntimeSession, params : base_codec::Json) -> O
             Some(s) => if s.length() > 0 { s } else { sess.core.station }
             None => sess.core.station
           }
-          match store::get_chat_by_thread(sess.db, st_addr, th) {
-            sql::SqlResult::Ok(Some(rec)) => Some([(st_addr, rec.id)])
+          match store::get_chat_id_by_thread(sess.db, st_addr, th) {
+            sql::SqlResult::Ok(Some(id)) => Some([(st_addr, id)])
             _ => None
           }
         }

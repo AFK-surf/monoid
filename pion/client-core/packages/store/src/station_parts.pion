@@ -939,6 +939,55 @@ pub fn station_part_row_preserved(db : sql::Sql, cold : Bool, before_gen : Int64
   }
 }
 
+/// Logical generation of what `station_part_alerts_for_ws` reads on `db`: its overview rows
+/// (`station_overview_gen_sync`) and `station_part`. It moves whenever either moves, except across an overview
+/// write `upsert_overview_with_parts` knows left every station's `alerts` as they were (`station_alerts_preserved`),
+/// so a station's counts, readings or quota moving keeps every workspace's alerts read; any other write to either,
+/// a rollback, DDL or a read-only toggle moves it (fails closed). Both inputs only grow, so their sum is never one
+/// handed out before.
+pub fn station_alerts_gen_sync(db : sql::Sql) -> Int64 {
+  let ov = station_overview_gen_sync(db)
+  let sp = db.table_generation("station_part")
+  if db.is_read_only() {
+    return ov + sp
+  }
+  match db.row_caches.get("station_alerts_gen") {
+    Some((cached_sp, map)) if cached_sp == sp => {
+      match (map.get("ov"), map.get("v")) {
+        (Some((Some(cached_ov), _)), Some((Some(logical), _))) if cached_ov == ov => return logical
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  let map : Map[String, (Option[Int64], String)] = Map::new()
+  map.set("ov", (Some(ov), ""))
+  map.set("v", (Some(ov + sp), ""))
+  db.row_caches.set("station_alerts_gen", (sp, map))
+  ov + sp
+}
+
+/// Keep `station_alerts_gen_sync` across an overview write (and its `station_part` write) known to have left the
+/// station's `alerts` as they were, given both generations read before it. Where anything else moved either since
+/// they were read, nothing is kept.
+pub fn station_alerts_preserved(db : sql::Sql, before_ov_gen : Int64, before_sp_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  match db.row_caches.get("station_alerts_gen") {
+    Some((cached_sp, map)) if cached_sp == before_sp_gen => {
+      match map.get("ov") {
+        Some((Some(cached_ov), _)) if cached_ov == before_ov_gen => {
+          map.set("ov", (Some(station_overview_gen_sync(db)), ""))
+          db.row_caches.set("station_alerts_gen", (db.table_generation("station_part"), map))
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+}
+
 /// Check whether `db`'s `station` table has had no untracked writes since the last sync.
 /// When false, caller must discard cached `kind='usage'` documents; arms the guard at current gen.
 pub fn station_usage_cache_sync(db : sql::Sql) -> Bool {

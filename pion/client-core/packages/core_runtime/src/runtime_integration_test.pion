@@ -482,6 +482,14 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
         }
       }
     }
+  } else if stmt == store::sql_chat_id_by_thread() && self.canned.get(stmt).is_none() && self.canned.get(store::sql_chat_by_thread()).is_some() {
+    // (the id of what a test lays out as the listed chat's whole row)
+    for r in self.canned.get(store::sql_chat_by_thread()).unwrap_or([]) {
+      match r {
+        base_codec::Json::Arr(cols) if cols.length() > 2 => rows.push(base_codec::json_arr([cols[2]]))
+        _ => ()
+      }
+    }
   } else if self.canned.get(stmt).is_some() {
     match self.canned.get(stmt) {
       Some(rs) => {
