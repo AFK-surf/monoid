@@ -49,8 +49,8 @@ function unread(id: string, thread: number, at: number, authorKind: string): J {
 
 /// Two workspaces of one station each: `ws` (whose viewer is me@x.com) with cards waiting, a failure and unread, `wb`
 /// with failures and unread; both asked for by the topic of the one shown.
-async function twoWorkspaces(topic = marksOf("ws")) {
-  const t = setup();
+async function twoWorkspaces(topic = marksOf("ws"), heard?: (workspace: string) => boolean) {
+  const t = setup(heard === undefined ? {} : { env: () => ({ heard }) });
   const now = t.host.nowMs();
   const [a, b] = [ui(), ui()];
   t.subscribe(1, topic);
@@ -169,8 +169,9 @@ test("what_the_badge_counts_changes_every_workspaces_mark_and_the_badge", async 
   t.set(prefs(), { workspace: "ws", badgeKinds: { done: false } });
   await t.readAll([[a, 1]]);
   assert.deepEqual([workSince(before).workspaceMarks, workSince(before).marked], [2, 0], "what a row says of itself is not what the badge counts");
-  assert.deepEqual(a.value.workspaces.ws.items.map((i: J) => i.session), ["f1", "k1", "k2", "u2"]);
-  assert.deepEqual(a.value.workspaces.wb.items.map((i: J) => i.session), ["g1", "g2", "v2"]);
+  // (what the badge counts is the app icon's number alone: 待处理 lists every unread whatever it counts of them)
+  assert.deepEqual(a.value.workspaces.ws.items.map((i: J) => i.session), ["f1", "k1", "k2", "u1", "u2"]);
+  assert.deepEqual(a.value.workspaces.wb.items.map((i: J) => i.session), ["g1", "g2", "v1", "v2"]);
   assert.deepEqual([a.value.workspaces.ws.badge, a.value.workspaces.wb.badge, a.value.badge, a.value.badgeKinds.done], [4, 3, 7, false]);
 });
 
@@ -311,7 +312,7 @@ test("the shell counts without making details and the panel opens and reopens fr
   function checkFields() {
     for (const id of ["ws", "wb"]) {
       const { items, ...fields } = panel.value.workspaces[id];
-      assert.deepEqual(a.value.workspaces[id], { ...fields, items: [], itemCount: items.length, itemTone: "alert" });
+      assert.deepEqual(a.value.workspaces[id], { ...fields, items: [], itemCount: items.length, itemTone: "alert", actionCount: fields.alert + (fields.wait ?? 0) });
     }
   }
   checkFields();
@@ -371,7 +372,7 @@ test("login words and expiry follow the open panel, and language and viewer chan
   t.subscribe(2, marksOf("ws"));
   await t.read(panel, 2);
   assert.deepEqual([items()[0].login, items()[0].what, items()[0].loginEnds], ["l1", "需要你登录 gh", 12345]);
-  assert.deepEqual(items().filter((i: J) => i.options).map((i: J) => i.session), ["k8", "k7", "k6", "k5", "k4", "k3", "k2", "k1"]);
+  assert.deepEqual(items().filter((i: J) => i.options).map((i: J) => i.session), ["k8", "k7", "k6", "k5", "k4", "k3"]);
   const messages = shell.messages;
   const refresh = { ...work };
   login.set({ name: "npm", ends: 67890 });
@@ -445,4 +446,24 @@ test("others sums each distinct workspace once, leaving out only the workspace i
   await t.read(a, 1);
   assert.equal(a.value.workspaces.ws.others, undefined);
   assert.equal(a.value.workspaces.ws.othersLabel, undefined);
+});
+
+test("a_workspace_turned_off_on_the_notifications_page_says_so_and_adds_nothing_to_the_badge", async () => {
+  const off = signal<string[]>([]);
+  const heard = (w: string) => !off.get().includes(w);
+  for (const topic of [marksOf("ws"), summary]) {
+    const { t, a } = await twoWorkspaces(topic, heard);
+    assert.deepEqual([a.value.workspaces.ws.muted, a.value.workspaces.wb.muted, a.value.badge], [undefined, undefined, 9]);
+    off.set(["wb"]);
+    await t.readAll([[a, 1]]);
+    // (its own mark stays as it is: 待处理 can still show it when it is asked for)
+    assert.deepEqual([a.value.workspaces.ws.muted, a.value.workspaces.wb.muted, a.value.workspaces.wb.badge, a.value.badge], [undefined, true, 4, 5]);
+    assert.equal(a.value.workspaces.wb.alert, 2);
+    if (topic === summary) assert.deepEqual([a.value.workspaces.ws.actionCount, a.value.workspaces.wb.actionCount], [3, 2]);
+    else assert.equal(a.value.workspaces.wb.items.length, 4);
+    off.set([]);
+    await t.readAll([[a, 1]]);
+    assert.deepEqual([a.value.workspaces.wb.muted, a.value.badge], [undefined, 9]);
+    t.store.runner.shutdown();
+  }
 });

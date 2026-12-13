@@ -490,6 +490,44 @@ fn rail_dot_node(ring : view::View) -> Unit {
 }
 
 ///|
+/// 待处理's dot where it lists only the unread: blue (the marks' blue), no number.
+fn rail_blue_dot_node(ring : view::View) -> Unit {
+  sf::count_badge_node(ring, tone=.CountBlue, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+}
+
+///|
+/// 待处理's count hung on the bell's top right corner (`sq`, its 30 square), as rail_hung_node hangs a dot but as wide as
+/// its figures: red where something went wrong (`tone` alert), amber where something waits on them (wait), how many
+/// (`n`, 99+ past 99), on a disc of what the rail stands on 2 round it, its middle on the corner as the dot's is.
+fn rail_count_hung_node(sq : view::View, at : () -> RailAt, tone : () -> String, n : () -> Int, under? : () -> Int64, glass? : () -> Double) -> Unit {
+  let reach = fn() {
+    let roots = ui::tree_corner_roots_now()
+    let corner = match rail_round_of(at().bar, roots) {
+      .Linked(link) => link.radius(roots)
+      r => ui::tree_theme().corner(r)
+    }
+    sf::on_corner(corner, rail_hung_side, room=rail_sq_side / 2.0)
+  }
+  sq.box(fn(o) {
+    o.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail").row(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfdesk/rail_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+    o.box(fn(ring) {
+      sf::style_node(ring, fn() { rail_hung_ring() }, loc="src/sfdesk/rail_node.pion@stillfail")
+      // (its middle where the dot's is: the corner's, half the 16 high count past it each way, 2 of ring round it)
+      ring.offset(.By(fn() { (reach() + rail_count_out, -reach() - rail_count_out) }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      ring.ground(.By(fn() { rail_ground_under(ring, at, under, glass) }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      ring.pick(fn() { tone() }, fn(slot, t) {
+        // (a row with room before it, so the count widening as it grows takes its way: count_badge_node's resizes)
+        slot.row(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+        slot.box(fn(gap) { gap.grow(.Is(1.0), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+        sf::count_badge_node(slot, count=n, tone=if t == "alert" { .CountRed } else { .CountWarn }, max=99, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/rail_node.pion@stillfail")
+    }, loc="src/sfdesk/rail_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfdesk/rail_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// One place of the rail in `item`, where `at` says the rail is drawn: its icon (the stations' their glyph), what waits on
 /// it hung on its corner (a list's rows' mark while the sidebar is folded; 待处理's red dot); pressed, its page (the
 /// lit place pressed again: its sidebar folded or opened); right clicked, the rail's menu beside it; moved up or down by
@@ -510,7 +548,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
   |> ignore
   let on = fn() {
     match ws() {
-      Some(w) => rail_lit(src, w, place) || (place == "attention" && wide.attention_open.get())
+      Some(w) => rail_lit(src, w, place) || (place == "attention" && !sfbase::inbox_on(src) && wide.attention_open.get())
       Option::None => false
     }
   }
@@ -531,15 +569,16 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
       return
     }
     guard ws() is Some(w) else { return }
-    // the lit place pressed again (not 待处理, a panel; not 看板, its board brought over) where its list is away from
-    // its top: that list back to its top, as a platform's tab pressed again (back_to_top.mbt); at its top, as follows
-    if rail_lit(src, w, place) && place != "attention" && place != "board" && rail_back_to_top(lit_place()) {
+    let att_panel = place == "attention" && !sfbase::inbox_on(src)
+    // the lit place pressed again (not legacy 待处理 panel; not 看板, its board brought over) where its list is away
+    // from its top: that list back to its top, as a platform's tab pressed again (back_to_top.mbt); at its top, as follows
+    if rail_lit(src, w, place) && !att_panel && place != "board" && rail_back_to_top(lit_place()) {
       return
     }
-    // the lit place pressed again (not 待处理, a panel): its sidebar folded or opened, not gone to; folded so with the
-    // pointer on the rail, it is shown a while; on the tape, the page brought over
+    // the lit place pressed again: its sidebar folded or opened, not gone to; folded so with the pointer on the rail,
+    // it is shown a while; on the tape, the page brought over
     // (看板 pressed again: its board brought over on the tape, board_go's)
-    if rail_lit(src, w, place) && place != "attention" && place != "board" && !place_bare_now(lit_place()) {
+    if rail_lit(src, w, place) && !att_panel && place != "board" && !place_bare_now(lit_place()) {
       if wide.crowded {
         wide.peeking.set(!wide.peeking.get())
       } else {
@@ -550,7 +589,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
       rail_go_told(src, w, place, fn(_, g) { g() })
       // (pressed into a place whose sidebar is folded: shown a while from the start, as an explicit press on the rail
       // should not wait for hover dwell)
-      wide.peek_next.set(!place_bare_now(place) && place != "attention" && place != "board")
+      wide.peek_next.set(!place_bare_now(place) && !att_panel && place != "board")
     }
   }
   // what wants the person in a list, as its rows' marks: while the sidebar is folded (open, the rows show it;
@@ -570,12 +609,56 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
       Option::None => ""
     }
   }
+  let bell_tone_m : Option[signals::Computed[String]] = if place == "attention" {
+    Some(signals::computed(fn(_) {
+      if !sfbase::inbox_on(src) {
+        return ""
+      }
+      match ws() {
+        Some(w) => bell_tone(src, w)
+        Option::None => ""
+      }
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/rail_node.pion@stillfail"))
+  } else {
+    Option::None
+  }
+  let bell_count_m : Option[signals::Computed[Int]] = match bell_tone_m {
+    Some(tm) =>
+    Some(signals::computed(fn(_) {
+      match tm.get() {
+        "alert" => {
+          let n = bell_count(src)
+          if n < 1 { 1 } else { n }
+        }
+        "wait" => {
+          let n = bell_count(src)
+          if n < 1 { 1 } else { n }
+        }
+        _ => 0
+      }
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/rail_node.pion@stillfail"))
+    Option::None => Option::None
+  }
   let dot = fn() {
-    match ws() {
-      Some(w) =>
-      (place == "attention" && bell_lit(src, w)) ||
-      (place == "remote" && sfpages::remote_agent_lit(src, w.id))
-      Option::None => false
+    match place {
+      "attention" =>
+      !sfbase::inbox_on(src) &&
+      match ws() {
+        Some(w) => bell_lit(src, w)
+        Option::None => false
+      }
+      "remote" =>
+      match ws() {
+        Some(w) => sfpages::remote_agent_lit(src, w.id)
+        Option::None => false
+      }
+      _ => false
+    }
+  }
+  let blue_dot = fn() {
+    match (place, bell_tone_m) {
+      ("attention", Some(tm)) => sfbase::inbox_on(src) && tm.get() == "done"
+      _ => false
     }
   }
   // (a plugin's applet stands as long as its plugin may run: neither moved nor taken out)
@@ -610,6 +693,23 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
       m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       rail_hung_node(m, at, fn() { 1.0 }, rail_dot_node, under?=under, glass?=glass)
     }, loc="src/sfdesk/rail_node.pion@stillfail")
+    if place == "attention" {
+      k.sq.show(blue_dot, fn(m) {
+        m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+        rail_hung_node(m, at, fn() { 1.0 }, rail_blue_dot_node, under?=under, glass?=glass)
+      }, loc="src/sfdesk/rail_node.pion@stillfail")
+    }
+    match (bell_tone_m, bell_count_m) {
+      (Some(tm), Some(cm)) =>
+      k.sq.show(fn() {
+        let t = tm.get()
+        (t == "alert" || t == "wait") && cm.get() > 0
+      }, fn(m) {
+        m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+        rail_count_hung_node(m, at, fn() { tm.get() }, fn() { cm.get() }, under?=under, glass?=glass)
+      }, loc="src/sfdesk/rail_node.pion@stillfail")
+      _ => ()
+    }
   })
   // A swipe scrolls until a long press lifts the place. In edit mode a finger can drag it straight away.
   if movable {
@@ -645,12 +745,6 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
     |> ignore
   }, loc="src/sfdesk/rail_node.pion@stillfail")
 }
-
-///|
-/// Where 待处理's panel opens beside the rail's bell: where the bell was as the panel opened (attention_set; none: no bell
-/// placed then).
-// kept across runs: said at each opening of the panel, put back by wide_reset
-// moved to 00_init_order.pion: attention_from
 
 ///|
 /// What comes and goes (transfers.mbt's) as a key of the rail in `r`, over the workspaces (as a small screen's home's

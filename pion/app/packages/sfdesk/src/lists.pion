@@ -31,11 +31,10 @@ fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Worksp
 
 ///|
 /// How many the workspace in view has left up long, as the foot's band's 运行中 N says it (lists_foot_node's): the
-/// viewer's own and the others' (nothing kept from where there is no bell), those stopped here aside; none with the
-/// bell in the rail (its panel lists them).
+/// viewer's own and the others', those stopped here aside, the bell in the rail or not (never the bell's: bell_lit).
 fn foot_jobs_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Int {
   match workspace() {
-    Some(w) if !rail_items(src, w.id).contains("attention") =>
+    Some(w) if sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention") =>
     open_jobs_count(open_jobs_groups(src, w, "groups")) + open_jobs_count(open_jobs_groups(src, w, "otherGroups"))
     _ => 0
   }
@@ -265,7 +264,7 @@ fn todo_all(src : sfbase::Source, w : sfbase::Workspace) -> Int {
         let it = collections::ordered_map_iter_lazy(by)
         while true {
           match (it.next)() {
-            Some((_, mark)) => n += attention_mark_count(Some(mark))
+            Some((_, mark)) => if attention_heard(Some(mark)) { n += attention_mark_count(Some(mark)) }
             Option::None => break
           }
         }
@@ -278,11 +277,11 @@ fn todo_all(src : sfbase::Source, w : sfbase::Workspace) -> Int {
 }
 
 ///|
-/// Whether 待处理 is under 新建对话: no bell in the rail, and something there (or its panel open).
+/// Whether 待处理 is under 新建对话: no bell in the rail, and something there.
 fn todo_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   // (待处理 a tab of the system's: rail_native.mbt)
   !sf::native_on() &&
-  !rail_items(src, w.id).contains("attention") && (attention_any(src) || wide.attention_open.get())
+  !rail_items(src, w.id).contains("attention") && (attention_any(src) || (!sfbase::inbox_on(src) && wide.attention_open.get()))
 }
 
 ///|

@@ -397,15 +397,24 @@ fn app_icon_name() -> String {
 
 ///|
 /// A kind of thing that happens (KindRow) as nodes: what tells of it in a line, opened (kind_open), each way on or off (a
-/// done turn's banner: off, while away, always; the services left up long: the bell's alone), as they change.
+/// done turn's banner: off, while away, always), as they change; the services left up long, what says where they are
+/// (the sidebar's foot's 运行中: never the bell).
 fn kind_row_node(k : view::View, core : settings::Core, notify : () -> Option[codec::Json], on : () -> Bool, kind : String) -> Unit {
   let bell = kind == "services"
   let banner_only = kind == "billed"
   let badge = fn(kind : String) { badge_kind(core, kind) }
+  let inbox = fn() {
+    let prefs = (core.topic)("prefs", collections::ordered_map_new()).get().value
+    settings::feature_from(prefs, "inbox")
+  }
   let sum = fn() {
     let ways : Array[String] = []
-    if bell && badge(kind) {
-      ways.push(sf::t("web-pages.notifications.ways.bell"))
+    if bell {
+      if inbox() {
+        ways.push(sf::t("web-pages.notifications.ways.sideFoot"))
+      } else if badge(kind) {
+        ways.push(sf::t("web-pages.notifications.ways.bell"))
+      }
     }
     if !bell && on() && kind_banner(notify(), kind) {
       ways.push(if kind == "done" && done_banner(notify()) == "away" {
@@ -426,10 +435,17 @@ fn kind_row_node(k : view::View, core : settings::Core, notify : () -> Option[co
   let open = fn() { kind_open.get() == kind }
   sf::kind_row_node(k, fn() { sf::t("web-pages.notifications.kinds." + kind) }, sum, fn() { sf::t("web-pages.notifications.kinds." + kind + "Note") }, open, fn() { kind_open.set(if signals::untracked(open) { "" } else { kind }) }, fn(w) {
     if bell {
-      // 点亮铃铛: whether they put the dot on the rail's bell until it has shown them
-      way_switch_node(w, fn() { sf::t("web-pages.notifications.inBell") }, fn() { badge(kind) }, fn() { false }, fn(v) {
-        set_badge_kind(core, kind, v)
-      })
+      w.pick(at_once=true, inbox, fn(slot, on_inbox) {
+        if on_inbox {
+          // (where they are: the sidebar's foot's 运行中, a phone's 待处理's foot; the bell is what waits on them alone)
+          sf::way_row_node(slot, fn() { sf::t("web-pages.notifications.inSideFoot") }, fn(_) { }, loc="src/sfpages/notifications.pion@stillfail")
+        } else {
+          // 点亮铃铛: whether they put the dot on the rail's bell until it has shown them
+          way_switch_node(slot, fn() { sf::t("web-pages.notifications.inBell") }, fn() { badge(kind) }, fn() { false }, fn(v) {
+            set_badge_kind(core, kind, v)
+          })
+        }
+      }, loc="src/sfpages/notifications.pion@stillfail")
     } else if kind == "done" {
       sf::way_row_node(w, fn() { sf::t("web-pages.notifications.ways.banner") }, fn(r) {
         let choices = ["off", "away", "always"]
