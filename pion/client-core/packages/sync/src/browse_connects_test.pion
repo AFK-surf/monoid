@@ -387,10 +387,10 @@ test "client.metric: a chat opened and a first page shown whole after it was let
   let st1 = ChStation::new()
   let core = bc_core(rt, st1)
   rt.advance(900)
-  let _ = ch_call(core, 1, "client.metric", "{\"kind\":\"chat_open\",\"duration_ms\":812.2,\"attrs\":{\"cold_start\":true,\"wait_core_ms\":640,\"wait_ws_ms\":790,\"waiting_seen\":true,\"cancelled\":false,\"core_kind\":\"pion\",\"title\":\"secret\"}}")
+  let _ = ch_call(core, 1, "client.metric", "{\"kind\":\"chat_open\",\"duration_ms\":812.2,\"attrs\":{\"cold_start\":true,\"wait_core_ms\":640,\"wait_ws_ms\":790,\"waiting_seen\":true,\"cancelled\":false,\"open_id\":91,\"core_kind\":\"pion\",\"title\":\"secret\",\"session\":\"s-secret\"}}")
   let _ = ch_call(core, 2, "client.metric", "{\"kind\":\"first_page_ready\",\"duration_ms\":2310.6,\"attrs\":{\"in_view_ms\":2040,\"core_kind\":\"pion\"}}")
   let spans = bc_s(base_codec::json_arr(core.take_client_spans()))
-  ch_must(spans.contains("\"name\":\"ui.chat_open\"") && spans.contains("\"stillfail.duration_ms\":812") && spans.contains("\"stillfail.cold_start\":true") && spans.contains("\"stillfail.wait_core_ms\":640") && spans.contains("\"stillfail.wait_ws_ms\":790") && spans.contains("\"stillfail.waiting_seen\":true") && spans.contains("\"stillfail.cancelled\":false") && spans.contains("\"stillfail.core_kind\":\"pion\"") && !spans.contains("secret") && spans.contains("\"stillfail.since_core_ms\":900"), "chat_open: " + spans)
+  ch_must(spans.contains("\"name\":\"ui.chat_open\"") && spans.contains("\"stillfail.duration_ms\":812") && spans.contains("\"stillfail.cold_start\":true") && spans.contains("\"stillfail.wait_core_ms\":640") && spans.contains("\"stillfail.wait_ws_ms\":790") && spans.contains("\"stillfail.waiting_seen\":true") && spans.contains("\"stillfail.cancelled\":false") && spans.contains("\"stillfail.open_id\":91") && !spans.contains("\"stillfail.open_id\":\"91\"") && spans.contains("\"stillfail.core_kind\":\"pion\"") && !spans.contains("secret") && !spans.contains("stillfail.session") && spans.contains("\"stillfail.since_core_ms\":900"), "chat_open: " + spans)
   ch_must(spans.contains("\"name\":\"app.first_page_ready\"") && spans.contains("\"stillfail.duration_ms\":2311") && spans.contains("\"stillfail.in_view_ms\":2040") && spans.contains("\"stillfail.core_kind\":\"pion\""), "first_page_ready: " + spans)
 }
 
