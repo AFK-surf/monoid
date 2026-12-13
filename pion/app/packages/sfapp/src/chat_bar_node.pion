@@ -149,6 +149,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
       Option::None => ()
     }
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get() |> ignore
+    src.topic("chatGpus", sfbase::chat_gpus_params(r)).get() |> ignore
   }, fn(_) { () })
   let title_now = fn() {
     match view() {
@@ -997,7 +998,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   }
   let has_subchats = fn() { led_subchats().length() > 0 }
   let gpus_held = sfbase::topic_value_held(src, "chatGpus", sfbase::chat_gpus_params(r))
-  let gpus = signals::computed(fn(_) { sfbase::parse_chat_gpus(gpus_held.get()) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+  let gpus = signals::computed(fn(_) { sfbase::parse_chat_gpus(if shows() { gpus_held.get() } else { None }) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
   let has_gpus = fn() { gpus.get().items.length() > 0 }
   let has_right = fn() { has_jobs() || driven() || has_subchats() || has_gpus() }
   let station_key = fn() {

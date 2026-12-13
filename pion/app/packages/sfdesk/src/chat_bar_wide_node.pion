@@ -152,6 +152,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
     let ws = sfbase::chat_workspace(src, r)
     if ws.id != "" { sfbase::station_rows(src, ws.id) |> ignore }
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get() |> ignore
+    src.topic("chatGpus", sfbase::chat_gpus_params(r)).get() |> ignore
   }, fn(_) { () })
   // (what opens under it, as the bar is made: chat_pops_node)
   chat_pops_node(b, src, r, view, stint)

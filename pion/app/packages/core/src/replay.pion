@@ -1418,6 +1418,20 @@ pub fn Replay::has_account_pages(self : Replay) -> Bool {
 }
 
 ///|
+/// Whether the recording subscribed to `chatGpus`.
+pub fn Replay::has_chat_gpus(self : Replay) -> Bool {
+  for e in self.evs {
+    guard e.out && e.msg is codec::Json::Object(m) else { continue }
+    guard m.get("subscribe") is Some(codec::Json::Object(sub)) else { continue }
+    guard sub.get("topic") is Some(codec::Json::String(topic)) else { continue }
+    if topic == "chatGpus" {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// One message the app sends, matched to the run's.
 fn Replay::out(self : Replay, text : String) -> Unit {
   let msg = match codec::parse_json(text) { Ok(v2) => v2, Err(_) => {
