@@ -1567,7 +1567,12 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
     // (each post asked about seen among the rows in sight: shown while any of them is not, as the old page's
     // asks_in_view, every one in view to hide it; the one the chat's end says it stands on (the core's `stateAsk`)
     // seen where that line is, not its post, as ask_rows_of has it)
-    let seen : Array[Double] = []
+    let ask_set : Map[Double, Bool] = Map::new()
+    for a in asks {
+      ask_set.set(a, true)
+    }
+    let need = ask_set.length()
+    let seen : Map[Double, Bool] = Map::new()
     match rs.index_of(first) {
       Some(start) => {
         let reversed = match rs.index_of(last) {
@@ -1579,11 +1584,21 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
           while i < rs.keys.length() {
             let k = rs.keys[i]
             match collections::opt_map(rs.get(k), fn(row) { row.entry }) {
-              Some(sfbase::Entry::Said(m)) if asks.contains(m.seq) && v.state_ask != Some(m.seq) && !seen.contains(m.seq) && // (what it asks under its last slice: seen where that is, the last in sight's only where it is that slice)
-              (k != last || last_slice >= rs.slices(k) - 1) => seen.push(m.seq)
+              Some(sfbase::Entry::Said(m)) if ask_set.contains(m.seq) && v.state_ask != Some(m.seq) && !seen.contains(m.seq) && // (what it asks under its last slice: seen where that is, the last in sight's only where it is that slice)
+              (k != last || last_slice >= rs.slices(k) - 1) => {
+                seen.set(m.seq, true)
+                if seen.length() == need {
+                  break
+                }
+              }
               Some(.State(_, _, _)) =>
               match v.state_ask {
-                Some(seq) if asks.contains(seq) && !seen.contains(seq) => seen.push(seq)
+                Some(seq) if ask_set.contains(seq) && !seen.contains(seq) => {
+                  seen.set(seq, true)
+                  if seen.length() == need {
+                    break
+                  }
+                }
                 _ => ()
               }
               _ => ()
@@ -1597,7 +1612,7 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
       }
       Option::None => ()
     }
-    collections::arr_iter(asks).any(fn(a) { !seen.contains(a) })
+    seen.length() < need
   }
 }
 
