@@ -19,6 +19,7 @@ import "json"
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
 extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
 extern "C" fn host_local_mode() -> Int
+extern "C" fn host_tune_allocator(arena_max : Int) -> Int
 extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
 extern "C" fn host_status_listener(path : Ptr) -> Int
@@ -185,6 +186,7 @@ pub fn main(w : World) -> Int {
   let cli_args = normalize_cli_args(raw_cli_args)
   match find_main_subcommand(cli_args) {
     Some("run") => {
+      let _ = host_tune_allocator(2)
       if env_get(w, "STILLFAIL_PION_SESSIONS_HOST") == Some("0") {
         return error(w, "STILLFAIL_PION_SESSIONS_HOST=0 is no longer supported; in-process sessions host is required")
       }

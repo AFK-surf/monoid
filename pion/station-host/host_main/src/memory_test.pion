@@ -1,0 +1,79 @@
+// Unit tests for periodic lightweight self-memory trim and allocator tuning wiring.
+
+import "host_upkeep"
+import "station_sys"
+
+extern "C" fn host_set_env(name : Ptr, value : Ptr, set : Int) -> Int
+
+test "self-memory 30s cadence trims idle process pages without stopping exporter or evicting warm" {
+  let exporter = ExporterHandle::new(true)
+  exporter.pid.store(4242)
+  let total = 16L * host_upkeep::SELF_MEM_GIB
+  let governor = host_upkeep::SelfMemoryGovernor::new(host_upkeep::SelfMemoryConfig::defaults(1000L), total)
+  let mut process_trims = 0
+  let mut warm_evicts = 0
+  let mut tick = 0
+  while tick < 3 {
+    let now = 1000L + (tick + 1).to_int64() * host_upkeep::SELF_MEM_SAMPLE_MS
+    let _ = self_memory_cadence_step(
+      fn() -> (Int64, Int64, String) {
+        let verdict = governor.sample(
+          now,
+          total,
+          host_upkeep::SelfMemUsage::{ rss: 256L * host_upkeep::SELF_MEM_MIB, heap_used: 0L, external: 0L, array_buffers: 0L },
+          host_upkeep::ProgramsMemory::{ bytes: 0L, count: 0 },
+          None,
+          "normal",
+          fn() -> Int {
+            let (rel, _) = trim_exporter_idle(exporter)
+            rel.to_int()
+          },
+          evict_warm=Some(fn() -> Int {
+            warm_evicts = warm_evicts + 1
+            0
+          }),
+        )
+        debug_assert(verdict.trimmed.is_none(), "normal memory must not trigger soft exporter trim")
+        debug_assert(verdict.evicted_warm.is_none(), "normal pressure must not evict warm runners")
+        (256L * host_upkeep::SELF_MEM_MIB, 0L, "normal")
+      },
+      fn() -> Unit {
+        process_trims = process_trims + 1
+        trim_process_idle()
+      },
+    )
+    tick = tick + 1
+  }
+  debug_assert(process_trims == 3, "every 30s cadence tick runs lightweight process trim")
+  debug_assert(warm_evicts == 0, "warm runners untouched on normal cadence")
+  debug_assert(exporter.enabled.load() == 1, "exporter stays enabled")
+  debug_assert(exporter.pid.load() == 4242, "exporter pid stays intact")
+  let cmd_empty = match exporter.cmds.try_recv() {
+    Err(_) => true
+    _ => false
+  }
+  debug_assert(cmd_empty, "no Trim or Stop command sent to exporter")
+}
+
+test "host_tune_allocator respects bounds, MALLOC_ARENA_MAX, and tunes Linux glibc" {
+  debug_assert(host_tune_allocator(0) == 0, "zero arena_max is no-op")
+  debug_assert(host_tune_allocator(-1) == 0, "negative arena_max is no-op")
+  let orig = station_sys::env_get("MALLOC_ARENA_MAX")
+  debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "4".as_cstr(), 1) == 0, "set MALLOC_ARENA_MAX=4")
+  debug_assert(host_tune_allocator(2) == 0, "non-empty MALLOC_ARENA_MAX prevents override")
+  debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "".as_cstr(), 0) == 0, "unset MALLOC_ARENA_MAX")
+  let tuned_unset = host_tune_allocator(2)
+  debug_assert(host_set_env("MALLOC_ARENA_MAX".as_cstr(), "".as_cstr(), 1) == 0, "set empty MALLOC_ARENA_MAX")
+  let tuned_empty = host_tune_allocator(2)
+  let _ = match orig {
+    Some(v) => host_set_env("MALLOC_ARENA_MAX".as_cstr(), v.as_cstr(), 1)
+    None => host_set_env("MALLOC_ARENA_MAX".as_cstr(), "".as_cstr(), 0)
+  }
+  if station_sys::os_name() == "linux" {
+    debug_assert(tuned_unset == 1, "unset MALLOC_ARENA_MAX tunes Linux glibc")
+    debug_assert(tuned_empty == 1, "empty MALLOC_ARENA_MAX tunes Linux glibc")
+  } else {
+    debug_assert(tuned_unset >= 0, "non-Linux returns non-negative for unset env")
+    debug_assert(tuned_empty >= 0, "non-Linux returns non-negative for empty env")
+  }
+}
