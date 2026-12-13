@@ -4865,7 +4865,7 @@ test("an account spent with none to move to is said once; what wakes it waits fo
   await settle();
   assert.equal(allPrompts().length, 2);
   assert.equal(untimed(allPrompts()[1]!), GO_ON_AFTER_REFILL);
-  // Spent again (the refill read wrong): still said only once, and it waits again (an hour, none known now).
+  // Spent again (the refill read wrong): still said only once, and it waits again (2h exponential backoff, none known now).
   r.hub.accounts.setHealth(() => ({}));
   r.claude.last().end(spent);
   await settle();
@@ -4882,6 +4882,9 @@ test("an account spent with none to move to is said once; what wakes it waits fo
   r.claude.last().end(spent);
   await settle();
   assert.equal(said().length, 2, "told the person who asked");
+  await time.adjust(HOUR);
+  await settle();
+  assert.equal(allPrompts().length, 3, "does not wake before the 2h backoff elapses");
   await time.adjust(HOUR);
   await settle();
   assert.equal(untimed(allPrompts()[3]!), GO_ON_AFTER_REFILL);

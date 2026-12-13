@@ -451,7 +451,7 @@ export class Accounts {
     const startedAt = ran?.startedAt ?? this.deps.store.lastTurn?.(sessionKey)?.startedAt;
     const canClear = (entry: SpentEntry) => now > entry.untilAt || (typeof startedAt === "number" && startedAt > entry.at);
     const strikes = this.creditStrikes.get(key);
-    if (strikes !== undefined && (typeof ran?.startedAt !== "number" || ran.startedAt > strikes.lastAt || now - strikes.lastAt > CREDIT_STRIKE_WINDOW_MS)) {
+    if (strikes !== undefined && (typeof startedAt !== "number" || startedAt > strikes.lastAt || now - strikes.lastAt > CREDIT_STRIKE_WINDOW_MS)) {
       this.creditStrikes.delete(key);
     }
     const credit = this.creditSpent.get(dbKey);
