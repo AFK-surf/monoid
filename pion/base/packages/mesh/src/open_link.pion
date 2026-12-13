@@ -376,7 +376,9 @@ fn Mesh::open_in_k(
         }
       }
       if ips.length() == 0 {
-        self.wait_onto_relay_k(endpoint, 0, after_onto)
+        // (a cold dial on the main endpoint of several relays waits briefly past the fallback relay alone: `#dialMain`)
+        let fallback_relay = if on.is_none() && self.relays.length() > 1 { Some(self.relays[0]) } else { None }
+        self.wait_onto_relay_k(endpoint, 0, after_onto, fallback=fallback_relay)
       } else {
         after_onto(effect::Exit::Succeeded(()))
       }
