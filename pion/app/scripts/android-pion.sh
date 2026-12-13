@@ -243,6 +243,7 @@ if ((cfg.deps || []).some(d => d.startsWith("com.facebook.")) ||
     /^com\.facebook\./m.test(fs.readFileSync(path.resolve(android, cfg.lock), "utf8")))
   throw new Error("android-pion.sh: android/apk.json or its lock carries Hermes's Java (com.facebook.*)");
 cfg.lock = rel(cfg.lock);
+if (cfg.baselineProfile) cfg.baselineProfile = rel(cfg.baselineProfile);
 for (const v of Object.values(cfg.variants || {})) if (v.res) v.res = v.res.map(rel);
 fs.writeFileSync(path.join(out, "apk.json"), JSON.stringify(cfg, null, 2) + "\n");
 NODE
