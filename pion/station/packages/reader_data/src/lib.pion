@@ -355,7 +355,8 @@ fn Reader::answer_in(
   }
 }
 
-/// Ensure the lazy read connection is attached (`wait_ms=5000`), apply `ask.catalog` if present
+/// Learn the maps of Node's an ask gives (`ReaderState::learn_known`), ensure the lazy read connection is attached
+/// (`wait_ms=5000`), apply `ask.catalog` if present
 /// BEFORE `BEGIN` (retaining it even if the read errors), then execute `answer_in_result` inside
 /// `sql_db::Db::read_snapshot_err`.
 pub fn Reader::read_result(
@@ -364,6 +365,9 @@ pub fn Reader::read_result(
   ask : base_codec::Json,
   signals : readops_core::ReadSignals,
 ) -> Result[ReadResult, readops_core::ReadError] {
+  // What Node keeps of the station (names, processes, client keys), learned first, before anything can fail: Node
+  // gives each only as it changes (station/src/read/pool.ts `give`), so a read leaving one out reads it as held.
+  let ask = self.state.learn_known(ask)
   let db = match self.db_now() {
     Ok(d) => d
     Err(e) => return Err(e)
