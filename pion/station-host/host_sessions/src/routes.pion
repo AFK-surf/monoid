@@ -65,6 +65,7 @@ pub enum Command {
 
 pub enum Request {
   Lease(String,Int64,Bool,Channel[Bool])
+  LeaseArchive(String, Int64, String, String, Channel[Option[ImmArray[String]]])
   LeasePath(String,Channel[Bool])
   Release(String)
   Serving

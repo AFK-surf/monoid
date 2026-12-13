@@ -414,25 +414,13 @@ struct ConnectFetchJob {
   done : host_http::Pending
 }
 
-struct EmptyWorkspaceJob {
-  stop : host_runtime::CancelToken
-  data : String
-  key : String
-  room : String
-  raw_room : String
-  box : host_runtime::Mailbox[Request]
-  rooms : RoomUses
-  inflight : AtomicInt
-  finished : AtomicInt
-  on_done : Option[host_runtime::BoundedChan[String]]
-}
-
 struct WaitPool {
   queue : Channel[Job]
   held : AtomicInt
   stopped : AtomicInt
   empty_inflight : AtomicInt
   empty_finished : AtomicInt
+  archive : Mutex[ArchiveProgress]
   on_empty_done : Option[host_runtime::BoundedChan[String]]
   stop_tok : host_runtime::CancelToken
   threads : Int
@@ -444,25 +432,21 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
+fn WaitPool::new(threads : Int, most : Int, assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
 
-fn WaitPool::take_empty_finished(self : WaitPool) -> Bool {
-  if self.empty_finished.load() == 0 { return false }
-  self.empty_finished.store(0)
-  true
-}
-
-fn WaitPool::try_submit_empty_workspace(self : WaitPool, stop : host_runtime::CancelToken, data : String, key : String, room : String, raw_room : String, box : host_runtime::Mailbox[Request], rooms : RoomUses) -> Bool {
+fn WaitPool::try_submit_archive(self : WaitPool, owner : TurnOwner, now : Int64, age : Int64) -> Bool {
   if self.empty_inflight.fetch_add(1) != 0 {
     let _ = self.empty_inflight.fetch_add(-1)
     return false
   }
-  let job = EmptyWorkspaceJob::{ stop: stop, data: data, key: key, room: room, raw_room: raw_room, box: box, rooms: rooms, inflight: self.empty_inflight, finished: self.empty_finished, on_done: self.on_empty_done }
-  if !self.submit(Job::EmptyWorkspace(job)) {
-    let _ = self.empty_inflight.fetch_add(-1)
-    return false
+  let job = EmptyWorkspaceJob::{
+    stop: host_runtime::CancelToken::any(owner.stop, self.stop_tok),
+    data: owner.data, box: owner.box, rooms: owner.rooms, now, age,
+    inflight: self.empty_inflight, finished: self.empty_finished, progress: self.archive, on_done: self.on_empty_done,
   }
-  true
+  if self.submit(Job::EmptyWorkspace(job)) { return true }
+  self.empty_inflight.store(0)
+  false
 }
 
 fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None, with_put_fwd : Bool = false) -> Unit {
@@ -580,16 +564,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(LocalFeishuWorking(job)) => job.run(w)
           Some(LocalSlackLive(job)) => job.run(w)
           Some(ConnectRefused(job)) => job.run(w)
-          Some(EmptyWorkspace(j)) => {
-            match host_upkeep::empty_workspace(w, j.stop, j.data, j.room, raw_room=j.raw_room) {
-              Ok(_) => ()
-              Err(e) => io_eprintln(w, "expire_archived_workspaces: " + e)
-            }
-            let _ = j.inflight.fetch_add(-1)
-            j.finished.store(1)
-            release_room(j.box, j.rooms, j.key)
-            if let Some(ch) = j.on_done { let _ = ch.try_send(j.key) }
-          }
+          Some(EmptyWorkspace(j)) => j.run(w)
           Some(JobLogRead(log_path, lines, rid, done)) => {
             let res = read_job_log_tail_ro(log_path, lines)
             if rid != "" {
@@ -739,11 +714,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     LocalFeishuWorking(_) => ()
     LocalSlackLive(j) => j.refuse()
     ConnectRefused(_) => ()
-    EmptyWorkspace(j) => {
-      let _ = j.inflight.fetch_add(-1)
-      j.finished.store(1)
-      release_room(j.box, j.rooms, j.key)
-    }
+    EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => {
       if rid != "" {
         answer(rid, Err("station stopping"), done)
