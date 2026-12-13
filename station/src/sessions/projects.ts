@@ -1,6 +1,6 @@
 // Workspace project & tag classification, silent project-creation proposals, and cross-station
 // lightweight RPC handlers (`projects.names`, `thread.classify`).
-import { presetProjectsOf } from "../../../client/core-ts/src/preset-records.ts";
+import { presetProjectsOf } from "../../../shared/preset-records.ts";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { codedRefusal, Refused as HttpRefused, thrownRefusal } from "../api/request.ts";

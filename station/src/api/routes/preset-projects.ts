@@ -12,7 +12,7 @@ import {
   canonical,
   mergePresetProjects,
   presetProjectsOf,
-} from "../../../../client/core-ts/src/preset-records.ts";
+} from "../../../../shared/preset-records.ts";
 
 export type ProjectRenameEvent = { seq: number; from: string; to: string; renamedAt: number; wallAt?: number; originSeq?: number };
 

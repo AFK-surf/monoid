@@ -277,7 +277,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False) ->
                 out["client_core_test"] = True
         elif p == "scripts/native.ts":
             out["client_core_contract"] = True
-        elif p.startswith(("client/core-ts/src/", "client/i18n/")) or p in CORE_SHARED:
+        elif p.startswith(("client/core-ts/src/", "client/i18n/", "shared/")) or p in CORE_SHARED:
             out["client_core_test"] = True
 
         if (

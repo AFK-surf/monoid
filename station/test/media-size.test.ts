@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { shownFacts, shownSize } from "./reference/image-size.ts";
-import { shownSize as coreShown } from "../../client/core-ts/src/imageSize.ts";
+import { shownSize as coreShown } from "../../shared/imageSize.ts";
 import { exif, film, jpeg } from "../../client/core-ts/test/media-bytes.ts";
 
 // A picture's or a film's size as the station reads it from the file, and as the core reads it from the same bytes

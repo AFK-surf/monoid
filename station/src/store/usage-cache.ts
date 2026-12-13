@@ -18,7 +18,7 @@
 // noted and makes those noted in memory (profile-hours.ts `readCacheBuckets`), so what it says is what a step would have
 // made. Nothing is kept past CACHE_KEEP_MS (web/public/privacy.html).
 import type { DatabaseSync } from "node:sqlite";
-import { key as modelKey } from "../../../client/core-ts/src/shapes/model-key.ts";
+import { key as modelKey } from "../../../shared/shapes/model-key.ts";
 import { QUARTER_MS } from "./usage-15m.ts";
 
 /// How far back the sessions are made as the statistic is installed (8 days: Profile overview's 7 days and the day
