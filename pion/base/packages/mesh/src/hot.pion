@@ -646,42 +646,59 @@ fn Mesh::sync_relay_step(self : Mesh, endpoint : base_codec::Json, relay : Strin
   }
 }
 
-/// Up to `limit` official relays of `relays` in their order, the rest of the official ones after (`#topOfficialRelaysFor`).
+/// Up to `limit` official relays of `relays` in their order, the rest of the official ones after (`#topOfficialRelaysFor`),
+/// those not passed over first (`dead_relays`): a dead one only fills what the live ones leave, so it is never none.
 fn Mesh::top_official(self : Mesh, relays : Array[String], limit : Int) -> Array[String] {
-  let out : Array[String] = []
+  let now = self.now_ms()
+  let ranked : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<relays.length() {
-    if out.length() >= limit {
-      break
-    }
     let k = relay_key(relays[i])
-    let mut canonical : Option[String] = None
+    if seen.contains(k) {
+      continue
+    }
     for j in 0..<self.relays.length() {
       if relay_key(self.relays[j]) == k {
-        canonical = Some(self.relays[j])
+        seen.set(k, true)
+        ranked.push(self.relays[j])
         break
       }
     }
-    match canonical {
-      Some(c) =>
-      if !seen.contains(k) {
-        seen.set(k, true)
-        out.push(c)
-      }
-      None => ()
-    }
   }
   for i in 0..<self.relays.length() {
-    if out.length() >= limit {
-      break
-    }
     let k = relay_key(self.relays[i])
     if !seen.contains(k) {
       seen.set(k, true)
-      out.push(self.relays[i])
+      ranked.push(self.relays[i])
+    }
+  }
+  // (live ones first, in rank; dead ones only to fill what is left, never none at all)
+  let out : Array[String] = []
+  for r in ranked {
+    if out.length() >= limit {
+      return out
+    }
+    if !self.is_relay_dead(relay_key(r), now) {
+      out.push(r)
+    }
+  }
+  for r in ranked {
+    if out.length() >= limit {
+      break
+    }
+    if self.is_relay_dead(relay_key(r), now) {
+      out.push(r)
     }
   }
   out
+}
+
+/// Whether the relay of key `k` is passed over at `now` (timed out before connecting: `dead_relay_ms`).
+fn Mesh::is_relay_dead(self : Mesh, k : String, now : Int64) -> Bool {
+  match self.dead_relays.get(k) {
+    Some(until) => until > now
+    None => false
+  }
 }
 
 /// Every `fx` run at once, `k` told once all ended.
