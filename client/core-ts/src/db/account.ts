@@ -53,6 +53,7 @@ import {
   parse,
   placesFor,
 } from "./collection.ts";
+import { ensureUsageBlocks } from "./schema.ts";
 import { DocsStore, type SyncTagRecord, type UsageDocMeta } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
 import { KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
@@ -258,6 +259,7 @@ export class AccountDb {
       } catch {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
+      ensureUsageBlocks(sql, snapshot);
       // (what is kept beside records, as each was made: `kept <table>`, read here for `kept.open`)
       const keptKeys = KEPT_ALL.map((d) => `kept ${d.table}`);
       const metaKeys = [

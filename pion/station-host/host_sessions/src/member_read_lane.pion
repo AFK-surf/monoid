@@ -646,7 +646,12 @@ fn LaneRead::run(self : LaneRead, w : World, conn : ReadConn, now_ms : Int64) ->
         } else if raw.status == 200 {
           let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
           let inm = header_ci_opt(heads, "if-none-match")
-          let tag = readops_core::s1a_etag("usage", viewer_json(ask.viewer), extra, raw.body)
+          // The reader puts the logical index digest first, even when it elides rows.
+          let start = "{\"indexSha\":\""
+          let content = if raw.body.starts_with(start) && raw.body.length() >= start.length() + 64 {
+            raw.body.slice(start.length(), start.length() + 64) // cap: the 64 hex digits of the index digest
+          } else { raw.body }
+          let tag = readops_core::s1a_etag("usage", viewer_json(ask.viewer), extra, content)
           if readops_core::if_none_match_hit(inm, tag) {
             ask.answer_headers(304, [("etag", tag)], "")
           } else {

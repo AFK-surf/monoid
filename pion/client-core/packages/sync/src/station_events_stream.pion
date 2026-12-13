@@ -936,6 +936,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
   }
   let rates_supported = [false]
+  let usage_days = [false]
   let child = rt.fork_quiet_named("sse-stream:" + self.station, fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
     let on_headers = fn(resp_headers : Array[(String, String)]) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
@@ -977,6 +978,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         None => ()
       }
       rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
+      usage_days[0] = header_said(resp_headers, "stillfail-usage-days") == Some("1")
       has_replay_end[0] = header_said(resp_headers, "stillfail-replay-end") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
       // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
@@ -1039,6 +1041,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.stream_numbered()
         self.live_rates.clear()
         self.live_rates_supported = rates_supported[0]
+        self.usage_days_supported = Some(usage_days[0])
         let was_online = self.link.state == "online"
         if self.handing_over {
           // (taken over from a stream open and heard: the records are current, its link stays as it was)

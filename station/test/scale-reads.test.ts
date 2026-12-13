@@ -239,6 +239,36 @@ async function around(readers: Readers, name: string, text: Map<string, string>,
   return runs;
 }
 
+// As for entries around a gap, charge the shared IPC context to the original
+// usage journey. Account for every additional byte, SQL statement and page.
+async function dailyUsage(readers: Readers, name: string, text: Map<string, string>, original: Ask, bytes: number) {
+  const end = (Math.floor(T0 / DAY) + 1) * DAY;
+  const runs: Record<string, Run & { pages: number }> = {};
+  const index = { daily: "index", history: true, historyRange: { from: end - 365 * DAY, to: end }, from: end - 60 * DAY };
+  const blocks = { daily: "blocks", parts: [60, 1].map((n) => new Date(end - n * DAY).toISOString().slice(0, 10) + ".0").join(","), from: 0 };
+  for (const args of [index, blocks]) {
+    const label = "usage " + args.daily;
+    const given: Ask[] = [];
+    await readers.meterAll({ take: true, cold: true });
+    readers.onGive = (ask) => void given.push(ask);
+    const reply = await readers.read("usage", { ...args, to: "9223372036854775807", tz: 0, viewer, remoteRuns: false }, "en");
+    readers.onGive = undefined;
+    const { sql, pages } = summed(await readers.meterAll({ take: true }), text, name + " " + label);
+    assert.ok(Object.keys(sql).length > 0);
+    if (print) console.log(name, label, "steps", Object.values(sql).reduce((n, v) => n + v[1], 0), "pages", pages);
+    assert.equal(JSON.parse(reply).daily, 1);
+    assert.equal(given.length, 1);
+    const ask = given[0]!;
+    assert.deepEqual({ ...ask, catalog: undefined }, { ...original, catalog: undefined, id: ask.id, args: ask.args });
+    const crossed = Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+    const extra = Buffer.byteLength(JSON.stringify(ask.args)) - Buffer.byteLength(JSON.stringify(original.args));
+    assert.equal(crossed, bytes + extra + String(ask.id).length - String(original.id).length);
+    sql[CROSSED] = [1, Buffer.byteLength(JSON.stringify(ask.args)), 0, 0, 0, 0];
+    runs[label] = { sql, out: outOf(reply), pages };
+  }
+  return runs;
+}
+
 /// Each read at `size`: what it ran and touched, and gave out.
 async function measured(name: string, size: ScaleSize, text: Map<string, string>): Promise<Record<string, Run & { pages: number }>> {
   const data = stationOf(name, size);
@@ -271,7 +301,7 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     // (the reader started and its first statements, of no read's, taken away)
     await readers.read("threadList", {}, "en");
     await readers.meterAll({ take: true });
-    const entries: Ask[] = [];
+    const entries: Ask[] = [], usage: Ask[] = [];
     let page = "";
     for (const [label, op, args] of list) {
       await readers.meterAll({ take: true, cold: true });
@@ -279,6 +309,7 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
       readers.onGive = (ask) => {
         crossed += Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
         if (label === "entries") entries.push(ask);
+        if (label === "usage") usage.push(ask);
       };
       const answer = await readers.read(op, args, "en").catch((e: Error) => {
         throw new Error(`${name} ${label}: ${e.message}`);
@@ -300,6 +331,8 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     let first = "";
     for (const k of keys) first ||= await readers.read("session", { key: k, viewer }, "en");
     out[INJECTED] = { ...summed(await readers.meterAll({ take: true }), text, `${name} injected`), out: Math.min(1, first.length) };
+    assert.equal(usage.length, 1);
+    Object.assign(out, await dailyUsage(readers, name, text, usage[0]!, out.usage.sql[CROSSED][1]));
     assert.equal(entries.length, 1);
     Object.assign(out, await around(readers, name, text, entries[0]!, out.entries.sql[CROSSED][1], page));
   } finally {

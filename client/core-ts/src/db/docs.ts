@@ -183,7 +183,8 @@ export class DocsStore {
 
   /// Under BINARY collation the prefix "workspace/" ends just before "workspace0".
   preloadWorkspaceStationDocs(workspace: string, kind: string, addresses: readonly string[]): void {
-    if (kind < "memory" || kind >= "memorz") {
+    const usageDays = kind === "usage_index" || kind === "usage_summary";
+    if (!usageDays && (kind < "memory" || kind >= "memorz")) {
       // Other kinds have only the primary key. Read just the missing addresses and keep them in the LRU.
       const missing = addresses.filter((address) => !this.#env.cache.has(K("st", address, kind)));
       if (missing.length === 0) return;
@@ -201,9 +202,13 @@ export class DocsStore {
     const window = `${workspace}\0${kind}`;
     if (this.#loadedByKind.has(window)) return;
     const prefix = `${workspace}/`;
-    const rows = workspace
-      ? this.#env.sql.all("SELECT address, json FROM station WHERE kind = ? AND kind >= 'memory' AND kind < 'memorz' AND address >= ? AND address < ?", [kind, prefix, `${workspace}0`])
-      : this.#env.sql.all("SELECT address, json FROM station WHERE kind = ? AND kind >= 'memory' AND kind < 'memorz'", [kind]);
+    const rows = usageDays
+      ? workspace
+        ? this.#env.sql.all("SELECT address, json FROM station WHERE kind = ? AND kind IN ('usage_index', 'usage_summary') AND address >= ? AND address < ?", [kind, prefix, `${workspace}0`])
+        : this.#env.sql.all("SELECT address, json FROM station WHERE kind = ? AND kind IN ('usage_index', 'usage_summary')", [kind])
+      : workspace
+        ? this.#env.sql.all("SELECT address, json FROM station WHERE kind = ? AND kind >= 'memory' AND kind < 'memorz' AND address >= ? AND address < ?", [kind, prefix, `${workspace}0`])
+        : this.#env.sql.all("SELECT address, json FROM station WHERE kind = ? AND kind >= 'memory' AND kind < 'memorz'", [kind]);
     const byAddr = new Map<string, J>();
     for (const [address, json] of rows) {
       const station = String(address);
@@ -388,6 +393,7 @@ export class DocsStore {
     const write = () => this.#putDoc(K("st", station, kind), value, doc, topic, around, cache, reuseFrozen, keep);
     if (kind === "overview" || kind === "usage") {
       this.#env.write(() => {
+        if (kind === "usage") this.dropStationDoc(station, "usage_index", null);
         write();
         this.#writeStationTagInTx(station, kind, tag);
       });
@@ -396,9 +402,18 @@ export class DocsStore {
     write();
   }
 
+  #forgetDays(station: string): void {
+    for (const kind of ["usage_summary", "usage_index", "usage_head0", "usage_head1"]) this.#env.cache.delete(K("st", station, kind));
+  }
+
   dropStationDoc(station: string, kind: string, topic: Topic | null): void {
     if (kind === "usage") this.#usageRev.set(station, (this.#usageRev.get(station) ?? 0) + 1);
+
     const drop = () => {
+      if (kind === "usage_index") {
+        this.#forgetDays(station);
+        for (const k of ["usage_summary", "usage_head0", "usage_head1"]) this.dropStationDoc(station, k, null);
+      }
       if (this.#env.run("DELETE FROM station WHERE address = ? AND kind = ?", [station, kind]) > 0 && topic) this.#env.tell(topic);
       this.#env.cache.set(K("st", station, kind), null);
       this.#stationWindow(station, kind)?.delete(station);

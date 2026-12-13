@@ -46,6 +46,7 @@ import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
 import { MAX_CONCURRENT_USAGE, MAX_CONCURRENT_WORKLOAD, ReadSlots } from "./read-slots.ts";
+import { blockName, confirmIndex, indexAsk, missingBlocks, takeBlocks, takeIndex, usageIndex } from "../db/usage-days.ts";
 import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, trimHeldUsage, usageDelta, usageHistoryRange, usageMetaComplete, usageSameHistoryPrefix, usageSamePricesPrefix, withPart } from "./usage-part.ts";
 import { usageRollupKey } from "../views/usage-rollup.ts";
 import { KEPT } from "../db/kept.ts";
@@ -388,6 +389,7 @@ export class StationsSync {
   /// `/usage/workload` reads out at once across stations (by topic key), the rest waiting their turn.
   readonly workloadSlots = new ReadSlots(MAX_CONCURRENT_WORKLOAD);
   /// The windows waiting a workload place, by topic key.
+  #workloadsQueued = 0;
   readonly #workloadWaiting = new Map<string, Topic>();
   /// Each window's ETag as its station answered it (`<address>\n<workloadKey>`), asked with it again: 304 (0 B) where
   /// nothing was written there since. Held this run, for at most `WORKLOAD_TAGS_HELD` windows.
@@ -918,6 +920,7 @@ export class StationsSync {
     if (how.away || how.restored) this.checkRestores(address);
     if (how.away || how.restored) this.#catchingFrom(address, true);
     if (how.away) this.#catchUpShown(address);
+    else if (this.#core.store.inUse({ topic: "stationUsage", station: address })) this.usageShown(address);
     // Its jobs' list: what the stream told since its cursor is told again (RETOLD), so a list held of before is as
     // current as a read of it once the stream goes on; read only where none was ever answered here.
     const link = this.#links.get(address);
@@ -1638,7 +1641,11 @@ export class StationsSync {
     // Behind the station's `/usage` read (out, waiting its turn, or asked again), whatever is kept of the window: the
     // two would race on one link, and the page shows what was kept meanwhile.
     if (this.#usageBusy(address)) return this.#deferWorkload(address, topic);
-    this.#enqueue(address, `workload ${topicKey(topic)}`, Priority.shown, this.#workload(topic));
+    this.#workloadsQueued++;
+    this.#settleWoken(this.#enqueue(address, `workload ${topicKey(topic)}`, Priority.shown, this.#workload(topic)), () => {
+      this.#workloadsQueued--;
+      this.#pumpBlocks();
+    });
   }
 
   /// Whether the station's `/usage` read is out, holds or waits for a place, or is asked (queued in its lane).
@@ -1650,6 +1657,9 @@ export class StationsSync {
     let held = this.#deferredWorkloads.get(address);
     if (held === undefined) this.#deferredWorkloads.set(address, (held = new Map()));
     held.set(topicKey(topic), topic);
+    // The app asks for a window after the totals have settled. A prefetch may already be on the wire.
+    const active = this.#usageReading.get(address);
+    if (active?.link.usageBlocks && active.link.usageCurrent && active.fiber) this.#core.runner.interrupt(active.fiber);
   }
 
   /// The workload windows whose turn came are read (one no longer shown gives its place on). Each woken task, run or
@@ -1673,6 +1683,18 @@ export class StationsSync {
           this.workloadSlots.settle(key);
         }
       }
+    }
+  }
+
+  // A block batch returns its place before it asks again. Let the waiting windows go first.
+  #pumpBlocks(): void {
+    if (this.usageSlots.waiting || this.#workloadsQueued || this.workloadSlots.waiting || this.workloadSlots.out || this.#deferredWorkloads.size) return;
+    for (const link of this.#links.values()) {
+      if (!link.usageBlocks || link.usageQueued || !link.usageCurrent || !link.usageDays) continue;
+      const address = link.address;
+      if (this.#usageReading.has(address) || !this.#core.store.inUse({ topic: "stationUsage", station: address })) continue;
+      link.usageQueued = true;
+      this.#enqueue(address, "usage", Priority.background, this.#usage(address));
     }
   }
 
@@ -1805,6 +1827,7 @@ export class StationsSync {
       return read.pipe(Effect.ensuring(Effect.sync(() => {
         this.workloadSlots.release(key);
         this.#workloadPump();
+        this.#pumpBlocks();
       })));
     });
   }
@@ -2793,7 +2816,11 @@ export class StationsSync {
       const now = this.#core.host.nowMs();
       const offset = this.#core.host.utcOffsetMin(now);
       // (whether the remote runs are held: the rollup says it, nothing more read)
-      const meta = this.#usageMeta(address, offset, false);
+      if (link.usageDays) {
+        const db = this.#core.data.of(address);
+        if (db && usageIndex(db, address)?.remote) return;
+      }
+      const meta = link.usageDays ? null : this.#usageMeta(address, offset, false);
       if (meta === null || !meta.hasRemoteRuns) {
         link.usageCurrent = false;
         link.usageFrom = null;
@@ -2805,6 +2832,8 @@ export class StationsSync {
 
   /// A topic kept after its last viewer is eventually stopped. A preparation which is still open goes with it.
   usageHidden(address: string): void {
+    const link = this.#links.get(address);
+    if (link?.usageBlocks) link.usageCurrent = false;
     const active = this.#usageReading.get(address);
     if (!active) return;
     this.#usageReading.delete(address);
@@ -2820,6 +2849,7 @@ export class StationsSync {
     topic: Topic,
     path: string,
     options: {
+      daily?: (value: unknown, tag: string | null) => "ok" | "refresh" | "error";
       shape?: (answer: unknown) => { value: unknown; saveTag?: boolean } | null;
       onNotModified?: () => "matched" | "mismatch" | "error";
       ifNoneMatch?: string | null;
@@ -2847,6 +2877,7 @@ export class StationsSync {
       if (previous?.fiber) this.#core.runner.interrupt(previous.fiber);
       const active: { link: Link; fiber: Fiber.Fiber<void, never> | null } = { link, fiber: null };
       this.#usageReading.set(address, active);
+      const streams = link.streamsOpened;
       const ws = ofAddress(address);
       const readGen = this.#core.store.authGen.workspaceAuthGen(ws);
       const stillHere = () => {
@@ -2871,6 +2902,7 @@ export class StationsSync {
             return yield* Effect.fail(new CoreError("bad_response", "unexpected 304 without If-None-Match"));
           }
           if (!stillHere() || !this.#core.store.inUse(topic)) return false;
+          if (link.streamsOpened !== streams && (options.daily || link.usageDays)) return true;
           const status304 = onNotModified();
           if (status304 === "error") {
             return yield* Effect.fail(new CoreError("db_error", "304 confirm write failed"));
@@ -2893,6 +2925,22 @@ export class StationsSync {
         const told = (value: unknown): "ok" | "stop" | "invalid" => {
           if (!stillHere() || !this.#core.store.inUse(topic)) return "stop";
           if (!isObject(value)) return "invalid";
+          if (link.streamsOpened !== streams && (options.daily || link.usageDays)) return "ok";
+          if (options.daily) {
+            const result = options.daily(value, responseTag);
+            if (result === "error") return "invalid";
+            if (result === "refresh") {
+              link.usageCurrent = false;
+              link.usageForceWhole = true;
+              if (link.usageMismatch) return "invalid";
+              link.usageMismatch = true;
+              return "ok";
+            }
+            taken = true;
+            link.errors.delete(topicKey(topic));
+            this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
+            return "ok";
+          }
           if (shape) {
             if (!Array.isArray(get(value, "rows"))) {
               return "invalid";
@@ -2986,7 +3034,9 @@ export class StationsSync {
             link.usageQueued = true;
             this.#enqueue(address, "usage", Priority.background, this.#usage(address));
           }
-          return settled();
+          settled();
+          this.#pumpBlocks();
+          return;
         }
         settled();
         link.usageInFlightRemoteRuns = false;
@@ -3026,9 +3076,21 @@ export class StationsSync {
       const link = this.#links.get(address);
       if (link) link.usageQueued = false;
       if (link && this.#usageReading.get(address)?.link === link) return Effect.void;
+      // Before its stream first opened it is not known whether the station reads usage by day: a whole read then would
+      // put the days kept here away. Its stream opening reads it (`#goesOn`).
+      if (link && link.usageDays === null && link.streamsOpened === 0) {
+        const db = this.#core.data.of(address);
+        if (db && usageIndex(db, address)) return Effect.void;
+      }
       // One of `MAX_CONCURRENT_USAGE` places, or wait a turn (read-slots.ts), what it is to read left as it is.
       if (link && !this.usageSlots.take(address)) {
         link.usageQueued = true;
+        return Effect.void;
+      }
+      const blocks = link?.usageDays && link.usageCurrent && link.usageBlocks;
+      if (blocks && (this.#deferredWorkloads.has(address) || this.#workloadsQueued || this.workloadSlots.out || this.workloadSlots.waiting)) {
+        this.#usagePlaceBack(address);
+        this.#releaseWorkloads(address);
         return Effect.void;
       }
       const pending = this.#usagePending.get(address);
@@ -3067,6 +3129,57 @@ export class StationsSync {
       };
       // P2-3: Always pass `remoteFrom` even with `remoteRuns=0` so older stations ignoring `remoteRuns=0` keep an 8-day bound.
       const rrQuery = wantRemoteRuns ? `&remoteFrom=${remoteFrom}` : `&remoteRuns=0&remoteFrom=${remoteFrom}`;
+
+      if (link?.usageDays) {
+        const db = this.#core.data.of(address);
+        if (!db) { link.usageCurrent = false; return Effect.void; }
+        const range = usageHistoryRange(now, offset);
+        const path = `/usage?from=${from}&tz=${offset}&history=1&historyFrom=${range.from}&historyTo=${range.to}${rrQuery}&daily=index`;
+        const index = usageIndex(db, address);
+        const lang = currentLang();
+        const valid = () => {
+          const at = this.#core.host.nowMs();
+          return this.#core.data.of(address) === db && lang === currentLang() && offset === this.#core.host.utcOffsetMin(at) && today.from === dayOf(at, offset).from;
+        };
+        const accepted = () => {
+          link.usageBlocks = usageIndex(db, address)?.complete === false;
+          if (!link.usageBlocks) link.usageMismatch = false;
+          return "ok" as const;
+        };
+        if (blocks && index && index.lang === lang && index.tz === offset && index.path === path && !forceWhole) {
+          const asked = missingBlocks(db, address, index);
+          if (asked.length) {
+            return this.#usageRead(address, topic, `/usage?tz=${offset}&daily=blocks&parts=${asked.map(blockName).join(",")}`, {
+              ctx, attempt,
+              daily: (v) => {
+                if (!valid()) return "refresh";
+                const result = takeBlocks(db, address, index, asked, v, this.#core.host.nowMs());
+                if (result !== "ok") return result;
+                link.usageMismatch = false;
+                return accepted();
+              },
+            });
+          }
+        }
+        link.usageBlocks = false;
+        const tag = !forceWhole && index?.path === path && index.lang === lang ? index.etag : null;
+        // What is held of the rows before the last day and of the owners is asked with, never after a mismatch.
+        const asked = forceWhole || link.usageMismatch ? "" : indexAsk(index, path, lang);
+        return this.#usageRead(address, topic, path + asked, {
+          ctx, attempt, covers: { from, whole: true, seq: pendingSeq }, ifNoneMatch: tag,
+          onNotModified: () => {
+            if (!index || !valid() || index.etag !== usageIndex(db, address)?.etag) return "mismatch";
+            if (!confirmIndex(db, address, index, this.#core.host.nowMs())) return "error";
+            accepted();
+            return "matched";
+          },
+          daily: (v, etag) => {
+            if (!valid()) return "refresh";
+            const took = takeIndex(db, address, v, path, etag, lang, offset, this.#core.host.nowMs(), from, dayOf(from, offset).day);
+            return took === "refresh" ? took : took ? accepted() : "error";
+          },
+        });
+      }
 
       // 1. Only the days since what is held was last confirmed (`usageDelta`): a live `usage` event's earliest changed
       // day, or, on a cold start, a stream opened afresh or a day rolled over, the day the held read was confirmed (less a

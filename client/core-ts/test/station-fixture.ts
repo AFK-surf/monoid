@@ -160,7 +160,7 @@ export function stationHost(answers: Answers) {
   // log is, an id alone (station/src/api/events.ts); `follows`: one asked `running=1` says it follows the sessions at work
   // itself (FOLLOWS); `build`: the build its stream's answer says (`stillfail-build`, oldest.ts), none unless given;
   // `head`: where its log was as a resumed one joined (`stillfail-head`), what it tells up to it told again.
-  const gate: { stream: "open" | "fail" | "hang" | "held" | number | Status | CoreError; resumes: boolean; marks: boolean; follows: boolean; rates: boolean; replayEnd?: boolean; build?: string; head?: string; asked: number } = { stream: "open", resumes: false, marks: false, follows: true, rates: false, asked: 0 };
+  const gate: { stream: "open" | "fail" | "hang" | "held" | number | Status | CoreError; resumes: boolean; marks: boolean; follows: boolean; rates: boolean; usageDays?: boolean; replayEnd?: boolean; build?: string; head?: string; asked: number } = { stream: "open", resumes: false, marks: false, follows: true, rates: false, asked: 0 };
   let marked = 0;
   // What it tells as events besides its events stream (GET /resources asked as events), by path: those named here tell
   // what is offered on them (`tell`); one it has an answer for answers that whole, as a station from before does.
@@ -212,7 +212,7 @@ export function stationHost(answers: Answers) {
       const compress = asksCompressed(req) ? zstdBlocks() : null;
       const body: Pull<Uint8Array> = { take: Effect.map(Queue.take(queue), (c) => (c && compress ? compress(c) : c)) };
       const follows = gate.follows && path.includes("running=1");
-      const headers: [string, string][] = [...build, ...(resumed ? [["stillfail-resumed", "1"] as [string, string]] : []), ...(resumed && gate.head !== undefined ? [["stillfail-head", gate.head] as [string, string]] : []), ...(resumed && gate.replayEnd ? [["stillfail-replay-end", "1"] as [string, string]] : []), ...(follows ? [["stillfail-follows", "running"] as [string, string]] : []), ...(follows && gate.rates ? [["stillfail-live-rates", "1"] as [string, string]] : []), ...(compress ? [["content-encoding", "zstd"] as [string, string]] : [])];
+      const headers: [string, string][] = [...build, ...(gate.usageDays ? [["stillfail-usage-days", "1"] as [string, string]] : []), ...(resumed ? [["stillfail-resumed", "1"] as [string, string]] : []), ...(resumed && gate.head !== undefined ? [["stillfail-head", gate.head] as [string, string]] : []), ...(resumed && gate.replayEnd ? [["stillfail-replay-end", "1"] as [string, string]] : []), ...(follows ? [["stillfail-follows", "running"] as [string, string]] : []), ...(follows && gate.rates ? [["stillfail-live-rates", "1"] as [string, string]] : []), ...(compress ? [["content-encoding", "zstd"] as [string, string]] : [])];
       return { status: 200, headers, body };
     }),
   );
