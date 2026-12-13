@@ -7,7 +7,7 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
 
   ui_check             pion-ui-check (static gates incl. the three-way shell contract, pionc check, pion/ui + core app
                        tests + sf motion, wasm32)
-  ui_smoke             pion-app-sfapp-smoke UI half (stillfail + sfstorybook + sfapp smoke/craftsmanship)
+  ui_smoke             pion-app-sfapp-smoke (stillfail + sfstorybook + sfapp smoke/craftsmanship)
   ui_suites            10 heavy pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins'
                        protocol and registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
