@@ -1008,12 +1008,19 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // given none after, the one given goes on)
   let msgs_given : signals::Ref[Option[sfbase::ChatMessages]] = signals::ref_new(Option::None)
   let by_key_made : signals::Ref[Option[ChatBodyList]] = signals::ref_new(Option::None)
+  // (the lists made of messages given before, put aside as another list is given: what they worked out let go of as
+  // the body's is, never left reading the chat once nothing reads them)
+  let retired_by_key : Array[ChatBodyList] = []
   // (0 none given yet; counted up as each other list is given)
   let keyed_gen = signals::computed(fn(was : Option[Int]) {
     let n = was.unwrap_or(0)
     match (msgs_given.v, msgs()) {
       (Some(g), Some(m)) if !physical_equal(g, m) => {
         msgs_given.v = Some(m)
+        match by_key_made.v {
+          Some(old) => retired_by_key.push(old)
+          Option::None => ()
+        }
         by_key_made.v = Option::None
         n + 1
       }
@@ -1042,7 +1049,16 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
     }, loc="src/sfpages/chat_body_node.pion@stillfail")
     let card = signals::computed(fn(_) { collections::opt_map(card_of.get(), fn(c) { (c.0, sfbase::chat_card_answered(c.1)) }) }, loc="src/sfpages/chat_body_node.pion@stillfail")
-    chat_body_keyed(kept, era, here.view, m, sending=sending, card=fn() { card.get() }, turns=turns)
+    let l = chat_body_keyed(kept, era, here.view, m, sending=sending, card=fn() { card.get() }, turns=turns)
+    ChatBodyList::{ ..l, rest_unwatched: fn() {
+      (l.rest_unwatched)()
+      if !card.watched() {
+        card.dispose()
+      }
+      if !card_of.watched() {
+        card_of.dispose()
+      }
+    } }
   }
   // (made as the messages by key are given, read only once they are)
   let by_key = fn() -> Option[ChatBodyList] {
@@ -1070,6 +1086,9 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       match by_key_made.v {
         Some(l) => (l.rest_unwatched)()
         Option::None => ()
+      }
+      for old in retired_by_key {
+        (old.rest_unwatched)()
       }
       (whole.rest_unwatched)()
     },
@@ -1630,6 +1649,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       sfbase::rows_sent_as.remove(chat_key)
     }
     (rest_body.v)()
+    retired_by_key.clear()
     rest_body.v = fn() { }
     rest_sight.v = fn() { }
     on_reopened.v = fn(_) { }

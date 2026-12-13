@@ -6,7 +6,7 @@ Given newline-separated changed repo-relative paths on stdin (or `--all` for
 lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
 
   ui_check             pion-ui-check (static gates incl. the three-way shell contract, pionc check, pion/ui + core app
-                       tests + sf motion, wasm32)
+                       tests + sf motion, wasm32 of pion/ui and the app's core)
   ui_smoke             pion-app-sfapp-smoke (stillfail + sfstorybook + sfapp smoke/craftsmanship)
   ui_suites            10 heavy pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins'
                        protocol and registry, which settings links, are theirs)
@@ -14,7 +14,8 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links + iOS's
                        dual-core switch's and host's C)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station)
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station;
+                       the client core's web packages to wasm32)
   fullstack            pion-app-realsize's full-stack steps (`pion/fullstack`: the app over the real core
                        over the station's own store and reads), run where any of them changes
 

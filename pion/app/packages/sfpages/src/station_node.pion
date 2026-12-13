@@ -441,7 +441,9 @@ fn station_overview_keys(core : settings::Core, here : () -> settings::Here, s :
     collections::arr_iter(settings::devices_listed(core, here()))
     .any(fn(d) { settings::text(Some(d), "station") == id && settings::text(Some(d), "via") != "phone" })
   }
-  station_overview_keys_by(s, station_part_read(core, address, station_screens_ask(address)).value, terminals=terminals_to_show(core, address, s), has_devices=has_devices, workspaces=manager && (core.workspaces_on)())
+  // (no station said (its row gone, one taken out): no screens to read of it)
+  let screens = if address == "" { Option::None } else { station_part_read(core, address, station_screens_ask(address)).value }
+  station_overview_keys_by(s, screens, terminals=terminals_to_show(core, address, s), has_devices=has_devices, workspaces=manager && (core.workspaces_on)())
 }
 
 ///|
@@ -597,6 +599,8 @@ fn station_block_asks(core : settings::Core, here : settings::Here, address : St
 /// What part `part` of station `address`'s page (`s` whole, as it is now) reads as it is first drawn (station_node's
 /// press asks it): each of its blocks' (station_block_asks), its overview's screens first, which say which blocks it has.
 fn station_part_asks(core : settings::Core, here : settings::Here, address : String, s : Option[codec::Json], manager : Bool, part : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
+  // (no station said (one taken out, a row whose station is not known yet): nothing of a station to ask)
+  guard address != "" else { return [] }
   let keys = match part {
     "processes" => ["processes"]
     "settings" => station_settings_keys(s, manager)

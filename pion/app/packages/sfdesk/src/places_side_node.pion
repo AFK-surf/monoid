@@ -1188,7 +1188,7 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
               Option::None => ()
             }
           }, list_at, fn(b) {
-            sf::icon_node(b, "plus", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+            sf::icon_node(b, "plus", signals::untracked(fn() { sf::theme().chat_list.band_icon }), .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
             sf::nav_words_node(b, label, loc="src/sfdesk/places_side_node.pion@stillfail")
           }, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, loc="src/sfdesk/places_side_node.pion@stillfail")

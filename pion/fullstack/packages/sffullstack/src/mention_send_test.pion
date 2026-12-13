@@ -2,7 +2,6 @@
 // in stack_test.pion. The core_runtime queue test covers the native worker FIFO.
 import "base_codec"
 import "effect"
-import "halt"
 import "sfbase"
 import "sql"
 import "sqlite_ffi"
@@ -226,7 +225,7 @@ test "mention_send: a real click reaches chat.send during a live chatSearch" {
         for row in samples[slot] { xs.push(row[i]) }
         parts.push(labels[i] + " " + fs_send_dist(xs))
       }
-      halt::println("FULLSTACK_SEND n=\{n} mention=\{slot == 1} samples=\{count} " + parts.join(" "))
+      ui::log("FULLSTACK_SEND n=\{n} mention=\{slot == 1} samples=\{count} " + parts.join(" "))
     }
   }
 }

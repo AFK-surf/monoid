@@ -677,21 +677,61 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       for mk in order {
         here.set(mk, true)
       }
+      // (what is taken out of the indexes let go of too, once this computing is done and what it read last time is
+      // read no more by it: else a computed out of every index, nothing reading it, would hold what it read, the
+      // chat's own topic among them, for good; the rows' keys and counts first, then the rows they were made of)
+      let evicted_keys : Array[signals::Computed[(Array[String], Bool)]] = []
+      let evicted_slices : Array[signals::Computed[Int]] = []
+      let evicted_parts : Array[signals::Computed[ChatBodyParts]] = []
       let gone = collections::ordered_map_keys_iter(part_keys).filter(fn(mk) { !collections::ordered_map_contains_mapkey(here, mk) }).collect()
       for mk in gone {
         // (its rows' keys read once more, none now: what it owned let go)
         match collections::ordered_map_get_mapkey(part_keys, mk) {
-          Some(p) => signals::untracked(fn() { p.get() }) |> ignore
+          Some(p) => {
+            signals::untracked(fn() { p.get() }) |> ignore
+            evicted_keys.push(p)
+          }
+          Option::None => ()
+        }
+        match collections::ordered_map_get_mapkey(parts, mk) {
+          Some(p) => evicted_parts.push(p)
           Option::None => ()
         }
         parts.remove(mk)
         part_keys.remove(mk)
       }
       for mk in collections::ordered_map_keys_iter(parts).filter(fn(mk) { !collections::ordered_map_contains_mapkey(here, mk) }).collect() {
+        match collections::ordered_map_get_mapkey(parts, mk) {
+          Some(p) => evicted_parts.push(p)
+          Option::None => ()
+        }
         parts.remove(mk)
       }
       for mk in collections::ordered_map_keys_iter(slice_counts).filter(fn(mk) { !collections::ordered_map_contains_mapkey(here, mk) }).collect() {
+        match collections::ordered_map_get_mapkey(slice_counts, mk) {
+          Some(p) => evicted_slices.push(p)
+          Option::None => ()
+        }
         slice_counts.remove(mk)
+      }
+      if evicted_keys.length() + evicted_slices.length() + evicted_parts.length() > 0 {
+        signals::after_computing(fn() {
+          for p in evicted_keys {
+            if !p.watched() {
+              p.dispose()
+            }
+          }
+          for p in evicted_slices {
+            if !p.watched() {
+              p.dispose()
+            }
+          }
+          for p in evicted_parts {
+            if !p.watched() {
+              p.dispose()
+            }
+          }
+        })
       }
     }
     let group_map : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()

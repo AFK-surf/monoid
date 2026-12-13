@@ -784,7 +784,7 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
       p.height(.Is(Some(h)), loc="src/sfpages/new_chat_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       if !signals::untracked(roomy) {
         p.box(fn(host) {
-          host.width(.Is(Some(composer_width(w))), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+          host.width(.Is(Some(signals::untracked(fn() { composer_width(w) }))), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
           over_choices(host)
         }, loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore

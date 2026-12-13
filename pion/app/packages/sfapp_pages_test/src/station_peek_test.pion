@@ -260,7 +260,7 @@ test "station screen submenu stays reachable outside its hover card and opens a 
   t.frame()
   if !(sfbase::app.nav.top() == before) { panic("assertion failed at station_peek_test.mbt:238: expected true") }
   let opened = sfapptest::named(calls, "chat.tabs.open")
-  if !(opened.length() == 1) { panic("assert_eq failed at station_peek_test.mbt:240") }
+  if !(opened.length() == 1) { panic("assert_eq failed at station_peek_test.mbt:240: chat.tabs.open \{opened.length()} times") }
   if !(settings::text(Some(opened[0].params), "tab") == "screen:[\"ws1/st1\",\"desktop\"]") { panic("assert_eq failed at station_peek_test.mbt:241") }
 }
 

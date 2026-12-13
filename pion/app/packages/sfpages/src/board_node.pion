@@ -1569,7 +1569,7 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       let spec : BoxSpec = BoxSpec::{
         chat: false,
         roomy: true,
-        placeholder: board_words("placeholder"),
+        placeholder: signals::untracked(fn() { board_words("placeholder") }),
         attach: false,
         tools: Option::None,
         // (wide, clear of × in its corner)
@@ -2229,7 +2229,7 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
       fb.padding(.By(fn() { (words_at(), 0.0, words_at(), 0.0) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(fb, field)
-      let typed = ui::field(fb, field, placeholder=board_words("placeholder"), label=board_words("placeholder"), max_lines=8, words=true, look=sfbase::refs_look_by(edit_key, fn() { sf::theme().p.accent }), edit=fn(e) {
+      let typed = ui::field(fb, field, placeholder=signals::untracked(fn() { board_words("placeholder") }), label=signals::untracked(fn() { board_words("placeholder") }), max_lines=8, words=true, look=sfbase::refs_look_by(edit_key, fn() { sf::theme().p.accent }), edit=fn(e) {
         sfbase::refs_edited(src, edit_key, field, station.untracked(), false, e)
       }, enter_sends=true, submitted=fn(_) {
         keep(close)
@@ -2257,7 +2257,7 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
       // (in a box of its own, the choice making none it gives back, never narrower than it)
       on.box(fn(c) {
         c.shrink(.Is(0.0), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-        sfbase::station_choice_node(c, stations, fn() { station.get() }, fn(at) { station.set(at) }, title=board_words("goes-on"), label=fn(name) { board_words("goes-on") + ": " + name }, chooser=true, loc="src/sfpages/board_node.pion@stillfail")
+        sfbase::station_choice_node(c, stations, fn() { station.get() }, fn(at) { station.set(at) }, title=signals::untracked(fn() { board_words("goes-on") }), label=fn(name) { board_words("goes-on") + ": " + name }, chooser=true, loc="src/sfpages/board_node.pion@stillfail")
       }, loc="src/sfpages/board_node.pion@stillfail")
       |> ignore
       // (what was picked for it on the station it goes to: its own on each; in a row of its own, as wide as what it

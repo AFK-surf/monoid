@@ -421,9 +421,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Experimental) =>
     made("experimental", fn(a, core, here, _stint, frame, width) { sfpages::experimental_node(a, core, here, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Projects) =>
-    made("projects", fn(a, core, here, _stint, frame, width) { sfpages::projects_page_node(a, src, core, here(), on_back=core.pop, frame=frame, width=width) })
+    // (where it is as the page is made, the settings' `here` then: a creation snapshot, untracked, as the pages' frame takes it)
+    made("projects", fn(a, core, here, _stint, frame, width) { sfpages::projects_page_node(a, src, core, signals::untracked(here), on_back=core.pop, frame=frame, width=width) })
     .Setting(.Project(name)) =>
-    made("project/" + name, fn(a, core, here, _stint, frame, width) { sfpages::project_detail_page_node(a, src, core, here(), name, on_back=core.pop, frame=frame, width=width) })
+    made("project/" + name, fn(a, core, here, _stint, frame, width) { sfpages::project_detail_page_node(a, src, core, signals::untracked(here), name, on_back=core.pop, frame=frame, width=width) })
     // the stations' list, the profiles' (by station: another station's another page) and an account's on several
     // stations (sfpages' stations_list.mbt, profiles_list.mbt)
     // the stations' list, the profiles' (by station: another station's another page) and an account's on several
