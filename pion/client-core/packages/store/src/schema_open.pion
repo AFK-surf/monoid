@@ -71,13 +71,39 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   }
   if missing(["entry_n", "letter_n", "transcript_n"]) { let _ = ensure_log_numbers_on_open(db, names) }
-  // (`thread_unread` made now where `thread` is empty, else after the first views: schema.ts
-  // `ensureThreadUnreadOnOpen`; one that cannot be made now leaves the first threads found by FIRST this time)
+  // (`thread_unread`, `thread_listed_id`, `session_listed_key` made now where their table is empty, else after the first views)
+  let mut thread_empty_checked : Option[Bool] = None
+  let is_thread_empty = fn() -> Bool {
+    match thread_empty_checked {
+      Some(v) => v
+      None => {
+        let v = table_is_empty(db, "SELECT 1 FROM thread WHERE station >= '' LIMIT 1")
+        thread_empty_checked = Some(v)
+        v
+      }
+    }
+  }
   if names.contains(THREAD_UNREAD_NAME) {
     thread_unread_seen(db)
-  } else if table_is_empty(db, "SELECT 1 FROM thread WHERE station >= '' LIMIT 1") {
+  } else if is_thread_empty() {
     match db.exec(THREAD_UNREAD) {
       sql::SqlResult::Ok(_) => thread_unread_seen(db)
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  if names.contains(THREAD_LISTED_ID_NAME) {
+    thread_listed_id_seen(db)
+  } else if is_thread_empty() {
+    match db.exec(THREAD_LISTED_ID) {
+      sql::SqlResult::Ok(_) => thread_listed_id_seen(db)
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  if names.contains(SESSION_LISTED_KEY_NAME) {
+    session_listed_key_seen(db)
+  } else if table_is_empty(db, "SELECT 1 FROM session WHERE station >= '' LIMIT 1") {
+    match db.exec(SESSION_LISTED_KEY) {
+      sql::SqlResult::Ok(_) => session_listed_key_seen(db)
       sql::SqlResult::Err(_) => ()
     }
   }

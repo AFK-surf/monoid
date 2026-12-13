@@ -650,6 +650,16 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }
       sql::SqlResult::Err(_) => ()
     }
+    match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)", params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME)]) {
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          let idx_name = sql::col_text(r, 0)
+          if idx_name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
+          if idx_name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
+        }
+      }
+      sql::SqlResult::Err(_) => ()
+    }
   }
   // (what agents said in Slack, made where missing and filled where made now: `SlackSaidStore.open`)
   let slack = if !writable {
