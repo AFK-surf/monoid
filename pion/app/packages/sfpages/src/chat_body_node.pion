@@ -505,11 +505,23 @@ fn chat_body_gap_room(gap : ChatBodyGap, w : Double) -> Double {
 /// `piece_by`); the last, its files and what it asks under it. So an in-place edit to a message said while the chat
 /// shows that splits it into other pieces (a table come to more rows than a piece holds) makes again only the pieces
 /// whose make it changes, and a block put by is taken for another row's piece of the same make (chat_body_shape).
-fn chat_body_made_as(r : ChatBodyRow, piece : Option[sf::MdPiece]) -> (ChatBodyKind, Int) {
+fn chat_body_made_as(r : ChatBodyRow, piece : Option[sf::MdPiece], projects_on : Bool) -> (ChatBodyKind, Int) {
   let kind = chat_body_kind(r.entry)
   match r.entry {
-    sfbase::Entry::Said(m) if kind == .KAgent && (!m.said || chat_piece_after_first(piece)) => (kind, chat_body_piece_code(piece))
+    sfbase::Entry::Said(m) if kind == .KAgent && (!m.said || chat_piece_after_first(piece)) => (kind, chat_body_piece_code(piece, agent_piece_needs_tail(m, projects_on)))
     _ => (kind, -1)
+  }
+}
+
+///|
+/// Whether a settled viewer message embeds its single plain-text quote inside
+/// the bubble (`mine_bubble_node`'s `embedded_at_start` branch).
+fn mine_embeds_quote(m : sfbase::Message) -> Bool {
+  if m.text != "" && m.quotes.length() == 1 && !sf::comma_look_now() {
+    let q = m.quotes[0]
+    quote_file(q, m.attachments) is Option::None && !sf::is_quote_pin(q.author, q.role) && q.comment == ""
+  } else {
+    false
   }
 }
 
@@ -517,11 +529,16 @@ fn chat_body_made_as(r : ChatBodyRow, piece : Option[sf::MdPiece]) -> (ChatBodyK
 /// Which make of piece a slice of a message is as its nodes are made for it (chat_body_made_as'): its make
 /// (chat_body_piece_make) where it is none, all of it or one block; some rows of a table or items of a list also by
 /// whether it is the message's first piece (under its head: agent_said_node's), whether it holds the first of them (a
-/// table's head) and whether it is the last piece (4 to 11).
-fn chat_body_piece_code(piece : Option[sf::MdPiece]) -> Int {
+/// table's head) and whether it is the last piece when `tail_on_last` is true (4 to 11). Plain after-first last slices
+/// without trailing files or asks share the middle piece code so they reuse the same pool.
+fn chat_body_piece_code(piece : Option[sf::MdPiece], tail_on_last : Bool) -> Int {
   match (chat_body_piece_make(piece), piece) {
-    (4, Some(pc)) =>
-    4 + (if chat_piece_after_first(piece) { 4 } else { 0 }) + (if pc.rows is Some((0, _)) { 2 } else { 0 }) + (if pc.last { 1 } else { 0 })
+    (3, _) if !tail_on_last => 2
+    (4, Some(pc)) => {
+      let after = chat_piece_after_first(piece)
+      let tail = pc.last && (!after || tail_on_last)
+      4 + (if after { 4 } else { 0 }) + (if pc.rows is Some((0, _)) { 2 } else { 0 }) + (if tail { 1 } else { 0 })
+    }
     (make, _) => make
   }
 }
@@ -570,8 +587,8 @@ let chat_files_shape : Int = -2
 fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::MdPiece]) -> Option[Int] {
   guard r.entry is sfbase::Entry::Said(m) && !(m.said && m.mine) else { return Option::None }
   let made = if m.mine {
-    guard m.attachments.is_empty() && m.quotes.is_empty() else { return Option::None }
-    0
+    guard m.attachments.is_empty() else { return Option::None }
+    if mine_embeds_quote(m) { 3 } else { 0 }
   } else if m.system {
     guard m.attachments.is_empty() else { return Option::None }
     1
@@ -616,9 +633,9 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
       _ => 0
     }
     let live_first = if m.said && !after_first { 1 } else { 0 }
-    3 + ((chat_body_piece_code(piece) * 8 + kind) * 2 + table) * 2 + live_first
+    4 + ((chat_body_piece_code(piece, false) * 8 + kind) * 2 + table) * 2 + live_first
   }
-  let agent = if made < 3 || m.by.agent == "" {
+  let agent = if made < 4 || m.by.agent == "" {
     0
   } else if signals::untracked(fn() { message_agent_of(here, m.by.agent) }) == "" {
     1
@@ -633,7 +650,8 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
 /// Bind all of a slice's state (including its exit animation and any outstanding
 /// callbacks) to one message. Pass the captured key and slice down, never the pool's
 /// mutable ones. A resolution of the same request still updates its row in place.
-fn chat_bound_slice(slot : view::View, key : () -> String, slice : () -> Int, row : (String) -> Option[ChatBodyRow], make : (view::View, () -> String, () -> Int, Option[ChatBodyKind]) -> Unit) -> Unit {
+fn chat_bound_slice(slot : view::View, key : () -> String, slice : () -> Int, row : (String) -> Option[ChatBodyRow], make : (view::View, () -> String, () -> Int, Option[ChatBodyKind]) -> Unit, projects_on? : () -> Bool) -> Unit {
+  let projects_on = match projects_on { Some(f) => f, Option::None => fn() { false } }
   // Include the same piece discriminator as chat_body_row's pick in this switch.
   // Keep the last selection while a removed key is leaving the list.
   let last : signals::Ref[Option[(String, Int, Double, (ChatBodyKind, Int))]] = signals::ref_new(Option::None)
@@ -642,7 +660,7 @@ fn chat_bound_slice(slot : view::View, key : () -> String, slice : () -> Int, ro
     let b = slice()
     if row(k) is Some(r) {
       let seq = match r.entry { .Said(m) => m.seq, _ => 0.0 }
-      last.v = Some((k, b, seq, chat_body_made_as(r, r.piece(b))))
+      last.v = Some((k, b, seq, chat_body_made_as(r, r.piece(b), projects_on())))
     }
     last.v
   }, fn(b, chosen) {
@@ -1873,7 +1891,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       collections::opt_bind(signals::untracked(fn() { (list.row)(k) }), fn(r) { chat_body_shape(here, r, r.piece(b)) })
     }, make_reused_slice=fn(slot, key, slice) {
       if slot.reused_kind() == Some(chat_approval_shape) || slot.reused_kind() == Some(chat_files_shape) {
-        chat_bound_slice(slot, key, slice, list.row, row_of)
+        chat_bound_slice(slot, key, slice, list.row, row_of, projects_on=fn() { (here.view)().projects })
       } else {
         row_of(slot, key, slice, Option::None)
       }
@@ -2438,7 +2456,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
   }
   match picked {
     Some(kind) => draw(slot, kind)
-    Option::None => slot.pick(fn() { chat_body_made_as(row(), piece_now()) }, fn(p, made_as) { draw(p, made_as.0) }, loc="src/sfpages/chat_body_node.pion@stillfail")
+    Option::None => slot.pick(fn() { chat_body_made_as(row(), piece_now(), (here.view)().projects) }, fn(p, made_as) { draw(p, made_as.0) }, loc="src/sfpages/chat_body_node.pion@stillfail")
   }
 }
 
