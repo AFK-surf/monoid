@@ -417,6 +417,14 @@ async function runScaleWorker({ parityBin, scale, mode }) {
               step.op === "viewwork.wire" ? { msg: { id: nextId(), ...step.args.msg } } : step.args;
             note(await call(step.op, args));
           }
+          if (cause.key === "sharedDelta") {
+            counts.op = {
+              statements: counts.statements,
+              rows: counts.rows,
+              bytes: counts.bytes,
+              sent: [...counts.sent],
+            };
+          }
           note(await call("viewwork.advance", { ms: cause.advanceMs }));
           if (cause.key === "attachmentRevision") {
             checkRevisionApplied(dbPath, cause.ops);
@@ -519,12 +527,14 @@ export async function runViewWork3Scale(parityBin) {
   const [s11, s31, s13] = scaleResults;
   for (const s of [s11, s31, s13]) {
     assert.equal(Object.keys(s.results).length, 49, `${s.label}: expected 49 causes`);
-    // Quiet sharedDelta: 0 SQLite statements, 0 rows, 0 bytes, 0 frames at every scale.
+    // Quiet sharedDelta: the 0-row delta itself runs 0 SQLite statements, 0 rows, 0 bytes, 0 frames at every scale.
+    // The 1000ms clock advance after it may only tick `chatJobs` relative time (constant across scales) once `session_detail` jobs are read.
     const quiet = s.results.sharedDelta;
-    assert.equal(quiet.statements, 0, `${s.label} sharedDelta statements`);
-    assert.equal(quiet.rows, 0, `${s.label} sharedDelta rows`);
-    assert.equal(quiet.bytes, 0, `${s.label} sharedDelta bytes`);
-    assert.deepEqual(quiet.sent, [], `${s.label} sharedDelta sent`);
+    assert.equal(quiet.op.statements, 0, `${s.label} sharedDelta op statements`);
+    assert.equal(quiet.op.rows, 0, `${s.label} sharedDelta op rows`);
+    assert.equal(quiet.op.bytes, 0, `${s.label} sharedDelta op bytes`);
+    assert.deepEqual(quiet.op.sent, [], `${s.label} sharedDelta op sent`);
+    assert.ok(quiet.sent.every((t) => t.startsWith("chatJobs")), `${s.label} sharedDelta advance sent only chatJobs ticks: ${JSON.stringify(quiet.sent)}`);
 
     // Source-backed quiet assertions on six-pages-only non-output causes.
     assert.deepEqual(s.results["host six pages"].sent, [], `${s.label} host six pages emits 0 frames`);
