@@ -965,9 +965,16 @@ export const JOB_AT_PORT = `SELECT id, name, port FROM (
   SELECT id, name, port, started_at FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port = ?1
 ) ORDER BY started_at DESC LIMIT 1`;
 
-/// A session's jobs, the latest first, by the index on their session (schema.ts jobs_by_session): the main thread's and
+/// Default and maximum page size for bounded session/station job listings.
+export const SESSION_JOBS_DEFAULT_LIMIT = 100;
+export const SESSION_JOBS_MAX_LIMIT = 500;
+/// A session's jobs, the latest first, bounded by `?2` (`schema.ts` `jobs_by_session`): the main thread's and
 /// the readers'.
-export const SESSION_JOBS = "SELECT * FROM jobs WHERE session_key = ? ORDER BY started_at DESC";
+export const SESSION_JOBS = "SELECT * FROM jobs WHERE session_key = ?1 ORDER BY started_at DESC LIMIT ?2";
+/// A paginated slice of a session's jobs, newest first.
+export const SESSION_JOBS_PAGE = "SELECT * FROM jobs WHERE session_key = ?1 ORDER BY started_at DESC LIMIT ?2 OFFSET ?3";
+/// A bounded page of jobs across all sessions, newest first.
+export const ALL_JOBS_PAGE = "SELECT * FROM jobs ORDER BY started_at DESC LIMIT ?1 OFFSET ?2";
 
 /// The session that went on with a runtime's session (`?1`, `?2`: its current one, or one it ran in before), the latest
 /// active first: by the indexes on them (schema.ts sessions_by_runtime_id, runtime_sessions_by_id), not by asking every

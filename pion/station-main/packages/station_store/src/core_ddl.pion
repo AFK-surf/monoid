@@ -38,7 +38,6 @@ pub fn core_schema_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;" +
-  "CREATE INDEX IF NOT EXISTS sessions_by_creator ON sessions (created_by, created_at);" +
   "CREATE TABLE IF NOT EXISTS threads (" +
   "  id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL," +
   "  title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT," +
@@ -152,7 +151,6 @@ pub fn core_schema_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs (session_key);" +
   "CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);" +
   "CREATE INDEX IF NOT EXISTS jobs_up ON jobs (state, port);" +
-  "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);" +
   "CREATE TABLE IF NOT EXISTS host_15m (" +
   "  quarter INTEGER PRIMARY KEY, cpu_last_at INTEGER NOT NULL, cpu_up_ms INTEGER NOT NULL," +
   "  cpu_core_ms INTEGER NOT NULL, cpu_peak_milli INTEGER NOT NULL, mem_last_at INTEGER NOT NULL," +

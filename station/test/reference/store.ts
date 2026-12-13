@@ -1909,7 +1909,7 @@ export function jobsNow(s: Store, session: string): JobRow[] {
 
 /// A session's jobs (all sessions' with null), newest first.
 export function listJobs(s: Store, session: string | null): JobRow[] {
-  return (session === null ? all(s, "SELECT * FROM jobs ORDER BY started_at DESC") : all(s, SESSION_JOBS, session)).map(toJob);
+  return (session === null ? all(s, "SELECT * FROM jobs ORDER BY started_at DESC LIMIT ?", 100) : all(s, SESSION_JOBS, session, 100)).map(toJob);
 }
 
 /// A job's notices, newest first (at most `limit`).
