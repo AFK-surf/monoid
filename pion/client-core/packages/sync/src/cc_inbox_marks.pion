@@ -421,7 +421,9 @@ fn ClientCore::inbox_system_items(
   // 4, 5, 6. Per-station alerts (`profile`, `connect`) + `station_trouble` (from real `wdoc` online + `station_links`).
   match self.choose_workspace(ws) {
     Some(wdoc) => {
-      for s in present::cj_arr(wdoc, "stations") {
+      let stations = present::cj_arr(wdoc, "stations")
+      let ws_alerts = if stations.length() > 0 { self.workspace_station_alerts(ws) } else { Map::new() }
+      for s in stations {
         let sid = im_str(s, "id")
         if sid.length() == 0 { continue }
         let sname = {
@@ -465,9 +467,8 @@ fn ClientCore::inbox_system_items(
             "station", addr, "", if since > 0L { since } else { now },
           ))
         }
-        match store::station_part_source(self.db, addr, "alerts") {
-          sql::SqlResult::Ok((Some(raw_alerts), _)) => {
-            let alerts = store::station_part_parsed(raw_alerts)
+        match ws_alerts.get(addr) {
+          Some(alerts) => {
             for p in present::cj_arr(alerts, "profiles") {
               let pid = im_str(p, "id")
               if pid.length() == 0 { continue }
@@ -520,7 +521,7 @@ fn ClientCore::inbox_system_items(
               ))
             }
           }
-          _ => ()
+          None => ()
         }
       }
     }
