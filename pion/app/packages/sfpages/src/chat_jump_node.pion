@@ -56,6 +56,7 @@ struct ChatJump {
   mut stood : (Option[Double], String, Double)
   mut around : Double
   mut beyond : Double
+  mut beyond_asked : Double
   mut ask_to : Double
   asked_card : signals::Signal[String]
   flashed : signals::Signal[(String, Double, String)]
@@ -102,6 +103,7 @@ fn ChatJump::new() -> ChatJump {
     stood: (Option::None, "", 0.0),
     around: -1.0,
     beyond: -1.0,
+    beyond_asked: -1.0,
     ask_to: -1.0,
     asked_card: signals::signal("", same=fn(a, b) { a == b }),
     flashed: signals::signal(("", -1.0, ""), same=fn(a, b) { a == b }),
@@ -541,6 +543,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     find_goes.remove(chat)
     jump.around = -1.0
     jump.beyond = -1.0
+    jump.beyond_asked = -1.0
     jump.ask_to = -1.0
     if said {
       sfbase::toast_later(sf::t("web-main.chat.messageGone"))
@@ -564,6 +567,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           sfbase::go_to_words.remove(chat)
           jump.around = -1.0
           jump.beyond = -1.0
+          jump.beyond_asked = -1.0
           let c = signals::untracked(cover)
           let gap = match rs.get(sk) {
             Option::Some(row) => chat_body_gap_room(row.gap, signals::untracked(width))
@@ -683,6 +687,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         jump.ask_to = -1.0
         jump.around = -1.0
         jump.beyond = -1.0
+        jump.beyond_asked = -1.0
         // (the slice of a long message that holds what was meant in it: its block brought, View::sought's there)
         // (back where the reader was: the slice that was at the top, where the place said one and it is one still)
         let back_at = match (back, back_piece) {
@@ -751,11 +756,12 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
       Option::None if first is Some(f) && last is Some(l) && target >= f && target <= l => give_up(true)
       // (past all the device holds of the chat, none said to come after it: not on the device yet (a notification
       // tapped before what it tells was brought), waited for as the chat's rows come, never said gone; the hand on the
-      // list lets it go)
-      // (past all the device holds of the chat, none said to come after it: not on the device yet (a notification
-      // tapped before what it tells was brought), waited for as the chat's rows come, never said gone; the hand on the
-      // list lets it go)
-      Option::None if !cv.newer && (match last { Some(l) => target > l; Option::None => true }) => jump.beyond = target
+      // list lets it go. The core asked for what is after what it shows, once for it (chat_beyond_ask), so it comes
+      // even where the chat's end the core knows stops short of it)
+      Option::None if !cv.newer && (match last { Some(l) => target > l; Option::None => true }) => {
+        jump.beyond = target
+        chat_beyond_ask(src, r, jump, cv, target)
+      }
       Option::None => {
         let before = cv.more && (match first { Some(f) => target < f; Option::None => true })
         let after = cv.newer && (match last { Some(l) => target > l; Option::None => true })
@@ -1630,9 +1636,15 @@ fn chat_ask_press(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
     let seq = asks[turn % asks.length()]
     ask_turns.set(chat, turn + 1)
     let cv = signals::untracked(view)
+    // (pressed again: what is past the chat's end asked again, one before it failed or not)
+    jump.beyond_asked = -1.0
     if cv.state_ask == Some(seq) {
-      // (the one the chat's end stands on: the chat's end, its latest page first where the window is short of it)
+      // (the one the chat's end stands on: the chat's end, its latest page first where the window is short of it;
+      // at its end as the window says yet short of the ask, what is after it asked of the core all the same)
       if !chat_latest_ask(src, r, jump, cv) {
+        if (match cv.last_entry { Some(l) => seq > l; Option::None => true }) {
+          chat_beyond_ask(src, r, jump, cv, seq)
+        }
         chat_to_end(jump, place)
       }
       return
@@ -1640,6 +1652,21 @@ fn chat_ask_press(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
     jump.ask_to = seq
     sfbase::go_to(r, seq)
   }
+}
+
+///|
+/// A message past all chat `r`'s window holds, none said to come after it (`cv` its view as it is now), waited for: the
+/// core asked once for it (`target`, ChatJump's beyond_asked) for what is after what it shows (chat.latest), where the
+/// chat's end it knows stops short of what its row names; its answer, either way, changes nothing here (no toast, the
+/// go-to still waited for): what comes is gone to as the chat's rows come, and a press of the bell asks again.
+fn chat_beyond_ask(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, cv : sfbase::ChatView, target : Double) -> Unit {
+  guard !cv.offline && cv.thread is Some(th) && jump.beyond_asked != target else { return }
+  jump.beyond_asked = target
+  (src.call)(
+    "chat.latest",
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None))])),
+    fn(_) { () },
+  )
 }
 
 ///|

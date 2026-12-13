@@ -33,8 +33,11 @@ struct ChatOpenSlot {
   mut backfill_cancel : Option[() -> Unit]
   mut f2a_cancel : Option[() -> Unit]
   /// The catch-up read after what is held (`schedule_chat_open_after`) that failed: asked again after its backoff and
-  /// as the stream reopens.
+  /// as the stream reopens, up to the furthest it was asked for (`pending_after_target`), or once whatever the summary
+  /// says (`pending_after_probe`: the station's own word wanted, `chat_after_again`).
   mut pending_after : Bool
+  mut pending_after_target : Int
+  mut pending_after_probe : Bool
   /// The gap's range last asked (`from`, `to`, the chat's latest then) that the station answered without any of it:
   /// not asked again till the window or the chat's latest moves (`chat_gap_mend`).
   mut gap_tried : Option[(Int, Int, Int, Int)]
@@ -90,6 +93,8 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     backfill_cancel: None,
     f2a_cancel: None,
     pending_after: false,
+    pending_after_target: 0,
+    pending_after_probe: false,
     gap_tried: None,
     gap_stream: -1,
     pending_range: None,
@@ -166,6 +171,8 @@ fn ChatOpenSlot::cancel_all(self : ChatOpenSlot) -> Unit {
   self.pending_range = None
   // (each read on its way let go of at once: its answer finds it no longer asked)
   self.pending_after = false
+  self.pending_after_target = 0
+  self.pending_after_probe = false
   let reads = [self.range_cancel, self.after_cancel, self.backfill_cancel, self.f2a_cancel]
   self.range_cancel = None
   self.after_cancel = None
@@ -525,11 +532,8 @@ pub fn ClientCore::prepare_chat_open_sync(
         _ => false
       }
       if has_summary {
-        let span_max = self.held_entry_max_n(st, th)
-        let latest = self.chat_latest(st, th)
-        let latest_page_start = if latest > CHAT_PAGE { latest - CHAT_PAGE + 1 } else { 1 }
-        let jumping_to_latest = span_max > 0 && span_max < latest_page_start
-        self.maybe_prioritize_catching_thread(st, th, slot, span_max > 0 && !jumping_to_latest)
+        // (an opened window jumps nowhere, so its entries after what is held are read however far behind it is)
+        self.maybe_prioritize_catching_thread(st, th, slot, self.held_entry_max_n(st, th) > 0)
       }
     }
     // (an unread opening's range not had whole: what is missing of it asked again, after its backoff, unless the
@@ -551,15 +555,7 @@ pub fn ClientCore::prepare_chat_open_sync(
         None => ()
       }
     }
-    if online && slot.pending_after && slot.after_in_flight.is_none() && slot.retry_fiber.is_none() {
-      let held_max = self.held_entry_max_n(st, th)
-      let latest = self.chat_latest(st, th)
-      if held_max <= 0 || held_max >= latest {
-        slot.pending_after = false
-      } else if slot.gap_tried != Some((held_max + 1, latest, latest, self.station_stream_no(st))) {
-        self.schedule_chat_open_after(st, th, held_max)
-      }
-    }
+    if online { self.chat_after_again(st, th, slot) }
     if online && slot.capped_offline {
       slot.capped_offline = false
       match self.chat_pages.get(chat_page_key(st, th)) {
@@ -752,9 +748,11 @@ pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : Strin
     Some(bucket) => bucket.keys()
     None => return
   }
+  let shown : Array[(Int, Int64)] = []
   for i in 0..<ks.length() {
     match self.chat_open_sync.slots.get(ks[i]) {
       Some(slot) => {
+        if slot.opened && !slot.capped_offline { shown.push((slot.thread, slot.slot_id)) }
         slot.cancel_retry()
         slot.retry_attempt = 0
         if !slot.opened {
@@ -775,6 +773,7 @@ pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : Strin
     }
   }
   self.chat_gaps_stream_opened(st, connected=true)
+  for o in shown { self.chat_tail_catch_up(st, o.0, o.1) }
 }
 
 fn ClientCore::schedule_chat_open_retry(self : ClientCore, st : String, th : Int, slot_id : Int64) -> Unit {
