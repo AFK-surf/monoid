@@ -162,11 +162,15 @@ test "drag defer: a drag longer than its cap takes what waits, never starving it
   let id = s.id
   let mut k = 1
   set_wire_moving()
-  // (a message 90 ms apart, the finger moving all along)
-  while now.v - 1000.0 < 1000.0 {
+  // (a message 90 ms apart, the finger moving all along: past 2 s, still waiting, none taken under the finger)
+  while now.v - 1000.0 < drag_defer_cap_ms {
     set_wire_moving()
     if !dd_deliver(dd_delta(id, k)) { panic("must wait within the cap") }
     k = k + 1
+    if now.v - 1000.0 >= 2000.0 && s.version != 1 { panic("taken at \{now.v - 1000.0} ms, within the cap") }
+    // (the turns set meanwhile take nothing while the finger moves)
+    dd_run(timers)
+    if s.version != 1 || !has_drag_deferred() { panic("a turn took it at \{now.v - 1000.0} ms, the finger moving") }
     now.v = now.v + 90.0
   }
   if s.version != 1 { panic("taken before the cap") }
@@ -181,10 +185,32 @@ test "drag defer: a drag longer than its cap takes what waits, never starving it
   set_wire_moving()
   dd_deliver(dd_delta(id, 101)) |> ignore
   if !has_drag_deferred() { panic("waits again") }
-  now.v = now.v + 1000.0
+  now.v = now.v + drag_defer_cap_ms
   set_wire_moving()
   dd_run(timers)
   if has_drag_deferred() || dd_value(s) != "{\"n\":101,\"items\":[{\"k\":1,\"t\":\"a\"},{\"k\":2,\"t\":\"b\"}]}" { panic("the turn at the cap must take it") }
+  dd_teardown()
+}
+
+///|
+test "drag defer: a 2 s drag keeps what waits till the finger rests, then takes it within wire_moving_ms" {
+  let (now, timers) = dd_setup()
+  let s = dd_sub("chats")
+  let id = s.id
+  let mut k = 1
+  while now.v - 1000.0 < 2000.0 {
+    set_wire_moving()
+    dd_deliver(dd_delta(id, k)) |> ignore
+    k = k + 1
+    dd_run(timers)
+    now.v = now.v + 90.0
+  }
+  if s.version != 1 || !has_drag_deferred() { panic("taken under the finger") }
+  // (the finger rests: the next turn past wire_moving_ms takes it all, in order)
+  now.v = wire_moving_at.v + wire_moving_ms + 5.0
+  dd_run(timers)
+  if has_drag_deferred() { panic("still waits as the finger rests") }
+  if s.version != k { panic("every message taken, in order: \{s.version} \{k}") }
   dd_teardown()
 }
 
