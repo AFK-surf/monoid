@@ -337,25 +337,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       let comma_rpc_in = comma_bridge.rpc_in
       spawn(s, fn() -> Unit {
-        while true {
-          match comma_rpc_in.recv() {
-            None => break
-            Some(rpc) => {
-              if box.send(Request::CommaRpc(move rpc)) { wake() }
-            }
-          }
-        }
+        forward_comma_rpc_loop(comma_rpc_in, box, wake)
       })
       let group_rpc_in = group_bridge.rpc_in
       spawn(s, fn() -> Unit {
-        while true {
-          match group_rpc_in.recv() {
-            None => break
-            Some(rpc) => {
-              if box.send(Request::GroupRpc(move rpc)) { wake() }
-            }
-          }
-        }
+        forward_group_rpc_loop(group_rpc_in, box, wake)
       })
       group_router.start_forwarder(s, group_shell.clone())
       let comma_host = host_connects::CommaHostInfo::{
@@ -1385,6 +1371,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       schedule.stop_pending_replies(); drain_and_unregister_sessions_sinks(db, jobs, data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
       for p in owner.rooms.drain_close_waiters_stopping() { p.answer(reply(503, "station stopping")) }
       for p in owner.rooms.drain_cascades_stopping() { p.answer(said(503, "station stopping")) }
+      drain_pausing_stopping(pausing)
       // Wait for any active archive/restore/command room leases to finish writing and release before returning.
       while owner.rooms.has_active_leases() {
         let mut progressed = false
