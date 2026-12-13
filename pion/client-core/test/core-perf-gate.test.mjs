@@ -672,3 +672,62 @@ test("StationEvents mixed bursts (81 shared delta + 5 SSE + thread list + letter
     sql.all = origAll;
   }
 });
+
+test("existing chat updates hit targeted UPDATE (0 INSERT INTO chat) with intact chat_counts and list view", async () => {
+  const { sql, stations } = dbs[1];
+  const station = stations[0].address;
+  const baseChat = (overrides = {}) => ({
+    id: "targeted-gate-1",
+    ord: 1,
+    thread: 7001,
+    session: "targeted-gate-1",
+    clientKey: "ck-gate-1",
+    title: "Targeted Gate",
+    project: "Alpha",
+    lastActiveAt: NOW + 1000,
+    mine: false,
+    unread: false,
+    agents: [],
+    tags: ["red"],
+    last: { text: "v0" },
+    ...overrides,
+  });
+  await pion.call(sql, "budget.open", { workspace: WS, station, sub: "s-tg", email: "alice@example.com", openAccount: true });
+  // Seed initial row so `made = 5` and all derived columns + chat_counts are initialized.
+  await pion.call(sql, "budget.snapshot", { chats: [baseChat()] });
+
+  let insertChat = 0;
+  let targetedUpdate = 0;
+  const origRun = sql.run;
+  sql.run = (s, p) => {
+    if (/^INSERT INTO chat\b/i.test(s)) insertChat += 1;
+    if (/^UPDATE chat SET json = \?1,/i.test(s)) targetedUpdate += 1;
+    return origRun(s, p);
+  };
+  try {
+    // 1) json-only update
+    await pion.call(sql, "budget.snapshot", { chats: [baseChat({ last: { text: "v1-json-only" } })] });
+    // 2) json + last_active update
+    await pion.call(sql, "budget.snapshot", { chats: [baseChat({ lastActiveAt: NOW + 2000, last: { text: "v2-active" } })] });
+    // 3) json + state/running/waiting/tone/asks update
+    const runAgents = [{ key: "ag-gate", process: "running" }];
+    await pion.call(sql, "budget.snapshot", { chats: [baseChat({ lastActiveAt: NOW + 2000, agents: runAgents, last: { text: "v3-running" } })] });
+    // 4) json + unread update (keeping agents=runAgents so only unread changes)
+    await pion.call(sql, "budget.snapshot", { chats: [baseChat({ lastActiveAt: NOW + 2000, agents: runAgents, unread: true, last: { text: "v4-unread" } })] });
+  } finally {
+    sql.run = origRun;
+  }
+  assert.equal(insertChat, 0, `expected 0 INSERT INTO chat on hot-path updates, got ${insertChat}`);
+  assert.equal(targetedUpdate, 4, `expected 4 targeted UPDATE chat statements, got ${targetedUpdate}`);
+  assert.deepEqual(
+    sql.all("SELECT last_active, state, running, unread, made FROM chat WHERE station = ? AND archived = 0 AND id = 'targeted-gate-1'", [station]),
+    [[NOW + 2000, "run", 1, 1, 5]],
+  );
+  const counts = sql.all(
+    "SELECT sum(n), sum(run) FROM chat_counts WHERE station = ? AND project = 'Alpha' AND unread = 1 AND mine = 0",
+    [station],
+  );
+  assert.ok(counts[0][0] >= 1 && counts[0][1] >= 1, `chat_counts must reflect targeted status+unread updates: ${JSON.stringify(counts)}`);
+  const listed = await pion.call(sql, "chats.filter", { workspace: WS, stations, me: "alice@example.com", now: NOW + 3000, tzMin: 540, lang: "zh", window: 50, lists: [{ project: "Alpha", unread: true }] });
+  assert.ok(JSON.stringify(listed.ok).includes("targeted-gate-1"), "updated chat must appear in filtered list view");
+});

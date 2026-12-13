@@ -3136,7 +3136,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     self.chat_order.clear()
     for k in kept { self.chat_order.push(k) }
   } else if stmt.starts_with("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json") {
-    if stmt == "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(views::CountRead::Window(false)) + " FROM chat c WHERE station = ? AND archived = ? AND id = ?" {
+    if stmt == "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(views::CountRead::Window(false)) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = ? AND id = ?" {
       let key = p_str(p, 0) + ":" + p_int(p, 1).to_string() + ":" + p_str(p, 2)
       match self.chats.get(key) {
         Some(c) => {
