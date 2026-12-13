@@ -69,6 +69,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.plugins = plugins
   if let Some(h) = upkeep { remoting.clones.active = h.pass.clones }
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
+  // (connect threads' first stations not yet taken, as the store says them now, tidied)
+  route_intents_tidy_logged(w,db,data,plane)
   // (the store is ready here: the asks' table made and what no pending ask stages swept, before any agent can ask)
   match host_plugins::ensure_asks_schema(db) { Ok(_) => host_plugins::sweep_asks(db,data,clock_now_ms(w)); Err(e) => io_eprintln(w,"plugins: " + e) }
   match station_store::ensure_plugin_identity_schema(db) { Ok(_) => (); Err(e) => io_eprintln(w,"plugins: " + e.message) }
@@ -379,6 +381,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       if !fenced_first || moves is None || plane is None { start_connects() }
       let mut stall_ms = test_stall_ms(w)
+      let mut inbound_stall_ms = test_inbound_stall_ms(w)
       let stall_on = test_stall_on(w)
       let signins = SiteSigninReplay::{at:0L,after:""}
       let card_worker = CardOutcomeWorker::new()
@@ -777,6 +780,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(RostersChanged) => {
                 if serving { remoting.login_cards_gone() }
+                // (a thread's first station not yet taken that left its workspace is let go with its pin)
+                route_intents_tidy_logged(w,db,data,plane)
                 // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)
                 let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
               }
@@ -883,19 +888,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
               Some(ConnectInbound(ev)) => {
+                if inbound_stall_ms > 0L { sleep_ms(w, inbound_stall_ms.to_int()); inbound_stall_ms = 0L }
                 if dispatch_connect_inbound(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev) {
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }
-              Some(ConnectRouteSettled(route_key, cid, ch, tts, pin_st, drop_old)) => {
+              Some(ConnectRouteSettled(route_key, cid, ch, tts, pin_st, drop_old, unsure)) => {
                 settle_connect_route_in_actor(
                   w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop,
                   route_key, cid, ch, tts, pin_st, drop_old,
                   on_delivered=Some(fn(dw : World) -> Unit {
                     match deliver_pending(dw,s,engine,db,owner) { Err(e) => io_eprintln(dw,e); _ => () }
                   }),
+                  unsure=unsure,
                 )
               }
+              Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
               Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
               Some(MessagePrepared(req_id, res)) => finish_message_prep(req_id, res)
@@ -1333,6 +1341,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (no frame taken from a connect plugin after this: each drained, its sockets closed, before the turns are settled)
       drain_plugin_connects(w)
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box,lengths=Some(lengths))
+      // (what the next process takes of connect threads' first stations: each mark with its pin)
+      for broken in route_intent_without_pin(db) { io_eprintln(w,"WARN " + broken) }
       let settled = host_upkeep::stop_step(w, "sessions settle", stopping_since)
       // Flush coalesced transcript lengths before handover and before `remoting.close()` closes the shared store handle.
       lengths.reader.drain_undelivered_into(lengths, db, owner.mono_ms()); lengths.flush(db, owner.mono_ms(), blocking=true, w=Some(w))

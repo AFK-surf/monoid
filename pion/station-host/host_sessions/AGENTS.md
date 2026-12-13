@@ -82,3 +82,9 @@
   station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
   lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
   written straight to the store never reached the Slack or Feishu thread people were in.
+- A connect message is told taken to its platform's reader (`ack`) only once it is kept: written here, or answered by
+  the station its thread went to (any answer, whatever its `delivered` says); one whose route is not settled is left
+  untold, so the platform gives it again and the store keeps it once by its ts. A thread's first station is pinned and
+  marked (`connect_route_intents`) by the actor before any job hands it the message; the mark goes only as that
+  station takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never
+  because a station went quiet.

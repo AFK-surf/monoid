@@ -471,7 +471,7 @@ pub fn run_weixin_worker(
       Ok((status, body, _)) if status >= 200 && status < 300 => {
         let deliver_fn = fn(ev : ConnectInboundEvent) -> Bool {
           if !is_current() { return false }
-          let ack_ch : Channel[Bool] = Channel::new(1)
+          let ack_ch : Channel[Bool] = Channel::new(INBOUND_ACK_ROOM)
           let stamped = ConnectInboundEvent::{
             kind: ev.kind,
             connect_id: ev.connect_id,

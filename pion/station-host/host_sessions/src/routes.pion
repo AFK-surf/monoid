@@ -75,7 +75,10 @@ pub enum Request {
   Http(Command, host_http::Pending)
   PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
-  ConnectRouteSettled(String, String, String, String, String, Bool)
+  ConnectRouteSettled(String, String, String, String, String, Bool, Bool)
+  // A fresh conversation's station chosen: its route key, connect, channel, thread, the station and its attempt, the
+  // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
+  ConnectRouteChosen(String, String, String, String, String, Int)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])

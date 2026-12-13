@@ -737,7 +737,7 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       let mut got_parent = ""
       let _ = host_connects::with_connects(w, data, "", fn(h : host_connects::ConnectsHandle) -> Unit {
         scope(w, fn(s2 : Scope) -> Unit {
-          host_connects::start_live_connects(w, s2, data, h.clone(), inbound, on_change, stop_ws, ctl)
+          host_connects::start_live_connects(w, s2, data, h.clone(), taken_by_actor(s2, inbound, stop_ws), on_change, stop_ws, ctl)
           for _ in 0..<100 {
             match inbound.try_recv() {
               Ok(Some(ev)) if ev.kind == "feishu" && ev.message_ts == "om_ws1" => {
@@ -747,6 +747,13 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
               }
               _ => sleep_ms(w, 20)
             }
+          }
+          // (the frame's answer, written once the reader heard that word, before the worker is stopped)
+          for _ in 0..<100 {
+            let n = ws_acks.lock().length()
+            ws_acks.unlock()
+            if n > 0 { break }
+            sleep_ms(w, 20)
           }
           host_runtime::cancel(stop_ws)
           let _ = ctl.send(host_connects::ConnectsCtl::Reload)
