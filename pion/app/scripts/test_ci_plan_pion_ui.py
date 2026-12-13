@@ -17,8 +17,8 @@ from ci_plan_pion_ui import (
     GROUP_RUNS,
     MAIN_INPUTS,
     PLAN_STEP,
-    SMOKE_FULLSTACK_STEPS,
-    SMOKE_UI_STEPS,
+    REALSIZE_FULLSTACK_STEPS,
+    REALSIZE_UI_STEPS,
     checkouts,
     choose_baseline,
     group_evidence,
@@ -940,10 +940,10 @@ class MainPlanTest(unittest.TestCase):
             next(a for a in api if a["name"] == "pion-ui-check")["steps"].append({"name": "Upload", "conclusion": c})
             self.assertIsNotNone(group_evidence(api)["ui_check"], c)
 
-    def test_sfapp_smoke_run_for_one_group_is_no_evidence_for_the_other(self) -> None:
-        for skipped, bad, good in ((SMOKE_UI_STEPS, "ui_smoke", "fullstack"), (SMOKE_FULLSTACK_STEPS, "fullstack", "ui_smoke")):
+    def test_realsize_run_for_one_group_is_no_evidence_for_the_other(self) -> None:
+        for skipped, bad, good in ((REALSIZE_UI_STEPS, "ui_suites", "fullstack"), (REALSIZE_FULLSTACK_STEPS, "fullstack", "ui_suites")):
             api = _api_jobs()
-            for st in next(a for a in api if a["name"] == "pion-app-sfapp-smoke")["steps"]:
+            for st in next(a for a in api if a["name"] == "pion-app-realsize")["steps"]:
                 if st["name"] in skipped:
                     st["conclusion"] = "skipped"
             ev = group_evidence(api)
@@ -1436,17 +1436,17 @@ class MainPushTest(unittest.TestCase):
         got, logs = run_sched([self.base(head, id=150, run_number=150, updated_at=fresh_ts)], {150: _history_jobs()}, sha="f" * 40)
         self.assertEqual(got, set(m.SCHEDULE_WARM_GROUPS), logs)
 
-    def test_whole_and_partial_smoke_skips(self) -> None:
+    def test_whole_and_partial_realsize_skips(self) -> None:
         a, b = self.pair()
-        for groups in [ALL_KEYS, ("ui_smoke", "fullstack"), ("fullstack",), ("ui_smoke",)]:
+        for groups in [ALL_KEYS, ("ui_suites", "fullstack"), ("fullstack",), ("ui_suites",)]:
             got, logs = self.run_main([b, a], {40: _history_jobs(), 50: _history_jobs(*groups)})
             self.assertEqual(got, set(), logs)
             self.assertEqual(self.gets, ["listing", 50, 40])
-        for g, gates in [("fullstack", SMOKE_FULLSTACK_STEPS), ("ui_smoke", SMOKE_UI_STEPS)]:
-            for name in SMOKE_UI_STEPS + SMOKE_FULLSTACK_STEPS:
+        for g, gates in [("fullstack", REALSIZE_FULLSTACK_STEPS), ("ui_suites", REALSIZE_UI_STEPS)]:
+            for name in REALSIZE_UI_STEPS + REALSIZE_FULLSTACK_STEPS:
                 for change in ("missing", "duplicate", "wrong"):
                     jobs = _history_jobs(g)
-                    steps = next(j["steps"] for j in jobs if j["name"] == "pion-app-sfapp-smoke")
+                    steps = next(j["steps"] for j in jobs if j["name"] == "pion-app-realsize")
                     step = next(s for s in steps if s["name"] == name)
                     if change == "missing":
                         steps.remove(step)
