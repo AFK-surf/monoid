@@ -37,8 +37,6 @@ pub let HISTORY_RETRY_MS : Int = 2000
 pub let HISTORY_RETRIES : Int = 5
 /// Cap the in-memory test log of asked batch/GET paths so long production runs do not grow without bound.
 let HISTORY_ASKED_LOG_MAX : Int = 256
-/// Flush buffered streaming batch entries mid-response once raw bytes reach this ceiling (2 MiB).
-let HISTORY_BATCH_COMMIT_BYTES : Int = 2097152
 let BATCH_LINES : String = "application/vnd.stillfail.batch-lines+json"
 let NDJSON : String = "application/x-ndjson"
 
@@ -1047,28 +1045,20 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let window = [false]
   let cut = self.revision_cut(st)
-  // Coalesce contiguous streaming `HistoryRead::Entries` lines across network chunks into one SQLite burst
-  // (flushed on non-entries items, 2 MiB byte ceiling, stream EOF, or preemption/cut) to avoid per-chunk commits.
-  let pending_entries : Array[(Int, TRead, base_codec::Json)] = []
-  let pending_bytes : Array[Int] = [0]
-  let flush_entries = fn() -> Unit {
-    if pending_entries.length() == 0 {
-      return
-    }
-    pending_bytes[0] = 0
-    if !self.history_stands(st, f) {
+  let take_many = fn(items : Array[base_codec::Json]) -> Unit {
+    let pending_entries : Array[(Int, TRead, base_codec::Json)] = []
+    let flush_entries = fn() -> Unit {
+      if pending_entries.length() == 0 {
+        return
+      }
+      let nexts = self.history_apply_entries_group(st, pending_entries, idle, window=window, cut=cut)
       pending_entries.clear()
-      return
-    }
-    let nexts = self.history_apply_entries_group(st, pending_entries, idle, window=window, cut=cut)
-    pending_entries.clear()
-    for after in nexts {
-      if self.history_stands(st, f) && link.asked.get(after.path()).is_none() {
-        queue.push(after)
+      for after in nexts {
+        if self.history_stands(st, f) && link.asked.get(after.path()).is_none() {
+          queue.push(after)
+        }
       }
     }
-  }
-  let take_many = fn(items : Array[base_codec::Json], bytes_in : Int, flush_now : Bool) -> Unit {
     for item in items {
       let at = applied[0]
       if at >= batch.length() || !self.history_stands(st, f) {
@@ -1095,12 +1085,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         }
       }
     }
-    if pending_entries.length() > 0 {
-      pending_bytes[0] = pending_bytes[0] + bytes_in
-      if flush_now || pending_bytes[0] >= HISTORY_BATCH_COMMIT_BYTES {
-        flush_entries()
-      }
-    }
+    flush_entries()
   }
   let finish = fn(outcome : Result[Unit, (Option[Int], String)]) -> Unit {
     if ended[0] {
@@ -1115,11 +1100,6 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       link.idle_cut = None
     }
     self.status_end(waiting, received[0])
-    if self.history_stands(st, f) {
-      flush_entries()
-    } else {
-      pending_entries.clear()
-    }
     if !self.history_stands(st, f) {
       done()
       return
@@ -1244,7 +1224,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         }
       }
       if chunk_items.length() > 0 {
-        take_many(chunk_items, piece.length(), false)
+        take_many(chunk_items)
       }
       if ended[0] {
         return
@@ -1273,13 +1253,12 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
                 if answers.length() != batch.length() {
                   bad[0] = true
                 } else {
-                  take_many(answers, 0, true)
+                  take_many(answers)
                 }
               }
               _ => bad[0] = true
             }
           }
-          flush_entries()
           if bad[0] || carry.length() > 0 || applied[0] != batch.length() {
             finish(Err((Some(500), "bad batch")))
           } else {

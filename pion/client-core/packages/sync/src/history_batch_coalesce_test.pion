@@ -49,7 +49,7 @@ fn hbc_watch_commits(core : ClientCore) -> Array[Array[Int]] {
   commits
 }
 
-test "history_batch coalesces multi-chunk NDJSON into 1 SQLite tx and 1 history_catching notification" {
+test "history_batch puts a chunk's lines in as one burst at once, with one history_catching notification" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let fs = FileStation::new()
@@ -110,19 +110,22 @@ test "history_batch coalesces multi-chunk NDJSON into 1 SQLite tx and 1 history_
   core.history_enqueue(DL_ST, 1, 0, false)
   let _ = rt.run_ready()
   hbc_must(batch_chunks.length() == 1, "batch stream opened")
-  // Deliver 4 separate network chunks (1 NDJSON line per chunk).
+  // One network chunk carrying 4 NDJSON lines, the stream still open.
+  let chunk = StringBuilder::new()
   for th in 11..=14 {
-    (batch_chunks[0])(hbc_batch_line(th))
+    chunk.write_string(bytes_to_str(hbc_batch_line(th)))
   }
-  // Nothing committed mid-stream before EOF or byte ceiling.
-  hbc_must(commits.length() == 0, "no per-chunk commit mid-stream, got " + commits.length().to_string())
+  (batch_chunks[0])(chunk.to_string().to_bytes())
+  let _ = rt.run_ready()
+  // Put in as the chunk comes, before the stream ends, all 4 pages in one burst.
+  hbc_must(commits.length() == 1, "the chunk put in before the stream ends, got " + commits.length().to_string())
   (batch_done[0])(effect::Exit::Succeeded(()))
   let _ = rt.run_ready()
   let mut max_n_queries = 0
   for q in sh.ran {
     if q == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" { max_n_queries += 1 }
   }
-  hbc_must(commits.length() == 1 && commits[0].length() == 4, "4 streamed chunks committed in 1 burst, got " + commits.length().to_string())
+  hbc_must(commits.length() == 1 && commits[0].length() == 4, "4 lines of a chunk put in as 1 burst, got " + commits.length().to_string())
   hbc_must(max_n_queries == 0, "entry_spans hit avoids SELECT MAX(n) queries, got " + max_n_queries.to_string())
   let mut catching_events = 0
   for ev in core.outbox.take() {
@@ -137,7 +140,7 @@ test "history_batch coalesces multi-chunk NDJSON into 1 SQLite tx and 1 history_
   sh.dispose()
 }
 
-test "history_batch mid-stream preemption flushes buffered entries and puts back suffix" {
+test "history_batch cut mid-stream keeps each chunk put in as it came and asks the rest again" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let fs = FileStation::new()
@@ -187,6 +190,8 @@ test "history_batch mid-stream preemption flushes buffered entries and puts back
   // Receive 2 of 4 lines, then cut (workspace left view).
   (batch_chunks[0])(hbc_batch_line(21))
   (batch_chunks[0])(hbc_batch_line(22))
+  let _ = rt.run_ready()
+  hbc_must(pcb_ok(store::log_max_n(core.db, "entry", DL_ST, 22)) == 1, "what came put in before the cut")
   match link.idle_cut {
     Some(cut) => {
       link.idle_cut = None
@@ -195,7 +200,7 @@ test "history_batch mid-stream preemption flushes buffered entries and puts back
     None => panic("missing idle_cut")
   }
   let _ = rt.run_ready()
-  hbc_must(commits.length() == 1 && commits[0] == [21, 22], "preempted idle batch flushed buffered entries in 1 burst, got " + commits.length().to_string())
+  hbc_must(commits.length() == 2 && commits[0] == [21] && commits[1] == [22], "each chunk put in as it came, got " + commits.length().to_string())
   hbc_must(pcb_ok(store::log_max_n(core.db, "entry", DL_ST, 21)) == 1, "thread 21 committed")
   hbc_must(pcb_ok(store::log_max_n(core.db, "entry", DL_ST, 22)) == 1, "thread 22 committed")
   hbc_must(pcb_ok(store::log_max_n(core.db, "entry", DL_ST, 23)) == 0, "thread 23 not committed")
