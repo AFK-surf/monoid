@@ -611,6 +611,9 @@ fn Plane::sync_persons_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let mut capped = false
   for t in targets {
     let (ws, roster) = t
+    // (a workspace this station is a rig of: it asks none of its stations, station/src/rig/AGENTS.md; they bring it
+    // the logs)
+    if store.rig_in(ws).is_some() { continue }
     // (a workspace whose chain did not move, safe mode on or not: its people's logs are the control plane's to keep
     // level, `person_cloud_level`, and where its chain is pinned its bodies too, `lock_cloud_level`; no station of it
     // is asked a person's log or a body there)
