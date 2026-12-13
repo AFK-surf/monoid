@@ -111,3 +111,90 @@ test("the reader reads a session's page and the threads as the worker does", { s
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+// A thread summary's latest message is cut as lists need it (`bounded_last_message`, reference `boundedLastMessage`):
+// its text to 300 characters (after a legacy `<cmft-event>` row is made its display text), its quotes' text and comment
+// to 200, its attachments and everything else whole; GET /entries and the store's own latest message stay whole. One
+// message of megabytes made GET /threads answer past the 16 MiB frame.
+test("the reader cuts each thread's latest message as the worker does, the rest whole", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-bounded-"));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [] }));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  const chars = (s: string) => [...s].length;
+  let ts = 0;
+  const open = (key: string) => {
+    store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 100, ws: "w", createdBy: "p@x" } as Parameters<Store["insertSession"]>[0]);
+    const t = store.openThread("ember", "CHAT", key, null, "p@x").id;
+    db.prepare("UPDATE threads SET home = ? WHERE id = ?").run(key, t);
+    store.joinThread(t, key, "ember");
+    return t;
+  };
+  const say = (t: number, m: Partial<ReturnType<typeof newMessage>> & { authorKind: "person" | "agent"; author: string; text: string }) =>
+    store.insertMessage({ ...newMessage(t, String(++ts), m.authorKind, m.author, m.text), at: 1000 + ts, ...m } as ReturnType<typeof newMessage>);
+  const many: number[] = [];
+  for (let i = 0; i < 50; i++) {
+    const t = open(`k${i}`);
+    say(t, { authorKind: "person", author: "p@x", text: `first ${i}` });
+    say(t, { authorKind: "agent", author: `k${i}`, text: `${i} ` + "长".repeat(10_000) });
+    many.push(t);
+  }
+  // 299 characters, then one of two UTF-16 units across the cut, then more
+  const emoji = open("emoji");
+  const emojiText = "a".repeat(299) + "😀" + "b".repeat(10_000);
+  say(emoji, { authorKind: "agent", author: "emoji", text: emojiText, declared: "all_done",
+    attachments: [{ name: "a.png", path: "/f/a.png", size: 3, width: 2, height: 1 }, { name: "b.txt", path: "/f/b.txt", size: 4 }, { name: "c.mp4", path: "/f/c.mp4", size: 5, duration: 9 }] });
+  // a message that only quotes, the quote long and its comment long in two-unit characters
+  const quoted = open("quoted");
+  say(quoted, { authorKind: "person", author: "p@x", text: "", quotes: [{ author: "a", text: "q".repeat(10_000), comment: "😀".repeat(5_000), ts: "1", role: "agent" }, { author: "b", text: "short", comment: "" }] });
+  // a legacy Comma row whose envelope alone is past 300 characters: its display text made from all of it, then cut
+  const cmft = open("cmft");
+  const body = "Hello " + "x".repeat(10_000);
+  const origin = JSON.stringify({ provider: "feishu", pad: "p".repeat(400) });
+  say(cmft, { authorKind: "person", author: "feishu", text: `<cmft-event id="b1" channel="feishu" event_kind="user_message">\ntrusted_origin: ${origin}\n</cmft-event id="b1">\n--- cmft-body-b1 ---\n${body}\n--- /cmft-body-b1 ---` });
+  const worker = readersOf(data, null);
+  const program = readersOf(data, binary);
+  const viewer = { email: "p@x", workspace: "w", home: true };
+  const read = (r: Readers, op: string, args: unknown) => r.read(op, args, "en").then((t) => JSON.parse(t), (e: Error & { status?: number }) => ({ error: e.message, status: e.status }));
+  const all = async (r: Readers) => [
+    await read(r, "threads", { viewer, session: null, lang: "en" }),
+    await read(r, "changed", { op: "threads", args: { viewer, session: null, lang: "en" }, id: "id", held: {} }),
+    ...await Promise.all([emoji, quoted, cmft, many[0]].map((id) => read(r, "thread", { id: String(id), viewer, lang: "en" }))),
+    await read(r, "session", { key: "emoji", viewer, lang: "en" }),
+  ];
+  try {
+    const raw = await program.read("threads", { viewer, session: null, lang: "en" }, "en");
+    const first = await all(program);
+    assert.deepEqual(first, await all(worker));
+    const threads = first[0] as Record<string, any>[];
+    assert.equal(threads.length, 53);
+    const of = (id: number) => threads.find((t) => t.id === id)!.lastMessage;
+    for (const t of threads) assert.ok(chars(t.lastMessage.text) <= 300, String(t.id));
+    assert.equal(of(many[0]).text, "0 " + "长".repeat(298));
+    const e = of(emoji);
+    assert.equal(e.text, "a".repeat(299) + "😀");
+    assert.equal(e.declared, "final");
+    assert.equal(e.ending, "all_done");
+    assert.deepEqual(e.attachments, [{ name: "a.png", path: "/f/a.png", size: 3, width: 2, height: 1 }, { name: "b.txt", path: "/f/b.txt", size: 4 }, { name: "c.mp4", path: "/f/c.mp4", size: 5, duration: 9 }]);
+    const q = of(quoted);
+    assert.equal(q.text, "");
+    assert.equal(q.quotes.length, 2);
+    assert.deepEqual(q.quotes[0], { author: "a", text: "q".repeat(200), comment: "😀".repeat(200), ts: "1", role: "agent" });
+    assert.deepEqual(q.quotes[1], { author: "b", text: "short", comment: "" });
+    assert.equal(of(cmft).text, "Hello " + "x".repeat(294));
+    // what a whole list of 53 such chats weighs, against the latest messages it names
+    const whole = many.concat([emoji, quoted, cmft]).reduce((n, t) => n + Buffer.byteLength(JSON.stringify(store.lastMessage(t))), 0);
+    t.diagnostic(`GET /threads ${Buffer.byteLength(raw)} bytes for latest messages of ${whole} bytes`);
+    assert.ok(whole > 500_000, String(whole));
+    assert.ok(Buffer.byteLength(raw) < 100_000, String(Buffer.byteLength(raw)));
+    // the message itself stays whole: the store's latest and GET /entries
+    assert.equal(store.lastMessage(emoji)!.text, emojiText);
+    const entries = await read(program, "entries", { thread: emoji, params: [] });
+    assert.ok(JSON.stringify(entries).includes(emojiText));
+    assert.deepEqual(entries, await read(worker, "entries", { thread: emoji, params: [] }));
+  } finally {
+    worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
