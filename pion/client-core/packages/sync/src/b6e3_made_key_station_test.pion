@@ -9,6 +9,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "sql"
+import "sqlite_shell"
 import "store"
 import "views"
 
@@ -1249,4 +1250,67 @@ test "b6e3 station-os [4]: the briefs list rows read show a station without a ma
   core.keep_os(ch_st("st2"), Some("Linux 6.8.0"))
   b6e3_mk_must(icon_of("st1") == Some("glyph:windows"), "unmarked station by its kept system")
   b6e3_mk_must(icon_of("st2").is_none(), "a marked station keeps its mark, no system icon")
+}
+
+test "b6e3 pending startup: load_pending_and_changing uses pending_unlisted index and skips listed rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let opened = match store::open_account_db(s.sh, "pending-unlisted-startup") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.to_string())
+  }
+  let db = opened.db
+  let st = ch_st("st1")
+  let b = sql::Burst::new(db)
+  let ins = b.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<200 {
+      let key = "new:hist-" + i.to_string()
+      let sess = "c-hist-" + i.to_string()
+      let th = 100 + i
+      let json = "{\"listed\":true,\"made\":[\"" + sess + "\"," + th.to_string() + "],\"queue\":[]}"
+      match tx.run(sql_pending_put(), params=[base_codec::json_str(key), base_codec::json_str(st), base_codec::json_str(json)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    let active_json = "{\"listed\":false,\"ask\":{\"runtime\":\"claude\"},\"queue\":[]}"
+    match tx.run(sql_pending_put(), params=[base_codec::json_str("new:active-1"), base_codec::json_str(st), base_codec::json_str(active_json)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    sql::SqlResult::Ok(())
+  })
+  b6e3_mk_must(ins is sql::SqlResult::Ok(_), "seed 200 listed + 1 unlisted pending rows")
+
+  let from = s.ran.length()
+  let mock_st = ChStation::new()
+  let core = ClientCore::new(CH_WS, st, rt, db, mock_st.transport(), fn() -> Unit { () })
+  let mut saw_unlisted = false
+  let mut saw_full_scan = false
+  let mut unlisted_steps = 0L
+  for i in from..<s.ran.length() {
+    if s.ran[i] == store::sql_pending_unlisted() {
+      saw_unlisted = true
+      unlisted_steps += s.ran_steps[i]
+    }
+    if s.ran[i] == store::sql_pending_all() {
+      saw_full_scan = true
+    }
+  }
+  b6e3_mk_must(saw_unlisted, "startup load must query sql_pending_unlisted")
+  b6e3_mk_must(!saw_full_scan, "startup load must not full-scan sql_pending_all")
+  b6e3_mk_must(unlisted_steps > 0L && unlisted_steps < 200L, "pending_unlisted index scan stays bounded low: " + unlisted_steps.to_string())
+  let full_from = s.ran.length()
+  let full_rows = match store::list_all_pending(db) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("list_all_pending failed: " + e.to_string())
+  }
+  let full_steps = s.ran_steps[full_from]
+  b6e3_mk_must(full_rows.length() == 201 && unlisted_steps * 10L < full_steps, "pending_unlisted (" + unlisted_steps.to_string() + " steps) beats full scan (" + full_steps.to_string() + " steps) by >10x")
+  b6e3_mk_must(core.local_outbox.pending_of("new:active-1").is_some(), "unlisted row loaded into memory")
+  b6e3_mk_must(core.local_outbox.pending_of("new:hist-0").is_none(), "historical listed:true row not loaded into memory")
+  b6e3_mk_must(core.local_outbox.pending_thread(st, "new:hist-0") == Some(Some(100)), "O(1) PK fallback resolves historical listed:true pending_thread")
+  b6e3_mk_must(core.resolve_composer_alias(st, "new:hist-0") == Some(("new:hist-0", "c-hist-0")), "O(1) PK fallback resolves historical listed:true session")
+  core.stop()
+  s.dispose()
 }

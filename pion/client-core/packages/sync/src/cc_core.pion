@@ -1087,7 +1087,25 @@ fn ClientCore::resolve_composer_alias(self : ClientCore, st : String, sess : Str
           return None
         }
       }
-      None => ()
+      None => {
+        match self.local_outbox.pending_row_from_db(eff_st, sess) {
+          Some(op) =>
+          match op.made {
+            Some((ms, _)) if ms.length() > 0 => return Some((sess, ms))
+            _ => ()
+          }
+          None => if eff_st != st {
+            match self.local_outbox.pending_row_from_db(st, sess) {
+              Some(op) =>
+              match op.made {
+                Some((ms, _)) if ms.length() > 0 => return Some((sess, ms))
+                _ => ()
+              }
+              None => ()
+            }
+          }
+        }
+      }
     }
     match self.local_outbox.chat_of_client_key(eff_st, sess) {
       Some((ms, _)) if ms.length() > 0 => return Some((sess, ms))
