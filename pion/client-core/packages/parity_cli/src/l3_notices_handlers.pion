@@ -46,6 +46,8 @@ fn pn_notice_of(v : base_codec::Json) -> views::NoticeItemInput {
     tag: present::hw_s(v, "tag"),
     url: present::hw_s(v, "url"),
     at: match present::hw_num(v, "at") { Some(n) => n.to_int64(); None => 0L },
+    station_name: match present::hw_s(v, "stationName") { "" => None; s => Some(s) },
+    target: match base_codec::json_get(v, "target") { Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs)); _ => None },
   }
 }
 

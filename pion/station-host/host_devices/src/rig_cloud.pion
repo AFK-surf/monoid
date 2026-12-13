@@ -1,5 +1,6 @@
 // Node `cloud.json` (`joined[]` + `rig` object) and `rig/grants.json` (signed devices/settings/grants/revocations)
 // persistence alignment for `host_devices`, strictly partitioned by `(workspace, station)` with fail-closed `open: false` default.
+import "host_native"
 import "base_codec"
 import "form"
 import "host_runtime"
@@ -510,7 +511,7 @@ fn handle_sync_rigs_from_cloud(
   now_ms : Int64 = 0L,
 ) -> Unit {
   let cloud_path = data_dir + "/mesh/cloud.json"
-  let raw_opt = match read_optional_file_strict(cloud_path) {
+  let raw_opt = match host_native::optional_station_text(host_native::StationFile::Cloud, cloud_path) {
     Ok(v) => v
     Err(e) => {
       for k in rigs.keys() {

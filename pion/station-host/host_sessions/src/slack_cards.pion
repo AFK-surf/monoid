@@ -93,9 +93,14 @@ fn slack_question_blocks(text : String, card : base_codec::Json, words : host_up
   let ctype = sfield(card, "type")
   if ctype == "options" {
     let given : Array[base_codec::Json] = match base_codec::json_get(card, "options") { Some(Arr(xs)) => xs; _ => [] }
+    let multiple = strue(card, "multiple")
     let ordered : Array[base_codec::Json] = []
-    for o in given { if !strue(o, "recommended") { ordered.push(o) } }
-    for o in given { if strue(o, "recommended") { ordered.push(o) } }
+    if multiple {
+      for o in given { ordered.push(o) }
+    } else {
+      for o in given { if !strue(o, "recommended") { ordered.push(o) } }
+      for o in given { if strue(o, "recommended") { ordered.push(o) } }
+    }
     let labels : Array[String] = []
     let details : Array[String] = []
     let mut long = false
@@ -117,11 +122,15 @@ fn slack_question_blocks(text : String, card : base_codec::Json, words : host_up
       let fields : Array[(String, base_codec::Json)] = [("text", slack_plain(slack_cut(labels[i], SLACK_OPTION_CHARS))), ("value", sj(i.to_string()))]
       if !long && details[i] != "" { fields.push(("description", slack_plain(details[i]))) }
       options.push(base_codec::json_obj(fields))
-      if strue(ordered[i], "recommended") { chosen = i }
+      if !multiple && strue(ordered[i], "recommended") { chosen = i }
     }
-    // (radio buttons take 10 options; a card has 6 at most)
-    let pick : Array[(String, base_codec::Json)] = [("type", sj("radio_buttons")), ("action_id", sj(SLACK_PICK)), ("options", base_codec::json_arr(options))]
-    if chosen >= 0 { pick.push(("initial_option", options[chosen])) }
+    // (radio buttons and checkboxes both take 10 options; a card has 6 at most; checkboxes omit initial_options)
+    let pick : Array[(String, base_codec::Json)] = [
+      ("type", sj(if multiple { "checkboxes" } else { "radio_buttons" })),
+      ("action_id", sj(SLACK_PICK)),
+      ("options", base_codec::json_arr(options)),
+    ]
+    if !multiple && chosen >= 0 { pick.push(("initial_option", options[chosen])) }
     let ls : Array[base_codec::Json] = []
     for l in labels { ls.push(sj(l)) }
     let mut sent = base_codec::json_stringify(base_codec::json_obj([("l", base_codec::json_arr(ls))]))
@@ -258,7 +267,32 @@ fn slack_answer_of(payload : base_codec::Json) -> Option[(String, Bool)] {
     match base_codec::json_get(v, SLACK_FIELD) { Some(f) => return Some((sfield(f, "value").trim(), true)); None => () }
   }
   for v in values {
-    match base_codec::json_get(base_codec::json_get(v, SLACK_PICK).unwrap_or(base_codec::json_null()), "selected_option") {
+    let pick = match base_codec::json_get(v, SLACK_PICK) { Some(p) => p; None => continue }
+    match base_codec::json_get(pick, "selected_options") {
+      Some(Arr(opts)) => {
+        let picked : Array[(Int, String)] = []
+        for opt in opts {
+          let at = match base_codec::parse_int64_str(sfield(opt, "value")) { Some(n) => n.to_int(); None => 2147483647 }
+          let mut label = ""
+          match base_codec::json_get(sent, "l") {
+            Some(Arr(ls)) if at >= 0 && at < ls.length() => match ls[at] { Str(l) => label = l; _ => () }
+            _ => ()
+          }
+          if label == "" {
+            label = sfield(base_codec::json_get(opt, "text").unwrap_or(base_codec::json_null()), "text")
+          }
+          if label != "" { picked.push((at, label)) }
+        }
+        sort_picked_by_index(picked)
+        if picked.length() == 0 { return Some(("", false)) }
+        if picked.length() == 1 { return Some((picked[0].1, false)) }
+        let lines : Array[String] = []
+        for p in picked { lines.push("- " + p.1) }
+        return Some((lines.join("\n"), false))
+      }
+      _ => ()
+    }
+    match base_codec::json_get(pick, "selected_option") {
       Some(Obj(o)) => {
         let option = base_codec::json_obj(o)
         let at = match base_codec::parse_int64_str(sfield(option, "value")) { Some(n) => n.to_int(); None => -1 }
@@ -967,6 +1001,18 @@ fn slack_card_ended_opt(w : Option[World], db : sql_db::Db, data : String, pool 
 
 fn slack_card_ended(w : World, db : sql_db::Db, data : String, pool : WaitPool, answered : SlackAnswered, thread : Int64, n : Int64) -> Unit {
   slack_card_ended_opt(Some(w), db, data, pool, answered, thread, n)
+}
+
+fn sort_picked_by_index(xs : Array[(Int, String)]) -> Unit {
+  for i in 1..<xs.length() {
+    let cur = xs[i]
+    let mut j = i - 1
+    while j >= 0 && xs[j].0 > cur.0 {
+      xs[j + 1] = xs[j]
+      j = j - 1
+    }
+    xs[j + 1] = cur
+  }
 }
 
 // `chat_post(withdraw=ts)` in a platform's thread (post.pion's in still.fail's): the agent's own card there closed.

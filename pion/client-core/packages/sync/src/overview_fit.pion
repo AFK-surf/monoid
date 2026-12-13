@@ -1007,7 +1007,7 @@ fn ClientCore::profiled_overview_shown(self : ClientCore, station : String, raw 
 
 fn keep_overview_fit(db : sql::Sql, station : String, value : base_codec::Json) -> sql::SqlResult[Int] {
   let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  let fit = present::cj_is_obj(present::overview_shown(value, clock, station))
+  let fit = present::overview_fits(value, clock, station)
   db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
     params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })])
 }
@@ -1058,8 +1058,15 @@ fn StationEvents::rewrite_profile_rows(self : StationEvents, db : sql::Sql, valu
   sql::SqlResult::Ok(())
 }
 
+let PATCH_EMPTY_ARR_FIT_FIELDS : Array[String] = [
+  "connects", "processes", "updates", "slackUsers", "slackTeams", "slackApps", "logins", "agentEnv", "mcpServers", "features",
+]
+let PATCH_SKIP_OPT_OBJ_FIT_FIELDS : Array[String] = [
+  "archiving", "permissions", "elevation", "screenService", "copies", "move", "drive", "search", "network", "context", "diagnostics", "disk", "mesh", "autoChats",
+]
+
 /// Strip non-`Overview` metadata keys and (when `prior_fit == true`) already-validated unchanged
-/// `profiles` / `machineLogins` entries before `present::overview_shown` checks `Overview` shape fit.
+/// `profiles` / `machineLogins` and untouched patch fields before `present::overview_fits`.
 fn overview_for_fit_check(
   value : base_codec::Json,
   prior_fit : Bool,
@@ -1129,7 +1136,13 @@ fn overview_for_fit_check(
             out.push(pair)
           }
         } else {
-          out.push(pair)
+          match edited {
+            Some(ed) if prior_fit && !ed.contains(k) && PATCH_EMPTY_ARR_FIT_FIELDS.contains(k) =>
+            if pair.1 is base_codec::Json::Arr(_) { out.push((k, base_codec::json_arr([]))) } else { return value }
+            Some(ed) if prior_fit && ((k == "automaticDecisions" && !ed.contains("automaticDecisions") && !ed.contains("archiving")) || (!ed.contains(k) && PATCH_SKIP_OPT_OBJ_FIT_FIELDS.contains(k))) =>
+            if pair.1 is base_codec::Json::Obj(_) || pair.1 is base_codec::Json::Null { () } else { return value }
+            _ => out.push(pair)
+          }
         }
       }
       base_codec::json_obj(out)
@@ -1174,7 +1187,7 @@ fn edits_touch_any(edits : Map[String, Option[base_codec::Json]], fields : Array
 /// Update `station_fit` (always re-inserting because the station UPDATE trigger invalidates it) and report `(readable, changed)`.
 fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool]) -> sql::SqlResult[(Bool, Bool)] {
   let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  let fit = present::cj_is_obj(present::overview_shown(value, clock, station))
+  let fit = present::overview_fits(value, clock, station)
   match db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
     params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

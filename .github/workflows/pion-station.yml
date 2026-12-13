@@ -179,6 +179,7 @@ on:
       - "station/test/mb-process-jobs.test.ts"
       - "station/test/mb-reader.test.ts"
       - "station/test/mb-reader-*.test.ts"
+      - "station/test/mb-reader-usage-page-fixture.ts"
       - "station/test/mb-recent-chat.test.ts"
       - "station/test/read-tail.test.ts"
       - "station/test/mb-said.test.ts"
@@ -452,6 +453,7 @@ on:
       - "station/test/mb-process-jobs.test.ts"
       - "station/test/mb-reader.test.ts"
       - "station/test/mb-reader-*.test.ts"
+      - "station/test/mb-reader-usage-page-fixture.ts"
       - "station/test/mb-recent-chat.test.ts"
       - "station/test/read-tail.test.ts"
       - "station/test/mb-said.test.ts"
@@ -1384,6 +1386,7 @@ jobs:
 
           if ! DATA2_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader-usage-page.test.ts \
+            station/test/mb-reader-usage-page-compact.test.ts \
             station/test/mb-reader-outflow.test.ts \
             station/test/mb-reader-pages.test.ts \
             station/test/mb-reader-recent-chats.test.ts \

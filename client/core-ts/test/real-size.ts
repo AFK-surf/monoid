@@ -676,10 +676,14 @@ function rowOf(now: number, station: number, i: number, archived = false): J {
           ? { project: "monoid", tags: ["bug"] }
           : i % 40 === 20
             ? { project: pick(["monoid", "invar", "farview", "board", "cue"], Math.floor(i / 40) + station) }
-            : i % 40 === 21
-              ? { project: "" }
-              : {}),
-    ...(i > 20 && i % 40 === 22 ? { tags: [pick(["bug", "feat", "perf", "docs"], Math.floor(i / 40) + station)] } : {}),
+            : !archived && i >= 20 && i % 12 === 10
+              ? { project: "board" }
+              : !archived && i >= 20 && i % 16 === 15
+                ? { project: pick(["invar", "farview", "cue"], Math.floor(i / 16) + station) }
+              : i % 40 === 21
+                ? { project: "" }
+                : {}),
+    ...((i === 77 && station === 0) || (i > 20 && !(i === 62 && station === 0) && i % 40 === 22) ? { tags: [pick(["bug", "feat", "perf", "docs"], Math.floor(i / 40) + station)] } : {}),
   };
   if (archived) row.archived = { at: at + DAY, by: "auto", alone: true };
   // (those whose agent asks a person wait on its card, every other one a vault item's request; the chat's its last)

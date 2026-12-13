@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { digest } from "../../client/core-ts/src/digest.ts";
+import { digest } from "../../shared/digest.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";

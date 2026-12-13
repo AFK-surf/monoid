@@ -113,10 +113,12 @@ fn ClientCore::wire_jobs_kept(self : ClientCore, events : StationEvents) -> Unit
   events.on_searched = fn() -> Unit { self.search_station_changed(st) }
   events.on_jobs_listed = fn() -> Unit {
     if !self.db.is_read_only() {
-      let _ = self.db.run(
-        "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'jobs', NULL, 1) ON CONFLICT (station, list) DO UPDATE SET rev = rev + 1",
-        params=[base_codec::json_str(st)],
-      )
+      let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Int] {
+        self.db.run(
+          "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'jobs', NULL, 1) ON CONFLICT (station, list) DO UPDATE SET rev = rev + 1",
+          params=[base_codec::json_str(st)],
+        )
+      })
     }
     self.job_unheld(st, None)
     self.jobs_link_moved(st)
@@ -255,7 +257,9 @@ fn ClientCore::job_ask(self : ClientCore, st : String, id : String, attempt : In
       StationGot::Answered(status, body) => if status >= 200 && status < 300 {
         // (what it is, held: written as one shown is, `putJob`'s `keepClosed`)
         self.jobs_kept.errors.remove(key)
-        let _ = store::job_put_shown(self.db, self.jobs_kept.count, st, body)
+        let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+          store::job_put_shown(self.db, self.jobs_kept.count, st, body)
+        })
         over()
       } else if status >= 500 && attempt < HISTORY_RETRIES {
         self.job_again(st, id, attempt, stands)

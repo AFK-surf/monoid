@@ -18,11 +18,12 @@ export const countsTable = `CREATE TABLE IF NOT EXISTS chat_counts (
   done INTEGER NOT NULL,
   alert INTEGER NOT NULL,
   waiting INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (station, project, project_null, mine, hidden, watched, unread)
 ) WITHOUT ROWID;`;
 
 const keys = ["station", "project", "project_null", "mine", "hidden", "watched", "unread"];
-const metrics = ["n", "run", "group_run", "asks", "done", "alert", "waiting"];
+const metrics = ["n", "run", "group_run", "asks", "done", "alert", "waiting", "active"];
 const listed = (r: string) => `${r}.archived = 0 AND coalesce(${r}.led, 0) = 0`;
 const bucket = (r: string) => [
   `${r}.station`, `coalesce(${r}.project, '')`, `(${r}.project IS NULL)`, `coalesce(${r}.mine = 1, 0)`,
@@ -31,6 +32,7 @@ const bucket = (r: string) => [
 const values = (r: string) => [
   "1", `(${r}.state IS 'run')`, `(CASE WHEN ${r}.state IS NOT NULL THEN ${r}.state IS 'run' ELSE coalesce(${r}.running, 0) = 1 END)`,
   `coalesce(${r}.asks = 1, 0)`, `(${r}.tone IS 'done')`, `(${r}.tone IS 'alert')`, `coalesce(${r}.waiting = 1, 0)`,
+  `(CASE WHEN ${r}.state IS NOT NULL OR coalesce(${r}.asks, 0) = 1 OR ${r}.pinned_at IS NOT NULL THEN 1 ELSE 0 END)`,
 ];
 const contribution = (r: string) => [`(${listed(r)})`, ...bucket(r), ...values(r).slice(1)].join(", ");
 const changed = `(${contribution("old")}) IS NOT (${contribution("new")})`;
@@ -59,7 +61,7 @@ export const countsTriggers: [string, string][] = [
       BEGIN
         ${add("")}
       END`],
-  ["chat_counts_set", `CREATE TRIGGER chat_counts_set AFTER UPDATE OF station, archived, led, project, mine, hidden, watched, unread, state, running, asks, tone, waiting ON chat
+  ["chat_counts_set", `CREATE TRIGGER chat_counts_set AFTER UPDATE OF station, archived, led, project, mine, hidden, watched, unread, state, running, asks, tone, waiting, pinned_at ON chat
       WHEN (old.made IS NOT new.made OR old.json IS new.json) AND ${changed}
       BEGIN
         ${move("")}
@@ -90,7 +92,7 @@ const matching = (raw: boolean) => {
 // Each side starts at the overlay key. The same row can appear on both sides.
 const point = (kind: "thread" | "session") => {
   const key = "substr(k.value, instr(k.value, char(1)) + 1)";
-  return `SELECT CAST(c.rowid AS TEXT), c.station, c.project, ${values("c").slice(1, 6).join(", ")}, c.last_active
+  return `SELECT CAST(c.rowid AS TEXT), c.station, c.project, ${values("c").slice(1, 6).join(", ")}, c.last_active, ${values("c")[7]}
   FROM json_each(?${kind === "thread" ? 8 : 9}) AS k CROSS JOIN chat AS c INDEXED BY chat_${kind}
   WHERE c.station = substr(k.value, 1, instr(k.value, char(1)) - 1)
     AND c.${kind} = ${kind === "thread" ? `CAST(${key} AS INTEGER)` : key}
@@ -125,11 +127,11 @@ export function listCounts(pion: boolean, groups: boolean, withLatest: boolean):
     return `SELECT b.station, sum(b.n), sum(b.run) > 0, sum(b.run) ${source} GROUP BY b.station`;
   }
   const grouped = `${source} GROUP BY b.station, b.project, b.project_null`;
-  if (!withLatest) return `SELECT b.station, ${project}, sum(b.n), sum(b.${run}), sum(b.asks), sum(b.done), sum(b.alert) ${grouped}`;
-  const cols = `b.station, ${project}, b.n, b.run, b.asks, b.done, ${latest(visible("l"))}, b.alert`;
+  if (!withLatest) return `SELECT b.station, ${project}, sum(b.n), sum(b.${run}), sum(b.asks), sum(b.done), sum(b.alert), sum(b.active) ${grouped}`;
+  const cols = `b.station, ${project}, b.n, b.run, b.asks, b.done, ${latest(visible("l"))}, b.alert, b.active`;
   const projects = `FROM (
     SELECT b.station, b.project, b.project_null, sum(b.n) AS n, sum(b.${run}) AS run,
-      sum(b.asks) AS asks, sum(b.done) AS done, sum(b.alert) AS alert ${grouped}
+      sum(b.asks) AS asks, sum(b.done) AS done, sum(b.alert) AS alert, sum(b.active) AS active ${grouped}
   ) AS b`;
   if (pion) return `SELECT json_group_array(json_array(${cols})) ${projects}`;
   return `SELECT ${cols} ${projects}`;
@@ -168,8 +170,10 @@ export function countRows(all: (q: string, args: SqlValue[]) => SqlRow[], statem
     r[3] = Number(r[3]) - Number(c[3]);
     r[4] = Number(r[4]) - Number(c[5]);
     r[5] = Number(r[5]) - Number(c[6]);
-    r[r.length - 1] = Number(r[r.length - 1]) - Number(c[7]);
-    if (r.length === 8) {
+    const hasLatest = r.length === 9;
+    r[hasLatest ? 7 : 6] = Number(r[hasLatest ? 7 : 6]) - Number(c[7]);
+    r[r.length - 1] = Number(r[r.length - 1]) - Number(c[9]);
+    if (hasLatest) {
       let ids = seek.get(r);
       if (!ids) seek.set(r, (ids = []));
       ids.push(id);

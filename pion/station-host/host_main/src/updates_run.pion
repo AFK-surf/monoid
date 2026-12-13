@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -500,5 +501,5 @@ fn station_note(w : World, data : String, app : String) -> Option[host_upkeep::S
 
 /// The still.fail cloud the station is in (cloud.json's origin), as station_cli reads it.
 fn origin_of(w : World, data : String) -> Option[String] {
-  match fs_read(w, data + "/mesh/cloud.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => station_cli::release_base_of(j); Err(_) => None }; Err(_) => None }
+  match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => station_cli::release_base_of(j); Err(_) => None }; Err(_) => None }
 }

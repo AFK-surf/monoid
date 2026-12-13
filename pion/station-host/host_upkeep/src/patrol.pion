@@ -3,11 +3,13 @@
 // Forewarn still owns the station's runner sweep and WAL. Only rigs need a runner sweep here.
 
 import "base_codec"
+import "host_native"
 import "host_runtime"
 import "sql_db"
 import "station_common"
 import "station_jobs"
 import "station_ops"
+import "station_sys"
 
 /// A whole station's sessions, as the patrol asks them for a room or an idle session's lease.
 pub struct PatrolSessions {
@@ -83,14 +85,444 @@ pub fn PatrolWorld::system(w : World, data : String) -> PatrolWorld {
   }
 }
 
+fn merge_newer_ts(disk_val : Option[Int64], mem_val : Option[Int64]) -> Option[Int64] {
+  match (disk_val, mem_val) {
+    (Some(d), Some(m)) => Some(if d >= m { d } else { m })
+    (Some(d), None) => Some(d)
+    (None, Some(m)) => Some(m)
+    (None, None) => None
+  }
+}
+
+fn due_ts(last : Option[Int64], now : Int64, every : Int64) -> Bool {
+  match last {
+    Some(at) => now - at >= every
+    None => true
+  }
+}
+
+struct UpkeepTimestampFields {
+  mut last_repo_branches_at : Option[Int64]
+  mut last_orphan_rooms_at : Option[Int64]
+}
+
+/// In-memory cache of `upkeep-state.json` periodic timestamps so a transient read/parse failure
+/// or write failure (`ENOSPC`/read-only) never triggers repeated full daily/hourly runs every tick.
+pub struct UpkeepTimestamps {
+  inner : Mutex[UpkeepTimestampFields]
+}
+
+pub fn UpkeepTimestamps::new() -> UpkeepTimestamps {
+  UpkeepTimestamps::{
+    inner: Mutex::new(UpkeepTimestampFields::{
+      last_repo_branches_at: None,
+      last_orphan_rooms_at: None,
+    }),
+  }
+}
+
+fn UpkeepTimestamps::merge(self : UpkeepTimestamps, disk_branches : Option[Int64], disk_orphans : Option[Int64]) -> (Option[Int64], Option[Int64]) {
+  let f = self.inner.lock()
+  f.last_repo_branches_at = merge_newer_ts(disk_branches, f.last_repo_branches_at)
+  f.last_orphan_rooms_at = merge_newer_ts(disk_orphans, f.last_orphan_rooms_at)
+  let out = (f.last_repo_branches_at, f.last_orphan_rooms_at)
+  self.inner.unlock()
+  out
+}
+
+fn UpkeepTimestamps::snapshot(self : UpkeepTimestamps) -> (Option[Int64], Option[Int64]) {
+  let f = self.inner.lock()
+  let out = (f.last_repo_branches_at, f.last_orphan_rooms_at)
+  self.inner.unlock()
+  out
+}
+
+fn UpkeepTimestamps::merge_repo_branches(self : UpkeepTimestamps, disk_branches : Option[Int64]) -> Option[Int64] {
+  let f = self.inner.lock()
+  f.last_repo_branches_at = merge_newer_ts(disk_branches, f.last_repo_branches_at)
+  let out = f.last_repo_branches_at
+  self.inner.unlock()
+  out
+}
+
+fn UpkeepTimestamps::repo_branches(self : UpkeepTimestamps) -> Option[Int64] {
+  let f = self.inner.lock()
+  let out = f.last_repo_branches_at
+  self.inner.unlock()
+  out
+}
+
+fn UpkeepTimestamps::set_repo_branches(self : UpkeepTimestamps, at : Int64) -> Unit {
+  let f = self.inner.lock()
+  f.last_repo_branches_at = merge_newer_ts(Some(at), f.last_repo_branches_at)
+  self.inner.unlock()
+}
+
+fn UpkeepTimestamps::set_orphan_rooms(self : UpkeepTimestamps, at : Int64) -> Unit {
+  let f = self.inner.lock()
+  f.last_orphan_rooms_at = merge_newer_ts(Some(at), f.last_orphan_rooms_at)
+  self.inner.unlock()
+}
+
+struct DedicatedCacheInner {
+  mut last_external_caches_at : Option[Int64]
+  external_no_gain_until : Array[Int64]
+}
+
+/// Shared dedicated-host external cache eviction state serialized across the patrol worker
+/// (`upkeep_round`) and the low-disk relief worker (`relieve_if_low`).
+pub struct DedicatedCacheState {
+  scan_lock : Mutex[Int]
+  inner : Mutex[DedicatedCacheInner]
+}
+
+pub fn DedicatedCacheState::new() -> DedicatedCacheState {
+  DedicatedCacheState::{
+    scan_lock: Mutex::new(0),
+    inner: Mutex::new(DedicatedCacheInner::{
+      last_external_caches_at: None,
+      external_no_gain_until: [0L],
+    }),
+  }
+}
+
+fn DedicatedCacheState::merge_last_external_caches_at(self : DedicatedCacheState, disk_val : Option[Int64]) -> Option[Int64] {
+  let f = self.inner.lock()
+  f.last_external_caches_at = merge_newer_ts(disk_val, f.last_external_caches_at)
+  let out = f.last_external_caches_at
+  self.inner.unlock()
+  out
+}
+
+fn DedicatedCacheState::last_external_caches_at(self : DedicatedCacheState) -> Option[Int64] {
+  let f = self.inner.lock()
+  let out = f.last_external_caches_at
+  self.inner.unlock()
+  out
+}
+
+fn DedicatedCacheState::set_last_external_caches_at(self : DedicatedCacheState, at : Int64) -> Unit {
+  let f = self.inner.lock()
+  f.last_external_caches_at = merge_newer_ts(Some(at), f.last_external_caches_at)
+  self.inner.unlock()
+}
+
+pub fn DedicatedCacheState::no_gain_until(self : DedicatedCacheState) -> Int64 {
+  let f = self.inner.lock()
+  let out = if f.external_no_gain_until.length() > 0 { f.external_no_gain_until[0] } else { 0L }
+  self.inner.unlock()
+  out
+}
+
+/// Optional test hooks for dedicated-host cache eviction; production callers use `DedicatedCacheHooks::system()`.
+pub struct DedicatedCacheHooks {
+  pub fs : Option[station_jobs::FsPort]
+  pub ports : Option[station_jobs::DedicatedCachePorts]
+  pub role : Option[() -> station_ops::MachineRoleResolution]
+  pub max_buckets : Int
+  pub max_units : Int
+}
+
+pub fn DedicatedCacheHooks::system() -> DedicatedCacheHooks {
+  DedicatedCacheHooks::{
+    fs: None,
+    ports: None,
+    role: None,
+    max_buckets: 4,
+    max_units: 64,
+  }
+}
+
+/// Resolves the host machine role (`Personal` vs `Dedicated`), mirroring Node `station/src/ops/disk.ts`
+/// `resolveMachineRole`: explicit `config.json` `"machine"` wins immediately; otherwise on Linux probes
+/// `/data/.monoid/system` via `lstat` (regular non-symlink file), `/proc/cmdline`, and `realpath(data)`.
+fn read_config_sys(data : String) -> base_codec::Json {
+  let path = match station_sys::env_get("STILLFAIL_CONFIG") {
+    Some(p) if p.length() > 0 => p
+    _ => data + "/config.json"
+  }
+  match host_native::station_snapshot(host_native::StationFile::Config, path) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+    Err(_) => base_codec::json_obj([])
+  }
+}
+
+fn resolve_machine_role_with(
+  raw_cfg : base_codec::Json,
+  data : String,
+  read_text : (String) -> Option[String],
+  os_override : Option[String] = None,
+  proc_cmdline_path : String = "/proc/cmdline",
+  monoid_system_path : String = "/data/.monoid/system",
+) -> station_ops::MachineRoleResolution {
+  match base_codec::json_get(raw_cfg, "machine") {
+    Some(base_codec::Json::Str(s)) => {
+      if s == "dedicated" {
+        return station_ops::MachineRoleResolution::{ role: station_ops::MachineRole::Dedicated, source: "config" }
+      }
+      if s == "personal" {
+        return station_ops::MachineRoleResolution::{ role: station_ops::MachineRole::Personal, source: "config" }
+      }
+      return station_ops::MachineRoleResolution::{ role: station_ops::MachineRole::Personal, source: "default" }
+    }
+    Some(base_codec::Json::Null) => ()
+    Some(_) => return station_ops::MachineRoleResolution::{ role: station_ops::MachineRole::Personal, source: "default" }
+    None => ()
+  }
+  let os_name = match os_override {
+    Some(o) => o
+    None => station_sys::os_name()
+  }
+  if os_name != "linux" {
+    return station_ops::MachineRoleResolution::{ role: station_ops::MachineRole::Personal, source: "default" }
+  }
+  let marker_regular_file = match station_sys::lstat_raw(monoid_system_path) {
+    Some(raw) => raw.starts_with("file|")
+    None => false
+  }
+  if !marker_regular_file {
+    return station_ops::MachineRoleResolution::{ role: station_ops::MachineRole::Personal, source: "default" }
+  }
+  let proc_cmdline = read_text(proc_cmdline_path)
+  let real_data = station_sys::realpath(data)
+  station_ops::resolve_machine_role_pure(raw_cfg, true, proc_cmdline, true, real_data)
+}
+
+pub fn resolve_machine_role(
+  w : World,
+  data : String,
+  os_override : Option[String] = None,
+  proc_cmdline_path : String = "/proc/cmdline",
+  monoid_system_path : String = "/data/.monoid/system",
+) -> station_ops::MachineRoleResolution {
+  let raw_cfg = read_config(w, data)
+  // Use `fs_read` rather than `stat`-sized reads because Linux `/proc/cmdline` reports `st_size == 0`.
+  resolve_machine_role_with(
+    raw_cfg,
+    data,
+    fn(p : String) -> Option[String] { match fs_read(w, p) { Ok(text) => Some(text); Err(_) => None } },
+    os_override=os_override,
+    proc_cmdline_path=proc_cmdline_path,
+    monoid_system_path=monoid_system_path,
+  )
+}
+
+fn resolve_machine_role_sys(
+  data : String,
+  os_override : Option[String] = None,
+  proc_cmdline_path : String = "/proc/cmdline",
+  monoid_system_path : String = "/data/.monoid/system",
+) -> station_ops::MachineRoleResolution {
+  let raw_cfg = read_config_sys(data)
+  resolve_machine_role_with(
+    raw_cfg,
+    data,
+    fn(p : String) -> Option[String] { match station_sys::read_file_strict(p) { Ok(b) => Some(b.to_string()); Err(_) => None } },
+    os_override=os_override,
+    proc_cmdline_path=proc_cmdline_path,
+    monoid_system_path=monoid_system_path,
+  )
+}
+
+fn load_patrol_timestamps(
+  data : String,
+  lock : Mutex[Int],
+  st : PatrolState,
+  on_error : (String) -> Unit,
+) -> (Option[Int64], Option[Int64]) {
+  let _ = lock.lock()
+  let fields_res = state_fields_at(data)
+  lock.unlock()
+  match fields_res {
+    Ok(fs) => {
+      let doc = base_codec::json_obj(fs)
+      let disk_branches = station_common::json_int64_field(doc, "lastRepoBranchesAt")
+      let disk_orphans = station_common::json_int64_field(doc, "lastOrphanRoomsAt")
+      let disk_external = station_common::json_int64_field(doc, "lastExternalCachesAt")
+      let _ = st.dedicated.merge_last_external_caches_at(disk_external)
+      st.timestamps.merge(disk_branches, disk_orphans)
+    }
+    Err(e) => {
+      on_error("upkeep: " + e)
+      st.timestamps.snapshot()
+    }
+  }
+}
+
+fn run_orphan_rooms_step(
+  last_orphan_rooms : Option[Int64],
+  now : Int64,
+  lock : Mutex[Int],
+  timestamps : UpkeepTimestamps,
+  save : (String, base_codec::Json) -> Result[Unit, String],
+  on_error : (String) -> Unit,
+  prune : () -> Result[Unit, String],
+) -> Result[Unit, String] {
+  if !due_ts(last_orphan_rooms, now, station_jobs::ORPHAN_ROOM_EVERY_MS) { return Ok(()) }
+  timestamps.set_orphan_rooms(now)
+  let _ = lock.lock()
+  let saved = save("lastOrphanRoomsAt", base_codec::json_int64(now))
+  lock.unlock()
+  match saved {
+    Ok(_) => ()
+    Err(e) => on_error("upkeep: orphan session rooms state not saved: " + e)
+  }
+  prune()
+}
+
+fn run_dedicated_caches_if_due(
+  w : World,
+  t : host_runtime::CancelToken,
+  data : String,
+  p : Patrol,
+  lock : Mutex[Int],
+  dedicated : DedicatedCacheState,
+  tier : String,
+  now : Int64,
+  every_ms : Int64,
+  hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
+) -> Result[Unit, String] {
+  let is_dedicated = fn() -> Bool {
+    let res = match hooks.role {
+      Some(f) => f()
+      None => resolve_machine_role(w, data)
+    }
+    res.role is station_ops::MachineRole::Dedicated
+  }
+  run_dedicated_caches_core(
+    t,
+    data,
+    p.error,
+    lock,
+    dedicated,
+    tier,
+    now,
+    every_ms,
+    is_dedicated,
+    fn(k : String, v : base_codec::Json) -> Result[Unit, String] { save_field(w, data, k, v) },
+    hooks=hooks,
+  )
+}
+
+fn run_dedicated_caches_core(
+  t : host_runtime::CancelToken,
+  data : String,
+  on_error : (String) -> Unit,
+  lock : Mutex[Int],
+  dedicated : DedicatedCacheState,
+  tier : String,
+  now : Int64,
+  every_ms : Int64,
+  is_dedicated : () -> Bool,
+  save : (String, base_codec::Json) -> Result[Unit, String],
+  hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
+) -> Result[Unit, String] {
+  if host_runtime::cancelled(t) { return Ok(()) }
+  if !is_dedicated() {
+    return Ok(())
+  }
+  let _ = dedicated.scan_lock.lock()
+  let result = run_dedicated_caches_locked(t, data, on_error, lock, dedicated, tier, now, every_ms, is_dedicated, save, hooks)
+  dedicated.scan_lock.unlock()
+  result
+}
+
+fn run_dedicated_caches_locked(
+  t : host_runtime::CancelToken,
+  data : String,
+  on_error : (String) -> Unit,
+  lock : Mutex[Int],
+  dedicated : DedicatedCacheState,
+  tier : String,
+  now : Int64,
+  every_ms : Int64,
+  is_dedicated : () -> Bool,
+  save : (String, base_codec::Json) -> Result[Unit, String],
+  hooks : DedicatedCacheHooks,
+) -> Result[Unit, String] {
+  if host_runtime::cancelled(t) || !is_dedicated() {
+    return Ok(())
+  }
+  let _ = lock.lock()
+  let fields_res = state_fields_at(data)
+  lock.unlock()
+  let last_at = match fields_res {
+    Ok(fs) => {
+      let disk_at = station_common::json_int64_field(base_codec::json_obj(fs), "lastExternalCachesAt")
+      dedicated.merge_last_external_caches_at(disk_at)
+    }
+    Err(e) => {
+      on_error("upkeep: " + e)
+      dedicated.last_external_caches_at()
+    }
+  }
+  if !due_ts(last_at, now, every_ms) {
+    return Ok(())
+  }
+  // Update in-memory timestamp before scanning/persisting so write failures never cause a re-run loop.
+  dedicated.set_last_external_caches_at(now)
+  let no_gain : Array[Int64] = [dedicated.no_gain_until()]
+  let fs = match hooks.fs {
+    Some(f) => f
+    None => station_jobs::sys_fs()
+  }
+  let ports = match hooks.ports {
+    Some(pt) => pt
+    None => station_jobs::sys_dedicated_cache_ports()
+  }
+  let max_b = if hooks.max_buckets > 0 { hooks.max_buckets } else { 4 }
+  let max_u = if hooks.max_units > 0 { hooks.max_units } else { 64 }
+  match station_jobs::begin_dedicated_mbc_cursor(fs, data, true, tier, now, no_gain, ports) {
+    Some(cur) => {
+      while true {
+        if host_runtime::cancelled(t) || !is_dedicated() {
+          break
+        }
+        match station_jobs::step_dedicated_mbc_cursor(fs, data, cur, no_gain, max_buckets=max_b, max_units=max_u) {
+          Some(_) => break
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  let f = dedicated.inner.lock()
+  if f.external_no_gain_until.length() > 0 && no_gain.length() > 0 {
+    f.external_no_gain_until[0] = no_gain[0]
+  }
+  dedicated.inner.unlock()
+  if !host_runtime::cancelled(t) {
+    let _ = lock.lock()
+    let saved = save("lastExternalCachesAt", base_codec::json_int64(now))
+    lock.unlock()
+    match saved {
+      Ok(_) => ()
+      Err(e) => on_error("upkeep: dedicated host caches state not saved: " + e)
+    }
+  }
+  Ok(())
+}
+
 pub struct PatrolState {
   mut next : Int64
   repo_packs : RepoPackState
   pass : PassGate
+  dedicated : DedicatedCacheState
+  timestamps : UpkeepTimestamps
 }
 
-pub fn PatrolState::new(started : Int64, pass : PassGate = PassGate::new()) -> PatrolState {
-  PatrolState::{ next: started + station_jobs::UPKEEP_FIRST_MS, repo_packs: RepoPackState::new(), pass }
+pub fn PatrolState::new(
+  started : Int64,
+  pass : PassGate = PassGate::new(),
+  dedicated : Option[DedicatedCacheState] = None,
+) -> PatrolState {
+  PatrolState::{
+    next: started + station_jobs::UPKEEP_FIRST_MS,
+    repo_packs: RepoPackState::new(),
+    pass,
+    dedicated: match dedicated { Some(d) => d; None => DedicatedCacheState::new() },
+    timestamps: UpkeepTimestamps::new(),
+  }
 }
 
 pub fn patrol_tick(
@@ -102,9 +534,10 @@ pub fn patrol_tick(
   lock : Mutex[Int],
   st : PatrolState,
   world : PatrolWorld,
+  dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
 ) -> Unit {
   if host_runtime::cancelled(t) || (world.mono_now)() < st.next { return }
-  upkeep_round(w, t, db, data, p, lock, st, world)
+  upkeep_round(w, t, db, data, p, lock, st, world, dedicated_hooks=dedicated_hooks)
   st.next = (world.mono_now)() + station_jobs::UPKEEP_EVERY_MS
 }
 
@@ -118,6 +551,8 @@ pub fn relieve_if_low(
   lock : Mutex[Int],
   world : PatrolWorld,
   clones_active : () -> Bool = fn() -> Bool { false },
+  dedicated : Option[DedicatedCacheState] = None,
+  dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
 ) -> Int64 {
   let (free, total) = match (world.disk)() {
     Some(d) => d
@@ -129,7 +564,16 @@ pub fn relieve_if_low(
   if tier is Ok { return delay }
   let low = station_ops::disk_low(total)
   let now = (world.now)()
-  renewables(w, t, data, now)
+  let tier_str = match tier {
+    Low => "low"
+    Soft => "soft"
+    Ok => "ok"
+  }
+  let ded_state = match dedicated {
+    Some(d) => d
+    None => DedicatedCacheState::new()
+  }
+  renewables(w, t, data, p, lock, ded_state, tier_str, now, dedicated_hooks=dedicated_hooks)
   if host_runtime::cancelled(t) { return delay }
   let done = ReliefDone::new()
   (p.remote)(RemoteMaintenance::Relieve(now, total, free < low, done))
@@ -158,30 +602,24 @@ pub fn relieve_if_low(
 }
 
 // storage.ts `renewables`: what is made again when asked for, let go of sooner.
-fn renewables(w : World, t : host_runtime::CancelToken, data : String, now : Int64) -> Unit {
+fn renewables(
+  w : World,
+  t : host_runtime::CancelToken,
+  data : String,
+  p : Patrol,
+  lock : Mutex[Int],
+  dedicated : DedicatedCacheState,
+  tier : String,
+  now : Int64,
+  dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
+) -> Unit {
   cap_thumbs(data, station_jobs::THUMBS_CAP / 4L)
   remove_stale_entries(w, t, data, data + "/node", ".part-", station_jobs::HOUR_MS, now)
   keep_newest_files(w, data, "config.json.bak-", station_jobs::CONFIG_BACKUPS_KEPT)
   clean_orphan_marks(w, data + "/transcript-marks")
-}
-
-fn upkeep_state(w : World, data : String, lock : Mutex[Int], p : Patrol) -> base_codec::Json {
-  let _ = lock.lock()
-  let fields = state_fields(w, data)
-  lock.unlock()
-  match fields {
-    Ok(fs) => base_codec::json_obj(fs)
-    Err(e) => {
-      (p.error)("upkeep: " + e)
-      base_codec::json_obj([])
-    }
-  }
-}
-
-fn due(state : base_codec::Json, key : String, now : Int64, every : Int64) -> Bool {
-  match station_common::json_int64_field(state, key) {
-    Some(at) => now - at >= every
-    None => true
+  match run_dedicated_caches_if_due(w, t, data, p, lock, dedicated, tier, now, station_jobs::EXTERNAL_CACHES_PRESSURE_MS, hooks=dedicated_hooks) {
+    Err(e) => (p.error)("upkeep: dedicated host caches not held to its bound: " + e)
+    Ok(_) => ()
   }
 }
 
@@ -210,10 +648,11 @@ fn upkeep_round(
   lock : Mutex[Int],
   st : PatrolState,
   world : PatrolWorld,
+  dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
 ) -> Unit {
   let now = (world.now)()
-  let state = upkeep_state(w, data, lock, p)
-  let daily = due(state, "lastRepoBranchesAt", now, station_jobs::REPO_BRANCHES_EVERY_MS)
+  let (last_repo_branches, last_orphan_rooms) = load_patrol_timestamps(data, lock, st, p.error)
+  let daily = due_ts(last_repo_branches, now, station_jobs::REPO_BRANCHES_EVERY_MS)
   let steps : Array[(String, () -> Result[Unit, String])] = [
     ("station log", fn() -> Result[Unit, String] { rotate_log(data + "/stillfail.log", station_jobs::STATION_LOG_CAP) }),
     ("update log", fn() -> Result[Unit, String] { if stat(data + "/run").kind != 1 { return Ok(()) }; rotate_log(data + "/run/update.log", station_jobs::UPDATE_LOG_CAP) }),
@@ -237,23 +676,34 @@ fn upkeep_round(
       Ok(())
     }),
     // (node parts, config backups, transcript marks, board files, repo worktrees, daily repo branches, repo bundles)
-    ("files", fn() -> Result[Unit, String] { let _ = run_upkeep_pass(w, t, data, now, lock, st.pass)?; Ok(()) }),
+    ("files", fn() -> Result[Unit, String] {
+      let _ = run_upkeep_pass(w, t, data, now, lock, st.pass, timestamps=Some(st.timestamps), on_error=Some(p.error))?
+      Ok(())
+    }),
     ("orphan session rooms", fn() -> Result[Unit, String] {
       let sessions = match p.sessions {
         Some(ss) => ss
         None => return Ok(())
       }
-      if !due(state, "lastOrphanRoomsAt", now, station_jobs::ORPHAN_ROOM_EVERY_MS) { return Ok(()) }
-      let _ = lock.lock()
-      let saved = save_field(w, data, "lastOrphanRoomsAt", base_codec::json_int64(now))
-      lock.unlock()
-      saved?
-      let _ = prune_orphan_rooms_now(w, t, db, data, now, sessions.orphan_lease)?
-      Ok(())
+      run_orphan_rooms_step(
+        last_orphan_rooms,
+        now,
+        lock,
+        st.timestamps,
+        fn(k : String, v : base_codec::Json) -> Result[Unit, String] { save_field(w, data, k, v) },
+        p.error,
+        fn() -> Result[Unit, String] {
+          let _ = prune_orphan_rooms_now(w, t, db, data, now, sessions.orphan_lease)?
+          Ok(())
+        },
+      )
     }),
     ("repo packs", fn() -> Result[Unit, String] {
       let _ = run_repo_packs_upkeep(w, t, st.repo_packs, data, now, daily, lock, p.error, clones_active=fn() -> Bool { st.pass.clones.load() > 0 })
       Ok(())
+    }),
+    ("dedicated host caches", fn() -> Result[Unit, String] {
+      run_dedicated_caches_if_due(w, t, data, p, lock, st.dedicated, "ok", now, station_jobs::EXTERNAL_CACHES_EVERY_MS, hooks=dedicated_hooks)
     }),
   ]
   for step in steps {

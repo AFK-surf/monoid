@@ -1130,41 +1130,84 @@ pub fn slack_said_range(
   max_at : Option[Double],
 ) -> sql::SqlResult[Array[SlackSaid]] {
   let out : Array[SlackSaid] = []
-  let mut suffix = " FROM slack_said WHERE station = ? AND session = ?"
+  let mut where_main = ""
   let params : Array[base_codec::Json] = [ss_str(st), ss_str(session)]
   let mut filtered = false
+  let mut need_neg_tail = false
+  let mut need_high_tail = false
   match min_at {
     Some(lo) => {
-      suffix = suffix + " AND at >= ?"
+      where_main = where_main + " AND at >= ?"
       params.push(ss_at(lo))
       filtered = true
+      if lo > 0.0 {
+        need_neg_tail = true
+      }
     }
     None => ()
   }
   match max_at {
     Some(hi) => {
-      suffix = suffix + " AND at < ?"
+      where_main = where_main + " AND at < ?"
       params.push(ss_at(hi))
       filtered = true
+      if hi < 10000000000000.0 {
+        need_high_tail = true
+      }
     }
     None => ()
   }
   match own {
     Some(o) => {
-      suffix = suffix + " AND dest != ?"
+      where_main = where_main + " AND dest != ?"
       params.push(ss_str(o))
       filtered = true
     }
     None => ()
   }
-  if !filtered {
-    suffix = suffix + " ORDER BY i, k"
+  let build_query = fn(base : String) -> String {
+    let mut q = base + where_main
+    if need_neg_tail {
+      q = q + " UNION ALL " + base + " AND at < 0"
+      if own is Some(_) {
+        q = q + " AND dest != ?"
+      }
+    }
+    if need_high_tail {
+      q = q + " UNION ALL " + base + " AND at >= ?"
+      if own is Some(_) {
+        q = q + " AND dest != ?"
+      }
+    }
+    if !filtered {
+      q = q + " ORDER BY i, k"
+    }
+    q
   }
-  let (rows, has_bot) = match db.all("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity, bot" + suffix, params=params) {
+  if need_neg_tail {
+    params.push(ss_str(st))
+    params.push(ss_str(session))
+    match own {
+      Some(o) => params.push(ss_str(o))
+      None => ()
+    }
+  }
+  if need_high_tail {
+    params.push(ss_str(st))
+    params.push(ss_str(session))
+    params.push(ss_at(10000000000000.0))
+    match own {
+      Some(o) => params.push(ss_str(o))
+      None => ()
+    }
+  }
+  let with_bot = "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity, bot FROM slack_said WHERE station = ? AND session = ?"
+  let without_bot = "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?"
+  let (rows, has_bot) = match db.all(build_query(with_bot), params=params) {
     sql::SqlResult::Ok(rows) => (rows, true)
     sql::SqlResult::Err(e) =>
     if e.message.contains("no such column") {
-      match db.all("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity" + suffix, params=params) {
+      match db.all(build_query(without_bot), params=params) {
         sql::SqlResult::Ok(rows) => (rows, false)
         sql::SqlResult::Err(e2) => return sql::SqlResult::Err(e2)
       }

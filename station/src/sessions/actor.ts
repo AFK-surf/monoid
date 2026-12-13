@@ -193,8 +193,9 @@ export type SessionDeps = {
   /// `{ retry, credit: true }` when a billed-per-use key should wait and retry before failing over,
   /// or `{ paused: "session_cap", ... }` when only capped accounts remain.
   spend(key: string, ranOn: string | null, model?: string | null, message?: string, reason?: string, tried?: readonly string[]): [string, string] | { paused: "session_cap"; profile: string; profileId: string; active: number; cap: number } | { retry: number; credit: true } | null;
-  /// A turn completed on session `key`: clears transient credit-failure strikes on its profile.
-  turnSucceeded?(key: string): void;
+  /// A turn completed on session `key`, its process on `profile` running `model` (null: the profile's default), begun
+  /// at `startedAt`: clears what it says is over of that account's limits.
+  turnSucceeded?(key: string, profile?: string, model?: string | null, startedAt?: number): void;
   /// When session `key`'s profile, its allowance run out, is expected to run again (absent: in an hour).
   refillsAt?(key: string): number;
   /// A runtime failed to sign in on `profile`: it is checked again (the pool passes over one whose login is over);
@@ -889,6 +890,10 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
   return personTag(by) === "" ? "" : by.toLowerCase();
 }
 
+/// The runtimes that mount each third-party server apart from `stillfail` (`/mcp/core`): one budget, `stillfail`'s, no
+/// longer pushes a server's tools behind `station_tool` (Pion `turns.pion` `mounts_apart`).
+export const MOUNTS_APART: ReadonlySet<string> = new Set(["claude", "pi", "agy"]);
+
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
 export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
@@ -929,8 +934,8 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,
     mcpUrl: deps.mcpUrl(),
-    // (Claude Code and Pi mount each third-party server apart from `stillfail`: claude.ts `mcpMounts`)
-    ...((runtimeKind(row.runtime) === "claude" || runtimeKind(row.runtime) === "pi") && deps.mcpServersFor !== undefined
+    // (Claude Code, Pi and Antigravity CLI mount each third-party server apart from `stillfail`: claude.ts `mcpMounts`)
+    ...(MOUNTS_APART.has(runtimeKind(row.runtime) ?? "") && deps.mcpServersFor !== undefined
       ? { mcpServers: await Promise.resolve(deps.mcpServersFor(row.key)).catch(() => []) }
       : {}),
     route: row.key,

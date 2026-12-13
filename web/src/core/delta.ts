@@ -1,6 +1,6 @@
 // A topic's deltas applied: the pages' (client.ts) and the desktop app's main process's.
 
-import { type AnyOp, applyKeyed } from "../../../client/core-ts/src/collections.ts";
+import { type AnyOp, applyKeyed } from "../../../client/delta-apply.ts";
 
 type Path = (string | number)[];
 

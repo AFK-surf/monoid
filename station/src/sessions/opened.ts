@@ -1,5 +1,5 @@
 import { profileNamed } from "./config.ts";
-import { modelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import { modelSpeed } from "../../../shared/model-speed.ts";
 // Chats an agent opens for another (chat_create): a new session in a still.fail chat of its own, on this station or on
 // another of the workspace (`session.create` there, its files and first message after it as session_send sends them).
 // The chat begins with the opener's message, headed as its opening; its starter is the person who started the opener's
@@ -28,7 +28,7 @@ import { USED_WITHIN_MS, askWhich, candidates, choose } from "./model-choice.ts"
 import { sameModel } from "./config.ts";
 import { contextAsked } from "./context-cap.ts";
 import { type Preset, type PresetCopy, type PresetModel, type Presets, presetCopyInput } from "./presets.ts";
-import { presetProjectsOf } from "../../../client/core-ts/src/preset-records.ts";
+import { presetProjectsOf } from "../../../shared/preset-records.ts";
 import { STATION_AUTHOR } from "../store/rows.ts";
 import { markNotice } from "./chat.ts";
 

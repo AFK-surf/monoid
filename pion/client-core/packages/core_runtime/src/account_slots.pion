@@ -197,7 +197,7 @@ fn slot_of(sess : RuntimeSession, sub : String) -> Option[RuntimeSession] {
 /// Whether more than one account is (or is to be) running here: what is asked goes to its owner's slot.
 fn slots_multi(sess : RuntimeSession) -> Bool {
   let dev = slot_dev(sess)
-  dev.slots.others.length() > 0 || dev.slots.deferred.length() > 0 || dev.slots.opening.keys().length() > 0
+  dev.slots.others.length() > 0 || dev.slots.deferred.length() > 0 || dev.slots.opening.length() > 0
 }
 
 /// The core holding account `sub`'s own reads (its pending `/v1/me`, its sign-in's): its slot's, else the primary's.

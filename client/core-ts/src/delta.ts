@@ -1,10 +1,10 @@
 // What changed between two values of a topic, as a few ops, so a long transcript that grew by one message
 // goes out as one `append`. Objects are compared key by key (in the order serde_json keeps them: sorted), an array
 // that only grew is an `append`, one of the same length is compared item by item, anything else is `set` whole.
+import { type Op, type Segment } from "../../delta-apply.ts";
 import { compareKeys, equal, isObject } from "./util.ts";
 
-export type Segment = string | number;
-export type Op = { path: Segment[]; set: unknown } | { path: Segment[]; append: unknown[] } | { path: Segment[]; remove: true };
+export type { Op, Segment };
 
 /// The ops that turn `old` into `next`; empty when they are equal.
 export function diff(old: unknown, next: unknown): Op[] {

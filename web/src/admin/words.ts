@@ -1,7 +1,7 @@
 // The console's words: only those it says (the build finds them in what it bundles, web/admin-build.ts), each
 // language's a file of its own with what that language lacks said as the catalog falls back (Japanese and Korean to
 // English, then Chinese; the others to Chinese), so a page loads one: the language it is in. Given to the pages' one
-// table (@stillfail/ui/i18n.ts), which the core's views the console runs say theirs from too (core-i18n.ts).
+// table (@stillfail/ui/i18n.ts), shared by the pages and their views.
 import { addWords, type Lang } from "@stillfail/ui/i18n.ts";
 
 const LOAD: Record<Lang, () => Promise<{ default: Record<string, string | { one?: string; other: string }> }>> = {

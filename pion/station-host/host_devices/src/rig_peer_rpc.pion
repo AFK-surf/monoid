@@ -1,6 +1,7 @@
 // Thin adapter over `station_rig::Rig` (`RigGrants` + `CommandLog`) for formal `stillfail/station/2`
 // `rig.*` Peer RPCs (`rig.{describe,grant,revoke,release,settings,device,proof,log,added}`) and
 // session-grant authorization with `touch` renewal on the serial `DevicesActor` thread.
+import "host_native"
 import "base_codec"
 import "form"
 import "host_runtime"
@@ -261,7 +262,7 @@ fn find_rig_for_workspace(rigs : Map[String, RigState], workspace : String) -> O
 }
 
 fn read_rig_owner_meta(cloud_path : String, workspace : String) -> Option[station_rig::RigOwnerMeta] {
-  let raw = match read_optional_file_strict(cloud_path) {
+  let raw = match host_native::optional_station_text(host_native::StationFile::Cloud, cloud_path) {
     Ok(Some(s)) => s
     _ => return None
   }

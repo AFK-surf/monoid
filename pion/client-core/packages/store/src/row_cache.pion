@@ -15,7 +15,7 @@ let CACHE_WORKSPACE_ONE : String = "workspace_one"
 let CACHE_WORKSPACE_ONE_ABSENT : String = "workspace_one_absent"
 let CACHE_WORKSPACE_PREF : String = "workspace_pref_row"
 
-fn row_cache_trusted(db : sql::Sql) -> Bool {
+pub fn row_cache_trusted(db : sql::Sql) -> Bool {
   db.verified_tables.contains("station_fit") && !db.is_read_only()
 }
 

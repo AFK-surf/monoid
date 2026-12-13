@@ -13,7 +13,7 @@ import { readFile } from "node:fs/promises";
 import {
   type AddBody, type DeviceBody, type Device, type GrantBody, type JoinBody, type RevokeBody, type SettingsBody, type Signed, type Kind, TIMEOUT_MAX, signedBytes, wellFormed,
   FULL_FOR, type FullBody,
-} from "../../../client/core-ts/src/rig-form.ts";
+} from "../../../shared/rig-form.ts";
 import { type Entry, activePersonKeys, entryHash, personChain, personFold, signatureOk } from "../../../shared/lock.ts";
 import { preservesRevocations } from "../../../shared/revocations.ts";
 import { PrivateFile } from "../ops/files.ts";

@@ -370,6 +370,19 @@ test "chat_body_shape encodes MdPiece.kind for single-block slices and allows no
     }
   }
   if !(mid_shapes.length() == 8) { panic("assert_eq failed: expected 8 distinct middle shapes, got \{mid_shapes.length()}") }
+  // Sliced Quote (kind=2) and sliced List (kind=3) must not collide in the reuse pool,
+  // while continuation Quote slices share one pool bucket.
+  let q_s0 = sf::MdPiece::{ from: 0, upto: 1, rows: Some((0, 3)), table: false, last: false, kind: 2 }
+  let q_s1 = sf::MdPiece::{ from: 0, upto: 1, rows: Some((3, 6)), table: false, last: false, kind: 2 }
+  let q_s2 = sf::MdPiece::{ from: 0, upto: 1, rows: Some((6, 9)), table: false, last: true, kind: 2 }
+  let l_s1 = sf::MdPiece::{ from: 0, upto: 1, rows: Some((3, 6)), table: false, last: false, kind: 3 }
+  let sh_q0 = chat_body_shape(here, r0, Some(q_s0))
+  let sh_q1 = chat_body_shape(here, r0, Some(q_s1))
+  let sh_q2 = chat_body_shape(here, r0, Some(q_s2))
+  let sh_l1 = chat_body_shape(here, r0, Some(l_s1))
+  if !(sh_q0 is Some(_) && sh_q1 is Some(_) && sh_l1 is Some(_) && sh_q1 != sh_l1 && sh_q1 == sh_q2 && sh_q0 != sh_q1) {
+    panic("sliced quote/list pool shapes collided or split unexpectedly")
+  }
   // Multi-slice agent message with unplaced attachment: only the last slice holds the files
   let m_att = sfbase::message_of(rpc_mixed_message(2, true, false))
   let r_att = ChatBodyRow::new(sfbase::Entry::Said(m_att), .Apart)

@@ -138,7 +138,7 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
   let mut no_profile = stations.length() > 0
   // (the platforms each station up offers a new connect on, by its address: those whose overview is read alone, offering
   // other than Slack's and Feishu's; of its kept part's `platforms`, else of the overview itself)
-  let platforms : Array[(String, base_codec::Json)] = []
+  let platforms = ObjBuilder::new()
   for s in stations {
     match s.overview {
       // (`profiled`: none known of one that is not an object)
@@ -180,7 +180,7 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
           _ => false
         }
         if !plain {
-          base_codec::json_obj_set(platforms, s.station, offered)
+          platforms.set(s.station, offered)
         }
         for connect in cj_arr(o, "connects") {
           match cv_connect_shown(connect, me_email, member_index, mine, c.lang) {
@@ -201,7 +201,7 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
     ("wait", cv_wait_note(waiting, failing, items.length() == 0, c.lang)),
     ("slackApps", base_codec::json_arr(apps)),
     ("noProfile", base_codec::json_bool(no_profile)),
-    ("stationPlatforms", base_codec::json_obj(platforms)),
+    ("stationPlatforms", platforms.build()),
   ])
   match conform_ty(SchTy::Named("ConnectsView"), present_times(value, c)) {
     Some(v) => v

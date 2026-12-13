@@ -398,9 +398,11 @@ fn cap_check_and_enqueue(
     let id = text_column(row, "runtime_session_id")
     if id != "" && ran_on(db, key, id, "") != prof_id { return Some(prof_id) }
     let ws = optional(text_column(row, "ws")).unwrap_or(home.unwrap_or(""))
-    let health = candidate_health_at(db, prof_id, Some(owner), now_ms, account_key=account)
     let model = optional(text_column(row, "model"))
-    let quota = station_drivers::quota_for_model(health.quota, if model.is_some() { model } else { prof.model })
+    let eff_model = if model.is_some() { model } else { prof.model }
+    let is_agy = rt == "agy" || (match profile_entry_of(cfg, prof_id) { Some(e) => entry_runs_agy(e); None => false })
+    let health = candidate_health_at(db, prof_id, Some(owner), now_ms, account_key=account, agy=is_agy, model=eff_model)
+    let quota = station_drivers::quota_for_model(health.quota, eff_model)
     let current = station_drivers::ProfileHealth::{ ..health, quota }
     if station_drivers::profile_usable(current, now_ms) && !station_drivers::quota_unavailable(current) && station_drivers::profile_serves_model(live_catalog(db, prof), model) && sched_route_policy(db, ws) is Ok(None) {
       if let Some(next) = cap_alternative(w_opt, db, owner, cfg, home, row, rt, prof_id, now_ms, new_chat=true) {

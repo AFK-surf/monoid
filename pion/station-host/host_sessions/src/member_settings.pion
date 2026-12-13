@@ -63,7 +63,7 @@ fn fields_drop(fields : Array[(String,base_codec::Json)], key : String) -> Unit 
   for kv in kept { fields.push(kv) }
 }
 
-// An object of config.json's to change (`{...raw.x}`): its fields, none where it is not an object.
+// An object of config.json's to change (`{..raw.x}`): its fields, none where it is not an object.
 fn fields_of(j : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
   let out : Array[(String,base_codec::Json)] = []
   match j { Some(Obj(f)) => { for kv in f { out.push(kv) } }; _ => () }
@@ -83,6 +83,7 @@ fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool 
   match (ask.method,path) {
     ("GET","/workspace-settings") | ("PUT","/workspace-settings") => SettingsAnswered(workspace_settings(self.db,self.events,a))
     ("GET","/progress") | ("PUT","/progress") => SettingsAnswered(progress_prefs(self.db,self.events,a))
+    ("GET","/inbox-state") | ("PUT","/inbox-state") => SettingsAnswered(inbox_state_route(self.db,self.events,a,owner.wall_ms(w)))
     ("PUT","/network/settings") => SettingsAnswered(network_settings(w,owner,self.plane,a))
     ("PUT","/agent-env") => SettingsAnswered(agent_env_put(w,owner,a))
     ("PUT","/context/settings") => SettingsAnswered(context_settings(w,owner,a))

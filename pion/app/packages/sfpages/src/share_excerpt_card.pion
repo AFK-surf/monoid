@@ -104,6 +104,7 @@ pub fn excerpt_share_reset() -> Unit {
   excerpt_resolvers.clear()
   excerpt_resolver_seq.v = 0
   context_menu_window.set(Option::None)
+  context_menu_window.dispose()
 }
 
 // ── product branding helpers ───────────────────────────────────────────────

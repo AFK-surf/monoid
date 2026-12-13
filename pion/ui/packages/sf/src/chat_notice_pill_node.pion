@@ -173,7 +173,7 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
   let detailed = match detailed { Some(v) => v, None => fn() { false } }
   let detail = match detail { Some(v) => v, None => fn(_) { } }
 
-  let ink = fn() -> ui::Color { if failed() { ui::Color::Danger } else { .Fg } }
+  let ink = fn() -> ui::Color { if failed() { ui::Color::Danger } else if comma_look() { .Muted } else { .Fg } }
   // (saying whether it is open: pressed, it stays where it was pressed as it opens or closes, the framework's
   // press_stays)
   action_box_node(loc=loc, parent, label, expanded=open, fn(_) { press() }, fn(p) {
@@ -191,7 +191,7 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
     p.clips(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
     if comma_look_set.untracked() {
       p.edge(.By(fn() {
-        if comma_look() {
+        if comma_look() && open() {
           let t = theme().p
           (1.0, if failed() { alpha(t.red, 0.28) } else { t.line })
         } else {
@@ -280,9 +280,13 @@ pub fn notice_end_action_node(parent : view::View, action : () -> String, failed
         .words_runs(.By(fn() { [text::span(action(), underline=!busy())] }), loc="src/controls/chat_notice_pill_node.pion@ui")
         .words_look(.By(fn() {
           let look = notice_pill_act_of(failed(), busy())
+          let look = if !failed() && comma_look() { look.then(ui::text_style(color=.Muted)) } else { look }
           ui::style_words(if wrap { look.then(ui::text_style(wrap=true)) } else { look })
         }), loc="src/controls/chat_notice_pill_node.pion@ui")
-        .ink(.By(fn() { ui::style_ink(notice_pill_act_of(failed(), busy() || (feedback && b.pressed()))) }), loc="src/controls/chat_notice_pill_node.pion@ui")
+        .ink(.By(fn() {
+          let st = notice_pill_act_of(failed(), busy() || (feedback && b.pressed()))
+          ui::style_ink(if !failed() && comma_look() { st.then(ui::text_style(color=.Muted)) } else { st })
+        }), loc="src/controls/chat_notice_pill_node.pion@ui")
         |> ignore
       }, loc="src/controls/chat_notice_pill_node.pion@ui")
       |> ignore

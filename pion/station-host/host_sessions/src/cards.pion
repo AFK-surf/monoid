@@ -325,6 +325,7 @@ fn closed_card_in_db(
 // otherwise `label` decides and returns the card's own label.
 pub fn match_close_card_option(card : base_codec::Json, option : String, option_id : Option[String]) -> Option[(String, Option[String])] {
   if field(card, "type") != "options" { return None }
+  if base_codec::json_get(card, "multiple") is Some(Bool(true)) { return None }
   let opts = match base_codec::json_get(card, "options") { Some(Arr(xs)) => xs; _ => return None }
   let closers : Array[(String, Option[String])] = []
   let mut any_id = false

@@ -328,7 +328,7 @@ fn overview_checks_stamp(db : sql_db::Db) -> String {
 
 // A replacement can keep both id and at. Keep the three text fields framed as JSON
 // in this scope's stamp, including the exact policy and the displayed change.
-fn overview_decisions_stamp(db : sql_db::Db, key : Option[String], config : String) -> String {
+fn overview_decisions_stamp_with(db : sql_db::Db, key : Option[String], checks : String, config : String) -> String {
   let policy = match dec_latest_policy(db, key) {
     Ok(Some(r)) => {
       let fields = base_codec::json_arr([sql_db::row_val(r, "policy"), sql_db::row_val(r, "author"), sql_db::row_val(r, "summary")])
@@ -336,19 +336,24 @@ fn overview_decisions_stamp(db : sql_db::Db, key : Option[String], config : Stri
     }
     _ => "0:0:0"
   }
-  overview_checks_stamp(db) + "|" + policy + "|" + config
+  checks + "|" + policy + "|" + config
 }
 
-// The config signature and the unscoped list of decision models are common to
-// managers in this publication. A hit needs no models and a member needs neither.
+fn overview_decisions_stamp(db : sql_db::Db, key : Option[String], config : String) -> String {
+  overview_decisions_stamp_with(db, key, overview_checks_stamp(db), config)
+}
+
+// The config signature, decision checks stamp, and unscoped list of decision models
+// are common to managers in this publication. A hit needs no models and a member needs none.
 struct OverviewDecisions {
   cfg : base_codec::Json
   mut signature : Option[String]
+  mut checks_stamp : Option[String]
   mut models : Option[Array[base_codec::Json]]
 }
 
 fn OverviewDecisions::new(cfg : base_codec::Json) -> OverviewDecisions {
-  OverviewDecisions::{ cfg, signature: None, models: None }
+  OverviewDecisions::{ cfg, signature: None, checks_stamp: None, models: None }
 }
 
 fn OverviewDecisions::config_stamp(self : OverviewDecisions) -> String {
@@ -356,6 +361,13 @@ fn OverviewDecisions::config_stamp(self : OverviewDecisions) -> String {
   let sig = base_codec::json_stringify(base_codec::json_arr([prop(self.cfg, "automaticDecisions"), prop(self.cfg, "profiles")]))
   self.signature = Some(sig)
   sig
+}
+
+fn OverviewDecisions::checks_stamp(self : OverviewDecisions, db : sql_db::Db) -> String {
+  if self.checks_stamp is Some(st) { return st }
+  let st = overview_checks_stamp(db)
+  self.checks_stamp = Some(st)
+  st
 }
 
 fn overview_decisions_view_cached(
@@ -382,7 +394,7 @@ fn overview_decisions_view_cached(
   let home_id = if matches_null(prop(cloud, "removed_at")) { optional(field(cloud, "workspace")) } else { None }
   let key = if home { None } else { dec_policy_ws_with_home(home_id, ws_str) }
   let whose = overview_decisions_key(data, true, home, ws_str)
-  let stamp = overview_decisions_stamp(db, key, inputs.config_stamp())
+  let stamp = overview_decisions_stamp_with(db, key, inputs.checks_stamp(db), inputs.config_stamp())
   let models = fn() -> Array[base_codec::Json] {
     if inputs.models is Some(rows) { return rows }
     let rows = load_models()

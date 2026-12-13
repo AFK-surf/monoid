@@ -109,6 +109,10 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       if changed.contains("connects") {
         s.connects = true
       }
+      if changed.contains("alerts") && self.inbox_feature_enabled() {
+        t.marks = true
+        self.record_alert_edge_notices(st)
+      }
       if overview_changes_chats(changed) {
         s.chats_head = true
       }

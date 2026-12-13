@@ -144,7 +144,7 @@ fn release_opening(sub : RuntimeSub) -> Unit {
   }
 }
 
-fn runtime_chat_opening(sess : RuntimeSession, topic : protocol::Topic, began : Int64) -> Option[ChatOpeningTrace] {
+fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Topic, began : Int64) -> Option[ChatOpeningTrace] {
   if topic.name != "chat" || !sess.core.client_tracing() {
     return None
   }
@@ -164,6 +164,7 @@ fn runtime_chat_opening(sess : RuntimeSession, topic : protocol::Topic, began : 
     return existing.opening
   }
   let span = sess.core.client_start_trace("chat.open", began)
+  (span.own_fn)("open_id", mesh::SpanValue::Int(id))
   (span.own_fn)("anew", mesh::SpanValue::Flag(anew))
   // (how long it waited on the core thread before it was taken: the app asked it that much before `began`)
   let waited = mb_core_taken_wait_ms()
@@ -246,7 +247,7 @@ fn runtime_subscribe(
   release_sub_id(sess, id)
   let began = sess.sh.rt.now()
   let mark = turn_mark(sess)
-  let opening = runtime_chat_opening(sess, topic, began)
+  let opening = runtime_chat_opening(sess, id, topic, began)
   sess.core.note_fresh_chat_subscribe(topic)
   match evaluate_runtime_topic(sess, id, topic, shown=true, opening=opening) {
     Some(ev) => {

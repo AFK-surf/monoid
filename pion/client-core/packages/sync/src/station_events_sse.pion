@@ -580,6 +580,7 @@ fn StationEvents::apply_one_sse_event(
   staged_job_ops : Array[StagedJobOp],
   live_moves : Option[Array[Bool]] = None,
   replaced : Array[(Int, Int)] = [],
+  held_marks : Option[HeldMarksCache] = None,
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
     let start = replaced.length()
@@ -724,7 +725,16 @@ fn StationEvents::apply_one_sse_event(
   }
   if ev_name == "chat-shared" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-    match self.upsert_chat_shared_in_burst(b, payload) {
+    let marks = if is_shared_chat_row(payload) {
+      match held_marks {
+        Some(cache) => match cache.get(b, self.station) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(m) => m
+        }
+        None => None
+      }
+    } else { None }
+    match self.upsert_chat_shared_in_burst(b, payload, held_marks=marks) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         self.note_chat_put(put)
@@ -1395,12 +1405,11 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
 /// Only a committed overview confirms a read. A merged answer confirms a move, but an optimistic write
 /// still needs the station's own answer without concurrent edits (cc_puts.pion).
 fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)], overview_tag : Option[(String, String)] = None, applied : Option[Int] = None, clean : Bool = false) -> Unit {
-  let burst = sql::Burst::new(self.db)
   let events : Array[CoreEvent] = []
   self.burst_overview_delta = None
   self.burst_rows_writes.clear()
   self.readings_batch_begun()
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  match self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)
   }) {
     sql::SqlResult::Ok(n) => {

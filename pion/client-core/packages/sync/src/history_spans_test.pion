@@ -110,8 +110,11 @@ test "history spans track SSE, pages and snapshots and lose unaccounted writes" 
   hrb_must(core.entry_span_cached(DL_ST, 5).is_none(), "insert invalidates peers")
   sh.ran.clear()
   hrb_must(hs_paths(core, [4, 5]).length() == 0 && hrb_count_batch_queries(sh.ran) == 1, "inserted tail read back")
+  let _ = core.db.flush_soon()
   sh.fail_commits = 1
-  hrb_must(ev.apply_thread_entries(4, shape_parse(cw_entries(DL_ST, 4, 41, 41))) is sql::SqlResult::Err(_), "failed commit")
+  let _ = ev.apply_thread_entries(4, shape_parse(cw_entries(DL_ST, 4, 41, 41)))
+  hrb_must(core.db.flush_soon() is sql::SqlResult::Err(_), "failed commit")
+  ev.handle_deferred_commit_loss()
   let _ = hs_paths(core, [4])
   hrb_must(core.entry_span_cached(DL_ST, 4) == Some(Some((1, 40, 40))), "no phantom append after rollback")
   core.stop()
