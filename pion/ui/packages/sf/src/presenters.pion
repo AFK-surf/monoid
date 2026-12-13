@@ -129,6 +129,16 @@ pub fn choice_mark_node(parent : view::View, m : ChoiceMark, size : Double, loc~
 }
 
 ///|
+/// Stable identity of an optional `ChoiceMark` for reactive menu rows.
+fn choice_mark_key(m : Option[ChoiceMark]) -> String {
+  match m {
+    Option::None => ""
+    Some(.OfStation(emoji, icon, here, _)) => "s:" + emoji + "\u{1}" + icon + "\u{1}" + (if here { "1" } else { "0" })
+    Some(.Drawn(name)) => "d:" + name
+  }
+}
+
+///|
 pub fn choice(key : String, label : String, note? : String, value? : String, icon? : String, mark? : ChoiceMark, disabled? : Bool) -> Choice {
   let note = match note { Some(v) => v, None => "" }
   let value = match value { Some(v) => v, None => "" }
@@ -316,7 +326,7 @@ fn presented_said_new() -> signals::Signal[Array[(Int, Bool, Bool)]] {
 ///|
 /// How `items` show, compared as they are given anew (presented_changed).
 fn items_shown(items : Array[Option[MenuItem]]) -> Array[Option[(String, String, Bool, Bool, Option[Bool], Bool)]] {
-  collections::arr_map(items, fn(x) { collections::opt_map(x, fn(m) { (m.label, m.icon, m.danger, m.disabled, m.chosen, m.heading) }) })
+  collections::arr_map(items, fn(x) { collections::opt_map(x, fn(m) { (m.label, m.icon + "\u{2}" + choice_mark_key(m.mark), m.danger, m.disabled, m.chosen, m.heading) }) })
 }
 
 ///|
