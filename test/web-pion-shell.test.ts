@@ -1872,8 +1872,20 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
   t.mock.method(globalThis, "fetch", async () => new Response(wasm, { headers: { "content-type": "application/wasm" } }));
   t.mock.method(console, "error", () => {});
 
-  const sends: { json: Record<string, unknown>; bytes: Uint8Array | null }[] = [];
-  const frames: { id: bigint; kind: number; text: string; bytes: Uint8Array }[] = [];
+  type Sent = { json: Record<string, unknown>; bytes: Uint8Array | null };
+  type Frame = { id: bigint; kind: number; text: string; bytes: Uint8Array };
+  const sends: Sent[] = [];
+  const sendWaiters: Array<{ count: number; resolve: () => void }> = [];
+  const waitSends = (count: number) => sends.length >= count
+    ? Promise.resolve()
+    : new Promise<void>(resolve => sendWaiters.push({ count, resolve }));
+  const frames = new Map<bigint, Frame>();
+  const frameWaiters = new Map<bigint, (frame: Frame) => void>();
+  const waitFrame = (id: bigint) => {
+    const existing = frames.get(id);
+    if (existing) return Promise.resolve(existing);
+    return new Promise<Frame>(resolve => frameWaiters.set(id, resolve));
+  };
   const emitted: [number, unknown][] = [];
   type HookApi = {
     pion_ptr_alloc(size: bigint): bigint;
@@ -1912,6 +1924,9 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
             const text = new TextDecoder().decode(new Uint8Array(memory.buffer, Number(jptr), Number(jlen)));
             const bytes = bptr === 0n ? null : new Uint8Array(memory.buffer, Number(bptr), Number(blen)).slice();
             sends.push({ json: JSON.parse(text), bytes });
+            for (let i = sendWaiters.length - 1; i >= 0; i--) {
+              if (sends.length >= sendWaiters[i]!.count) sendWaiters.splice(i, 1)[0]!.resolve();
+            }
           },
           hook_wake() {
             while (true) {
@@ -1919,7 +1934,13 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
               const p = api.pion_core_secure_take(outPtr);
               const n = Number(new DataView(memory.buffer, Number(outPtr), 8).getBigInt64(0, true));
               if (p === 0n) break;
-              frames.push(decodeSecureFrame(new Uint8Array(memory.buffer, Number(p), n).slice()));
+              const frame = decodeSecureFrame(new Uint8Array(memory.buffer, Number(p), n).slice());
+              frames.set(frame.id, frame);
+              const waiter = frameWaiters.get(frame.id);
+              if (waiter) {
+                frameWaiters.delete(frame.id);
+                waiter(frame);
+              }
             }
             return -1n;
           },
@@ -1952,6 +1973,7 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
 
   // 1. Pasted screenshot (`composer.add` with `hostBytes` + raw PNG bytes) arrives intact.
   const png = new Uint8Array([137, 80, 78, 71, 13, 10]);
+  const baseSends = sends.length;
   web.receive(c1, {
     id: 10,
     call: "composer.add",
@@ -1961,9 +1983,9 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
       files: [{ id: "f1", name: "image.png", size: png.length, blob: { hostBytes: [0, png.length], type: "image/png" } }],
     },
   }, png);
-  await setImmediate();
-  const pasteCall = sends.find(s => s.json.call === "composer.add")!;
-  assert.ok(pasteCall);
+  await waitSends(baseSends + 1);
+  const pasteCall = sends.at(-1)!;
+  assert.equal(pasteCall.json.call, "composer.add");
   assert.deepEqual((pasteCall.json.params as { files: { blob: unknown }[] }).files[0]!.blob, { hostBytes: [0, 6], type: "image/png" });
   assert.deepEqual(pasteCall.bytes, png);
 
@@ -1978,7 +2000,7 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
     call: "composer.add",
     params: { files: [{ id: "b", name: "b.bin", size: 5, blob: { hostFile: 1, size: 5, type: "application/octet-stream" } }] },
   }, undefined, [[1, new Blob(["hello"])]]);
-  await setImmediate();
+  await waitSends(baseSends + 3);
 
   const add1 = sends.at(-2)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
   const add2 = sends.at(-1)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
@@ -1990,10 +2012,7 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
   api.pion_core_picked_hash(101n, wid1);
   api.pion_core_picked_read(102n, wid1, 1n, 3n);
   api.pion_core_picked_read(103n, wid2, 0n, 5n);
-  for (let i = 0; i < 20 && frames.length < 3; i++) await setImmediate();
-  const fHash = frames.find(f => f.id === 101n)!;
-  const fRead1 = frames.find(f => f.id === 102n)!;
-  const fRead2 = frames.find(f => f.id === 103n)!;
+  const [fHash, fRead1, fRead2] = await Promise.all([waitFrame(101n), waitFrame(102n), waitFrame(103n)]);
   assert.equal(fHash.kind, 0);
   assert.deepEqual(JSON.parse(fHash.text), { sha256: hash });
   assert.equal(fRead1.kind, 1);
@@ -2003,21 +2022,18 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
 
   // 4. pion_core_picked_release frees the entry so later reads fail cleanly.
   api.pion_core_picked_release(104n, wid1);
-  for (let i = 0; i < 20 && !frames.some(f => f.id === 104n); i++) await setImmediate();
-  assert.equal(frames.find(f => f.id === 104n)!.kind, 0);
+  assert.equal((await waitFrame(104n)).kind, 0);
   api.pion_core_picked_read(105n, wid1, 0n, 1n);
-  for (let i = 0; i < 20 && !frames.some(f => f.id === 105n); i++) await setImmediate();
-  assert.equal(frames.find(f => f.id === 105n)!.kind, 2);
+  assert.equal((await waitFrame(105n)).kind, 2);
 
   // 5. A rejected composer.add releases its newly registered picked Blob even if core never called picked_release.
   const errPayload = encode(JSON.stringify({ id: add2.id, error: { code: "auth_stale", message: "denied" } }));
-  const errPtr = api.pion_ptr_alloc(BigInt(errPayload.length)) as bigint;
+  const errPtr = api.pion_ptr_alloc(BigInt(errPayload.length));
   new Uint8Array(memory.buffer, Number(errPtr), errPayload.length).set(errPayload);
   api.mb_core_emit(errPtr, BigInt(errPayload.length), 0n, 0n);
   assert.ok(emitted.some(([client, m]) => client === c2 && (m as { id?: number }).id === 12));
   api.pion_core_picked_read(106n, wid2, 0n, 1n);
-  for (let i = 0; i < 20 && !frames.some(f => f.id === 106n); i++) await setImmediate();
-  assert.equal(frames.find(f => f.id === 106n)!.kind, 2);
+  assert.equal((await waitFrame(106n)).kind, 2);
 
   // 6. Drive uploads reuse worker ID across parts and clean up on client disconnect.
   web.receive(c2, {
@@ -2030,15 +2046,13 @@ test("startPionWeb preserves composer hostBytes, isolates hostFile per client, a
     call: "drive.upload.part",
     params: { offset: 4, length: 4, blob: { hostFile: 9, size: 8, type: "video/mp4" } },
   }, undefined, [[9, new Blob(["01234567"])]]);
-  await setImmediate();
+  await waitSends(baseSends + 5);
   const d1 = (sends.at(-2)!.json.params as { blob: { hostFile: number } }).blob.hostFile;
   const d2 = (sends.at(-1)!.json.params as { blob: { hostFile: number } }).blob.hostFile;
   assert.equal(d1, d2);
   api.pion_core_picked_read(107n, d1, 4n, 8n);
-  for (let i = 0; i < 20 && !frames.some(f => f.id === 107n); i++) await setImmediate();
-  assert.equal(new TextDecoder().decode(frames.find(f => f.id === 107n)!.bytes), "4567");
+  assert.equal(new TextDecoder().decode((await waitFrame(107n)).bytes), "4567");
   web.disconnect(c2);
   api.pion_core_picked_read(108n, d1, 0n, 4n);
-  for (let i = 0; i < 20 && !frames.some(f => f.id === 108n); i++) await setImmediate();
-  assert.equal(frames.find(f => f.id === 108n)!.kind, 2);
+  assert.equal((await waitFrame(108n)).kind, 2);
 });
