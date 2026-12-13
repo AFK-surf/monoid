@@ -530,11 +530,16 @@ fn check_profile_into(
   let state = field(check, "state")
   if (state == "ok" || state == "unknown") && !is_borrowed(profile) && resolved_profile_runtimes(profile).contains("codex") {
     let codex_subscription = field(prop(profile, "access"), "kind") == "subscription" && field(profile, "runtime") == "codex"
-    match codex_catalog(w, stop, data, profile) {
-      Ok(catalog) => check = apply_codex_catalog(check, catalog, codex_subscription)
-      Err(err) => {
-        io_eprintln(w, "accounts: could not list codex model capabilities profile=" + field(profile, "id") + " error=" + err)
-        check = apply_codex_catalog_error(check, prev_check, codex_subscription, host_upkeep::config_lang(w, data), keep_models=keep_models_on_codex_err)
+    let prev_codex_revoked = match prev_check { Some(p) => prop(p, "codexRevoked") is Bool(true); None => false }
+    if codex_subscription && prev_codex_revoked {
+      check = preserve_codex_capabilities(check, prev_check, codex_subscription, keep_models=keep_models_on_codex_err)
+    } else {
+      match codex_catalog(w, stop, data, profile) {
+        Ok(catalog) => check = apply_codex_catalog(check, catalog, codex_subscription)
+        Err(err) => {
+          io_eprintln(w, "accounts: could not list codex model capabilities profile=" + field(profile, "id") + " error=" + err)
+          check = apply_codex_catalog_error(check, prev_check, codex_subscription, host_upkeep::config_lang(w, data), keep_models=keep_models_on_codex_err)
+        }
       }
     }
   }
