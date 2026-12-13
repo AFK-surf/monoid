@@ -5389,6 +5389,9 @@ let empty_topic_params : codec::Json = codec::Json::Object(collections::ordered_
 // origin: source.mbt:616:1:40:52
 let last_said : signals::Ref[Array[LastSaid]] = signals::ref_new([])
 
+// monoid-process-global: per-workspace auth-invalidation epoch shared across all windows (tracks Core auth boundaries alongside last_said)
+let auth_epochs : collections::OrderedMap[String, signals::Signal[Int]] = collections::ordered_map_new()
+
 // origin: source.mbt:649:1:29:41
 let last_count : signals::Ref[Int] = signals::ref_new(0)
 
