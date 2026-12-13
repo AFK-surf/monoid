@@ -485,7 +485,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (Slack cards that stopped waiting since the last look, changed where they show: card-ends.ts)
         slack_shown.look(w, db, data, connect_pool, slack_answered, transport_seq=remoting.transport_changes_seq.load().to_int64(), now_ms=owner.mono_ms())
         // (Telegram's likewise, and the "typing" of a turn under way goes by `group_notify_live`)
-        telegram_shown.look(db, data, connect_pool, waits)
+        telegram_shown.look(db, data, connect_pool, waits, transport_seq=remoting.transport_changes_seq.load().to_int64(), now_ms=owner.mono_ms())
         let now_tick = owner.wall_ms(w)
         let now_mono = owner.mono_ms()
         lengths.tick(db, now_mono, w=Some(w))
@@ -600,6 +600,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // timer: one-shot trailing data_version check after coalesced wakeups
         let slack_dv_ms = slack_shown.delay(owner.mono_ms())
         if slack_dv_ms >= 0L && (wait_ms < 0L || slack_dv_ms < wait_ms) { wait_ms = slack_dv_ms }
+        // timer: one-shot trailing data_version check after coalesced wakeups
+        let telegram_dv_ms = telegram_shown.delay(owner.mono_ms())
+        if telegram_dv_ms >= 0L && (wait_ms < 0L || telegram_dv_ms < wait_ms) { wait_ms = telegram_dv_ms }
         match moves {
           Some(m) => {
             let (delay,due) = m.shown.progress_delay(clock_monotonic_us() / 1000L)
