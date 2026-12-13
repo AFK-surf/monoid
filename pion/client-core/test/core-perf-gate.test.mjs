@@ -624,3 +624,23 @@ test("station events read in proportion to what they write at 1× and 3×", asyn
     if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ event, samples }));
   }
 });
+
+test("letters_told (200 letters) + keep_file (10 thumbs) batch into a single soon COMMIT", async () => {
+  const { sql, stations } = dbs[1];
+  const station = stations[0].address;
+  sql.run(
+    "INSERT OR REPLACE INTO thread (station,id,listed,json,last,read,unread) VALUES (?,99,1,?,0,0,0)",
+    [station, JSON.stringify({ id: 99, letters: 0, lettersLast: 0 })],
+  );
+  const { ok, count } = await pion.call(
+    sql,
+    "perf.cacheWritesSoon",
+    { workspace: WS, station, thread: 99, letterCount: 200, keepCount: 10, flush: true },
+  );
+  assert.deepEqual(ok, { letters: 200, kept: 10 });
+  assert.equal(count.transactions, 1, `expected 1 COMMIT for 200 letters + thread summary + 10 thumbs, got ${JSON.stringify(count)}`);
+  assert.ok(count.writes >= 211, `expected >=211 writes, got ${count.writes}`);
+  assert.deepEqual(sql.all("SELECT count(*) FROM letter WHERE station = ? AND thread = 99", [station]), [[200]]);
+  assert.deepEqual(sql.all("SELECT json_extract(json, '$.lettersLast') FROM thread WHERE station = ? AND id = 99", [station]), [[200]]);
+  assert.deepEqual(sql.all("SELECT count(*) FROM file_kept WHERE station = ? AND session = 'c-0' AND name LIKE 'perf-thumb-%'", [station]), [[10]]);
+});

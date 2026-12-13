@@ -438,6 +438,7 @@ test "20 stations: a cold open at 7 or 30 days reads their rollups alone, never 
     match store::get_usage_rollup(core.db, addr, present::usage_rollup_key(core.utc_offset_min)) { sql::SqlResult::Ok(Some(j)) => r7_bytes += j.length(); _ => panic("7-day rollup written with its document") }
     match store::get_usage_rollup(core.db, addr, present::usage_rollup_key(core.utc_offset_min, days=30)) { sql::SqlResult::Ok(Some(j)) => r30_bytes += j.length(); _ => panic("30-day rollup written with its document") }
   }
+  let _ = core.db.flush_soon()
   for days in [7, 30] {
     let h2 = match store::open_account_db(sh.sh, db_name) {
       sql::SqlResult::Ok(h) => h

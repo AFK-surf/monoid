@@ -369,7 +369,7 @@ pub fn Sql::exec_index(self : Sql, sql : String) -> SqlResult[Unit] {
 }
 
 fn Sql::exec_statement(self : Sql, sql : String, index_ddl : Bool) -> SqlResult[Unit] {
-  if self.savepoint_depth > 0 {
+  if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
     return self.exec_now(sql, index_ddl=index_ddl)
   }
   // An explicit transaction or DDL has its own boundaries.
@@ -411,7 +411,7 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false) -> SqlResul
 }
 
 pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Int] {
-  if self.savepoint_depth > 0 {
+  if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
     return self.run_now(sql, params)
   }
   match self.run_now(sql, params) {
