@@ -189,7 +189,7 @@ test("a console input runs the admin tests once in full ts checks, including whe
     assert.equal(run(both), admin, "root suite deferred without wasm");
     mkdirSync(join(dir, "web/src/core/iroh-pkg"), { recursive: true });
     writeFileSync(join(dir, "web/src/core/iroh-pkg/built.js"), "");
-    assert.equal(run(both), "11 tests after root after core pnpm test");
+    assert.equal(run(both), "11 tests after root after core after station pnpm test");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
