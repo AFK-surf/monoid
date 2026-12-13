@@ -74,7 +74,7 @@ fn code_utf16_len(s : String) -> Int {
 fn code_names(key : String) -> Array[String] {
   let out : Array[String] = []
   let texts : Array[String] = []
-  match catalog_entries(key) {
+  match lookup_catalog(key) {
     None => return out
     Some(e) =>
     match e.en {
@@ -171,7 +171,7 @@ fn code_valid_at(j : base_codec::Json, depth : Int) -> Bool {
     Some(k) => k
     None => return false
   }
-  if !code_key_shape(k) || catalog_entries(k).is_none() {
+  if !code_key_shape(k) || lookup_catalog(k).is_none() {
     return false
   }
   let names = code_names(k)

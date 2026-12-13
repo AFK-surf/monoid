@@ -269,6 +269,11 @@ pub struct Mesh {
   clock : WallClock
   speeds : Map[String, Map[String, Speed]]
   speeds_key : String
+  // at or before when the soonest of `speeds` expires (`speed_ttl`): 0 with none; earlier only costs a sweep for none
+  mut next_speed_expiry : Int64
+  // whether `speeds` are being written (`keep_speeds`), and whether they changed since that write read them
+  mut speeds_saving : Bool
+  mut speeds_dirty : Bool
   came_by : Map[String, Int]
   days : Map[String, Day]
   days_key : String
@@ -465,6 +470,10 @@ pub fn Mesh::make_k(
                     clock: clk,
                     speeds: speeds_map,
                     speeds_key: speeds_key_v,
+                    // (those kept are swept at the first speed noted, which finds the soonest)
+                    next_speed_expiry: if speeds_map.length() > 0 { 1L } else { 0L },
+                    speeds_saving: false,
+                    speeds_dirty: false,
                     came_by: Map::new(),
                     days: days_map,
                     days_key: days_key_v,

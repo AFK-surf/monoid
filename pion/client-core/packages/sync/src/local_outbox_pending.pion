@@ -1214,7 +1214,7 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
       None => ()
     }
   }
-  m.state = "sending"
+  self.set_message_state(m, "sending")
   m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
   m.unreached = false
   m.error = None
@@ -1223,7 +1223,7 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
     self.write_thread_outbox_in_burst(b, station, thread)
   }) {
     sql::SqlResult::Err(e) => {
-      m.state = was_state
+      self.set_message_state(m, was_state)
       m.unreached = was_unreached
       m.error = was_error
       m.raw_json = was_raw
@@ -1392,15 +1392,32 @@ fn LocalOutbox::made_here_target(self : LocalOutbox, station : String, key : Str
 
 fn LocalOutbox::going_firsts(self : LocalOutbox) -> Map[String, Map[Int, Bool]] {
   let going : Map[String, Map[Int, Bool]] = Map::new()
+  if self.made_here.length() == 0 { return going }
+  // (each station's threads made here, as a set, so a message asks one lookup rather than walk them)
+  let made : Map[String, Map[Int, Bool]] = Map::new()
+  for station in self.made_here.keys() {
+    let rows = self.made_here.get(station).unwrap_or([])
+    if rows.length() == 0 { continue }
+    let threads : Map[Int, Bool] = Map::new()
+    for row in rows { threads.set(row.0, true) }
+    made.set(station, threads)
+  }
+  if made.length() == 0 { return going }
   self.queued_messages.each("", fn(message : OutboxMessage) -> Unit {
     if message.state == "failed" { return }
-    for row in self.made_here.get(message.station).unwrap_or([]) {
-      if row.0 == message.thread {
-        let threads = going.get(message.station).unwrap_or(Map::new())
-        threads.set(message.thread, true)
-        going.set(message.station, threads)
-        break
+    match made.get(message.station) {
+      Some(threads) if threads.contains(message.thread) => {
+        let held = match going.get(message.station) {
+          Some(held) => held
+          None => {
+            let held : Map[Int, Bool] = Map::new()
+            going.set(message.station, held)
+            held
+          }
+        }
+        held.set(message.thread, true)
       }
+      _ => ()
     }
   })
   going
