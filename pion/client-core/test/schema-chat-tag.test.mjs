@@ -1514,6 +1514,87 @@ test("overview writes tell exactly the projections that changed and retain uncha
   } finally { db.close(); }
 });
 
+// Each parts table is made again alone: a trigger of the hot table changed (an older core's, or gone) makes
+// `station_part` again and leaves `station_part_profiles` (and the accounts' rows kept of it, `profile_row`) as they
+// are; one of the profiles' table the other way round. Both cores alike, on one database.
+test("an overview's hot and profiles' parts are made again apart, as their own triggers changed", async () => {
+  const db = await made("part-split.db");
+  try {
+    const PARTS = ["station_part_put", "station_part_set", "station_part_drop", "station_part_profiles_put", "station_part_profiles_set", "station_part_profiles_drop"];
+    const triggers = () => db.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'station' AND name LIKE 'station_part%' ORDER BY name").map(([n, q]) => [n, spaced(String(q))]);
+    const made = triggers();
+    assert.deepEqual(made.map(([n]) => n), [...PARTS].sort());
+    const profiles = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, name: `Account ${i}`, notes: "x".repeat(2000) }));
+    db.run("INSERT INTO station (address, kind, json) VALUES ('w/s', 'overview', ?), ('w/t', 'overview', ?)", [
+      JSON.stringify({ name: "Desk", counts: { running: 2 }, profiles, mesh: { name: "Desk" } }),
+      JSON.stringify({ name: "Lab", profiles: profiles.slice(0, 3) }),
+    ]);
+    db.exec("CREATE TABLE IF NOT EXISTS profile_row (address TEXT NOT NULL, key TEXT NOT NULL, rows TEXT NOT NULL, PRIMARY KEY (address, key))");
+    const keep = () => db.run("INSERT OR REPLACE INTO profile_row (address, key, rows) VALUES ('w/s', 'k', '[1]'), ('w/t', 'k', '[2]')");
+    keep();
+    const hot = () => db.all("SELECT * FROM station_part ORDER BY address");
+    const cold = () => db.all("SELECT * FROM station_part_profiles ORDER BY address");
+    const kept = () => db.all("SELECT address, key, rows FROM profile_row ORDER BY address");
+    const [hot0, cold0, kept0] = [hot(), cold(), kept()];
+    assert.equal(hot0.length, 2);
+    assert.equal(cold0.length, 2);
+    db.exec(`CREATE TEMP TABLE part_writes (part TEXT);
+      CREATE TEMP TRIGGER hot_ins AFTER INSERT ON station_part BEGIN INSERT INTO part_writes VALUES ('hot'); END;
+      CREATE TEMP TRIGGER hot_upd AFTER UPDATE ON station_part BEGIN INSERT INTO part_writes VALUES ('hot'); END;
+      CREATE TEMP TRIGGER hot_del AFTER DELETE ON station_part BEGIN INSERT INTO part_writes VALUES ('hot'); END;
+      CREATE TEMP TRIGGER cold_ins AFTER INSERT ON station_part_profiles BEGIN INSERT INTO part_writes VALUES ('cold'); END;
+      CREATE TEMP TRIGGER cold_upd AFTER UPDATE ON station_part_profiles BEGIN INSERT INTO part_writes VALUES ('cold'); END;
+      CREATE TEMP TRIGGER cold_del AFTER DELETE ON station_part_profiles BEGIN INSERT INTO part_writes VALUES ('cold'); END;`);
+    const written = () => [...new Set(db.all("SELECT part FROM part_writes").flat())].sort();
+    // (TypeScript's open of the parts alone, what it ran)
+    const tsOpen = () => {
+      const ran = [];
+      ensureOverviewParts({ ...db, exec: (q) => (ran.push(q), db.exec(q)), run: (q, p) => (ran.push(q), db.run(q, p)) });
+      return ran;
+    };
+    const pionOpen = async () => {
+      pion.ran = [];
+      await pion.open(db);
+      return pion.ran.filter((q) => /station_part/.test(q) && !/^\s*SELECT/i.test(q));
+    };
+    const deletes = (ran) => ran.filter((q) => /^DELETE FROM station_part(_profiles)?$/.test(q.trim())).map((q) => q.trim()).sort();
+    for (const [core, open] of [["Pion", pionOpen], ["TypeScript", async () => tsOpen()]]) {
+      keep();
+      // (a hot trigger an older core left in place of this one's)
+      db.exec("DROP TRIGGER station_part_set; CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station BEGIN SELECT 1; END");
+      db.exec("DELETE FROM part_writes");
+      let ran = await open();
+      assert.deepEqual(deletes(ran), ["DELETE FROM station_part"], `${core}, hot: ${ran.join(" ; ")}`);
+      assert.deepEqual(written(), ["hot"], `${core}, hot: the profiles' table untouched`);
+      assert.deepEqual(cold(), cold0, `${core}, hot: the profiles' rows and revisions as they were`);
+      assert.deepEqual(kept(), kept0, `${core}, hot: the accounts' rows kept`);
+      assert.deepEqual(hot(), hot0, `${core}, hot: made again the same`);
+      assert.deepEqual(triggers(), made, `${core}, hot: its trigger made again`);
+      // (a profiles' trigger gone)
+      db.exec("DROP TRIGGER station_part_profiles_set");
+      db.exec("DELETE FROM part_writes");
+      ran = await open();
+      assert.deepEqual(deletes(ran), ["DELETE FROM station_part_profiles"], `${core}, cold: ${ran.join(" ; ")}`);
+      assert.deepEqual(written(), ["cold"], `${core}, cold: the hot table untouched`);
+      assert.deepEqual(cold(), cold0, `${core}, cold: made again the same`);
+      assert.deepEqual(kept(), [], `${core}, cold: the accounts' rows let go of with the profiles' rows`);
+      assert.deepEqual(triggers(), made, `${core}, cold: its trigger made again`);
+      // (nothing more at the next open, whichever core)
+      db.exec("DELETE FROM part_writes");
+      assert.deepEqual(tsOpen(), [], `${core}: TypeScript opens it after with nothing to do`);
+      assert.deepEqual(await pionOpen(), [], `${core}: Pion opens it after with nothing to do`);
+      assert.deepEqual(written(), [], core);
+    }
+    // (both parts as the overview is written after, each by its own trigger)
+    db.run("UPDATE station SET json = json_set(json, '$.counts.running', 5, '$.profiles[0].name', 'Renamed') WHERE address = 'w/s'");
+    assert.equal(db.all("SELECT json_extract(part, '$.running') FROM station_part WHERE address = 'w/s'")[0][0], 5);
+    assert.equal(db.all("SELECT json_extract(profiles, '$.p0.name') FROM station_part_profiles WHERE address = 'w/s'")[0][0], "Renamed");
+    db.run("INSERT INTO station (address, kind, json) VALUES ('w/u', 'overview', ?)", [JSON.stringify({ name: "New", profiles: [{ id: "q" }] })]);
+    assert.equal(db.all("SELECT count(*) FROM station_part WHERE address = 'w/u'")[0][0], 1);
+    assert.equal(db.all("SELECT count(*) FROM station_part_profiles WHERE address = 'w/u' AND profiles_rev = 0")[0][0], 1);
+  } finally { db.close(); }
+});
+
 test("MdAhead prepares a reply again after the account's LRU evicts it from disk and memory", async () => {
   const db = await made("md-evicted.db");
   try {
