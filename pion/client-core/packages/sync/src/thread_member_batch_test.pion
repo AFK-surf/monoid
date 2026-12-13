@@ -48,14 +48,18 @@ test "member batch replaces two listed threads in two statements" {
   sh.dispose()
 }
 
-fn tmb_large() -> Array[base_codec::Json] {
+fn tmb_list(max_id : Int) -> Array[base_codec::Json] {
   let many = ["", "shared", "shared"]
   for i in 1..<130 { many.push("s" + i.to_string()) }
   many.push("shared")
   let rows = [tmb_row(1, many), tmb_row(2, [])]
-  for i in 3..=33 { rows.push(tmb_row(i, ["shared", "", "shared"])) }
+  for i in 3..=max_id { rows.push(tmb_row(i, ["shared", "", "shared"])) }
   rows.push(tmb_row(2, ["ignored"]))
   rows
+}
+
+fn tmb_large() -> Array[base_codec::Json] {
+  tmb_list(33)
 }
 
 fn tmb_plan(db : sql::Sql, q : String) -> Unit {
@@ -155,7 +159,7 @@ test "member batch rolls back on the second insert without publishing" {
   let db = core.db
   hrb_must(core.events.put_thread_one(tmb_row(2, ["old"]), listed=Some(0)), "old member")
   let _ = pcb_ok(db.exec("CREATE TEMP TRIGGER member_fail BEFORE INSERT ON thread_member WHEN new.session = 's70' BEGIN SELECT RAISE(ABORT, 'injected'); END"))
-  let body = base_codec::json_stringify(base_codec::json_arr(tmb_large())).to_bytes()
+  let body = base_codec::json_stringify(base_codec::json_arr(tmb_list(32))).to_bytes()
   let before = tl_hash(core)
   core.chat_sub_targets.set(1L, (DL_ST, None))
   let _ = core.events.heard_reading()
