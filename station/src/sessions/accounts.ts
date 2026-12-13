@@ -18,7 +18,58 @@ import { accountRestricted, isCreditFailure, type RuntimeKind } from "../agents/
 import { accessKind, billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
 
 /// How long a profile a turn ran into the allowance of is passed over when its allowance is not read again.
-const SPENT_FOR_MS = 60 * 60 * 1000;
+export const SPENT_FOR_MS = 60 * 60 * 1000;
+/// Initial cooldown when a subscription without a quota API reports a monthly allowance/limit exhaustion.
+export const MONTHLY_LIMIT_SPENT_BASE_MS = 6 * 60 * 60 * 1000;
+/// Maximum cooldown for repeated rate limits on an account without a quota API.
+export const SPENT_BACKOFF_MAX_MS = 24 * 60 * 60 * 1000;
+/// How long past cooldown expiry consecutive rate-limit strikes stay remembered for backoff if the next probe fails.
+export const SPENT_STRIKE_DECAY_MS = 24 * 60 * 60 * 1000;
+
+export type SpentEntry = { at: number; untilAt: number; strikes: number };
+
+const MONTHLY_NOUNS = new Set(["allowance", "limit", "quota", "cap", "budget"]);
+const MONTHLY_EXHAUSTED = new Set(["reached", "exceeded", "exhausted", "depleted", "hit"]);
+const MONTHLY_LEFT = new Set(["remaining", "left", "available"]);
+
+/// Whether a provider's rate-limit error text says a monthly allowance or limit is used up: an exhaustion word
+/// (`reached`, `exceeded`, `exhausted`, `depleted`, `used up`, `out of`, `hit`) up to six words before `monthly`, or up
+/// to four after its noun (`allowance`, `limit`, `quota`, `cap`, `budget`, at most four words after `monthly`); a
+/// phrase saying what is left (`monthly quota remaining`) is not (station_drivers `is_monthly_limit_message` 1:1).
+export function isMonthlyLimitMessage(message: string): boolean {
+  const t = message.toLowerCase().split(/[^0-9a-z_]+/).filter((w) => w !== "");
+  const exhausted = (k: number) => MONTHLY_EXHAUSTED.has(t[k]!) || (t[k] === "used" && t[k + 1] === "up") || (t[k] === "out" && t[k + 1] === "of");
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] !== "monthly") continue;
+    let j = -1;
+    for (let k = i + 1; k <= i + 4 && k < t.length; k++) if (MONTHLY_NOUNS.has(t[k]!)) { j = k; break; }
+    if (j < 0) continue;
+    let left = false;
+    for (let k = i + 1; k <= j + 2 && k < t.length; k++) if (MONTHLY_LEFT.has(t[k]!)) left = true;
+    if (left) continue;
+    for (let k = Math.max(0, i - 6); k < i; k++) if (exhausted(k)) return true;
+    for (let k = j + 1; k <= j + 4 && k < t.length; k++) if (exhausted(k)) return true;
+  }
+  return false;
+}
+
+/// Cooldown duration after a subscription rate limit: accounts with a working quota API keep `SPENT_FOR_MS` (cleared
+/// early by quota polls); accounts without a quota API back off exponentially on repeated hits, starting higher for
+/// explicit monthly limits.
+export function spentCooldownMs(hasOkQuota: boolean, message: string, strikes: number): number {
+  if (hasOkQuota) return SPENT_FOR_MS;
+  const base = isMonthlyLimitMessage(message) ? MONTHLY_LIMIT_SPENT_BASE_MS : SPENT_FOR_MS;
+  const shift = Math.min(Math.max(0, Math.trunc(strikes) - 1), 5);
+  return Math.min(base * 2 ** shift, SPENT_BACKOFF_MAX_MS);
+}
+
+/// Canonical `profile_spent.account` key shared with the Pion station (`resolve_account_key`).
+function spentDbAccount(accountKey: string): string {
+  if (accountKey.startsWith("profile:")) return accountKey.slice("profile:".length);
+  if (accountKey.startsWith("account:codex:")) return accountKey.slice("account:codex:".length);
+  if (accountKey.startsWith("account:")) return accountKey.slice("account:".length);
+  return accountKey;
+}
 /// How long a `(profile, model)` pair that reported `model_unsupported` is passed over while background model-list
 /// refresh converges (cleared immediately once a newer check completes or a turn on it succeeds).
 export const MODEL_UNSUPPORTED_FOR_MS = 10 * 60 * 1000;
@@ -159,13 +210,13 @@ export class Accounts {
   private quotaAgain: (id: string) => Promise<unknown> = async () => {};
   private rechecking = new Map<string, Promise<void>>();
   private picked = new Map<string, number>();
-  /// Accounts a turn ran into the allowance of, and when: passed over until their allowance is read again, or for
-  /// SPENT_FOR_MS when it is not.
-  private spent = new Map<string, number>();
+  /// Accounts a turn ran into the allowance of, keyed by canonical `spentDbAccount`: passed over until their allowance
+  /// is read again with headroom, or until `untilAt`. Persisted in `profile_spent` across restarts and handovers.
+  private spent = new Map<string, SpentEntry>();
   /// Consecutive 402 / insufficient-credit strikes on a billed-per-use API key before confirming failover.
   private creditStrikes = new Map<string, { count: number; lastAt: number }>();
   /// Billed-per-use API keys confirmed out of credits, cooled down for CREDIT_COOLDOWN_MS (or until refreshed/succeeded).
-  private creditSpent = new Map<string, number>();
+  private creditSpent = new Map<string, SpentEntry>();
   /// Models that ran into their own limit on an account (Claude Code's "You've reached your Fable limit."), by account:
   /// the model as the runtime named it, as the session ran it (null: its profile's default) and when. That model alone
   /// is passed over there, for SPENT_FOR_MS (the runtime says no refill time); the account's others run on (#4643).
@@ -175,11 +226,12 @@ export class Accounts {
   /// over), a turn on it succeeds, or MODEL_UNSUPPORTED_FOR_MS passes (fail-open).
   private unsupportedModels = new Map<string, { model: string | null; at: number }[]>();
   /// Model groups of an account whose windows are split by them (Antigravity's Gemini vs Claude / GPT) that a turn ran
-  /// into the allowance of, by `${account}\0${group}`, and when: its runtime's words name no model ("Individual quota
+  /// into the allowance of, by `${dbAccount}\0${group}`: its runtime's words name no model ("Individual quota
   /// reached"), so the group the turn's model is of is passed over, as `spent` the whole account would be; the other
   /// group runs on there (2026-11-16: a Claude limit marked the account spent, and its Gemini sessions, its Gemini week
   /// at 16%, moved off it again and again).
-  private scopeSpent = new Map<string, number>();
+  private scopeSpent = new Map<string, SpentEntry>();
+  private spentLoaded = false;
   /// Profiles whose processes of a runtime kept missing the station's tools, by `${profile}\0${runtime}`, and when
   /// (`toolsUnreachable`, FB-66: an Antigravity CLI that could not connect to the station's MCP server was given every
   /// session the pool sent it, 16 hours, each turn given up on).
@@ -284,31 +336,142 @@ export class Accounts {
     return this.accountKey(a) === this.accountKey(b);
   }
 
+  private ensureSpentLoaded(): void {
+    if (this.spentLoaded) return;
+    this.spentLoaded = true;
+    const rows = this.deps.store.listProfileSpent?.(this.deps.clock.currentTimeMillisUnsafe() - SPENT_STRIKE_DECAY_MS);
+    if (!rows) return;
+    for (const row of rows) {
+      const entry: SpentEntry = { at: row.spentAt, untilAt: row.untilAt, strikes: row.strikes };
+      if (row.isApi) {
+        this.creditSpent.set(row.account, entry);
+      } else if (row.scope !== "") {
+        this.scopeSpent.set(`${row.account}\0${row.scope}`, entry);
+      } else {
+        this.spent.set(row.account, entry);
+      }
+    }
+  }
+
+  private persistSpent(account: string, scope: string, entry: SpentEntry, isApi: boolean): void {
+    this.deps.store.setProfileSpent?.({
+      account,
+      scope,
+      spentAt: entry.at,
+      untilAt: entry.untilAt,
+      strikes: entry.strikes,
+      isApi,
+    });
+  }
+
+  private recordSpentEntry(map: Map<string, SpentEntry>, account: string, scope: string, now: number, hasOkQuota: boolean, message: string): void {
+    this.ensureSpentLoaded();
+    const mapKey = scope === "" ? account : `${account}\0${scope}`;
+    const prev = map.get(mapKey);
+    let strikes = 1;
+    if (!hasOkQuota && prev !== undefined) {
+      if (now <= prev.untilAt) strikes = prev.strikes;
+      else if (now - prev.untilAt <= SPENT_STRIKE_DECAY_MS) strikes = prev.strikes + 1;
+    }
+    const duration = spentCooldownMs(hasOkQuota, message, strikes);
+    const untilAt = prev !== undefined && now <= prev.untilAt ? Math.max(prev.untilAt, now + duration) : now + duration;
+    const entry: SpentEntry = { at: now, untilAt, strikes };
+    map.set(mapKey, entry);
+    this.persistSpent(account, scope, entry, false);
+  }
+
   /// An explicit reset supersedes the failure which made this account unavailable to the pool.
   resetAllowance(id: string): void {
+    this.ensureSpentLoaded();
     const key = this.accountKey(id);
-    this.spent.delete(key);
+    const dbKey = spentDbAccount(key);
+    this.spent.delete(dbKey);
     this.creditStrikes.delete(key);
-    this.creditSpent.delete(key);
+    this.creditSpent.delete(dbKey);
     this.modelSpent.delete(key);
     this.unsupportedModels.delete(key);
-    for (const scope of ["gemini", "3p"]) this.scopeSpent.delete(`${key}\0${scope}`);
+    for (const scope of ["gemini", "3p"]) this.scopeSpent.delete(`${dbKey}\0${scope}`);
+    this.deps.store.deleteProfileSpent?.(dbKey);
+    if (dbKey !== id) {
+      this.spent.delete(id);
+      this.creditSpent.delete(id);
+      for (const scope of ["gemini", "3p"]) this.scopeSpent.delete(`${id}\0${scope}`);
+      this.deps.store.deleteProfileSpent?.(id);
+    }
+  }
+
+  /// Clears persisted and in-memory spent marks of profile `id`, deleted, and of `accountKey`, the account it was of as
+  /// it was deleted (`accountKeyOf`), where no profile left is of that account.
+  forgetProfileSpent(id: string, accountKey?: string): void {
+    this.ensureSpentLoaded();
+    if (accountKey !== undefined && spentDbAccount(accountKey) !== id && !this.deps.config().profiles.some((p) => p.id !== id && this.accountKey(p.id) === accountKey)) {
+      const dbKey = spentDbAccount(accountKey);
+      this.spent.delete(dbKey);
+      this.creditStrikes.delete(accountKey);
+      this.creditSpent.delete(dbKey);
+      this.modelSpent.delete(accountKey);
+      this.unsupportedModels.delete(accountKey);
+      for (const scope of ["gemini", "3p"]) this.scopeSpent.delete(`${dbKey}\0${scope}`);
+      this.deps.store.deleteProfileSpent?.(dbKey);
+    }
+    this.spent.delete(id);
+    this.creditStrikes.delete(`profile:${id}`);
+    this.creditSpent.delete(id);
+    this.modelSpent.delete(`profile:${id}`);
+    this.unsupportedModels.delete(`profile:${id}`);
+    for (const scope of ["gemini", "3p"]) this.scopeSpent.delete(`${id}\0${scope}`);
+    this.deps.store.deleteProfileSpent?.(id);
   }
 
   /// Clears credit-exhaustion strikes and cooldown for `id` (on successful turn, key update, or positive balance refresh).
   clearCreditCooldown(id: string): void {
+    this.ensureSpentLoaded();
     const key = this.accountKey(id);
+    const dbKey = spentDbAccount(key);
     this.creditStrikes.delete(key);
-    this.creditSpent.delete(key);
+    this.creditSpent.delete(dbKey);
+    this.deps.store.deleteProfileApiSpent?.(dbKey);
   }
 
-  /// A turn completed on session `sessionKey`: clear any transient credit-failure strikes and model-unsupported marks on its profile.
-  noteTurnSucceeded(sessionKey: string): void {
-    if (this.creditStrikes.size === 0 && this.creditSpent.size === 0 && this.unsupportedModels.size === 0) return;
-    const row = this.deps.store.getSession(sessionKey);
-    if (!row || !row.profile) return;
-    this.clearCreditCooldown(row.profile);
-    this.clearUnsupportedModel(row.profile, row.model);
+  /// A turn completed on session `sessionKey`, run by `ran` (the profile, model, and start time of the turn its process
+  /// ran, not the session's row, which a switch may have moved on; absent: the row's): clear its account's transient
+  /// credit-failure strikes and model-unsupported marks, and the credit and spent cooldowns that are over or that began
+  /// before the turn did. A turn begun before a limit says nothing of it.
+  noteTurnSucceeded(sessionKey: string, ran?: { profile: string; model?: string | null; startedAt?: number }): void {
+    this.ensureSpentLoaded();
+    if (this.creditStrikes.size === 0 && this.creditSpent.size === 0 && this.unsupportedModels.size === 0 && this.spent.size === 0 && this.scopeSpent.size === 0) return;
+    const row = ran === undefined ? this.deps.store.getSession(sessionKey) : null;
+    const profile = ran?.profile ?? row?.profile;
+    if (!profile) return;
+    const model = ran !== undefined ? ran.model ?? null : row?.model ?? null;
+    this.clearUnsupportedModel(profile, model);
+    const key = this.accountKey(profile);
+    const dbKey = spentDbAccount(key);
+    const now = this.deps.clock.currentTimeMillisUnsafe();
+    const startedAt = ran?.startedAt ?? this.deps.store.lastTurn?.(sessionKey)?.startedAt;
+    const canClear = (entry: SpentEntry) => now > entry.untilAt || (typeof startedAt === "number" && startedAt > entry.at);
+    const strikes = this.creditStrikes.get(key);
+    if (strikes !== undefined && (typeof ran?.startedAt !== "number" || ran.startedAt > strikes.lastAt || now - strikes.lastAt > CREDIT_STRIKE_WINDOW_MS)) {
+      this.creditStrikes.delete(key);
+    }
+    const credit = this.creditSpent.get(dbKey);
+    if (credit !== undefined && canClear(credit)) {
+      this.creditSpent.delete(dbKey);
+      this.deps.store.deleteProfileApiSpent?.(dbKey);
+    }
+    const whole = this.spent.get(dbKey);
+    if (whole !== undefined && canClear(whole)) {
+      this.spent.delete(dbKey);
+      this.deps.store.deleteProfileSpent?.(dbKey, "");
+    }
+    const chosen = model ?? this.deps.config().profiles.find((p) => p.id === profile)?.model ?? null;
+    const scope = agyScopeForModel(chosen);
+    const scopedKey = `${dbKey}\0${scope}`;
+    const scoped = this.scopeSpent.get(scopedKey);
+    if (scoped !== undefined && canClear(scoped)) {
+      this.scopeSpent.delete(scopedKey);
+      this.deps.store.deleteProfileSpent?.(dbKey, scope);
+    }
   }
 
   private clearUnsupportedModel(id: string, model: string | null | undefined): void {
@@ -408,20 +571,33 @@ export class Accounts {
   }
 
   private applyCooldowns(health: ProfileHealth, key: string): ProfileHealth {
+    this.ensureSpentLoaded();
+    const dbKey = spentDbAccount(key);
     const now = this.deps.clock.currentTimeMillisUnsafe();
-    const at = this.spent.get(key);
-    if (at !== undefined) {
+    const entry = this.spent.get(dbKey);
+    if (entry !== undefined) {
       // Read again since: clear early only when a newer ok reading shows real headroom (not a 96–99% near-full window
       // that still hits provider rate limits, or an overage-credit account whose base windows remain full); otherwise
-      // stay spent until an explicit reset or SPENT_FOR_MS.
+      // stay spent until an explicit reset or `untilAt`. Expired entries keep their strike count until decay.
       const checked = health.quota?.state === "ok" ? health.quota.checkedAt : undefined;
-      if ((typeof checked === "number" && checked > at && hasHeadroom(health.quota, now)) || now - at > SPENT_FOR_MS) this.spent.delete(key);
-      else health.spent = true;
+      if (typeof checked === "number" && checked > entry.at && hasHeadroom(health.quota, now)) {
+        this.spent.delete(dbKey);
+        this.deps.store.deleteProfileSpent?.(dbKey, "");
+      } else if (now <= entry.untilAt) {
+        health.spent = true;
+      } else if (now - entry.untilAt > SPENT_STRIKE_DECAY_MS) {
+        this.spent.delete(dbKey);
+        this.deps.store.deleteProfileSpent?.(dbKey, "");
+      }
     }
-    const creditAt = this.creditSpent.get(key);
-    if (creditAt !== undefined) {
-      if (now - creditAt > CREDIT_COOLDOWN_MS) this.creditSpent.delete(key);
-      else health.spent = true;
+    const credit = this.creditSpent.get(dbKey);
+    if (credit !== undefined) {
+      if (now > credit.untilAt) {
+        this.creditSpent.delete(dbKey);
+        this.deps.store.deleteProfileApiSpent?.(dbKey);
+      } else {
+        health.spent = true;
+      }
     }
     return health;
   }
@@ -513,22 +689,37 @@ export class Accounts {
   }
 
   /// When the model group of `model` (null: profile `id`'s default) ran into its allowance on `id`'s account, while it
-  /// is passed over (as `spent`: until its allowance is read again, or for SPENT_FOR_MS); undefined on an account whose
+  /// is passed over (as `spent`: until its allowance is read again, or until `untilAt`); undefined on an account whose
   /// windows are not split by group.
-  private scopeSpentAt(id: string, model: string | null | undefined, health = this.healthOf(id)): number | undefined {
+  private scopeSpentEntry(id: string, model: string | null | undefined, health = this.healthOf(id)): SpentEntry | undefined {
+    this.ensureSpentLoaded();
     if (!this.hasAgyScopes(id, health.quota)) return undefined;
     const chosen = model ?? this.deps.config().profiles.find((p) => p.id === id)?.model ?? null;
-    const k = `${this.accountKey(id, health)}\0${agyScopeForModel(chosen)}`;
-    const at = this.scopeSpent.get(k);
-    if (at === undefined) return undefined;
+    const dbKey = spentDbAccount(this.accountKey(id, health));
+    const scope = agyScopeForModel(chosen);
+    const k = `${dbKey}\0${scope}`;
+    const entry = this.scopeSpent.get(k);
+    if (entry === undefined) return undefined;
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const checked = health.quota?.state === "ok" ? health.quota.checkedAt : undefined;
     const scopedQuota = this.quotaForModel(id, health.quota, chosen);
-    if ((typeof checked === "number" && checked > at && hasHeadroom(scopedQuota, now)) || now - at > SPENT_FOR_MS) {
+    if (typeof checked === "number" && checked > entry.at && hasHeadroom(scopedQuota, now)) {
       this.scopeSpent.delete(k);
+      this.deps.store.deleteProfileSpent?.(dbKey, scope);
       return undefined;
     }
-    return at;
+    if (now > entry.untilAt) {
+      if (now - entry.untilAt > SPENT_STRIKE_DECAY_MS) {
+        this.scopeSpent.delete(k);
+        this.deps.store.deleteProfileSpent?.(dbKey, scope);
+      }
+      return undefined;
+    }
+    return entry;
+  }
+
+  private scopeSpentAt(id: string, model: string | null | undefined, health = this.healthOf(id)): number | undefined {
+    return this.scopeSpentEntry(id, model, health)?.at;
   }
 
   /// When `model` (null: profile `id`'s default) ran into its own limit on `id`'s account, while it is passed over: for
@@ -999,11 +1190,13 @@ export class Accounts {
     const config = this.deps.config();
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const leftProfile = config.profiles.find((p) => p.id === left);
+    this.ensureSpentLoaded();
     const creditErr = model === null && leftProfile !== undefined && billedPerUse(leftProfile) && message !== "" && isCreditFailure(message);
     if (creditErr) {
       const acctKey = this.accountKey(left);
-      const alreadySpentAt = this.creditSpent.get(acctKey);
-      const alreadyDepleted = alreadySpentAt !== undefined && now - alreadySpentAt <= CREDIT_COOLDOWN_MS;
+      const dbKey = spentDbAccount(acctKey);
+      const alreadySpent = this.creditSpent.get(dbKey);
+      const alreadyDepleted = alreadySpent !== undefined && now <= alreadySpent.untilAt;
       if (!alreadyDepleted) {
         const prev = this.creditStrikes.get(acctKey);
         if (!prev || now - prev.lastAt > CREDIT_STRIKE_WINDOW_MS) {
@@ -1020,11 +1213,15 @@ export class Accounts {
           return { retry: CREDIT_RETRY_DELAYS_S[count - 1]!, credit: true };
         }
         this.creditStrikes.delete(acctKey);
-        this.creditSpent.set(acctKey, now);
+        const entry: SpentEntry = { at: now, untilAt: now + CREDIT_COOLDOWN_MS, strikes: 1 };
+        this.creditSpent.set(dbKey, entry);
+        this.persistSpent(dbKey, "", entry, true);
       }
     } else {
       const ran = row.model ?? leftProfile?.model ?? null;
-      const spendModel = (named: string) => this.modelSpent.set(this.accountKey(left), [...(this.modelSpent.get(this.accountKey(left)) ?? []), { named, ran, at: now }]);
+      const acctKey = this.accountKey(left);
+      const dbKey = spentDbAccount(acctKey);
+      const spendModel = (named: string) => this.modelSpent.set(acctKey, [...(this.modelSpent.get(acctKey) ?? []), { named, ran, at: now }]);
       if (model !== null) spendModel(model);
       else {
         // Its words name no model (Antigravity's "Individual quota reached"): the model's own week (`scoped`, a Pro
@@ -1034,9 +1231,10 @@ export class Accounts {
         const fresh = (w: any) => (typeof w?.resetsAt === "number" && w.resetsAt <= now ? 0 : Number(w?.usedPercent) || 0);
         const own = ran !== null && q?.state === "ok" && Array.isArray(q.scoped) ? q.scoped.find((w: any) => ownedBy(w, ran)) : undefined;
         const baseUsed = Math.max(0, ...windowsOf(this.quotaForModel(left, q, ran)).map(fresh));
+        const hasOkQuota = q?.state === "ok";
         if (own && (fresh(own) >= 100 || (fresh(own) > baseUsed && baseUsed < 90))) spendModel(own.scope as string);
-        else if (this.hasAgyScopes(left, q)) this.scopeSpent.set(`${this.accountKey(left)}\0${agyScopeForModel(ran)}`, now);
-        else this.spent.set(this.accountKey(left), now);
+        else if (this.hasAgyScopes(left, q)) this.recordSpentEntry(this.scopeSpent, dbKey, agyScopeForModel(ran), now, hasOkQuota, message);
+        else this.recordSpentEntry(this.spent, dbKey, "", now, hasOkQuota, message);
       }
     }
     const name = (id: string) => config.profiles.find((p) => p.id === id)?.name ?? id;
@@ -1345,14 +1543,20 @@ export class Accounts {
   /// When profile `id`, unable to run `model` now, is expected to: the last refill of its used-up windows, or, none
   /// known, when it stops being passed over (`since`: when it ran into its allowance, where that is not kept).
   private refillOf(id: string, model: string | null, since: number): number {
+    this.ensureSpentLoaded();
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const quota = this.modelQuota(id, this.healthOf(id).quota, model);
     const full = overageCredits(quota) ? [] : windowsOf(quota).filter((w) => Number(w.usedPercent) >= 100 && typeof w.resetsAt === "number" && w.resetsAt > now);
     if (full.length > 0) return Math.max(...full.map((w) => w.resetsAt as number));
-    const creditAt = this.creditSpent.get(this.accountKey(id));
-    if (creditAt !== undefined && creditAt + CREDIT_COOLDOWN_MS > now) return creditAt + CREDIT_COOLDOWN_MS;
-    const spentAt = this.spent.get(this.accountKey(id)) ?? this.scopeSpentAt(id, model) ?? this.modelSpentAt(id, model);
-    if (spentAt !== undefined && spentAt + SPENT_FOR_MS > now) return spentAt + SPENT_FOR_MS;
+    const dbKey = spentDbAccount(this.accountKey(id));
+    const credit = this.creditSpent.get(dbKey);
+    if (credit !== undefined && credit.untilAt > now) return credit.untilAt;
+    const whole = this.spent.get(dbKey);
+    if (whole !== undefined && whole.untilAt > now) return whole.untilAt;
+    const scoped = this.scopeSpentEntry(id, model);
+    if (scoped !== undefined && scoped.untilAt > now) return scoped.untilAt;
+    const modelAt = this.modelSpentAt(id, model);
+    if (modelAt !== undefined && modelAt + SPENT_FOR_MS > now) return modelAt + SPENT_FOR_MS;
     return since + SPENT_FOR_MS;
   }
 
