@@ -1,7 +1,9 @@
 // The readers: processes of the reader (read/mb-reader.ts, `--data`), each with its own read-only connection,
 // in lines that share none of them: the store's log written into the database (`log`), the pages of sessions'
 // histories (`pages`), and every other read (`moved`), what devices ask and what the station tells alike. Among them,
-// bulk reads leave room for chat reads. None of these reads holds up writes. They are started when reads come and let
+// three-tier isolation leaves room for interactive reads (`bulk` capped at `size - 2` and `bulk + bounded` at
+// `size - 1` when `size >= 3`; `bulk` capped at 1 when `size === 2`). None of these reads holds up writes. They are
+// started when reads come and let
 // go once none has come for a while, but for the first of `moved`. One that dies fails what it held and is replaced by
 // the next read. There is no reader thread in TypeScript to fall back to: how one answered the reads before the
 // program took them is the tests' (test/reference-worker.ts, given a test's Readers by test/reference.ts as
@@ -229,7 +231,7 @@ function priority(ask: Ask): Asked["priority"] {
   if (INTERACTIVE.has(ask.op) || ask.op === CHECKPOINT) return "interactive";
   if (ask.op === "changed" && (ask.args as { op?: unknown } | null)?.op === "sharedChats") return "interactive";
   if (ask.op === "openJobs" && ask.args?.chats === false) return "interactive";
-  if (ask.op === "sessions") return "bounded";
+  if (ask.op === "sessions" || ask.op === "threads") return "bounded";
   if (ask.op === "entries" || ask.op === "letters") return pagePriority(ask.op, ask.args?.params);
   return "bulk";
 }
@@ -403,14 +405,15 @@ export class Readers {
   processes: () => Map<string, string> = () => new Map();
   clientKeys: () => Map<string, string> = () => new Map();
 
-  /// For what devices ask, at most three by default (STILLFAIL_READERS says otherwise): bulk, bounded, and a third
-  /// slot strictly reserved for interactive reads (lazy-started and idle-reclaimed; only slots[0] is kept).
-  /// For what is told, `tellers`.
-  constructor(data: string, size = Number(process.env.STILLFAIL_READERS) || 3, reference?: (data: string) => ReaderLike, tellers = 1, backfill: BackfillOptions = {}) {
+  /// For what devices ask, at most three by default in production (`STILLFAIL_READERS` says otherwise; reference test
+  /// mode defaults to two): bulk, bounded, and a third slot strictly reserved for interactive reads (lazy-started and
+  /// idle-reclaimed; only slots[0] is kept). For what is told, `tellers`.
+  constructor(data: string, size?: number, reference?: (data: string) => ReaderLike, tellers = 1, backfill: BackfillOptions = {}) {
+    const resolvedSize = size ?? (Number(process.env.STILLFAIL_READERS) || (reference !== undefined ? 2 : 3));
     this.data = data;
     this.reference = reference;
     this.backfill = backfill;
-    this.asked = { told: false, size, room: true, slots: [], waiting: [] };
+    this.asked = { told: false, size: resolvedSize, room: true, slots: [], waiting: [] };
     // Two: one a background page (a history brought on, a stretch filled) may hold, one left for a page someone waits on.
     this.pages = { told: false, size: 2, room: false, slots: [], waiting: [] };
     // Two lazy, idle-reclaimed slots: an occasional slow tailRead must not stall other active live streams.
@@ -420,7 +423,7 @@ export class Readers {
     this.places = { told: false, size: 2, room: true, slots: [], waiting: [] };
     this.told = { told: true, size: tellers, room: false, slots: [], waiting: [] };
     this.log = { told: true, size: 1, room: false, slots: [], waiting: [] };
-    this.moved = { told: false, size, room: true, slots: [], waiting: [] };
+    this.moved = { told: false, size: resolvedSize, room: true, slots: [], waiting: [] };
   }
 
   /// The statement kernel's sums of every reader running now, each its own (stillfail-pion `meter`: a process's
@@ -494,7 +497,7 @@ export class Readers {
           if (Object.keys(answer).length === 1 && !Array.isArray(ready) && wholeDuration(loadedMs) &&
               wholeDuration(openedMs) && ready?.slowUs === DATA_SLOW_US) slot.slowUs = DATA_SLOW_US;
           if (slot.held?.givenMono !== undefined) slot.held.giveToReadyMs = wall.mono() - slot.held.givenMono;
-          if (line === this.moved) this.settleWarmWaiters();
+          if (line === this.moved && slot === line.slots[0]) this.settleWarmWaiters();
         }
         if (ms >= 1_000) log.warn("readers", "a reader started slowly", { ...(engine !== null ? { engine } : {}), mode: "data", ms, line: line === this.asked ? "asked" : line === this.pages ? "pages" : line === this.tail ? "tail" : line === this.places ? "places" : line === this.log ? "log" : line === this.moved ? "moved" : "told", ...(wholeDuration(loadedMs) ? { loadedMs } : {}), ...(wholeDuration(openedMs) ? { openedMs } : {}) });
         return;
@@ -560,6 +563,7 @@ export class Readers {
     });
     worker.on("exit", (code) => {
       slot.idle?.();
+      const wasWarmSlot = line === this.moved && line.slots[0] === slot;
       line.slots = line.slots.filter((s) => s !== slot);
       if (slot.held !== null) {
         if (!slot.retiring && !this.closed) {
@@ -569,7 +573,7 @@ export class Readers {
         slot.held.reject(new HttpError(500, `the reader stopped (exit ${code})`));
         slot.held = null;
       }
-      if (line === this.moved) this.settleWarmWaiters();
+      if (wasWarmSlot) this.settleWarmWaiters();
       this.pump(line);
     });
     line.slots.push(slot);
@@ -625,7 +629,13 @@ export class Readers {
   /// Fail-open: never rejects and always clears its deadline timer.
   waitWarm(timeoutMs = 2_000): Promise<void> {
     if (this.closed || this.mbReader === null) return Promise.resolve();
-    if (this.moved.slots.length === 0) this.warm();
+    if (this.moved.slots.length === 0) {
+      try {
+        this.warm();
+      } catch {
+        return Promise.resolve();
+      }
+    }
     const slot = this.moved.slots[0];
     if (slot === undefined || slot.ready === true) return Promise.resolve();
     if (timeoutMs <= 0) return Promise.resolve();
@@ -1308,8 +1318,9 @@ export class Readers {
   }
 
   /// Reads in line go to its readers free, the first first (a session's history to its home reader when that one is
-  /// free). Where bulk reads leave room (`room`, two readers or more), they hold one less than all: a later interactive
-  /// read passes a waiting bulk read to the one left.
+  /// free). Where room is reserved (`room`): with three readers or more, three-tier isolation caps `bulk` at `size - 2`
+  /// and `bulk + bounded` at `size - 1`, leaving one slot strictly for `interactive` reads; with two readers, `bulk` is
+  /// capped at 1 while `bounded` may borrow the second slot and `interactive` always preempts queued reads.
   private pump(line: Line) {
     if (this.closed) return;
     while (line.waiting.length > 0) {

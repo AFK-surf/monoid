@@ -199,60 +199,118 @@ test("the reader cuts each thread's latest message as the worker does, the rest 
   }
 });
 
-test("unread skip keeps true unread count when thread_state row is dropped and skips already-read threads", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("unread skip hits use_bulk (>32 threads), preserves dropped thread_state and Slack unread, and skips both last_entry and last_said caught-up threads", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-unread-skip-"));
-  writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [] }));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [{ id: "team", slack: { botName: "Helper", team: { id: "T1", name: "Team" } } }] }));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;
   let ts = 0;
-  const open = (key: string) => {
+  store.insertSession({ key: "s-slack", connect: "team", runtime: "claude", profile: "cc", workspace: "/w", token: "s-slack", createdAt: 1, lastActiveAt: 100, ws: "w" } as Parameters<Store["insertSession"]>[0]);
+  db.prepare("INSERT INTO identities (viewer, slack_user, at) VALUES ('p@x', 'U1', 1)").run();
+
+  const openChat = (key: string) => {
     store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 100, ws: "w", createdBy: "p@x" } as Parameters<Store["insertSession"]>[0]);
     const t = store.openThread("ember", "CHAT", key, key, "p@x").id;
     db.prepare("UPDATE threads SET home = ? WHERE id = ?").run(key, t);
     store.joinThread(t, key, "ember");
     return t;
   };
-  const say = (t: number, kind: "person" | "agent", author: string, text: string) =>
-    store.insertMessage({ ...newMessage(t, String(++ts), kind, author, text), at: 1000 + ts } as ReturnType<typeof newMessage>);
+  const openSlack = (threadTs: string) => {
+    const t = store.openThread("slack:T1", "C1", threadTs, null, null).id;
+    store.joinThread(t, "s-slack", "team");
+    return t;
+  };
+  const say = (t: number, kind: "person" | "agent", author: string, text: string, extra: Record<string, unknown> = {}) =>
+    store.insertMessage({ ...newMessage(t, String(++ts), kind, author, text), at: 1000 + ts, ...extra } as ReturnType<typeof newMessage>);
 
-  // Thread 1: has unread entries from agent, then its thread_state row is dropped (as thread_state_drop does on DELETE).
-  const dropped = open("dropped");
+  // 1. dropped: unread entries from agent, then thread_state row deleted (exercises last_said = None fail-safe).
+  const dropped = openChat("dropped");
   say(dropped, "person", "p@x", "hi");
   say(dropped, "agent", "dropped", "reply 1");
   say(dropped, "agent", "dropped", "reply 2");
   db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 1, 1)").run(dropped);
   db.prepare("DELETE FROM thread_state WHERE thread = ?").run(dropped);
 
-  // Thread 2: already fully read (max_n <= read_n).
-  const caughtUp = open("caughtup");
+  // 2. trailingNonMsg: read up to last normal message (n=2, read_n=2), followed by a trailing letter entry (n=3).
+  // max_n=3 > read_n=2 so skip_by_last_entry is false; last_said.n=2 <= read_n=2 genuinely exercises skip_by_last_said.
+  const trailingNonMsg = openChat("trailing");
+  say(trailingNonMsg, "person", "p@x", "q");
+  say(trailingNonMsg, "agent", "trailing", "a");
+  say(trailingNonMsg, "agent", "trailing", "internal note", { letter: { way: "in", title: "Note" } });
+  db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 2, 1)").run(trailingNonMsg);
+
+  // 3. slackUnread: non-chat (SLACK) surface with viewer's own Slack message (U1) and unread messages from others (U2 + agent).
+  const slackUnread = openSlack("100.1");
+  say(slackUnread, "person", "U1", "from me on slack");
+  say(slackUnread, "person", "U2", "from colleague");
+  say(slackUnread, "agent", "s-slack", "agent slack reply");
+  db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 1, 1)").run(slackUnread);
+
+  // 4. caughtUp: fully read chat (max_n <= read_n, exercises skip_by_last_entry).
+  const caughtUp = openChat("caughtup");
   say(caughtUp, "person", "p@x", "q");
   say(caughtUp, "agent", "caughtup", "a");
   db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 2, 1)").run(caughtUp);
 
-  // Thread 3: empty thread (no entries at all).
-  const empty = open("empty");
+  // 5. empty: 0-entry thread (exercises last_entry = None).
+  const empty = openChat("empty");
+
+  // 6..36: 31 caught-up filler threads (mix of CHAT and SLACK) so total = 36 > 32, triggering use_bulk in threadviews.pion.
+  for (let i = 0; i < 25; i++) {
+    const t = openChat(`fill-chat-${i}`);
+    say(t, "person", "p@x", `hi ${i}`);
+    say(t, "agent", `fill-chat-${i}`, `ok ${i}`);
+    db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 2, 1)").run(t);
+  }
+  for (let i = 0; i < 6; i++) {
+    const t = openSlack(`200.${i}`);
+    say(t, "person", "U2", `slack ${i}`);
+    db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 1, 1)").run(t);
+  }
 
   const worker = readersOf(data, null);
   const program = readersOf(data, binary);
   const viewer = { email: "p@x", workspace: "w", home: true };
   try {
+    // Positive control: first read with dropped (unread=2) and slackUnread (unread=2) must hit unread_batch_sql.
     const progList = JSON.parse(await program.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
     const workList = JSON.parse(await worker.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
+    assert.equal(progList.length, 36, "expected 36 threads (> 32 use_bulk threshold)");
+    assert.equal(workList.length, 36);
+    const workUnreadById = new Map(workList.map((r) => [r.id, r.unread]));
+    for (const r of progList) {
+      assert.equal(r.unread, workUnreadById.get(r.id), `unread parity mismatch on thread ${r.id}`);
+    }
     assert.equal(progList.find((r) => r.id === dropped)?.unread, 2, "dropped thread_state row must still report true unread count");
+    assert.equal(progList.find((r) => r.id === slackUnread)?.unread, 2, "Slack thread must report true unread count");
+    assert.equal(progList.find((r) => r.id === trailingNonMsg)?.unread, 0, "trailing non-message entry must be skipped via skip_by_last_said");
     assert.equal(progList.find((r) => r.id === caughtUp)?.unread, 0);
     assert.equal(progList.find((r) => r.id === empty)?.unread, 0);
-    assert.equal(workList.find((r) => r.id === dropped)?.unread, 2);
 
-    // Mark the dropped thread as read too, then verify unread_batch_sql is skipped completely (0 runs).
+    const posMeters = await program.meterAll({ take: true });
+    assert.ok(
+      JSON.stringify(posMeters).includes("SELECT COUNT(*) FROM entries e"),
+      "positive control: use_bulk (>32 threads) with unread threads must execute unread_batch_sql",
+    );
+
+    // Negative control: mark dropped and slackUnread as read while keeping trailingNonMsg at read_n=2 < max_n=3.
     db.prepare("UPDATE reads SET n = 3 WHERE viewer = 'p@x' AND thread = ?").run(dropped);
-    await program.meterAll({ take: true });
+    db.prepare("UPDATE reads SET n = 3 WHERE viewer = 'p@x' AND thread = ?").run(slackUnread);
     const allRead = JSON.parse(await program.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
-    assert.equal(allRead.find((r) => r.id === dropped)?.unread, 0);
-    assert.equal(allRead.find((r) => r.id === caughtUp)?.unread, 0);
-    assert.equal(allRead.find((r) => r.id === empty)?.unread, 0);
-    const meters = await program.meterAll({ take: true });
-    const meterText = JSON.stringify(meters);
-    assert.ok(!meterText.includes("SELECT COUNT(*) FROM entries e"), "unread_batch_sql must be skipped when all threads have max_n <= read_n");
+    const allReadWork = JSON.parse(await worker.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
+    assert.equal(allRead.length, 36);
+    for (const r of allRead) assert.equal(r.unread, 0, `expected unread=0 on thread ${r.id}`);
+    assert.deepEqual(
+      allRead.map((r) => [r.id, r.unread]),
+      allReadWork.map((r) => [r.id, r.unread]),
+      "all-read unread parity with worker across all 36 threads",
+    );
+
+    const negMeters = await program.meterAll({ take: true });
+    assert.ok(
+      !JSON.stringify(negMeters).includes("SELECT COUNT(*) FROM entries e"),
+      "negative control: unread_batch_sql must be skipped completely (0 runs) when all 36 threads are caught up via last_entry or last_said",
+    );
   } finally {
     worker.close(); program.close();
     store.close();
