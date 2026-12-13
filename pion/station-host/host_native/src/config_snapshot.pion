@@ -53,21 +53,39 @@ pub struct StationSnapshot {
   pub language : String
   pub origin : String
   pub home_gen : Int64
+  pub stamp : String
+  pub telemetry_logs_enabled : Bool
 }
 
 fn snapshot_string(doc : base_codec::Json, key : String) -> String {
   match base_codec::json_get(doc, key) { Some(Str(s)) => s; _ => "" }
 }
 
-fn project_snapshot(raw : String) -> StationSnapshot {
+fn snapshot_telemetry_logs_enabled(doc : base_codec::Json) -> Bool {
+  match base_codec::json_get(doc, "telemetry") {
+    Some(t) => !(base_codec::json_get(t, "logs") is Some(base_codec::Json::Bool(false)))
+    None => true
+  }
+}
+
+fn project_snapshot(raw : String, stamp : String = "") -> StationSnapshot {
   match base_codec::json_parse(raw) {
     Ok(doc) => StationSnapshot::{
       raw: raw,
       language: snapshot_string(doc, "language"),
       origin: snapshot_string(doc, "origin"),
       home_gen: station_cloud::disk_home_gen(doc),
+      stamp: stamp,
+      telemetry_logs_enabled: snapshot_telemetry_logs_enabled(doc),
     }
-    Err(_) => StationSnapshot::{ raw: raw, language: "", origin: "", home_gen: 0L }
+    Err(_) => StationSnapshot::{
+      raw: raw,
+      language: "",
+      origin: "",
+      home_gen: 0L,
+      stamp: stamp,
+      telemetry_logs_enabled: true,
+    }
   }
 }
 
@@ -108,21 +126,23 @@ fn strict_snapshot(
     let cached = slots.get(key)
     SNAPSHOTS.unlock()
     match cached { Some(slot) if slot.stamp == before => return Ok(slot.value); _ => () }
-    let value = project_snapshot(read()?.to_string())
+    let raw_text = read()?.to_string()
     match snapshot_stamp(path, generation, probe) {
       Some(after) if after == before => {
-        if value.raw.length() <= 1048576 {
+        if raw_text.length() <= 1048576 {
+          let value = project_snapshot(raw_text, stamp=before)
           let next = SNAPSHOTS.lock()
           if next.length() >= 16 && next.get(key).is_none() { next.clear() }
           next.set(key, SnapshotSlot::{ stamp: before, value: value })
           SNAPSHOTS.unlock()
+          return Ok(value)
         }
-        return Ok(value)
+        return Ok(project_snapshot(raw_text, stamp=""))
       }
       _ => ()
     }
   }
-  Ok(project_snapshot(read()?.to_string()))
+  Ok(project_snapshot(read()?.to_string(), stamp=""))
 }
 
 pub fn station_snapshot(kind : StationFile, path : String, cap : Int64 = 1073741824L) -> Result[StationSnapshot, station_sys::StrictReadErr] {
