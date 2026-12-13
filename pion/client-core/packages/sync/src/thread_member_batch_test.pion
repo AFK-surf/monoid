@@ -189,7 +189,7 @@ test "member batch rolls back on the second insert without publishing" {
   let expected = [
     "BEGIN IMMEDIATE",
     store::sql_station_doc_put(),
-    "SELECT id, last, read, unread, json FROM thread WHERE station = ? AND listed = 1",
+    SQL_THREAD_LIST_SLICE,
     "SELECT id FROM thread WHERE station = ? AND listed = 1",
     "SAVEPOINT " + actual_sp,
   ]
