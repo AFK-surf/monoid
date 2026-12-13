@@ -142,6 +142,16 @@ async function tool(port: number, token: string, name: string, args: unknown = {
   return { text: said.result.content[0].text, error: said.result.isError === true };
 }
 
+/// `clean` asked again while it answers pending, as an agent is told to: a removal answers `{ mirror, pending: true }`
+/// after CLEAN_ANSWER_MS (1 s) while its lane is still busy, and asking again joins the same run
+/// (station/test/dirsync-pair.ts `cleaned`).
+async function cleanedOn(port: number, station: string, mirror: string): Promise<any> {
+  for (;;) {
+    const answer = JSON.parse((await tool(port, "t1", "station_task", { station, action: "clean", mirror })).text);
+    if (answer?.pending !== true) return answer;
+  }
+}
+
 /// What comes true within `ms` (a real process's end, which nothing here can be told of).
 async function within<T>(what: string, ms: number, look: () => Promise<T | null> | T | null): Promise<T> {
   const until = Date.now() + ms;
@@ -589,7 +599,7 @@ test("resources, accounts, search, the memory and the shares: on StationParts an
     });
     assert.equal(mirrors.length, 1, JSON.stringify(mirrors));
     assert.equal(existsSync(join(mirrors[0].path, "sub", "s.txt")), true);
-    const cleaned = JSON.parse((await tool(door, "t1", "station_task", { station: "self", action: "clean", mirror: mirrors[0].name })).text);
+    const cleaned = await cleanedOn(door, "self", mirrors[0].name);
     assert.deepEqual(cleaned, { mirror: mirrors[0].name, removed: true });
     assert.equal(existsSync(mirrors[0].path), false);
     assert.deepEqual(JSON.parse((await tool(door, "t1", "station_task", { station: "self", action: "mirrors" })).text).mirrors, []);
@@ -822,7 +832,7 @@ test("multi-station remote task lifecycle over live QUIC mesh: station_list, chu
     });
     assert.equal(mirrors2[0].name, mirrors1[0].name, "second sync reuses the existing mirror");
     assert.equal(mirrors2[0].path, mirrors1[0].path);
-    const cleaned = JSON.parse((await tool(door, "t1", "station_task", { station: "beta", action: "clean", mirror: mirrors2[0].name })).text);
+    const cleaned = await cleanedOn(door, "beta", mirrors2[0].name);
     assert.deepEqual(cleaned, { mirror: mirrors2[0].name, removed: true });
     assert.deepEqual(JSON.parse((await tool(door, "t1", "station_task", { station: "beta", action: "mirrors" })).text).mirrors, []);
     assert.equal(readFileSync(join(repo, "tracked.txt"), "utf8"), "v2-diff\n", "source repo untouched");
