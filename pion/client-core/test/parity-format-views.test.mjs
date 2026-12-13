@@ -751,7 +751,7 @@ fn handle(world : World, req : base_codec::Json) -> String {
             ("assignee", base_codec::json_str("alice@still.fail")),
             ("options", base_codec::json_arr([
               base_codec::json_obj([("label", base_codec::json_str("Approve")), ("recommended", base_codec::json_bool(true))]),
-              base_codec::json_obj([("label", base_codec::json_str("  Later "))]),
+              base_codec::json_obj([("label", base_codec::json_str("  Later ")), ("detail", base_codec::json_str("  稍后再看：先等 CI 全绿再合并，避免主干变红😀 并通知值班同学和所有相关的人，这一段很长要截到六十个单位以内😀😀才放进行里 "))]),
               base_codec::json_obj([("label", base_codec::json_str(""))]),
             ])),
           ])),
@@ -850,6 +850,10 @@ fn handle(world : World, req : base_codec::Json) -> String {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(e) => panic(e.message)
     }
+    let marks_muted = match views::project_workspace_marks(db, "alice@still.fail", viewer_id="u-alice", lang="zh", summary=true, muted=[ws_id]) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
     return base_codec::json_stringify(base_codec::json_obj([
       ("ok", base_codec::json_obj([
         ("chats", chats_v),
@@ -857,6 +861,7 @@ fn handle(world : World, req : base_codec::Json) -> String {
         ("marksAll", marks_all),
         ("marksFiltered", marks_filtered),
         ("marksBadgeOff", marks_badge_off),
+        ("marksMuted", marks_muted),
       ])),
     ]))
   }
@@ -1123,7 +1128,7 @@ test("Real Pion project_chats / project_chat (MdStore + markdown-v0.2.1) / proje
     },
   ]);
 
-  const { chats, chat, marksAll, marksFiltered, marksBadgeOff } = bundleResp.ok;
+  const { chats, chat, marksAll, marksFiltered, marksBadgeOff, marksMuted } = bundleResp.ok;
 
   // 1. Validate REAL Pion JSON outputs through real `conform(TOPIC_SHAPES.*, payload)`!
   const chatsRes = conform(TOPIC_SHAPES.chats, chats);
@@ -1167,19 +1172,34 @@ test("Real Pion project_chats / project_chat (MdStore + markdown-v0.2.1) / proje
   });
   assert.equal(failKeyResp.ok, tsFailKey);
 
-  // 5. Verify `prefs` (`badgeKinds.done = false` + `failsGone` suppressing c-2) matches TS `badgeOf` AND filters `items`!
+  // 5. Verify `prefs` (`badgeKinds.done = false` + `failsGone` suppressing c-2) matches TS `badgeOf`; `items` keeps the
+  // unread all the same (what the badge counts is the app icon's number alone).
   const wsFilt = marksFiltered.workspaces["ws-demo"];
   assert.equal(wsFilt.alert, 2, "failsGone must suppress c-2 leaving only failed outbox #99 + #3");
   assert.equal(wsFilt.wait, 1);
   assert.equal(wsFilt.unread, 1);
-  assert.equal(wsFilt.items.some((it) => it.kind === "done"), false, "badgeKinds.done=false must filter done items out of items[] (marks.ts:277)");
+  assert.equal(wsFilt.items.some((it) => it.kind === "done"), true, "badgeKinds.done=false must not drop done items from items[] (marks.ts computeStationMark)");
   const expectedFilteredBadge = badgeOf({ badgeKinds: { on: true, wait: true, failed: true, done: false, message: true, services: true } }, new Counts(2, 1, 1), 0);
   assert.equal(wsFilt.badge, expectedFilteredBadge, "filtered badge must match TS marks.ts badgeOf");
 
   // 5b. A plain card's answers ride with it for 待处理's row, as TS `quickOptions` makes them.
   const card205 = wsAll.items.find((it) => it.session === "c-205");
-  assert.deepEqual(card205?.options, quickOptions({ type: "options", options: [{ label: "Approve", recommended: true }, { label: "  Later " }, { label: "" }] }));
+  const quick205 = quickOptions({ type: "options", options: [{ label: "Approve", recommended: true }, { label: "  Later ", detail: "  稍后再看：先等 CI 全绿再合并，避免主干变红😀 并通知值班同学和所有相关的人，这一段很长要截到六十个单位以内😀😀才放进行里 " }, { label: "" }] });
+  assert.deepEqual(card205?.options, quick205.labels);
   assert.deepEqual(card205?.options, ["Later", "Approve"]);
+  // (an answer that says more of itself: each one's detail beside it, cut as TS cuts it, "" for one that says none)
+  assert.deepEqual(card205?.optionDetails, quick205.details);
+  assert.ok(card205?.optionDetails[0].length <= 60 && card205?.optionDetails[0].endsWith("…"));
+  assert.equal(card205?.optionDetails[1], "");
+
+  // 5c. A workspace turned off on the notifications page says so and adds nothing to the badge; the bell's count is
+  // what is failed and what waits (`marks.ts` `marks`, `workspaceMark` `actionCount`).
+  const wsMuted = marksMuted.workspaces["ws-demo"];
+  assert.equal(wsMuted.muted, true);
+  assert.equal(marksMuted.workspaces["ws-other"].muted, undefined);
+  assert.equal(wsMuted.actionCount, wsMuted.alert + (wsMuted.wait ?? 0));
+  assert.deepEqual(wsMuted.items, []);
+  assert.equal(marksMuted.badge, marksAll.badge - marksAll.workspaces["ws-demo"].badge);
 
   // 6. The badge's kinds are the app icon's number alone: with its cards and failures off, 待处理 still lists every one.
   const wsOff = marksBadgeOff.workspaces["ws-demo"];

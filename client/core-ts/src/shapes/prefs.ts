@@ -171,7 +171,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
   ]),
   KeyGroupName: words(["global","chat","files"], { doc: "Where an action works: anywhere in the app, in a chat, or in a folder of the files." }),
   KeyTyping: words(["yes","no","empty"], { doc: "Whether an action works with the cursor in a text field: always (a binding with ⌘ or ⌥ does nothing there),\nnever (it is a key the field types), or when the field is empty (the key moves the cursor in text)." }),
-  KeyActionName: words(["chat.switch","chat.new","chat.prev","chat.next","sidebar.toggle","nav.back","nav.forward","settings","shortcuts","zoom.in","zoom.out","zoom.reset","composer.focus","composer.file","chat.stop","chat.history","chat.jobs","chat.screen","chat.latest","chat.find","chat.outline","chat.said.prev","chat.said.next","composer.recall.older","composer.recall.newer","chat.archive","panel.close","panel.tab.close","panel.tab.reopen","panel.tab.prev","panel.tab.next","files.preview"], { doc: "An action keys do (keymap.ts ACTIONS)." }),
+  KeyActionName: words(["chat.switch","chat.new","chat.prev","chat.next","attention.open","sidebar.toggle","nav.back","nav.forward","settings","shortcuts","zoom.in","zoom.out","zoom.reset","composer.focus","composer.file","chat.stop","chat.history","chat.jobs","chat.screen","chat.latest","chat.find","chat.outline","chat.said.prev","chat.said.next","composer.recall.older","composer.recall.newer","chat.archive","attention.read","panel.close","panel.tab.close","panel.tab.reopen","panel.tab.prev","panel.tab.next","files.preview"], { doc: "An action keys do (keymap.ts ACTIONS)." }),
   KeyAction: struct([
     ["action", "KeyActionName"],
     ["group", "KeyGroupName"],
@@ -339,11 +339,13 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["items", vec("MarkItem"), { default: true, doc: "The attention list, whatever the badge counts (`badgeKinds` says of its unread alone): the chats of theirs that went wrong\n(`alert`), read or not, until they run again, are archived or the failure is let go (`failsGone`); the cards and needs\nwaiting for them (`wait`), looked at or not, until answered or let go; their unread (`done`).\nThe failed first, then the waiting, the latest first within. `alert` counts the same failures." }],
     ["itemCount", opt("u32"), { doc: "Number of items in the full attention list when requested with `summary: true`. Absent in full mode." }],
     ["itemTone", opt("String"), { doc: "Most urgent kind (`alert` | `wait` | `done`) across `items` when requested with `summary: true` and `itemCount > 0`. Absent otherwise." }],
+    ["actionCount", opt("u32"), { doc: "With `summary: true`: how many want them to act (`alert` + `wait`, never the unread), what the bell's number\nsays. Absent in full mode." }],
     ["elsewhere", opt("u32"), { doc: "Chats they take part in whose agent waits for someone else (not counted). Absent for 0." }],
     ["mineTone", opt("String"), { doc: "`tone` of only the chats they take part in (the 我参与的 list's; the whole list's is `tone`)." }],
     ["watchingTone", opt("String"), { doc: "`tone` of only the watching chats (the 监控中 list's)." }],
     ["others", opt("String"), { doc: "While it is the one shown: alert | wait | done, the other workspaces' mark; none when nothing there wants\nanyone." }],
     ["othersLabel", opt("String"), { doc: "That in words: 其他 workspace：1 个出错了 · 2 个有新消息" }],
+    ["muted", opt("bool"), { doc: "Turned off on this device's notifications page (`notify` `muted`): nothing of it on the app's badge, the\nbell or attention inbox unless asked for. Absent where it is heard of." }],
   ], { doc: "A workspace's mark: of the chats its person takes part in, how many want them (blocked or failed) and how many\nhave something unread; of all its chats, how many have a decision waiting (`wait`); its `tone` (alert | wait | done, as a\nchat's mark) and in words, none when it is 0 and 0; the chat last\nopen in it." }),
   MarkItem: struct([
     ["kind", "String", { doc: "alert (an agent of a chat they started went wrong) | wait (a card or need waiting for them) | done (unread)" }],
@@ -359,6 +361,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["login", opt("String"), { doc: "For `wait`: the login its waiting card is of (a login to finish in the browser), told the person in the app\nonce as it comes while they are elsewhere. Absent for any other card or need." }],
     ["loginEnds", opt("i64"), { client: opt("I54"), doc: "With `login`, under way: when it runs out of time (ms since 1970), for the app to say how long is left as\nit goes. Absent where the station has not told it." }],
     ["options", opt(vec("String")), { said: true, doc: "For `wait`: a plain options card's answers (`decisions.ts` `quickOptions`: an agent's own card of 1 to 4\nshort ones, the recommended last), for the attention list to answer it in its row (`decision.answer {option}`). Absent for any\nother card or need, which is answered in its chat." }],
+    ["optionDetails", opt(vec("String")), { said: true, doc: "With `options`, where any of them says more of itself: each one's `detail`, as long as `options` and in its\norder, at most 60 UTF-16 units (`decisions.ts` `quickDetail`), \"\" for one that says none. Absent where none does." }],
     ["at", "i64"],
   ], { doc: "A chat in 待处理 (`WorkspaceMark.items`)." }),
   NotifyView: struct([

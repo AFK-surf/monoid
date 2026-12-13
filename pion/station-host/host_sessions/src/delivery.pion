@@ -237,7 +237,10 @@ fn letter_thread(t : sql_db::Db, sender : String, to : String, now : Int64 = 0L,
           }
         }
         _ => {
-          if station_store::chat_share_lapsed(t, to, Some([caller_ws]), now).unwrap_or(false) { return Err(reject(station_store::LAPSED)) }
+          match station_store::chat_share_lapsed_idle_ms(t, to, Some([caller_ws]), now).unwrap_or(None) {
+            Some(idle) => return Err(reject(station_store::lapsed_message(idle)))
+            None => ()
+          }
           return Err(reject(if cross_ws { "that chat is not shared with your workspace" } else { "unknown chat" }))
         }
       }

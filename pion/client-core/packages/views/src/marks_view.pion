@@ -267,8 +267,10 @@ fn marks_same_revs(a : Array[Int], b : Array[Int]) -> Bool {
   true
 }
 
-fn marks_item_summary(c : MarksStationBase, bk : MarksBadgeKinds) -> (Int, Option[String]) {
-  let done_items = (if bk.message { c.item_done_msg } else { 0 }) + (if bk.done { c.item_done_agent } else { 0 })
+/// 待处理's count and most urgent kind of a station: every failure, card and unread, whatever the badge counts (what
+/// the badge counts is the app icon's number alone, `marks.ts` `computeStationMark`).
+fn marks_item_summary(c : MarksStationBase) -> (Int, Option[String]) {
+  let done_items = c.item_done_msg + c.item_done_agent
   let item_count = c.item_alert + c.item_wait + done_items
   let item_tone : Option[String] = if c.item_alert > 0 {
     Some("alert")
@@ -315,7 +317,7 @@ fn build_station_mark_summary(
     (memo.empty_active_outbox, None)
   }
   c.add_scaled(memo.overlay_summary_delta(st, st_fg, changing, ob_threads, outbox_rev, ob_moved), 1)
-  let (item_count, item_tone) = marks_item_summary(c, bk)
+  let (item_count, item_tone) = marks_item_summary(c)
   MarksStationSlice::{
     station_rev: st.rev,
     rows: [],
@@ -408,12 +410,8 @@ fn build_station_mark_slice(
     match tone_opt {
       None => continue
       Some(tone) => {
-        let by_person = row.by_person && tone == "done"
-        // 待处理 lists every card and failure whatever the badge counts; its unread only those the badge counts
-        // (marks.ts computeStationMark).
-        let include_item = tone == "alert" ||
-        tone == "wait" ||
-        (row.unread && tone == "done" && (if by_person { bk.message } else { bk.done }))
+        // 待处理 lists every card, failure and unread whatever the badge counts (marks.ts computeStationMark).
+        let include_item = tone == "alert" || tone == "wait" || (row.unread && tone == "done")
         if !include_item {
           continue
         }
@@ -438,7 +436,8 @@ fn build_station_mark_slice(
         }
         let at_ms = row.at
         // Canonical `MarkItem` field order matching `shapes_gen.pion` (`MarkItem`):
-        // kind, workspace, station, stationName, session?, thread?, title, what, seq?, failure?, login?, loginEnds?, options?, at
+        // kind, workspace, station, stationName, session?, thread?, title, what, seq?, failure?, login?, loginEnds?, options?,
+        // optionDetails?, at
         let item_fields : Array[(String, base_codec::Json)] = [
           ("kind", base_codec::json_str(tone)),
           ("workspace", base_codec::json_str(ws_id)),
@@ -470,10 +469,18 @@ fn build_station_mark_slice(
         }
         // (a card answered in its row; not a message of theirs that did not go, which is that alert's)
         match row.quick {
-          Some(labels) if tone == "wait" && unsent_opt is None => {
+          Some(q) if tone == "wait" && unsent_opt is None => {
             let said : Array[base_codec::Json] = []
-            for l in labels { said.push(base_codec::json_str(l)) }
+            for l in q.labels { said.push(base_codec::json_str(l)) }
             item_fields.push(("options", base_codec::json_arr(said)))
+            match q.details {
+              Some(ds) => {
+                let told : Array[base_codec::Json] = []
+                for d in ds { told.push(base_codec::json_str(d)) }
+                item_fields.push(("optionDetails", base_codec::json_arr(told)))
+              }
+              None => ()
+            }
           }
           _ => ()
         }
@@ -520,7 +527,7 @@ fn build_station_mark_slice(
     unsent_items.push((0, at_ms, base_codec::json_obj(u_fields)))
   }
 
-  let (item_count, item_tone) = marks_item_summary(c, bk)
+  let (item_count, item_tone) = marks_item_summary(c)
   MarksStationSlice::{
     station_rev,
     rows: marked,
@@ -566,7 +573,7 @@ fn build_workspace_mark_json(
   }
   // Canonical `WorkspaceMark` field order matching `shapes_gen.pion`:
   // alert, unread, wait?, tone?, label?, chat?, badge, workspaceName?, workspaceEmoji?, workspaceIcon?,
-  // items, itemCount?, itemTone?, elsewhere?, mineTone?, watchingTone?, others?, othersLabel?
+  // items, itemCount?, itemTone?, actionCount?, elsewhere?, mineTone?, watchingTone?, others?, othersLabel?, muted?
   let mf : Array[(String, base_codec::Json)] = [
     ("alert", base_codec::json_int(built.alert)),
     ("unread", base_codec::json_int(built.unread)),
@@ -591,6 +598,8 @@ fn build_workspace_mark_json(
         None => ()
       }
     }
+    // (the bell's count without the list: what is failed and what waits, never the unread)
+    mf.push(("actionCount", base_codec::json_int(built.alert + built.wait)))
   } else {
     mf.push(("items", built.items))
   }
@@ -606,6 +615,7 @@ fn build_workspace_mark_json(
     }
     None => ()
   }
+  if built.muted { mf.push(("muted", base_codec::json_bool(true))) }
   let out = base_codec::json_obj(mf)
   if summary {
     built.cached_summary_out = Some((o_alert, o_wait, o_unread, chat_opt, out))
@@ -629,6 +639,7 @@ pub fn project_workspace_marks(
   memo : Option[MarksMemo] = None,
   login_at : (String, String) -> (String, Option[Int64]) = fn(_ : String, _ : String) -> (String, Option[Int64]) { ("", None) },
   summary : Bool = false,
+  muted : Array[String] = [],
 ) -> sql::SqlResult[base_codec::Json] {
   let ws_rows = match store::list_workspaces(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -677,6 +688,8 @@ pub fn project_workspace_marks(
     let ws_emoji = j_opt_str(wj, "emoji")
     let ws_icon = j_opt_str(wj, "icon")
     let fails_gone = parse_fails_gone(prefs, ws_id)
+    // (a workspace turned off on the notifications page adds nothing to the app's badge, and says so: `marks.ts` `marks`)
+    let ws_muted = muted.contains(ws_id)
     let st_rows = store::merge_workspace_stations_rows(ws_id, Some(wr), all_ov_rows)
     let st_addrs : Array[String] = []
     let st_names : Map[String, String] = Map::new()
@@ -717,6 +730,7 @@ pub fn project_workspace_marks(
       base_codec::json_str(ws_icon.unwrap_or("")),
       base_codec::json_arr(dismissed),
       marks_badge_kinds_json(bk),
+      base_codec::json_bool(ws_muted),
     ]
     for st in st_addrs {
       let name = st_names.get(st).unwrap_or(st)
@@ -775,7 +789,7 @@ pub fn project_workspace_marks(
     let ws_key = if summary { ws_id + "\u{1}s" } else { ws_id }
     match kept.workspaces.get(ws_key) {
       Some(was) if marks_same_revs(was.station_revs, station_revs) && base_codec::json_eq(was.inputs, inputs_json) => {
-        total_badge += was.badge
+        if !ws_muted { total_badge += was.badge }
         ws_built.push((ws_id, was))
         continue
       }
@@ -871,7 +885,7 @@ pub fn project_workspace_marks(
             } else {
               let rest : Array[(String, base_codec::Json)] = []
               for f in fields {
-                if f.0 != "options" { rest.push(f) }
+                if f.0 != "options" && f.0 != "optionDetails" { rest.push(f) }
               }
               items_arr.push(base_codec::json_obj(rest))
             }
@@ -883,7 +897,7 @@ pub fn project_workspace_marks(
     }
 
     let badge = marks_badge_of(bk, alert_n, wait_n, unread_n, said_n)
-    total_badge += badge
+    if !ws_muted { total_badge += badge }
     let tone = marks_counts_tone(alert_n, wait_n, unread_n)
     let label = match tone {
       Some(_) => Some(marks_counts_label(alert_n, wait_n, unread_n, lang))
@@ -906,6 +920,7 @@ pub fn project_workspace_marks(
       watching_tone: marks_counts_tone(watch_alert, watch_wait, watch_unread),
       item_count,
       item_tone,
+      muted: ws_muted,
       has_items: !summary,
       items: items_json,
       cached_out: None,
@@ -965,7 +980,11 @@ pub fn merge_workspace_marks(parts : Array[(String, base_codec::Json)], badge_ki
     alerts += count(p.1, "alert")
     waits += count(p.1, "wait")
     unread += count(p.1, "unread")
-    total_badge += count(p.1, "badge")
+    // (one turned off on the notifications page adds nothing to it: `muted`)
+    match base_codec::json_get(p.1, "muted") {
+      Some(base_codec::Json::Bool(true)) => ()
+      _ => total_badge += count(p.1, "badge")
+    }
   }
   let ws_entries : Array[(String, base_codec::Json)] = []
   for p in parts {
@@ -975,8 +994,11 @@ pub fn merge_workspace_marks(parts : Array[(String, base_codec::Json)], badge_ki
       _ => continue
     }
     let mf : Array[(String, base_codec::Json)] = []
+    let mut muted = false
     for f in fs {
-      if f.0 != "others" && f.0 != "othersLabel" {
+      if f.0 == "muted" {
+        muted = true
+      } else if f.0 != "others" && f.0 != "othersLabel" {
         mf.push(f)
       }
     }
@@ -991,6 +1013,7 @@ pub fn merge_workspace_marks(parts : Array[(String, base_codec::Json)], badge_ki
       }
       None => ()
     }
+    if muted { mf.push(("muted", base_codec::json_bool(true))) }
     ws_entries.push((ws_id, base_codec::json_obj(mf)))
   }
   base_codec::json_obj([

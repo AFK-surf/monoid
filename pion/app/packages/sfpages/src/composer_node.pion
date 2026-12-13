@@ -34,6 +34,9 @@ struct ComposingNode {
   quiet_n : signals::Signal[Int]
   mut focus_waits : String
   choosing_cache : sf::LiveMap[String, Bool]
+  // Draft keys with a submit queued by composer_node_submit: Enter pressed again in the same event tick, before
+  // ui::after_frame runs composer_submit and clears the local draft, is coalesced into that one submit.
+  submitting : collections::OrderedSet[String]
 }
 
 ///|
@@ -71,6 +74,7 @@ fn composing_node_reset() -> Unit {
   composing_node.shown = ""
   composing_node.focus_waits = ""
   composing_node.choosing_cache.clear(loc="src/sfpages/composer_node.pion@stillfail")
+  composing_node.submitting.clear()
   composer_recall_reset()
 }
 
@@ -661,7 +665,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
 ///|
 /// What the chat holds fades out behind the expanded composer, so a picture or a busy message passing under its glass
 /// does not drown what is being written: the page's own ground, starting clear `composer_backdrop_over` above the
-/// composer's drawn top edge and fading linearly over `composer_backdrop_fade` to nearly solid behind its glass and
+/// composer's drawn top edge and fading smoothly over `composer_backdrop_fade` to nearly solid behind its glass and
 /// seam. With keyboard and mouse it appears only while expanded (`morph == 1`), sliding up from below the foot as it
 /// expands and sliding back below the viewport when collapsed to a single-line capsule; with a soft keyboard it comes
 /// and goes with the keyboard.
@@ -713,7 +717,7 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
       .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
       .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
       .offset(.By(fn() { (0.0, if soft { lift_backdrop_top(band) } else { backdrop_top(band) }) }), loc="src/sfpages/composer_node.pion@stillfail")
-      .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+      .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), smooth=true, loc="src/sfpages/composer_node.pion@stillfail")
       .points(.Is(false))
       |> ignore
       band.box(fn(fill) {
@@ -2192,6 +2196,7 @@ fn composer_warm(src : sfbase::Source, r : sfbase::ChatRef, at : Double) -> Unit
 /// words as they flew), composer_submit's (composer_state.mbt): `send` where it is ready (a chat's send_in_chat_node, a
 /// new chat's its own), not while it is `locked`.
 fn composer_node_submit(src : sfbase::Source, w : sfbase::Writing, station : String, locked : () -> Bool, send : (sfbase::Writing) -> Unit) -> Unit {
+  guard !collections::ordered_set_contains_mapkey(composing_node.submitting, w.key) else { return }
   guard signals::untracked(fn() { composer_ready(w, locked=locked()) }) else { return }
   let quote_had = signals::untracked(fn() {
     let mut had = false
@@ -2206,7 +2211,9 @@ fn composer_node_submit(src : sfbase::Source, w : sfbase::Writing, station : Str
   if quote_had {
     w.field.focus()
   }
+  composing_node.submitting.insert(w.key)
   ui::after_frame(fn() {
+    composing_node.submitting.remove(w.key)
     signals::start_batch()
     composer_submit(src, w, station, locked=signals::untracked(locked), send) |> ignore
     signals::end_batch()
@@ -3319,15 +3326,19 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
     return
   }
   guard !sfbase::chat_moving_refused(src, r) else { return }
-  ui::haptic(.KeyboardTap)
   let words = sent_words(w)
+  let up = signals::untracked(fn() { up_files(w) })
+  let going = signals::untracked(fn() { going_files(w) })
+  let quotes = signals::untracked(fn() { sent_quotes(w) })
+  guard words::js_space_trim(words) != "" || !up.is_empty() || !going.is_empty() || !quotes.is_empty() else { return }
+  ui::haptic(.KeyboardTap)
   let rk = r.station + "\u{1}" + r.session
   remember_sent_pictures_now(src, w, r.station)
   let runs = sent_runs(w, words)
   let from = composer_sent_from_node(src, w, box_key=box_key)
   let composer_box = if ui::reduced_motion() { Option::None } else { composer_node_box(box_key) }
   signals::start_batch()
-  let row = sfbase::sent_local(rk, Some(chat_whole(src, r, v)), words, signals::untracked(fn() { up_files(w) }), going=signals::untracked(fn() { going_files(w) }), quotes=signals::untracked(fn() { sent_quotes(w) }), runs=runs, from=from, now=(src.now)())
+  let row = sfbase::sent_local(rk, Some(chat_whole(src, r, v)), words, up, going=going, quotes=quotes, runs=runs, from=from, now=(src.now)())
   match composer_box {
     Some(rect) => sfbase::sent_box_said(row, rect)
     Option::None => ()

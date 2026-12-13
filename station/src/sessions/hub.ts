@@ -209,6 +209,8 @@ async function placeDownloadedCopy(srcPath: string, destPath: string): Promise<v
 }
 /// How long transcripts' lengths are gathered before they are written (`noteLength`).
 export const LENGTHS_GATHER_MS = 30_000;
+/// Short retry delay when a non-blocking `transcript_lengths` write hits `SQLITE_BUSY`.
+export const LENGTHS_BUSY_RETRY_MS = 250;
 
 const NOTHING_COLD: ColdStorage = { isCold: async () => false, restore: () => {}, pack: () => {} };
 
@@ -2706,12 +2708,31 @@ export class Hub {
     }
   }
 
+  /// In-flight per-profile actor retirements started by `profilesChanged` or `profileGone`, so an explicit
+  /// `profileGone` call waits for an already-started retirement even after `set_agent(None)` cleared `processProfile()`.
+  private retiringByProfile = new Map<string, Set<Promise<void>>>();
+
+  private trackRetirement(profileId: string, p: Promise<void>): Promise<void> {
+    let set = this.retiringByProfile.get(profileId);
+    if (!set) {
+      set = new Set();
+      this.retiringByProfile.set(profileId, set);
+    }
+    const tracked = p.finally(() => {
+      set.delete(tracked);
+      if (set.size === 0) this.retiringByProfile.delete(profileId);
+    });
+    set.add(tracked);
+    return tracked;
+  }
+
   private copyProfileScopes(profiles: Profile[]): Profile[] {
     return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share), ...(p.runtime === "acp" ? { acp: structuredClone(p.acp), env: structuredClone(p.env) } : {}) }));
   }
 
-  /// A borrowed account that stops serving a workspace retires the processes using it there. A profile newly
-  /// available to a workspace wakes its failed starts without a second message.
+  /// Any profile that stops serving a session's workspace (deleted, disabled, paused, withheld, runtime removed, or
+  /// borrowed lease withdrawn/narrowed) retires the live/opening processes using it there. A profile newly available
+  /// to a workspace wakes its failed starts without a second message.
   profilesChanged() {
     const before = this.profileScopes;
     const after = this.config().profiles;
@@ -2758,6 +2779,7 @@ export class Hub {
     }
     if (changedIds.size === 0) return;
     const home = this.workspaces()[0] ?? null;
+    const retiredByProfile = new Map<string, Promise<void>[]>();
     for (const actor of this.actors.values()) {
       const row = this.store.getSession(actor.key);
       if (!row || row.archivedAt !== null || this.handedOver(row.key)) continue;
@@ -2766,10 +2788,11 @@ export class Hub {
       if (profileId !== null && changedIds.has(profileId)) {
         const prior = previous.get(profileId);
         const next = current.get(profileId);
-        // A copy paused here is already handled by Accounts' profileGone callback.
-        const pausedHere = next?.enabled === false && share(next)?.paused === true;
-        if (prior && share(prior)?.borrowed === true && !pausedHere && allowed(prior) && (!next || !allowed(next))) {
-          void actor.profileWithdrawn(profileId).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: profileId, error: (error as Error).message }));
+        if (prior && allowed(prior) && (!next || !allowed(next))) {
+          const p = this.trackRetirement(profileId, actor.profileWithdrawn(profileId).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: profileId, error: (error as Error).message })));
+          const list = retiredByProfile.get(profileId) ?? [];
+          list.push(p);
+          retiredByProfile.set(profileId, list);
         }
       }
       if (changed.length === 0 || !this.store.hasPending(row.key) || !this.online(row)) continue;
@@ -2786,6 +2809,27 @@ export class Hub {
         if (stillAllowed) return actor.kick();
       }).catch((error) => log.warn("hub", "could not retry after a profile became available", { session: actor.key, error: (error as Error).message }));
     }
+    for (const id of changedIds) {
+      const prior = previous.get(id);
+      if (!prior || prior.enabled === false || this.profileAllowedAnywhere(id)) continue;
+      const waits = retiredByProfile.get(id) ?? [];
+      void Promise.all(waits).then(() => this.retireDriverHosts(id));
+    }
+  }
+
+  private profileAllowedAnywhere(id: string): boolean {
+    const p = this.config().profiles.find((x) => x.id === id);
+    if (!p || p.enabled === false) return false;
+    const allWorkspaces = this.workspaces();
+    const home = allWorkspaces[0] ?? null;
+    if (allWorkspaces.length === 0) return allowedIn(p, null, home);
+    return allWorkspaces.some((ws) => allowedIn(p, ws, home));
+  }
+
+  private async retireDriverHosts(id: string): Promise<void> {
+    await Promise.all([...this.drivers.values()].map((d) =>
+      d.retireProfile?.(id)?.catch((error) => log.warn("hub", "could not retire driver host for withdrawn profile", { profile: id, runtime: d.runtime(), error: (error as Error).message })),
+    ));
   }
 
   // ── warm processes ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -2987,29 +3031,23 @@ export class Hub {
   async profileGone(id: string, workspaces?: readonly string[]) {
     const wsSet = workspaces ? new Set(workspaces) : null;
     const home = this.workspaces()[0] ?? null;
-    for (const row of this.store.listSessions()) {
-      if (row.profile !== id || this.handedOver(row.key)) continue;
+    const retires: Promise<void>[] = [];
+    for (const actor of this.actors.values()) {
+      const row = this.store.getSession(actor.key);
+      if (!row || row.archivedAt !== null || this.handedOver(row.key)) continue;
       if (wsSet !== null) {
         const ws = this.wsOf(row.key) ?? home;
         if (ws === null || !wsSet.has(ws)) continue;
       }
-      const actor = this.actors.get(row.key);
-      const state = actor?.processState() ?? "cold";
-      if (!actor || state === "cold") continue;
-      if (state === "warm") {
-        log.info("hub", "profile deleted under an idle session", { session: row.key, profile: id });
-        await actor.changed();
-        continue;
-      }
-      let movable = true;
-      try {
-        this.accounts.runOn(row.key);
-      } catch {
-        movable = false;
-      }
-      log.info("hub", "profile deleted under a session", { session: row.key, profile: id, movedTo: movable ? (this.store.getSession(row.key)?.profile ?? "") : "" });
-      if (!movable) await actor.stop();
-      await actor.changed();
+      const profileId = actor.processProfile() ?? (actor.isOpening() ? row.profile : null);
+      if (profileId !== id) continue;
+      log.info("hub", "profile withdrawn under a session", { session: row.key, profile: id });
+      retires.push(this.trackRetirement(id, actor.profileWithdrawn(id).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: id, error: (error as Error).message }))));
+    }
+    const inFlight = [...(this.retiringByProfile.get(id) ?? [])];
+    await Promise.all([...retires, ...inFlight]);
+    if (!this.profileAllowedAnywhere(id)) {
+      await this.retireDriverHosts(id);
     }
   }
 
@@ -3261,6 +3299,8 @@ export class Hub {
   /// Transcripts' lengths not written yet, and whether their write is due (`noteLength`).
   private lengths = new Map<string, number>();
   private lengthsDue = false;
+  private lengthsDueAt = 0;
+  private lengthsFiber: Fiber.Fiber<void> | null = null;
   /// The last transcript length successfully written per session in this process.
   private lengthWritten = new Map<string, number>();
 
@@ -3281,14 +3321,56 @@ export class Hub {
     this.scheduleLengths();
   }
 
-  private scheduleLengths() {
-    if (this.lengthsDue) return;
+  private scheduleLengths(delayMs = LENGTHS_GATHER_MS) {
+    const target = this.clock.currentTimeMillisUnsafe() + delayMs;
+    if (this.lengthsDue) {
+      if (target >= this.lengthsDueAt) return;
+      if (this.lengthsFiber) {
+        const prev = this.lengthsFiber;
+        this.lengthsFiber = null;
+        this.interrupt(prev);
+        this.fibers.delete(prev);
+      }
+    }
     this.lengthsDue = true;
-    this.fork(Effect.sleep(LENGTHS_GATHER_MS).pipe(Effect.andThen(Effect.sync(() => this.writeLengths()))));
+    this.lengthsDueAt = target;
+    const held: { fiber?: Fiber.Fiber<void>; done?: boolean } = {};
+    // timer: coalesce transcript length writes or retry quickly after SQLITE_BUSY
+    const fiber = this.runFork(
+      Effect.sleep(delayMs).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (this.lengthsFiber === fiber) this.lengthsFiber = null;
+            this.writeLengths();
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            held.done = true;
+            if (held.fiber) this.fibers.delete(held.fiber);
+            if (this.lengthsFiber === held.fiber) this.lengthsFiber = null;
+          }),
+        ),
+      ),
+    );
+    held.fiber = fiber;
+    if (!held.done) {
+      this.fibers.add(fiber);
+      this.lengthsFiber = fiber;
+    }
   }
 
   private writeLengths(only?: string[], blocking = false) {
-    if (only === undefined) this.lengthsDue = false;
+    if (only === undefined) {
+      this.lengthsDue = false;
+      this.lengthsDueAt = 0;
+      if (this.lengthsFiber) {
+        const active = this.lengthsFiber;
+        this.lengthsFiber = null;
+        this.interrupt(active);
+        this.fibers.delete(active);
+      }
+    }
     const lengths = only === undefined ? this.lengths : new Map(only.flatMap((key) => this.lengths.has(key) ? [[key, this.lengths.get(key)!] as const] : []));
     if (only === undefined) this.lengths = new Map();
     else for (const key of only) this.lengths.delete(key);
@@ -3298,10 +3380,10 @@ export class Hub {
       for (const [key, n] of lengths) this.lengthWritten.set(key, n);
     } catch (error) {
       if (error instanceof MessageWriteBusy) {
-        // Another process holds the SQLite write lock: put back anything not superseded and retry on the next gather
-        // tick instead of stalling the main thread behind SQLite's busy_timeout.
+        // Another process holds the SQLite write lock: put back anything not superseded and retry quickly
+        // instead of stalling the main thread behind SQLite's busy_timeout or waiting a full 30s gather window.
         for (const [key, n] of lengths) if (!this.lengths.has(key)) this.lengths.set(key, n);
-        if (!blocking) this.scheduleLengths();
+        if (!blocking) this.scheduleLengths(LENGTHS_BUSY_RETRY_MS);
         return;
       }
       log.warn("hub", "transcripts' lengths not written", { error: (error as Error).message });
@@ -3313,6 +3395,9 @@ export class Hub {
     for (const fiber of [...this.deadlines.values(), ...this.fibers]) this.interrupt(fiber);
     this.deadlines.clear();
     this.fibers.clear();
+    this.lengthsDue = false;
+    this.lengthsDueAt = 0;
+    this.lengthsFiber = null;
   }
 
   /// Runs `effect` as a fiber of the hub's own, interrupted at shutdown or handover.

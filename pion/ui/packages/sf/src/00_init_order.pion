@@ -2136,6 +2136,7 @@ let menu_confirm_w : Double = 296.0
 let menu_none : MenuItem = MenuItem::{
   label: "",
   icon: "",
+  mark: Option::None,
   danger: false,
   disabled: true,
   chosen: Option::None,
@@ -4330,6 +4331,9 @@ let presented_now : signals::Ref[Array[Presented]] = signals::ref_new([])
 // origin: presenters.mbt:352:1:34:46
 let presented_count : signals::Ref[Int] = signals::ref_new(0)
 
+// kept across runs: put back by presenters_reset
+let opaque_layer_stacks : ui::WindowSlot[Array[Int]] = ui::WindowSlot::new(fn() { [] }, same=fn(a, b) { a == b })
+
 // origin: presenters.mbt:357:1:33:45
 let presented_last : signals::Ref[Int] = signals::ref_new(0)
 
@@ -4518,6 +4522,9 @@ let readings : collections::OrderedMap[String, Reading] = collections::ordered_m
 
 // origin: reader.mbt:304:1:46:53
 let layout_open : ui::WindowSlot[Option[String]] = ui::WindowSlot::new(fn() { None })
+
+// kept across runs: put back by readings_reset (viewer_reset), as a run begins (run_begin)
+let layout_stack : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
 
 // kept across runs: put back by readings_reset (viewer_reset), as a run begins (run_begin)
 let layout_open_pending : signals::Ref[Option[String]] = signals::ref_new(Option::None)

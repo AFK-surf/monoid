@@ -201,6 +201,31 @@ test("an overview-patch telling only what is held writes nothing; one that chang
   }
 });
 
+test("profilesPatch keeps the supplied and stored profile snapshots intact on success and failure", async () => {
+  const s = await started(base());
+  try {
+    const data = s.core.inner.data;
+    const topic = { topic: "overview", station: ST } as const;
+    const stored = () => (data.get(topic) as { profiles: unknown[] }).profiles;
+    const profiles = Object.freeze([{ id: "a", v: 0 }, { id: "b" }, { id: "a", v: 1 }]);
+    const set = [{ id: "a", v: 2 }, { id: "b", v: 3 }, { id: "a", v: 4 }];
+    assert.equal(data.patchOverview(ST, { profiles }, null, { set }), true);
+    assert.deepEqual(profiles, [{ id: "a", v: 0 }, { id: "b" }, { id: "a", v: 1 }]);
+    const before = stored();
+    assert.deepEqual(before, [set[2], set[1], profiles[2]]);
+    for (const bad of [null, [], { id: "" }, { id: 1 }, { id: "unknown" }]) {
+      assert.equal(data.patchOverview(ST, null, null, { set: [{ id: "b" }, bad] }), false);
+      assert.deepEqual(stored(), before);
+    }
+    assert.equal(data.patchOverview(ST, { profiles }, ["profiles"], { set }), false);
+    assert.equal(data.patchOverview(ST, null, null, { set: [{ id: "a", v: 5 }] }), true);
+    assert.deepEqual(stored(), [{ id: "a", v: 5 }, set[1], profiles[2]]);
+    assert.deepEqual(before, [set[2], set[1], profiles[2]]);
+  } finally {
+    s.core.close();
+  }
+});
+
 test("profilesPatch updates matching profile in place, triggers profilePace, skips no-op writes, and fails open on unknown id", async () => {
   const answers = base();
   const initialOverview = {

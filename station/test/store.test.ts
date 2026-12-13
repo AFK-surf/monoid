@@ -1146,6 +1146,24 @@ test("a session's own chat is archived with it, a chat of its own alone; anythin
   assert.deepEqual([row().archivedAt, store.getSession("b")!.archivedAt], [null, null]);
 });
 
+test("a new database has the current columns and usage defaults before upgrades", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(SCHEMA);
+  db.exec(`SELECT ws FROM archive_policy;
+           SELECT told_notes, ws, came_from, began_on, cloud_evicted_at FROM sessions;
+           SELECT cloud_evicted_at FROM threads;
+           SELECT profile, person, thread FROM turns;
+           SELECT counter_cutoff, counter_anchor, speed FROM usage_files;
+           SELECT opener_title, led FROM opened_chats;
+           INSERT INTO usage (id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output)
+           VALUES ('u', 1, 's', 'claude', 0, 0, 0, 0, 0)`);
+  assert.deepEqual(
+    { ...db.prepare("SELECT rollup_counted, gen_ms, gen_output FROM usage").get() },
+    { rollup_counted: 0, gen_ms: 0, gen_output: 0 },
+  );
+});
+
 test("a database made before archiving gains its columns and each session's first chat is its own", () => {
   const path = join(tempdir(), "ember.db");
   const db = new DatabaseSync(path);

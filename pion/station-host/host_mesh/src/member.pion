@@ -255,6 +255,10 @@ fn MemberQueue::full(self : MemberQueue) -> Bool {
   self.queued.load() >= MEMBER_QUEUED_MOST
 }
 
+pub fn MemberQueue::len(self : MemberQueue) -> Int {
+  self.queued.load()
+}
+
 // Members' requests go to `queue`, each followed by the system event `wake` (0: none).
 pub fn PlaneInbox::members(self : PlaneInbox, queue : MemberQueue, wake : Int64) -> Bool {
   let message = PlaneMessage::Members(queue,wake)

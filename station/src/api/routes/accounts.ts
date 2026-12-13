@@ -172,7 +172,22 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     ),
     // Each account's last hours, as the Profile overview draws them (accounts/pace.ts): read off the main thread when
     // the station's readers are wired, else synchronously from the store.
-    route("GET", /^\/*profiles\/+pace\/*$/, (r) => answer(async (a) => ok(await a.paceResponseAsync(r.viewer, { v: param(r, "v"), sinceRev: param(r, "sinceRev") })))),
+    route("GET", /^\/*profiles\/+pace\/*$/, (r) =>
+      answer(async (a) => {
+        const res = await a.paceHttpResponseAsync(r.viewer, r.headers, {
+          v: param(r, "v"),
+          sinceRev: param(r, "sinceRev"),
+          compact: param(r, "compact"),
+          fromHour: param(r, "fromHour"),
+          sinceHour: param(r, "sinceHour"),
+          sinceQuarter: param(r, "sinceQuarter"),
+          prefix: param(r, "prefix"),
+        });
+        if (res.status === 304) return { status: 304, headers: { "cache-control": "no-store", ...res.headers }, body: Buffer.alloc(0) };
+        const out = ok(res.body, res.status);
+        return { ...out, headers: { ...out.headers, ...res.headers } };
+      }),
+    ),
     route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedCheck(segment(id!), r.lang, input(r).byPerson === true, undefined, r.viewer)))),
     route("GET", /^\/*profiles\/+([^/]+)\/+fusion(?:\/.*)?$/, (_r, [id]) => answer((a) => ok({ fusion: a.fusionView(segment(id!)) }))),
     route("POST", /^\/*profiles\/+([^/]+)\/+reset-quota(?:\/.*)?$/, (r, [id]) =>

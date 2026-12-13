@@ -11,10 +11,10 @@ import "station_sys"
 fn events_db(dir : String) -> sql_db::Db {
   let st = match station_store::Store::open(dir + "/s.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL),('there','chat','c2','claude','cc','/w/t','t2',1,1,'w2')", []).is_ok(), "seed sessions")
-  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','home',1),(2,'chat','CHAT','2','there',1)", []).is_ok(), "seed threads")
-  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'home','chat',1),(2,'there','chat',1)", []).is_ok(), "seed thread_sessions")
-  debug_assert(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','there','j','true','/w','tj','running',1,'/tmp/j.log')", []).is_ok(), "seed jobs")
+  ds_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL),('there','chat','c2','claude','cc','/w/t','t2',1,1,'w2')", []).is_ok(), "seed sessions")
+  ds_must(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','home',1),(2,'chat','CHAT','2','there',1)", []).is_ok(), "seed threads")
+  ds_must(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'home','chat',1),(2,'there','chat',1)", []).is_ok(), "seed thread_sessions")
+  ds_must(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','there','j','true','/w','tj','running',1,'/tmp/j.log')", []).is_ok(), "seed jobs")
   db
 }
 
@@ -763,7 +763,7 @@ test "parity(served-programs): MemberEvents automatically coalesces 4 interleave
   let inbox = host_mesh::PlaneInbox::new()
   let add_client = fn(token : Int64, live : Array[String]) -> host_mesh::MemberAsk {
     let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events", "{}", "", token, inbox)
-    ev.clients.set(token, EventClient::{
+    ev.register_member(token, EventClient::{
       ask,
       lang: "en",
       noping: true,

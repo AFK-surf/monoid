@@ -1560,6 +1560,7 @@ let composing_node : ComposingNode = ComposingNode::{
   quiet_n: signals::signal(0),
   focus_waits: "",
   choosing_cache: sf::LiveMap::new(),
+  submitting: collections::ordered_set_new(),
 }
 
 // origin: composer_node.mbt:51:1:43:43
@@ -7004,6 +7005,7 @@ fn new_publishing() -> Publishing {
     page: Option::None,
     copying: false,
     picked: Option::None,
+    stack: 0,
   }
 }
 
@@ -18781,9 +18783,12 @@ fn new_xsharing() -> XSharing {
   XSharing::{
     ticked: signals::signal([]),
     write: signals::signal(false),
+    idle: signals::signal(xshare_idle_default),
     read: signals::signal(false),
   }
 }
+
+let xshare_idle_default : Double = 21600000.0
 
 // origin: xshare.mbt:161:1:28:28
 let xshare_mark : Double = 16.0
@@ -18799,6 +18804,11 @@ fn xshare_list() -> ui::Style {
 // origin: xshare.mbt:175:1:32:32
 fn xshare_write() -> ui::Style {
   css_kept("w=Full pt=S2")
+}
+
+// (beside what opened it, the rows' own room none: the switch's and 有效期's rows kept apart)
+fn xshare_write_wide() -> ui::Style {
+  css_kept("w=Full pt=S2 gap=S4")
 }
 
 /// How a chat's page opening went, told once it shows the chat's words or is left before: from the page entered

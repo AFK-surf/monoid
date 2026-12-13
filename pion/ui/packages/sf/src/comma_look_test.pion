@@ -1,5 +1,6 @@
 import "glass"
 import "motion"
+import "signals"
 import "ui"
 import "view"
 
@@ -272,4 +273,137 @@ test "comma look: touch wide screen (iPad / Duo) uses drill-down submenu instead
   set_comma_look(false)
   ui::set_glass_solid(Option::None)
   presenters_reset()
+}
+
+test "comma look: cascading submenu draws item marks and updates row 0 reactively after loading" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let loaded = signals::signal(false)
+  let sub_items = fn() -> Array[Option[MenuItem]] {
+    if !loaded.get() {
+      return [Some(menu_item_of("加载中…", fn() { }, disabled=true))]
+    }
+    [
+      Some(menu_item_of("Willow · 空闲 420 GB", fn() { }, mark=.OfStation("", "", true, fn() { theme().p.text }))),
+      Some(menu_item_of("Cedar · 空闲 2.1 TB", fn() { }, mark=.OfStation("", "", false, fn() { theme().p.text }))),
+      Some(menu_item_of("Maple · 空闲 120 GB", fn() { }, mark=.OfStation("🍁", "", false, fn() { theme().p.text }))),
+    ]
+  }
+  let items = [Some(menu_item_of("迁移到另一台 station", fn() { }, icon="move", submenu=sub_items))]
+  let t = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion:293@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(200.0)
+  let move_p = match t.find("迁移到另一台 station") {
+    Some(p) => p
+    Option::None => panic("comma look: root item missing")
+  }
+  t.move_to(move_p.0, move_p.1)
+  t.run_for(submenu_open_ms + 40.0)
+  comma_look_must(t.find("加载中…") is Some(_), "loading placeholder shown")
+  loaded.set(true)
+  t.run_for(200.0)
+  let check_mark = fn(label : String, expected : String) {
+    let row = match t.query(view::Role::MenuItem, label=label) {
+      Some(r) => r
+      Option::None => panic("comma look: missing submenu row " + label)
+    }
+    let (rx, ry, rw, rh) = row.rect
+    let tree = match ui::view_tree() {
+      Some(tr) => tr
+      Option::None => panic("comma look: missing view tree")
+    }
+    let mut found = ""
+    for d in tree.drawn() {
+      let name = tree.drawn_name(d.id)
+      if (name.starts_with("/icon/") || name.starts_with("sf/pic/glyph/")) && d.x >= rx && d.y >= ry && d.x + d.w <= rx + rw && d.y + d.h <= ry + rh {
+        found = name
+        break
+      }
+    }
+    comma_look_must(found == expected, "row " + label + " expected mark " + expected + ", got " + found)
+  }
+  check_mark("Willow · 空闲 420 GB", "/icon/monitor/")
+  check_mark("Cedar · 空闲 2.1 TB", "/icon/server/")
+  comma_look_must(t.find("🍁") is Some(_), "emoji mark drawn in cascading submenu")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+test "comma look: a touch sheet's menu row given its mark anew in place draws it as it is now: none, a station's server, this machine's monitor, faint as the row is, none again; the same row throughout" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let station = fn(here : Bool, faint : Bool) -> Option[ChoiceMark] {
+    Some(ChoiceMark::OfStation("", "", here, fn() { if faint { theme().p.subtle } else { theme().p.text } }))
+  }
+  // (kept where the page keeps it: given anew, then told, presented_changed; opened in the lower half, a sheet: small_as_popover)
+  let held : Array[Option[MenuItem]] = [Some(menu_item_of("固定", fn() { })), Some(menu_item_of("Cedar", fn() { }))]
+  let give = fn(mark : Option[ChoiceMark], off : Bool) {
+    held[1] = Some(menu_item_of("Cedar", fn() { }, mark?=mark, disabled=off))
+    presented_changed()
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, dark=false, platform=2, pointing=.Finger, native=.Finger, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(held, from=at_point(120.0, 700.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion:351@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(ui::move_most_ms)
+  let row_id = t.get(view::Role::Button, label="Cedar").id
+  // (the icon drawn in the row and its ink, none where it draws none)
+  let mark_drawn = fn() -> (String, Int64) {
+    let (rx, ry, rw, rh) = t.get(view::Role::Button, label="Cedar").rect
+    let tree = match ui::view_tree() {
+      Some(tr) => tr
+      Option::None => panic("comma look: missing view tree")
+    }
+    let mut found = ("", 0L)
+    for d in tree.drawn() {
+      let name = tree.drawn_name(d.id)
+      if name.starts_with("/icon/") && d.x >= rx && d.y >= ry && d.x + d.w <= rx + rw && d.y + d.h <= ry + rh {
+        found = (name, d.tint)
+        break
+      }
+    }
+    found
+  }
+  let step = fn(what : String, want : String, ink : Int64) {
+    t.run_for(ui::move_most_ms)
+    let (name, got) = mark_drawn()
+    comma_look_must(name == want, what + ": expected mark " + want + ", got " + name)
+    comma_look_must(want == "" || got == ink, what + ": the mark's ink \{got}, expected \{ink}")
+    comma_look_must(t.get(view::Role::Button, label="Cedar").id == row_id, what + ": the row made again")
+  }
+  step("none", "", 0L)
+  give(station(false, false), false)
+  step("a station's", "/icon/server/", theme().p.text)
+  give(station(true, false), false)
+  step("this machine's", "/icon/monitor/", theme().p.text)
+  give(station(true, true), true)
+  step("faint", "/icon/monitor/", theme().p.subtle)
+  give(Option::None, false)
+  step("none again", "", 0L)
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+///|
+test "comma look: solid popover enter and exit keep ground_first so words never draw over translucent panel fill" {
+  comma_look_must(comma_pop_in.ground_first, "comma_pop_in must set ground_first=true for solid surfaces")
+  comma_look_must(comma_pop_out.ground_first, "comma_pop_out must set ground_first=true for solid surfaces")
+  let early_in = comma_pop_in.at(0.3, 0.3)
+  comma_look_must(early_in.words == 0.0 && early_in.alpha > 0.0 && early_in.alpha < 1.0, "comma_pop_in hides words while panel ground is translucent")
+  let late_in = comma_pop_in.at(0.7, 0.7)
+  comma_look_must(late_in.alpha == 1.0 && late_in.words > 0.0 && late_in.words < 1.0, "comma_pop_in reaches opaque ground before words fade in")
+  let early_out = comma_pop_out.at(0.3, 0.3)
+  comma_look_must(early_out.words == 0.0 && early_out.alpha < 1.0, "comma_pop_out clears words before panel ground fades out")
 }

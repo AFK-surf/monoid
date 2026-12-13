@@ -81,7 +81,7 @@ import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn, samePoolCopy, sameWorkspaceSet } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, type NoticeCode, code, unitsCut } from "../ops/notice-code.ts";
-import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
+import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
 import { POOL_LOGINS_FILE, type PoolLoginDeps, PoolLogins } from "./pool-login.ts";
 import { verifyMembership } from "../mesh/credential.ts";
@@ -195,8 +195,8 @@ export type SharingDeps = {
   profileChanged?: (id: string, reset: boolean) => Promise<void>;
   /// A borrower redeemed a reset: read the host's allowance and wake its waiting sessions.
   quotaReset?: (id: string) => Promise<void>;
-  /// A profile of this station's moved to another and gone from here: its sessions go on on another (hub `profileGone`).
-  profileGone?: (id: string) => Promise<void>;
+  /// A profile of this station's moved to another or withdrawn from here: its sessions retire (hub `profileGone`).
+  profileGone?: (id: string, workspaces?: readonly string[]) => Promise<void>;
   /// Whether a request naming `station` comes back to this station (mesh/bus.ts `cameHere`: a station retired into this
   /// one, `formerly`): it is neither told nor asked anything, as this station would answer itself.
   itself?: (station: string) => boolean;
@@ -1799,6 +1799,24 @@ export class Sharing {
     had.hash = String(got.hash ?? "");
   }
 
+  /// Wait for sessions and shared driver hosts (e.g. Codex app-server) using withdrawn profiles to retire, bounded
+  /// so a wedged runtime cannot stall a mesh `share.changed { gone: true }` RPC forever.
+  private async retireProfiles(ids: string[], workspaces?: readonly string[]): Promise<void> {
+    if (!this.deps.profileGone || ids.length === 0) return;
+    let stop: () => void = () => {};
+    const done = Promise.all(ids.map((pid) =>
+      this.deps.profileGone!(pid, workspaces).catch((error) => log.warn("share", "retiring sessions off a withdrawn profile failed", { profile: pid, error: (error as Error).message })),
+    ));
+    const bounded = new Promise<boolean>((resolve) => {
+      stop = this.time.after(10_000, () => resolve(false)); // timer: a deadline for retiring sessions on a withdrawn profile
+    });
+    const inTime = await Promise.race([done.then(() => true), bounded]);
+    stop();
+    if (!inTime) {
+      log.warn("share", "retiring sessions off a withdrawn profile timed out; continuing", { profiles: ids, ...(workspaces ? { workspaces: [...workspaces] } : {}) });
+    }
+  }
+
   /// A copy taken away (already gone from the state): its profile, or its skill's link and files.
   private async drop(id: string, had: Borrowed) {
     // (what is lent of it from now on is let go of as it comes: `poolStands`)
@@ -1811,10 +1829,17 @@ export class Sharing {
       for (const [session, held] of [...this.borrowedHeldSlots.entries()]) {
         if (held.shareId === id) this.releaseBorrowedSlot(session);
       }
+      const removedIds: string[] = [];
       // (a pool's copy: taken away on disk before it is said taken away)
       await (had.pool === true ? this.updateOwnConfigDurable.bind(this) : this.updateOwnConfig.bind(this))((raw) => {
-        raw.profiles = (Array.isArray(raw.profiles) ? raw.profiles : []).filter((p: Json) => !(isObject(p?.share) && p.share.id === id && p.share.borrowed === true && (had.pool !== true || p.share.origin === "pool")));
+        const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+        raw.profiles = list.filter((p: Json) => {
+          const match = isObject(p?.share) && p.share.id === id && p.share.borrowed === true && (had.pool !== true || p.share.origin === "pool");
+          if (match && typeof p.id === "string" && !removedIds.includes(p.id)) removedIds.push(p.id);
+          return !match;
+        });
       });
+      await this.retireProfiles(removedIds);
       return;
     }
     this.stopWatch(`borrowed:${id}`);
@@ -1836,14 +1861,22 @@ export class Sharing {
   /// An account pool's copy here serving workspaces `ases` of this station's alone, kept so at once (config.json), not
   /// when it is next fetched.
   private async narrowPoolCopy(id: string, ases: string[]): Promise<void> {
+    const affectedIds: string[] = [];
+    const removedSet = new Set<string>();
     await this.updateOwnConfigDurable((raw) => {
       raw.profiles = (Array.isArray(raw.profiles) ? raw.profiles : []).map((p: Json) => {
         if (!isObject(p?.share) || p.share.id !== id || p.share.origin !== "pool") return p;
+        if (typeof p.id === "string" && !affectedIds.includes(p.id)) affectedIds.push(p.id);
+        const prevWs = Array.isArray(p.share.workspaces) ? p.share.workspaces.filter((w: unknown): w is string => typeof w === "string") : [];
+        for (const w of prevWs) if (!ases.includes(w)) removedSet.add(w);
         const nextShare = { ...p.share, workspaces: [...ases] };
         if (!sameWorkspaceSet(p.share.workspaces, ases)) delete nextShare.poolLocal;
         return { ...p, share: nextShare };
       });
     });
+    if (affectedIds.length > 0 && removedSet.size > 0) {
+      await this.retireProfiles(affectedIds, [...removedSet]);
+    }
   }
 
   /// What an account pool lent a copy here, let go with it (its lease taken back): the Claude token kept in memory, a
@@ -4725,6 +4758,24 @@ export class Sharing {
       if (typeof p?.runtime !== "string" || p.runtime === "") continue;
       borrowed.push({ share_id: id, host: had.host, host_workspace: had.hostWorkspace ?? null, runtime: clipped(p.runtime, 32), reachable: !this.unreachable.has(had.host) });
     }
+    const seenRev = new Set<string>();
+    const pendingRevocations: { share_id: string; workspace: string; station: string }[] = [];
+    for (const [shareId, keys] of Object.entries(this.pool.owed)) {
+      for (const key of keys) {
+        const t = targetOf(key);
+        if (t === null) continue;
+        const dedup = `${shareId}\0${t.workspace}\0${t.station}`;
+        if (seenRev.has(dedup)) continue;
+        seenRev.add(dedup);
+        pendingRevocations.push({ share_id: shareId, workspace: t.workspace, station: t.station });
+      }
+    }
+    pendingRevocations.sort((a, b) =>
+      a.share_id < b.share_id ? -1 : a.share_id > b.share_id ? 1 :
+      a.workspace < b.workspace ? -1 : a.workspace > b.workspace ? 1 :
+      a.station < b.station ? -1 : a.station > b.station ? 1 : 0,
+    );
+    const cappedRevocations = pendingRevocations.slice(0, POOL_TARGETS_MOST);
     const c = this.deps.cloud.state;
     const workspace = typeof c?.workspace === "string" && c.workspace !== "" && c.removed_at === undefined ? c.workspace : null;
     const name = workspace && typeof c?.workspace_name === "string" ? c.workspace_name.trim() : "";
@@ -4744,6 +4795,7 @@ export class Sharing {
       accounts: poolCapped(accounts, (a) => (a.active_targets.length > 0 ? 0 : a.lendable ? 1 : 2)),
       trusted_hosts: this.pool.local.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),
       borrowed_leases: poolCapped(borrowed, () => 0),
+      ...(cappedRevocations.length > 0 ? { pending_revocations: cappedRevocations } : {}),
       error: null,
       // (the console's sign-in on this pool station, as pool-login.ts says it: never a credential)
       login: this.poolLogins?.said() ?? null,

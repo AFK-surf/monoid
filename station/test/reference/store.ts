@@ -36,7 +36,7 @@ import { ANSWER_AFTER, ANSWER_AT, ANSWER_BETWEEN, ASKED_DURING_NO_PROPOSAL, ASKE
 import { TURN_COUNT_BATCH } from "./turn-state.ts";
 import { type UsageGroup, usageGroupOf } from "../../src/store/usage.ts";
 import * as rows from "../../src/store/rows.ts";
-import { type CardAnswer, type DeliveryCardState, type EntryRow, type InWorkspace, JOBS_RUNNING, LEGACY_MESSAGE_KEYS_BEFORE, LEGACY_MESSAGES_BEFORE, MESSAGE_KEYS_BEFORE, MESSAGE_PAGE_ENTRIES, MESSAGES_BEFORE, type Membership, type MessageRow, type PendingMessage, PEOPLE_AT, SESSION_JOBS, SESSION_OF_RUNTIME, STILLFAIL_SURFACE, type ThreadRow, I64_MAX, MANUAL, authorKind, cardOf, liveShare, ending, parsed, saidBefore, sees, seesMissing, takeChars, toChatShare, toEntry, letterEntry, letterMessage, toMembership, toMessage, toThread } from "../../src/store/rows.ts";
+import { type CardAnswer, type DeliveryCardState, type EntryRow, type InWorkspace, JOBS_RUNNING, LEGACY_MESSAGE_KEYS_BEFORE, LEGACY_MESSAGES_BEFORE, MESSAGE_KEYS_BEFORE, MESSAGE_PAGE_ENTRIES, MESSAGES_BEFORE, type Membership, type MessageRow, type PendingMessage, PEOPLE_AT, SESSION_JOBS, SESSION_OF_RUNTIME, STILLFAIL_SURFACE, type ThreadRow, I64_MAX, MANUAL, XSHARE_IDLE_MS, authorKind, cardOf, liveShare, ending, parsed, saidBefore, sees, seesMissing, takeChars, toChatShare, toEntry, letterEntry, letterMessage, toMembership, toMessage, toThread } from "../../src/store/rows.ts";
 import { type Json, type SessionRow, toSession, type Store, makeStore, one, all, getSession, getThread, threadSessions, LAST_MESSAGE_PENDING, boundedEditKey, mergedWithBoundedEdit, SAID_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, pendingCardNumber, threadsWithCards, TURN_COUNT_PENDING, USAGE_CHATS_PENDING, REMOTE_RUNS_PENDING } from "../../src/read/store.ts";
 
 export * from "../../src/read/store.ts";
@@ -1258,7 +1258,7 @@ export const OPENED_OF = `${OPENED} WHERE o.parent_station = '' AND (o.child_sta
 /// What each chat shared with other workspaces is shared with now (its shares not lapsed, store/rows.ts), by the
 /// session key its link names (none on a database from before the table): of those `sessions` name alone (a sidebar's
 /// items a change touched, a chat), or of all.
-export function chatShares(s: Store, sessions: string[] | null = null): Map<string, { to: { workspace: string; name: string }[]; write: boolean; by: string; at: number; thread: number | null }> {
+export function chatShares(s: Store, sessions: string[] | null = null): Map<string, { to: { workspace: string; name: string }[]; write: boolean; by: string; at: number; thread: number | null; idleMs: number }> {
   let rows: Json[];
   try {
     rows = sessions === null ? all(s, "SELECT * FROM chat_shares") : all(s, SHARES_OF, JSON.stringify(sessions));
@@ -1270,7 +1270,7 @@ export function chatShares(s: Store, sessions: string[] | null = null): Map<stri
     rows.flatMap((r) => {
       // (a share kept with no chat, from before the chat was kept with it, gives none)
       const share = typeof r.thread === "number" ? liveShare(toChatShare(r), now) : null;
-      return share === null ? [] : [[r.session, { ...share, to: share.to.map(({ workspace, name }) => ({ workspace, name })) }] as const];
+      return share === null ? [] : [[r.session, { ...share, to: share.to.map(({ workspace, name }) => ({ workspace, name })), idleMs: share.to[0]?.idleMs ?? XSHARE_IDLE_MS }] as const];
     }),
   );
 }

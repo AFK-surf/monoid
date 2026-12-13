@@ -58,8 +58,8 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         } else {
           kept_places.untracked()
         }
-        // (a plugin's applet is never parked: left, it is gone, its memory let go of, as nothing follows its plugin then)
-        if !kept.contains(place) && !place.starts_with("plugin:") {
+        // (a plugin's applet and 待处理 are never parked: left, they are gone, releasing plugin/full-marks subscriptions)
+        if !kept.contains(place) && !place.starts_with("plugin:") && place != "attention" {
           kept = kept.copy()
           kept.push(place)
         }
@@ -76,6 +76,16 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         let kept = kept_places.get()
         if ws != "" && (kept.contains("profiles") || kept.contains("stations")) {
           src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().version
+        } else {
+          -1
+        }
+      }, fn(_) { })
+      // Keep the workspace longJobs topic live across desktop sidebar switches when experimental `inbox` is ON
+      // (side_opens pre-subscribes it at cold-open), so parking lists_side_node never flickers the 运行中 N footer chip.
+      side.reacts(fn() {
+        let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
+        if ws != "" && sfbase::inbox_on(src) {
+          src.topic("longJobs", sfbase::long_jobs_asked(ws)).get().version
         } else {
           -1
         }
@@ -99,6 +109,8 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           // (远程's: its band over the remote list, made as the chats' sidebar is)
           // (远程's: its band over the remote list, made as the chats' sidebar is)
           "remote" => remote_side_node(s, src, tips, at, ground?=ground)
+          // (待处理's list: attention_side_node.pion)
+          "attention" => attention_side_node(s, src, tips, at)
           // (a workspace plugin's sidebar applet: plugin_side_node.pion)
           p if p.starts_with("plugin:") => plugin_side_node(s, src, tips, at, p)
           // (the chats' lists: a place of the rail's of theirs, or what the frame shows by default)
@@ -122,8 +134,8 @@ fn side_opens(src : sfbase::Source, ws : String, ask : (String, collections::Ord
   let list = sfbase::list_opens(src, ws, ask)
   let all = sfbase::chats_all_opens(src, ws, ask)
   let marks = sfbase::opens_answered(ask("workspaceMarks", sfbase::marks_asked()))
-  // (the foot's 运行中 reads it where the bell is not in the rail: in its panel then, read as that opens, lists_foot)
-  let long = rail_items(src, ws).contains("attention") ||
+  // (the foot's 运行中 reads it when experimental `inbox` is ON, or where the bell is not in the rail)
+  let long = (!sfbase::inbox_on(src) && rail_items(src, ws).contains("attention")) ||
   sfbase::opens_answered(ask("longJobs", sfbase::long_jobs_asked(ws)))
   list && all && marks && long
 }
@@ -383,7 +395,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         sf::dmin(14.0, under + sf::dmax(0.0, (sf::band_row_h() - line) / 2.0))
       }
       (0.0, 0.0, 0.0, fade)
-    }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    }), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     // (its top row the window's title bar where the window's buttons are in the app's top row, under what is in it: as
     // tall as their row however short the band's own top is (no buttons at its left: a Windows window), not folded;
     // the same box carries the fading ground and the draggable row)
@@ -601,7 +613,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
       extra.drawn_clear_of(band) |> ignore
       extra.show(at_once=true, todo_on, fn(t) {
         sf::style_node(t, fn() { todo_box() }, loc="src/sfdesk/side_node.pion@stillfail")
-        // (what 待处理's panel opens under: attention_node.mbt)
+        // (what legacy 待处理 panel opens under when experimental `inbox` is OFF: attention_node.pion)
         side_attention.v = Some(t)
         t.owns(fn() {
           match side_attention.v {
@@ -611,8 +623,12 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         })
         |> ignore
         let n = fn() { collections::opt_map(workspace(), fn(w) { todo_all(src, w) }).unwrap_or(0) }
-        sf::band_row_node(t, fn() { wide.attention_open.get() }, fn() { sf::t("web-main.attention.entry") }, fn() {
-          attention_set(!wide.attention_open.untracked())
+        sf::band_row_node(t, fn() { !sfbase::inbox_on(src) && wide.attention_open.get() }, fn() { sf::t("web-main.attention.entry") }, fn() {
+          if sfbase::inbox_on(src) {
+            attention_open_place()
+          } else {
+            attention_set(!wide.attention_open.untracked())
+          }
         }, list_at, fn(r) {
           sf::icon_node(r, "bell", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
           sf::nav_words_node(r, fn() { sf::t("web-main.attention.entry") }, loc="src/sfdesk/side_node.pion@stillfail")
@@ -800,7 +816,7 @@ fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) ->
         a.ground
       }
     }
-    band.fades(.Is((0.0, 0.0, 0.0, 14.0)), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    band.fades(.Is((0.0, 0.0, 0.0, 14.0)), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     band.box(fn(scrim) {
       scrim
       .over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail")

@@ -629,16 +629,32 @@ test("a plugin ask's card says which plugin, its module's size and how it ended,
 
 test("quick_options_are_a_plain_cards_few_short_answers_the_recommended_last", () => {
   const opts = (labels: J[]) => ({ type: "options", options: labels });
-  assert.deepEqual(d.quickOptions(opts([{ label: "合", recommended: true }, { label: " 先不合 " }, { label: "" }])), ["先不合", "合"]);
+  assert.deepEqual(d.quickOptions(opts([{ label: "合", recommended: true }, { label: " 先不合 " }, { label: "" }])), { labels: ["先不合", "合"] });
   // too many, one too long, none, a text card, a station's approval, an ask of a vault item
   assert.equal(d.quickOptions(opts([1, 2, 3, 4, 5].map((n) => ({ label: `选 ${n}` })))), null);
   assert.equal(d.quickOptions(opts([{ label: "好" }, { label: "x".repeat(d.QUICK_LONGEST + 1) }])), null);
-  assert.deepEqual(d.quickOptions(opts([{ label: "x".repeat(d.QUICK_LONGEST) }])), ["x".repeat(d.QUICK_LONGEST)]);
+  assert.deepEqual(d.quickOptions(opts([{ label: "x".repeat(d.QUICK_LONGEST) }])), { labels: ["x".repeat(d.QUICK_LONGEST)] });
   assert.equal(d.quickOptions(opts([])), null);
-  // (one that says more of itself: read on the card, in its chat)
-  assert.equal(d.quickOptions(opts([{ label: "删库", detail: "不可恢复" }, { label: "先不" }])), null);
-  assert.deepEqual(d.quickOptions(opts([{ label: "好", detail: "  " }])), ["好"]);
+  // (one that says more of itself: its detail with it, read before it is pressed; "" for one that says none)
+  assert.deepEqual(d.quickOptions(opts([{ label: "删库", detail: "不可恢复" }, { label: "先不" }])), { labels: ["删库", "先不"], details: ["不可恢复", ""] });
+  assert.deepEqual(d.quickOptions(opts([{ label: "好", detail: "  " }])), { labels: ["好"] });
   assert.equal(d.quickOptions({ type: "text" }), null);
   assert.equal(d.quickOptions({ ...opts([{ label: "确认", action: "close", id: "confirm" }]), move: { station: "s" } }), null);
   assert.equal(d.quickOptions({ ...opts([{ label: "同意" }]), vault: { request: "r" } }), null);
+  for (const ask of ["password", "signin", "adb", "rig", "plugin", "mcpServer", "retire"]) {
+    assert.equal(d.quickOptions({ ...opts([{ label: "同意", detail: "d" }]), [ask]: { id: "x" } }), null, ask);
+  }
+});
+
+test("a_quick_answers_detail_is_cut_to_its_bar_never_between_a_characters_halves", () => {
+  assert.equal(d.quickDetail("x".repeat(d.QUICK_DETAIL)), "x".repeat(d.QUICK_DETAIL));
+  const long = d.quickDetail("y".repeat(d.QUICK_DETAIL + 5));
+  assert.equal(long, "y".repeat(d.QUICK_DETAIL - 1) + "…");
+  assert.equal(long.length, d.QUICK_DETAIL);
+  // a character of two halves across the cut is left out whole
+  const pair = d.quickDetail("z".repeat(d.QUICK_DETAIL - 2) + "😀😀😀");
+  assert.equal(pair, "z".repeat(d.QUICK_DETAIL - 2) + "…");
+  assert.ok(!/[\ud800-\udbff]…/.test(pair));
+  const recommended = d.quickOptions({ type: "options", options: [{ label: "合", recommended: true, detail: "x".repeat(80) }, { label: "等等" }] });
+  assert.deepEqual(recommended, { labels: ["等等", "合"], details: ["", "x".repeat(d.QUICK_DETAIL - 1) + "…"] });
 });

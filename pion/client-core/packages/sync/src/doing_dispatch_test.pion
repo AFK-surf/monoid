@@ -478,9 +478,11 @@ test "DoingTracker never keeps a Telegram bot token, and the allow list drops it
     ("id", base_codec::json_str("c")),
     ("botToken", base_codec::json_str("1:x")),
   ])
-  let _ = tracker.start("telegram.setToken", params, 0L)
+  let id = tracker.start("telegram.setToken", params, 0L)
+  let snap = tracker.entries_snapshot()
+  ch_must(snap.length() == 1 && snap[0].id == id, "one doing entry")
   let mut kept = 0
-  for p in tracker.entries[0].params {
+  for p in snap[0].params {
     ch_must(p.0 != "botToken", "a bot token reached the doing topic")
     kept = kept + 1
   }

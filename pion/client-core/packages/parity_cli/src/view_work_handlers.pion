@@ -235,6 +235,10 @@ fn vw_match_reply(m : Map[String, (Int, Bytes)], method : String, path : String)
       Some(r) => return Some(r)
       None => ()
     }
+    match m.get(path.split("&compact=")[0]) {
+      Some(r) => return Some(r)
+      None => ()
+    }
     for k in m.keys() {
       let star = k.index_of("*")
       if star >= 0 {

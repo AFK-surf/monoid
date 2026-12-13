@@ -44,6 +44,7 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
     Some(MenuItem::{
       label: x.label,
       icon: if one_chosen { "" } else { x.icon },
+      mark: Option::None,
       danger: false,
       disabled: x.disabled,
       chosen: if one_chosen { Some(x.key == chosen) } else { Option::None },

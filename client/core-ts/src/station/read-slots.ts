@@ -10,6 +10,8 @@
 export const MAX_CONCURRENT_USAGE = 3;
 /// At most this many `/usage/workload` reads out at once.
 export const MAX_CONCURRENT_WORKLOAD = 3;
+/// At most this many `/profiles/pace` reads out at once.
+export const MAX_CONCURRENT_PACE = 3;
 
 export class ReadSlots {
   readonly most: number;

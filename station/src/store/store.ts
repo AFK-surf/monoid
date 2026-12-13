@@ -77,8 +77,8 @@ import { installSessionCounts, sessionCountsReady, SESSION_COUNT_TOTAL, SESSION_
 import { installPostBlocks, PostBlocksUnavailable, POST_BLOCK_SIZE, type PostPosition } from "./post-blocks.ts";
 import { checkWidgetSources, installWidgetSources, widgetSourceBeforeAddNeedsRepair, WIDGET_SOURCE, WIDGET_SOURCE_MISSING, WIDGET_SOURCE_ORIGINAL,
   WIDGET_SOURCE_UNUSUAL, WidgetSourcesUnavailable } from "./widget-sources.ts";
-import { indexedCcThreads, installCcIndex } from "./cc-thread-index.ts";
-import { indexedSessionChat, installSessionChatIndex, SESSION_CHAT_SMALL, SESSION_CHAT_VERSION, SessionChatUnavailable } from "./session-chat-index.ts";
+import { indexedCcThreads } from "./cc-thread-index.ts";
+import { indexedSessionChat, installCcAndSessionChatIndexes, SESSION_CHAT_SMALL, SESSION_CHAT_VERSION, SessionChatUnavailable } from "./session-chat-index.ts";
 import { installLatestThreadIndex, LATEST_THREAD_ATTEMPT, LATEST_THREADS_INDEXED, LATEST_THREAD_VERSION } from "./latest-thread-index.ts";
 import { cardPostsReady, installCardPosts } from "./card-post-index.ts";
 import { ANSWER_AFTER, ANSWER_AT, ANSWER_BETWEEN, ASKED_DURING_NO_PROPOSAL, ASKED_LATEST, ASKED_LATEST_NO_PROPOSAL, CARDED_OR_PROPOSAL_AT, CONVERSATION_CARD_BEFORE, CONVERSATION_CARD_LATEST, SYSTEM_CARD_AT, SYSTEM_CARD_KEPT, SYSTEM_CARD_WAITING, systemCardSql } from "./card-kinds.ts";
@@ -1032,8 +1032,7 @@ export class Store {
       installSaidState(db);
       installArchiveLast(db);
       installWidgetSources(db);
-      installCcIndex(db);
-      installSessionChatIndex(db);
+      installCcAndSessionChatIndexes(db);
       installLatestThreadIndex(db);
       installCardPosts(db);
       renameOwnChats(db, (t) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) !== undefined);
@@ -2419,9 +2418,16 @@ export class Store {
 
   /// Whether a chat's share with one of `workspaces` (null: any) lapsed (unused too long), so is not on.
   chatShareLapsed(session: string, workspaces: string[] | null): boolean {
+    return this.chatShareLapsedIdleMs(session, workspaces) !== null;
+  }
+
+  /// The `idleMs` of a lapsed share target for `workspaces` (null: any), or null if none lapsed.
+  chatShareLapsedIdleMs(session: string, workspaces: string[] | null): number | null {
     const r = this.#one("SELECT * FROM chat_shares WHERE session = ?", session);
+    if (r === undefined) return null;
     const now = this.now();
-    return r !== undefined && toChatShare(r).to.some((t) => (workspaces === null || workspaces.includes(t.workspace)) && !shareLive(t, now));
+    const hit = toChatShare(r).to.find((t) => (workspaces === null || workspaces.includes(t.workspace)) && !shareLive(t, now));
+    return hit === undefined ? null : hit.idleMs;
   }
 
   /// The workspaces some chat's share with lapsed: their stations are still answered why they read it no more.
@@ -2445,8 +2451,13 @@ export class Store {
     if (!r) return;
     const now = this.now();
     const share = toChatShare(r);
-    if (!share.to.some((t) => workspaces.includes(t.workspace) && shareLive(t, now) && now - t.used >= USED_NOTE_MS)) return;
-    const to = share.to.map((t) => (workspaces.includes(t.workspace) && shareLive(t, now) ? { ...t, used: now } : t));
+    if (!share.to.some((t) => workspaces.includes(t.workspace) && t.idleMs !== 0 && shareLive(t, now) && now - t.used >= USED_NOTE_MS)) return;
+    const to = share.to.map((t) => {
+      const used = workspaces.includes(t.workspace) && t.idleMs !== 0 && shareLive(t, now) ? now : t.used;
+      return t.idleMs === XSHARE_IDLE_MS
+        ? { workspace: t.workspace, name: t.name, used }
+        : { workspace: t.workspace, name: t.name, used, idleMs: t.idleMs };
+    });
     this.#run("UPDATE chat_shares SET shared = ? WHERE session = ?", JSON.stringify(to), session);
   }
 
@@ -2459,10 +2470,10 @@ export class Store {
     let next: number | null = indexed?.next ?? null;
     this.#with((changes) => {
       for (const r of indexed?.rows ?? this.#all("SELECT * FROM chat_shares")) {
-        const ends = toChatShare(r).to.map((t) => t.used + XSHARE_IDLE_MS);
+        const share = toChatShare(r);
+        const ends = share.to.filter((t) => t.idleMs !== 0).map((t) => t.used + t.idleMs);
         if (ends.some((end) => end > since && end <= now)) {
           for (const t of this.sessionThreads(r.session)) changes.push({ type: "thread", id: t.thread.id, entries: [] });
-          const share = toChatShare(r);
           const live = share.to.filter((t) => shareLive(t, now)).map((t) => ({ workspace: t.workspace, name: t.name }));
           changes.push({ type: "session", key: r.session }, { type: "chatMark", thread: null, session: r.session, share: { to: live, write: share.write } });
         }
@@ -2495,14 +2506,14 @@ export class Store {
 
   /// Shares a chat with other workspaces (`to`), or (none) no longer, each from now; its chat's views change.
   /// `thread`: the one chat it gives (Store.shareThread), kept with it; null keeps what was kept.
-  setChatShare(session: string, to: { workspace: string; name: string }[], write: boolean, by: string, thread: number | null = null): void {
+  setChatShare(session: string, to: { workspace: string; name: string }[], write: boolean, by: string, thread: number | null = null, idleMs: number = XSHARE_IDLE_MS): void {
     this.#with((changes) => {
       if (to.length === 0) this.#run("DELETE FROM chat_shares WHERE session = ?", session);
       else {
         const now = this.now();
         this.#run(
           "INSERT INTO chat_shares (session, shared, write, by, at, thread) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (session) DO UPDATE SET shared = ?2, write = ?3, by = ?4, at = ?5, thread = COALESCE(?6, thread)",
-          session, JSON.stringify(to.map((t) => ({ workspace: t.workspace, name: t.name, used: now }))), write ? 1 : 0, by, now, thread,
+          session, JSON.stringify(to.map((t) => (idleMs === XSHARE_IDLE_MS ? { workspace: t.workspace, name: t.name, used: now } : { workspace: t.workspace, name: t.name, used: now, idleMs }))), write ? 1 : 0, by, now, thread,
         );
       }
       for (const t of this.sessionThreads(session)) changes.push({ type: "thread", id: t.thread.id, entries: [] });

@@ -905,7 +905,7 @@ export const AgentsLive = (control: Control) =>
         profileAdded: (id) => accounts.sharedAdded(id),
         profileChanged: (id, reset) => accounts.sharedChanged(id, reset),
         quotaReset: (id) => accounts.sharedQuotaReset(id),
-        profileGone: (id) => hub.profileGone(id),
+        profileGone: (id, workspaces) => hub.profileGone(id, workspaces),
         itself: (station) => meshBus.cameHere(station),
         // (what it tells the others of itself: on the workspace's whitelist, as remote.ts `describe` says it)
         autoChats: () => {

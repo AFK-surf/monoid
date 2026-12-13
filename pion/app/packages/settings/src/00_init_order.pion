@@ -3128,6 +3128,8 @@ let words_keys : String =
 "web-pages.experimental.commaLook.description\u{1e}" +
 "web-pages.experimental.commaLook.title\u{1e}" +
 "web-pages.experimental.enabledCount\u{1e}" +
+"web-pages.experimental.inbox.description\u{1e}" +
+"web-pages.experimental.inbox.title\u{1e}" +
 "web-pages.experimental.lead\u{1e}" +
 "web-pages.experimental.plugins.description\u{1e}" +
 "web-pages.experimental.plugins.title\u{1e}" +
@@ -3192,6 +3194,7 @@ let words_keys : String =
 "web-pages.notifications.hidden.wait\u{1e}" +
 "web-pages.notifications.inBadge\u{1e}" +
 "web-pages.notifications.inBell\u{1e}" +
+"web-pages.notifications.inSideFoot\u{1e}" +
 "web-pages.notifications.kinds.billed\u{1e}" +
 "web-pages.notifications.kinds.billedNote\u{1e}" +
 "web-pages.notifications.kinds.done\u{1e}" +
@@ -3230,6 +3233,7 @@ let words_keys : String =
 "web-pages.notifications.ways.badge\u{1e}" +
 "web-pages.notifications.ways.banner\u{1e}" +
 "web-pages.notifications.ways.bell\u{1e}" +
+"web-pages.notifications.ways.sideFoot\u{1e}" +
 "web-pages.notifications.ways.title\u{1e}" +
 "web-pages.notifications.window.note\u{1e}" +
 "web-pages.notifications.window.onTop\u{1e}" +
@@ -5649,6 +5653,8 @@ let en_packed : String =
 "Draw the whole app in Comma's colors, type sizes, corners and solid surfaces. Turn it off to return to still.fail's own look\u{1e}" +
 "Comma look\u{1e}" +
 "{n} on\u{1e}" +
+"Use the 340pt dual-pane attention inbox, graded bell badge counts, and right-pane triage bar on desktop, with long-running jobs in the sidebar footer; use the minimal two-line full-page inbox on mobile. Turn off to restore the original attention panel immediately\u{1e}" +
+"New notifications & attention inbox\u{1e}" +
 "Features still being completed or explored, off by default on this device alone; turn any off to switch right back.\u{1e}" +
 "See and manage the plugins installed in your workspace in Settings › Plugins, and approve plugin install requests in chats\u{1e}" +
 "Workspace plugins\u{1e}" +
@@ -5713,6 +5719,7 @@ let en_packed : String =
 "Waiting for you\u{1e}" +
 "Count in the badge\u{1e}" +
 "Light the bell\u{1e}" +
+"Services and background jobs up for over an hour show under Running at the foot of the chats sidebar, where you can see and stop them. They don't light the bell.\u{1e}" +
 "Pay-as-you-go\u{1e}" +
 "Notify workspace admins when subscriptions run out and sessions fall back to pay-as-you-go\u{1e}" +
 "A turn is done\u{1e}" +
@@ -5751,6 +5758,7 @@ let en_packed : String =
 "Badge\u{1e}" +
 "Banners\u{1e}" +
 "Bell\u{1e}" +
+"Sidebar footer\u{1e}" +
 "How you're notified\u{1e}" +
 "Applies to new notification windows only\u{1e}" +
 "Keep notification windows on top by default\u{1e}" +
@@ -8158,6 +8166,8 @@ let ja_packed : String =
 "アプリ全体を Comma の配色、文字サイズ、角丸、不透明なパネルで表示します。オフにすると still.fail 本来の外観に戻ります\u{1e}" +
 "Comma スタイルの画面\u{1e}" +
 "{n} 件有効\u{1e}" +
+"デスクトップでは 340pt の 2 ペイン受信トレイ、優先度付き通知バッジ、右ペインの処理バーを使い、長時間実行タスクをサイドバー下部に移動します。モバイルではシンプルな 2 行全画面受信トレイを表示します。オフにすると元のパネルにすぐ戻ります\u{1e}" +
+"新しい通知・対応待ち受信トレイ\u{1e}" +
 "開発中または検証段階の新機能です。デフォルトではオフになっており、このデバイスでのみ有効になります。問題が発生した場合はいつでもオフに戻せます。\u{1e}" +
 "「設定 › プラグイン」でワークスペースにインストールしたプラグインを確認・管理し、チャットでプラグインのインストール依頼を承認します\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
@@ -8222,6 +8232,7 @@ let ja_packed : String =
 "あなたの判断待ち\u{1e}" +
 "バッジにカウント\u{1e}" +
 "ベルを点灯\u{1e}" +
+"1 時間を超えて動いているサービスとバックグラウンドジョブは、チャットのサイドバー下部の「実行中」に表示され、そこで確認・停止できます。ベルは点灯しません。\u{1e}" +
 "従量課金への切り替え\u{1e}" +
 "サブスクリプションの利用枠を使い切り、自動的に従量課金アカウントへ切り替わった際に管理者に通知\u{1e}" +
 "完了\u{1e}" +
@@ -8260,6 +8271,7 @@ let ja_packed : String =
 "バッジ\u{1e}" +
 "バナー\u{1e}" +
 "ベル\u{1e}" +
+"サイドバー下部\u{1e}" +
 "通知方法\u{1e}" +
 "新しく開く通知ウィンドウにのみ適用されます\u{1e}" +
 "通知ウィンドウを既定で最前面に表示\u{1e}" +
@@ -10667,6 +10679,8 @@ let ko_packed : String =
 "앱 전체를 Comma의 색상, 글자 크기, 모서리, 불투명 패널로 표시합니다. 끄면 still.fail 고유의 모양으로 돌아갑니다\u{1e}" +
 "Comma 스타일 화면\u{1e}" +
 "{n}개 켜짐\u{1e}" +
+"데스크톱에서 340pt 2단 받은편지함, 등급별 알림 배지 숫자, 우측 처리 바를 사용하고 오래 실행 중인 작업을 사이드바 하단으로 이동합니다. 모바일에서는 간결한 2줄 전체 화면 받은편지함을 표시합니다. 끄면 기존 패널로 즉시 복원됩니다\u{1e}" +
+"새 알림 및 대기 항목 받은편지함\u{1e}" +
 "아직 다듬는 중이거나 탐색 중인 새 기능으로, 기본적으로 꺼져 있으며 이 기기에서만 적용됩니다. 문제가 생기면 언제든 꺼서 원래대로 되돌릴 수 있습니다.\u{1e}" +
 "「설정 › 플러그인」에서 워크스페이스에 설치된 플러그인을 확인하고 관리하며, 대화에서 플러그인 설치 요청을 승인합니다\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
@@ -10731,6 +10745,7 @@ let ko_packed : String =
 "결정 대기 중\u{1e}" +
 "배지에 포함\u{1e}" +
 "알림 종 켜기\u{1e}" +
+"1시간 넘게 실행 중인 서비스와 백그라운드 작업은 대화 사이드바 하단의 '실행 중'에 표시되며 거기서 확인하고 중지할 수 있습니다. 알림 종은 켜지지 않습니다.\u{1e}" +
 "종량제 전환\u{1e}" +
 "구독 한도가 소진되어 종량제 계정으로 자동 전환될 때 워크스페이스 관리자에게 알림\u{1e}" +
 "완료됨\u{1e}" +
@@ -10769,6 +10784,7 @@ let ko_packed : String =
 "배지\u{1e}" +
 "배너\u{1e}" +
 "알림 종\u{1e}" +
+"사이드바 하단\u{1e}" +
 "알림 방식\u{1e}" +
 "새로 여는 알림 창에만 적용됩니다\u{1e}" +
 "기본적으로 알림 창을 항상 위에 표시\u{1e}" +
@@ -13176,6 +13192,8 @@ let zh_packed : String =
 "用 Comma 的配色、字号、圆角和实色面板显示整个应用；关闭后回到 still.fail 自己的外观\u{1e}" +
 "Comma 风格界面\u{1e}" +
 "已开 {n} 项\u{1e}" +
+"在桌面端使用 340pt 宽列双栏收件箱、铃铛分级数字角标与右栏批阅工具条，并将长期运行任务移至侧栏底脚；在手机端使用极简双行收件箱全页。关闭后立即恢复原有待处理面板\u{1e}" +
+"新版通知与待处理收件箱\u{1e}" +
 "尚未打磨完成或仍在探索的新功能，默认关闭且仅在本机生效；遇到问题可随时关闭回退。\u{1e}" +
 "在「设置 › 插件」中查看和管理工作区安装的插件，并在对话中审批插件的安装请求\u{1e}" +
 "工作区插件\u{1e}" +
@@ -13240,6 +13258,7 @@ let zh_packed : String =
 "待你决定\u{1e}" +
 "计入红点\u{1e}" +
 "点亮铃铛\u{1e}" +
+"开了超过 1 小时的服务和后台任务显示在对话侧栏底部的「运行中」里，可在那里查看和停止；不点亮铃铛\u{1e}" +
 "切到按量付费\u{1e}" +
 "订阅额度用完、自动落到按量付费账号时通知管理员\u{1e}" +
 "已完成\u{1e}" +
@@ -13278,6 +13297,7 @@ let zh_packed : String =
 "红点\u{1e}" +
 "横幅\u{1e}" +
 "铃铛\u{1e}" +
+"侧栏底部\u{1e}" +
 "提醒方式\u{1e}" +
 "仅对新打开的通知小窗生效\u{1e}" +
 "通知小窗默认置顶\u{1e}" +
@@ -15685,6 +15705,8 @@ let zh_tw_packed : String =
 "以 Comma 的配色、字級、圓角和實色面板顯示整個應用程式；關閉後回到 still.fail 自己的外觀\u{1e}" +
 "Comma 風格介面\u{1e}" +
 "已開 {n} 項\u{1e}" +
+"在桌面端使用 340pt 寬欄雙欄收件匣、鈴鐺分級數字角標與右欄批閱工具列，並將長期執行任務移至側欄底腳；在手機端使用極簡雙行收件匣全頁。關閉後立即恢復原有待處理面板\u{1e}" +
+"新版通知與待處理收件匣\u{1e}" +
 "尚未打磨完成或仍在探索的新功能，預設關閉且僅在本機生效；遇到問題可隨時關閉退回。\u{1e}" +
 "在「設定 › 外掛」中查看和管理工作區安裝的外掛，並在對話中審批外掛的安裝請求\u{1e}" +
 "工作區外掛\u{1e}" +
@@ -15749,6 +15771,7 @@ let zh_tw_packed : String =
 "待你決定\u{1e}" +
 "計入紅點\u{1e}" +
 "點亮鈴鐺\u{1e}" +
+"開了超過 1 小時的服務和背景任務顯示在對話側欄底部的「執行中」裡，可在那裡查看和停止；不點亮鈴鐺\u{1e}" +
 "切至依量計費\u{1e}" +
 "訂閱額度用完、自動切換至依量計費帳號時通知管理員\u{1e}" +
 "已完成\u{1e}" +
@@ -15787,6 +15810,7 @@ let zh_tw_packed : String =
 "紅點\u{1e}" +
 "橫幅\u{1e}" +
 "鈴鐺\u{1e}" +
+"側欄底部\u{1e}" +
 "提醒方式\u{1e}" +
 "僅套用至新開啟的通知小視窗\u{1e}" +
 "通知小視窗預設置頂\u{1e}" +

@@ -54,7 +54,7 @@ import {
   parse,
   placesFor,
 } from "./collection.ts";
-import { ensureUsageBlocks } from "./schema.ts";
+import { ensureProfilePace, ensureUsageBlocks } from "./schema.ts";
 import { DocsStore, type SyncTagRecord, type UsageDocMeta } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
 import { type KeptHost, KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
@@ -67,6 +67,16 @@ import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
 export type { SlackSaidRange };
+
+export type ProfilePaceRecord = {
+  etag: string;
+  rev: string;
+  fromHour: number;
+  maxHour: number;
+  maxQuarter: number;
+  body: string;
+  updatedAt: number;
+};
 
 export {
   Collection,
@@ -170,6 +180,9 @@ export class AccountDb {
   readonly #derive: Derive;
   /// The chat indexes of `#pendingChat` not made yet: reads naming them run without (schema.ts `asBuilt`).
   readonly #unbuilt = new Set<string>();
+  #profilePaceTableChecked = false;
+  #profilePaceTableExists = false;
+  #profilePaceEnsured = false;
 
   chatIndexReady(index: string): boolean {
     return this.chatColumnsMade !== null && !this.#unbuilt.has(index);
@@ -294,6 +307,8 @@ export class AccountDb {
     let verified = false;
     const snapshot = timed("readSchemaSnapshot", () => readSchemaSnapshot(sql));
     this.#legacyEntryThings = snapshot.indexes.has("entry_things");
+    this.#profilePaceTableChecked = true;
+    this.#profilePaceTableExists = snapshot.tables.has("profile_pace");
     let keptMakings: Map<string, unknown> | undefined;
     if (!this.readOnly) {
       try {
@@ -302,6 +317,9 @@ export class AccountDb {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
       ensureUsageBlocks(sql, snapshot);
+      ensureProfilePace(sql, snapshot);
+      this.#profilePaceEnsured = true;
+      this.#profilePaceTableExists = true;
       // (what is kept beside records, as each was made: `kept <table>`, read here for `kept.open`)
       const keptKeys = KEPT_ALL.map((d) => `kept ${d.table}`);
       const metaKeys = [
@@ -1272,7 +1290,10 @@ export class AccountDb {
   workspace(id: string): J { return this.#docs.workspace(id); }
   workspaceMemberships(id: string): J { return this.#docs.workspaceMemberships(id); }
   putWorkspace(id: string, value: J, confirmed: number | null): void { this.#docs.putWorkspace(id, value, confirmed); }
-  dropWorkspace(id: string): void { this.#docs.dropWorkspace(id); }
+  dropWorkspace(id: string): void {
+    this.#docs.dropWorkspace(id);
+    this.dropWorkspaceProfilePace(id);
+  }
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }
   stationDoc(station: string, kind: string): J { return this.#docs.stationDoc(station, kind); }
   preloadWorkspaceStationDocs(workspace: string, kind: string, addresses: readonly string[]): void { this.#docs.preloadWorkspaceStationDocs(workspace, kind, addresses); }
@@ -1309,6 +1330,71 @@ export class AccountDb {
   overviewModelFields(station: string): J { return this.#docs.overviewModelFields(station); }
   boundStationDocs(station: string, prefix: string, most: number): void { this.#docs.boundStationDocs(station, prefix, most); }
   dropWorkspaceStationDocs(workspace: string | null, prefix: string): void { this.#docs.dropWorkspaceStationDocs(workspace, prefix); }
+
+  #hasProfilePaceTable(): boolean {
+    if (!this.#profilePaceTableChecked) {
+      this.#profilePaceTableChecked = true;
+      this.#profilePaceTableExists = this.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'").length > 0;
+    }
+    return this.#profilePaceTableExists;
+  }
+
+  profilePace(station: string): ProfilePaceRecord | undefined {
+    if (!this.#hasProfilePaceTable()) return undefined;
+    const rows = this.sql.all(
+      "SELECT etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address = ?",
+      [station],
+    );
+    if (rows.length === 0) return undefined;
+    const r = rows[0]!;
+    return {
+      etag: String(r[0] ?? ""),
+      rev: String(r[1] ?? ""),
+      fromHour: Number(r[2] ?? 0),
+      maxHour: Number(r[3] ?? 0),
+      maxQuarter: Number(r[4] ?? 0),
+      body: String(r[5] ?? ""),
+      updatedAt: Number(r[6] ?? 0),
+    };
+  }
+
+  putProfilePace(station: string, rec: ProfilePaceRecord, dropLegacy = false): void {
+    this.#write(() => {
+      if (!this.#profilePaceEnsured) {
+        ensureProfilePace(this.sql);
+        this.#profilePaceEnsured = true;
+        this.#profilePaceTableChecked = true;
+        this.#profilePaceTableExists = true;
+      }
+      this.sql.run(
+        "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [station, rec.etag, rec.rev, rec.fromHour, rec.maxHour, rec.maxQuarter, rec.body, rec.updatedAt],
+      );
+      if (dropLegacy) {
+        // Clean up legacy hot-table row once migrated into dedicated `profile_pace`.
+        this.sql.run("DELETE FROM station WHERE address = ? AND kind = 'memory\nprofilePace'", [station]);
+        this.#cache.delete(K("st", station, "memory\nprofilePace"));
+      }
+    });
+  }
+
+  dropProfilePace(station: string): void {
+    if (!this.#hasProfilePaceTable()) return;
+    this.#write(() => {
+      this.sql.run("DELETE FROM profile_pace WHERE address = ?", [station]);
+    });
+  }
+
+  dropWorkspaceProfilePace(workspace: string | null): void {
+    if (!this.#hasProfilePaceTable()) return;
+    this.#write(() => {
+      if (workspace === null) {
+        this.sql.run("DELETE FROM profile_pace");
+      } else {
+        this.sql.run("DELETE FROM profile_pace WHERE address >= ? AND address < ?", [`${workspace}/`, `${workspace}0`]);
+      }
+    });
+  }
   slackApp(station: string, connect: string): J { return this.#docs.slackApp(station, connect); }
   putSlackApp(station: string, connect: string, value: J, confirmed: number | null): void { this.#docs.putSlackApp(station, connect, value, confirmed); }
   draft(station: string, chat: string): J { return this.#docs.draft(station, chat); }
@@ -1697,6 +1783,7 @@ export class AccountDb {
       }
       if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name = 'log_use'").length > 0) this.sql.run("DELETE FROM log_use WHERE station = ?", [station]);
       if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name = 'sync_tag'").length > 0) this.sql.run("DELETE FROM sync_tag WHERE station = ?", [station]);
+      if (this.#hasProfilePaceTable()) this.sql.run("DELETE FROM profile_pace WHERE address = ?", [station]);
       this.#slack.forgetStation(station, (session) => this.#logs.tellLog("slack", station, session));
       this.#sessions.forgetStation(station);
       this.#keptCache.forgetStation(station);
