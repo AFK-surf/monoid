@@ -59,7 +59,7 @@ struct ChooseState {
   models_made : Map[String, ChooseModelsMade]
   /// Borrowable profile models cached by `<station>\u{1}<profile_id>\u{1}<fresh_sig>` (`models.ts` `lentMade`).
   lent_made : Map[String, ChooseLentMade]
-  /// Per-workspace `choice:usual:<model>` cache guarded by `(db.id, table_generation("workspace_pref"))`.
+  /// Per-workspace `choice:usual:<model>` cache guarded by `(db.id, store::choice_usual_pref_gen(db))`.
   mut usual_cache_db_id : Int
   mut usual_cache_gen : Int64
   usual_cache : Map[String, Option[base_codec::Json]]
@@ -241,7 +241,8 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.checked_scanned, of_ws), fn(k : String) -> Unit { self.checked_scanned.remove(k) })
   maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
   maps_drop(choose_keys_where(self.lent_made, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.lent_made.remove(k) })
-  maps_drop(choose_keys_where(self.usual_cache, fn(k : String) -> Bool { present::mn_split(k, 1)[0] == ws }), fn(k : String) -> Unit { self.usual_cache.remove(k) })
+  let usual_loaded = ws + "\u{0}"
+  maps_drop(choose_keys_where(self.usual_cache, fn(k : String) -> Bool { k == usual_loaded || present::mn_split(k, 1)[0] == ws }), fn(k : String) -> Unit { self.usual_cache.remove(k) })
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
@@ -503,41 +504,47 @@ fn ClientCore::choose_record(self : ClientCore, key : String) -> Option[base_cod
   }
 }
 
-/// Cached read of `ws:<scope>:usual:<m>` (`workspace_pref`), guarded by `(db.id, table_generation("workspace_pref"))`
-/// so reopening `pick` or editing drafts does not repeat 25+ point SQL queries. Never caches `SqlResult::Err`.
+/// Cached read of `ws:<scope>:usual:<m>` (`workspace_pref`), guarded by `(db.id, store::choice_usual_pref_gen(db))`
+/// and loaded in one PK prefix scan per workspace so `pick` never issues hundreds of per-model point queries.
+/// Never caches `SqlResult::Err`.
 fn ClientCore::choose_usual_record(self : ClientCore, scope_ws : String, m : String) -> Option[base_codec::Json] {
   let key = "ws:" + scope_ws + ":usual:" + m
   self.observe_choice_record(key)
   if scope_ws.length() == 0 || !self.can_read_workspace(scope_ws) {
     return None
   }
-  let gen = self.db.table_generation("workspace_pref")
+  let gen = store::choice_usual_pref_gen(self.db)
   if self.choose.usual_cache_db_id != self.db.id || self.choose.usual_cache_gen != gen {
     self.choose.usual_cache.clear()
     self.choose.usual_cache_db_id = self.db.id
     self.choose.usual_cache_gen = gen
   }
+  let loaded_key = scope_ws + "\u{0}"
   let cache_key = scope_ws + "\u{1}" + m
-  match self.choose.usual_cache.get(cache_key) {
-    Some(cached) => return cached
-    None => ()
-  }
-  match store::get_workspace_pref(self.db, scope_ws, "choice:usual:" + m) {
-    sql::SqlResult::Ok(opt) => {
-      let parsed : Option[base_codec::Json] = match opt {
-        Some(raw) => match base_codec::json_parse(raw) {
-          base_codec::JsonParseResult::Ok(j) => Some(j)
-          base_codec::JsonParseResult::Err(_) => None
+  if !self.choose.usual_cache.contains(loaded_key) {
+    let prefix = "choice:usual:"
+    match store::list_workspace_prefs_prefix(self.db, scope_ws, prefix, "choice:usual;") {
+      sql::SqlResult::Ok(rows) => {
+        self.choose.usual_cache.set(loaded_key, None)
+        let p_len = prefix.length()
+        for i in 0..<rows.length() {
+          let row = rows[i]
+          if row.key.starts_with(prefix) {
+            let model_id = row.key.slice(p_len, row.key.length())
+            let parsed : Option[base_codec::Json] = match base_codec::json_parse(row.json) {
+              base_codec::JsonParseResult::Ok(j) => Some(j)
+              base_codec::JsonParseResult::Err(_) => None
+            }
+            self.choose.usual_cache.set(scope_ws + "\u{1}" + model_id, parsed)
+          }
         }
-        None => None
       }
-      if self.choose.usual_cache.length() >= 512 {
-        self.choose.usual_cache.clear()
-      }
-      self.choose.usual_cache.set(cache_key, parsed)
-      parsed
+      sql::SqlResult::Err(_) => return None
     }
-    sql::SqlResult::Err(_) => None
+  }
+  match self.choose.usual_cache.get(cache_key) {
+    Some(cached) => cached
+    None => None
   }
 }
 

@@ -67,6 +67,10 @@ pub fn sql_pref_all() -> String {
   "SELECT key, json FROM workspace_pref WHERE workspace = ? ORDER BY key"
 }
 
+pub fn sql_pref_prefix() -> String {
+  "SELECT key, json FROM workspace_pref WHERE workspace = ? AND key >= ? AND key < ? ORDER BY key"
+}
+
 pub fn sql_pref_put() -> String {
   "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)"
 }
@@ -317,31 +321,60 @@ pub fn list_workspace_prefs(db : sql::Sql, workspace : String) -> sql::SqlResult
   }
 }
 
+/// List workspace preferences for `workspace` with `key` in `[prefix, end_exclusive)`, ordered by `key`.
+pub fn list_workspace_prefs_prefix(
+  db : sql::Sql,
+  workspace : String,
+  prefix : String,
+  end_exclusive : String,
+) -> sql::SqlResult[Array[PrefRow]] {
+  match db.all(sql_pref_prefix(), params=[
+    base_codec::json_str(workspace),
+    base_codec::json_str(prefix),
+    base_codec::json_str(end_exclusive),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[PrefRow] = []
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        out.push(PrefRow::{
+          workspace: workspace,
+          key: sql::col_text(r, 0),
+          json: sql::col_text(r, 1),
+        })
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
 fn is_vault_or_lock_pref_key(key : String) -> Bool {
   key.starts_with("vault") || key.starts_with("lock") || key == "station_memberships"
 }
 
-fn vault_pref_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
+fn is_choice_usual_pref_key(key : String) -> Bool {
+  key.starts_with("choice:usual:")
+}
+
+fn logical_pref_cache_preserved(db : sql::Sql, cache_name : String, before_gen : Int64) -> Unit {
   if db.is_read_only() {
     return
   }
-  match db.row_caches.get("vault_pref_gen") {
+  match db.row_caches.get(cache_name) {
     Some((cached_gen, map)) if cached_gen == before_gen => {
-      db.row_caches.set("vault_pref_gen", (db.table_generation("workspace_pref"), map))
+      db.row_caches.set(cache_name, (db.table_generation("workspace_pref"), map))
     }
     _ => ()
   }
 }
 
-/// Logical generation of vault/lock `workspace_pref` rows on `db`.
-/// Preserved across known non-vault preference writes (`heard:*`, `place:*`, `choice:*`, etc.) and fails open
-/// (jumps to `db.table_generation("workspace_pref")`) on any vault/lock write, raw SQLite write, rollback, or read-only toggle.
-pub fn vault_pref_gen(db : sql::Sql) -> Int64 {
+fn logical_pref_gen(db : sql::Sql, cache_name : String) -> Int64 {
   let cur_gen = db.table_generation("workspace_pref")
   if db.is_read_only() {
     return cur_gen
   }
-  match db.row_caches.get("vault_pref_gen") {
+  match db.row_caches.get(cache_name) {
     Some((cached_gen, map)) if cached_gen == cur_gen => {
       match map.get("v") {
         Some((Some(logical_gen), _)) => return logical_gen
@@ -352,8 +385,22 @@ pub fn vault_pref_gen(db : sql::Sql) -> Int64 {
   }
   let map : Map[String, (Option[Int64], String)] = Map::new()
   map.set("v", (Some(cur_gen), ""))
-  db.row_caches.set("vault_pref_gen", (cur_gen, map))
+  db.row_caches.set(cache_name, (cur_gen, map))
   cur_gen
+}
+
+/// Logical generation of vault/lock `workspace_pref` rows on `db`.
+/// Preserved across known non-vault preference writes (`heard:*`, `place:*`, `choice:*`, etc.) and fails open
+/// (jumps to `db.table_generation("workspace_pref")`) on any vault/lock write, raw SQLite write, rollback, or read-only toggle.
+pub fn vault_pref_gen(db : sql::Sql) -> Int64 {
+  logical_pref_gen(db, "vault_pref_gen")
+}
+
+/// Logical generation of `choice:usual:*` `workspace_pref` rows on `db`.
+/// Preserved across unrelated preference writes (`heard:*`, `place:*`, `vault*`, etc.) and fails open
+/// (jumps to `db.table_generation("workspace_pref")`) on any `choice:usual:*` write, raw SQLite write, rollback, or read-only toggle.
+pub fn choice_usual_pref_gen(db : sql::Sql) -> Int64 {
+  logical_pref_gen(db, "choice_usual_pref_gen")
 }
 
 /// Persist one workspace preference key in `workspace_pref`.
@@ -367,7 +414,10 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       if !is_vault_or_lock_pref_key(key) {
-        vault_pref_cache_preserved(db, before_gen)
+        logical_pref_cache_preserved(db, "vault_pref_gen", before_gen)
+      }
+      if !is_choice_usual_pref_key(key) {
+        logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
       }
       row_cache_on_workspace_pref_write(db, before_gen, workspace, key, Some(json))
       sql::SqlResult::Ok(())
@@ -385,7 +435,10 @@ pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) ->
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       if !is_vault_or_lock_pref_key(key) {
-        vault_pref_cache_preserved(db, before_gen)
+        logical_pref_cache_preserved(db, "vault_pref_gen", before_gen)
+      }
+      if !is_choice_usual_pref_key(key) {
+        logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
       }
       row_cache_on_workspace_pref_write(db, before_gen, workspace, key, None)
       sql::SqlResult::Ok(())

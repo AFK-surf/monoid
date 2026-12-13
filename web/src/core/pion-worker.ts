@@ -2,12 +2,13 @@
 // Web Lock + BroadcastChannel multi-tab leader/follower protocol.
 // Zero imports from `client/core-ts/`: all SQLite, IndexedDB, collation, and network IO stay in `web/src/core/`.
 import { pionCrypto } from "./pion-crypto.ts";
+import { FocusWindowMux } from "./pion-focus-mux.ts";
 import { loadAsyncPionCore, type PionMemory } from "./pion-host.ts";
 import type { LoadIroh } from "./pion-iroh.ts";
 import { pionShell } from "./pion-shell.ts";
 import { pionSqliteOwner } from "./pion-sqlite.ts";
 import { pionZstd } from "./pion-zstd.ts";
-import { SqlMeter } from "./sql-meter.ts";
+import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
 
 export type PickedFileEntry = readonly [number, Blob];
@@ -68,7 +69,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   ]);
 
   const storage = new WebStorage(key => IDB_MESSAGES[key] ?? key);
-  const meter = new SqlMeter();
+  const meter = WEB_METER;
   const owner = pionSqliteOwner(dir);
 
   let nextClient = 0;
@@ -77,6 +78,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   const connected = new Set<number>();
   const coreToClient = new Map<number, SubEntry>();
   const clientSubs = new Map<number, Map<number, number>>();
+  const focusMux = new FocusWindowMux();
   const pickedBlobs = new Map<number, { client: number; localId: number; blob: Blob; composerOwned: boolean }>();
   const clientPicked = new Map<number, Map<number, number>>();
   let lastAuth: unknown = null;
@@ -284,6 +286,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     connected.clear();
     coreToClient.clear();
     clientSubs.clear();
+    focusMux.clear();
     pickedBlobs.clear();
     clientPicked.clear();
     try {
@@ -405,6 +408,9 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
           sendToCore({ id: coreId, unsubscribe: true });
         }
       }
+      for (const coreWin of focusMux.release(client)) {
+        sendToCore({ id: ++nextCoreId, call: "client.focus", params: { window: coreWin, closed: true } });
+      }
       for (const [coreId, entry] of coreToClient) {
         if (entry.client === client) coreToClient.delete(coreId);
       }
@@ -421,7 +427,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         ? registerPicked(client, call === "composer.add", pickedFiles)
         : [];
       const rewritten = rewritePickedHostFiles(client, rawMsg, addedIds);
-      const msg = rewritten.msg;
+      const msg = focusMux.rewrite(client, rewritten.msg);
       const localId = msg.id;
       if (typeof localId !== "number") {
         sendToCore(msg, bytes);
@@ -442,6 +448,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         if (existing !== undefined) {
           coreToClient.delete(existing);
           subs.delete(localId);
+          sendToCore({ id: existing, unsubscribe: true });
         }
       }
       const coreId = ++nextCoreId;

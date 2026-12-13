@@ -495,6 +495,27 @@ fn ParitySimDb::answer(self : ParitySimDb, op : String, args : base_codec::Json)
         }
       }
     }
+  } else if stmt == store::sql_pref_prefix() {
+    let ws_prefix = ps_str(p, 0) + ":"
+    let lo = ps_str(p, 1)
+    let hi = ps_str(p, 2)
+    let matched : Array[String] = []
+    for i in 0..<self.pref_order.length() {
+      let fk = self.pref_order[i]
+      if fk.starts_with(ws_prefix) {
+        let key_only = fk.slice(ws_prefix.length(), fk.length())
+        if key_only >= lo && key_only < hi && self.prefs.contains(fk) {
+          matched.push(key_only)
+        }
+      }
+    }
+    matched.sort()
+    for key_only in matched {
+      match self.prefs.get(ws_prefix + key_only) {
+        Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(key_only), base_codec::json_str(j)]))
+        None => ()
+      }
+    }
   } else if stmt == store::sql_search_messages_station() || stmt == store::sql_search_messages_all() {
     let filter_st = if stmt == store::sql_search_messages_station() { Some(ps_str(p, 0)) } else { None }
     let q = if stmt == store::sql_search_messages_station() { ps_str(p, 1) } else { ps_str(p, 0) }
