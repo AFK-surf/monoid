@@ -722,6 +722,8 @@ fn Mesh::dial(
     Some(op) =>
     match op.result {
       Some(Opened::Open(before)) => self.count(place.peer, before)
+      // (one still dialled is put out as it is replaced: its span said cancelled, its waiters failed, its dials ended)
+      None => cancel_opening(op)
       _ => ()
     }
     None => ()
@@ -938,6 +940,40 @@ pub fn Mesh::drop_link(self : Mesh, peer : String, link_scope : String = "", rea
   self.let_go(place, reason)
 }
 
+// An opening still dialled, put out (let go of, or replaced by a new dial): its `mesh.connect` span is said cancelled and
+// failed as a `mesh` error, never ended as a dial that came through (`mesh.ts` `connect`: `failedIn(span, unreached({
+// message: "dial cancelled" }))`), its waiters failed and its dials interrupted.
+fn cancel_opening(opening : Opening) -> Unit {
+  if opening.result.is_some() {
+    return
+  }
+  match opening.span {
+    Some(sp) => {
+      opening.span = None
+      let own = sp.own_fn
+      let fail = sp.fail_fn
+      let set = sp.set_fn
+      let end = sp.end_fn
+      own("cancelled", SpanValue::Flag(true))
+      fail()
+      set("error.type", SpanValue::Str("mesh"))
+      end()
+    }
+    None => ()
+  }
+  let e = failed("closed")
+  opening.result = Some(Opened::Failed(e, false))
+  let _ = opening.done.fail(e)
+  match opening.first {
+    Some(f) => f.interrupt()
+    None => ()
+  }
+  match opening.hedge {
+    Some(f) => f.interrupt()
+    None => ()
+  }
+}
+
 fn Mesh::let_go(self : Mesh, place : Place, reason : String) -> Unit {
   let pk = place.map_key()
   let opening = match self.links.get(pk) {
@@ -946,27 +982,7 @@ fn Mesh::let_go(self : Mesh, place : Place, reason : String) -> Unit {
   }
   let mut open_uid = -1
   match opening.result {
-    None => {
-      match opening.span {
-        Some(sp) => {
-          opening.span = None
-          let end = sp.end_fn
-          end()
-        }
-        None => ()
-      }
-      let e = failed("closed")
-      opening.result = Some(Opened::Failed(e, false))
-      let _ = opening.done.fail(e)
-      match opening.first {
-        Some(f) => f.interrupt()
-        None => ()
-      }
-      match opening.hedge {
-        Some(f) => f.interrupt()
-        None => ()
-      }
-    }
+    None => cancel_opening(opening)
     Some(Opened::Open(link)) => {
       open_uid = link.uid
       self.count(place.peer, link)
