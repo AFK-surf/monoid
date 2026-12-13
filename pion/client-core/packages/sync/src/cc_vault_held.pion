@@ -290,30 +290,36 @@ fn ClientCore::vault_items_or_none(self : ClientCore, ws : String, vault_id : St
   }
 }
 
-/// A vault's items with `f`'s changes written (`changeItems`); nothing where they cannot be read.
-fn ClientCore::vault_change_items(self : ClientCore, ws : String, vault_id : String, f : (Array[(String, base_codec::Json)]) -> Bool) -> Bool {
+/// A vault's items with `f`'s changes written (`changeItems`), returning the held items on success; None where they
+/// cannot be read or written.
+fn ClientCore::vault_change_items_out(self : ClientCore, ws : String, vault_id : String, f : (Array[(String, base_codec::Json)]) -> Bool) -> Option[Array[(String, base_codec::Json)]] {
   if !self.can_read_workspace(ws) {
-    return false
+    return None
   }
   let all = match self.vault_items(ws, vault_id) {
     Ok(xs) => xs
-    Err(_) => return false
+    Err(_) => return None
   }
   if !f(all) {
-    return true
+    return Some(all)
   }
   let text = base_codec::json_stringify(base_codec::json_obj(all))
   match vault_core::items_of(ws, vault_id, Some(text)) {
     Ok(_) => ()
-    Err(_) => return false
+    Err(_) => return None
   }
   match store::put_workspace_pref(self.db, ws, "vaultItems:" + vault_id, text) {
     sql::SqlResult::Ok(_) => {
       self.vault_touched(ws)
-      true
+      Some(all)
     }
-    sql::SqlResult::Err(_) => false
+    sql::SqlResult::Err(_) => None
   }
+}
+
+/// A vault's items with `f`'s changes written (`changeItems`); nothing where they cannot be read.
+fn ClientCore::vault_change_items(self : ClientCore, ws : String, vault_id : String, f : (Array[(String, base_codec::Json)]) -> Bool) -> Bool {
+  self.vault_change_items_out(ws, vault_id, f).is_some()
 }
 
 /// A vault's items let go of here (`forgetRecord("vaultItems")`).
@@ -354,7 +360,49 @@ fn VaultHeldEdit::map(self : VaultHeldEdit, field : String) -> Array[(String, ba
   }
 }
 
+/// Exact JSON equality preserving object key order and number formatting, so skipping an identical write in
+/// `VaultHeldEdit` leaves `VaultHeld::text()` byte-for-byte unchanged.
+fn vault_json_exact_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  match (a, b) {
+    (base_codec::Json::Null, base_codec::Json::Null) => true
+    (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
+    (base_codec::Json::Num(x, rx), base_codec::Json::Num(y, ry)) =>
+    x == y && (rx == ry || base_codec::json_stringify(a) == base_codec::json_stringify(b))
+    (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
+    (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if !vault_json_exact_equal(xs[i], ys[i]) {
+          return false
+        }
+      }
+      true
+    }
+    (base_codec::Json::Obj(xf), base_codec::Json::Obj(yf)) => {
+      if xf.length() != yf.length() {
+        return false
+      }
+      for i in 0..<xf.length() {
+        if xf[i].0 != yf[i].0 || !vault_json_exact_equal(xf[i].1, yf[i].1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
 fn VaultHeldEdit::put(self : VaultHeldEdit, field : String, v : base_codec::Json) -> Unit {
+  match self.held.get(field) {
+    Some(cur) if vault_json_exact_equal(cur, v) => return
+    _ => ()
+  }
   self.held = self.held.with(field, v)
   self.dirty = true
 }
@@ -370,20 +418,25 @@ fn VaultHeldEdit::drop(self : VaultHeldEdit, field : String) -> Unit {
 
 /// One entry of a map field, set (`h[field][key] = v`) or, for None, taken out.
 fn VaultHeldEdit::set_in(self : VaultHeldEdit, field : String, key : String, v : Option[base_codec::Json]) -> Unit {
-  let m = self.map(field)
   match v {
-    Some(x) => base_codec::json_obj_set(m, key, x)
+    Some(x) => {
+      match self.get_in(field, key) {
+        Some(cur) if vault_json_exact_equal(cur, x) => return
+        _ => ()
+      }
+      let m = self.map(field)
+      base_codec::json_obj_set(m, key, x)
+      self.put(field, base_codec::json_obj(m))
+    }
     None => {
-      let had = m.length()
-      let kept = vh_without(m, key)
-      if kept.length() == had {
+      if self.get_in(field, key).is_none() {
         return
       }
+      let m = self.map(field)
+      let kept = vh_without(m, key)
       self.put(field, base_codec::json_obj(kept))
-      return
     }
   }
-  self.put(field, base_codec::json_obj(m))
 }
 
 fn VaultHeldEdit::get_in(self : VaultHeldEdit, field : String, key : String) -> Option[base_codec::Json] {
