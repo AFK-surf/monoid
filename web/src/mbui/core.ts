@@ -23,6 +23,8 @@ import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
 import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
 import { handedOn } from "../login/handed.ts";
+
+declare const __BUILD__: string | null;
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
 // the native hosts carry (apps/mbui src/sfbase/inter_face_js.mbt)
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
@@ -449,6 +451,7 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
   said(name: string): string {
     if (name === "stillfail.page.origin") return location.origin;
     if (name === "stillfail.page.beta") return BETA ? "1" : "";
+    if (name === "stillfail.page.build") return typeof __BUILD__ === "string" ? __BUILD__ : "";
     return hostCalls?.said?.(name) ?? "";
   },
   tell(name: string, arg: string): void {
