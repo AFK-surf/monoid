@@ -7695,7 +7695,9 @@ export class Views implements Owner {
       // a pause at the account cap, a missing final state or a restart interruption can offer another attempt.
       // With an account choice only an explicit retry jumps the queue. Older notices also allow a reply to do so.
       const status = present.sessionStatus(session);
-      const canContinue = get(this.#chatOverview(station), "continueFailed") === true;
+      const chatOverview = this.#chatOverview(station);
+      const canContinue = get(chatOverview, "continueFailed") === true;
+      const canCancelRefill = get(chatOverview, "cancelRefill") === true;
       const capped = outcome === "failed" && status === "queued" && detail === "other: session_cap";
       const mark = outcome === "failed" && (detail.startsWith("overloaded:") || detail.startsWith("network:")) && present.waiting(session) !== null ? "retrySession"
         : outcome === "failed" && status === "failed" && AGAIN.some((reason) => detail.startsWith(`${reason}:`)) ? "againSession"
@@ -7705,12 +7707,16 @@ export class Views implements Owner {
         : outcome === "failed" && status === "failed" && detail.startsWith("limit:") ? "reassignSession"
         : outcome === "completed" && status === "unexpected" ? "againSession"
         : outcome === "aborted" && status === "aborted" && detail === "other: cut off by restart" ? "againSession" : null;
+      const cancelRefill = canCancelRefill && outcome === "failed" && status === "failed" && detail.startsWith("rate_limit:");
       const nonReportable = outcome === "failed" && (detail === "other: session_cap" || NON_REPORTABLE_DETAIL.some((p) => detail.startsWith(p)));
-      if (mark === null && !nonReportable) continue;
+      if (mark === null && !cancelRefill && !nonReportable) continue;
       const at = messages.findIndex((m) => m.system === true && m.seq === get(about, "seq") && m.ts === get(about, "ts"));
       const notice = messages[at];
       if (notice && isObject(notice.notice)) {
-        const next: J = { ...notice, ...(mark !== null ? { notice: { ...notice.notice, [mark]: key } } : {}) };
+        const marks = mark !== null || cancelRefill
+          ? { ...(mark !== null ? { [mark]: key } : {}), ...(cancelRefill ? { retrySession: key } : {}) }
+          : null;
+        const next: J = { ...notice, ...(marks !== null ? { notice: { ...notice.notice, ...marks } } : {}) };
         // Only the station's offer on this very turn authorizes switching. Read the merged entry by identity:
         // shownMessage drops its code, and blockedUnder can remove earlier rows.
         if (capped && notice.ts && typeof notice.ts === "string") {
