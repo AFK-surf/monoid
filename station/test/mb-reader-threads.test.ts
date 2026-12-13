@@ -289,7 +289,7 @@ test("unread skip hits use_bulk (>32 threads), preserves dropped thread_state an
 
     const posMeters = await program.meterAll({ take: true });
     assert.ok(
-      JSON.stringify(posMeters).includes("SELECT COUNT(*) FROM entries e"),
+      JSON.stringify(posMeters).includes("FROM entries e WHERE e.thread"),
       "positive control: use_bulk (>32 threads) with unread threads must execute unread_batch_sql",
     );
 
@@ -308,9 +308,112 @@ test("unread skip hits use_bulk (>32 threads), preserves dropped thread_state an
 
     const negMeters = await program.meterAll({ take: true });
     assert.ok(
-      !JSON.stringify(negMeters).includes("SELECT COUNT(*) FROM entries e"),
+      !JSON.stringify(negMeters).includes("FROM entries e WHERE e.thread"),
       "negative control: unread_batch_sql must be skipped completely (0 runs) when all 36 threads are caught up via last_entry or last_said",
     );
+  } finally {
+    worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("unread cap 100 boundary parity (threads + thread) and O(1) 1x/3x/10x scale gate", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-unread-cap-"));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [] }));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  let ts = 0;
+  const openChat = (key: string) => {
+    store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 100, ws: "w", createdBy: "p@x" } as Parameters<Store["insertSession"]>[0]);
+    const tid = store.openThread("ember", "CHAT", key, key, "p@x").id;
+    db.prepare("UPDATE threads SET home = ? WHERE id = ?").run(key, tid);
+    store.joinThread(tid, key, "ember");
+    return tid;
+  };
+  const insertUnreadBatch = (tid: number, key: string, count: number) => {
+    for (let i = 0; i < count; i++) {
+      store.insertMessage({ ...newMessage(tid, String(++ts), "agent", key, `m${ts}`), at: 1000 + ts } as ReturnType<typeof newMessage>);
+    }
+  };
+
+  // Part 1: Boundary parity (0, 1, 99, 100, 101, 500 -> 0, 1, 99, 100, 100, 100) across >32 threads (use_bulk) + single-thread UNREAD_SQL.
+  const cases: [string, number, number][] = [
+    ["u0", 0, 0],
+    ["u1", 1, 1],
+    ["u99", 99, 99],
+    ["u100", 100, 100],
+    ["u101", 101, 100],
+    ["u500", 500, 100],
+  ];
+  const caseIds = new Map<string, number>();
+  for (const [key, count] of cases) {
+    const tid = openChat(key);
+    caseIds.set(key, tid);
+    if (count > 0) insertUnreadBatch(tid, key, count);
+  }
+  // 28 caught-up filler threads -> total 34 > 32 so GET /threads hits use_bulk.
+  for (let i = 0; i < 28; i++) {
+    const tid = openChat(`fill-${i}`);
+    insertUnreadBatch(tid, `fill-${i}`, 1);
+    db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 1, 1)").run(tid);
+  }
+
+  const worker = readersOf(data, null);
+  const program = readersOf(data, binary);
+  const viewer = { email: "p@x", workspace: "w", home: true };
+  try {
+    const progList = JSON.parse(await program.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
+    const workList = JSON.parse(await worker.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
+    assert.equal(progList.length, 34);
+    assert.equal(workList.length, 34);
+    for (const [key, _count, expected] of cases) {
+      const tid = caseIds.get(key)!;
+      assert.equal(progList.find((r) => r.id === tid)?.unread, expected, `threads bulk program unread for ${key}`);
+      assert.equal(workList.find((r) => r.id === tid)?.unread, expected, `threads bulk worker unread for ${key}`);
+      const progOne = JSON.parse(await program.read("thread", { id: String(tid), viewer, lang: "en" }, "en")) as Record<string, any>;
+      const workOne = JSON.parse(await worker.read("thread", { id: String(tid), viewer, lang: "en" }, "en")) as Record<string, any>;
+      assert.equal(progOne.unread, expected, `single thread program unread for ${key}`);
+      assert.equal(workOne.unread, expected, `single thread worker unread for ${key}`);
+    }
+
+    // Part 2: 1x / 3x / 10x O(1) scale gate on unread_batch_sql (200 / 600 / 2,000 unread messages on one thread;
+    // mark all other boundary threads as read so only the target thread enters unread_batch_sql).
+    for (const [key, count] of cases) {
+      if (count > 0) db.prepare("INSERT OR REPLACE INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, ?, 1)").run(caseIds.get(key)!, count);
+    }
+    const targetTid = caseIds.get("u0")!;
+    const extractBatchSteps = (meters: unknown[]) => {
+      let totalSteps = 0;
+      let totalCalls = 0;
+      for (const m of meters as { entries: { text: string; steps: number; calls: number }[] }[]) {
+        for (const e of m.entries) {
+          if (e.text.includes("FROM entries e WHERE e.thread")) {
+            totalSteps += e.steps;
+            totalCalls += e.calls;
+          }
+        }
+      }
+      return { totalSteps, totalCalls };
+    };
+    const measureAt = async (addCount: number) => {
+      insertUnreadBatch(targetTid, "u0", addCount);
+      await program.meterAll({ take: true });
+      const list = JSON.parse(await program.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
+      const unread = list.find((r) => r.id === targetTid)?.unread;
+      const { totalSteps, totalCalls } = extractBatchSteps(await program.meterAll({ take: true }));
+      assert.equal(unread, 100, "target thread unread must stay capped at 100");
+      assert.equal(totalCalls, 1, "expected exactly 1 unread_batch_sql execution");
+      return { unread, steps: totalSteps };
+    };
+
+    const r1x = await measureAt(200);
+    const r3x = await measureAt(400); // total 600 (3x)
+    const r10x = await measureAt(1400); // total 2000 (10x)
+    t.diagnostic(`unread_batch_sql O(1) scale: 1x(200)=${r1x.steps} steps (unread=${r1x.unread}), 3x(600)=${r3x.steps} steps (unread=${r3x.unread}), 10x(2000)=${r10x.steps} steps (unread=${r10x.unread})`);
+    assert.ok(r1x.steps > 0, `expected positive steps for 1x, got ${r1x.steps}`);
+    assert.ok(r10x.steps <= Math.ceil(r1x.steps * 1.15), `10x steps (${r10x.steps}) exceeded 1.15x of 1x steps (${r1x.steps})`);
+    assert.ok(r10x.steps < 5_000, `10x steps (${r10x.steps}) exceeded 5,000 ceiling`);
   } finally {
     worker.close(); program.close();
     store.close();

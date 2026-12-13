@@ -889,7 +889,7 @@ function unreadOf(s: Store, thread: number, read: number, selves: string[], mode
 /// index of its messages alone (store/schema.ts entries_said): from the messages themselves, each was a page read.
 const UNREAD_MESSAGES = `FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND letter IS NULL
   AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?3)))`;
-export const UNREAD = `SELECT COUNT(*) AS c ${UNREAD_MESSAGES}`;
+export const UNREAD = `SELECT COUNT(*) AS c FROM (SELECT 1 ${UNREAD_MESSAGES} LIMIT 100)`;
 export const HAS_UNREAD = `SELECT EXISTS (SELECT 1 ${UNREAD_MESSAGES}) AS c`;
 
 /// Everyone who wrote in a thread, as creator references (a Slack user through a connect in it), earliest first.

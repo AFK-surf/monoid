@@ -1,6 +1,6 @@
 // 1:1 port of `station/mb/src/readops/threads_sql.mbt`.
 
-pub let UNREAD_SQL : String = "SELECT COUNT(*) AS c FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND letter IS NULL\n  AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?3)))"
+pub let UNREAD_SQL : String = "SELECT COUNT(*) AS c FROM (SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND letter IS NULL\n  AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?3))) LIMIT 100)"
 
 pub let HAS_UNREAD_SQL : String = "SELECT EXISTS (SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND letter IS NULL\n  AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?3)))) AS c"
 

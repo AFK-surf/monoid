@@ -375,8 +375,8 @@ export const WORK_OF_SESSION = `SELECT
 /// Messages in a thread after `?2`, less letters and the viewer's own (`?3`, JSON list), read from the covering
 /// `entries_said` partial index (`letter IS NULL` matches its predicate; `NOT (letter IS NOT NULL)` misses it and
 /// reads every entry row on the main thread).
-export const UNREAD_COUNT = `SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND n > ? AND kind = 'message' AND letter IS NULL
-  AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?)))`;
+export const UNREAD_COUNT = `SELECT COUNT(*) AS c FROM (SELECT 1 FROM entries WHERE thread = ? AND n > ? AND kind = 'message' AND letter IS NULL
+  AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?))) LIMIT 100)`;
 /// Every non-letter message in a thread, read from the covering `entries_said` partial index alone.
 export const MESSAGE_COUNT = "SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND kind = 'message' AND letter IS NULL";
 

@@ -936,7 +936,9 @@ fn chat_floats_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef
   let latest_count = fn() {
     let cv = view()
     if cv.newer && cv.unread > 0.0 {
-      sf::t("web-main.chat.newMessages", args=[("n", cv.unread.to_int().to_string())])
+      let n = cv.unread.to_int()
+      let shown = if n >= 100 { "99+" } else { n.to_string() }
+      sf::t("web-main.chat.newMessages", args=[("n", shown)])
     } else {
       ""
     }
