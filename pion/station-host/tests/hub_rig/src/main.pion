@@ -180,7 +180,49 @@ pub fn main(w : World) -> Int {
       return 1
     }
   }
-  let suites : Array[(String, (World) -> Unit)] = [
+  let suites = hub_rig_suites()
+  let mut assignments : Array[Int] = []
+  if has_shard {
+    let names : Array[String] = []
+    for item in suites {
+      let (name, _) = item
+      names.push(name)
+    }
+    assignments = hub_rig_assign_lpt_shards(names, shard_total)
+  }
+  let shim_dir = setup_offline_shims(w)
+  let mut matched = 0
+  let mut ran = 0
+  let mut idx = 0
+  for item in suites {
+    let (name, f) = item
+    if filter == "" || name.contains(filter) {
+      matched = matched + 1
+      if !has_shard || assignments[idx] == shard_idx {
+        io_println(w, "run " + name)
+        f(w)
+        io_println(w, "ok " + name)
+        ran = ran + 1
+      }
+    }
+    idx = idx + 1
+  }
+  if shim_dir != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(shim_dir) }
+  if matched == 0 {
+    io_eprintln(w, "hub_rig: no suite matched filter: " + filter)
+    return 1
+  }
+  if has_shard {
+    io_println(w, "hub_rig: " + ran.to_string() + " suite(s) passed (shard " + shard_idx.to_string() + "/" + shard_total.to_string() + ")")
+  } else {
+    io_println(w, "hub_rig: " + ran.to_string() + " suite(s) passed")
+  }
+  0
+}
+
+// Every suite in run order; `--shard` splits it by `hub_rig_assign_lpt_shards`, each shard keeping this order.
+fn hub_rig_suites() -> Array[(String, (World) -> Unit)] {
+  [
     ("smoke", run_smoke),
     ("notice-code-e2e", suite_notice_code_e2e),
     ("long-chat", suite_long_chat),
@@ -326,32 +368,4 @@ pub fn main(w : World) -> Int {
     ("steer-ack", suite_steer_ack),
     ("dst-chain", suite_dst_chain),
   ]
-  let shim_dir = setup_offline_shims(w)
-  let mut matched = 0
-  let mut ran = 0
-  let mut idx = 0
-  for item in suites {
-    let (name, f) = item
-    if filter == "" || name.contains(filter) {
-      matched = matched + 1
-      if !has_shard || idx % shard_total == shard_idx {
-        io_println(w, "run " + name)
-        f(w)
-        io_println(w, "ok " + name)
-        ran = ran + 1
-      }
-    }
-    idx = idx + 1
-  }
-  if shim_dir != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(shim_dir) }
-  if matched == 0 {
-    io_eprintln(w, "hub_rig: no suite matched filter: " + filter)
-    return 1
-  }
-  if has_shard {
-    io_println(w, "hub_rig: " + ran.to_string() + " suite(s) passed (shard " + shard_idx.to_string() + "/" + shard_total.to_string() + ")")
-  } else {
-    io_println(w, "hub_rig: " + ran.to_string() + " suite(s) passed")
-  }
-  0
 }
