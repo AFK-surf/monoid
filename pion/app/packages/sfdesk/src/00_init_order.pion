@@ -409,6 +409,9 @@ let context_said : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
 // origin: context_menu.mbt:76:1:43:62
 let context_menus_gone : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
+// kept across runs: put back by context_reset
+let context_menu_stacks : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+
 // origin: context_menu.mbt:80:1:32:44
 let context_count : signals::Ref[Int] = signals::ref_new(0)
 

@@ -262,6 +262,8 @@ fn readings_reset() -> Unit {
   layout_open_pending.v = Option::None
   layout_open.set(Option::None)
   layout_open.dispose()
+  layout_stack.set(0)
+  layout_stack.dispose()
 }
 
 ///|
@@ -319,6 +321,7 @@ pub fn reader_panel_set(r : Reading, panel : ReaderPanel) -> Unit {
   let open = layout_open.untracked()
   if panel == .Layout {
     if open != Some(r.key) {
+      layout_stack.set(claim_layer_stack())
       layout_open.set(Some(r.key))
     }
   } else if open == Some(r.key) {
