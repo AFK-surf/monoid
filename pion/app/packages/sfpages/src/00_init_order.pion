@@ -5460,7 +5460,7 @@ let sent_words_part : String = "words"
 let sent_part_flight : view::Flight = sent_flight(0.0)
 
 // origin: message_words_node.mbt:1048:1:32:32
-let sent_fly_alone : SentFly = SentFly::{ flight: sent_part_flight, lead: "", led: fn(_) { }, dy_told: fn(_) { } }
+let sent_fly_alone : SentFly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: "", led: fn(_) { }, dy_told: fn(_) { }, stack: Option::None }
 
 // origin: message_words_node.mbt:1173:1:64:83
 let sent_in_field : collections::OrderedMap[String, Array[(Double, view::View)]] = collections::ordered_map_new()

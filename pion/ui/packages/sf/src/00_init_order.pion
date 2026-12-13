@@ -453,19 +453,34 @@ let notice_pill_leading : ui::Leading = .L7
 // origin: chat_notice_pill_node.mbt:276:1:31:31
 fn notice_pill() -> ui::Style {
   style_kept(10, fn() {
-    let base = ui::css("max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
-    if comma_look_set.untracked() { base.then(ui::style(radius=.Exact(comma_control_corner))) } else { base }
+    if comma_look_set.untracked() {
+      ui::css("max_w=Full px=S1_5 py=S0_5 radius=Md")
+    } else {
+      ui::css("max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
+    }
   })
 }
 
 // origin: chat_notice_pill_node.mbt:280:1:36:36
 fn notice_pill_open() -> ui::Style {
-  style_kept(11, fn() { notice_pill().then(ui::css("radius=Xl1_5")) })
+  style_kept(11, fn() {
+    if comma_look_set.untracked() {
+      ui::css("max_w=Full px=S3 py=S1_5 radius=Md bg=Hover")
+    } else {
+      notice_pill().then(ui::css("radius=Xl1_5"))
+    }
+  })
 }
 
 // origin: chat_notice_pill_node.mbt:284:1:38:38
 fn notice_pill_failed() -> ui::Style {
-  style_kept(12, fn() { notice_pill().then(ui::css("bg=Over(Bg, DangerBg)")) })
+  style_kept(12, fn() {
+    if comma_look_set.untracked() {
+      notice_pill()
+    } else {
+      notice_pill().then(ui::css("bg=Over(Bg, DangerBg)"))
+    }
+  })
 }
 
 // origin: chat_notice_pill_node.mbt:288:1:43:43
@@ -2146,6 +2161,7 @@ let menu_none : MenuItem = MenuItem::{
   quick: false,
   select: fn() { },
   submenu: Option::None,
+  submenu_panel: Option::None,
 }
 
 // origin: menu_node.mbt:1047:1:36:36
