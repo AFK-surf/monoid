@@ -344,13 +344,13 @@ if part ts; then
     fi
   fi
   if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || touches "$ts_cloud" || [ $core_tests = 1 ]; then prep root deps .; fi
-  if touches "$ts_root" || [ $core_tests = 1 ]; then prep core deps client/core-ts; fi
+  if touches "$ts_root" || [ $core_tests = 1 ]; then prep core deps client/core-ts; prep station deps station; fi
   if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || [ $core_tests = 1 ]; then wasm_pkg; fi
   if [ $full = 1 ] && [ $core_tests = 1 ]; then
     # The tests drive the web core itself (test/core-client.test.ts): only with a real build of it.
     if [ -f web/src/core/iroh-pkg/.stand-in ] || [ ! -f web/src/core/iroh-pkg/built.js ]; then later "tests (need the iroh wasm)"; else
       tests_ran=1
-      step "tests" after root after core pnpm test
+      step "tests" after root after core after station pnpm test
     fi
   fi
 

@@ -35,6 +35,8 @@ pub let CHANGES_RETRY_MS : Int64 = 3600000L
 /// A batch not answered is asked again a little later, a few times (`READ_RETRY_MS`, `READ_RETRIES`).
 pub let HISTORY_RETRY_MS : Int = 2000
 pub let HISTORY_RETRIES : Int = 5
+/// Cap the in-memory test log of asked batch/GET paths so long production runs do not grow without bound.
+let HISTORY_ASKED_LOG_MAX : Int = 256
 let BATCH_LINES : String = "application/vnd.stillfail.batch-lines+json"
 let NDJSON : String = "application/x-ndjson"
 
@@ -165,6 +167,7 @@ pub fn HistoryState::clear(self : HistoryState) -> Unit {
   self.entry_upserts = None
   self.suffixes.clear()
   self.active_suffixes.clear()
+  self.asked_log.clear()
   self.epoch += 1L
 }
 
@@ -360,38 +363,50 @@ pub fn ClientCore::history_lull(self : ClientCore, st : String) -> Unit {
 
 /// `#behind`: whether a thread's summary goes further than what is held of it (`sync.ts:1047` `logSpan.max`).
 fn ClientCore::history_thread_behind(self : ClientCore, st : String, id : Int) -> Bool {
-  let top = match store::log_max_n(self.db, "entry", st, id) {
-    sql::SqlResult::Ok(m) => m
-    sql::SqlResult::Err(_) => 0
+  let top = match self.entry_span_cached(st, id) {
+    Some(Some((_, hi, _))) => hi
+    Some(None) => 0
+    None => match store::log_max_n(self.db, "entry", st, id) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(_) => 0
+    }
   }
   store::history_thread_last(self.db, st, id) > top
 }
 
-/// `#caughtUp`: a thread caught up on that has its latest now (or will not have it while catching up: `gone`).
-pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, gone : Bool) -> Unit {
+/// Update `catching` bookkeeping for one thread without emitting link/header notifications.
+/// Returns `true` when `c.behind` changed and callers must notify `fresh_link` + `history_told`.
+fn ClientCore::history_caught_up_mark(self : ClientCore, st : String, id : Int, gone : Bool) -> Bool {
   let link = match self.history.links.get(st) {
     Some(l) => l
-    None => return
+    None => return false
   }
   let c = match link.catching {
     Some(c) => c
-    None => return
+    None => return false
   }
   if !c.tallied {
     if c.tallying && !c.caught.contains(id) && (gone || !self.history_thread_behind(st, id)) {
       c.caught.set(id, true)
     }
-    return
+    return false
   }
   if c.behind.get(id).is_none() || (!gone && self.history_thread_behind(st, id)) {
-    return
+    return false
   }
   c.behind.remove(id)
   if c.behind.length() == 0 {
     link.catching = None
   }
-  self.fresh_link(st)
-  self.history_told(station=st)
+  true
+}
+
+/// `#caughtUp`: a thread caught up on that has its latest now (or will not have it while catching up: `gone`).
+pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, gone : Bool) -> Unit {
+  if self.history_caught_up_mark(st, id, gone) {
+    self.fresh_link(st)
+    self.history_told(station=st)
+  }
 }
 
 // ── its lists, then its history ──
@@ -664,8 +679,12 @@ fn ClientCore::history_finish_entries_page(
   entries : Array[base_codec::Json],
   idle : Bool,
   window : Array[Bool],
+  caught_dirty : Option[Array[Bool]] = None,
 ) -> Option[HistoryRead] {
-  self.history_caught_up(st, id, false)
+  match caught_dirty {
+    Some(flag) => if self.history_caught_up_mark(st, id, false) { flag[0] = true }
+    None => self.history_caught_up(st, id, false)
+  }
   let came = entries.length()
   if came > 0 {
     self.page_thread_changed(st, id)
@@ -709,9 +728,13 @@ fn ClientCore::history_finish_entries_page(
       // Use the O(log N) locally held max sequence (`store::log_max_n`, never remote `body.last`)
       // so partial `After` catch-up pages warm the newest locally held entries immediately while
       // older `from=` / `before=` pages outside both windows skip Markdown loading altogether.
-      let local_max = match store::log_max_n(self.db, "entry", st, id) {
-        sql::SqlResult::Ok(m) => m
-        sql::SqlResult::Err(_) => 0
+      let local_max = match self.entry_span_cached(st, id) {
+        Some(Some((_, hi, _))) => hi
+        Some(None) => 0
+        None => match store::log_max_n(self.db, "entry", st, id) {
+          sql::SqlResult::Ok(m) => m
+          sql::SqlResult::Err(_) => 0
+        }
       }
       let is_ranged = match read { TRead::Range(_, _, _) | TRead::Before(_) => true; _ => false }
       let should_warm = if !is_ranged {
@@ -776,8 +799,13 @@ fn ClientCore::history_apply_entries_group(
   let ev = match self.station_events(st) {
     Some(e) => e
     None => {
+      let mut changed = false
       for g in group {
-        self.history_caught_up(st, g.0, true)
+        if self.history_caught_up_mark(st, g.0, true) { changed = true }
+      }
+      if changed {
+        self.fresh_link(st)
+        self.history_told(station=st)
       }
       return follow
     }
@@ -818,12 +846,17 @@ fn ClientCore::history_apply_entries_group(
       for g in group {
         if ev.revisions.stale(g.0, cut) { follow.push(self.history_superseded(st, HistoryRead::Entries(g.0, g.1))) }
       }
+      let caught_dirty : Array[Bool] = [false]
       for c in committed_entries {
         ev.commit_thread_entries_side_effects(c.0, c.2, before, after, true, [])
-        match self.history_finish_entries_page(st, c.0, c.1, c.2, idle, window) {
+        match self.history_finish_entries_page(st, c.0, c.1, c.2, idle, window, caught_dirty=Some(caught_dirty)) {
           Some(next_r) => follow.push(next_r)
           None => ()
         }
+      }
+      if caught_dirty[0] {
+        self.fresh_link(st)
+        self.history_told(station=st)
       }
     }
     sql::SqlResult::Err(_) => {
@@ -988,7 +1021,9 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     gets.push(base_codec::json_str(r.path()))
     paths.push(r.path())
   }
-  self.history.asked_log.push("batch:" + paths.join("|"))
+  if self.history.asked_log.length() < HISTORY_ASKED_LOG_MAX {
+    self.history.asked_log.push("batch:" + paths.join("|"))
+  }
   let body = base_codec::json_stringify(base_codec::json_obj([("gets", base_codec::json_arr(gets))])).to_bytes()
   let headers = [
     ("content-type", "application/json"),
@@ -1312,7 +1347,9 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
         tk(effect::Exit::Succeeded(()))
         return
       }
-      self.history.asked_log.push("get:" + read.path())
+      if self.history.asked_log.length() < HISTORY_ASKED_LOG_MAX {
+        self.history.asked_log.push("get:" + read.path())
+      }
       let cut = self.revision_cut(st)
       let sent = self.station_get_k(st, read.path(), "history", fn(got : StationGot) -> Unit {
         if self.history_stands(st, f) {

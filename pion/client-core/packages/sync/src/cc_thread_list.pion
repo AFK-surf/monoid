@@ -47,9 +47,9 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
       None => false
     }
   }
-  let finish = fn(published : Bool, retry : Bool) -> Unit {
-    if !current() { return }
-    guard heard_epoch is Some(epoch) else { listed(published); return }
+  let finish_with = fn(published : Bool, retry : Bool, schedule_retry : Bool) -> Bool {
+    if !current() { return false }
+    guard heard_epoch is Some(epoch) else { listed(published); return false }
     // Answers with a conflict can publish the other rows. Only a complete list pays the cursor.
     match self.station_events(st) {
       Some(ev) => ev.heard_list_read("threads", epoch, published && !retry)
@@ -61,6 +61,7 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
       self.history_start(st)
     }
     if retry && attempt < HISTORY_RETRIES {
+      if !schedule_retry { return true }
       let _ = self.rt.fork_quiet_named("threads-list-retry:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
         // timer: a transient failure of the thread list, with the history retry cadence.
         effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
@@ -75,6 +76,10 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
         })
       })
     }
+    false
+  }
+  let finish = fn(published : Bool, retry : Bool) -> Unit {
+    let _ = finish_with(published, retry, true)
   }
   if !valid() { finish(false, false); return }
   let link = self.history_link(st)
@@ -124,7 +129,35 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
       None => ()
     }
   }
-  self.ask_thread_list(st, link, offered, gen, watch, valid, connected, finish)
+  // A whole list answered with a concurrent-write retry waits for both the retry backoff and the digests of
+  // what it listed, so the retry offers them as a small `POST /changed/threads` instead of the whole list again.
+  let retry_with_digests = fn(prepare : (() -> Unit) -> Unit) -> Unit {
+    if !finish_with(true, true, false) {
+      prepare(fn() -> Unit {})
+      return
+    }
+    let left : Array[Int] = [2]
+    let fire = fn() -> Unit {
+      left[0] -= 1
+      if left[0] != 0 { return }
+      let same_stream = match self.station_events(st) {
+        Some(ev) => ev.stream_no() == stream && ev.connection_state() is ConnectionState::Connected
+        None => false
+      }
+      if valid() && same_stream {
+        self.read_threads_list(st, f, turn, heard_epoch, attempt + 1, listed)
+      }
+    }
+    let _ = self.rt.fork_quiet_named("threads-list-retry:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: a transient failure of the thread list, with the history retry cadence.
+      effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
+        if ex is effect::Exit::Succeeded(_) { fire() }
+        done(ex)
+      })
+    })
+    prepare(fire)
+  }
+  self.ask_thread_list(st, link, offered, gen, watch, valid, connected, finish, complete_retry_with_digests=Some(retry_with_digests))
 }
 
 /// Only a whole read can follow a bad change reply. Never retry a change as another change here.
@@ -138,6 +171,7 @@ fn ClientCore::ask_thread_list(
   valid : () -> Bool,
   connected : Bool,
   complete : (Bool, Bool) -> Unit,
+  complete_retry_with_digests : Option[((() -> Unit) -> Unit) -> Unit] = None,
 ) -> Unit {
   let finish = fn(ok : Bool, retry : Bool) -> Unit {
     if !ok { match watch { Some(w) => w.release(); None => () } }
@@ -162,7 +196,7 @@ fn ClientCore::ask_thread_list(
     }
   }
   let fallback = fn() -> Unit {
-    if valid() && writable() { self.ask_thread_list(st, link, None, gen, watch, valid, connected, complete) } else { finish(false, false) }
+    if valid() && writable() { self.ask_thread_list(st, link, None, gen, watch, valid, connected, complete, complete_retry_with_digests=complete_retry_with_digests) } else { finish(false, false) }
   }
   let dropped = fn() -> Unit {
     if body.is_some() && valid() { fallback() } else { finish(false, false) }
@@ -241,11 +275,25 @@ fn ClientCore::ask_thread_list(
           }
           if delta.changed { self.thread_list_changed(st) }
           for id in delta.recheck.keys() { self.schedule_read_summary(st, id, self.rt.now()) }
-          finish(true, delta.retry)
-          match (stamp, watch, link.thread_watch) {
-            (Some(next), Some(w), Some(now)) if physical_equal(w, now) => self.prepare_thread_held(st, link, next, delta.fresh, valid)
-            _ => match watch { Some(w) => w.release(); None => () }
+          // `complete` can let go of the watch (`listed`), so whether digests are prepared is asked only after it.
+          let prepare = fn(on_done : () -> Unit) -> Unit {
+            match (stamp, watch, link.thread_watch) {
+              (Some(next), Some(w), Some(now)) if physical_equal(w, now) => self.prepare_thread_held(st, link, next, delta.fresh, valid, on_done=on_done)
+              _ => {
+                match watch { Some(w) => w.release(); None => () }
+                on_done()
+              }
+            }
           }
+          match complete_retry_with_digests {
+            Some(on_retry) if delta.retry && stamp.is_some() => {
+              on_retry(prepare)
+              return
+            }
+            _ => ()
+          }
+          finish(true, delta.retry)
+          prepare(fn() -> Unit {})
         }
         if delta.rows.length() > THREAD_APPLY_SLICE_ROWS {
           let state = ThreadWholeApply::{
@@ -511,6 +559,7 @@ fn ClientCore::prepare_thread_held(
   next : ThreadHeld,
   rows : Array[base_codec::Json],
   valid : () -> Bool,
+  on_done : () -> Unit = fn() -> Unit {},
 ) -> Unit {
   let watch = link.thread_watch
   // A replacement can start at the same generation. thread_held_valid
@@ -529,6 +578,7 @@ fn ClientCore::prepare_thread_held(
       if link.thread_held.is_none() {
         match watch { Some(w) => w.release(); None => () }
       }
+      on_done()
       done(ex)
     })
   })
