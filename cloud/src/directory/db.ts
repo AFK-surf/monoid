@@ -153,14 +153,29 @@ export class DirectoryDb {
     return [...byStation.entries()].map(([id, workspaces]) => ({ id, workspaces }));
   }
 
+  /**
+   * Each account's email lowered as JavaScript lowers it (`email_lower`), where it is not yet: accounts from before the
+   * column, or put in another way (a move's import, a test's rows). Accounts are found by email along `email_lower`
+   * alone (SQLite's lower() lowers ASCII alone, and an index on it is one more to write), so every such read runs this
+   * first: read of those not lowered alone (their own index), nothing once done.
+   */
+  lowerEmails(): void {
+    for (const r of this.rows("SELECT sub, email FROM users INDEXED BY users_email_lower_null WHERE email_lower IS NULL")) {
+      this.run("UPDATE users SET email_lower = ? WHERE sub = ?", String(r.email).toLowerCase(), r.sub);
+    }
+  }
+
   /** Accounts signed in with this email (invitations are addressed by email). */
   byEmail(email: string | null): string[] {
-    return email ? this.rows("SELECT sub FROM users WHERE lower(email) = lower(?)", email).map((r) => r.sub as string) : [];
+    if (!email) return [];
+    this.lowerEmails();
+    return this.rows("SELECT sub FROM users WHERE email_lower = ?", email.toLowerCase()).map((r) => r.sub as string);
   }
 
   /** Accounts with an open invitation to this workspace; they see its name. */
   invitees(workspace: string): string[] {
-    return this.rows("SELECT u.sub FROM invitations i JOIN users u ON lower(u.email) = i.email WHERE i.workspace = ? AND i.expires_at > ?", workspace, nowSeconds()).map((r) => r.sub as string);
+    this.lowerEmails();
+    return this.rows("SELECT u.sub FROM invitations i JOIN users u ON u.email_lower = i.email WHERE i.workspace = ? AND i.expires_at > ?", workspace, nowSeconds()).map((r) => r.sub as string);
   }
 
   /**
