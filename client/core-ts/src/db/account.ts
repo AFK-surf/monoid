@@ -223,10 +223,6 @@ export class AccountDb {
       const opening = fresh ? new CreatingAccount(sql) : sql;
       this.readOnly = !timed("migrate", () => migrate(opening));
 
-        forgetRevisions: (station, thread) => {
-          this.dropStationDoc(station, `memory\nattachmentRevision/${thread}`, null);
-          this.dropStationDoc(station, `memory\nattachmentPending/${thread}`, null);
-        },
       const env = {
         get sql() {
           return using();
@@ -265,6 +261,10 @@ export class AccountDb {
         readRows: (station, thread, n) => this.#chats.readRows(station, thread, n),
         tellLog: (table, station, id, put) => this.#logs.tellLog(table, station, id, put),
         forgetEntries: (station, thread) => this.#logs.forgetEntries(station, thread),
+        forgetRevisions: (station, thread) => {
+          this.dropStationDoc(station, `memory\nattachmentRevision/${thread}`, null);
+          this.dropStationDoc(station, `memory\nattachmentPending/${thread}`, null);
+        },
       });
 
       this.#using = opening;
