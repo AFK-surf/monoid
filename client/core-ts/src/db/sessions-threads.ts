@@ -433,7 +433,8 @@ export class SessionsThreadsStore {
 
   /// The station's chat bound to an agent: the still.fail thread it started.
   threadOf(station: string, session: string): number | null {
-    const r = this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ? AND surface IN (${OWN_IN}) ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT 1`, [station, session])[0];
+    // Filter +listed after seeking the first member. Otherwise SQLite can walk thread_listed in order to the very end.
+    const r = this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND +listed = 1 AND first_member = ? AND surface IN (${OWN_IN}) ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT 1`, [station, session])[0];
     return r ? (r[0] as number) : null;
   }
 

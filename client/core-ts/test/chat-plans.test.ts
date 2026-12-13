@@ -144,6 +144,88 @@ const shown = (steps: Step[]): string => {
   }).join("\n");
 };
 
+test("threadOf seeks the station and first member and sorts only their matches", async () => {
+  const sqlite3 = await (await import("@sqlite.org/sqlite-wasm")).default();
+  const meter = new SqlMeter();
+  const wasm = new WasmSql(new sqlite3.oo1.DB(":memory:") as unknown as WasmDb, wasmCapiOf(sqlite3), meter);
+  const plans = new Set<string>();
+  const steps: number[][] = [];
+  for (const sql of [new NodeSql(new DatabaseSync(":memory:")), wasm]) {
+    const { data, runner } = await opened(sql);
+    try {
+      const db = data.of("ws/a")!;
+      assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'sqlite_stat%'"), []);
+      const put = (id: number, sort: number, created: number, surface: string, listed = 1, station = "ws/a") =>
+        sql.run(
+          "INSERT INTO thread (station, id, listed, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, 'shared', '{}')",
+          [station, id, listed, sort, created, surface],
+        );
+      put(9, 20, 20, "chat", 0);
+      put(8, 19, 19, "slack");
+      put(7, 18, 18, "chat", 1, "ws/b");
+      const shared = () => db.threadOf("ws/a", "shared");
+      assert.equal(shared(), null);
+      assert.equal(db.threadOf("ws/b", "shared"), 7);
+      put(7, -3, -1, "chat");
+      assert.equal(shared(), 7);
+      put(6, -2, -4, "ember");
+      assert.equal(shared(), 6);
+      put(4, -2, -3, "stillfail");
+      assert.equal(shared(), 4);
+      put(5, -2, -3, "chat");
+      assert.equal(shared(), 5);
+
+      // Keep both ends of thread_listed fixed. Only unrelated threads are added between them.
+      sql.exec(`INSERT INTO thread (station, id, listed, sort_at, surface, first_member, json) VALUES
+        ('ws/a', 1, 1, 20000, 'chat', 'first', '{}'), ('ws/a', 2, 1, -100, 'chat', 'last', '{}')`);
+      const all = sql.all.bind(sql);
+      const reads: Parameters<typeof all>[] = [];
+      sql.all = (...args) => {
+        reads.push(args);
+        const rows = all(...args);
+        assert.ok(rows.length <= 1);
+        return rows;
+      };
+      for (const [from, n] of [[1, 50], [51, 10000]]) {
+        sql.run(
+          `WITH RECURSIVE ids(i) AS (VALUES(?) UNION ALL SELECT i + 1 FROM ids WHERE i < ?)
+           INSERT INTO thread (station, id, listed, sort_at, surface, first_member, json)
+           SELECT 'ws/a', i + 10, 1, i, 'chat', 'k' || i, '{}' FROM ids`,
+          [from, n],
+        );
+        const counts: number[] = [];
+        for (const [key, expected] of [["first", 1], ["last", 2], ["missing", null], ["shared", 5]] as const) {
+          reads.length = 0;
+          meter.table(true);
+          assert.equal(db.threadOf("ws/a", key), expected);
+          assert.equal(reads.length, 1);
+          const [query, params] = reads[0];
+          if (sql === wasm) {
+            const { entries } = meter.table(true);
+            assert.equal(entries.length, 1);
+            assert.equal(entries[0].calls, 1);
+            assert.ok(entries[0].steps > 0);
+            counts.push(entries[0].steps);
+          }
+          const plan = all("EXPLAIN QUERY PLAN " + query, params).map((r) => r[3]).join("\n");
+          plans.add(plan);
+          if (process.env.CHAT_PLANS_PRINT) console.log("threadOf", sql.constructor.name, n, key, counts.at(-1) ?? "unmetered", query, plan);
+        }
+        if (sql === wasm) steps.push(counts);
+      }
+      sql.all = all;
+      sql.exec("DROP INDEX thread_first");
+      assert.equal(shared(), 5);
+      assert.equal(db.threadOf("ws/a", "missing"), null);
+    } finally {
+      runner.shutdown();
+      sql.close();
+    }
+  }
+  for (const plan of plans) assert.match(plan, /SEARCH thread USING INDEX thread_first \(station=\? AND first_member=\?\)/);
+  assert.deepEqual(steps[1], steps[0], "first, tail, miss and shared cost the same as unrelated threads grow");
+});
+
 test("every_declared_read_of_the_chat_table_does_the_work_its_bound_says_in_sqlite", async () => {
   const sql = new NodeSql(new DatabaseSync(":memory:"), true);
   const { runner } = await opened(sql);
