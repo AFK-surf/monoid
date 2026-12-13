@@ -182,7 +182,7 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
   let one = Pinned::{ uid: uid, ready: effect::Deferred::new(), endpoint: None }
   self.pinned.set(way, one)
   let at_address = way == lan_name || way == tailnet_name
-  let key = if at_address { self.sh.random(32) } else { pinned_key(self.pinned_prefix, self.secret, way) }
+  let key = pinned_key(self.pinned_prefix, self.secret, way)
   // (the LAN's, the tailnet's: on no relay, dialling addresses alone; a fence's: at home on its relays alone, with IP
   // transports, paths punched through them; a relay's own: on it alone, relays only)
   let fence = self.fences.get(way)

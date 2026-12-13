@@ -1089,7 +1089,7 @@ fn Mesh::renew_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> 
         effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
         effect::Exit::Succeeded(false) => {
           let cf = link.credentials
-          cf(self.id, false, fn(cex : effect::Exit[Presented]) -> Unit {
+          cf(link.device_id, false, fn(cex : effect::Exit[Presented]) -> Unit {
             match cex {
               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
               effect::Exit::Failed(_) => {

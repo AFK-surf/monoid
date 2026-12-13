@@ -4,6 +4,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "mesh"
 import "protocol"
 import "shell"
 import "shell_native"
@@ -273,6 +274,10 @@ fn opt_str_param(params : base_codec::Json, key : String) -> Option[String] {
 }
 
 fn effect_err_msg(e : effect::EffectError) -> String {
+  match mesh::mesh_error_of(e) {
+    Some(me) => return me.message
+    None => ()
+  }
   match e {
     effect::EffectError::Custom(m) => m
     _ => "effect error"

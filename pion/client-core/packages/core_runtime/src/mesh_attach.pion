@@ -328,8 +328,8 @@ fn runtime_station_get_cred_k(
     ck(effect::Exit::Interrupted)
     return
   }
-  // (the mesh asks for a credential once it holds this device's key: its id is known from here)
-  publish_mesh_device_id(sess, dev_id)
+  // (the mesh asks for a credential once it holds this device's key: its base key id is `claim.device`, never a pinned endpoint's)
+  publish_mesh_device_id(sess, if claim.device.length() > 0 { claim.device } else { dev_id })
   if !core_ref.can_read_workspace(target_ws) {
     ck(effect::Exit::Failed(mesh::MeshError::new("forbidden", "workspace access revoked").to_effect_error()))
     return
