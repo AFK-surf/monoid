@@ -167,6 +167,9 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
     |> ignore
     r
     .grow(.Is(1.0), loc="src/sfdesk/rail_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/rail_node.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfdesk/rail_node.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfdesk/rail_node.pion@stillfail")
     .width(.By(fn() { Some(at().w) }), loc="src/sfdesk/rail_node.pion@stillfail")
     .padding(.By(fn() {
       let a = at()

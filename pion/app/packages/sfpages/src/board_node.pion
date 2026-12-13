@@ -535,13 +535,13 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
     board_new(own)
     true
   }, can=fn() { sfbase::board_on_now(src) && sfbase::app.nav.top() is sfbase::Page::Home }) |> ignore
-  v.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").ground(.By(ground), loc="src/sfpages/board_node.pion@stillfail") |> ignore
+  v.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").ground(.By(ground), loc="src/sfpages/board_node.pion@stillfail") |> ignore
   // (the workspace's stations read as long as the board shows, as its opening asked them (sfbase's board_opens): the
   // line to write a draft in, and its choice of a station, whole as it comes, whichever column shows)
   v.reacts(fn() { (own.stations)().length() }, fn(_) { })
   // (columns side by side under the board's bar in a frame's pane or panel; Home's on a phone a column at a time)
   v.pick(fn() { columns }, fn(p, wide) {
-    p.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
+    p.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
     if wide {
       p.padding(.By(fn() { (0.0, top(), 0.0, foot()) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
       board_wide(p, src, tips, own, width, beside, bar_frame)

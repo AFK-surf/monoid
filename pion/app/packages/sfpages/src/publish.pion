@@ -732,7 +732,7 @@ fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
   row_keys.push(publish_foot_key)
   place.on_sight(fn(_) { publishing.sighted.set(publishing.sighted.untracked() + 1) })
   parent.box(fn(l) {
-    l.grow(.Is(1.0), loc="src/sfpages/publish.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/publish.pion@stillfail") |> ignore
+    l.grow(.Is(1.0), loc="src/sfpages/publish.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/publish.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/publish.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/publish.pion@stillfail") |> ignore
     // (each message its own virtualized row key, title in head, brand in trailing row so long chats only mount what
     // is in sight)
     l.scrolls_window(scroll, fn() { row_keys }, fn(slot, rk) {

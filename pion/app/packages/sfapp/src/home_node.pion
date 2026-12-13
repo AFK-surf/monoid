@@ -115,6 +115,8 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
   // 0pt list-row displacement)
   v
   .grow(.Is(1.0), loc="src/sfapp/home_node.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfapp/home_node.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfapp/home_node.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfapp/home_node.pion@stillfail")
   .takes_unseen(.Is(true))
   |> ignore
@@ -141,7 +143,7 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
   // board's cards and the lists' rows not made anew at each switch)
   v.each(fn() { [sfbase::board_on_now(src)] }, fn(k) { k }, keeps=fn() { [true, false] }, at_once=true, fn(l, on) {
     let board = signals::untracked(fn() { on.get() })
-    l.grow(.Is(1.0), loc="src/sfapp/home_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/home_node.pion@stillfail") |> ignore
+    l.grow(.Is(1.0), loc="src/sfapp/home_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/home_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/home_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/home_node.pion@stillfail") |> ignore
     if board {
       // (the window's whole height, as the list: what its columns scroll passing under the top bar, the board's chips
       // under it on the same glass, and under the bottom bar)
