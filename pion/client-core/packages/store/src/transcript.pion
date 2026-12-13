@@ -529,14 +529,14 @@ pub fn sessions_put(db : sql::Sql, st : String, list : Array[base_codec::Json]) 
 
 /// Keep the list and any routing changes it carries in one transaction.
 pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_codec::Json]) -> sql::SqlResult[Unit] {
-  let keys : Array[String] = []
+  let listed : Map[String, Bool] = Map::new()
   for i in 0..<list.length() {
     let s = list[i]
     let key = match base_codec::json_get(s, "key") {
       Some(base_codec::Json::Str(k)) => k
       _ => continue
     }
-    keys.push(key)
+    listed.set(key, true)
     let num = fn(k : String) -> base_codec::Json {
       match base_codec::json_get(s, k) {
         Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r)
@@ -571,7 +571,7 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     sql::SqlResult::Ok(rows) => {
       for row in rows {
         let k = sql::col_text(row, 0)
-        if !keys.contains(k) {
+        if !listed.contains(k) {
           match b.run("UPDATE session SET listed = 0 WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(k)]) {
             sql::SqlResult::Ok(_) => ()
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
