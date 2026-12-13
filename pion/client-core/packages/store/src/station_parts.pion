@@ -857,6 +857,8 @@ pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen 
     }
     _ => ()
   }
+  // (an overview row alone written: what a memory document holds stands, as `station_overview_row_preserved` cannot say)
+  station_doc_val_preserved(db, before_gen)
 }
 
 /// Advance the per-connection `station_overview_row_gen` guard after a station write that does not modify

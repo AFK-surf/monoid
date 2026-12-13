@@ -48,10 +48,12 @@ pub struct StationReadings {
   // An unrelated patch over a reloaded row must not absorb an earlier dirty mark.
   mut pc_reloaded : Bool
   mut kept : Option[(Int, Int64, Array[(String, base_codec::Json)])]
+  // The overview's text as last written here, field by field (`overview_write_fast.pion`).
+  mut kept_json : Option[OverviewJsonKept]
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None }
+  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None, kept_json: None }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
@@ -254,6 +256,7 @@ fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -
   if !committed {
     self.rd.prepared = None
     self.rd.kept = None
+    self.rd.kept_json = None
     match self.rd.before {
       // (said after it where it moved them: `told`)
       Some(held) => self.rd.held.put(self.db.id, self.station, held)
