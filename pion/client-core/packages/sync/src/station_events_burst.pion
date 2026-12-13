@@ -862,6 +862,7 @@ fn put_thread_in_burst(
   view : base_codec::Json,
   listed_override : Option[Int],
   member_batch : Option[ThreadMemberBatch] = None,
+  row_batch : Option[ThreadRowBatch] = None,
 ) -> sql::SqlResult[Unit] {
   let id = match j_opt_u64(view, "id") {
     Some(v) => v.to_int()
@@ -893,7 +894,7 @@ fn put_thread_in_burst(
   let first_member = if members.length() > 0 { Some(members[0]) } else { None }
   let rest = j_without_keys(view, ["last", "read", "unread"])
   let raw_json = base_codec::json_stringify(rest)
-  match store::thread_run(b, station, id, "row", sql_thread_upsert(), params=[
+  let row_params = [
     base_codec::json_str(station),
     base_codec::json_int(id),
     base_codec::json_int(is_listed),
@@ -905,10 +906,15 @@ fn put_thread_in_burst(
     opt_str_json(surface),
     opt_str_json(first_member),
     base_codec::json_str(raw_json),
-  ]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+  ]
+  let written = match row_batch {
+    Some(batch) => batch.add(b, station, id, row_params)
+    None => match store::thread_run(b, station, id, "row", sql_thread_upsert(), params=row_params) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
   }
+  if written is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   match member_batch {
     Some(batch) => batch.add(b, station, id, members)
     None => put_thread_members(b, station, id, members)

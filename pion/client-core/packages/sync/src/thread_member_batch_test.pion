@@ -26,6 +26,13 @@ fn tmb_insert(n : Int) -> String {
   "INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES " + groups.join(", ")
 }
 
+fn tmb_upsert(n : Int) -> String {
+  if n == 1 { return sql_thread_upsert() }
+  let groups : Array[String] = []
+  for _ in 0..<n { groups.push("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)") }
+  "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES " + groups.join(", ")
+}
+
 fn tmb_delete(n : Int) -> String {
   if n == 1 { return "DELETE FROM thread_member WHERE station = ? AND thread = ?" }
   "DELETE FROM thread_member WHERE station = ? AND thread IN (" + sql::placeholders(n) + ")"
@@ -94,13 +101,14 @@ test "member batch bounds both dimensions and keeps the same watches" {
   let tx : Array[String] = []
   let mut upserts = 0
   for q in sh.ran {
-    if q == sql_thread_upsert() { upserts += 1 }
+    if q == sql_thread_upsert() || q == tmb_upsert(32) { upserts += 1 }
     if q == "BEGIN IMMEDIATE" || q == "COMMIT" || q == "ROLLBACK" { tx.push(q) }
     hrb_must(!q.starts_with("SELECT") || !q.contains("thread_member"), "no member preflight")
   }
-  hrb_must(upserts == 33 && tx == ["BEGIN IMMEDIATE", "COMMIT"], "one burst")
+  // 32 rows a statement, the 33rd alone.
+  hrb_must(upserts == 2 && sh.ran.contains(tmb_upsert(32)) && tx == ["BEGIN IMMEDIATE", "COMMIT"], "one burst")
   let writes = match store::thread_since(db, DL_ST, before) { Some(w) => w; None => panic("lost member watch") }
-  hrb_must(db.table_generation("thread") == before + 33L && writes.rows.length() == 33 && writes.absent.length() == 0 && writes.water.length() == 0, "exact generation and records")
+  hrb_must(db.table_generation("thread") == before + 2L && writes.rows.length() == 33 && writes.absent.length() == 0 && writes.water.length() == 0, "exact generation and records")
   for i in 1..=33 { hrb_must(writes.rows.get(i) == Some("row"), "one write per thread") }
   hrb_must(watch.finish() && watch.held_for_reuse(), "finished watch")
   watch.release()
@@ -197,7 +205,7 @@ test "member batch rolls back on the second insert without publishing" {
     "SELECT id FROM thread WHERE station = ? AND listed = 1",
     "SAVEPOINT " + actual_sp,
   ]
-  for _ in 0..<32 { expected.push(sql_thread_upsert()) }
+  expected.push(tmb_upsert(32))
   for q in [tmb_delete(32), tmb_insert(64), tmb_insert(64), "ROLLBACK TO SAVEPOINT " + actual_sp, "RELEASE SAVEPOINT " + actual_sp] { expected.push(q) }
   hrb_must(tmb_sql(sh) == [tmb_delete(32), tmb_insert(64), tmb_insert(64)], "failed in second insert")
   hrb_must(sh.ran == expected, "list burst rolled back via savepoint while contact stays open")
