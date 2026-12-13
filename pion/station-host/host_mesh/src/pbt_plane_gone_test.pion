@@ -18,6 +18,7 @@ import "base_codec"
 import "host_runtime"
 import "mesh_door"
 import "prop"
+import "station_common"
 
 /// Seeds the CI leg runs; a deep local hunt raises them.
 let PG_CASES : Int = 60
@@ -118,7 +119,7 @@ fn pg_door(p : Plane, conn : Int64) -> Door {
     state: mesh_door::DoorConn::new(conn),
     control: 0L,
     writing: false,
-    queue: [],
+    queue: station_common::FifoQueue::new(),
     viewer: Some(mac_viewer()),
     lock_id: None,
     named: "owner",

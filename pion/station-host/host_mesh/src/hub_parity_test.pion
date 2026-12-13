@@ -10,6 +10,7 @@ import "host_runtime"
 import "host_shim"
 import "station_cloud"
 import "station_mesh"
+import "station_common"
 
 fn hp_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -73,7 +74,7 @@ fn hp_make_plane(
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],

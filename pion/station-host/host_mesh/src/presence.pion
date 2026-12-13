@@ -5,6 +5,7 @@ import "station_http"
 import "host_shim"
 import "mesh_door"
 import "station_sys"
+import "station_common"
 
 // The station shell has one completion consumer. Sessions forwards negative
 // request ids here. A fresh id per operation keeps a closed socket's pending
@@ -387,7 +388,7 @@ struct Plane {
   mut opening : Int64
   mut reading : Int64
   mut sending : Int64
-  mut queued : Array[String]
+  queued : station_common::FifoQueue[String]
   mut next : Int64
   mut last : String
   // Lines for the station's log, said by its loop.
@@ -515,7 +516,7 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.opening=0L
   self.reading=0L
   self.sending=0L
-  self.queued=[]
+  self.queued.clear()
   self.tools.ws_gen = self.tools.ws_gen + 1L
   self.synced_person_roots=Map::new()
   self.person_lock_retries.clear()
@@ -538,12 +539,10 @@ fn Plane::roster_grace_tick(self : Plane, now : Int64) -> Unit {
 }
 
 fn Plane::send_next(self : Plane,id : Int) -> Unit {
-  if self.sending!=0L || self.queued.length()==0 { return }
+  if self.sending!=0L { return }
+  let text=match self.queued.pop() { Some(t) => t; None => return }
   let args=socket_arg(id)
-  args.push(("text",base_codec::json_str(self.queued[0])))
-  let pending : Array[String]=[]
-  for i in 1..<self.queued.length() { pending.push(self.queued[i]) }
-  self.queued=pending
+  args.push(("text",base_codec::json_str(text)))
   self.sending=self.call("ws.send",args)
 }
 
@@ -767,7 +766,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     sbx_sandbox=env_get(w,"SBX_SANDBOX_ID").unwrap_or(""),
     on_sleep=match sleep_host { Some(host) => Some(fn() -> Bool { host.sleep(w) }); None => None },
     clock_ms=Some(fn() -> Int64 { clock_monotonic_us() / 1000L }))
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued: station_common::FifoQueue::new(),next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None}
   let said = p.said
   store.warn_lock = fn(line : String) -> Unit { said.push("WARN lock: " + line) }
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }

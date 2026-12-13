@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS vault_plain (
   body TEXT NOT NULL,
   PRIMARY KEY (ws, id)
 );
+CREATE INDEX IF NOT EXISTS vault_plain_by_ws_owner_lc ON vault_plain (ws, lower(owner), id);
 CREATE TABLE IF NOT EXISTS vault_plain_lasts (
   ws TEXT NOT NULL,
   owner TEXT NOT NULL,
