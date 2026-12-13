@@ -671,3 +671,64 @@ test "a station found off the local network is left out a while, longer each tim
   c.lan_went(p1)
   debug_assert(c.targets(ws) == [p1], "a place again at once")
 }
+
+test "parity(replica-stations): NotLan exclusion does not log level warning while real level failure still logs" {
+  let (parent, data) = rw3_tmp("not-lan-log")
+  let ws = RW3_HOME
+  let origin = RW3_ORIGIN
+  let p1 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let p2 = "2222222222222222222222222222222222222222222222222222222222222222"
+  let of_map : Map[String, Array[String]] = Map::new()
+  of_map.set(ws, [origin, p1, p2])
+  let handle = rw3_make_handle(data)
+  let c = Copies::{
+    data: data, real: data, plane: host_mesh::PlaneInbox::new(), handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
+    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
+    backup: station_replica::read_backup_config(base_codec::json_null()),
+    told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
+    want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+  }
+
+  let not_lan_logs : Array[String] = []
+  let mut not_lan_releveled = false
+  let k1 = c.keeping_of(ws + "\n" + p1)
+  c.on_level_error(
+    ws,
+    p1,
+    k1,
+    Failed::{ why: host_mesh::NOT_LAN_WHY, unreached: true },
+    fn() -> Int64 { 1000L },
+    None,
+    "",
+    "p1",
+    fn(_was_away : Bool) -> (String, Bool) { ("offline", false) },
+    fn(msg : String) -> Unit { not_lan_logs.push(msg) },
+    fn() -> Unit { not_lan_releveled = true },
+  )
+  debug_assert(not_lan_logs.length() == 0, "NotLan must not log a place not brought level warning")
+  debug_assert(not_lan_releveled, "NotLan still triggers on_relevel failover")
+  debug_assert(k1.error == Some(host_mesh::NOT_LAN_WHY), "NotLan still records k.error")
+  debug_assert(c.not_lan.contains(p1), "NotLan still records exclusion backoff")
+
+  let real_logs : Array[String] = []
+  let k2 = c.keeping_of(ws + "\n" + p2)
+  c.on_level_error(
+    ws,
+    p2,
+    k2,
+    Failed::{ why: "peer unavailable or does not support station RPC: timed out", unreached: true },
+    fn() -> Int64 { 1000L },
+    None,
+    "",
+    "p2",
+    fn(_was_away : Bool) -> (String, Bool) { ("offline", false) },
+    fn(msg : String) -> Unit { real_logs.push(msg) },
+    fn() -> Unit { () },
+  )
+  debug_assert(real_logs.length() == 1 && real_logs[0].contains("copies: a place not brought level"), "real level failure still logs warning")
+
+  let _ = remove_tree_under_root(parent, data)
+}

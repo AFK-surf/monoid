@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing";
 import { type Fs, direct } from "../src/drive/fs.ts";
 import { CHECK_BYTES, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes } from "../src/mesh/files.ts";
+import type { Traces } from "../src/mesh/traces.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { Copies, GATHER_MS, HANDOVER_QUIET_MS, NOT_LAN_FIRST_MS, NOT_LAN_MS, PEER_LEVEL_MIN_MS, RETRY_MOST_MS, RETRY_MS, keptDir, levelNewest } from "../src/replica/copies.ts";
@@ -73,7 +74,7 @@ class Mesh {
   /// Every request, in the order asked: to which station, and what.
   readonly log: { to: string; what: string }[] = [];
 
-  add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { sleep?: (ms: number) => Promise<void> }): Node {
+  add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { sleep?: (ms: number) => Promise<void>; traces?: () => Traces | null }): Node {
     const data = made?.data ?? dataDir(id.slice(0, 4));
     const store = made?.store ?? Store.open(join(data, "stillfail.db"), join(data, "archive"));
     const bus = new PeerBus({ sleep: busOpts?.sleep ?? (async () => {}) });
@@ -111,6 +112,7 @@ class Mesh {
       fibers,
       changed: () => {},
       restart: async () => null,
+      ...(busOpts?.traces ? { traces: busOpts.traces } : {}),
     });
     (node as Json).runner = runner;
     bus.on("replica.", node.copies.answers());
@@ -2579,4 +2581,61 @@ test("levelNewest follows ENOENT to a folded deletion but skips an unused genera
   assert.equal(head.to, 2);
   assert.deepEqual((await w.place.held(HOME, first.origin)).gens[0]?.head, head);
   assert.equal(w.counts.batch.size, 0);
+});
+
+test("NotLan exclusion skips level warning and ends replica.level span without error while real unreachability still warns and fails span", async () => {
+  const mesh = new Mesh();
+  const A = id("a");
+  const B = id("b");
+  const C = id("c");
+  mesh.rosters.set(HOME, [A, B, C]);
+  const ended: { name: string; attributes: [string, unknown][]; failed: boolean }[] = [];
+  const fakeTraces = {
+    startRoot: () => ({ id: "span", parent: { trace: "trace", span: "" }, started: 0n, wallNs: 0n }),
+    endInternal: (_span: unknown, name: string, attributes: [string, unknown][], failed: boolean) => {
+      ended.push({ name, attributes, failed });
+    },
+  } as unknown as Traces;
+  const a = mesh.add(A, [HOME], station(), { traces: () => fakeTraces });
+  const b = mesh.add(B, [HOME]);
+  mesh.add(C, [HOME]);
+  mesh.offLan.add(B);
+  mesh.gone.add(C);
+  const lines: Line[] = [];
+  hearLines((l) => lines.push(l));
+  try {
+    await a.copies.start();
+    await b.copies.start();
+    await mesh.settle();
+    await mesh.clock.move(5_000);
+    await mesh.settle();
+
+    assert.deepEqual(
+      lines.filter((l) => l.message === "a place not brought level" && l.fields.place === B),
+      [],
+      "NotLan must not emit a place not brought level warning",
+    );
+    assert.ok(
+      lines.some((l) => l.level === "INFO" && l.message === "a station not reached directly on the local network: no copies go to it for now" && l.fields.place === B),
+      "#foundNotLan info log is still emitted",
+    );
+    const levelSpans = ended.filter((s) => s.name === "replica.level");
+    const attrMap = (attrs: [string, unknown][]) => new Map(attrs);
+    const notLanSpan = levelSpans.find((s) => attrMap(s.attributes).get("stillfail.not_lan") === true);
+    assert.ok(notLanSpan, "NotLan ends a replica.level span marked stillfail.not_lan=true");
+    assert.equal(notLanSpan.failed, false, "NotLan replica.level span is not marked failed");
+    assert.equal(attrMap(notLanSpan.attributes).get("stillfail.target_kind"), "station");
+    assert.equal(attrMap(notLanSpan.attributes).has("error.type"), false, "NotLan replica.level span has no error.type");
+
+    assert.ok(
+      lines.some((l) => l.level === "WARN" && l.message === "a place not brought level" && l.fields.place === C),
+      "real unreachable peer still emits a place not brought level warning",
+    );
+    const failedSpan = levelSpans.find((s) => s.failed === true && attrMap(s.attributes).get("error.type") === "network");
+    assert.ok(failedSpan, "real unreachable peer still ends replica.level span with failed=true and error.type=network");
+    assert.equal(attrMap(failedSpan.attributes).get("stillfail.target_kind"), "station");
+    assert.equal(attrMap(failedSpan.attributes).has("stillfail.not_lan"), false);
+  } finally {
+    hearLines(null);
+  }
 });
