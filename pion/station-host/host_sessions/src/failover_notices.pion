@@ -394,9 +394,6 @@ fn after_session_configured_with(
     cancel_waiting(owner, key)
     net_forget(owner, key)
     let _ = owner.failover.refill_failures.remove(key)
-    if stop_wait_in_db(db, key) {
-      told_session(owner, key)
-    }
     match on_deliver { Some(f) => f(key); None => () }
     return
   }
@@ -413,9 +410,6 @@ fn after_session_configured_with(
   cancel_waiting(owner, key)
   net_forget(owner, key)
   let _ = owner.failover.refill_failures.remove(key)
-  if stop_wait_in_db(db, key) {
-    told_session(owner, key)
-  }
 }
 
 fn after_session_configured(
