@@ -73,7 +73,7 @@ export function isUltra(p: J): boolean {
 
 export function group(p: J): (typeof GROUPS)[number] {
   if (p.access?.kind === "service") return (p.access?.service ?? p.service) === "colab" ? "colab" : "service";
-  if (p.access?.login === true) return p.access?.provider === "kimi-code" ? "kimi" : "opencode";
+  if (p.access?.login === true) return p.access?.provider === "kimi-code" || p.access?.provider === "kimi-code-global" ? "kimi" : "opencode";
   if (p.access?.kind === "api-provider" && provider(String(p.access?.provider ?? ""))?.served === true) return "local";
   if (p.access?.kind !== "subscription") return "key";
   return p.runtime === "codex" ? "chatgpt" : p.runtime === "grok" ? "grok" : p.runtime === "cursor" ? "cursor" : p.runtime === "devin" ? "devin" : p.runtime === "copilot" ? "copilot" : p.runtime === "kiro" ? "kiro" : p.runtime === "agy" || isUltra(p) ? "agy" : "claude";

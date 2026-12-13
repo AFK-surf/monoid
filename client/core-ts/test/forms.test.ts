@@ -263,15 +263,23 @@ test("kimi_is_one_tile_its_plan_kimi_code_signed_in_with_a_kimi_account_beside_t
   // One tile, as OpenAI's is with ChatGPT's plan: Kimi Code has none of its own.
   const labs = flows.value(topic).groups.find((g: J) => g.id === "labs").providers;
   assert.deepEqual(labs.map((p: J) => p.id), ["openai", "anthropic", "moonshotai"]);
-  assert.deepEqual([labs[2].hasKey, labs[2].hasPlan, labs[2].mark, labs[2].usesText], [true, true, "kimi", "Claude Code · 自动决策"]);
+  assert.deepEqual([labs[2].hasKey, labs[2].hasPlan, labs[2].mark, labs[2].usesText], [true, true, "kimi", "Claude Code · Codex · 自动决策"]);
   flows.change(topic, 1, "edit", { provider: "moonshotai" });
   let view = flows.value(topic);
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
   assert.deepEqual([view.step, view.choices.map((c: J) => c.id), view.choices[0].title], ["method", ["plan", "key"], "订阅 · Kimi Code"]);
-  // Signed in: Claude Code alone (the one that reads its token again as it is renewed).
+  // Signed in: Claude Code and Codex (both reload the rotating token from kimi-code.token).
   flows.change(topic, 1, "edit", { method: "plan" });
   view = flows.value(topic);
-  assert.deepEqual([view.step, view.signIn, view.usesLine], ["connect", { runtime: "claude", access: "kimi-code", provider: "Kimi", kind: "kimi" }, "添加后可用于：Claude Code"]);
+  assert.deepEqual([view.step, view.signIn, view.usesLine, view.regions], ["connect", { runtime: "claude", access: "kimi-code", provider: "Kimi", kind: "kimi" }, "添加后可用于：Claude Code · Codex", []]);
+  // Station advertising both China and Global Kimi Code offers region choice (Global default, switchable to China).
+  s.set(overview, { ok: { apiProviders: [{ id: "moonshotai" }, { id: "kimi-code" }, { id: "kimi-code-global" }] } });
+  view = flows.value(topic);
+  assert.deepEqual([view.region, view.signIn?.access, view.regions.map((r: J) => r.id)], ["kimi-code-global", "kimi-code-global", ["kimi-code-global", "kimi-code"]]);
+  flows.change(topic, 1, "edit", { region: "kimi-code" });
+  view = flows.value(topic);
+  assert.deepEqual([view.region, view.signIn?.access], ["kimi-code", "kimi-code"]);
+  s.set(overview, { ok: { apiProviders: [{ id: "moonshotai" }, { id: "kimi-code" }] } });
   // Its key: the open platform's, in the region chosen.
   flows.change(topic, 1, "edit", { back: true });
   flows.change(topic, 1, "edit", { method: "key", key: "sk-moon" });

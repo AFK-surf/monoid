@@ -743,7 +743,7 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
       }
       None => ()
     }
-    let kimi_login = kind == "api-provider" && provider_opt == Some("kimi-code") && is_login
+    let kimi_login = kind == "api-provider" && is_kimi_code(provider_opt) && is_login
     if cfg_needs_key(kind, provider_opt) && key == "" && !kimi_login {
       return Err("profile " + id + ": access " + kind + " needs a key")
     }

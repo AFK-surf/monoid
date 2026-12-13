@@ -1258,8 +1258,8 @@ function tileOf(source: providers.Source, hasKey: boolean, hasPlan: boolean, run
   const kind = source.legacy === "opencode-go" ? "opencode-go" : source.legacy === "anthropic-api" ? "anthropic-api" : "api-provider";
   // xAI's plan (SuperGrok) runs Grok Build; Google's (a Google account signed in to) the Antigravity CLI.
   const runtime = source.id === "openai" ? "codex" : source.id === "anthropic" ? "claude" : source.id === "xai" && hasPlan ? "grok" : source.id === "google" && hasPlan ? "agy" : null;
-  // Kimi's plan (Kimi Code signed in to) runs Claude Code, besides what its open platform's key does.
-  const planned = source.id === "moonshotai" && hasPlan && runtimes.includes("claude") ? ["claude"] : [];
+  // Kimi's plan (Kimi Code signed in to) runs Claude Code, Codex and MAR, besides what its open platform's key does.
+  const planned = source.id === "moonshotai" && hasPlan ? ["claude", "codex", "mar"].filter((r) => runtimes.includes(r)) : [];
   const uses = [...planned, ...usesOf(source, null, null, runtimes).filter((u) => !planned.includes(u))];
   const cn = providers.chinaOf(source.id);
   return {
@@ -1302,9 +1302,9 @@ export function groups(supported: string[] | null, runtimes: string[] = format.R
   const listed = (id: string) => supported !== null && supported.includes(id);
   const out: J[] = [];
   for (const group of providers.GROUPS) {
-    const tiles = providers.SOURCES.filter((s) => s.group === group && !providers.isChinaVariant(s.id) && s.id !== "kimi-code" && s.id !== "google-vertex").flatMap((s) => {
+    const tiles = providers.SOURCES.filter((s) => s.group === group && !providers.isChinaVariant(s.id) && s.id !== "kimi-code" && s.id !== "kimi-code-global" && s.id !== "google-vertex").flatMap((s) => {
       const hasKey = s.legacy !== undefined || listed(s.id);
-      const hasPlan = s.id === "openai" || s.id === "anthropic" || (s.id === "opencode-go" && console) || (s.id === "moonshotai" && listed("kimi-code")) || (s.id === "xai" && runtimes.includes("grok")) || (s.id === "google" && runtimes.includes("agy"));
+      const hasPlan = s.id === "openai" || s.id === "anthropic" || (s.id === "opencode-go" && console) || (s.id === "moonshotai" && (listed("kimi-code") || listed("kimi-code-global"))) || (s.id === "xai" && runtimes.includes("grok")) || (s.id === "google" && runtimes.includes("agy"));
       const hasColab = s.id === "google" && services.includes("colab");
       const hasVertex = s.id === "google" && listed("google-vertex") && runtimes.includes("agy");
       return hasKey || hasPlan || hasColab || hasVertex ? [tileOf(s, hasKey, hasPlan, runtimes, hasColab, hasVertex)] : [];
@@ -1464,8 +1464,20 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
       return out;
     }
     if (kimi) {
-      out.signIn = signInFor("claude", "kimi-code");
-      out.usesLine = t("core-views.flow.uses", { uses: runtimes.includes("mar") ? usesTextOf(["claude", "mar"]) : runtimeName("claude") });
+      const sup = supportedOf(overview);
+      const hasCn = sup !== null && sup.includes("kimi-code");
+      const hasGlobal = sup !== null && sup.includes("kimi-code-global");
+      const kimiRegions = hasCn && hasGlobal ? [{ id: "kimi-code-global", label: t("core-views.flow.region.global") }, { id: "kimi-code", label: t("core-views.flow.region.china") }] : [];
+      const kimiRegion = kimiRegions.length > 0
+        ? (draft.region === "kimi-code" || draft.region === "kimi-code-global" ? draft.region : "kimi-code-global")
+        : (hasGlobal && !hasCn ? "kimi-code-global" : "kimi-code");
+      if (kimiRegions.length > 0) {
+        out.regions = kimiRegions;
+        out.region = kimiRegion;
+      }
+      out.signIn = signInFor("claude", kimiRegion);
+      const kimiUses = ["claude", "codex", "mar"].filter((r) => runtimes.includes(r));
+      out.usesLine = t("core-views.flow.uses", { uses: usesTextOf(kimiUses.length > 0 ? kimiUses : ["claude"]) });
       return out;
     }
     out.usesLine = t("core-views.flow.uses", { uses: planUses(runtime) });

@@ -139,7 +139,8 @@ fn profile_login_job_json(p : ProfileLogin, viewer : Option[host_mesh::Viewer] =
   if p.service != "" {
     fields.push(("service", base_codec::json_str(p.service)))
   } else if provider != "" {
-    fields.push(("provider", base_codec::json_str(provider)))
+    let wire_prov = if provider == "kimi-global" { "kimi" } else { provider }
+    fields.push(("provider", base_codec::json_str(wire_prov)))
   }
   if p.browser && (p.state == "needs_code" || p.state == "needs_approval") && p.url.is_some() {
     fields.push(("browser",base_codec::json_bool(true)))
@@ -405,8 +406,10 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : S
   if access == "opencode-go" {
     return self.launch_interactive_login_with(id, "", "opencode", home, true, curls, workspace=workspace, words=words)
   }
-  if access == "kimi-code" {
-    return self.launch_interactive_login_with(id, "", "kimi", home, true, curls, workspace=workspace, words=words)
+  if access == "kimi-code" || access == "kimi-code-global" {
+    let region = field(parsed, "region").trim()
+    let kimi_prov = if access == "kimi-code-global" || region == "global" { "kimi-global" } else { "kimi" }
+    return self.launch_interactive_login_with(id, "", kimi_prov, home, true, curls, workspace=workspace, words=words)
   }
   if access == "agy-enterprise" {
     return self.launch_login(id, "agy", home, true, workspace=workspace, agy_enterprise=true, words=words)
@@ -605,7 +608,7 @@ fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, 
       p.state = "verifying"
       p.expires_at = host_shim::wall_ms() + 90000L
       st.in_flight = true
-      if !self.submit_interactive(LoginFinish(id, st.run_id, COLAB_SERVICE_ID, "", p.home, p.fresh, st.cursor_verifier, code, "", 0L, None, st.cancel, st.gate)) {
+      if !self.submit_interactive(LoginFinish(id, st.run_id, COLAB_SERVICE_ID, "", p.home, p.fresh, st.cursor_verifier, "", code, "", 0L, None, st.cancel, st.gate)) {
         p.state = "needs_code"
         st.in_flight = false
         return (said(503, "the station is busy; try again shortly"), false)

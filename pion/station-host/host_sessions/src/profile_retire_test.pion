@@ -112,12 +112,12 @@ test "retire_withdrawn_profiles cancels active and warm sessions, stops Codex ho
   let cbox_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
   let cbox = match cbox_r { Ok(b) => b; Err(e) => panic(e) }
   let assigned : Array[(String, String, String)] = []
-  owner.accounts.set("cx1", AccountRunner::{ box: cbox, stop: codex_stop, renew: Channel::new(1), renew_asked: AtomicInt::new(0), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), assigned: assigned.to_imm(), id: "codex-cx1" })
+  owner.accounts.set("cx1", AccountRunner::new(cbox, codex_stop, Channel::new(1), id="codex-cx1", assigned=assigned))
 
   let drain_stop = host_runtime::CancelToken::new()
   let dbox_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
   let dbox = match dbox_r { Ok(b) => b; Err(e) => panic(e) }
-  owner.accounts.set(codex_drain_key("cx-ok", "r1"), AccountRunner::{ box: dbox, stop: drain_stop, renew: Channel::new(1), renew_asked: AtomicInt::new(0), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), assigned: assigned.to_imm(), id: "r1" })
+  owner.accounts.set(codex_drain_key("cx-ok", "r1"), AccountRunner::new(dbox, drain_stop, Channel::new(1), id="r1", assigned=assigned))
 
   // 1) Withhold cc1 and cx1 from ws1 only (still allowed in ws2), while cx-ok is allowed everywhere.
   let cfg_ws1_withheld = base_codec::json_obj([("profiles", base_codec::json_arr([

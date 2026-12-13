@@ -60,7 +60,8 @@ export const SOURCES: Source[] = [
   source("qwen", "Qwen", { chat: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1" }),
   source("moonshotai", "Kimi", { chat: "https://api.moonshot.ai/v1" }),
   // Kimi Code's membership: its key, or the person's Kimi account signed in to (accounts/kimi.ts).
-  source("kimi-code", "Kimi Code", { anthropic: "https://api.kimi.com/coding", chat: "https://api.kimi.com/coding/v1" }),
+  source("kimi-code", "Kimi Code", { anthropic: "https://api.kimi.com/coding", chat: "https://api.kimi.com/coding/v1", responses: "https://api.kimi.com/coding/v1" }),
+  source("kimi-code-global", "Kimi Code (Global)", { anthropic: "https://api.kimi.ai/coding", chat: "https://api.kimi.ai/coding/v1", responses: "https://api.kimi.ai/coding/v1" }),
   source("zai", "Z.ai", { chat: "https://api.z.ai/api/coding/paas/v4" }),
   source("minimax", "MiniMax", { anthropic: "https://api.minimax.io/anthropic" }),
   source("xiaomi", "Xiaomi MiMo", { chat: "https://api.xiaomimimo.com/v1" }),

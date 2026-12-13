@@ -336,11 +336,11 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
   // Only a matching launch may serve new turns. A change to the launch settings does not
   // invalidate the work already accepted by this runner. Finish it on the draining path.
   let planned = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, first_row, None)
-  let (home, draining) = match planned {
-    Ok((spec, dir, _)) => (dir, owner.accounts.contains(profile) || !runs_as(runners, id, spec, ""))
+  let (home, draining, digest) = match planned {
+    Ok((spec, dir, _)) => (dir, owner.accounts.contains(profile) || !runs_as(runners, id, spec, ""), identity_digest(spec, ""))
     Err(why) => {
       if !codex_runner_matches(id, profile) { return Err(why) }
-      ("", true)
+      ("", true, "")
     }
   }
   let (socket, pid) = match read_left_runner(runners, id, true)? { Some(found) => found; None => return Err("its runner is gone") }
@@ -350,7 +350,8 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     let (key, turn, _) = triple
     adopted.push((key, turn, field(remote_ids, key)))
   }
-  let account = AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4), id=id, assigned=adopted)
+  let slot = next_codex_account_slot()
+  let account = AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4), id=id, assigned=adopted, digest=digest, slot=slot)
   let link = match runner_link(w, socket, pid, account.stop) {
     Ok(l) => l
     Err(why) => { box.release(w); return Err(why) }
@@ -395,7 +396,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:codex_taken_ids(),ready:true}
     let _ = codex_hosted(w, account, state, None, link, CodexRun::on(link, followed, draining, interrupts~))
     codex_serving_told(data, key, false)
-    if sessions.send(Request::AccountClosed(key)) { wake() }
+    if sessions.send(Request::AccountClosed(key, slot)) { wake() }
   })
   Ok(())
 }

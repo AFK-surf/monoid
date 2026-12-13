@@ -951,4 +951,5 @@ export const windows: Platform = {
   },
   echoes: async () => null,
   commands: async () => [],
+  readFileCommand: (path) => ({ command: "cmd", args: ["/c", "type", path] }),
 };
