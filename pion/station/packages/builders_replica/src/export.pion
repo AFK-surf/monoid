@@ -231,6 +231,15 @@ fn insert_rows(
   Ok(())
 }
 
+/// `n` parameters of an `IN (...)` list.
+fn placeholders(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<n {
+    sb.write_string(if i == 0 { "?" } else { ", ?" })
+  }
+  sb.to_string()
+}
+
 fn path_under_any_dir(path : String, dirs : Array[String], sep : String) -> Bool {
   for i in 0..<dirs.length() {
     let d = dirs[i]
@@ -1397,16 +1406,17 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     )
   }
   let get_digest = fn(ws : String, k : String) -> Result[Option[String], String] {
-    if digests_loaded {
-      match digest_cache.get(ws) {
-        Some(m) => {
+    // (read whole as the exporter starts, or a key a page of turns asked ahead)
+    match digest_cache.get(ws) {
+      Some(m) => {
+        if digests_loaded || m.contains(k) {
           return match m.get(k) {
             Some(d) => Ok(d)
             None => Ok(None)
           }
         }
-        None => ()
       }
+      None => ()
     }
     flush_digests()?
     match self.state.all("SELECT d FROM digests WHERE ws = ? AND k = ?", [base_codec::json_str(ws), base_codec::json_str(k)]) {
@@ -1415,28 +1425,29 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
   let digest_written = fn(ws : String, k : String, d : String) -> Unit {
-    if digests_loaded {
-      match digest_cache.get(ws) {
-        Some(m) => {
-          if !m.contains(k) {
-            match digest_added.get(ws) {
-              Some(xs) => xs.push(k)
-              None => digest_added.set(ws, [k])
-            }
+    match digest_cache.get(ws) {
+      Some(m) => {
+        if digests_loaded && !m.contains(k) {
+          match digest_added.get(ws) {
+            Some(xs) => xs.push(k)
+            None => digest_added.set(ws, [k])
           }
-          m.set(k, Some(d))
         }
-        None => ()
+        m.set(k, Some(d))
       }
+      None => ()
     }
   }
+  // Threads (by `num_text`) whose rows of `threads` were all asked ahead for a page of entries or letters: a pair of
+  // theirs not in `known_threads` is none.
+  let known_threads_asked : Map[String, Bool] = Map::new()
   let has_thread = fn(ws : String, thread : Double) -> Result[Bool, String] {
     let tk = export_thread_key(ws, thread)
     match known_threads.get(tk) {
       Some(b) => return Ok(b)
       None => ()
     }
-    if known_threads_complete {
+    if known_threads_complete || map_has(known_threads_asked, js_json::num_text(thread)) {
       return Ok(false)
     }
     match self.state.all("SELECT 1 FROM threads WHERE ws = ? AND thread = ?", [base_codec::json_str(ws), sql_db::double_to_json(thread)]) {
@@ -1479,12 +1490,10 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    if digests_loaded {
-      match digest_cache.get(ws) {
-        // (a key never there stays none: written later, it is one of `digest_added`)
-        Some(m) => if m.contains(k) { m.set(k, None) }
-        None => ()
-      }
+    match digest_cache.get(ws) {
+      // (a key never there stays none: written later, it is one of `digest_added`)
+      Some(m) => if m.contains(k) { m.set(k, None) }
+      None => ()
     }
     Ok(())
   }
@@ -1640,8 +1649,10 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
     let list : Array[String] = []
     let mut found = 0
-    if thread_ws_complete {
-      match thread_ws_read.get(tkey) {
+    // (read as the exporter starts, or asked ahead for a page of entries or letters)
+    let ahead = thread_ws_read.get(tkey)
+    if thread_ws_complete || ahead.is_some() {
+      match ahead {
         Some((ws_list, n)) => {
           for i in 0..<ws_list.length() {
             list.push(ws_list[i])
@@ -2508,58 +2519,154 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Ok(false) => ()
         Err(e) => return Err(e)
       }
+      // A page's threads not read whole as the exporter starts, asked ahead a chunk a statement: their sessions'
+      // workspaces as each thread's own statement would give them (in `thread_ws_read`, counted as it is taken), and
+      // export.db's rows of `threads` of theirs (a pair not among them none).
+      let ask_threads_ahead = fn(threads : Array[Double]) -> Result[Unit, String] {
+        let ws_want : Array[Double] = []
+        let known_want : Array[Double] = []
+        let seen : Map[String, Bool] = Map::new()
+        for t in threads {
+          let tkey = js_json::num_text(t)
+          if map_has(seen, tkey) {
+            continue
+          }
+          seen.set(tkey, true)
+          if !thread_ws_complete && !thread_ws.contains(tkey) && !thread_ws_read.contains(tkey) {
+            ws_want.push(t)
+          }
+          if !known_threads_complete && !map_has(known_threads_asked, tkey) {
+            known_want.push(t)
+          }
+        }
+        let mut at = 0
+        while at < ws_want.length() {
+          let end = if ws_want.length() - at < 200 { ws_want.length() } else { at + 200 }
+          let params : Array[base_codec::Json] = []
+          for i in at..<end {
+            params.push(sql_db::double_to_json(ws_want[i]))
+            thread_ws_read.set(js_json::num_text(ws_want[i]), ([], 0))
+          }
+          match self.db.each_row(
+            "SELECT ts.thread, s.ws FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread IN (" +
+            placeholders(params.length()) +
+            ") ORDER BY ts.thread, ts.session",
+            params,
+            fn(c : sql_db::RowCursor) -> Unit {
+              let tkey = js_json::num_text(cursor_num(c, 0))
+              let w = match c.json(1) {
+                base_codec::Json::Str(x) => x
+                _ => home
+              }
+              match thread_ws_read.get(tkey) {
+                Some((xs, n)) => {
+                  arr_push_unique_str(xs, w)
+                  thread_ws_read.set(tkey, (xs, n + 1))
+                }
+                None => thread_ws_read.set(tkey, ([w], 1))
+              }
+            },
+          ) {
+            Ok(()) => ()
+            Err(e) => return Err(e.message)
+          }
+          at = end
+        }
+        flush_threads()?
+        at = 0
+        while at < known_want.length() {
+          let end = if known_want.length() - at < 200 { known_want.length() } else { at + 200 }
+          let params : Array[base_codec::Json] = []
+          for i in at..<end {
+            params.push(sql_db::double_to_json(known_want[i]))
+          }
+          match self.state.each_row(
+            "SELECT ws, thread FROM threads WHERE thread IN (" + placeholders(params.length()) + ")",
+            params,
+            fn(c : sql_db::RowCursor) -> Unit {
+              let tk = export_thread_key(c.str(0), cursor_num(c, 1))
+              if !known_threads.contains(tk) {
+                known_threads.set(tk, true)
+              }
+            },
+          ) {
+            Ok(()) => ()
+            Err(e) => return Err(e.message)
+          }
+          for i in at..<end {
+            known_threads_asked.set(js_json::num_text(known_want[i]), true)
+          }
+          at = end
+        }
+        Ok(())
+      }
       // Append-only logs: entries, letters.
       let log_pairs = [("entries", cursor_entries), ("letters", cursor_letters)]
       for pi in 0..<log_pairs.length() {
         let (table, start) = log_pairs[pi]
         let mut at = start
+        let take_row = fn(r : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+          let thread = ordered_col_num(r, "thread")
+          enter(thread)?
+          let wss = ws_of_thread(thread)?
+          if wss.length() > 0 {
+            let line = ordered_row_record_line(table, r)
+            for wi in 0..<wss.length() {
+              let ws = wss[wi]
+              say_line(ws, line)
+              attached(ws, r, false)
+              count_message(ws, table, r)
+            }
+          }
+          at = ordered_col_num(r, "_rowid")
+          Ok(())
+        }
+        let page_sql = "SELECT rowid AS _rowid, * FROM " + table + " WHERE rowid > ? ORDER BY rowid LIMIT ?"
         while true {
           if enough() {
             more = true
             break
           }
-          let mut row_err : Option[String] = None
-          let count = match self.db.each_ordered(
-            "SELECT rowid AS _rowid, * FROM " + table + " WHERE rowid > ? ORDER BY rowid LIMIT ?",
-            [sql_db::double_to_json(at), base_codec::json_int(PAGE_SIZE)],
-            fn(r : Array[(String, base_codec::Json)]) -> Unit {
-              if row_err.is_some() {
-                return
-              }
-              let thread = ordered_col_num(r, "thread")
-              match enter(thread) {
-                Ok(()) => ()
-                Err(e) => {
-                  row_err = Some(e)
-                  return
+          let page_params = [sql_db::double_to_json(at), base_codec::json_int(PAGE_SIZE)]
+          let count = if thread_ws_complete && known_threads_complete {
+            // (every thread read as the exporter starts: the rows streamed)
+            let mut row_err : Option[String] = None
+            let n = match self.db.each_ordered(page_sql, page_params, fn(r : Array[(String, base_codec::Json)]) -> Unit {
+              if row_err.is_none() {
+                match take_row(r) {
+                  Ok(()) => ()
+                  Err(e) => row_err = Some(e)
                 }
               }
-              let wss = match ws_of_thread(thread) {
-                Ok(w) => w
-                Err(e) => {
-                  row_err = Some(e)
-                  return
-                }
-              }
-              if wss.length() > 0 {
-                let line = ordered_row_record_line(table, r)
-                for wi in 0..<wss.length() {
-                  let ws = wss[wi]
-                  say_line(ws, line)
-                  attached(ws, r, false)
-                  count_message(ws, table, r)
-                }
-              }
-              at = ordered_col_num(r, "_rowid")
-            },
-          ) {
-            Ok(n) => n
-            Err(e) => return Err(e.message)
-          }
-          self.read = self.read + count
-          match row_err {
-            Some(e) => return Err(e)
-            None => ()
+            }) {
+              Ok(n) => n
+              Err(e) => return Err(e.message)
+            }
+            self.read = self.read + n
+            match row_err {
+              Some(e) => return Err(e)
+              None => ()
+            }
+            n
+          } else {
+            // (a page held, its threads asked ahead before its rows are taken)
+            let page : Array[Array[(String, base_codec::Json)]] = []
+            let n = match self.db.each_ordered(page_sql, page_params, fn(r : Array[(String, base_codec::Json)]) -> Unit {
+              page.push(r)
+            }) {
+              Ok(n) => n
+              Err(e) => return Err(e.message)
+            }
+            self.read = self.read + n
+            let threads : Array[Double] = []
+            for r in page {
+              threads.push(ordered_col_num(r, "thread"))
+            }
+            ask_threads_ahead(threads)?
+            for r in page {
+              take_row(r)?
+            }
+            n
           }
           if count < PAGE_SIZE {
             break
@@ -2576,8 +2683,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Err(e) => return Err(e.message)
         }
       }
-      // Turns & ended turns.
-      batch_digests = digests_loaded
+      // Turns & ended turns, a page's digests written a chunk a statement (read through `digest_cache`).
+      batch_digests = true
       let turn_keys = ["turns", "ended"]
       for ki in 0..<turn_keys.length() {
         let k = turn_keys[ki]
@@ -2638,6 +2745,47 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
               Err(e) => return Err(e)
             }
           }
+          // The page's sessions not read whole as the exporter starts, asked ahead a chunk a statement (one of none
+          // kept as none; a session found counted as it is taken, as its own statement would have been).
+          if !session_ws_complete {
+            let want : Array[String] = []
+            let asked : Map[String, Bool] = Map::new()
+            for r in rows {
+              match text_of(jval_get(r, "session_key")) {
+                Some(sk) => if session_ws_cache.get(sk) is None && !map_has(asked, sk) {
+                  asked.set(sk, true)
+                  want.push(sk)
+                }
+                None => ()
+              }
+            }
+            let mut wat = 0
+            while wat < want.length() {
+              let end = if want.length() - wat < 200 { want.length() } else { wat + 200 }
+              let params : Array[base_codec::Json] = []
+              for i in wat..<end {
+                params.push(base_codec::json_str(want[i]))
+                session_ws_cache.set(want[i], None)
+              }
+              match self.db.each_row(
+                "SELECT key, ws FROM sessions WHERE key IN (" + placeholders(params.length()) + ")",
+                params,
+                fn(c : sql_db::RowCursor) -> Unit {
+                  let w = match c.json(1) {
+                    base_codec::Json::Str(x) => x
+                    _ => home
+                  }
+                  session_ws_cache.set(c.str(0), Some(w))
+                },
+              ) {
+                Ok(()) => ()
+                Err(e) => return Err(e.message)
+              }
+              wat = end
+            }
+          }
+          // Each row of a workspace written to, by its digest key.
+          let todo : Array[(String, js_json::JValue, String)] = []
           for ri in 0..<rows.length() {
             let r = rows[ri]
             let wss = match session_ws("turns", r) {
@@ -2648,10 +2796,9 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
               let ws = wss[0]
               match outs.get(ws) {
                 Some(_) => {
-                  match changed(ws, "turns", r) {
-                    Ok(()) => ()
-                    Err(e) => return Err(e)
-                  }
+                  let clean = jval_without(r, "_rowid")
+                  let k_str = key_of("turns", clean)?
+                  todo.push((ws, clean, "turns|" + k_str))
                 }
                 None => ()
               }
@@ -2663,6 +2810,62 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
               at0 = num_of(jval_get(r, "ended_at"))
               at1 = num_of(jval_get(r, "_rowid"))
             }
+          }
+          // Their digests not read whole as the exporter starts, asked ahead a chunk of keys a statement (none kept
+          // for a key not there).
+          if !digests_loaded && todo.length() > 0 {
+            flush_digests()?
+            let by_ws : Map[String, Array[String]] = Map::new()
+            let ws_order : Array[String] = []
+            for t in todo {
+              let (ws, _, dk) = t
+              let m = match digest_cache.get(ws) {
+                Some(m) => m
+                None => {
+                  let m : Map[String, Option[String]] = Map::new()
+                  digest_cache.set(ws, m)
+                  m
+                }
+              }
+              if m.contains(dk) {
+                continue
+              }
+              m.set(dk, None)
+              match by_ws.get(ws) {
+                Some(xs) => xs.push(dk)
+                None => {
+                  by_ws.set(ws, [dk])
+                  ws_order.push(ws)
+                }
+              }
+            }
+            for ws in ws_order {
+              let keys = by_ws.get(ws).unwrap_or([])
+              let m = digest_cache.get(ws).unwrap_or(Map::new())
+              let mut dat = 0
+              while dat < keys.length() {
+                let end = if keys.length() - dat < 200 { keys.length() } else { dat + 200 }
+                let params : Array[base_codec::Json] = [base_codec::json_str(ws)]
+                for i in dat..<end {
+                  params.push(base_codec::json_str(keys[i]))
+                }
+                match self.state.each_row(
+                  "SELECT k, d FROM digests WHERE ws = ? AND k IN (" + placeholders(end - dat) + ")",
+                  params,
+                  fn(c : sql_db::RowCursor) -> Unit {
+                    m.set(c.str(0), Some(c.str(1)))
+                  },
+                ) {
+                  Ok(()) => ()
+                  Err(e) => return Err(e.message)
+                }
+                dat = end
+              }
+            }
+          }
+          for t in todo {
+            let (ws, clean, dk) = t
+            emit_row_known(ws, "turns", clean, dk, false)?
           }
           if rows.length() < PAGE_SIZE {
             break
