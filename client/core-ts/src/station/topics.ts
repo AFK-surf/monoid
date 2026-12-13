@@ -311,6 +311,8 @@ export class StationTopics implements Owner {
     if (topic.topic === "memory") this.#sync.memoryShown(station);
     // The presets: read each time shown (the directories offered move as chats work), and as one changes.
     if (topic.topic === "presets") this.#sync.presetsShown(station);
+    // A Slack connect's app: read each time shown (cached value displays immediately while conditional GET refreshes).
+    if (topic.topic === "slackApp" && typeof topic.connect === "string" && topic.connect !== "") this.#sync.slackAppShown(station, topic.connect);
     // The accounts' last hours: read each time the Profile overview shows them, and as the station tells they changed.
     if (topic.topic === "profilePace") this.#sync.paceShown(station);
     // What moves to another station: read each time shown, and as its station says it changed.

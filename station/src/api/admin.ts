@@ -2,7 +2,7 @@
 // it, gathered from src/api/routes (one module a part of the API). Reads go to the readers (off the main thread); what
 // is not here answers 404 as an unknown route does.
 import { clientProfileServices, clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
-import { matchesIfNoneMatch, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
+import { applyUniversalS1aGetTag, canonicalApiPath, matchesIfNoneMatch, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
 import { BUILD_HEADER, stationBuild } from "./oldest.ts";
 import { join } from "node:path";
 import type { ConfigFile } from "../ops/config.ts";
@@ -189,7 +189,8 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
   if (r.method === "POST" && r.path === "/changed/shared" && sharedChangedTag !== undefined) {
     return { ...projected, headers: { ...projected.headers, etag: sharedChangedTag } };
   }
-  return projected;
+  const canonical = canonicalApiPath(r.path, r.search, r.query);
+  return applyUniversalS1aGetTag(r.method, canonical, r.headers, r.viewer, r.lang, projected, ["stillfail-idempotent", BUILD_HEADER]);
 }
 
 export class Admin {

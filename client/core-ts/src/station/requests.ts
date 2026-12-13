@@ -26,6 +26,7 @@ const hubFallbackReason = (code: string): string =>
 const isHubBodyFallback = (code: string): boolean => code === "timeout" || HUB_FALLBACK.has(code);
 import { timed } from "../spent.ts";
 import { BUILD_HEADER, ownBuild, stationTooOld } from "./oldest.ts";
+import { GetEtagCache, etagCacheKey } from "./etag-cache.ts";
 
 export const IDEMPOTENCY_KEY = "idempotency-key";
 /// The code of a request's failure where the chat it asked of went to another station (`onMoved`).
@@ -239,6 +240,10 @@ export class Requests {
   /// Told of a station's answer that the chat asked of went to another station (`409 {error, moved}`: station/src/api/
   /// routes/hub.ts `Moved`), before the request fails (`chat_moved`), so what fails of it is aimed there (views/moved.ts).
   onMoved: (station: StationAddr, moved: unknown) => void = () => {};
+  /// Bounded in-memory conditional GET ETag/304 cache for GET requests without an explicit caller `held`/`if-none-match`.
+  readonly etagCache = new GetEtagCache();
+  /// Returns the current authorization scope for `station` (null disables generic ETag caching).
+  etagScope: ((station: string) => string | null) | null = null;
 
   constructor(core: Inner, wire: StationWire) {
     this.#core = core;
@@ -439,10 +444,23 @@ export class Requests {
     if (options.dial) headers.push([P2P_DIAL, "1"]);
     const held = options.held ?? null;
     if (held !== null) headers.push(["if-none-match", held.tag]);
+    const isGet = method.toUpperCase() === "GET";
+    const stationStr = station.toString();
+    const useEtagCache = isGet && held === null && headerOf(headers, "if-none-match") === undefined && this.etagScope !== null;
+    const scope = useEtagCache ? this.etagScope!(stationStr) : null;
+    const cacheKey = scope !== null ? etagCacheKey(stationStr, scope, path) : null;
+    const cached = cacheKey !== null ? this.etagCache.peek(cacheKey) : undefined;
+    if (cached !== undefined) headers.push(["if-none-match", cached.etag]);
     return Effect.flatMap(this.exchange(station, method, path, headers, bytes, options.quiet ?? false, options.ctx ?? null, undefined, undefined, undefined, undefined, true, false, options.guard), (r) => {
       if (r.status === 304 && held !== null) {
         options.tagged?.(held.tag);
         return Effect.succeed(options.notModified ? options.notModified(r.headers) : held.answer);
+      }
+      if (r.status === 304 && cached !== undefined && cacheKey !== null) {
+        this.etagCache.touch(cacheKey);
+        const effTag = headerOf(r.headers, "etag") ?? cached.etag;
+        options.tagged?.(effTag);
+        return Effect.succeed(options.notModified ? options.notModified(r.headers) : cached.answer);
       }
       // Parsed inside the exchange: invalid JSON also fails its request span.
       const data = r.json === undefined ? {} : r.json;
@@ -450,8 +468,19 @@ export class Requests {
         if (method === "POST" && path === "/copies/compact" && (r.status !== 202 || get(data, "accepted") !== true)) {
           return Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
         }
-        options.tagged?.(headerOf(r.headers, "etag") ?? null);
+        const tag = headerOf(r.headers, "etag") ?? null;
+        if (cacheKey !== null) {
+          if (tag !== null && tag !== "" && this.etagScope?.(stationStr) === scope) {
+            this.etagCache.set(cacheKey, tag, data, r.body.length);
+          } else {
+            this.etagCache.delete(cacheKey);
+          }
+        }
+        options.tagged?.(tag);
         return Effect.succeed(data as unknown);
+      }
+      if (cacheKey !== null && r.status >= 400 && r.status < 500) {
+        this.etagCache.delete(cacheKey);
       }
       const error = httpError(r.status, data);
       if (r.status === 409 && isObject(get(data, "moved"))) {

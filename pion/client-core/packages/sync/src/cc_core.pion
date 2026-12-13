@@ -216,6 +216,14 @@ pub struct ClientCore {
   software_batches : Map[String, SoftwareBatch]
   profile_pace : Map[String, PaceHeld]
   pace_slots : ReadSlots
+  /// Bounded in-memory conditional GET ETag/304 cache for `station_read_k` and `fetch_jobs_k`.
+  pub etag_cache : GetEtagCache
+  /// Cross-station background reconnect concurrency cap (`MAX_CONCURRENT_RECONNECT_BG = 3`).
+  pub reconnect_bg_slots : ReadSlots
+  reconnect_bg_scopes : Map[String, ReconnectBgScope]
+  reconnect_bg_queued : Map[String, Bool]
+  mut reconnect_bg_seq : Int64
+  mut active_reconnect_bg : Option[ReconnectBgScope]
   pace_write_due : Array[(String, Int64)]
   profiles_overview : present::ProfilesOverviewMemo
   profile_rows_memo : Map[String, ProfileRowsKept]
@@ -681,6 +689,12 @@ pub fn ClientCore::new(
     software_batches: Map::new(),
     profile_pace: Map::new(),
     pace_slots: ReadSlots::new(MAX_CONCURRENT_PACE),
+    etag_cache: GetEtagCache::new(),
+    reconnect_bg_slots: ReadSlots::new(MAX_CONCURRENT_RECONNECT_BG),
+    reconnect_bg_scopes: Map::new(),
+    reconnect_bg_queued: Map::new(),
+    reconnect_bg_seq: 0L,
+    active_reconnect_bg: None,
     pace_write_due: [],
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profile_rows_memo: Map::new(),
