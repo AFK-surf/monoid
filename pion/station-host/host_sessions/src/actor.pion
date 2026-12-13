@@ -603,8 +603,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           continue
         }
         if cap_delay > 0L && (wait_ms < 0L || cap_delay < wait_ms) { wait_ms = cap_delay }
+        if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
         let mut ev = engine.wait(wait_ms)
+        pion_rt_trim_thread()
         // A sweep may complete many small reads together. Take only ready
         // sessions completions in order. Other lanes and wakes go to the
         // dispatch below, and timers get a turn even under sustained I/O.
