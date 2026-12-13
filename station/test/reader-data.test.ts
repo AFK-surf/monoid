@@ -412,7 +412,9 @@ test("all 56 ops (with args.viewer) against the reference + raw policyChecks + n
   const refReady = (await ref.ready()) as { ready: Record<string, unknown> };
   const pionReady = (await pion.ready()) as { ready: Record<string, unknown> };
   assert.deepEqual(Object.keys(pionReady), ["ready"], "ready handshake");
-  assert.deepEqual(Object.keys(pionReady.ready).sort(), Object.keys(refReady.ready).sort(), "ready handshake fields");
+  // The Pion reader also reports its slow-request threshold; the TS reference does not log slow requests.
+  assert.deepEqual(Object.keys(pionReady.ready).sort(), [...Object.keys(refReady.ready), "slowUs"].sort(), "ready handshake fields");
+  assert.equal(pionReady.ready.slowUs, 200_000, "ready handshake slowUs");
   for (const v of Object.values(pionReady.ready)) assert.equal(typeof v, "number", `ready handshake: ${JSON.stringify(pionReady)}`);
 
   const now = 1795580000000;
