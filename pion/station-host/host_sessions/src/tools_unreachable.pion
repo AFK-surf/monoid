@@ -213,23 +213,7 @@ fn maybe_post_tools_out_notice(
   )
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
-    let msg = station_store::NewMessage::{
-      thread: thread,
-      ts: None,
-      author_kind: "station",
-      author: "station",
-      agent_identity: None,
-      text: Some(said),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: None,
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let _ = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
+    let _ = station_says_in_tx(t, key, thread, said, now_ms, notice=Some(station_store::EntryNotice::coded(code)))?
     Ok(true)
   })
   true
@@ -350,7 +334,7 @@ fn start_tools_resume_turn(
   let res = if on_start.is_none() && (w_opt.is_none() || s_opt.is_none()) {
     Err("no runner context")
   } else {
-    let launch = PendingFailover::{ row: srow, turn, prompt, tried, pending, thread_id, trigger_ts, unsupported: false, on_start }
+    let launch = PendingFailover::{ row: srow, turn, prompt, tried, pending, thread_id, trigger_ts, unsupported_from: None, on_start }
     begin_failover_result(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
   }
   match res {
@@ -384,23 +368,7 @@ fn post_no_result_notice(w_opt : Option[World], db : sql_db::Db, data : String, 
   let code = station_ops::notice_code("station.notice.noResult", failed=true)
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
-    let msg = station_store::NewMessage::{
-      thread: thread,
-      ts: None,
-      author_kind: "station",
-      author: "station",
-      agent_identity: None,
-      text: Some(said),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: None,
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let _ = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
+    let _ = station_says_in_tx(t, key, thread, said, now_ms, notice=Some(station_store::EntryNotice::coded(code)))?
     Ok(true)
   })
 }

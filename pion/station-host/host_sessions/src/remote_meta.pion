@@ -7,6 +7,7 @@ import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_common"
+import "station_store"
 import "station_sys"
 
 let REMOTE_NAME_CACHE_CAP : Int = 2000
@@ -70,6 +71,7 @@ fn remote_meta_invalidate(local : String) -> Unit {
   let m = REMOTE_META_CACHES.lock()
   let _ = m.remove(local)
   REMOTE_META_CACHES.unlock()
+  station_store::platform_emails_drop(local)
   let prefix = local + "\u{0}"
   let s = REMOTE_META_SETTLED.lock()
   let drop_keys : Array[String] = []
@@ -497,6 +499,8 @@ fn run_remote_meta_lookup_job(job : RemoteMetaLookupJob) -> Unit {
 }
 
 fn remote_meta_cache_get(local : String, op : String, arg : String) -> Option[String] {
+  // (what a platform said of a user's email is kept where every part that asks whose a session is reads it)
+  if op == "userEmail" { return station_store::platform_email_get(local, arg) }
   let m = REMOTE_META_CACHES.lock()
   let hit = match m.get(local) {
     Some(c) =>
@@ -530,6 +534,7 @@ fn remote_meta_cache_store_entry(c : RemoteMetaCache, op : String, arg : String,
 }
 
 fn remote_meta_cache_put(local : String, op : String, arg : String, value : String) -> Unit {
+  if op == "userEmail" { return station_store::platform_email_put(local, arg, value) }
   let m = REMOTE_META_CACHES.lock()
   let c = match m.get(local) {
     Some(existing) => existing
@@ -549,6 +554,11 @@ fn remote_meta_cache_put_checked(local : String, expected_gen : Int64, op : Stri
   if cur_gen != expected_gen {
     REMOTE_META_GENERATIONS.unlock()
     return false
+  }
+  if op == "userEmail" {
+    station_store::platform_email_put(local, arg, value)
+    REMOTE_META_GENERATIONS.unlock()
+    return true
   }
   let m = REMOTE_META_CACHES.lock()
   let c = match m.get(local) {
@@ -715,13 +725,7 @@ fn remote_meta_warm_inbound(
   }
 }
 
-/// Reads cached remote `userEmail` for a platform-started session (`slack:<connect>:<user>`). Zero I/O on actor thread.
+/// Reads the `userEmail` kept (remote or local connect) for a platform-started session (`slack:<connect>:<user>`). Zero I/O on actor thread.
 fn remote_meta_starter_email_cached(created_by : String) -> Option[String] {
-  if !created_by.starts_with("slack:") { return None }
-  let rest = created_by.slice(6, created_by.length())
-  let sep = rest.index_of(":")
-  if sep <= 0 || sep + 1 >= rest.length() { return None }
-  let connect = rest.slice(0, sep)
-  let user = rest.slice(sep + 1, rest.length())
-  remote_meta_cache_get(connect, "userEmail", user)
+  station_store::platform_starter_email(created_by)
 }
