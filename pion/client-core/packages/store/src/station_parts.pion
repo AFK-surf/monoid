@@ -430,6 +430,48 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   }
 }
 
+/// Batch-read `alerts` JSON strings for all stations in workspace `ws` (`address` in `[ws + "/", ws + "0")`).
+/// Matches `station_part_source(db, addr, "alerts")` semantics 1:1, including projected `station_part` rows,
+/// orphaned `station_part` rows, and unprojected `station` overview fallback.
+pub fn station_part_alerts_for_ws(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, String]] {
+  if ws.length() == 0 {
+    return sql::SqlResult::Ok(Map::new())
+  }
+  let lo = ws + "/"
+  let hi = ws + "0"
+  let params = [base_codec::json_str(lo), base_codec::json_str(hi)]
+  if db.verified_tables.contains("station_part") {
+    let q = "SELECT p.address, p.alerts FROM station_part p WHERE p.address >= ?1 AND p.address < ?2 AND p.alerts IS NOT NULL" +
+    " UNION ALL " +
+    "SELECT s.address, (" + part_of("alerts", "s.json") + ") FROM station s" +
+    " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2" +
+    " AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.alerts IS NOT NULL)" +
+    " AND json_valid(s.json)"
+    match db.all(q, params=params) {
+      sql::SqlResult::Ok(rows) => {
+        let out : Map[String, String] = Map::new()
+        for row in rows {
+          out.set(sql::col_text(row, 0), sql::col_text(row, 1))
+        }
+        return sql::SqlResult::Ok(out)
+      }
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  let fallback = "SELECT s.address, (" + part_of("alerts", "s.json") + ") FROM station s" +
+  " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2 AND json_valid(s.json)"
+  match db.all(fallback, params=params) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Map[String, String] = Map::new()
+      for row in rows {
+        out.set(sql::col_text(row, 0), sql::col_text(row, 1))
+      }
+      sql::SqlResult::Ok(out)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 /// What `station_view_part` reads, as its text, before it is parsed (none where none is kept or read).
 pub fn station_view_part_text(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> Option[String] {
   match station_view_part_text_result(db, station, column, profile~) {
