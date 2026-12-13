@@ -293,7 +293,7 @@ fn parse_station_alerts_map(raw : Map[String, String]) -> Map[String, base_codec
 }
 
 /// Station alerts for one workspace, batched in one SQL query and memoized by `chat_parts_gen(db)`.
-fn ClientCore::workspace_station_alerts(self : ClientCore, ws : String) -> Map[String, base_codec::Json] {
+pub fn ClientCore::workspace_station_alerts(self : ClientCore, ws : String) -> Map[String, base_codec::Json] {
   if ws.length() == 0 {
     return Map::new()
   }
