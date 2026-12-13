@@ -1073,6 +1073,30 @@ final class CoreHost {
     }
 
     /**
+     * How the process {@code pid} of this app ended, as Android says (its last {@code ApplicationExitInfo}), for an app
+     * carrying both cores deciding whether the Pion core a process left unhealthy crashed (stillfail_host_android.c,
+     * pion/app/native/core_mode_switch.h): {@link ExitReasons}' 0 unknown, 1 clean, 2 a crash. Unknown where it cannot
+     * be asked or Android keeps nothing of that process (and never this process's own).
+     */
+    static int exitClass(long pid) {
+        if (pid <= 0 || pid > Integer.MAX_VALUE || (int) pid == android.os.Process.myPid()) return ExitReasons.UNKNOWN;
+        try {
+            android.content.Context c = context();
+            if (c == null) return ExitReasons.UNKNOWN;
+            android.app.ActivityManager am = c.getSystemService(android.app.ActivityManager.class);
+            if (am == null) return ExitReasons.UNKNOWN;
+            List<android.app.ApplicationExitInfo> exits =
+                am.getHistoricalProcessExitReasons(c.getPackageName(), (int) pid, 1);
+            if (exits == null || exits.isEmpty()) return ExitReasons.UNKNOWN;
+            android.app.ApplicationExitInfo exit = exits.get(0);
+            if (exit == null || exit.getPid() != (int) pid) return ExitReasons.UNKNOWN;
+            return ExitReasons.classifyExitInfo(exit.getReason(), exit.getStatus(), exit.getImportance());
+        } catch (Exception e) {
+            return ExitReasons.UNKNOWN;
+        }
+    }
+
+    /**
      * MBUI_SECURE_TEST=1 (src/coredemo): secure.set, secure.get, secure.delete and secure.get again of a value of its
      * own, through the very code that answers the core's calls, on their thread; what each answered is said in the log
      * (SECURE_TEST …, never the value). From the UI's thread: returns at once.

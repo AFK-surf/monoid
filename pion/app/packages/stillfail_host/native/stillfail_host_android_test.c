@@ -114,6 +114,11 @@ static int g_mid_data_dir_tag;
 static int g_mid_context_tag;
 static int g_mid_build_tag;
 static int g_mid_resumed_tag;
+static int g_mid_exit_class_tag;
+static jint g_exit_class_val = 0;      /* CoreHost.exitClass(long): 0 unknown, 1 clean, 2 crash */
+static int g_exit_class_throw = 0;     /* (it throws) */
+static int g_exit_class_calls = 0;
+static jlong g_exit_class_pid = 0;
 static const char *g_build_val = NULL; /* CoreHost.build() (NULL: null) */
 static int g_build_calls = 0;
 static jboolean g_resumed_val = JNI_TRUE; /* invar's Host.isResumed() */
@@ -399,6 +404,9 @@ static jmethodID JNICALL fk_get_static_mid(JNIEnv *env, jclass cls, const char *
   if (strcmp(name, "build") == 0 && strcmp(sig, "()Ljava/lang/String;") == 0) {
     return (jmethodID)&g_mid_build_tag;
   }
+  if (strcmp(name, "exitClass") == 0 && strcmp(sig, "(J)I") == 0) {
+    return (jmethodID)&g_mid_exit_class_tag;
+  }
   if (strcmp(name, "dataDir") == 0 && strcmp(sig, "()Ljava/lang/String;") == 0) {
     return (jmethodID)&g_mid_data_dir_tag;
   }
@@ -609,6 +617,24 @@ static jboolean JNICALL fk_call_static_bool(JNIEnv *env, jclass cls, jmethodID m
   return g_resumed_val;
 }
 
+static jint JNICALL fk_call_static_int(JNIEnv *env, jclass cls, jmethodID mid, ...) {
+  (void)env;
+  assert(!g_exception_pending);
+  fake_obj_t *c = (fake_obj_t *)cls;
+  assert(c && c->kind == FK_CLS_CORE_HOST && c->is_global);
+  assert(mid == (jmethodID)&g_mid_exit_class_tag);
+  va_list ap;
+  va_start(ap, mid);
+  g_exit_class_pid = va_arg(ap, jlong);
+  va_end(ap);
+  g_exit_class_calls++;
+  if (g_exit_class_throw) {
+    g_exception_pending = 1;
+    return 0;
+  }
+  return g_exit_class_val;
+}
+
 static pthread_mutex_t g_race_jni_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static jstring fk_string(const char *s) { return (jstring)fk_alloc(FK_OBJ_STRING, 0, s, strlen(s)); }
@@ -782,6 +808,18 @@ static void dual_process(const char *dir, int beta_env) {
   assert(mkdir(dir, 0700) == 0 || errno == EEXIST);
   assert(setenv("MBUI_CORE_DATA", dir, 1) == 0);
   g_build_val = "8123";
+  g_exit_class_val = 0;
+  g_exit_class_throw = 0;
+  g_exit_class_calls = 0;
+  g_exit_class_pid = 0;
+}
+
+/* `dir`'s `pending=1` as if process `pid` had left it (every case runs in this one process, never asked of itself). */
+static void dual_left_by(const char *dir, int64_t pid) {
+  core_mode_state st = dual_kept(dir);
+  assert(st.pending == 1);
+  st.pending_pid = pid;
+  assert(core_mode_store(dir, &st) == 0);
 }
 
 /* Opt a dual-core test directory into the Pion core (`want=pion`, optional `pending`). */
@@ -933,6 +971,7 @@ int main(void) {
   g_env_fns.SetByteArrayRegion = fk_set_byte_region;
   g_env_fns.CallStaticVoidMethod = fk_call_static_void;
   g_env_fns.CallStaticBooleanMethod = fk_call_static_bool;
+  g_env_fns.CallStaticIntMethod = fk_call_static_int;
 #ifdef STILLFAIL_CORE_DUAL
   core_mode_rt_test_clock(dual_clock);
 #endif
@@ -1422,7 +1461,7 @@ int main(void) {
 
     /* D2. a beta (MBUI_BETA=1) with nothing kept: the Pion core chosen as the app starts (invar_main: MT and its
      *     constants first), `pending` kept; the core started ahead taken by the app, its 8 s armed; boot_ready, then
-     *     10 s: healthy */
+     *     3 s: healthy */
     snprintf(dd, sizeof dd, "%s/dual-beta", base);
     dual_process(dd, 1);
     g_data_dir_val = dd;
@@ -1451,8 +1490,8 @@ int main(void) {
     assert(dual_tell("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_ACTIVE_PION | CORE_MODE_ON));
     g_dual_now = 2000;
     assert(dual_tell("boot_ready", 1) == 7 && strcmp(g_tell_last, "boot_ready") == 0);
-    assert(core_mode_rt_tick(11999) == 12000 && dual_kept(dd).pending == 1);
-    assert(core_mode_rt_tick(12000) == -1);
+    assert(core_mode_rt_tick(4999) == 5000 && dual_kept(dd).pending == 1);
+    assert(core_mode_rt_tick(5000) == -1);
     assert(dual_kept(dd).pending == 0 && dual_kept(dd).fallback_ver[0] == '\0');
     /* (healthy: a later fatal falls back no more) */
     core_says("{\"fatal\":\"late\"}", NULL, 0);
@@ -1461,14 +1500,18 @@ int main(void) {
     assert(g_core_stops == 1 && g_h_stops == 0);
     fk_delete_local_ref(&g_fake_env, cloud_d2);
 
-    /* D3. the last process's Pion core died before healthy (`pending` left): this one falls back to Hermes at once,
-     *     whichever asks first (a push's startAlone here), the person told once, then switched on again by hand */
+    /* D3. the last process's Pion core crashed before healthy (`pending` left, Android's exit reason a crash): this one
+     *     falls back to Hermes at once, whichever asks first (a push's startAlone here), the person told once, then
+     *     switched on again by hand */
     snprintf(dd, sizeof dd, "%s/dual-crash", base);
     dual_process(dd, 1);
     dual_opt_in_pion(dd, 1);
+    dual_left_by(dd, 4321);
+    g_exit_class_val = CORE_EXIT_CRASH;
     jstring cloud_d3 = fk_string("https://app.youdid.wtf");
     assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud_d3, JNI_TRUE) == JNI_TRUE);
     assert(g_h_start_alone == 1 && g_core_starts == 0);
+    assert(g_exit_class_calls == 1 && g_exit_class_pid == 4321);
     core_mode_state st3 = dual_kept(dd);
     assert(st3.pending == 0 && st3.fallback_reason == CORE_REASON_CRASH && strcmp(st3.fallback_ver, "8123") == 0);
     char *argv_d3[] = {"stillfail", NULL};
@@ -1602,8 +1645,10 @@ int main(void) {
     assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE);
     assert(dual_kept(dd).pending == 1);
     fk_delete_local_ref(&g_fake_env, cloud_d9b);
-    /* Simulate process death before foreground core adoption: next process falls back to Hermes. */
+    /* Simulate a crash (Android's exit reason) before foreground core adoption: next process falls back to Hermes. */
+    dual_left_by(dd, 4400);
     dual_process(dd, 1);
+    g_exit_class_val = CORE_EXIT_CRASH;
     g_data_dir_val = dd;
     jstring cloud_d9c = fk_string("https://app.youdid.wtf");
     assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud_d9c, JNI_TRUE) == JNI_TRUE);
@@ -1636,6 +1681,59 @@ int main(void) {
     Java_dev_mbui_CoreHost_releaseAlone(&g_fake_env, NULL, adb_lease2);
     assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE && g_host_core_alone == 0);
     fk_delete_local_ref(&g_fake_env, cloud_d10);
+
+    /* D11. the report: the app swiped away (or force-stopped) before healthy, again and again; Android says each
+     *      ended cleanly (`exitClass` 1): Pion every start, nothing counted, never Hermes */
+    snprintf(dd, sizeof dd, "%s/dual-swiped", base);
+    dual_process(dd, 1);
+    g_data_dir_val = dd;
+    char *argv_d11[] = {"stillfail", NULL};
+    assert(invar_main(1, argv_d11) == 42 && g_enter_mt_calls == 1);
+    assert(dual_kept(dd).pending == 1 && dual_kept(dd).pending_pid == (int64_t)getpid());
+    for (int k = 0; k < 5; k++) {
+      dual_left_by(dd, 5000 + k);
+      dual_process(dd, 1);
+      g_exit_class_val = CORE_EXIT_CLEAN;
+      g_data_dir_val = dd;
+      assert(invar_main(1, argv_d11) == 42);
+      assert(g_enter_mt_calls == 1 && g_exit_class_calls == 1 && g_exit_class_pid == 5000 + k);
+      assert(stillfail_host_android_runs_pion() == 1);
+      core_mode_state s11 = dual_kept(dd);
+      assert(s11.pending == 1 && s11.crash_streak == 0 && s11.fallback_ver[0] == '\0');
+    }
+    /* ...and a real crash then (`exitClass` 2): Hermes at the first */
+    dual_left_by(dd, 5100);
+    dual_process(dd, 1);
+    g_exit_class_val = CORE_EXIT_CRASH;
+    g_data_dir_val = dd;
+    assert(invar_main(1, argv_d11) == 42 && g_enter_mt_calls == 0);
+    assert(stillfail_host_android_runs_pion() == 0);
+    assert(dual_kept(dd).fallback_reason == CORE_REASON_CRASH && strcmp(dual_kept(dd).fallback_ver, "8123") == 0);
+
+    /* D12. no cause Android can give (`exitClass` 0, or it throws): two in a row run Pion, counted; the third Hermes */
+    snprintf(dd, sizeof dd, "%s/dual-unknown", base);
+    dual_process(dd, 1);
+    g_data_dir_val = dd;
+    assert(invar_main(1, argv_d11) == 42 && g_enter_mt_calls == 1);
+    for (int k = 1; k < CORE_MODE_UNVERIFIED_CRASH_LIMIT; k++) {
+      dual_left_by(dd, 6000 + k);
+      dual_process(dd, 1);
+      g_exit_class_throw = k == 2;
+      g_data_dir_val = dd;
+      assert(invar_main(1, argv_d11) == 42 && g_enter_mt_calls == 1 && g_exit_class_calls == 1);
+      assert(dual_kept(dd).pending == 1 && dual_kept(dd).crash_streak == k);
+    }
+    dual_left_by(dd, 6100);
+    dual_process(dd, 1);
+    g_data_dir_val = dd;
+    assert(invar_main(1, argv_d11) == 42 && g_enter_mt_calls == 0);
+    assert(dual_kept(dd).fallback_reason == CORE_REASON_CRASH && dual_kept(dd).crash_streak == 0);
+    /* (a beta's build that fell runs Hermes; its next build tries Pion again) */
+    dual_process(dd, 1);
+    g_build_val = "8124";
+    g_data_dir_val = dd;
+    assert(invar_main(1, argv_d11) == 42 && g_enter_mt_calls == 1);
+    assert(dual_kept(dd).want == CORE_WANT_DEFAULT && dual_kept(dd).pending == 1);
   }
 #endif
 
@@ -1647,7 +1745,7 @@ int main(void) {
 
 #ifdef STILLFAIL_CORE_DUAL
   unsetenv("STILLFAIL_CORE_RUNTIME");
-  printf("stillfail_host_android_test (STILLFAIL_CORE_DUAL): all 23 cases and 8 dual-core cases passed\n");
+  printf("stillfail_host_android_test (STILLFAIL_CORE_DUAL): all 23 cases and 12 dual-core cases passed\n");
 #else
   printf("stillfail_host_android_test: all 23 cases passed\n");
 #endif

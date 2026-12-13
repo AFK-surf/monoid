@@ -6,6 +6,8 @@
  * Windows job runs it in one directory, process after process:
  *
  *   MBUI_BETA=1 MBUI_BUILD=100 … pion crash    a beta's default: Pion, MT entered before `main()`; it dies unhealthy
+ *                                              (no `atexit` run), the last of the starts a cause unknown falls back
+ *                                              on (its count set as the two before it had left it)
  *   MBUI_BETA=1 MBUI_BUILD=100 … ts stop fell  that build falls back: Hermes, Pion's MT never entered, the fallback kept
  *   MBUI_BETA=1 MBUI_BUILD=101 … pion stop     a new build tries Pion again, stopped clean
  *               MBUI_BUILD=101 … ts stop       (a directory of its own) stable's default: Hermes
@@ -189,7 +191,23 @@ int main(int argc, char **argv) {
     fprintf(stderr, "stillfail_host_dual_win_test %s %s: %d failed\n", argv[1], argv[2], bad);
     return 1;
   }
-  /* (`crash`: out with the core never stopped, `pending` kept, as a process that dies before its core is healthy) */
+  /* (`crash`: out with the core never stopped and no `atexit` run, `pending` kept, as a process that dies before its
+   * core is healthy; its count as if two such starts had come before it, so the next start is the last of the count
+   * and falls back) */
+  if (strcmp(argv[2], "crash") == 0) {
+    core_mode_state st;
+    CHECK(core_mode_load(hermes_mb_core_data_dir(), &st) == 1 && st.pending == 1, "crash: pending=1 kept");
+    st.crash_streak = CORE_MODE_UNVERIFIED_CRASH_LIMIT - 1;
+    CHECK(core_mode_store(hermes_mb_core_data_dir(), &st) == 0, "crash: its count kept");
+    if (bad) {
+      fprintf(stderr, "stillfail_host_dual_win_test %s %s: %d failed\n", argv[1], argv[2], bad);
+      return 1;
+    }
+    printf("stillfail_host_dual_win_test %s %s: passed\n", argv[1], argv[2]);
+    fflush(stdout);
+    fflush(stderr);
+    _Exit(0);
+  }
   printf("stillfail_host_dual_win_test %s %s%s: passed\n", argv[1], argv[2], fell ? " fell" : "");
   return 0;
 }

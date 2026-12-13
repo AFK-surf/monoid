@@ -925,6 +925,21 @@ static char *host_android_build(void) {
   return out;
 }
 
+/* How the process that left `pending=1` ended, as Android says (`CoreHost.exitClass`, `ApplicationExitInfo`): swiped
+ * away, force-stopped or killed behind is no crash, a crash or ANR is one. Anything that cannot be asked is unknown
+ * (the switch then counts it). Calls nothing of the switch's: asked by `core_mode_rt_choose` outside its lock. */
+static core_mode_prev_exit host_android_prev_exit(int64_t pending_pid) {
+  JNIEnv *env = host_android_env(NULL);
+  if (!env) return CORE_EXIT_UNKNOWN;
+  jclass cls = host_android_ensure_core_host(env, NULL, NULL);
+  if (!cls) return CORE_EXIT_UNKNOWN;
+  jmethodID mid = (*env)->GetStaticMethodID(env, cls, "exitClass", "(J)I");
+  if (host_android_cleared(env) || !mid) return CORE_EXIT_UNKNOWN;
+  jint k = (*env)->CallStaticIntMethod(env, cls, mid, (jlong)pending_pid);
+  if (host_android_cleared(env)) return CORE_EXIT_UNKNOWN;
+  return k == CORE_EXIT_CLEAN ? CORE_EXIT_CLEAN : k == CORE_EXIT_CRASH ? CORE_EXIT_CRASH : CORE_EXIT_UNKNOWN;
+}
+
 /* The engine this process runs: chosen as it is first asked (`beta`: the channel's, as the asker knows it: MBUI_BETA,
  * or startAlone's), the first choice kept for the process. STILLFAIL_CORE_RUNTIME (ts, pion) chooses with nothing read. */
 static core_engine host_android_engine(int beta) {
@@ -932,6 +947,7 @@ static core_engine host_android_engine(int beta) {
   if (e >= 0) return (core_engine)e;
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
   if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) return core_mode_rt_choose(NULL, NULL, beta, over);
+  core_mode_rt_prev_exit(host_android_prev_exit);
   const char *dir = stillfail_host_android_data_dir();
   char *build = host_android_build();
   core_engine chosen = core_mode_rt_choose(dir, build, beta, over);
