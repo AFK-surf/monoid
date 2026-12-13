@@ -224,6 +224,11 @@ pub struct ClientCore {
   reconnect_bg_queued : Map[String, Bool]
   mut reconnect_bg_seq : Int64
   mut active_reconnect_bg : Option[ReconnectBgScope]
+  /// Cross-station archived-chat page concurrency cap (`MAX_CONCURRENT_ARCHIVE = 3`).
+  pub archive_slots : ReadSlots
+  archive_waiting : Map[String, ArchivePending]
+  archive_slot_token : Map[String, Int64]
+  mut archive_slot_seq : Int64
   pace_write_due : Array[(String, Int64)]
   profiles_overview : present::ProfilesOverviewMemo
   profile_rows_memo : Map[String, ProfileRowsKept]
@@ -695,6 +700,10 @@ pub fn ClientCore::new(
     reconnect_bg_queued: Map::new(),
     reconnect_bg_seq: 0L,
     active_reconnect_bg: None,
+    archive_slots: ReadSlots::new(MAX_CONCURRENT_ARCHIVE),
+    archive_waiting: Map::new(),
+    archive_slot_token: Map::new(),
+    archive_slot_seq: 0L,
     pace_write_due: [],
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profile_rows_memo: Map::new(),
