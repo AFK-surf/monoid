@@ -15,8 +15,7 @@
  *   - STILLFAIL_CORE_RUNTIME chooses alone, and the switch still keeps the next start's choice;
  *   - `host_detail` and `host_tell` the switch does not take go to the platform's own;
  *   - a build's name as a platform reads it (trimmed, refused where it is not one, MBUI_BUILD, else "0");
- *   - Windows' channel as its MBUI_BETA reads (`stillfail_host_dual_beta_w`), and its own platform before `main()`
- *     (`stillfail_host_dual_win_test.c`).
+ *   - Windows' channel as its MBUI_BETA reads (`stillfail_host_dual_beta_w`).
  *
  *   cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclient/hermes-host -Ipion/app/native \
  *     pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -lpthread -o /tmp/dual_test && /tmp/dual_test

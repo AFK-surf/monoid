@@ -1,7 +1,7 @@
 #!/bin/bash
 # The still.fail client core (client/core-ts of this repository) in Hermes on its Rust shell (client/shell), for the
-# Apple apps (client/hermes-host/apple_core.mm) and Android's (client/hermes-host/android_core.c on still.fail's prebuilt
-# engine): builds the pieces from the checkout and runs a headless smoke test. Its sources are client/hermes-host's
+# Apple apps' Hermes core (client/hermes-host/apple_core.mm: iOS's, STILLFAIL_CORE=dual, beside the Pion core; the tests
+# here run it on macOS): builds the pieces from the checkout and runs a headless smoke test. Its sources are client/hermes-host's
 # (core/, engine/ and the hosts' C), what it builds pion/app/out/core's.
 #   scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-key [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine [TARGET] | apple [TARGET]
 #                   | shell-apple [TARGET] | shell-libs [TARGET] (the shell alone and its link line: STILLFAIL_CORE=pion's)
@@ -78,7 +78,7 @@ shell_prebuilt() {
   echo "shell $1: still.fail's natives, shell-apple $t ($dir)"
 }
 
-# The core for Hermes (every native host: apple_core.mm, android_core.c, linux_core.c, win_core.c): out/core/core.hbc. Made as still.fail's
+# The core for Hermes (apple_core.mm, the one native host left): out/core/core.hbc. Made as still.fail's
 # client/core-ts/scripts/hermes-bundle.ts makes it (esbuild to ES2020, async functions as generators; Babel's class
 # transform, as Hermes 0.81 has no classes nor async functions; then React Native 0.81.4's hermesc, the engine's Hermes, to bytecode), but from an entry of ours (ENTRY,
 # default core/hermes.ts: still.fail's), `@core/` and `@stillfail/`
@@ -728,7 +728,7 @@ exit_test() {
   return $code
 }
 
-# Inputs and due timers on both native core loops, in Hermes (engine/tests/fairness.*), plus deterministic ordering,
+# Inputs and due timers on the Apple core's native loop, in Hermes (engine/tests/fairness.*), plus deterministic ordering,
 # cancellation and equal-clock cases on the queue itself, and the fatal said with nothing allocated (engine/fatal.h).
 # Neither test depends on how long a task takes to run.
 fairness_test() {
@@ -740,12 +740,8 @@ fairness_test() {
   "$OUT/ready-queue-test" || return 1
   clang++ -std=c++20 -O2 "$ROOT/engine/tests/fatal.cpp" -o "$OUT/fatal-test" || return 1
   "$OUT/fatal-test" || return 1
-  clang++ -std=c++20 -O2 -fexceptions -frtti -I"$OUT/hermes/include" -I"$ROOT/engine" \
-    "$ROOT/engine/engine.cpp" "$ROOT/engine/tests/fairness.cpp" -F"$fw" -framework hermes -Wl,-rpath,"$fw" \
-    -o "$OUT/fairness-engine" || return 1
-  "$OUT/fairness-engine" "$OUT/fairness-test.hbc" || return 1
   clang -fobjc-arc -O2 -I. -c "$(apple_listen)" -o "$OUT/fairness-listen.o" || return 1
-  clang++ -std=c++20 -O2 -DTEST_APPLE_HOST -I. "$ROOT/engine/tests/fairness.cpp" "$OUT/fairness-listen.o" \
+  clang++ -std=c++20 -O2 -I. "$ROOT/engine/tests/fairness.cpp" "$OUT/fairness-listen.o" \
     "$OUT/$target/libmbui_core.a" "$OUT/$target/libstillfail_shell.a" $(libs $target) -F"$fw" -framework hermes \
     -Wl,-rpath,"$fw" -framework LocalAuthentication -framework Foundation -o "$OUT/fairness-apple" || return 1
   mkdir -p "$OUT/fairness-test-data"

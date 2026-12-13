@@ -248,15 +248,16 @@ test("MBUI_MAC_OUT moves the Mac app's directory and nothing else, and mac-dmg.s
   const beta = readFileSync(join(root, "pion/app/scripts/beta.sh"), "utf8");
   const release = readFileSync(join(root, "scripts/release.sh"), "utf8");
   const dmg = readFileSync(join(root, "pion/app/scripts/mac-dmg.sh"), "utf8");
-  const outLines = macApp.match(/^OUT=\$\{MBUI_MAC_OUT:-\$A\/out\/mac\}\nOUT=\$\{OUT%\/\}\n.*\n/m)?.[0];
-  const betaLines = beta.match(/^  local macout=\$\{MBUI_MAC_OUT:-\$WORK\/out\/mac\}\n.*\n.*\n/m)?.[0];
+  const outLines = macApp.match(/^OUT=\$\{MBUI_MAC_OUT:-\$A\/out\/mac\}\nOUT=\$\{OUT%\/\}\n/m)?.[0];
+  const betaLines = beta.match(/^  local macout=\$\{MBUI_MAC_OUT:-\$WORK\/out\/mac\}\n.*\n/m)?.[0];
   assert.ok(outLines && betaLines, "mac-app.sh's OUT and beta.sh's macout read MBUI_MAC_OUT");
   const said = (script: string, env: Record<string, string>) => {
     const r = spawnSync("sh", ["-c", script], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...env } });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
-  for (const [core, suffix] of [["dual", ""], ["ts", ""], ["pion", "-pion"]] as const) {
+  // (one core, the Pion one's: its app in out/mac, no directory of its own beside it)
+  for (const [core, suffix] of [["pion", ""]] as const) {
     assert.equal(said(`${outLines}echo "$OUT"`, { A: "/a", STILLFAIL_CORE: core }), `/a/out/mac${suffix}`);
     assert.equal(said(`${outLines}echo "$OUT"`, { A: "/a", STILLFAIL_CORE: core, MBUI_MAC_OUT: "/t/mac-monoid/" }), `/t/mac-monoid${suffix}`);
     const shell: string = `f() {\n${betaLines}echo "$macout"\n}\nf`;

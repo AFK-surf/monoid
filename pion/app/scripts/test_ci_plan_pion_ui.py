@@ -117,7 +117,7 @@ class PlanPionUiTest(unittest.TestCase):
             res = plan_paths([p])
             self.assertEqual(res, {k: k == "client_core_test" for k in ALL_KEYS})
 
-    def test_client_core_skips_ui_suites_and_ui_win(self) -> None:
+    def test_client_core_skips_ui_suites(self) -> None:
         for p in (
             "pion/client-core/packages/sync/src/client.pion",
             "pion/base/packages/wire/src/lib.pion",
@@ -131,7 +131,6 @@ class PlanPionUiTest(unittest.TestCase):
                     "ui_suites": False,
                     "host": True,
                     "host_win": True,
-                    "ui_win": False,
                     "client_core_test": True,
                     "client_core_contract": True,
                     "fullstack": True,
@@ -180,7 +179,6 @@ class PlanPionUiTest(unittest.TestCase):
                     "ui_suites": True,
                     "host": True,
                     "host_win": True,
-                    "ui_win": True,
                     "client_core_test": False,
                     "client_core_contract": False,
                     "fullstack": True,
@@ -319,7 +317,6 @@ class PlanPionUiTest(unittest.TestCase):
                 "ui_suites": False,
                 "host": True,
                 "host_win": True,
-                "ui_win": True,
                 "client_core_test": False,
                 "client_core_contract": True,
                 "fullstack": False,
@@ -371,7 +368,6 @@ class PlanPionUiTest(unittest.TestCase):
                 "ui_suites": False,
                 "host": False,
                 "host_win": True,
-                "ui_win": True,
                 "client_core_test": False,
                 "client_core_contract": False,
                 "fullstack": False,
@@ -478,7 +474,7 @@ class PlanPionUiTest(unittest.TestCase):
             "pion-ui-check", "pion-app-host-build", "pion-client-core-test",
         }
         non_linux = {
-            "pion-app-host-windows", "pion-app-host-windows-arm64", "pion-app-ui-windows-arm64",
+            "pion-app-host-windows", "pion-app-host-windows-arm64",
         }
         self.assertEqual(
             set(job_blocks.keys()),
@@ -720,15 +716,15 @@ class JobInputsTest(unittest.TestCase):
             "pion/client-core/pion.toml",
             "pion/base/pion.lock",
         ):
-            self.assertTrue(plan_paths([p], main=True)["ui_suites"] and plan_paths([p], main=True)["ui_win"], msg=p)
-            self.assertFalse(plan_paths([p])["ui_suites"] or plan_paths([p])["ui_win"], msg=p)
+            self.assertTrue(plan_paths([p], main=True)["ui_suites"], msg=p)
+            self.assertFalse(plan_paths([p])["ui_suites"], msg=p)
         # (a branch's plan of the catalog as it was: the core's jobs and the hosts')
         self.assertEqual(
             {k for k, v in plan_paths(["pion/client-core/packages/i18n/src/catalog_gen_3.pion"]).items() if v},
             {"ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack"},
         )
         res = plan_paths(["pion/client-core/packages/sync/src/cc_calls.pion"], main=True)
-        self.assertFalse(res["ui_suites"] or res["ui_win"])
+        self.assertFalse(res["ui_suites"])
         # (an app source runs the contract on main: sfreplay-audit counts the topics it subscribes to; other files not)
         self.assertTrue(plan_paths(["pion/app/packages/sfapp/src/home.pion"], main=True)["client_core_contract"])
         self.assertFalse(plan_paths(["pion/app/packages/sfapp/assets/icon.png"], main=True)["client_core_contract"])
@@ -736,10 +732,10 @@ class JobInputsTest(unittest.TestCase):
     def test_main_inputs_of_node_and_windows(self) -> None:
         for p in (".node-version", ".github/actions/node/action.yml", "scripts/native.ts"):
             res = plan_paths([p], main=True)
-            for k in ("ui_suites", "host", "host_win", "ui_win", "client_core_test", "client_core_contract"):
+            for k in ("ui_suites", "host", "host_win", "client_core_test", "client_core_contract"):
                 self.assertTrue(res[k], msg=f"{p} {k}")
         res = plan_paths([".github/ensure-win-unzip.sh"], main=True)
-        self.assertTrue(res["host_win"] and res["ui_win"])
+        self.assertTrue(res["host_win"])
         self.assertFalse(res["ui_suites"])
         self.assertEqual({k for k, v in plan_paths(["pion/sched/packages/x/src/a.pion"], main=True).items() if v}, {"client_core_test"})
 
@@ -902,7 +898,7 @@ class MainPlanTest(unittest.TestCase):
         # (scripts/ is whole in the web, host and contract jobs' checkouts, its files beside with-timeout.sh in the core's
         # and beside native.ts in pion-ui-check's)
         out, _ = plan_main(["scripts/release.sh"], self.sparse, ok)
-        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "ui_suites", "host", "host_win", "ui_win", "client_core_test", "client_core_contract"})
+        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "ui_suites", "host", "host_win", "client_core_test", "client_core_contract"})
         out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
         # (a file beside a directory a sparse checkout names on the way down is in it: the contract's station/src/*)
@@ -1158,7 +1154,7 @@ class MainPushTest(unittest.TestCase):
     def test_main_can_reuse_a_pass_across_one_planned_skip_only(self) -> None:
         a, b = self.pair("pion/client-core/packages/sync/src/a.pion")
         self.commit("pion/station/packages/sessions_actors/src/actor.pion")
-        skipped = _history_jobs("ui_suites", "ui_win")
+        skipped = _history_jobs("ui_suites")
         jobs = {40: _history_jobs(), 50: skipped}
         # PRs share the run numbers. No extra listing or jobs request per group.
         other = self.base(a["head_sha"], id=45, run_number=45)
@@ -1166,12 +1162,12 @@ class MainPushTest(unittest.TestCase):
         got, logs = self.run_main(runs, jobs)
         self.assertEqual(got, {"fullstack"}, logs)
         self.assertEqual(self.gets, ["listing", 50, 40])
-        for group in ("ui_suites", "ui_win"):
+        for group in ("ui_suites",):
             self.assertIn(f"{group}: skip (passed in run 40, skipped as planned in run 50", "\n".join(logs))
         c = self.base(self.git("rev-parse", "HEAD"), id=60, run_number=60)
         self.commit("docs/d")
         got, logs = self.run_main([c, b, a], {**jobs, 60: skipped})
-        self.assertEqual(got, {"ui_suites", "ui_win"}, logs)
+        self.assertEqual(got, {"ui_suites"}, logs)
         self.assertEqual(self.gets, ["listing", 60, 50])
 
     def test_whole_and_partial_smoke_skips(self) -> None:
@@ -1198,34 +1194,34 @@ class MainPushTest(unittest.TestCase):
 
     def test_both_runs_and_plans_must_succeed_once(self) -> None:
         a, b = self.pair()
-        jobs = {40: _history_jobs(), 50: _history_jobs("ui_win")}
+        jobs = {40: _history_jobs(), 50: _history_jobs("host")}
         for run in (a, b):
             for bad in (dict(conclusion="failure"), dict(conclusion="cancelled"), dict(run_attempt=2),
                         dict(run_attempt=None), dict(status="in_progress")):
                 runs = [dict(r, **bad) if r is run else r for r in (b, a)]
                 got, logs = self.run_main(runs, jobs)
-                self.assertIn("ui_win", got, (runs, logs))
+                self.assertIn("host", got, (runs, logs))
                 self.assertNotIn(40, self.gets)
             rid = run["id"]
             plan, *rest = jobs[rid]
             missing = dict(rest[-1])
             del missing["run_attempt"]
             got, logs = self.run_main([b, a], {**jobs, rid: [plan, *rest[:-1], missing]})
-            self.assertEqual(got, {"ui_win"}, logs)
+            self.assertEqual(got, {"host"}, logs)
             for bad in ([], [plan, plan], [dict(plan, conclusion="skipped")], [dict(plan, steps=[])],
                         [dict(plan, steps=plan["steps"] * 2)], [dict(plan, run_attempt=2)],
                         [dict(plan, steps=[{"name": PLAN_STEP, "conclusion": "skipped"}])]):
                 got, logs = self.run_main([b, a], {**jobs, rid: bad + rest})
-                self.assertEqual(got, {"ui_win"}, logs)
+                self.assertEqual(got, {"host"}, logs)
         for n in (45, 55):
             cancelled = dict(a, id=n, run_number=n, conclusion="cancelled")
             got, logs = self.run_main([b, cancelled, a], {**jobs, n: []})
-            self.assertIn("ui_win", got, logs)
+            self.assertIn("host", got, logs)
             self.assertNotIn(40, self.gets)
 
     def test_reuse_needs_strict_ancestry_and_one_complete_listing(self) -> None:
         a, b = self.pair()
-        jobs = {40: _history_jobs(), 50: _history_jobs("ui_win")}
+        jobs = {40: _history_jobs(), 50: _history_jobs("host")}
         head = self.git("rev-parse", "HEAD")
         self.git("checkout", "-q", "--detach", a["head_sha"])
         side = self.commit("docs/side")
@@ -1235,24 +1231,24 @@ class MainPushTest(unittest.TestCase):
             dict(event="pull_request"), dict(head_repository={"full_name": "fork/r"}),
         ]:
             got, logs = self.run_main([b, dict(a, **bad)], jobs)
-            self.assertEqual(got, {"ui_win"}, (bad, logs))
+            self.assertEqual(got, {"host"}, (bad, logs))
             self.assertEqual(self.gets, ["listing", 50])
         got, logs = self.run_main([b], jobs)
-        self.assertEqual(got, {"ui_win"}, logs)
+        self.assertEqual(got, {"host"}, logs)
         self.assertEqual(self.gets, ["listing", 50])
         for failure in (TimeoutError("deadline"), {"total_count": len(jobs[40]) + 1, "jobs": jobs[40]}):
             got, logs = self.run_main([b, a], {**jobs, 40: failure})
-            self.assertEqual(got, {"ui_win"}, logs)
+            self.assertEqual(got, {"host"}, logs)
             self.assertEqual(self.gets, ["listing", 50, 40])
         from unittest.mock import patch
         with patch("ci_plan_pion_ui.MAIN_DEADLINE_S", 0):
             got, logs = self.run_main([b, a], jobs)
-        self.assertEqual(got, {"ui_win"}, logs)
+        self.assertEqual(got, {"host"}, logs)
         self.assertEqual(self.gets, ["listing", 50])
 
     def test_missing_or_mixed_matrix_evidence_is_local_to_the_group(self) -> None:
         a, b = self.pair()
-        jobs = {40: _history_jobs(), 50: _history_jobs("ui_suites", "ui_win")}
+        jobs = {40: _history_jobs(), 50: _history_jobs("ui_suites", "host")}
         for rid, name in [(40, "pion-app-ui-motion (2/3)"), (50, "pion-app-ui-motion")]:
             row = next(j for j in jobs[rid] if j["name"] == name)
             rest = [j for j in jobs[rid] if j is not row]
@@ -1262,24 +1258,24 @@ class MainPushTest(unittest.TestCase):
                 got, logs = self.run_main([b, a], {**jobs, rid: rest + bad})
                 self.assertIn("ui_suites", got, logs)
                 if bad and bad[0].get("status") == "completed" and bad[0]["conclusion"] != "cancelled":
-                    self.assertNotIn("ui_win", got, logs)
+                    self.assertNotIn("host", got, logs)
         for rid, other, name in [(50, 40, "pion-app-ui-motion (1/3)"), (40, 50, "pion-app-ui-motion")]:
             mixed = jobs[rid] + [j for j in jobs[other] if j["name"] == name]
             got, logs = self.run_main([b, a], {**jobs, rid: mixed})
             self.assertEqual(got, {"ui_suites"}, logs)
 
     def test_both_diffs_count_even_if_head_restores_the_input(self) -> None:
-        jobs = {40: _history_jobs(), 50: _history_jobs("ui_win")}
+        jobs = {40: _history_jobs(), 50: _history_jobs("host")}
         for path in ("pion/client-core/packages/words/src/w.pion", "pion/app/scripts/ci_plan_pion_ui.py",
                      ".github/workflows/pion-ui.yml", "scripts/unmapped.sh", "pion/app/TOOLCHAIN"):
             self.git("reset", "--hard", self.shas[-1])
             a, b = self.pair(path)
             got, logs = self.run_main([b, a], jobs)
-            self.assertEqual(got, {"ui_win"}, (path, logs))
+            self.assertEqual(got, {"host"}, (path, logs))
             self.assertEqual(self.gets, ["listing", 50])
             self.git("revert", "--no-edit", b["head_sha"])
             got, logs = self.run_main([b, a], jobs)
-            self.assertIn("ui_win", got, (path, logs))
+            self.assertIn("host", got, (path, logs))
             self.assertEqual(self.gets, ["listing", 50])
 
     def test_cli_fails_open(self) -> None:

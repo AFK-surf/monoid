@@ -213,7 +213,7 @@ jobs:
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
-      # (as android's: pionc at pion/app/TOOLCHAIN, kept on Mini1's disk, for link-stillfail-ts.sh macos)
+      # (as android's: pionc at pion/app/TOOLCHAIN, kept on Mini1's disk, for link-stillfail.sh macos)
       - name: The pure-Pion UI's pionc
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -409,7 +409,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MSYS: winsymlinks:nativestrict
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
-    # (set up as the pipeline's desktop-win is: pnpm and the core's packages only for a core.hbc not kept)
+    # (set up as the pipeline's desktop-win is. A release from before the native apps dropped the Hermes core (its
+    # checkout still has client/hermes-host/win_core.c: `legacy`) builds the app carrying both, so it still gets the
+    # engine, core.hbc and, for a core.hbc not kept, pnpm and the core's packages; a newer one none of them)
     steps:
       - shell: pwsh
         run: |
@@ -437,6 +439,8 @@ jobs:
       - uses: actions/checkout@v5
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
+      - id: core
+        run: if [ -f client/hermes-host/win_core.c ]; then echo "legacy=1" >> "$GITHUB_OUTPUT"; fi
       - id: node
         run: |
           d="$(cygpath -u "$RUNNER_TOOL_CACHE")/node/$(tr -d 'v[:space:]' < .node-version)/x64"
@@ -455,15 +459,17 @@ jobs:
       # (ghostty-vt's too where the release's checkout names it; win.sh gets it itself otherwise)
       - name: The Windows natives' keys
         id: native-keys
-        run: echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
+        run: |
+          engine=; [ "${{ steps.core.outputs.legacy }}" != 1 ] || engine="-$(node scripts/native.ts key engine win32-x64)"
+          echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)$engine-$(node scripts/native.ts key ghostty-vt win32-x64 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
-      - name: The Windows engine, shell and ghostty-vt, prebuilt
+      - name: The Windows shell and ghostty-vt (a legacy release's engine too), prebuilt
         run: |
           node scripts/native.ts fetch shell win32-x64
-          node scripts/native.ts fetch engine win32-x64
+          [ "${{ steps.core.outputs.legacy }}" != 1 ] || node scripts/native.ts fetch engine win32-x64
           node scripts/native.ts fetch ghostty-vt win32-x64 || echo "(ghostty-vt not fetched: win.sh gets it)"
       - name: Ensure unzip shim on Windows runner images without unzip.exe
         run: |
@@ -483,12 +489,14 @@ jobs:
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           "$LLVM/clang.exe" --version | head -n 1
-      - uses: actions/cache/restore@v4
+      - if: steps.core.outputs.legacy == '1'
+        uses: actions/cache/restore@v4
         with:
           path: .ci/hbc
           key: mbui-win-hbc-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-hbc-
       - name: The core's bytecode, kept?
+        if: steps.core.outputs.legacy == '1'
         id: hbc
         run: |
           # the build's number, as release.sh has it: core.hbc's key says when it was built (core.sh built_at_define), so asked without it no key was the release's
@@ -496,10 +504,10 @@ jobs:
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
           bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
-      - if: steps.hbc.outputs.kept != 'true'
+      - if: steps.core.outputs.legacy == '1' && steps.hbc.outputs.kept != 'true'
         uses: ./.github/actions/setup
       - name: The core's packages
-        if: steps.hbc.outputs.kept != 'true'
+        if: steps.core.outputs.legacy == '1' && steps.hbc.outputs.kept != 'true'
         run: (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
       - name: Build, pack and sign the stable Windows app
         env:
@@ -607,8 +615,13 @@ jobs:
       - run: bash scripts/git-history.sh # its build is the commits in the history
       - id: made
         run: |
-          if grep -q 'desktop-win-arm64' scripts/release.sh; then echo "made=1" >> "$GITHUB_OUTPUT"
-          else echo "::notice::this release is from before Windows on ARM64's app: none made"; fi
+          if grep -q 'desktop-win-arm64' scripts/release.sh; then
+            echo "made=1" >> "$GITHUB_OUTPUT"
+            # (a release from before the native apps dropped the Hermes core: as desktop-win's `legacy`)
+            if [ -f client/hermes-host/win_core.c ]; then echo "legacy=1" >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "::notice::this release is from before Windows on ARM64's app: none made"
+          fi
       - if: steps.made.outputs.made == '1'
         uses: ./.github/actions/node
       - if: steps.made.outputs.made == '1'
@@ -616,7 +629,12 @@ jobs:
       - name: The Windows natives' keys
         if: steps.made.outputs.made == '1'
         id: native-keys
-        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ "${{ steps.made.outputs.legacy }}" = 1 ]; then
+            echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+          else
+            echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)" >> "$GITHUB_OUTPUT"
+          fi
       - if: steps.made.outputs.made == '1'
         uses: actions/cache/restore@v4
         with:
@@ -629,13 +647,15 @@ jobs:
           path: ${{ runner.temp }}/updater
       - if: steps.made.outputs.made == '1'
         run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
-      - name: The ARM64 engine, shell and ghostty-vt, prebuilt, and x64's hermesc
+      - name: The ARM64 shell and ghostty-vt, prebuilt (a legacy release's engine too, and x64's hermesc)
         if: steps.made.outputs.made == '1'
         run: |
           node scripts/native.ts fetch shell win32-arm64
-          node scripts/native.ts fetch engine win32-arm64
           node scripts/native.ts fetch ghostty-vt win32-arm64
-          node scripts/native.ts fetch engine win32-x64
+          if [ "${{ steps.made.outputs.legacy }}" = 1 ]; then
+            node scripts/native.ts fetch engine win32-arm64
+            node scripts/native.ts fetch engine win32-x64
+          fi
       - name: Ensure unzip shim on Windows runner images without unzip.exe
         if: steps.made.outputs.made == '1'
         run: |
@@ -644,7 +664,7 @@ jobs:
           . "$RUNNER_TEMP/ensure-win-unzip.sh"
       - if: steps.made.outputs.made == '1'
         uses: ./.github/actions/pion-ui
-        with: { slot: desktop-win-arm64, seed: pion-ui-cas-ui-win-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: desktop-win-arm64, seed: pion-ui-cas-host-win-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Visual Studio's clang for the pure-Pion UI, for ARM64
         if: steps.made.outputs.made == '1'
         run: |
@@ -657,24 +677,24 @@ jobs:
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-      - if: steps.made.outputs.made == '1'
+      - if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1'
         uses: actions/cache/restore@v4
         with:
           path: .ci/hbc
           key: mbui-win-hbc-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-hbc-
       - name: The core's bytecode, kept?
-        if: steps.made.outputs.made == '1'
+        if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1'
         id: hbc
         run: |
           export MBUI_BUILD=$(git rev-list --count HEAD)
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
           bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
-      - if: steps.made.outputs.made == '1' && steps.hbc.outputs.kept != 'true'
+      - if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1' && steps.hbc.outputs.kept != 'true'
         uses: ./.github/actions/setup
       - name: The core's packages
-        if: steps.made.outputs.made == '1' && steps.hbc.outputs.kept != 'true'
+        if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1' && steps.hbc.outputs.kept != 'true'
         run: (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
       - name: Build, pack and sign the stable Windows app for ARM64
         if: steps.made.outputs.made == '1'
