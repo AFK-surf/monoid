@@ -27,7 +27,7 @@ jobs:
       GIT_HTTP_LOW_SPEED_TIME: '20'
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: bash scripts/git-history.sh main # __BUILD__/build.json count and website/build.mjs origin/main release notes without full blob history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
