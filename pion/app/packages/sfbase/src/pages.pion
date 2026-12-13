@@ -519,7 +519,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
                   bound.v = true
                   n
                   .margin(.By(fn() { (0.0, 0.0, -by(n).by, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
-                  .offset(.By(fn() { (-by(n).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
+                  .offset_snapped(.By(fn() { (-by(n).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
                   |> ignore
                 }
               })
