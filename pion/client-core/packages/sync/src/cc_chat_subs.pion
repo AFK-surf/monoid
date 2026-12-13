@@ -201,7 +201,8 @@ pub fn ClientCore::runtime_chat_held(self : ClientCore, id : Int64, topic : Opti
     Some(t) => self.runtime_holders.set(id, t)
     None => self.runtime_holders.remove(id)
   }
-  self.holders.change(was, topic)
+  if topic.is_some() { self.holders.runtime_order.append(id) } else { self.holders.runtime_order.drop(id) }
+  self.holders.change(self.holders.runtime, id, was, topic)
 }
 
 /// A `chat` subscription let go of (`Unsubscribe`, `drop_router_sub`): the windows its page told for it let go of where

@@ -205,12 +205,12 @@ function workloadShown(core: Inner, address: string, key: string): boolean {
 function covers(open: EventsFor, wants: EventsFor): boolean {
   const spare = open.spare ?? null;
   const asked = wants.spare ?? null;
-  return (
-    open.host === wants.host &&
-    equal(open.logs, wants.logs) &&
-    equal(open.logins ?? [], wants.logins ?? []) &&
-    (spare === null || asked === null ? spare === asked : asked.every((key) => spare.includes(key)))
-  );
+  if (open.host !== wants.host || !equal(open.logs, wants.logs) || !equal(open.logins ?? [], wants.logins ?? [])) return false;
+  if (spare === null || asked === null) return spare === asked;
+  if (asked.length === 0) return true;
+  if (spare.length <= OPEN_MOST) return asked.every((key) => spare.includes(key));
+  const carried = new Set(spare);
+  return asked.every((key) => carried.has(key));
 }
 
 /// The sessions shown, then of those asked last the latest `OPEN_KEPT` (never past `OPEN_MOST` with those shown).
