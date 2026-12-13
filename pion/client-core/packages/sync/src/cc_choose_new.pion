@@ -199,7 +199,7 @@ fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_code
   if updates.length() == 0 || !any_missing {
     return Some(station)
   }
-  if self.choose_profiles_shown(addr).is_none() {
+  if self.choose_readable_profiles(addr).is_none() {
     return Some(station)
   }
   let options = self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(station, "joined")))
@@ -251,11 +251,11 @@ fn ClientCore::choose_is_auto_mode(
     Some((p, _)) => present::cj_true(p, "autoStation")
     None => false
   }
-  let candidates = match pool {
-    Some(rows) => rows
-    None => self.choose_auto_pool(online, choose_allowlisted(online))
+  let any = match pool {
+    Some(rows) => rows.length() > 0
+    None => self.choose_has_auto_pool(online)
   }
-  candidates.length() > 0 || preset_auto
+  any || preset_auto
 }
 
 /// `#onStation`: station `addr`'s models as a new chat there runs them (of profiles enabled and open to its
@@ -278,13 +278,9 @@ fn ClientCore::choose_on_station(self : ClientCore, addr : String) -> (Array[bas
 fn ClientCore::choose_station_options(self : ClientCore, addr : String, raw : base_codec::Json) -> Array[base_codec::Json] {
   let scope_ws = choose_scope_of(addr)
   let sid = present::choose_station_id(addr)
-  let ws_stations = self.choose_ws_stations(scope_ws)
-  let mut joined = false
-  for i in 0..<ws_stations.length() {
-    if cj_string(ws_stations[i], "id") == Some(sid) {
-      joined = present::cj_true(ws_stations[i], "joined")
-      break
-    }
+  let joined = match self.choose_kept_workspace(scope_ws) {
+    Some(k) => k.station_joined(sid) == Some(true)
+    None => false
   }
   let profiles = present::cj_arr(raw, "profiles")
   let mut unserved = false

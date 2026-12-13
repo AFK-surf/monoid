@@ -616,9 +616,19 @@ fn ClientCore::choose_overview_or_null(self : ClientCore, station : String) -> b
 
 /// The workspace's record as the cloud said it (`store.value({ topic: "workspace" })`): none where it is not the
 /// account's to read.
-fn ClientCore::choose_workspace(self : ClientCore, ws : String) -> Option[base_codec::Json] {
+fn ClientCore::choose_kept_workspace(self : ClientCore, ws : String) -> Option[KeptWorkspace] {
   if !self.may_choose_workspace(ws) { return None }
-  self.workspace_doc_or_none(ws)
+  match self.workspace_kept(ws) {
+    sql::SqlResult::Ok(k) => Some(k)
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+fn ClientCore::choose_workspace(self : ClientCore, ws : String) -> Option[base_codec::Json] {
+  match self.choose_kept_workspace(ws) {
+    Some(k) => k.doc
+    None => None
+  }
 }
 
 /// Check the same read gate for the record and for any index of it.
@@ -649,20 +659,11 @@ fn ClientCore::choose_role(self : ClientCore, ws : String) -> String {
   }
 }
 
-/// `#stationPart(profiles)` / `#profilesShown`: a station's profiles as its page's overview has them (`present.ts`
-/// `profile` of what a model's choice reads), only once its overview is read and the station is its workspace's.
-fn ClientCore::choose_profiles_shown(self : ClientCore, station : String) -> Option[Array[base_codec::Json]] {
-  let ws = choose_scope_of(station)
-  let id = present::choose_station_id(station)
-  let listed = self.choose_ws_stations(ws)
-  let mut there = false
-  for i in 0..<listed.length() {
-    if cj_string(listed[i], "id") == Some(id) {
-      there = true
-    }
-  }
-  if !there {
-    return None
+/// The profiles the page can show, including pending edits, before decorating them for display.
+fn ClientCore::choose_readable_profiles(self : ClientCore, station : String) -> Option[Array[base_codec::Json]] {
+  match self.choose_kept_workspace(choose_scope_of(station)) {
+    Some(k) => if k.station_joined(present::choose_station_id(station)).is_none() { return None }
+    None => return None
   }
   if self.overview_readable(station) == Some(false) {
     return None
@@ -672,7 +673,15 @@ fn ClientCore::choose_profiles_shown(self : ClientCore, station : String) -> Opt
     None => return None
   }
   match present::cj_get(overview, "profiles") {
-    Some(base_codec::Json::Arr(ps)) => {
+    Some(base_codec::Json::Arr(ps)) => Some(ps)
+    _ => None
+  }
+}
+
+/// `#profilesShown`: decorate only when the caller needs the displayed profiles.
+fn ClientCore::choose_profiles_shown(self : ClientCore, station : String) -> Option[Array[base_codec::Json]] {
+  match self.choose_readable_profiles(station) {
+    Some(ps) => {
       let out : Array[base_codec::Json] = []
       for i in 0..<ps.length() {
         out.push(choose_profile_shown(ps[i], self.lang))
@@ -863,11 +872,15 @@ fn ClientCore::choose_held(self : ClientCore, scope_ws : String, kept? : String)
   None
 }
 
+fn choose_accepts_auto(s : base_codec::Json) -> Bool {
+  present::cj_true(s, "acceptAutoChats") && cj_string(s, "mode") != Some("tasks")
+}
+
 /// `#allowlisted`: stations up that took automatic assignment (never tasks-only rigs).
 fn choose_allowlisted(online : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for i in 0..<online.length() {
-    if present::cj_true(online[i], "acceptAutoChats") && cj_string(online[i], "mode") != Some("tasks") {
+    if choose_accepts_auto(online[i]) {
       out.push(online[i])
     }
   }

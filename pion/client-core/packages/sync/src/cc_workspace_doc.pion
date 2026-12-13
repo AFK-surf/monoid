@@ -16,7 +16,7 @@ import "store"
 
 /// A workspace's record as read last: its text (none kept: none), what it parses to (none where it is not JSON), the
 /// database and the `workspace` table's generation it was read at, its revision (one more each time it parses anew)
-/// and the indexes built on first use for members, station names and project confirmations.
+/// and the indexes built on first use for members, station names, station ids and project confirmations.
 struct KeptWorkspace {
   text : Option[String]
   doc : Option[base_codec::Json]
@@ -26,6 +26,7 @@ struct KeptWorkspace {
   mut members : Option[views::Members]
   mut display_names : Option[Map[String, String]]
   mut project_roster : Option[form::OrderedMap[Bool]]
+  mut station_ids : Option[Map[String, Bool]]
 }
 
 /// `ws`'s kept record parsed: `Ok(None)` where none is kept or it is not JSON, `Err` where it could not be read (never
@@ -66,7 +67,7 @@ fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : S
     _ => ()
   }
   self.workspace_parses += 1L
-  let k = KeptWorkspace::{ text, doc: workspace_doc_of(text), db_id: db.id, gen, rev: self.workspace_parses, members: None, display_names: None, project_roster: None }
+  let k = KeptWorkspace::{ text, doc: workspace_doc_of(text), db_id: db.id, gen, rev: self.workspace_parses, members: None, display_names: None, project_roster: None, station_ids: None }
   self.workspace_docs.set(ws, k)
   sql::SqlResult::Ok(k)
 }
@@ -88,6 +89,25 @@ fn KeptWorkspace::display_name(self : KeptWorkspace, ws : String, sid : String) 
   }
   self.display_names = Some(names)
   names.get(sid).unwrap_or(sid)
+}
+
+/// The first row's joined flag, absent for an unlisted id. Callers check access before every lookup.
+fn KeptWorkspace::station_joined(self : KeptWorkspace, id : String) -> Option[Bool] {
+  match self.station_ids {
+    Some(ids) => ids.get(id)
+    None => {
+      let doc = match self.doc { Some(d) => d; None => return None }
+      let ids : Map[String, Bool] = Map::new()
+      for row in present::cj_arr(doc, "stations") {
+        match cj_string(row, "id") {
+          Some(key) if !ids.contains(key) => ids.set(key, present::cj_true(row, "joined"))
+          _ => ()
+        }
+      }
+      self.station_ids = Some(ids)
+      ids.get(id)
+    }
+  }
 }
 
 /// `ws`'s members found by e-mail (`views::Members`), made once of its record as read and kept with it; none where
