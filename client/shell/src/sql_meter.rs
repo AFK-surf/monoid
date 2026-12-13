@@ -252,6 +252,8 @@ pub(crate) struct Cost {
     pub(crate) sorts: u64,
     pub(crate) autoindex: u64,
     pub(crate) misses: u64,
+    pub(crate) dirty_pages: u64,
+    pub(crate) commits: u64,
     pub(crate) us: u64,
 }
 
@@ -266,6 +268,8 @@ struct Entry {
     sorts: u64,
     autoindex: u64,
     misses: u64,
+    dirty_pages: u64,
+    commits: u64,
     us: u64,
     us_max: u64,
     preempted: u64,
@@ -281,6 +285,8 @@ impl Entry {
         self.sorts += cost.sorts;
         self.autoindex += cost.autoindex;
         self.misses += cost.misses;
+        self.dirty_pages += cost.dirty_pages;
+        self.commits += cost.commits;
         self.us += cost.us;
         self.us_max = self.us_max.max(cost.us);
         self.preempted += u64::from(preempted);
@@ -297,6 +303,8 @@ impl Entry {
         self.sorts += e.sorts;
         self.autoindex += e.autoindex;
         self.misses += e.misses;
+        self.dirty_pages += e.dirty_pages;
+        self.commits += e.commits;
         self.us += e.us;
         self.us_max = self.us_max.max(e.us_max);
         self.preempted += e.preempted;
@@ -308,7 +316,9 @@ impl Entry {
     fn json(&self, named: bool) -> Value {
         let mut v = json!({
             "calls": self.calls, "steps": self.steps, "stepsMax": self.steps_max, "fullscan": self.fullscan,
-            "sorts": self.sorts, "autoindex": self.autoindex, "misses": self.misses, "us": self.us, "usMax": self.us_max,
+            "sorts": self.sorts, "autoindex": self.autoindex, "misses": self.misses,
+            "dirty_pages": self.dirty_pages, "cache_write": self.dirty_pages, "commits": self.commits,
+            "us": self.us, "usMax": self.us_max,
             "preempted": self.preempted, "hist": self.hist.to_vec(),
         });
         if named {
@@ -347,11 +357,22 @@ pub(crate) struct ConnMeter {
     other: Entry,
     ring: Vec<Recent>,
     next: usize,
+    dirty_pages: u64,
+    commits: u64,
 }
 
 impl Default for ConnMeter {
     fn default() -> ConnMeter {
-        ConnMeter { generation: 0, entries: Vec::new(), by_hash: QuickMap::default(), other: Entry::default(), ring: vec![NO_RECENT; RECENT_MOST], next: 0 }
+        ConnMeter {
+            generation: 0,
+            entries: Vec::new(),
+            by_hash: QuickMap::default(),
+            other: Entry::default(),
+            ring: vec![NO_RECENT; RECENT_MOST],
+            next: 0,
+            dirty_pages: 0,
+            commits: 0,
+        }
     }
 }
 
@@ -388,6 +409,8 @@ impl ConnMeter {
     pub(crate) fn count(&mut self, print: &Print, slot: MeterSlot, cost: &Cost, preempted: bool, ended: Instant) -> MeterSlot {
         TOTAL_CALLS.fetch_add(1, Ordering::Relaxed);
         TOTAL_US.fetch_add(cost.us, Ordering::Relaxed);
+        self.dirty_pages += cost.dirty_pages;
+        self.commits += cost.commits;
         let slot = if slot.generation == self.generation { slot } else { self.entry(print) };
         match self.entries.get_mut(slot.index as usize) {
             Some(e) => e.add(cost, preempted),
@@ -396,6 +419,12 @@ impl ConnMeter {
         self.ring[self.next] = Recent { ended: Some(ended), entry: slot.index, own: None, steps: cost.steps, us: cost.us };
         self.next = (self.next + 1) % RECENT_MOST;
         slot
+    }
+
+    /// Physical writes and commits observed outside a fingerprinted statement (such as `sql.end` or connection close).
+    pub(crate) fn record_writes(&mut self, dirty_pages: u64, commits: u64) {
+        self.dirty_pages += dirty_pages;
+        self.commits += commits;
     }
 
     /// Its sums into `into` (by fingerprint) and `other`; `take` empties the table and the last statements and begins a
@@ -407,12 +436,16 @@ impl ConnMeter {
             }
         }
         into.other.merge(&self.other);
+        into.dirty_pages += self.dirty_pages;
+        into.commits += self.commits;
         if take {
             self.entries.clear();
             self.by_hash.clear();
             self.other = Entry::default();
             self.ring.fill(NO_RECENT);
             self.next = 0;
+            self.dirty_pages = 0;
+            self.commits = 0;
             self.generation = self.generation.wrapping_add(1);
         }
     }
@@ -467,6 +500,8 @@ impl ConnMeter {
 pub(crate) struct Sums {
     by: QuickMap<u64, Entry>,
     other: Entry,
+    dirty_pages: u64,
+    commits: u64,
 }
 
 impl Sums {
@@ -493,13 +528,21 @@ impl Sums {
             self.add(e);
         }
         self.other.merge(&other.other);
+        self.dirty_pages += other.dirty_pages;
+        self.commits += other.commits;
     }
 
     /// The sums, the most steps first, those with no call left out.
     pub(crate) fn json(&self) -> Value {
         let mut list: Vec<&Entry> = self.by.values().filter(|e| e.calls > 0).collect();
         list.sort_by(|a, b| b.steps.cmp(&a.steps).then(a.hash.cmp(&b.hash)));
-        json!({ "entries": list.iter().map(|e| e.json(true)).collect::<Vec<_>>(), "other": self.other.json(false) })
+        json!({
+            "entries": list.iter().map(|e| e.json(true)).collect::<Vec<_>>(),
+            "other": self.other.json(false),
+            "dirty_pages": self.dirty_pages,
+            "cache_write": self.dirty_pages,
+            "commits": self.commits,
+        })
     }
 }
 
