@@ -250,12 +250,18 @@ pub fn column_sets_off(chat : String, over? : Double, resize? : Bool) -> Unit {
 // kept across runs: the order the next one said is told in
 // moved to 00_init_order.pion: columns_set_off_next
 
+/// A separate window and a side pane both lay out their own chat even if the same chat is parked in the main pane.
+pub let standalone_chat_lent : view::Lent[Int] = view::Lent::new()
+
+fn in_main_column(n : view::View) -> Bool {
+  !in_side_pane(n) && n.lent(standalone_chat_lent) is None
+}
+
 ///|
 /// `f` done as any chat's column sets off on the page's way (column_sets_off), till node `n` goes: what a row's room over
 /// it, worked out of the width the column is laid out at, says then (its height's change made on its list's way).
 pub fn column_set_off_each(n : view::View, f : () -> Unit) -> Unit {
-  // (a side chat's (in_side_pane): its column never the page's that sets off)
-  guard !in_side_pane(n) else { return }
+  guard in_main_column(n) else { return }
   let k = columns_set_off_next.v
   columns_set_off_next.v = k + 1
   columns_set_off_each.set(k, f)
@@ -276,10 +282,10 @@ pub fn column_set_off_count() -> Int {
 
 ///|
 /// What chat `chat`'s list in node `n` does as its column sets off on the page's way (column_sets_off), till `n` goes;
-/// never a side chat's list (in_side_pane), which would take the main pane's place for the same chat and, let go of,
+/// never a side or standalone chat's list, which would take the main pane's place for the same chat and, let go of,
 /// leave it none.
 pub fn column_set_off_by(chat : String, n : view::View, f : () -> Unit) -> Unit {
-  guard !in_side_pane(n) else { return }
+  guard in_main_column(n) else { return }
   columns_set_off.set(chat, f)
   n.owns(fn() { if collections::ordered_map_get_mapkey(columns_set_off, chat) is Some(g) && physical_equal(g, f) { columns_set_off.remove(chat) } })
   |> ignore
@@ -295,10 +301,19 @@ pub fn column_set_off_by(chat : String, n : view::View, f : () -> Unit) -> Unit 
 /// side pane: in_side_pane) is none of the main pane's column, the same chat shown there or not: none.
 pub fn column_laid(chat : String, n : view::View) -> ColumnLaid {
   match collections::ordered_map_get_mapkey(columns_laid, chat) {
-    Some(f) if !in_side_pane(n) => f(n)
+    Some(f) if in_main_column(n) => f(n)
     _ => ColumnLaid::{ by: 0.0, across: 0.0, laid: 0.0, toward: 0.0, toward_by: 0.0 }
   }
 }
+
+/// The narrow stack can park a page twice, first under another page and then off the stack.
+/// The outer page counts departures even when the inner page is already at rest.
+pub struct CoveredPark {
+  pub left_gen : signals::Ref[Int]
+  pub on_active_stack : () -> Bool
+}
+
+pub let covered_park_lent : view::Lent[CoveredPark] = view::Lent::new()
 
 ///|
 /// Whether node `n` is made in a side chat's pane (its tab beside the chat or its sheet, sent or not: sfpages'
@@ -352,7 +367,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
       Option::None => 0.0
     }
   }
-  v.grow(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail") |> ignore
+  v.grow(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail") |> ignore
   // (a chat's made as nodes inside, as what the page is: a new chat its own, a chat once it has become one in place,
   // Nav::become, its nodes, at once, the one in the other's place)
   // (which chat the page is, by its station and session, "" while a new chat; as it was once its entry is gone)
@@ -374,7 +389,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
     }
     if held.v && was.v != "" { "\u{3}" + was.v } else { was.v }
   }, fn(col, chat) {
-    col.grow(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail") |> ignore
+    col.grow(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/pages.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/pages.pion@stillfail") |> ignore
     let made = if chat == "" { None } else { signals::untracked(fn() { app.nav.page_of(serial) }) }
     match made {
       Some((Chat(r), _)) if chat.starts_with("\u{3}") => {
@@ -504,14 +519,14 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
                   bound.v = true
                   n
                   .margin(.By(fn() { (0.0, 0.0, -by(n).by, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
-                  .offset(.By(fn() { (-by(n).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
+                  .offset_snapped(.By(fn() { (-by(n).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
                   |> ignore
                 }
               })
             }
             None => ()
           }
-        }, fn() { drawn(serial) }, on_stack)
+        }, fn() { drawn(serial) && (shell.v.notice_sheet_chat)() is None }, on_stack)
       }
       // (a new chat: nothing here, its own nodes over it, below)
       // (a new chat: nothing here, its own nodes over it, below)
@@ -992,8 +1007,13 @@ fn page_entry_seen(serial : Int, source : Source, page : Page) -> Unit {
 
 ///|
 pub fn page_source_for_chat(fallback : Source, r : ChatRef) -> Source {
+  active_chat_source(r).unwrap_or(fallback)
+}
+
+///|
+fn active_chat_source(r : ChatRef) -> Option[Source] {
   let mut latest = -1
-  let mut result = fallback
+  let mut result : Option[Source] = None
   { let it = collections::ordered_map_iter_lazy(page_sources); while true { match (it.next)() { Some((serial, sources)) => {
     // (an entry put by on the stack's kept left reads nothing while it rests: none of its sources the chat's, so that
     // what reads a chat through its page's source (linger_tick, each frame) holds none of it meanwhile)
@@ -1004,7 +1024,7 @@ pub fn page_source_for_chat(fallback : Source, r : ChatRef) -> Source {
       match current.page {
         Some(.Chat(chat)) if current.active && chat.station == r.station && chat.session == r.session && current.seen > latest && signals::untracked(fn() { (current.source.topic_alive)() }) => {
           latest = current.seen
-          result = current.source
+          result = Some(current.source)
         }
         _ => ()
       }
@@ -1163,7 +1183,7 @@ pub fn terminal_with_chat(id : String, chat : String) -> String {
 ///|
 /// What page `p` is, by its kind alone: a name out of a fixed set written here, never a chat's, station's, session's,
 /// file's, job's or person's id, name, title or path, nor anything typed. What the window thread's hang reports sent
-/// to PostHog say of the page shown (shown_kind, mbui's journal_shows) and the device's performance record says too.
+/// say of the page shown (shown_kind, mbui's journal_shows) and the device's performance record says too.
 /// Each is a constructor's literal; a place, data, only as one of `bar_places` (else `other`); a page of the settings
 /// as its route's constructor alone (setting_kind). sfapp's shown_wbtest holds every name a screen comes to.
 pub fn page_kind(p : Page) -> String {
@@ -1788,6 +1808,7 @@ pub fn reset() -> Unit {
   open_titled.v = ""
   shown_days.clear()
   held_from.clear()
+  acted_here.clear()
   // the core's downloads being taken and kept (downloads.mbt)
   downloads_reset()
   // the drafts as the core keeps them (compose.mbt)

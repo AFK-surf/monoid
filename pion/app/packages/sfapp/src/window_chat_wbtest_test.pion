@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "sffixture"
 import "signals"
 
 // A chat in a window of its own (sfbase's window_chat.pion): one live view of each chat at a time, the first window's
@@ -232,7 +233,14 @@ test "大屏: the chat's window opened under one account shows nothing of it onc
   t.run_for(ui::move_most_ms)
   if cw_finds(t, wid, "做完了：") { panic("the old account's chat still shown") }
   if !cw_finds(t, wid, sf::t("web-pages.chatWindow.denied")) { panic("not said: \{cw_listed(cw_words(t, wid))}") }
+  if sfbase::chat_window_of(cw_chat.station, cw_chat.session) is Some(_) { panic("found the previous account's window") }
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+  guard sfbase::window_showing(.Chat(cw_chat)) is Some(now) && now != wid else { panic("notification reused the previous account's window") }
+  if t.window_ids_fronted() != [now] { panic("wrong account fronted") }
   cw_press(t, wid, sf::t("common.close")) |> ignore
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 || !cw_finds(t, now, "帮我把聊天页的列表做成虚拟列表") { panic("closing the old window disturbed the new one") }
+  t.close_window_beside(now)
   t.run_for(ui::move_most_ms)
   if t.windows_beside() != [] { panic("its close kept it open") }
 }
@@ -451,5 +459,114 @@ test "大屏 on Windows: standalone chat toolbar keeps full clearance from [移�
       }
     })
     if err.v != "" { panic(err.v) }
+  }
+}
+
+///|
+/// The glass includes the flight's offset and reshape, which the node's layout alone cannot check.
+fn cw_glass(t : ui::Tester) -> (Double, Double, Double, Double) {
+  collections::opt_unwrap(trans_composer_glass_rect(t, 0.0, 300.0))
+}
+
+fn cw_box(t : ui::Tester, id : Int, key : String) -> Unit {
+  t.in_window(id, fn() {
+    let own = collections::opt_unwrap(sfpages::composer_node_box(key))
+    if sfpages::composer_node_shown(t.time()) != Some(own) || cw_glass(t) != own {
+      panic("window \{id}: expected \{key}'s composer at \{ui::rect_text(own)}")
+    }
+  })
+}
+
+test "composer window handoff follows the single-window flight with either window opened first" {
+  for fps in [60.0, 120.0] {
+    let single : Array[(Double, (Double, Double, Double, Double))] = []
+    for mode in ["single", "notice first", "main first"] {
+      new_run()
+      let t = wsw_tester(sffixture::fixture("home"), fps, platform=3)
+      let chat = sfbase::Page::Chat(sfbase::chat_ref("ws1/st1", "s-c2"))
+      let open = fn() {
+        sfbase::open_page(chat)
+        t.run_for(ui::move_most_ms)
+      }
+      if mode == "main first" { open() }
+      let wid = if mode == "single" {
+        0
+      } else {
+        t.set_window_beside_size(1, 560.0, 640.0)
+        tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+        check_chat_spec(t, "chat-notice", 560.0, 640.0)
+      }
+      t.run_for(ui::move_most_ms)
+      if mode != "main first" { open() }
+      cw_box(t, 0, "ws1/st1:s-c2")
+      if wid != 0 { cw_box(t, wid, "ws1/st1:s-c1") }
+      let mut index = 0
+      for page in [sfbase::Page::NewChat, chat] {
+        let at = t.time()
+        sfbase::open_page(page)
+        t.stepped()
+        // sample_frames includes the last presented frame at the event, before the next display tick.
+        let path = t.sample_frames(ui::move_most_ms, step=1000.0 / fps, fn(tt, _) {
+          if wid != 0 { cw_box(tt, wid, "ws1/st1:s-c1") }
+          (tt.time() - at, cw_glass(tt))
+        })
+        let start = path[0].1 .1
+        let end = path[path.length() - 1].1 .1
+        let middle = path[path.length() / 4].1 .1
+        if (end.1 - start.1).abs() < 100.0 || middle == start || middle == end { panic("missing composer flight") }
+        for step in path {
+          let sample = step.1
+          let (elapsed, glass) = sample
+          if mode == "single" {
+            single.push(sample)
+          } else {
+            let (dt, expected) = single[index]
+            if (elapsed - dt).abs() > 0.00001 || glass != expected {
+              panic("\{mode}, \{fps} fps at \{elapsed} ms: \{ui::rect_text(glass)}, expected \{ui::rect_text(expected)} at \{dt} ms")
+            }
+          }
+          index += 1
+        }
+        cw_box(t, 0, if page == .NewChat { "new:ws1" } else { "ws1/st1:s-c2" })
+      }
+      if mode == "main first" {
+        if !cw_press(t, wid, sf::t("web-pages.window.backToMain")) { panic("no dock") }
+        t.run_for(ui::move_most_ms)
+        if t.windows_beside() != [] { panic("still open") }
+        cw_box(t, 0, "ws1/st1:s-c1")
+      }
+    }
+  }
+}
+
+test "composer window handoff forgets closed notices and a new run reusing the same window ids" {
+  for settings in [false, true] {
+    new_run()
+    let t = wsw_tester(sffixture::fixture("home"), 60.0, platform=3)
+    if settings {
+      sfbase::open_page(.Settings)
+      t.run_for(ui::move_most_ms)
+    }
+    let before = sfpages::composer_node_shown(t.time())
+    if settings && before != None { panic("unexpected composer in Settings") }
+    let sessions = if settings { ["s-c2", "s-c1"] } else { ["s-c1", "s-c2"] }
+    for i, session in sessions {
+      t.set_window_beside_size(i + 1, 560.0, 640.0)
+      tap_chat_notice(t, "/o/ws1/st1/" + session + "\n3")
+      let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+      t.run_for(ui::move_most_ms)
+      if wid != i + 1 { panic("expected the same ids on a fresh run") }
+      cw_box(t, wid, "ws1/st1:" + session)
+      if sfpages::composer_node_shown(t.time()) != before { panic("notice changed the main composer") }
+      t.close_window_beside(wid)
+      t.run_for(ui::move_most_ms)
+      if t.windows_beside() != [] || sfpages::composer_node_shown(t.time()) != before { panic("stale composer") }
+    }
+    sfbase::open_page(.NewChat)
+    t.stepped()
+    t.frame()
+    let first = cw_glass(t)
+    t.run_for(ui::move_most_ms)
+    if first != cw_glass(t) { panic("new chat flew from a closed window") }
   }
 }

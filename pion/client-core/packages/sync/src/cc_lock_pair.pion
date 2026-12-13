@@ -285,6 +285,10 @@ pub fn ClientCore::take_pair_touched(self : ClientCore) -> (Bool, Bool) {
 fn ClientCore::pair_told(self : ClientCore, prompts : Bool, lock : Bool) -> Unit {
   if prompts {
     self.pair.touched_prompts = true
+    if self.inbox_feature_enabled() {
+      self.device_touch("workspaceMarks")
+      self.push_topic_changes("workspaceMarks")
+    }
   }
   if lock {
     self.pair.touched_lock = true

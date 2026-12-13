@@ -13,7 +13,7 @@
 //   node scripts/pion-base-sse.ts [--check]
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { SseParser } from "../client/core-ts/src/sse.ts";
+import { SseParser } from "../shared/sse.ts";
 
 const FROM = "client/core-ts/src/sse.ts";
 const out = fileURLToPath(new URL("../pion/base/packages/wire/src/sse_made_test.pion", import.meta.url));

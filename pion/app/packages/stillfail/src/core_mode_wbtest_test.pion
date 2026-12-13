@@ -48,7 +48,7 @@ fn fallback_errors(sent : Array[String]) -> Array[(String, String)] {
 }
 
 ///|
-test "a fallback told once: the host's reports and Cloud Trace's client.error, then seen; nothing more after" {
+test "a fallback told once: Cloud Trace's client.error, then seen; nothing more after" {
   let sent : Array[String] = []
   let _ = core::serve(fn(json) { sent.push(json) })
   let why = "{\"reason\":\"crash\",\"build\":\"0.1.14400\"}"
@@ -63,13 +63,13 @@ test "a fallback told once: the host's reports and Cloud Trace's client.error, t
   if errors != [("core_pion_fallback", why)] {
     panic("one client.error with the fallback's JSON, got: " + sent.join(" | "))
   }
-  if !s.told.contains(("core_pion_fallback", why)) || !s.told.contains(("core_mode_notice_seen", "")) {
-    panic("the host's reports told and the notice seen")
+  if !s.told.contains(("core_mode_notice_seen", "")) {
+    panic("the notice seen")
   }
 }
 
 ///|
-test "a fallback where the person turned error reports off: the host told, seen, nothing to Cloud Trace" {
+test "a fallback where the person turned error reports off: marked seen without a Cloud Trace error" {
   let sent : Array[String] = []
   let _ = core::serve(fn(json) { sent.push(json) })
   let s = FakeSwitch::{ bits: 16, fallback: "{\"reason\":\"hang\"}", told: [] }

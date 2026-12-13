@@ -66,7 +66,7 @@ function outsideCloud() {
     if (!rel.startsWith("cloud/")) outside.add(rel);
     if (!/\.m?[jt]sx?$/.test(f)) return;
     const src = readFileSync(f, "utf8");
-    const re = /(?:import|export)\s[^"']*?from\s*["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|import\s+["']([^"']+)["']|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url/g;
+    const re = /(?:import|export)\s[^"']*?from\s*["']([^"']+)["']|(?:import|untyped)\s*\(\s*["']([^"']+)["']\s*\)|import\s+["']([^"']+)["']|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url/g;
     for (const m of src.matchAll(re)) {
       const next = resolveFrom(f, (m[1] ?? m[2] ?? m[3] ?? m[4])!);
       if (next) walk(next);
@@ -81,6 +81,8 @@ function outsideCloud() {
 test("every file the cloud's code and tests import from outside cloud/ is in cloud_inputs", () => {
   const out = outsideCloud();
   assert.ok(out.includes("shared/release-keys.ts"), `the walk reaches shared/release-keys.ts: ${out}`);
+  // admin-scale loads the same projections as the console through its untyped import helper.
+  for (const f of ["web/src/admin/views/admin.ts", "web/src/admin/pages.ts", "client/format.ts"]) assert.ok(out.includes(f), f);
   const missing = out.filter((f) => !covered(f));
   assert.deepEqual(missing, [], "add these to cloud_inputs in scripts/check.sh");
 });
@@ -126,10 +128,9 @@ test("a change to one file outside cloud/ that the tests read changes their mark
 });
 
 test("a change to the Pion rules' Wasm build alone selects the cloud's tests and changes their key", () => {
-  // shared/rules-runtime.ts loads it by a path in PION_RULES_AT, which no import names: the walk above cannot see it.
-  assert.match(readFileSync(join(root, "shared/rules-runtime.ts"), "utf8"), /"\.\.\/pion\/rules\/js\/rules-wasm\.mjs"/);
+  const imports = outsideCloud();
   for (const f of ["pion/rules/js/rules.wasm", "pion/rules/js/rules-wasm.mjs", "pion/rules/js/pion_wasm_rt.mjs"]) {
-    assert.ok(existsSync(join(root, f)), f);
+    assert.ok(imports.includes(f), f);
     assert.equal(selects(f), true, `${f} selects the cloud's tests`);
   }
   assert.equal(selects("pion/rules/packages/lock/src/a.pion"), false, "the rules' sources reach the cloud only as the build");
@@ -140,11 +141,56 @@ test("a change deleting a listed directory whole still selects the cloud's tests
   // The tree after such a change has no such directory: in an empty one, none of the listed paths is there.
   const empty = mkdtempSync(join(tmpdir(), "check-parts-empty-"));
   try {
-    for (const f of ["pion/rules/js/rules.wasm", "rules/js/rules.js", "shared/release-keys.ts", "bin/stillfail"]) {
+    for (const f of ["pion/rules/js/rules.wasm", "shared/release-keys.ts", "bin/stillfail"]) {
       assert.equal(selects(f, empty), true, `${f} selects the cloud's tests with its directory gone`);
     }
     assert.equal(selects("bin/stillfail.cmd", empty), false, "a listed file selects only itself and what is under it");
   } finally {
     rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+// Exercise the actual selection, with dependencies and commands recorded instead of launched.
+test("a console input runs the admin tests once in full ts checks, including when the root suite runs", () => {
+  const parts = checking.filter((j) => part(j.body.match(/^      STILLFAIL_CHECK_PART: (.+)$/m)![1]!, "ts"));
+  assert.deepEqual(parts.map((j) => j.name), ["check-linux"]);
+  const start = check.indexOf("if part ts; then");
+  const end = check.indexOf("  # The clients' types", start);
+  assert.ok(start >= 0 && end > start);
+  const selection = `
+    ${check.match(/^part\(\).*$/m)![0]}
+    ${check.match(/^touches\(\).*$/m)![0]}
+    ${check.match(/^touches_but\(\).*$/m)![0]}
+    prep() { case "$1" in root) root=1;; core) core=1;; esac; }
+    step() { echo "$root$core $*"; }
+    wasm_pkg() { :; }
+    remembered() { :; }
+    later() { :; }
+    changed=$1 full=$2 STILLFAIL_CHECK_PART=$3 tests_ran=0 root=0 core=0 ts_cloud='^cloud/'
+    ${check.slice(start, end)}
+    fi`;
+  const dir = mkdtempSync(join(tmpdir(), "admin-check-"));
+  try {
+    const run = (file: string, full = 1, parts = "ts") =>
+      execFileSync("sh", ["-ec", selection, "sh", file, String(full), parts], { cwd: dir, encoding: "utf8" }).trim();
+    const admin = "11 tests: admin after root after core node --test --test-concurrency=1 test/admin-*.test.ts";
+    for (const file of [
+      "web/admin/index.html", "web/src/admin/views/admin.ts", "web/src/login/signin.ts", "web/src/channel.ts",
+      "web/src/ui.tsx", "web/src/styles.css.ts", "web/ui/src/words.ts", "web/ui/package.json", "web/public/_headers",
+      "web/vite.config.ts", "web/build-assets.ts", "web/admin-build.ts", "web/tsconfig.json", "pnpm-lock.yaml",
+      "client/base64.ts", "client/i18n/brand.ts", "test/admin-runtime.test.ts",
+    ]) assert.equal(run(file), admin, file);
+    const view = "web/src/admin/store.ts";
+    assert.equal(run(view, 1, ""), admin);
+    assert.equal(run(view, 0), "");
+    assert.equal(run(view, 1, "cloud-tests"), "");
+    for (const file of ["web/AGENTS.md", "web/ui/README.md", "web/src/admin/notes.md", "web/public/privacy.html"]) assert.equal(run(file), "", file);
+    const both = view + "\ntest/admin-views.test.ts";
+    assert.equal(run(both), admin, "root suite deferred without wasm");
+    mkdirSync(join(dir, "web/src/core/iroh-pkg"), { recursive: true });
+    writeFileSync(join(dir, "web/src/core/iroh-pkg/built.js"), "");
+    assert.equal(run(both), "11 tests after root after core pnpm test");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

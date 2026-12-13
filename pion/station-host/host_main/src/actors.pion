@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -17,8 +18,8 @@ struct Actors {
 }
 
 fn colab_profiles_from_disk(data : String) -> Result[base_codec::Json, String] {
-  match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(cfg) => Ok(base_codec::json_get(cfg, "profiles").unwrap_or(base_codec::json_arr([])))
       Err(e) => Err("invalid config.json: " + e)
     }
@@ -53,7 +54,7 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
       match host_mesh::run_mesh_actor(w,cfg,mesh,ready) { Err(e) => host_upkeep::station_log_error(w, "mesh", "mesh actor failed", [("error", base_codec::json_str(e))]); Ok(_) => () }
     })
     let started = if ready.recv() != Some(true) { Err("cannot start mesh actor") } else {
-      let upkeep = host_upkeep::UpkeepConfig::{data:data,database:path,routes:None,patrol:None}
+      let upkeep = host_upkeep::UpkeepConfig::{data:data,database:path,routes:None}
       match host_upkeep::UpkeepHandle::start(w,s,upkeep) {
         Err(e) => Err(e)
         Ok(h) => {

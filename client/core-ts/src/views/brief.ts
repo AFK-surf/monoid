@@ -233,7 +233,7 @@ export function card(agent: J, live: J, stations?: ReadonlyMap<string, string>):
   const n = (k: string): number => (typeof get(u, k) === "number" ? u[k] : 0);
   if (n("modelCalls") > 0) {
     const { contextPercent, cost } = usageOf(u);
-    out.cost = cost;
+    out.cost = cost !== null && n("unpricedCalls") >= n("modelCalls") ? "—" : cost;
     out.tokens = t("core-views.agent.tokens", { input: format.compactNumber(n("inputTokens")), output: format.compactNumber(n("outputTokens")) });
     if (n("inputTokens") > 0) {
       const percent = format.round((n("cachedTokens") / n("inputTokens")) * 100);

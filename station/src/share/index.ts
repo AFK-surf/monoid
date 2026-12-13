@@ -78,10 +78,10 @@ import { profileFetch } from "../ops/agent-env.ts";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
-import { allowedIn } from "../sessions/config.ts";
+import { allowedIn, samePoolCopy, sameWorkspaceSet } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
-import { CodedRefusal, type NoticeCode, code } from "../ops/notice-code.ts";
-import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
+import { CodedRefusal, type NoticeCode, code, unitsCut } from "../ops/notice-code.ts";
+import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
 import { POOL_LOGINS_FILE, type PoolLoginDeps, PoolLogins } from "./pool-login.ts";
 import { verifyMembership } from "../mesh/credential.ts";
@@ -150,9 +150,8 @@ export type ShareRole = "host" | "user";
 /// before, which refuses it).
 /// `allowAuto`: who may use it follows the workspace's whitelist, `allow` then the stations that makes now.
 /// `origin`: `pool` for a copy an account pool of another workspace lends (share/pool.ts), with that pool's workspace
-/// (`hostWorkspace`) and name (`poolName`): its host is no station of the viewer's workspace, and nothing of it is
-/// edited here.
-export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true; origin?: "pool"; hostWorkspace?: string; poolName?: string };
+/// (`hostWorkspace`) and name (`poolName`). `poolSettings` lets eligible managers edit the copy's local run settings.
+export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true; origin?: "pool"; hostWorkspace?: string; poolName?: string; poolSettings?: true; poolContextMax?: number; poolSessionMax?: number };
 export type ShareKind = "profile" | "skill";
 
 export type SharingDeps = {
@@ -196,8 +195,8 @@ export type SharingDeps = {
   profileChanged?: (id: string, reset: boolean) => Promise<void>;
   /// A borrower redeemed a reset: read the host's allowance and wake its waiting sessions.
   quotaReset?: (id: string) => Promise<void>;
-  /// A profile of this station's moved to another and gone from here: its sessions go on on another (hub `profileGone`).
-  profileGone?: (id: string) => Promise<void>;
+  /// A profile of this station's moved to another or withdrawn from here: its sessions retire (hub `profileGone`).
+  profileGone?: (id: string, workspaces?: readonly string[]) => Promise<void>;
   /// Whether a request naming `station` comes back to this station (mesh/bus.ts `cameHere`: a station retired into this
   /// one, `formerly`): it is neither told nor asked anything, as this station would answer itself.
   itself?: (station: string) => boolean;
@@ -289,7 +288,8 @@ const readsModelPolicy = (msg: Json): boolean => Array.isArray(msg?.caps) && msg
 const allowlistProfile = (p: Json): boolean => p?.modelPolicy === "allowlist";
 
 /// A borrower must use the current selection, even before share.changed reaches it.
-const policyFingerprint = (p: Json): string => allowlistProfile(p) ? hashOf(p.allowedModels ?? []) : "";
+const policyFingerprint = (p: Json): string =>
+  allowlistProfile(p) ? hashOf(p.share?.origin === "pool" && Array.isArray(p.upstreamAllowedModels) ? p.upstreamAllowedModels : (p.allowedModels ?? [])) : "";
 
 function profileForBorrower(p: Json, compatible: boolean): Json {
   if (compatible || !allowlistProfile(p)) return portable(p);
@@ -522,6 +522,12 @@ export function whyNotShared(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
   // Nor a model server this station starts itself (agents/model-servers.ts): it runs on this machine, for its sessions.
   if (p?.access?.kind === "api-provider" && typeof p.access.provider === "string" && findSource(p.access.provider)?.served === true) return { text: "a model server this station runs serves this station's sessions alone", code: code("station.refused.share.servedStays") };
   return null;
+}
+
+export async function writeMarCodexAccess(home: string, access: string) {
+  if (!access || /[\r\n\0]/.test(access)) throw new Error("Invalid Codex execution grant");
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await writePrivateSoon(join(home, "mar-codex.token"), access);
 }
 
 export class Sharing {
@@ -1734,7 +1740,7 @@ export class Sharing {
       const local = at >= 0 ? String(list[at].id) : fresh;
       const home = at >= 0 && typeof list[at].home === "string" ? list[at].home : `homes/${fresh}`;
       const made: Json = { ...portable(given), id: local, home, share: { id, borrowed: true, host: had.host } };
-      // Lent by an account pool of another workspace: said so (read-only here), serving the workspace it lends to
+      // Lent by an account pool of another workspace: said so, serving the workspaces it lends to
       // alone, with no environment of its host's.
       if (had.pool === true) {
         made.share.origin = "pool";
@@ -1756,7 +1762,19 @@ export class Sharing {
       if (typeof got.email === "string") made.share.email = got.email;
       // The workspaces it may serve here (none said: a host of before, as before).
       if (Array.isArray(got.workspaces)) made.share.workspaces = got.workspaces.filter((w: unknown) => typeof w === "string");
-      if (had.pool === true) made.share.workspaces = poolAses(had);
+      if (had.pool === true) {
+        made.share.workspaces = poolAses(had);
+        const prev = list[at];
+        if (
+          got.policyUpgrade !== true &&
+          isObject(given.access) &&
+          given.access.kind === "subscription" &&
+          samePoolCopy(prev, made) &&
+          isObject(prev.share.poolLocal)
+        ) {
+          made.share.poolLocal = structuredClone(prev.share.poolLocal);
+        }
+      }
       if (!isObject(made.env)) made.env = {};
       if (at >= 0) list[at] = made;
       else list.push(made);
@@ -1781,6 +1799,24 @@ export class Sharing {
     had.hash = String(got.hash ?? "");
   }
 
+  /// Wait for sessions and shared driver hosts (e.g. Codex app-server) using withdrawn profiles to retire, bounded
+  /// so a wedged runtime cannot stall a mesh `share.changed { gone: true }` RPC forever.
+  private async retireProfiles(ids: string[], workspaces?: readonly string[]): Promise<void> {
+    if (!this.deps.profileGone || ids.length === 0) return;
+    let stop: () => void = () => {};
+    const done = Promise.all(ids.map((pid) =>
+      this.deps.profileGone!(pid, workspaces).catch((error) => log.warn("share", "retiring sessions off a withdrawn profile failed", { profile: pid, error: (error as Error).message })),
+    ));
+    const bounded = new Promise<boolean>((resolve) => {
+      stop = this.time.after(10_000, () => resolve(false)); // timer: a deadline for retiring sessions on a withdrawn profile
+    });
+    const inTime = await Promise.race([done.then(() => true), bounded]);
+    stop();
+    if (!inTime) {
+      log.warn("share", "retiring sessions off a withdrawn profile timed out; continuing", { profiles: ids, ...(workspaces ? { workspaces: [...workspaces] } : {}) });
+    }
+  }
+
   /// A copy taken away (already gone from the state): its profile, or its skill's link and files.
   private async drop(id: string, had: Borrowed) {
     // (what is lent of it from now on is let go of as it comes: `poolStands`)
@@ -1793,10 +1829,17 @@ export class Sharing {
       for (const [session, held] of [...this.borrowedHeldSlots.entries()]) {
         if (held.shareId === id) this.releaseBorrowedSlot(session);
       }
+      const removedIds: string[] = [];
       // (a pool's copy: taken away on disk before it is said taken away)
       await (had.pool === true ? this.updateOwnConfigDurable.bind(this) : this.updateOwnConfig.bind(this))((raw) => {
-        raw.profiles = (Array.isArray(raw.profiles) ? raw.profiles : []).filter((p: Json) => !(isObject(p?.share) && p.share.id === id && p.share.borrowed === true && (had.pool !== true || p.share.origin === "pool")));
+        const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+        raw.profiles = list.filter((p: Json) => {
+          const match = isObject(p?.share) && p.share.id === id && p.share.borrowed === true && (had.pool !== true || p.share.origin === "pool");
+          if (match && typeof p.id === "string" && !removedIds.includes(p.id)) removedIds.push(p.id);
+          return !match;
+        });
       });
+      await this.retireProfiles(removedIds);
       return;
     }
     this.stopWatch(`borrowed:${id}`);
@@ -1818,10 +1861,22 @@ export class Sharing {
   /// An account pool's copy here serving workspaces `ases` of this station's alone, kept so at once (config.json), not
   /// when it is next fetched.
   private async narrowPoolCopy(id: string, ases: string[]): Promise<void> {
+    const affectedIds: string[] = [];
+    const removedSet = new Set<string>();
     await this.updateOwnConfigDurable((raw) => {
-      raw.profiles = (Array.isArray(raw.profiles) ? raw.profiles : []).map((p: Json) =>
-        isObject(p?.share) && p.share.id === id && p.share.origin === "pool" ? { ...p, share: { ...p.share, workspaces: [...ases] } } : p);
+      raw.profiles = (Array.isArray(raw.profiles) ? raw.profiles : []).map((p: Json) => {
+        if (!isObject(p?.share) || p.share.id !== id || p.share.origin !== "pool") return p;
+        if (typeof p.id === "string" && !affectedIds.includes(p.id)) affectedIds.push(p.id);
+        const prevWs = Array.isArray(p.share.workspaces) ? p.share.workspaces.filter((w: unknown): w is string => typeof w === "string") : [];
+        for (const w of prevWs) if (!ases.includes(w)) removedSet.add(w);
+        const nextShare = { ...p.share, workspaces: [...ases] };
+        if (!sameWorkspaceSet(p.share.workspaces, ases)) delete nextShare.poolLocal;
+        return { ...p, share: nextShare };
+      });
     });
+    if (affectedIds.length > 0 && removedSet.size > 0) {
+      await this.retireProfiles(affectedIds, [...removedSet]);
+    }
   }
 
   /// What an account pool lent a copy here, let go with it (its lease taken back): the Claude token kept in memory, a
@@ -1832,6 +1887,7 @@ export class Sharing {
     if (!p) return;
     this.lentClaude.delete(String(p.id));
     const home = this.home(p);
+    await rm(join(home, "mar-codex.token"), { force: true }).catch(() => {});
     await rm(join(home, "auth.json"), { force: true }).catch(() => {});
     await rm(agyToken(home), { force: true }).catch(() => {});
   }
@@ -2324,6 +2380,11 @@ export class Sharing {
       // refused till then), or here where none runs.
       const renewed = this.renewOnce(p, "Codex", expiresAt, async () => {
         if (!(await this.deps.codexRenewRunning(p.id))) await this.renewCodex(file, auth);
+        const home = this.home(p);
+        if (await stat(join(home, "mar-codex.token")).catch(() => null)) {
+          const fresh = JSON.parse(await readFile(file, "utf8"));
+          await writeMarCodexAccess(home, fresh.tokens?.access_token);
+        }
       });
       // One that still lasts CODEX_MIN_MS waits for its renewal LEND_BOUND_MS at most, then is lent as it is, the renewal
       // going on behind: the station that asked waits 30 s for the answer (mesh/peer.ts ANSWER_MS), as long as the
@@ -2631,6 +2692,8 @@ export class Sharing {
   needsRemoteSlot(profile: Json): boolean {
     if (profile?.share?.borrowed === true && allowlistProfile(profile)) return true;
     if (!this.borrowedSubscription(profile)) return false;
+    // Only an explicit unsupported reply permits local accounting. A new host epoch clears it.
+    if (this.slotUnsupportedHosts.has(profile.share.host)) return false;
     const shareId = typeof profile?.share?.id === "string" ? profile.share.id : null;
     if (shareId === null) return false;
     const cap = profile.maxConcurrentSessions;
@@ -3081,6 +3144,24 @@ export class Sharing {
     }
   }
 
+  /// A single short-lived Codex execution grant for an admitted session.
+  /// Use the same renewal owner as a lend, even without an app-server.
+  async codexExecution(profile: Json): Promise<{ account?: string; expiresAt: number }> {
+    if (profile.runtime !== "codex" || profile.access?.kind !== "subscription") throw new Error("Codex subscription required");
+    const gen = this.poolGenOf(profile);
+    const home = this.home(profile);
+    const grant = this.borrowedSubscription(profile)
+      ? { expiresAt: await this.lendCodex(profile), tokens: JSON.parse(await readFile(join(home, "auth.json"), "utf8")).tokens }
+      : await this.lendOf(profile);
+    if (!this.poolStands(profile, gen) || typeof grant.tokens?.access_token !== "string" || !(grant.expiresAt > this.time.now())) throw this.notLent(profile);
+    await writeMarCodexAccess(home, grant.tokens.access_token);
+    if (!this.poolStands(profile, gen)) {
+      await rm(join(home, "mar-codex.token"), { force: true });
+      throw this.notLent(profile);
+    }
+    return { account: grant.tokens.account_id, expiresAt: grant.expiresAt };
+  }
+
   /// A borrowed Codex subscription: its home's auth.json written with the host's current tokens (no refresh token, so
   /// Codex never renews it here); when they run out.
   async lendCodex(profile: Json, rejected = false): Promise<number> {
@@ -3100,6 +3181,7 @@ export class Sharing {
       if (ours) {
         this.answeredOrNot(host, e);
       } else {
+        await rm(join(home, "mar-codex.token"), { force: true }).catch(() => {});
         await rm(join(home, "auth.json"), { force: true }).catch(() => {});
         this.askAgain(profile.share.id);
       }
@@ -3121,7 +3203,9 @@ export class Sharing {
     // (a pool's lease taken back while it was asked or written: nothing of it stays)
     if (!this.poolStands(profile, gen)) throw this.notLent(profile);
     await writePrivateSoon(join(home, "auth.json"), JSON.stringify(auth, null, 2));
+    if (await stat(join(home, "mar-codex.token")).catch(() => null)) await writeMarCodexAccess(home, got.tokens.access_token);
     if (!this.poolStands(profile, gen)) {
+      await rm(join(home, "mar-codex.token"), { force: true }).catch(() => {});
       await rm(join(home, "auth.json"), { force: true }).catch(() => {});
       throw this.notLent(profile);
     }
@@ -4434,13 +4518,7 @@ export class Sharing {
     try {
       await this.poolSerial(async () => {
         const stale = given.revision < this.pool.revision;
-        const was = this.pool.role;
-        try {
-          await this.putPoolConfigNow(given);
-        } finally {
-          // (counted as the role is taken, whatever came of the rest: what is kept is what stands)
-          if (was === "pool" && this.pool.role !== "pool") this.poolLeftGen++;
-        }
+        await this.putPoolConfigNow(given);
         if (!stale) login = given.login;
         gen = this.poolLeftGen;
         pool = this.pool.role === "pool";
@@ -4547,6 +4625,10 @@ export class Sharing {
       log.warn("share", "the account pool's config not written; only what it takes away stands", { error: (error as Error).message });
     }
     this.pool = kept ? next : poolMeet(before, next, home, (ws, owner, r) => this.signedRecord(ws, "console", owner, r.at, r.hosts));
+    if (before.role === "pool" && this.pool.role !== "pool") {
+      this.poolLeftGen++;
+      this.poolLogins?.roleLost();
+    }
     if (kept) this.poolHostsChanged(recorded);
     // (no longer paused, no longer a pool, or a config written after one that was not: its workspace's pools asked at
     // once, whatever changed of their records)
@@ -4617,7 +4699,6 @@ export class Sharing {
   /// reads a customer's own accounts.
   async poolState(): Promise<Json> {
     if (this.pool.role === "pool") await this.notePoolLogins();
-    const c = this.deps.cloud.state as Json;
     const state = this.readState();
     const accounts: Json[] = [];
     const zoneSaid = new Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>();
@@ -4629,6 +4710,7 @@ export class Sharing {
         const refusal = this.poolRefusal(p);
         const health = this.deps.poolHealth?.(p.id) ?? { check: null, quota: null };
         const said = poolHealth(health.check, health.quota);
+        const plan = [health.quota?.plan, health.check?.plan].find((v) => typeof v === "string" && v.trim() !== "");
         let email: string | null = null;
         try {
           email = await this.emailOf(p);
@@ -4648,6 +4730,7 @@ export class Sharing {
           health: said,
           check_text: said !== "ok" && isObject(health.check) && typeof health.check.detail === "string" && health.check.detail !== "" ? clipped(health.check.detail, 500) : null,
           quota_summary: quotaSummary(health.quota),
+          ...(plan ? { plan: unitsCut(plan.trim(), 64) } : {}),
           active_targets: [] as SaidTarget[],
         });
         // (the stations it lends to: those named, and those of a whole workspace heard as targets, never "*", within
@@ -4675,20 +4758,44 @@ export class Sharing {
       if (typeof p?.runtime !== "string" || p.runtime === "") continue;
       borrowed.push({ share_id: id, host: had.host, host_workspace: had.hostWorkspace ?? null, runtime: clipped(p.runtime, 32), reachable: !this.unreachable.has(had.host) });
     }
+    const seenRev = new Set<string>();
+    const pendingRevocations: { share_id: string; workspace: string; station: string }[] = [];
+    for (const [shareId, keys] of Object.entries(this.pool.owed)) {
+      for (const key of keys) {
+        const t = targetOf(key);
+        if (t === null) continue;
+        const dedup = `${shareId}\0${t.workspace}\0${t.station}`;
+        if (seenRev.has(dedup)) continue;
+        seenRev.add(dedup);
+        pendingRevocations.push({ share_id: shareId, workspace: t.workspace, station: t.station });
+      }
+    }
+    pendingRevocations.sort((a, b) =>
+      a.share_id < b.share_id ? -1 : a.share_id > b.share_id ? 1 :
+      a.workspace < b.workspace ? -1 : a.workspace > b.workspace ? 1 :
+      a.station < b.station ? -1 : a.station > b.station ? 1 : 0,
+    );
+    const cappedRevocations = pendingRevocations.slice(0, POOL_TARGETS_MOST);
+    const c = this.deps.cloud.state;
+    const workspace = typeof c?.workspace === "string" && c.workspace !== "" && c.removed_at === undefined ? c.workspace : null;
+    const name = workspace && typeof c?.workspace_name === "string" ? c.workspace_name.trim() : "";
     const out = {
       supported: true,
       // (this station borrows from a pool too; a Pion station says false)
       consumer_supported: true,
       // (a lease may name a whole workspace, `station: "*"` with its `scope`: share/pool.ts)
       workspace_targets_supported: true,
+      ...(this.pool.role === "pool" ? { browser_supported: true } : {}),
       revision: this.pool.revision,
       role: this.pool.role,
       station: typeof c?.station === "string" ? c.station : null,
-      workspace: typeof c?.workspace === "string" && c.removed_at === undefined ? c.workspace : null,
+      workspace,
+      ...(name ? { workspace_name: unitsCut(name, 200) } : {}),
       origin: typeof c?.origin === "string" ? c.origin : null,
       accounts: poolCapped(accounts, (a) => (a.active_targets.length > 0 ? 0 : a.lendable ? 1 : 2)),
       trusted_hosts: this.pool.local.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),
       borrowed_leases: poolCapped(borrowed, () => 0),
+      ...(cappedRevocations.length > 0 ? { pending_revocations: cappedRevocations } : {}),
       error: null,
       // (the console's sign-in on this pool station, as pool-login.ts says it: never a credential)
       login: this.poolLogins?.said() ?? null,

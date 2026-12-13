@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { film } from "../../client/core-ts/test/media-bytes.ts";
+import { film } from "./media-bytes.ts";
 import { Admin } from "../src/api/admin.ts";
 import { keepPosters, poster, posterPath } from "../src/drive/posters.ts";
 import { Readers } from "../src/read/pool.ts";

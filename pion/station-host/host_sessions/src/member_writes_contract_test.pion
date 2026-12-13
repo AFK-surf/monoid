@@ -74,5 +74,6 @@ test "contract(member writes): a message and a read mark are answered and told i
   mwc_must(base_codec::json_stringify(mwc_body(back)) == base_codec::json_stringify(answered), "a read mark never goes back")
   let bad = put_read_mark(db, ev, "lin@example.com", "w1", tid, base_codec::json_obj([("n", base_codec::json_str("3"))]), sql_db::int64_to_json(6002L))
   mwc_must(bad.status == 400, "an entry number that is no number refused " + bad.status.to_string())
+  mwc_must(bad.body == "{\"error\":\"invalid entry number\",\"errorCode\":{\"key\":\"station.admin.badN\"}}", "its refusal says its code after the words: " + bad.body)
   db.close()
 }

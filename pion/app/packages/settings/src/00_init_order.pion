@@ -256,6 +256,9 @@ let fixture_open : FixtureOpen = FixtureOpen::{ sheet: "", desk: "" }
 // origin: fixture.mbt:573:1:37:49
 let fx_connect_step : signals::Ref[String] = signals::ref_new("team")
 
+// (the Telegram pairing step's code used: its account paired, the code gone, as the station tells it)
+let fx_telegram_paired : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: fixture.mbt:577:1:43:55
 let fx_progress : signals::Ref[(Double, String, Bool)] = signals::ref_new((10.0, "require", false))
 
@@ -331,6 +334,9 @@ let fx_maple_updating : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:661:1:37:49
 let fx_station_back : signals::Ref[String] = signals::ref_new("")
+
+// origin: fixture.pion fixture_cascade_call: what the made-up core says of deleting an archived chat with its sub-chats
+pub let fixture_cascade : signals::Ref[String] = signals::ref_new("")
 
 // origin: fixture.mbt:665:1:39:51
 let fx_station_override : signals::Ref[Bool] = signals::ref_new(false)
@@ -2701,6 +2707,10 @@ let words_keys : String =
 "web-main.mode.feishu.single.label\u{1e}" +
 "web-main.mode.feishu.threads.description\u{1e}" +
 "web-main.mode.feishu.threads.label\u{1e}" +
+"web-main.mode.telegram.multi.description\u{1e}" +
+"web-main.mode.telegram.multi.label\u{1e}" +
+"web-main.mode.telegram.single.description\u{1e}" +
+"web-main.mode.telegram.single.label\u{1e}" +
 "web-main.owner.none\u{1e}" +
 "web-main.owner.you\u{1e}" +
 "web-main.rail.remote\u{1e}" +
@@ -2975,7 +2985,9 @@ let words_keys : String =
 "web-pages.connect.effects.toSingle.feishu\u{1e}" +
 "web-pages.connect.feishu.name\u{1e}" +
 "web-pages.connect.mentionOff.feishu\u{1e}" +
+"web-pages.connect.mentionOff.telegram\u{1e}" +
 "web-pages.connect.mentionOn.feishu\u{1e}" +
+"web-pages.connect.mentionOn.telegram\u{1e}" +
 "web-pages.connects.about\u{1e}" +
 "web-pages.connects.add\u{1e}" +
 "web-pages.connects.addFirst\u{1e}" +
@@ -3118,11 +3130,15 @@ let words_keys : String =
 "web-pages.experimental.commaLook.description\u{1e}" +
 "web-pages.experimental.commaLook.title\u{1e}" +
 "web-pages.experimental.enabledCount\u{1e}" +
+"web-pages.experimental.inbox.description\u{1e}" +
+"web-pages.experimental.inbox.title\u{1e}" +
 "web-pages.experimental.lead\u{1e}" +
 "web-pages.experimental.plugins.description\u{1e}" +
 "web-pages.experimental.plugins.title\u{1e}" +
 "web-pages.experimental.rateOverlay.description\u{1e}" +
 "web-pages.experimental.rateOverlay.title\u{1e}" +
+"web-pages.experimental.telegram.description\u{1e}" +
+"web-pages.experimental.telegram.title\u{1e}" +
 "web-pages.experimental.title\u{1e}" +
 "web-pages.experimental.winTextPolish.description\u{1e}" +
 "web-pages.experimental.winTextPolish.title\u{1e}" +
@@ -3182,6 +3198,7 @@ let words_keys : String =
 "web-pages.notifications.hidden.wait\u{1e}" +
 "web-pages.notifications.inBadge\u{1e}" +
 "web-pages.notifications.inBell\u{1e}" +
+"web-pages.notifications.inSideFoot\u{1e}" +
 "web-pages.notifications.kinds.billed\u{1e}" +
 "web-pages.notifications.kinds.billedNote\u{1e}" +
 "web-pages.notifications.kinds.done\u{1e}" +
@@ -3220,7 +3237,13 @@ let words_keys : String =
 "web-pages.notifications.ways.badge\u{1e}" +
 "web-pages.notifications.ways.banner\u{1e}" +
 "web-pages.notifications.ways.bell\u{1e}" +
+"web-pages.notifications.ways.sideFoot\u{1e}" +
 "web-pages.notifications.ways.title\u{1e}" +
+"web-pages.notifications.window.note\u{1e}" +
+"web-pages.notifications.window.onTop\u{1e}" +
+"web-pages.notifications.window.open\u{1e}" +
+"web-pages.notifications.window.reuse\u{1e}" +
+"web-pages.notifications.window.title\u{1e}" +
 "web-pages.notifications.workspaces.note\u{1e}" +
 "web-pages.notifications.workspaces.title\u{1e}" +
 "web-pages.passwords.ask.asking\u{1e}" +
@@ -5213,6 +5236,10 @@ let en_packed : String =
 "One shared session\u{1e}" +
 "@-mention it in a group to start a thread; its replies stay in the thread. Each thread has its own session, and later messages there need no @\u{1e}" +
 "Session per thread\u{1e}" +
+"Message the bot directly or @-mention it in a group to start; each chat (or topic) keeps its own session.\u{1e}" +
+"Session per chat\u{1e}" +
+"Every Telegram message goes to one shared session. Suited to an always-on assistant.\u{1e}" +
+"One shared session\u{1e}" +
 "No owner set\u{1e}" +
 "{name} (you)\u{1e}" +
 "Remote\u{1e}" +
@@ -5487,7 +5514,9 @@ let en_packed : String =
 "From now on every message it gets goes to one session; the groups' current sessions get no new messages. Their history is kept.\u{1e}" +
 "Feishu\u{1e}" +
 "Every message in the groups it is in goes to the session.\u{1e}" +
+"Every message the bot receives in Telegram goes into the session.\u{1e}" +
 "Once mentioned, later messages in the same group need no @.\u{1e}" +
+"Once the bot is @-mentioned or replied to, later messages in that group or topic need no @, if Group Privacy is off in @BotFather; every private chat message goes into the session.\u{1e}" +
 "A connect is how people reach {name}, such as a Slack app. Each lives on a station and is bound to a model.\u{1e}" +
 "Add connect\u{1e}" +
 "Add your first connect\u{1e}" +
@@ -5630,11 +5659,15 @@ let en_packed : String =
 "Draw the whole app in Comma's colors, type sizes, corners and solid surfaces. Turn it off to return to still.fail's own look\u{1e}" +
 "Comma look\u{1e}" +
 "{n} on\u{1e}" +
+"Use the 340pt dual-pane attention inbox, graded bell badge counts, and right-pane triage bar on desktop, with long-running jobs in the sidebar footer; use the minimal two-line full-page inbox on mobile. Turn off to restore the original attention panel immediately\u{1e}" +
+"New notifications & attention inbox\u{1e}" +
 "Features still being completed or explored, off by default on this device alone; turn any off to switch right back.\u{1e}" +
 "See and manage the plugins installed in your workspace in Settings › Plugins, and approve plugin install requests in chats\u{1e}" +
 "Workspace plugins\u{1e}" +
 "Show a floating overlay with running agent count and live token throughput on desktop and wide windows; switch freely between Mini, Compact with sparkline, and Expanded list\u{1e}" +
 "Live rate overlay\u{1e}" +
+"Connect to Telegram in Connects › Add, with a bot you create in @BotFather\u{1e}" +
+"Telegram connect\u{1e}" +
 "Experimental features\u{1e}" +
 "Draw text on Windows with 4x unhinted grayscale and polarity-aware gamma (including glass overlays), and default the UI CJK font to Noto Sans SC Variable when unset. Turn off to restore the default immediately\u{1e}" +
 "Enhanced Windows text rendering\u{1e}" +
@@ -5694,6 +5727,7 @@ let en_packed : String =
 "Waiting for you\u{1e}" +
 "Count in the badge\u{1e}" +
 "Light the bell\u{1e}" +
+"Services and background jobs up for over an hour show under Running at the foot of the chats sidebar, where you can see and stop them. They don't light the bell.\u{1e}" +
 "Pay-as-you-go\u{1e}" +
 "Notify workspace admins when subscriptions run out and sessions fall back to pay-as-you-go\u{1e}" +
 "A turn is done\u{1e}" +
@@ -5732,7 +5766,13 @@ let en_packed : String =
 "Badge\u{1e}" +
 "Banners\u{1e}" +
 "Bell\u{1e}" +
+"Sidebar footer\u{1e}" +
 "How you're notified\u{1e}" +
+"Applies to new notification windows only\u{1e}" +
+"Keep notification windows on top by default\u{1e}" +
+"Open chats in a separate window when clicking a notification\u{1e}" +
+"If the chat already has a window, it opens there.\u{1e}" +
+"Notification windows\u{1e}" +
 "Workspaces turned off send no notifications and add nothing to the badge\u{1e}" +
 "Workspaces\u{1e}" +
 "Asking 1Password…\u{1e}" +
@@ -7713,6 +7753,10 @@ let ja_packed : String =
 "全グループで 1 つのセッション\u{1e}" +
 "グループで @メンションするとスレッドが作成され、返信はスレッド内に残ります。スレッドごとにセッションが分かれ、スレッド内の以降のメッセージに @メンションは不要です。\u{1e}" +
 "スレッドごとにセッション\u{1e}" +
+"ボットに直接メッセージを送るか、グループで @ メンションすると開始します。チャット（またはトピック）ごとにセッションが分かれます\u{1e}" +
+"チャットごとにセッション\u{1e}" +
+"すべての Telegram メッセージが 1 つのセッションに入ります。常駐アシスタントに適しています\u{1e}" +
+"1 つの共有セッション\u{1e}" +
 "オーナー未設定\u{1e}" +
 "{name}（あなた）\u{1e}" +
 "リモート\u{1e}" +
@@ -7987,7 +8031,9 @@ let ja_packed : String =
 "今後受信するメッセージはすべて同じセッションに入ります。各グループの既存セッションは新しいメッセージを受信しなくなります。履歴は保持されます。\u{1e}" +
 "Feishu\u{1e}" +
 "参加しているグループ内のすべてのメッセージがセッションに入ります。\u{1e}" +
+"ボットが Telegram で受け取るすべてのメッセージがセッションに入ります。\u{1e}" +
 "一度 @メンションすると、同じグループ内の以降のメッセージには @メンション不要です。\u{1e}" +
+"ボットが @メンションまたは返信されると、同じグループまたはトピック内の以降のメッセージは @ なしで届きます（@BotFather で Group Privacy をオフにしている場合）。ダイレクトメッセージはすべてセッションに入ります。\u{1e}" +
 "接続は Slack アプリなど、ユーザーが {name} にアクセスするための入り口です。各接続はいずれかの station 上で動作し、1 つのモデルに紐づきます。\u{1e}" +
 "接続を追加\u{1e}" +
 "最初の接続を追加\u{1e}" +
@@ -8130,11 +8176,15 @@ let ja_packed : String =
 "アプリ全体を Comma の配色、文字サイズ、角丸、不透明なパネルで表示します。オフにすると still.fail 本来の外観に戻ります\u{1e}" +
 "Comma スタイルの画面\u{1e}" +
 "{n} 件有効\u{1e}" +
+"デスクトップでは 340pt の 2 ペイン受信トレイ、優先度付き通知バッジ、右ペインの処理バーを使い、長時間実行タスクをサイドバー下部に移動します。モバイルではシンプルな 2 行全画面受信トレイを表示します。オフにすると元のパネルにすぐ戻ります\u{1e}" +
+"新しい通知・対応待ち受信トレイ\u{1e}" +
 "開発中または検証段階の新機能です。デフォルトではオフになっており、このデバイスでのみ有効になります。問題が発生した場合はいつでもオフに戻せます。\u{1e}" +
 "「設定 › プラグイン」でワークスペースにインストールしたプラグインを確認・管理し、チャットでプラグインのインストール依頼を承認します\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
 "デスクトップと広い画面のウィンドウ隅に、実行中のエージェント数とリアルタイムのトークン出力速度を表示します。Mini・スパークライン付き・一覧展開を自由に切り替えられます\u{1e}" +
 "リアルタイム速度オーバーレイ\u{1e}" +
+"「コネクト › 追加」で、@BotFather で作成したボットを使って Telegram に接続します\u{1e}" +
+"Telegram コネクト\u{1e}" +
 "実験的機能\u{1e}" +
 "Windows で 4 倍のグレースケール アンチエイリアスと極性に応じたガンマ補正で文字を描画し（ガラスのパネルを含む）、画面の中国語フォントを選んでいない場合は Noto Sans SC 可変フォントを自動で使います。オフにするとすぐにシステムの既定に戻ります\u{1e}" +
 "Windows の文字描画を強化\u{1e}" +
@@ -8194,6 +8244,7 @@ let ja_packed : String =
 "あなたの判断待ち\u{1e}" +
 "バッジにカウント\u{1e}" +
 "ベルを点灯\u{1e}" +
+"1 時間を超えて動いているサービスとバックグラウンドジョブは、チャットのサイドバー下部の「実行中」に表示され、そこで確認・停止できます。ベルは点灯しません。\u{1e}" +
 "従量課金への切り替え\u{1e}" +
 "サブスクリプションの利用枠を使い切り、自動的に従量課金アカウントへ切り替わった際に管理者に通知\u{1e}" +
 "完了\u{1e}" +
@@ -8232,7 +8283,13 @@ let ja_packed : String =
 "バッジ\u{1e}" +
 "バナー\u{1e}" +
 "ベル\u{1e}" +
+"サイドバー下部\u{1e}" +
 "通知方法\u{1e}" +
+"新しく開く通知ウィンドウにのみ適用されます\u{1e}" +
+"通知ウィンドウを既定で最前面に表示\u{1e}" +
+"通知をクリックしたときに別のウィンドウでチャットを開く\u{1e}" +
+"チャットがすでに別のウィンドウで開いている場合は、そのウィンドウに切り替わります\u{1e}" +
+"通知ウィンドウ\u{1e}" +
 "オフにしたワークスペースは通知されず、バッジにもカウントされません\u{1e}" +
 "ワークスペース\u{1e}" +
 "1Password に問い合わせ中…\u{1e}" +
@@ -10213,6 +10270,10 @@ let ko_packed : String =
 "모든 그룹이 하나의 세션 공유\u{1e}" +
 "그룹에서 @멘션하면 스레드가 열리고 답글이 스레드에 남습니다. 스레드마다 세션이 분리되며 스레드 내 후속 메시지는 @멘션할 필요가 없습니다\u{1e}" +
 "스레드당 하나의 세션\u{1e}" +
+"봇에게 직접 메시지를 보내거나 그룹에서 @멘션하여 시작합니다. 채팅(또는 토픽)마다 별도 세션이 유지됩니다\u{1e}" +
+"대화마다 별도 세션\u{1e}" +
+"모든 Telegram 메시지가 하나의 세션으로 들어갑니다. 상시 대기 어시스턴트에 적합합니다\u{1e}" +
+"하나의 공유 세션\u{1e}" +
 "소유자 미지정\u{1e}" +
 "{name} (나)\u{1e}" +
 "원격\u{1e}" +
@@ -10487,7 +10548,9 @@ let ko_packed : String =
 "앞으로 받는 모든 메시지가 하나의 세션으로 전달되며, 각 그룹의 기존 세션은 더 이상 새 메시지를 받지 않습니다. 기록은 유지됩니다.\u{1e}" +
 "Feishu\u{1e}" +
 "참여 중인 그룹의 모든 메시지가 세션으로 전달됩니다.\u{1e}" +
+"봇이 Telegram에서 받는 모든 메시지가 세션으로 들어갑니다.\u{1e}" +
 "한 번 @멘션되면 같은 그룹의 후속 메시지에는 다시 @멘션할 필요가 없습니다.\u{1e}" +
+"봇이 @멘션되거나 답장을 받으면 같은 그룹 또는 토픽의 이후 메시지는 @ 없이도 전달되며(@BotFather에서 Group Privacy를 꺼 둔 경우), 개인 채팅의 모든 메시지는 세션으로 들어갑니다.\u{1e}" +
 "연결은 Slack 앱처럼 사용자가 {name}에 접근하는 통로입니다. 각 연결은 하나의 station에 위치하며 모델에 연결됩니다.\u{1e}" +
 "연결 추가\u{1e}" +
 "첫 연결 추가\u{1e}" +
@@ -10630,11 +10693,15 @@ let ko_packed : String =
 "앱 전체를 Comma의 색상, 글자 크기, 모서리, 불투명 패널로 표시합니다. 끄면 still.fail 고유의 모양으로 돌아갑니다\u{1e}" +
 "Comma 스타일 화면\u{1e}" +
 "{n}개 켜짐\u{1e}" +
+"데스크톱에서 340pt 2단 받은편지함, 등급별 알림 배지 숫자, 우측 처리 바를 사용하고 오래 실행 중인 작업을 사이드바 하단으로 이동합니다. 모바일에서는 간결한 2줄 전체 화면 받은편지함을 표시합니다. 끄면 기존 패널로 즉시 복원됩니다\u{1e}" +
+"새 알림 및 대기 항목 받은편지함\u{1e}" +
 "아직 다듬는 중이거나 탐색 중인 새 기능으로, 기본적으로 꺼져 있으며 이 기기에서만 적용됩니다. 문제가 생기면 언제든 꺼서 원래대로 되돌릴 수 있습니다.\u{1e}" +
 "「설정 › 플러그인」에서 워크스페이스에 설치된 플러그인을 확인하고 관리하며, 대화에서 플러그인 설치 요청을 승인합니다\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
 "데스크톱과 넓은 화면의 창 모서리에 실행 중인 에이전트 수와 실시간 토큰 출력 속도를 표시하며, 미니(Mini)·그래프 포함·목록 확장 모드를 자유롭게 전환할 수 있습니다\u{1e}" +
 "실시간 속도 오버레이\u{1e}" +
+"「연결 › 추가」에서 @BotFather로 만든 봇으로 Telegram에 연결합니다\u{1e}" +
+"Telegram 연결\u{1e}" +
 "실험적 기능\u{1e}" +
 "Windows에서 4배 그레이스케일 안티앨리어싱과 극성별 감마 보정으로 글자를 그리고(유리 패널 포함), 화면 중국어 글꼴을 직접 고르지 않았으면 Noto Sans SC 가변 글꼴을 자동으로 씁니다. 끄면 바로 시스템 기본값으로 돌아갑니다\u{1e}" +
 "Windows 글자 렌더링 향상\u{1e}" +
@@ -10694,6 +10761,7 @@ let ko_packed : String =
 "결정 대기 중\u{1e}" +
 "배지에 포함\u{1e}" +
 "알림 종 켜기\u{1e}" +
+"1시간 넘게 실행 중인 서비스와 백그라운드 작업은 대화 사이드바 하단의 '실행 중'에 표시되며 거기서 확인하고 중지할 수 있습니다. 알림 종은 켜지지 않습니다.\u{1e}" +
 "종량제 전환\u{1e}" +
 "구독 한도가 소진되어 종량제 계정으로 자동 전환될 때 워크스페이스 관리자에게 알림\u{1e}" +
 "완료됨\u{1e}" +
@@ -10732,7 +10800,13 @@ let ko_packed : String =
 "배지\u{1e}" +
 "배너\u{1e}" +
 "알림 종\u{1e}" +
+"사이드바 하단\u{1e}" +
 "알림 방식\u{1e}" +
+"새로 여는 알림 창에만 적용됩니다\u{1e}" +
+"기본적으로 알림 창을 항상 위에 표시\u{1e}" +
+"알림을 클릭하면 별도 창에서 대화 열기\u{1e}" +
+"대화가 이미 별도 창에 열려 있으면 해당 창으로 전환합니다\u{1e}" +
+"알림 창\u{1e}" +
 "꺼진 워크스페이스는 알림을 보내지 않으며 배지 수에도 포함되지 않습니다\u{1e}" +
 "워크스페이스\u{1e}" +
 "1Password에 묻는 중…\u{1e}" +
@@ -12713,6 +12787,10 @@ let zh_packed : String =
 "所有群共用一个会话\u{1e}" +
 "在群里 @ 它就开一个 thread，回复都留在 thread 里；每个 thread 一个会话，thread 里的后续消息无需再 @\u{1e}" +
 "每个 thread 一个会话\u{1e}" +
+"私聊机器人或在群里 @ 它即开始，每个对话（或话题）独立会话\u{1e}" +
+"每个对话一个会话\u{1e}" +
+"所有 Telegram 消息都进入同一个会话，适合长期值守的个人助手\u{1e}" +
+"共用一个会话\u{1e}" +
 "未设置所属用户\u{1e}" +
 "{name}（你）\u{1e}" +
 "远程\u{1e}" +
@@ -12987,7 +13065,9 @@ let zh_packed : String =
 "此后它收到的消息都将进入同一个会话；各群现有的会话不再接收新消息。记录会保留。\u{1e}" +
 "飞书\u{1e}" +
 "它所在的群里的每条消息都会进入会话。\u{1e}" +
+"机器人在 Telegram 里收到的每条消息都会进入会话。\u{1e}" +
 "被 @ 后，同一个群里的后续消息无需再 @。\u{1e}" +
+"被 @ 或被回复后，同一个群或话题里的后续消息无需再 @（需在 @BotFather 里关闭 Group Privacy）；私聊的每条消息都会进入会话。\u{1e}" +
 "连接是用户访问 {name} 的入口，例如 Slack app。每个连接位于一台 station 上，并绑定一个模型。\u{1e}" +
 "添加连接\u{1e}" +
 "添加第一个连接\u{1e}" +
@@ -13130,11 +13210,15 @@ let zh_packed : String =
 "用 Comma 的配色、字号、圆角和实色面板显示整个应用；关闭后回到 still.fail 自己的外观\u{1e}" +
 "Comma 风格界面\u{1e}" +
 "已开 {n} 项\u{1e}" +
+"在桌面端使用 340pt 宽列双栏收件箱、铃铛分级数字角标与右栏批阅工具条，并将长期运行任务移至侧栏底脚；在手机端使用极简双行收件箱全页。关闭后立即恢复原有待处理面板\u{1e}" +
+"新版通知与待处理收件箱\u{1e}" +
 "尚未打磨完成或仍在探索的新功能，默认关闭且仅在本机生效；遇到问题可随时关闭回退。\u{1e}" +
 "在「设置 › 插件」中查看和管理工作区安装的插件，并在对话中审批插件的安装请求\u{1e}" +
 "工作区插件\u{1e}" +
 "在桌面端和宽屏窗口角落显示当前运行中的 agent 数量与实时 token 输出速度，支持极简（Mini）、带曲线与展开列表三档自由切换\u{1e}" +
 "实时速率悬浮窗\u{1e}" +
+"在「连接 › 添加」里用你在 @BotFather 创建的机器人连到 Telegram\u{1e}" +
+"Telegram 连接\u{1e}" +
 "实验性功能\u{1e}" +
 "在 Windows 上以 4 倍灰度抗锯齿与极性 Gamma 校准绘制文字（含玻璃浮层），并在未手选界面中文字体时自动启用思源黑体可变字体；关闭后立即恢复系统默认\u{1e}" +
 "Windows 文字渲染增强\u{1e}" +
@@ -13194,6 +13278,7 @@ let zh_packed : String =
 "待你决定\u{1e}" +
 "计入红点\u{1e}" +
 "点亮铃铛\u{1e}" +
+"开了超过 1 小时的服务和后台任务显示在对话侧栏底部的「运行中」里，可在那里查看和停止；不点亮铃铛\u{1e}" +
 "切到按量付费\u{1e}" +
 "订阅额度用完、自动落到按量付费账号时通知管理员\u{1e}" +
 "已完成\u{1e}" +
@@ -13232,7 +13317,13 @@ let zh_packed : String =
 "红点\u{1e}" +
 "横幅\u{1e}" +
 "铃铛\u{1e}" +
+"侧栏底部\u{1e}" +
 "提醒方式\u{1e}" +
+"仅对新打开的通知小窗生效\u{1e}" +
+"通知小窗默认置顶\u{1e}" +
+"点击通知时在独立窗口打开对话\u{1e}" +
+"对话已有独立窗口时，会切换到那个窗口\u{1e}" +
+"通知窗口\u{1e}" +
 "关闭的 workspace 不再提醒，也不算进红点\u{1e}" +
 "Workspace\u{1e}" +
 "正在问 1Password…\u{1e}" +
@@ -15213,6 +15304,10 @@ let zh_tw_packed : String =
 "所有群組共用一個會話\u{1e}" +
 "在群組裡 @ 它就開一個 thread，回覆都留在 thread 裡；每個 thread 一個會話，thread 裡的後續訊息無需再 @\u{1e}" +
 "每個 thread 一個會話\u{1e}" +
+"私訊機器人或在群組中 @ 它即開始，每個對話（或話題）獨立會話\u{1e}" +
+"每個對話一個會話\u{1e}" +
+"所有 Telegram 訊息都進入同一個會話，適合長期值守的個人助手\u{1e}" +
+"共用一個會話\u{1e}" +
 "未設定所屬使用者\u{1e}" +
 "{name}（你）\u{1e}" +
 "遠端\u{1e}" +
@@ -15487,7 +15582,9 @@ let zh_tw_packed : String =
 "此後它收到的訊息都將進入同一個會話；各群組現有的會話不再接收新訊息。紀錄會保留。\u{1e}" +
 "飛書\u{1e}" +
 "它所在的群組裡的每則訊息都會進入會話。\u{1e}" +
+"機器人在 Telegram 裡收到的每則訊息都會進入會話。\u{1e}" +
 "被 @ 後，同一個群組裡的後續訊息無需再 @。\u{1e}" +
+"被 @ 或被回覆後，同一個群組或主題裡的後續訊息無需再 @（需在 @BotFather 中關閉 Group Privacy）；私訊的每則訊息都會進入會話。\u{1e}" +
 "連線是使用者存取 {name} 的入口，例如 Slack app。每個連線位於一台 station 上，並綁定一個模型。\u{1e}" +
 "新增連線\u{1e}" +
 "新增第一個連線\u{1e}" +
@@ -15630,11 +15727,15 @@ let zh_tw_packed : String =
 "以 Comma 的配色、字級、圓角和實色面板顯示整個應用程式；關閉後回到 still.fail 自己的外觀\u{1e}" +
 "Comma 風格介面\u{1e}" +
 "已開 {n} 項\u{1e}" +
+"在桌面端使用 340pt 寬欄雙欄收件匣、鈴鐺分級數字角標與右欄批閱工具列，並將長期執行任務移至側欄底腳；在手機端使用極簡雙行收件匣全頁。關閉後立即恢復原有待處理面板\u{1e}" +
+"新版通知與待處理收件匣\u{1e}" +
 "尚未打磨完成或仍在探索的新功能，預設關閉且僅在本機生效；遇到問題可隨時關閉退回。\u{1e}" +
 "在「設定 › 外掛」中查看和管理工作區安裝的外掛，並在對話中審批外掛的安裝請求\u{1e}" +
 "工作區外掛\u{1e}" +
 "在桌面端和寬螢幕視窗角落顯示目前執行中的 agent 數量與即時 token 輸出速度，支援極簡（Mini）、帶曲線與展開列表三檔自由切換\u{1e}" +
 "即時速率懸浮窗\u{1e}" +
+"在「連線 › 新增」中用你在 @BotFather 建立的機器人連到 Telegram\u{1e}" +
+"Telegram 連線\u{1e}" +
 "實驗性功能\u{1e}" +
 "在 Windows 上以 4 倍灰階抗鋸齒與極性 Gamma 校準繪製文字（含玻璃浮層），並在未手選介面中文字體時自動啟用思源黑體可變字體；關閉後立即恢復系統預設\u{1e}" +
 "Windows 文字渲染增強\u{1e}" +
@@ -15694,6 +15795,7 @@ let zh_tw_packed : String =
 "待你決定\u{1e}" +
 "計入紅點\u{1e}" +
 "點亮鈴鐺\u{1e}" +
+"開了超過 1 小時的服務和背景任務顯示在對話側欄底部的「執行中」裡，可在那裡查看和停止；不點亮鈴鐺\u{1e}" +
 "切至依量計費\u{1e}" +
 "訂閱額度用完、自動切換至依量計費帳號時通知管理員\u{1e}" +
 "已完成\u{1e}" +
@@ -15732,7 +15834,13 @@ let zh_tw_packed : String =
 "紅點\u{1e}" +
 "橫幅\u{1e}" +
 "鈴鐺\u{1e}" +
+"側欄底部\u{1e}" +
 "提醒方式\u{1e}" +
+"僅套用至新開啟的通知小視窗\u{1e}" +
+"通知小視窗預設置頂\u{1e}" +
+"按一下通知時在獨立視窗開啟對話\u{1e}" +
+"如果對話已有獨立視窗，會切換到該視窗\u{1e}" +
+"通知視窗\u{1e}" +
 "關閉的 workspace 不再提醒，也不計入紅點\u{1e}" +
 "Workspace\u{1e}" +
 "正在問 1Password…\u{1e}" +

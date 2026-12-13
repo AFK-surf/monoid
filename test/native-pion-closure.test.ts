@@ -154,6 +154,9 @@ test("the scripts' own C files are seen: the harness links the replica carry's",
 });
 
 test("the walk sees what the station's key once lacked, and what only tests use", () => {
+  for (const pkg of ["pion/station/packages/smoke", "pion/station-host/host_main"]) {
+    assert.ok(closure(pkg).built.includes("pion/rules/packages/usage_summary"), `${pkg} builds the shared usage rollup`);
+  }
   const station = closure("pion/station-host/host_main");
   for (const d of ["pion/sched/packages/sched_plugin", "pion/base/packages/wire"]) assert.ok(station.built.includes(d), `${d} is built into the station`);
   assert.ok(station.testOnly.includes("pion/base/packages/prop"), "prop is a test dependency alone");

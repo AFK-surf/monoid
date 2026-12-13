@@ -56,6 +56,7 @@ struct Failed {
 }
 
 fn ask_place(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], meter~ : Option[host_mesh::AskMeter] = None) -> Result[host_mesh::PeerAnswer, Failed] {
+  if stop.load() != 0 { return Err(Failed::{why:"station stopping",unreached:true}) }
   let queue = host_mesh::ReplyQueue::new(1)
   let reply = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
   let _ = match meter { Some(m) => plane.ask_metered(Some(ws), peer, request, bytes, reply, m); None => plane.ask_to(Some(ws), peer, request, bytes, reply) }
@@ -70,6 +71,26 @@ fn ask_place(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer 
     }
   }
   Err(Failed::{why:"peer request timed out",unreached:false})
+}
+
+fn ask_place_closing(
+  plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String,
+  request : base_codec::Json, bytes : Option[Bytes], meter : host_mesh::AskMeter, until_us : Int64,
+) -> Result[host_mesh::PeerAnswer, Failed] {
+  let stopped = Failed::{why:"station stopping",unreached:true}
+  if stop.load() != COPIES_DRAINING || clock_monotonic_us() >= until_us { return Err(stopped) }
+  let queue = host_mesh::ReplyQueue::new(1)
+  let reply = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
+  let _ = plane.ask_metered(Some(ws),peer,request,bytes,reply,meter)
+  let left = (until_us-clock_monotonic_us())/1000L
+  if left <= 0L || stop.load() != COPIES_DRAINING { return Err(stopped) }
+  let answer = queue.recv_timeout(left)
+  if stop.load() != COPIES_DRAINING || clock_monotonic_us() >= until_us { return Err(stopped) }
+  match answer {
+    Ok(Some(r)) => match r.result { Ok(a) => Ok(a); Err(e) => Err(Failed::{why:e,unreached:r.unreached}) }
+    Ok(None) => Err(Failed::{why:"station mesh stopped",unreached:true})
+    Err(_) => Err(Failed::{why:"peer request timed out",unreached:true})
+  }
 }
 
 fn req(method : String, ws : String, origin : String, more : Array[(String,base_codec::Json)]) -> base_codec::Json {
@@ -105,9 +126,8 @@ fn replica_zstd_compress_if_worth(raw : Bytes) -> (Bytes, Bool) {
 }
 
 let REPLICA_ZSTD_WINDOW_LOG_MAX : Int = 22
-let REPLICA_ZSTD_WINDOW_MAX : Int64 = 4194304L
 
-fn check_zstd_window_header(comp : Bytes) -> Result[Unit, String] {
+fn check_zstd_window_header(comp : Bytes, window_log : Int = REPLICA_ZSTD_WINDOW_LOG_MAX) -> Result[Unit, String] {
   // RFC 8878 §3.1.1.1: validate single zstd frame magic and enforce window <= 2^22 (4 MiB) before decoding.
   if comp.length() < 5 { return Err("zstd frame header too short") }
   if comp[0].to_int() != 0x28 || comp[1].to_int() != 0xB5 || comp[2].to_int() != 0x2F || comp[3].to_int() != 0xFD {
@@ -123,8 +143,8 @@ fn check_zstd_window_header(comp : Bytes) -> Result[Unit, String] {
     let exp = wd >> 3
     let mant = wd & 7
     let wlog = 10 + exp
-    if wlog > REPLICA_ZSTD_WINDOW_LOG_MAX || (wlog == REPLICA_ZSTD_WINDOW_LOG_MAX && mant > 0) {
-      return Err("zstd window exceeds max allowed size (4 MiB)")
+    if wlog > window_log || (wlog == window_log && mant > 0) {
+      return Err("zstd window exceeds max allowed size")
     }
     return Ok(())
   }
@@ -132,12 +152,12 @@ fn check_zstd_window_header(comp : Bytes) -> Result[Unit, String] {
   if fcs_flag == 2 {
     if comp.length() < 9 { return Err("zstd frame missing 4-byte content size") }
     let fcs = comp[5].to_int().to_int64() | (comp[6].to_int().to_int64() << 8) | (comp[7].to_int().to_int64() << 16) | (comp[8].to_int().to_int64() << 24)
-    if fcs > REPLICA_ZSTD_WINDOW_MAX { return Err("zstd single-segment window exceeds max allowed size (4 MiB)") }
+    if fcs > (1L << window_log) { return Err("zstd single-segment window exceeds max allowed size") }
   } else if fcs_flag == 3 {
     if comp.length() < 13 { return Err("zstd frame missing 8-byte content size") }
     let hi = comp[9].to_int().to_int64() | (comp[10].to_int().to_int64() << 8) | (comp[11].to_int().to_int64() << 16) | (comp[12].to_int().to_int64() << 24)
     let lo = comp[5].to_int().to_int64() | (comp[6].to_int().to_int64() << 8) | (comp[7].to_int().to_int64() << 16) | (comp[8].to_int().to_int64() << 24)
-    if hi != 0L || lo > REPLICA_ZSTD_WINDOW_MAX { return Err("zstd single-segment window exceeds max allowed size (4 MiB)") }
+    if hi != 0L || lo > (1L << window_log) { return Err("zstd single-segment window exceeds max allowed size") }
   }
   Ok(())
 }
@@ -488,10 +508,11 @@ fn level_place_with(
   peer_patch~ : Bool = false,
   on_patch~ : (Bool) -> Unit = fn(_) { () },
   include_transcripts~ : Bool = true,
+  allow_encoding_fallback~ : Bool = true,
 ) -> Result[Levelled, Failed] {
   let origin = own.origin
-  let mut use_zstd = peer_zstd
-  let set_zstd = fn(z : Bool) -> Unit { use_zstd = z; on_zstd(z) }
+  let mut use_zstd = peer_zstd && allow_encoding_fallback
+  let set_zstd = fn(z : Bool) -> Unit { use_zstd = z && allow_encoding_fallback; on_zstd(z) }
   let mut use_patch = peer_patch
   let set_patch = fn(p : Bool) -> Unit { use_patch = p; on_patch(p) }
   let mut initial : Option[station_replica::Head] = None

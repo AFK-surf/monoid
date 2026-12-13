@@ -1,5 +1,5 @@
 // Unified `db.row_caches` / `db.list_caches` read cache for hot `store` tables (`account_doc`, `workspace`,
-// `workspace_pref`). Each cache entry is guarded by its table's generation (`db.table_generation(...)`) and only
+// `workspace_pref`, empty `changing` reads). Each cache entry is guarded by its table's generation (`db.table_generation(...)`) and only
 // active on verified, writable handles (`row_cache_trusted`). Raw SQL writes, `Burst::in_tx` rollbacks
 // (`any_table_gen`), `set_read_only`, and `close` invalidate automatically (fail-open). `SqlResult::Err` is never cached.
 
@@ -7,6 +7,7 @@ import "base_codec"
 import "sql"
 
 let ROW_CACHE_MAX : Int = 1024
+let CACHE_CHANGING_EMPTY : String = "changing_empty"
 let CACHE_ACCOUNT_DOC : String = "account_doc_row"
 let CACHE_WORKSPACE_ALL : String = "workspace_all"
 let CACHE_WORKSPACE_LIST : String = "workspace_list"
@@ -14,7 +15,7 @@ let CACHE_WORKSPACE_ONE : String = "workspace_one"
 let CACHE_WORKSPACE_ONE_ABSENT : String = "workspace_one_absent"
 let CACHE_WORKSPACE_PREF : String = "workspace_pref_row"
 
-fn row_cache_trusted(db : sql::Sql) -> Bool {
+pub fn row_cache_trusted(db : sql::Sql) -> Bool {
   db.verified_tables.contains("station_fit") && !db.is_read_only()
 }
 
@@ -283,4 +284,42 @@ fn row_cache_on_workspace_pref_write(
   doc : Option[String],
 ) -> Unit {
   row_cache_on_opt_str_write(db, CACHE_WORKSPACE_PREF, "workspace_pref", before_gen, row_cache_pref_key(workspace, key), doc)
+}
+
+/// The list marker that a read of the chat list shows. A writer still
+/// checks its own transaction before it changes the marker.
+pub fn chats_listed(db : sql::Sql, station : String) -> Bool {
+  let cache = "list_chats"
+  match row_cache_get_opt_str(db, cache, "list", station) {
+    Some(value) => return value.is_some()
+    None => ()
+  }
+  let gen = db.table_generation("list")
+  match db.all("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rows) => {
+      let listed = rows.length() > 0
+      row_cache_put_opt_str_read(db, cache, "list", gen, station, if listed { Some("") } else { None })
+      listed
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// Only a successful empty station lookup can serve another row.
+/// A write to changing or a rollback advances the generation for every station.
+pub fn changing_for_chat_row(db : sql::Sql, station : String) -> sql::SqlResult[Array[ChangingRow]] {
+  if db.is_closed() || !row_cache_trusted(db) {
+    return list_changing_for_station(db, station)
+  }
+  if row_cache_get_opt_str(db, CACHE_CHANGING_EMPTY, "changing", station) is Some(None) {
+    return sql::SqlResult::Ok([])
+  }
+  let gen = db.table_generation("changing")
+  let result = list_changing_for_station(db, station)
+  match result {
+    sql::SqlResult::Ok(rows) if rows.length() == 0 && !db.is_closed() =>
+    row_cache_put_opt_str_read(db, CACHE_CHANGING_EMPTY, "changing", gen, station, None)
+    _ => ()
+  }
+  result
 }

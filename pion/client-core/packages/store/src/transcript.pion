@@ -345,31 +345,29 @@ pub fn session_jobs(db : sql::Sql, st : String, key : String) -> Option[Array[ba
 /// `#detailThreads`: a session's threads, those it is a member of and those its detail named, each once, in the
 /// station's order.
 fn session_detail_threads(db : sql::Sql, st : String, key : String, ids : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let all : Array[Int] = []
+  let seen : Map[Int, Bool] = Map::new()
+  let asked_ids : Array[base_codec::Json] = []
+  let ask = fn(t : Int) -> Unit {
+    if !seen.contains(t) {
+      seen.set(t, true)
+      asked_ids.push(base_codec::json_int(t))
+    }
+  }
   match db.all("SELECT thread FROM thread_member WHERE station = ? AND session = ?", params=tr_params(st, key)) {
     sql::SqlResult::Ok(rows) => {
-      for r in rows {
-        let t = sql::col_int(r, 0)
-        if !all.contains(t) {
-          all.push(t)
-        }
-      }
+      for r in rows { ask(sql::col_int(r, 0)) }
     }
     sql::SqlResult::Err(_) => ()
   }
   for id in ids {
     match id {
-      base_codec::Json::Num(n, _) => if n == n.floor() && !all.contains(n.to_int()) { all.push(n.to_int()) }
+      base_codec::Json::Num(n, _) => if n == n.floor() { ask(n.to_int()) }
       _ => ()
     }
   }
   let out : Array[base_codec::Json] = []
-  if all.length() == 0 {
+  if asked_ids.length() == 0 {
     return out
-  }
-  let asked_ids : Array[base_codec::Json] = []
-  for t in all {
-    asked_ids.push(base_codec::json_int(t))
   }
   let asked = base_codec::json_arr(asked_ids)
   match db.all(
@@ -529,14 +527,14 @@ pub fn sessions_put(db : sql::Sql, st : String, list : Array[base_codec::Json]) 
 
 /// Keep the list and any routing changes it carries in one transaction.
 pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_codec::Json]) -> sql::SqlResult[Unit] {
-  let keys : Array[String] = []
+  let listed : Map[String, Bool] = Map::new()
   for i in 0..<list.length() {
     let s = list[i]
     let key = match base_codec::json_get(s, "key") {
       Some(base_codec::Json::Str(k)) => k
       _ => continue
     }
-    keys.push(key)
+    listed.set(key, true)
     let num = fn(k : String) -> base_codec::Json {
       match base_codec::json_get(s, k) {
         Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r)
@@ -571,7 +569,7 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     sql::SqlResult::Ok(rows) => {
       for row in rows {
         let k = sql::col_text(row, 0)
-        if !keys.contains(k) {
+        if !listed.contains(k) {
           match b.run("UPDATE session SET listed = 0 WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(k)]) {
             sql::SqlResult::Ok(_) => ()
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

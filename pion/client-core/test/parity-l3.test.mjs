@@ -2562,6 +2562,21 @@ test("Sub-suite 15: chat pages, job logs, connection figures and feedback TS vs 
   setCurrent("zh");
   for (const u of ["shot.png", "/w/a/shot.png", "file:///w/%E4%B8%AD.png", " x/%zz.png ", "a/b/"]) assert.equal(await rpc.call("pages.nameOf", { url: u }), placedTs.nameOf(u), `nameOf ${u}`);
   // A job's log: SGR colours, \r and \b, erasing, strings and control characters.
+  for (const [before, text, from] of [
+    ["gone\npre😀\nmid\n40%", "��😀\nmid\n40%\r100%\n", 8],
+    ["x\nz\na\nx\na\np", "x\na\nx\na\nq\nr", 10],
+    ["x\nz\na\nx\np", "x\na\nx\ny\nz", 10],
+    ["x\n\u001b[1;31ma\u001b[m\np", "x\n\u001b[31;1ma\u001b[m\nnew", 10],
+  ]) {
+    const was = { text: before, from: 7 };
+    const kept = logLinesTs.logged(was, text, 1);
+    const other = await rpc.call("pages.logged", { was, text, outputAt: 1 });
+    assert.deepEqual(kept, { text, outputAt: 1, from });
+    assertExact(kept, other, "logged overlap");
+    const shown = jobsTs.log(kept, { now: 2, offsetMin: 0 }, 400);
+    assert.deepEqual(shown.lines, terminalTs.terminalLines(text).map((runs, i) => ({ n: from + i, runs })));
+    assertExact(shown, await rpc.call("pages.jobLog", { value: other, now: 2, asked: 400, lang: "zh" }), "jobLog overlap");
+  }
   const BITS = ["a", "b", " ", "\n", "\r", "\b", "\t", "\u001b[31m", "\u001b[1;38;5;196m", "\u001b[38;2;1;2;3m", "\u001b[38:2::9:8:7m", "\u001b[0m", "\u001b[K", "\u001b[1K", "\u001b[2K", "\u001b]0;t\u0007", "\u001b(B", "\u0007", "\u007f", "中", "😀", "\u001b[22;23;24m", "\u001b[97;104m", "\u001b[5;5m", "\u001b["];
   let prev = null;
   for (let i = 0; i < per * 5; i++) {
@@ -3062,7 +3077,11 @@ test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs P
     assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message: cat }), ["ui_fault", cat], `ui fault category ${cat}`);
     n.reports++;
   }
-  for (const message of ["chat sent unseen: listed=2 row=0 staged=0 held=0 sending=0", "chat sent unseen: listed=1 row=0 staged=0 held=0 sending=0 ", "Ctx::editor: one Field", "", "/Users/lin/secret.txt"]) {
+  // (a fault's words as the app or invar says them, a category with more after it, a category's case or spaces changed,
+  // a line break: none a category, whatever the app sorted them as)
+  const unsorted = ["parked-source-raw-read: chatHistory", "first_page_node (stillfail/src/sfapp/app.mbt): the first page reads chatHistory {}", "NativeView::grab_shown: view 4242 grabs a frame already: one at a time, its `grabbed` taken first", "shared: a1b2c3 made while another of it lives", "native: one native view given to two nodes of the tree's: a view is shown in one place", "effect in watch /Users/lin/secret.txt", "Shared key conflict", " stream reused", "binding left without frame\n", "UI fault "];
+  assert.ok(unsorted.every((m) => !faultsTs.UI_FAULT_CATEGORIES.includes(m)), "no unsorted words are a category");
+  for (const message of ["chat sent unseen: listed=2 row=0 staged=0 held=0 sending=0", "chat sent unseen: listed=1 row=0 staged=0 held=0 sending=0 ", "Ctx::editor: one Field", "", "/Users/lin/secret.txt", ...unsorted]) {
     assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message }), ["ui_fault", faultsTs.UI_FAULT_CATEGORIES.includes(message) ? message : faultsTs.UI_FAULT_OTHER], `ui fault ${message}`);
     n.reports++;
   }

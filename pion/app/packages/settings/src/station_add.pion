@@ -172,6 +172,8 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, he
     }
   })
   let made = fn() { adding.made.get() is Some(_) }
+  // Save the current height before step switches (0 -> 2 -> 1) so the sheet animates to its new height.
+  v.reacts(at_start=false, fn() { add_step(core, here) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
   // the choice stays at the top
   v.show(fn() { (now.offered)() && !made() }, fn(b) {
     sf::style_node(b, fn() { sf::panel_words_in_node(b).then(add_kind_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -261,8 +263,12 @@ fn add_station_foot(v : view::View, core : Core, here : Here, manager : Bool, cl
   let now = adding_now(core, here)
   let step = fn() { add_step(core, here) }
   // 取消 (joining, 完成 once one is joined), but where the machine has joined
-  sf::foot_place_node(v, fn() { (now.joining)() || step() != 1 }, fn(p) {
+  sf::foot_place_node(v, fn() { (now.joining)() || step() == 0 }, fn(p) {
     sf::button_node(p, fn() { tr(if (now.joining)() && adding.took.length() > 0 { "common.done" } else { "common.cancel" }) }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 2 }, fn(p) {
+    sf::button_node(p, fn() { tr("common.cancel") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, fn() { !(now.joining)() && step() == 0 }, fn(p) { make_command_node(p, core, here) }, loc="src/sfapp/settings/station_add.pion@stillfail")

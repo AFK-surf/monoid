@@ -73,6 +73,8 @@ test "call auth: each call's target as callAuthTarget resolves it" {
   ca_must(t("prefs.get", "{}") == "r - - -", "a call of the device")
   // a view's own calls: its opening a read of its station's workspace, a view not open bound to nothing
   ca_must(t("screen.view", "{\"station\":\"w1/s1\"}") == "r w1 - -", "screen.view")
+  ca_must(t("session.deletePreview", "{\"station\":\"w1/s1\",\"key\":\"k\"}") == "r w1 - -", "session.deletePreview")
+  ca_must(t("session.delete", "{\"station\":\"w1/s1\",\"key\":\"k\",\"cascade\":true}") == "w w1 - -", "session.delete cascade")
   ca_must(t("screen.input", "{\"view\":\"nope\"}") == "w - - -", "screen.input of no view open")
   ca_must(t("screen.ack", "{\"view\":\"nope\"}") == "r - - -", "screen.ack")
 }

@@ -1726,7 +1726,7 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
     _ if grounds_plain.untracked() => grey_of(t.p.chip)
     Some(g) => g.faint
     Option::None => t.p.chip
-  }, accent_text: t.p.accent_text, accent_bg: t.p.accent_bg, danger: t.p.red, danger_bg: t.p.red_bg, warn_ink: t.p.warn_ink, muted: t.p.muted, subtle: t.p.subtle, border: t.p.line_strong, sidebar: t.p.sidebar, selected: t.p.selected, text_line: 1.4, corner_ladder: theme_corner_ladder, corner_fit: Some(corner_fit), lit_apart: lit_apart, lit_reach: lit_reach, tabular: true }
+  }, accent_text: t.p.accent_text, accent_bg: t.p.accent_bg, danger: t.p.red, danger_bg: t.p.red_bg, warn_ink: t.p.warn_ink, muted: t.p.muted, subtle: t.p.subtle, border: t.p.line_strong, sidebar: t.p.sidebar, selected: t.p.selected, text_line: 1.4, corner_ladder: if comma_look_set.untracked() { comma_corner_ladder } else { theme_corner_ladder }, corner_fit: Some(corner_fit), lit_apart: lit_apart, lit_reach: lit_reach, tabular: true }
 }
 
 ///|

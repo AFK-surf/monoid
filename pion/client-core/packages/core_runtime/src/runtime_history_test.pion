@@ -238,8 +238,9 @@ fn rh_db(h : Harness) -> RhDb {
       d.entries.set(key, ns)
       return Some([base_codec::Json::Null])
     }
-    // (every thread and session paged by its key, as the rest is prepared: `history_thread_page`, `history_session_page`)
-    if stmt.starts_with("SELECT id, listed FROM thread WHERE station = ?") {
+    // (every thread and session paged by its key, as the rest is prepared: `history_listed_thread_page`, `history_listed_session_page`)
+    if stmt.starts_with("SELECT id, listed FROM thread WHERE station = ?") || stmt.starts_with("SELECT id FROM thread INDEXED BY thread_listed_id WHERE station = ?") {
+      let listed_only = stmt.starts_with("SELECT id FROM thread INDEXED BY thread_listed_id")
       let before = if p.length() == 3 { sql::col_int(p, 1) } else { 2147483647 }
       let most = sql::col_int(p, p.length() - 1)
       let all : Array[Int] = []
@@ -257,12 +258,17 @@ fn rh_db(h : Harness) -> RhDb {
         if best < 0 {
           break
         }
-        rows.push(base_codec::json_arr([base_codec::json_int(best), base_codec::json_int(1)]))
+        if listed_only {
+          rows.push(base_codec::json_arr([base_codec::json_int(best)]))
+        } else {
+          rows.push(base_codec::json_arr([base_codec::json_int(best), base_codec::json_int(1)]))
+        }
         top = best
       }
       return Some(rows)
     }
-    if stmt.starts_with("SELECT key, listed FROM session WHERE station = ?") {
+    if stmt.starts_with("SELECT key, listed FROM session WHERE station = ?") || stmt.starts_with("SELECT key FROM session INDEXED BY session_listed_key WHERE station = ?") {
+      let listed_only = stmt.starts_with("SELECT key FROM session INDEXED BY session_listed_key")
       let after = if p.length() == 3 { Some(param_text(p, 1)) } else { None }
       let most = sql::col_int(p, p.length() - 1)
       let all : Array[String] = []
@@ -281,7 +287,11 @@ fn rh_db(h : Harness) -> RhDb {
         }
         match best {
           Some(b) => {
-            rows.push(base_codec::json_arr([base_codec::json_str(b), base_codec::json_int(1)]))
+            if listed_only {
+              rows.push(base_codec::json_arr([base_codec::json_str(b)]))
+            } else {
+              rows.push(base_codec::json_arr([base_codec::json_str(b), base_codec::json_int(1)]))
+            }
             low = Some(b)
           }
           None => break
@@ -705,8 +715,8 @@ test "runtime: a delayed archive thread resolves its existing notification subsc
       saved[0] = p[10]
       return Some([])
     }
-    if stmt.starts_with("SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ?") && saved[0] is base_codec::Json::Str(_) {
-      return Some([base_codec::json_arr([base_codec::json_int(29)])])
+    if stmt.starts_with("SELECT id, sort_at, created_at FROM thread WHERE station = ? AND first_member = ? AND +listed = 1") && saved[0] is base_codec::Json::Str(_) {
+      return Some([base_codec::json_arr([base_codec::json_int(29), base_codec::json_int(0), base_codec::json_int(0)])])
     }
     if stmt.starts_with("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE") && saved[0] is base_codec::Json::Str(_) {
       return Some([base_codec::json_arr([

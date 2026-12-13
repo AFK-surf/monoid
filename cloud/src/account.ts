@@ -3,13 +3,13 @@ import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
-import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry, type PersonalState } from "./personal-lock";
+import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry } from "./personal-lock";
 import type { LockHead } from "./types";
 import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
-const MOVED_KEYS = ["account", "personal-lock", "personal-lock-strict", "personal-lock-external-retired", "beta"];
+const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired", "beta"];
 /** Per-root KV key prefix for retired personal-lock chains (monotonic, never FIFO-evicted). */
 const REPLACED_ROOT_PREFIX = "personal-lock-root:";
 /** Cap on external (never-active-in-Cloud) retired roots stored per account to bound KV growth without evicting existing tombstones. */
@@ -147,6 +147,7 @@ export class Account extends DurableObject<Env> {
       this.ctx.storage.kv.delete(key);
     }
     this.ctx.storage.kv.delete("personal-lock-replaced");
+    this.#clearLegacyLockKeys();
     for (const key of MOVED_KEYS) {
       if (key in kept) this.ctx.storage.kv.put(key, kept[key]);
       else this.ctx.storage.kv.delete(key);
@@ -214,11 +215,9 @@ export class Account extends DurableObject<Env> {
     this.ctx.storage.kv.put(`${REPLACED_ROOT_PREFIX}${root}`, entries);
   }
 
-  #personalState(): PersonalState {
-    return {
-      entries: this.personalLock(),
-      strict: this.ctx.storage.kv.get<boolean>("personal-lock-strict") === true,
-    };
+  #clearLegacyLockKeys(): void {
+    this.ctx.storage.kv.delete("personal-lock-strict");
+    this.ctx.storage.kv.delete("personal-lock-aside");
   }
 
   /**
@@ -231,11 +230,11 @@ export class Account extends DurableObject<Env> {
   appendPersonalLock(
     sub: string,
     entries: unknown,
-    opts?: { cas?: boolean; replace?: string; root?: string; reconcile?: boolean },
+    opts?: { replace?: string; root?: string; reconcile?: boolean },
   ):
     | { head: LockHead | null; entries: PersonalEntry[]; changed: boolean; replacedRoot?: true }
     | { refused: string; status: number; current?: { head: LockHead | null; entries: PersonalEntry[] } } {
-    const state = this.#personalState();
+    const state = { entries: this.personalLock() };
     const activeHead = personalHead(state.entries);
     if (typeof opts?.root === "string" && opts.root.length > 0 && activeHead?.genesis !== opts.root) {
       const archived = this.#getReplacedPersonalLock(opts.root);
@@ -262,6 +261,7 @@ export class Account extends DurableObject<Env> {
         try {
           const validated = validateExternalRetired(sub, opts.root, entries);
           const head = personalHead(validated);
+          this.#clearLegacyLockKeys();
           this.#putReplacedPersonalLock(opts.root, validated);
           this.ctx.storage.kv.put("personal-lock-external-retired", [...external, opts.root]);
           this.#broadcastEvent({ type: "personal_lock", head });
@@ -281,6 +281,7 @@ export class Account extends DurableObject<Env> {
         const next = extendReplacedRevoke(sub, archived, entries, { reconcile: opts.reconcile });
         const head = personalHead(next.entries);
         if (next.changed) {
+          this.#clearLegacyLockKeys();
           this.#putReplacedPersonalLock(opts.root, next.entries, next.reconciled === true);
           this.#broadcastEvent({ type: "personal_lock", head });
         }
@@ -307,16 +308,14 @@ export class Account extends DurableObject<Env> {
           current: { head: activeHead, entries: state.entries },
         };
       }
-      if (next.changed || next.strict !== state.strict) {
+      if (next.changed) {
         if (next.replaced && activeHead !== null && state.entries.length > 0) {
           this.#putReplacedPersonalLock(activeHead.genesis, state.entries);
         }
         this.ctx.storage.kv.put("personal-lock", next.entries);
-        if (next.strict) this.ctx.storage.kv.put("personal-lock-strict", true);
-        // Clean up any legacy off-chain aside once coordinated linearly.
-        this.ctx.storage.kv.delete("personal-lock-aside");
+        this.#clearLegacyLockKeys();
+        this.#broadcastEvent({ type: "personal_lock", head: nextHead });
       }
-      if (next.changed) this.#broadcastEvent({ type: "personal_lock", head: nextHead });
       return { head: nextHead, entries: next.entries, changed: next.changed };
     } catch (error) {
       if (error instanceof PersonalLockRefused) {

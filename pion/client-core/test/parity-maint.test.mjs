@@ -16,6 +16,7 @@
 //   pion-ui.yml's pion-client-core-contract, whose sparse checkout carries what it imports)
 
 import assert from "node:assert/strict";
+import { ensureMdKeptBytes, LOG_COUNT_CURSOR, logCountCursorTriggers } from "../../../client/core-ts/src/db/schema.ts";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -72,10 +73,12 @@ const schemaOf = (db) =>
 function made(db) {
   const rows = (q) => db.prepare(q).all().map((r) => JSON.stringify(Object.values(r)));
   const cursor = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'pc_log_count'").all().length > 0 ? rows("SELECT * FROM pc_log_count ORDER BY 1") : [];
+  // (a database whose counts' tables could not be made has none)
+  const counts = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'log_bytes'").all().length > 0;
   return [
     ...schemaOf(db),
-    ...rows("SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id"),
-    ...rows("SELECT tbl, station FROM log_bytes_done ORDER BY tbl, station"),
+    ...(counts ? rows("SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id") : []),
+    ...(counts ? rows("SELECT tbl, station FROM log_bytes_done ORDER BY tbl, station") : []),
     ...cursor,
     ...rows("SELECT count(*), sum(open) FROM job"),
     ...rows("SELECT key, value FROM meta WHERE key LIKE 'task %' ORDER BY key"),
@@ -91,7 +94,7 @@ async function runTs(file, budgets) {
   const sql = new core.NodeSql(raw, true);
   const after = () => steps.push(hash(made(raw)));
   sql.step = (_budget, fn) => {
-    const d = budgets.next();
+    const d = budgets.next(raw);
     if (d === "kill") return { refused: "killed" };
     if (raw.isTransaction) return { refused: "in_transaction" };
     raw.exec("BEGIN IMMEDIATE");
@@ -108,7 +111,7 @@ async function runTs(file, budgets) {
     return d === "out" ? { preempted: OUT } : { done: v };
   };
   sql.runWithin = (_budget, q, params = []) => {
-    const d = budgets.next();
+    const d = budgets.next(raw);
     if (d === "kill") return { refused: "killed" };
     if (raw.isTransaction) return { refused: "in_transaction" };
     if (d === "out") return (after(), { preempted: OUT });
@@ -166,7 +169,7 @@ class Pion {
       if (op === "sql.close") return reply({ ok: null });
       if (op === "sql.inTransaction") return reply({ ok: raw.isTransaction });
       if (op === "sql.begin") {
-        const d = this.budgets.next();
+        const d = this.budgets.next(raw);
         if (d === "kill") return reply({ err: "refused: killed" });
         if (raw.isTransaction) return reply({ err: "refused: in_transaction" });
         raw.exec("BEGIN IMMEDIATE");
@@ -183,7 +186,7 @@ class Pion {
       if (op === "sql.exec") return reply({ ok: (raw.exec(args.sql), null) });
       if (op === "sql.run") {
         if (args.budget !== undefined) {
-          const d = this.budgets.next();
+          const d = this.budgets.next(raw);
           if (d === "kill") return reply({ err: "refused: killed" });
           if (raw.isTransaction) return reply({ err: "refused: in_transaction" });
           if (d === "out") return (after(), reply({ err: `preempted: ${JSON.stringify(OUT)}` }));
@@ -380,4 +383,189 @@ test("⑤ a whole task's four cases (§4.2) are decided alike by both cores", as
   assert.equal(at("index", 0, core.OPENS, 0, false, true), 2);
   assert.equal(at("index", core.TRIES, 1, core.IDLE_HIDDEN_MS), 2);
   assert.equal(at("room.vacuum", core.TRIES, core.OPENS, core.IDLE_MS * 10), 1);
+});
+
+// A literal old schema: changing ensureMdKept must not change the fixture.
+function oldTrees(name, count, rowid = false) {
+  const file = path.join(dir, name);
+  fs.copyFileSync(fresh, file);
+  const db = new DatabaseSync(file);
+  db.exec(`BEGIN;
+    DROP TABLE IF EXISTS md_kept;
+    CREATE TABLE md_kept (station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, key))${rowid ? "" : " WITHOUT ROWID"};
+    CREATE INDEX md_kept_used ON md_kept (used);
+    CREATE INDEX md_kept_of ON md_kept (station, of);`);
+  ensureMdKeptBytes(new core.NodeSql(db, true), new Map());
+  const put = db.prepare("INSERT INTO md_kept VALUES (?, ?, 't:7', ?, 1, ?)");
+  for (let i = count - 1; i >= 0; i--) {
+    const json = JSON.stringify([i, "x".repeat(i < 4 ? 60000 : 5)]);
+    put.run(i < 130 ? "ws/a" : "ws/b", String(i).padStart(3, "0"), json.length, json);
+  }
+  db.exec("COMMIT");
+  db.close();
+  return file;
+}
+
+const moveTrees = (who, file, budgets = new Budgets()) => who === "ts" ? runTs(file, budgets) : pion.maint(file, budgets);
+const treesOf = (db) => db.prepare("SELECT * FROM md_kept ORDER BY station, key").all();
+const countsOf = (db) => db.prepare("SELECT station, id, bytes FROM log_bytes WHERE tbl = 'md_kept' ORDER BY station, id").all();
+function checkMoved(db) {
+  assert.equal(db.prepare("SELECT wr FROM pragma_table_list WHERE name = 'md_kept'").get().wr, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name = 'md_kept_v2' OR name GLOB 'md_copy_*'").get().n, 0);
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'md_kept_copy'").get(), undefined);
+  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name GLOB 'log_bytes_md_kept_*'").get().n, 4);
+  assert.deepEqual(countsOf(db), db.prepare("SELECT station, of AS id, sum(size) AS bytes FROM md_kept GROUP BY station, of ORDER BY station, of").all());
+  for (const [sql, params, index] of [
+    ["SELECT station, key, size FROM md_kept WHERE used >= ? ORDER BY used, station, key LIMIT ?", [-9007199254740991, 128], "md_kept_used"],
+    ["SELECT of, key, size FROM md_kept WHERE station = ? AND (of, key) > (?, ?) ORDER BY of, key LIMIT ?", ["ws/a", "t:7", "000", 256], "md_kept_of"],
+  ]) {
+    const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...params).map(r => r.detail);
+    assert.equal(plan.length, 1, plan.join());
+    assert.ok(plan[0].includes("USING COVERING INDEX " + index), plan.join());
+  }
+  assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+}
+
+test("md_kept switches empty tables, only reindexes rowid tables, and skips newer accounts", async () => {
+  for (const who of ["ts", "pion"]) {
+    for (const kind of ["empty", "index", "newer"]) {
+      const file = oldTrees(`${kind}-${who}.db`, kind === "empty" ? 0 : 140, kind === "index");
+      const before = new DatabaseSync(file);
+      if (kind === "newer") before.exec("PRAGMA user_version = 9999");
+      const beforeRows = treesOf(before);
+      const ids = "SELECT key, rowid FROM md_kept ORDER BY key";
+      const rowids = kind === "index" ? before.prepare(ids).all() : null;
+      before.close();
+      const original = fs.readFileSync(file);
+      const { told } = await moveTrees(who, file);
+      if (kind === "newer") {
+        assert.deepEqual(fs.readFileSync(file), original);
+        assert.ok(!told.some(t => t.task.startsWith("md.")));
+        continue;
+      }
+      const db = new DatabaseSync(file);
+      checkMoved(db);
+      assert.deepEqual(treesOf(db), beforeRows);
+      if (rowids) {
+        assert.deepEqual(db.prepare(ids).all(), rowids);
+        assert.ok(!told.some(t => t.task === "md.copy"));
+      } else {
+        assert.equal(told.find(t => t.task === "md.copy")?.steps, 1);
+      }
+      const victims = db.prepare("SELECT station, key, size FROM md_kept WHERE used >= ? ORDER BY used, station, key LIMIT 128").all(-9007199254740991);
+      assert.deepEqual(victims.map(r => r.key), beforeRows.slice(0, 128).map(r => r.key));
+      db.close();
+    }
+  }
+});
+
+test("md_kept resumes across cores with a bounded cursor and mirrors old writers until the switch", async () => {
+  for (const [first, last] of [["ts", "pion"], ["pion", "ts"]]) {
+    const file = oldTrees(`trees-${first}.db`, 160);
+    const stop = new Budgets();
+    stop.next = (db) => db.prepare("SELECT 1 FROM meta WHERE key = 'md_kept_copy' AND json_array_length(value) = 2").get() ? "kill" : "go";
+    await moveTrees(first, file, stop);
+    const writer = new DatabaseSync(file);
+    assert.deepEqual(JSON.parse(writer.prepare("SELECT value FROM meta WHERE key = 'md_kept_copy'").get().value), ["ws/a", "001"]);
+    assert.equal(writer.prepare("SELECT count(*) n FROM md_kept_v2").get().n, 2, "two 60 KB trees fit");
+    writer.exec(`BEGIN;
+      INSERT OR REPLACE INTO md_kept VALUES ('ws/a','000','t:9',3,2,'[9]');
+      UPDATE md_kept SET used = 22 WHERE station = 'ws/a' AND key = '001';
+      UPDATE md_kept SET key = 'a' WHERE station = 'ws/a' AND key = '001';
+      UPDATE md_kept SET key = '-2' WHERE station = 'ws/a' AND key = '002';
+      DELETE FROM md_kept WHERE key = '003';
+      INSERT INTO md_kept VALUES ('ws/a','-1','t:8',2,7,'[]');
+      INSERT INTO md_kept VALUES ('ws/b','-1','t:8',2,7,'[]');
+      DELETE FROM md_kept WHERE station = 'ws/b';
+      COMMIT;`);
+    const keys = JSON.stringify(["a", "099", "-2", "003", "000", "-1", "001"]);
+    const page = db => db.prepare("SELECT m.key, m.used, m.json FROM json_each(?) AS k CROSS JOIN md_kept AS m WHERE m.station = ? AND m.key = k.value").all(keys, "ws/a");
+    const beforePage = page(writer);
+    const expected = treesOf(writer);
+    const counts = countsOf(writer);
+    assert.deepEqual(writer.prepare("SELECT key FROM md_kept_v2 ORDER BY key").all().map(r => r.key), ["-1", "-2", "000", "a"]);
+    writer.close();
+    await moveTrees(last, file);
+    const after = new DatabaseSync(file);
+    checkMoved(after);
+    assert.deepEqual(treesOf(after), expected);
+    assert.deepEqual(page(after), beforePage);
+    assert.deepEqual(countsOf(after), counts);
+    after.exec("DELETE FROM md_kept WHERE key = '000'");
+    checkMoved(after);
+    after.close();
+    const again = await moveTrees(first, file);
+    assert.ok(!again.told.some(t => t.task === "md.copy" || t.task === "md.swap"));
+  }
+});
+
+test("md_kept copies 64 small trees at most and still mirrors writes after the end marker", async () => {
+  for (const who of ["ts", "pion"]) {
+    const file = oldTrees(`end-${who}.db`, 142);
+    const db = new DatabaseSync(file);
+    db.exec("DELETE FROM md_kept WHERE key < '004'");
+    db.close();
+    const stop = new Budgets();
+    const positions = new Set();
+    stop.next = raw => {
+      const value = raw.prepare("SELECT value FROM meta WHERE key = 'md_kept_copy'").get()?.value;
+      if (value === "[null]") return "kill";
+      if (value && value !== "[]") positions.add(JSON.parse(value).join("/"));
+      return "go";
+    };
+    await moveTrees(who, file, stop);
+    assert.deepEqual([...positions], ["ws/a/067", "ws/b/131", "ws/b/141"]);
+    const writer = new DatabaseSync(file);
+    assert.deepEqual(writer.prepare("SELECT * FROM md_kept_v2 ORDER BY station, key").all(), treesOf(writer));
+    writer.exec("DELETE FROM md_kept WHERE key = '067'; UPDATE md_kept SET used = 42 WHERE key = '141'");
+    const expected = treesOf(writer);
+    writer.close();
+    await moveTrees(who === "ts" ? "pion" : "ts", file);
+    const after = new DatabaseSync(file);
+    checkMoved(after);
+    assert.deepEqual(treesOf(after), expected);
+    after.close();
+  }
+});
+
+// (the Pion core fails an open whose counts' tables cannot be made, so only the TypeScript core opens such a database)
+test("md_kept switches without the logs' counts where openLogBytes could not make them", async () => {
+  const file = oldTrees("uncounted-ts.db", 140);
+  const db = new DatabaseSync(file);
+  for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%log_bytes%'").all()) db.exec(`DROP TRIGGER ${name}`);
+  // (an index of the name keeps CREATE TABLE IF NOT EXISTS log_bytes failing, as a full disk would)
+  db.exec("DROP TABLE log_bytes; DROP TABLE log_bytes_done; CREATE INDEX log_bytes ON meta (value)");
+  const beforeRows = treesOf(db);
+  db.close();
+  const { told } = await moveTrees("ts", file);
+  assert.deepEqual(told.filter(t => t.task.startsWith("md.")).map(t => [t.task, t.outcome]), [["md.copy", "done"], ["md.swap", "done"]]);
+  const after = new DatabaseSync(file);
+  assert.equal(after.prepare("SELECT wr FROM pragma_table_list WHERE name = 'md_kept'").get().wr, 0);
+  assert.equal(after.prepare("SELECT count(*) n FROM sqlite_master WHERE name = 'md_kept_v2' OR name GLOB 'md_copy_*' OR name GLOB 'log_bytes_md_kept_*'").get().n, 0);
+  assert.equal(after.prepare("SELECT value FROM meta WHERE key = 'md_kept_copy'").get(), undefined);
+  assert.equal(after.prepare("SELECT count(*) n FROM sqlite_master WHERE type = 'table' AND name IN ('log_bytes', 'log_bytes_done')").get().n, 0);
+  assert.deepEqual(treesOf(after), beforeRows);
+  assert.equal(after.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+  after.close();
+});
+
+test("md_kept discards a partial count cursor and counts each replacement once", async () => {
+  for (const who of ["ts", "pion"]) {
+    const file = oldTrees(`count-${who}.db`, 140);
+    const before = new DatabaseSync(file);
+    before.exec(LOG_COUNT_CURSOR);
+    before.exec(`DELETE FROM log_bytes_done WHERE tbl = 'md_kept';
+      DELETE FROM log_bytes WHERE tbl = 'md_kept';
+      INSERT INTO pc_log_count VALUES ('md_kept','ws/a','t:7','002');
+      INSERT INTO log_bytes SELECT 'md_kept',station,of,sum(size) FROM md_kept WHERE station = 'ws/a' AND key <= '002' GROUP BY station,of;`);
+    for (const [, stmt] of logCountCursorTriggers("md_kept")) before.exec(stmt);
+    before.close();
+    await moveTrees(who, file);
+    const db = new DatabaseSync(file);
+    assert.equal(db.prepare("SELECT count(*) n FROM pc_log_count WHERE tbl = 'md_kept'").get().n, 0);
+    assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name GLOB 'pc_log_count_md_kept_*'").get().n, 0);
+    db.exec("INSERT OR REPLACE INTO md_kept VALUES ('ws/a','001','s:9',2,4,'[]')");
+    checkMoved(db);
+    db.close();
+  }
 });

@@ -401,7 +401,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
           }
           body.box(fn(g) {
             sf::style_node(g, fn() { subchats_group() }, loc="src/sfpages/subchats_node.pion@stillfail")
-            g.each(fn() { collections::arr_map(hits(), hit_key) }, fn(k) { k }, fn(row, k) {
+            g.each(fn() { collections::arr_map(hits(), hit_key) }, fn(k) { k }, at_once=true, fn(row, k) {
               let id = k.untracked()
               subchat_hit_row_node(row, fn() { by_hit.get(id) }, here, close?=close)
             }, loc="src/sfpages/subchats_node.pion@stillfail")

@@ -8,7 +8,7 @@ import "station_common"
 // `station/src/read/runtime-view.ts`).
 
 let KNOWN_RUNTIME_KINDS : Array[String] = [
-  "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp",
+  "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar",
 ]
 
 let IDENTITY_NEEDLE : String = "\"agentIdentity\""
@@ -490,7 +490,7 @@ fn normalize_profile_comparable(p : base_codec::Json, now~ : Option[Int64] = Non
 fn is_account_compat_path(path : String) -> Bool {
   let prefixes = [
     "/profiles", "/logins", "/automatic-decisions", "/archiving", "/auto-chats",
-    "/connects", "/slack", "/feishu", "/group", "/weixin", "/me/slack",
+    "/connects", "/slack", "/feishu", "/group", "/weixin", "/telegram", "/me/slack",
   ]
   for p in prefixes {
     if path == p || path.starts_with(p + "/") { return true }

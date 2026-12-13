@@ -442,7 +442,7 @@ fn pb_models(edit : ProfileEdit) -> Unit {
 fn pb_open(edit : ProfileEdit, wide : Bool) -> Unit {
   let hosts : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for r in edit.rows { hosts.set(pb_station(r), true) }
-  let desc = sf::t("web-pages.profiles.bulk.selection", args=[("n", edit.rows.length().to_string()), ("hosts", hosts.keys().length().to_string())])
+  let desc = sf::t("web-pages.profiles.bulk.selection", args=[("n", edit.rows.length().to_string()), ("hosts", hosts.length().to_string())])
   sf::panel_nodes(sf::t("web-pages.profiles.bulk.settings"), from=.Unanchored, tall=if wide { 0.0 } else { 0.68 }, steps=true, description=desc, fn(v, _) {
     let info = signals::computed(fn(_) { collections::arr_map(edit.rows, fn(r) { pb_detail(edit, r) }) })
     pb_section(v, fn(g) {

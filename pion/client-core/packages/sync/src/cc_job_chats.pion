@@ -1,9 +1,6 @@
-// The chats jobs name, read together for one view (`client/core-ts/src/data.ts` `chatOfJob` for each): the one a key
-// names (`store::chat_named_many`, its id before its session, listed before archived), else the first listed it is
-// among the agents of (`store::chat_agent_many`); its id, title, whether it is archived and the viewer's own, of their
-// columns, no record read. The TypeScript core reads each by `named` and `agent` and keeps each read till a chat they
-// name changes (`chatFound`); this core keeps no read, so a view asks for all it will name first and reads them in two
-// statements at most however many jobs and stations there are.
+// Resolve jobs in batches as client/core-ts/src/data.ts chatsOfJobs does. Prefer the chat a key names
+// (listed before archived, id before session). For missing keys only, take the first listed chat the
+// agent belongs to. Both reads use columns alone. Pion reads across stations. TypeScript batches by station and keeps each answer by key and revision.
 
 import "sql"
 import "store"
@@ -49,7 +46,7 @@ fn JobChats::read(self : JobChats) -> Unit {
     asked.push(w)
   }
   self.wanted.clear()
-  let named = match store::chat_named_many(self.db, asked, false, columns_only=true) {
+  let named = match store::chat_job_many(self.db, asked) {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(_) => Map::new()
   }

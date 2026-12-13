@@ -190,8 +190,16 @@ export function costSplitTexts(hasApi: boolean, hasSub: boolean, hasOther: boole
   };
 }
 
+/// A cost in billionths of a dollar, a whole number: what is spent is added up so, in whatever order and grouping (a
+/// rollup adds a day's calls before the days, the 60-day view call by call), to the same total, said in dollars after.
+export const nano = (cost: number): number => Math.floor(cost * 1e9 + 0.5);
+
 class Sum {
-  cost = 0;
+  /// What was spent, in billionths of a dollar (`nano`).
+  costNanos = 0;
+  get cost(): number {
+    return this.costNanos / 1e9;
+  }
   calls = 0;
   input = 0;
   cacheRead = 0;
@@ -201,7 +209,7 @@ class Sum {
   unpriced = 0;
 
   addValues(cost: number | null, calls: number, input: number, cacheRead: number, cacheWrite: number, output: number): void {
-    if (cost !== null) this.cost += cost;
+    if (cost !== null) this.costNanos += nano(cost);
     else this.unpriced += calls;
     this.calls += calls;
     this.input += input;
@@ -211,7 +219,7 @@ class Sum {
   }
 
   addSum(other: Sum): void {
-    this.cost += other.cost;
+    this.costNanos += other.costNanos;
     this.calls += other.calls;
     this.input += other.input;
     this.cacheRead += other.cacheRead;
@@ -221,7 +229,7 @@ class Sum {
   }
 
   addRollup(rs: RollupSum): void {
-    this.cost += rs[0];
+    this.costNanos += nano(rs[0]);
     this.calls += rs[1];
     this.unpriced += rs[2];
     this.input += rs[3];
@@ -373,27 +381,29 @@ function buildUsageList(key: string, title: string, listed: Item[], total: Sum, 
   } else {
     const firstLen = totalCount > PARTS + 1 ? PARTS : Math.min(totalCount, PARTS + 1);
     parts = [];
-    let topCost = 0;
+    let topNanos = 0;
     let topCalls = 0;
     for (let idx = 0; idx < firstLen && idx < items.length; idx++) {
       const s = items[idx]!;
-      topCost += s.cost;
+      topNanos += sorted[idx]!.sum.costNanos;
       topCalls += s.calls;
       parts.push({ key: s.key, title: s.title, cost: s.cost, costText: s.costText, share: s.share, shareText: s.shareText });
     }
     if (totalCount > firstLen) {
-      let cost = 0;
+      // (costs added in whole nano-dollars, as `Sum` adds them)
+      let nanos = 0;
       let share = 0;
       if (extraCount > 0) {
-        cost = Math.max(0, total.cost - topCost);
-        share = byCost ? (total.cost > 0 ? cost / total.cost : 0) : total.calls > 0 ? Math.max(0, total.calls - topCalls) / total.calls : 0;
+        nanos = Math.max(0, total.costNanos - topNanos);
+        share = byCost ? (total.cost > 0 ? nanos / 1e9 / total.cost : 0) : total.calls > 0 ? Math.max(0, total.calls - topCalls) / total.calls : 0;
       } else {
         for (let idx = firstLen; idx < sorted.length; idx++) {
           const it = sorted[idx]!;
-          cost += it.sum.cost;
+          nanos += it.sum.costNanos;
           share += byCost ? it.sum.cost / total.cost : total.calls > 0 ? it.sum.calls / total.calls : 0;
         }
       }
+      const cost = nanos / 1e9;
       parts.push({ key: "", title: t("core-views.usage.others"), cost, costText: money(cost), share, shareText: percent(share, 1) });
     }
   }
@@ -811,13 +821,13 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
       const [daySum, dayParts] = at;
       daySum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
       const cost = rowCost ?? 0;
-      if (splitAsked === "people") dayParts.people.set(personKey, (dayParts.people.get(personKey) ?? 0) + cost);
-      else if (splitAsked === "chats") dayParts.chats.set(chatKey, (dayParts.chats.get(chatKey) ?? 0) + cost);
-      else if (splitAsked === "profiles") dayParts.profiles.set(profileKey, (dayParts.profiles.get(profileKey) ?? 0) + cost);
-      else if (splitAsked !== null) dayParts.models.set(mi.key, (dayParts.models.get(mi.key) ?? 0) + cost);
+      if (splitAsked === "people") dayParts.people.set(personKey, (dayParts.people.get(personKey) ?? 0) + nano(cost));
+      else if (splitAsked === "chats") dayParts.chats.set(chatKey, (dayParts.chats.get(chatKey) ?? 0) + nano(cost));
+      else if (splitAsked === "profiles") dayParts.profiles.set(profileKey, (dayParts.profiles.get(profileKey) ?? 0) + nano(cost));
+      else if (splitAsked !== null) dayParts.models.set(mi.key, (dayParts.models.get(mi.key) ?? 0) + nano(cost));
       else {
-        dayParts.people.set(personKey, (dayParts.people.get(personKey) ?? 0) + cost);
-        dayParts.models.set(mi.key, (dayParts.models.get(mi.key) ?? 0) + cost);
+        dayParts.people.set(personKey, (dayParts.people.get(personKey) ?? 0) + nano(cost));
+        dayParts.models.set(mi.key, (dayParts.models.get(mi.key) ?? 0) + nano(cost));
       }
       // (a day picked: the days' bars all of them, the rest of it alone)
       if (dayOnly !== null && day !== dayOnly) return;
@@ -952,12 +962,12 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
         const [daySum, dayParts] = at;
         daySum.addRollup(rrSum);
         const cost = rr[8];
-        if (splitAsked === "people") dayParts.people.set(personKey, (dayParts.people.get(personKey) ?? 0) + cost);
-        else if (splitAsked === "profiles") dayParts.profiles.set(profileKey, (dayParts.profiles.get(profileKey) ?? 0) + cost);
-        else if (splitAsked === "models") dayParts.models.set(mi.key, (dayParts.models.get(mi.key) ?? 0) + cost);
+        if (splitAsked === "people") dayParts.people.set(personKey, (dayParts.people.get(personKey) ?? 0) + nano(cost));
+        else if (splitAsked === "profiles") dayParts.profiles.set(profileKey, (dayParts.profiles.get(profileKey) ?? 0) + nano(cost));
+        else if (splitAsked === "models") dayParts.models.set(mi.key, (dayParts.models.get(mi.key) ?? 0) + nano(cost));
         else if (splitAsked === null) {
-          dayParts.people.set(personKey, (dayParts.people.get(personKey) ?? 0) + cost);
-          dayParts.models.set(mi.key, (dayParts.models.get(mi.key) ?? 0) + cost);
+          dayParts.people.set(personKey, (dayParts.people.get(personKey) ?? 0) + nano(cost));
+          dayParts.models.set(mi.key, (dayParts.models.get(mi.key) ?? 0) + nano(cost));
         }
         total.addRollup(rrSum);
         const billing = rr[6] ?? baseBilling;
@@ -1017,16 +1027,16 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
         if (d >= first) stationActiveChats += cnt;
       }
       let emittedChats = 0;
-      const orderedChats: { rc: (typeof value.chats)[number]; winOrd: number; firstSession: string }[] = [];
+      const orderedChats: { rc: (typeof value.chats)[number]; winOrd: number; firstSession: string | undefined }[] = [];
       for (const rc of value.chats) {
         let winOrd = Number.MAX_SAFE_INTEGER;
-        let firstSession = "";
+        let firstSession: string | undefined;
         for (const [d, cday] of Object.entries(rc.days)) {
           if (!byDay.has(d)) continue;
           const ord = typeof cday.ord === "number" ? cday.ord : 0;
           if (ord < winOrd) {
             winOrd = ord;
-            firstSession = typeof cday.firstSession === "string" ? cday.firstSession : "";
+            firstSession = typeof cday.firstSession === "string" ? cday.firstSession : undefined;
           }
         }
         if (winOrd !== Number.MAX_SAFE_INTEGER) orderedChats.push({ rc, winOrd, firstSession });
@@ -1040,8 +1050,8 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
           if (!at) continue;
           if (chatItem === undefined) {
             const title = rc.title || t("core-views.new_chat");
-            const winManaged = firstSession !== "" ? firstSession.startsWith(CMFT_SESSION) : rc.managed;
-            const winHome = rc.home !== "" ? rc.home : firstSession;
+            const winManaged = firstSession?.startsWith(CMFT_SESSION) ?? rc.managed;
+            const winHome = rc.home !== "" ? rc.home : firstSession ?? "";
             const sub = [place, winManaged ? "Comma for Teams" : surfaceName(rc.surface), rc.archived ? t("core-views.usage.archived") : null].filter((x) => x !== null);
             const page: J = winHome !== "" ? { station: s.address, session: winHome } : null;
             chatItem = { key: chatKey, title, sub: sub.length > 0 ? sub.join(" · ") : null, extra: { chat: page }, sum: new Sum() };
@@ -1050,7 +1060,7 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
           }
           chatItem.sum.addRollup(cday.sum);
           if (splitAsked === "chats") {
-            at[1].chats.set(chatKey, (at[1].chats.get(chatKey) ?? 0) + cday.sum[0]);
+            at[1].chats.set(chatKey, (at[1].chats.get(chatKey) ?? 0) + nano(cday.sum[0]));
           }
           for (const [rawPerson, owner, managed, weight] of cday.who) {
             const reference = autoToOwner && owner !== null ? owner : rawPerson;
@@ -1097,7 +1107,7 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
         }
         chatItem.sum.addRollup(dsum);
         if (splitAsked === "chats") {
-          at[1].chats.set(DELETED_CHATS, (at[1].chats.get(DELETED_CHATS) ?? 0) + dsum[0]);
+          at[1].chats.set(DELETED_CHATS, (at[1].chats.get(DELETED_CHATS) ?? 0) + nano(dsum[0]));
         }
       }
       for (const [d, cday] of Object.entries(value.cmftDays)) {
@@ -1110,7 +1120,7 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
         }
         chatItem.sum.addRollup(cday.sum);
         if (splitAsked === "chats") {
-          at[1].chats.set(CMFT_MANAGED, (at[1].chats.get(CMFT_MANAGED) ?? 0) + cday.sum[0]);
+          at[1].chats.set(CMFT_MANAGED, (at[1].chats.get(CMFT_MANAGED) ?? 0) + nano(cday.sum[0]));
         }
         for (const [m, weight] of Object.entries(cday.models)) {
           if (m !== "") bump(chatModel, CMFT_MANAGED, modelInfo(m).name, weight);
@@ -1186,11 +1196,12 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
   const top = ranked.slice(0, splitTotalLen > SERIES + 1 ? SERIES : SERIES + 1).map(([k, i]) => [k, itemLabel(i)] as [string, string]);
   const rest = splitTotalLen > top.length;
   // each part's cost over the days (or the picked day alone), as its legend says it beside its name
-  const partCost = (key: string | null) => {
+  // (in whole nano-dollars, as `Sum` adds them: the same days added in any order or grouping say the same)
+  const partNanos = (key: string | null): number => {
     if (key === null && split === "chats" && extraChatCount > 0) {
       let topSum = 0;
-      for (const [tk] of top) topSum += partCost(tk);
-      return Math.max(0, total.cost - topSum);
+      for (const [tk] of top) topSum += partNanos(tk);
+      return Math.max(0, total.costNanos - topSum);
     }
     let n = 0;
     for (const [d, [, byList]] of byDay) {
@@ -1199,24 +1210,24 @@ export function usageViewCore(sources: Source[], daysAsked: number, now: number,
     }
     return n;
   };
-  const series: J[] = top.map(([key, name]) => ({ key, name, costText: money(partCost(key)) }));
-  if (rest) series.push({ key: "", name: t("core-views.usage.others"), costText: money(partCost(null)) });
+  const series: J[] = top.map(([key, name]) => ({ key, name, costText: money(partNanos(key) / 1e9) }));
+  if (rest) series.push({ key: "", name: t("core-views.usage.others"), costText: money(partNanos(null) / 1e9) });
   const today = localDay(now, offset);
   // Too many days for each to say its date under its bar: today's and one a week back from the last.
   const many = byDay.size > 10;
   const daily = [...byDay].map(([day, [sum, byList]], i) => {
     const split_ = byList[split];
-    const parts = top.map(([k]) => split_.get(k) ?? 0);
+    const parts = top.map(([k]) => (split_.get(k) ?? 0) / 1e9);
     if (rest) {
       let other = 0;
       if (split === "chats" && extraChatCount > 0) {
         let topDay = 0;
-        for (let pi = 0; pi < parts.length; pi++) topDay += parts[pi]!;
-        other = Math.max(0, sum.cost - topDay);
+        for (const [k] of top) topDay += split_.get(k) ?? 0;
+        other = Math.max(0, sum.costNanos - topDay);
       } else {
         for (const [k, v] of split_) if (!top.some(([x]) => x === k)) other += v;
       }
-      parts.push(other);
+      parts.push(other / 1e9);
     }
     const name = day === today ? t("core-views.usage.today") : dayLabel(day);
     return {

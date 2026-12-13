@@ -7,7 +7,79 @@
 import { CHAT_COUNTS_REMAKE, madeStart, oldMadeStart, countsTable, countsTriggers, refillCounts } from "./chat-counts.ts";
 import type { StepCtx, Stepped } from "./maintenance.ts";
 import TASKS_JSON from "./maintenance.json" with { type: "json" };
-import type { Sql } from "../host.ts";
+import { MD_LAYOUT } from "./md-layout.ts";
+import type { Sql, SqlRow, SqlValue } from "../host.ts";
+
+/// Only the synchronous creation of an empty account uses this connection. Even an optional
+/// install can lose the whole transaction (SQLITE_FULL). A savepoint at the top of the stack
+/// lets us check that on error without starting another transaction. If gone, fail every
+/// subsequent statement, including COMMIT, with the original error even if a store caught it.
+export class CreatingAccount implements Sql {
+  readonly #sql: Sql;
+  #lost?: { error: unknown };
+
+  get entryGeneration(): number | undefined { return this.#sql.entryGeneration; }
+
+  constructor(sql: Sql) {
+    this.#sql = sql;
+    sql.exec("SAVEPOINT creating");
+  }
+
+  #call<T>(fn: () => T): T {
+    if (this.#lost) throw this.#lost.error;
+    try {
+      return fn();
+    } catch (error) {
+      try {
+        this.#sql.exec("RELEASE creating; SAVEPOINT creating");
+      } catch {
+        this.#lost = { error };
+      }
+      throw error;
+    }
+  }
+
+  exec(q: string): void { this.#call(() => this.#sql.exec(q)); }
+  run(q: string, params?: readonly SqlValue[]): number { return this.#call(() => this.#sql.run(q, params)); }
+  all(q: string, params?: readonly SqlValue[]): SqlRow[] { return this.#call(() => this.#sql.all(q, params)); }
+  close(): void { this.#sql.close(); }
+
+  atomic<T>(fn: () => T): T {
+    // Shadow the outer marker so an error probe cannot release the step itself.
+    this.exec("SAVEPOINT schema_step; SAVEPOINT creating");
+    try {
+      const result = fn();
+      this.exec("RELEASE schema_step");
+      return result;
+    } catch (error) {
+      try {
+        this.exec("ROLLBACK TO schema_step; RELEASE schema_step");
+      } catch {
+        this.#lost ??= { error };
+      }
+      throw error;
+    }
+  }
+}
+
+/// Standalone installs own their transaction. During account creation each can still fail
+/// independently, without committing the surrounding migration and other installs.
+export function schemaStep<T>(sql: Sql, fn: () => T): T {
+  if (sql instanceof CreatingAccount) return sql.atomic(fn);
+  sql.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn();
+    sql.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      sql.exec("ROLLBACK");
+    } catch {
+      // SQLite already rolled back.
+    }
+    throw error;
+  }
+}
 
 /// The version this core writes.
 export const VERSION = 1;
@@ -136,9 +208,12 @@ const UPSERT = `ON CONFLICT (station, thread, seq) DO UPDATE SET
   n = max(said.n, excluded.n),
   at = coalesce(excluded.at, said.at)`;
 
-/// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author, fromBot)` without table lookups.
+/// Covering partial index over edits in `entry` so `said_drop` and edit lookups read `(target, kind, n)` without scanning the thread.
 const ENTRY_EDIT_INDEX =
-  "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit'";
+  "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target'), json_extract(json, '$.kind')) WHERE json_extract(json, '$.kind') = 'edit'";
+const ENTRY_EDIT_SQL =
+  "CREATE INDEX entry_edit ON entry (station, thread, json_extract(json, '$.target'), json_extract(json, '$.kind')) WHERE json_extract(json, '$.kind') = 'edit'";
+/// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author, fromBot)` without table lookups.
 const ENTRY_PERSON_INDEX =
   "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
 const ENTRY_PERSON_SQL =
@@ -160,6 +235,45 @@ export const SLACK_WHO_FILL_KEY = "slack_who_fill";
 export const SLACK_IDENTITY_FILL_KEY = "slack_identity_fill";
 const SLACK_SAID_USER_INDEX = "CREATE INDEX IF NOT EXISTS slack_said_user ON slack_said (station, user)";
 
+/// Trigger keeping `said` up to date on `entry` deletes; uses a covering `entry_edit` subquery so deleting an entry
+/// on the `WITHOUT ROWID` `entry` table avoids scanning the entire thread.
+const SAID_DROP_TRIGGER = `CREATE TRIGGER IF NOT EXISTS said_drop AFTER DELETE ON entry WHEN ${SAYS("old")}
+      BEGIN
+        DELETE FROM said WHERE station = old.station AND thread = old.thread AND seq = ${SEQ("old")} AND n = old.n;
+        INSERT INTO said (station, thread, seq, n, at, text)
+        SELECT * FROM (
+          SELECT e.station, e.thread, e.n AS seq, e.n, ${AT("e")}, ${TEXT("e")} FROM entry e
+          WHERE e.station = old.station AND e.thread = old.thread AND e.n = ${SEQ("old")} AND ${kind("e")} = 'message'
+          UNION ALL
+          SELECT e.station, e.thread, json_extract(e.json, '$.target'), e.n, NULL, ${TEXT("e")} FROM entry e
+          WHERE e.station = old.station AND e.thread = old.thread AND e.n IN (
+            SELECT e2.n FROM entry e2
+            WHERE e2.station = old.station AND e2.thread = old.thread
+              AND json_extract(e2.json, '$.target') = ${SEQ("old")}
+              AND json_extract(e2.json, '$.kind') = 'edit'
+          )
+        )
+        WHERE NOT EXISTS (SELECT 1 FROM said WHERE station = old.station AND thread = old.thread AND seq = ${SEQ("old")})
+        ORDER BY 4
+        ${UPSERT};
+      END`;
+
+/// Upgrades or creates `entry_edit` in place inside a best-effort atomic transaction so a full disk leaves any
+/// existing index intact. Zero-write no-op when `entry_edit` already matches `ENTRY_EDIT_SQL`.
+export function ensureEntryEditIndex(sql: Sql): void {
+  const existing = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'")[0]?.[0];
+  const editWas = typeof existing === "string" ? existing : undefined;
+  if (editWas !== undefined && spaced(editWas) === spaced(ENTRY_EDIT_SQL)) return;
+  try {
+    schemaStep(sql, () => {
+      if (editWas !== undefined) sql.exec("DROP INDEX entry_edit;");
+      sql.exec(`${ENTRY_EDIT_INDEX};`);
+    });
+  } catch {
+    // Keep using the existing indexes.
+  }
+}
+
 /// Upgrades or creates `entry_person` in place inside a best-effort atomic transaction so a full disk leaves any
 /// existing index intact. Zero-write no-op when `entry_person` already matches `ENTRY_PERSON_SQL`.
 export function ensureEntryPersonIndex(sql: Sql): void {
@@ -167,16 +281,12 @@ export function ensureEntryPersonIndex(sql: Sql): void {
   const personWas = typeof existing === "string" ? existing : undefined;
   if (personWas !== undefined && spaced(personWas) === spaced(ENTRY_PERSON_SQL)) return;
   try {
-    sql.exec("BEGIN IMMEDIATE");
-    if (personWas !== undefined) sql.exec("DROP INDEX entry_person;");
-    sql.exec(`${ENTRY_PERSON_INDEX};`);
-    sql.exec("COMMIT");
+    schemaStep(sql, () => {
+      if (personWas !== undefined) sql.exec("DROP INDEX entry_person;");
+      sql.exec(`${ENTRY_PERSON_INDEX};`);
+    });
   } catch {
-    try {
-      sql.exec("ROLLBACK");
-    } catch {
-      // Rolled back already or never begun.
-    }
+    // Keep using the existing indexes.
   }
 }
 
@@ -206,39 +316,52 @@ function ensureSaidInner(sql: Sql, snapshot: SchemaSnapshot | undefined, deferNo
     snap.triggers.has("said_index_set");
   const personWas = snap.indexes.get("entry_person");
   const personOk = personWas !== undefined && spaced(personWas) === spaced(ENTRY_PERSON_SQL);
+  const editWas = snap.indexes.get("entry_edit");
+  const editOk = editWas !== undefined && spaced(editWas) === spaced(ENTRY_EDIT_SQL);
+  const dropWas = snap.triggers.get("said_drop");
+  const dropOk = dropWas !== undefined && dropWas.includes("e.n IN (");
   const hasStationAt = snap.indexes.has("said_station_at");
   const coreReady =
     hasSaid &&
     !hasLegacy &&
-    snap.indexes.has("entry_edit") &&
-    snap.triggers.has("said_put") &&
-    snap.triggers.has("said_drop");
-  if (coreReady && personOk && hasStationAt) {
+    snap.triggers.has("said_put");
+  if (coreReady && dropOk && editOk && personOk && hasStationAt) {
     return [];
   }
-  // When `said` is already present and usable, upgrade/create `entry_person` and `said_station_at`.
-  // On cold open, defer non-empty tables to the background queue so version upgrades never block startup.
-  if (coreReady && (!personOk || !hasStationAt)) {
+  // When `said` is already present and usable, upgrade `said_drop` (O(1) DDL, never clears/backfills `said`) and
+  // upgrade/create `entry_edit`, `entry_person`, and `said_station_at`. On cold open, defer non-empty table indexes
+  // to the background queue so version upgrades never block startup.
+  if (coreReady) {
     const deferred: string[] = [];
-    const buildPersonNow = !personOk && (!deferNonEmpty || sql.all("SELECT 1 FROM entry WHERE station >= '' LIMIT 1").length === 0);
+    const upgradeDropNow = !dropOk;
+    const entryEmpty = (!editOk || !personOk)
+      ? (!deferNonEmpty || sql.all("SELECT 1 FROM entry WHERE station >= '' LIMIT 1").length === 0)
+      : false;
+    const buildEditNow = !editOk && entryEmpty;
+    const buildPersonNow = !personOk && entryEmpty;
     const buildStationAtNow = !hasStationAt && (!deferNonEmpty || sql.all("SELECT 1 FROM said WHERE station >= '' LIMIT 1").length === 0);
+    if (!editOk && !buildEditNow) deferred.push("entry_edit");
     if (!personOk && !buildPersonNow) deferred.push("entry_person");
     if (!hasStationAt && !buildStationAtNow) deferred.push("said_station_at");
-    if (buildPersonNow || buildStationAtNow) {
+    if (upgradeDropNow || buildEditNow || buildPersonNow || buildStationAtNow) {
       try {
-        sql.exec("BEGIN IMMEDIATE");
-        if (buildPersonNow) {
-          if (personWas !== undefined) sql.exec("DROP INDEX entry_person;");
-          sql.exec(`${ENTRY_PERSON_INDEX};`);
-        }
-        if (buildStationAtNow) sql.exec(`${SAID_STATION_AT_INDEX};`);
-        sql.exec("COMMIT");
+        schemaStep(sql, () => {
+          if (upgradeDropNow) {
+            if (dropWas !== undefined) sql.exec("DROP TRIGGER IF EXISTS said_drop;");
+            sql.exec(`${SAID_DROP_TRIGGER};`);
+          }
+          if (buildEditNow) {
+            if (editWas !== undefined) sql.exec("DROP INDEX IF EXISTS entry_edit;");
+            sql.exec(`${ENTRY_EDIT_INDEX};`);
+          }
+          if (buildPersonNow) {
+            if (personWas !== undefined) sql.exec("DROP INDEX entry_person;");
+            sql.exec(`${ENTRY_PERSON_INDEX};`);
+          }
+          if (buildStationAtNow) sql.exec(`${SAID_STATION_AT_INDEX};`);
+        });
       } catch {
-        try {
-          sql.exec("ROLLBACK");
-        } catch {
-          // Rolled back already or never begun.
-        }
+        // Keep using the existing triggers/indexes.
       }
     }
     return deferred;
@@ -246,8 +369,9 @@ function ensureSaidInner(sql: Sql, snapshot: SchemaSnapshot | undefined, deferNo
   const had = hasSaid;
   const deferred: string[] = [];
   const entryEmpty = !deferNonEmpty || sql.all("SELECT 1 FROM entry WHERE station >= '' LIMIT 1").length === 0;
-  sql.exec("BEGIN IMMEDIATE");
-  try {
+  schemaStep(sql, () => {
+    if (dropWas !== undefined && !dropOk) sql.exec("DROP TRIGGER IF EXISTS said_drop");
+    if (editWas !== undefined && !editOk && entryEmpty) sql.exec("DROP INDEX IF EXISTS entry_edit");
     if (personWas !== undefined && !personOk && entryEmpty) sql.exec("DROP INDEX entry_person");
     sql.exec(`
       CREATE TABLE IF NOT EXISTS said (
@@ -261,28 +385,14 @@ function ensureSaidInner(sql: Sql, snapshot: SchemaSnapshot | undefined, deferNo
         ${UPSERT};
       END;
       -- The entry a message's words came from gone: its words are those of what is left of it (nothing, when it went).
-      CREATE TRIGGER IF NOT EXISTS said_drop AFTER DELETE ON entry WHEN ${SAYS("old")}
-      BEGIN
-        DELETE FROM said WHERE station = old.station AND thread = old.thread AND seq = ${SEQ("old")} AND n = old.n;
-        INSERT INTO said (station, thread, seq, n, at, text)
-        SELECT * FROM (
-          SELECT e.station, e.thread, e.n AS seq, e.n, ${AT("e")}, ${TEXT("e")} FROM entry e
-          WHERE e.station = old.station AND e.thread = old.thread AND e.n = ${SEQ("old")} AND ${kind("e")} = 'message'
-          UNION ALL
-          SELECT e.station, e.thread, json_extract(e.json, '$.target'), e.n, NULL, ${TEXT("e")} FROM entry e
-          WHERE e.station = old.station AND e.thread = old.thread AND json_extract(e.json, '$.target') = ${SEQ("old")} AND json_extract(e.json, '$.kind') = 'edit'
-        )
-        WHERE NOT EXISTS (SELECT 1 FROM said WHERE station = old.station AND thread = old.thread AND seq = ${SEQ("old")})
-        ORDER BY 4
-        ${UPSERT};
-      END;
+      ${SAID_DROP_TRIGGER};
     `);
     const saidEmpty = !deferNonEmpty || !had || sql.all("SELECT 1 FROM said WHERE station >= '' LIMIT 1").length === 0;
     if (!hasStationAt) {
       if (saidEmpty) sql.exec(SAID_STATION_AT_INDEX);
       else deferred.push("said_station_at");
     }
-    if (!snap.indexes.has("entry_edit")) {
+    if (!editOk) {
       if (entryEmpty) sql.exec(ENTRY_EDIT_INDEX);
       else deferred.push("entry_edit");
     }
@@ -305,15 +415,7 @@ function ensureSaidInner(sql: Sql, snapshot: SchemaSnapshot | undefined, deferNo
         deferred.push(SAID_FILL);
       }
     }
-    sql.exec("COMMIT");
-  } catch (e) {
-    try {
-      sql.exec("ROLLBACK");
-    } catch {
-      // Rolled back already.
-    }
-    throw e;
-  }
+  });
   dropSaidIndex(sql);
   return deferred;
 }
@@ -490,6 +592,7 @@ export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
       'platforms', json('["slack"' ||
         CASE json_type(${j}, '$.feishuRegistrations') WHEN 'array' THEN ',"feishu"' ELSE '' END ||
         CASE WHEN json_type(${j}, '$.weixin') = 'true' OR json_type(${j}, '$.weixinRegistrations') = 'array' THEN ',"weixin"' ELSE '' END ||
+        CASE json_type(${j}, '$.telegram') WHEN 'true' THEN ',"telegram"' ELSE '' END ||
         CASE json_type(${j}, '$.comma') WHEN 'true' THEN ',"comma"' ELSE '' END ||
         CASE json_type(${j}, '$.group') WHEN 'true' THEN ',"group"' ELSE '' END || ']'))
     ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'platforms', json('["slack"]')) END`;
@@ -515,6 +618,51 @@ export const overviewOriginOf = (j: string) => `CASE WHEN json_type(${j}, '$.mes
     THEN ${j} -> '$.mesh.origin'
     END`;
 
+/// Lightweight summary of station-level system alerts (errored connects + login-expired or reauth-expiring profiles)
+/// kept in `station_part.alerts` so `workspaceMarks` never reads `station_part_profiles` or full overviews on cold open.
+/// Only profiles the accounts page would ask to sign in here count (pion/app sfpages accounts.pion `profile_keys`): never
+/// another station's copy (`share.role` `user`, a pool's included), one turned off, a machine's, or a key alone. `at` is
+/// when the check was read (`check.checkedAt`, the station's `ProfileCheck`), never now.
+export const overviewAlertsOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
+    THEN json_object(
+      'connects', CASE WHEN json_type(${j}, '$.connects') = 'array'
+        THEN json((SELECT json_group_array(json_object(
+            'id', c.value -> '$.id',
+            'name', c.value -> '$.name',
+            'kind', c.value -> '$.kind',
+            'state', c.value -> '$.connection.state',
+            'error', CASE json_type(c.value, '$.connection.error') WHEN 'text' THEN c.value -> '$.connection.error' ELSE c.value -> '$.connection.lastError' END)
+          ORDER BY c.key)
+          FROM json_each(${j}, '$.connects') AS c
+          WHERE c.type = 'object'
+            AND json_type(c.value, '$.enabled') = 'true'
+            AND json_type(c.value, '$.connection') = 'object'
+            AND ((c.value ->> '$.connection.state') = 'error'
+              OR ((c.value ->> '$.connection.state') = 'reconnecting' AND json_type(c.value, '$.connection.lastError') = 'text'))))
+        ELSE json_array() END,
+      'profiles', CASE WHEN json_type(${j}, '$.profiles') = 'array'
+        THEN json((SELECT json_group_array(json_object(
+            'id', p.value -> '$.id',
+            'name', p.value -> '$.name',
+            'runtime', p.value -> '$.runtime',
+            'state', p.value -> '$.check.state',
+            'at', CASE WHEN json_type(p.value, '$.check.checkedAt') IN ('integer', 'real') THEN p.value -> '$.check.checkedAt' ELSE p.value -> '$.check.at' END,
+            'reauthAt', CASE WHEN json_type(p.value, '$.check.reauthAt') IN ('integer', 'real') THEN p.value -> '$.check.reauthAt' ELSE p.value -> '$.reauthAt' END)
+          ORDER BY p.key)
+          FROM json_each(${j}, '$.profiles') AS p
+          WHERE p.type = 'object'
+            AND coalesce(p.value ->> '$.share.role', '') <> 'user'
+            AND coalesce(json_type(p.value, '$.enabled'), 'true') <> 'false'
+            AND coalesce(json_type(p.value, '$.machine'), 'false') <> 'true'
+            AND (coalesce(json_type(p.value, '$.access'), '') <> 'object'
+              OR (p.value ->> '$.access.kind') IN ('subscription', 'service')
+              OR json_type(p.value, '$.access.login') = 'true')
+            AND ((p.value ->> '$.check.state') = 'login'
+              OR json_type(p.value, '$.check.reauthAt') IN ('integer', 'real')
+              OR json_type(p.value, '$.reauthAt') IN ('integer', 'real'))))
+        ELSE json_array() END)
+    ELSE json_object('connects', json_array(), 'profiles', json_array()) END`;
+
 /// Small, frequently changing columns of an overview's part kept in `station_part`.
 export const HOT_PART_COLUMNS: [string, (j: string) => string][] = [
   ["part", overviewPartOf],
@@ -525,6 +673,7 @@ export const HOT_PART_COLUMNS: [string, (j: string) => string][] = [
   ["connects", overviewConnectsOf],
   ["settings", overviewSettingsOf],
   ["origin", overviewOriginOf],
+  ["alerts", overviewAlertsOf],
 ];
 /// Large, cold profile columns kept apart in `station_part_profiles` so high-frequency `part`/`row`/`chat` updates
 /// never rewrite 100–200 KB of unchanged profile overflow pages.
@@ -533,7 +682,7 @@ export const PROFILE_PART_COLUMNS: [string, (j: string) => string][] = [
   ["profiled", overviewProfiledOf],
 ];
 /// Each column of an overview's part (`station_part` and `station_part_profiles`) and how SQLite makes it of the overview's JSON.
-export const PART_COLUMNS: [string, (j: string) => string][] = [["part", overviewPartOf], ["row", overviewRowOf], ["chat", overviewChatOf], ["formerly", overviewFormerlyOf], ["profiles", overviewProfilesOf], ["profiled", overviewProfiledOf], ["software", overviewSoftwareOf], ["connects", overviewConnectsOf], ["settings", overviewSettingsOf], ["origin", overviewOriginOf]];
+export const PART_COLUMNS: [string, (j: string) => string][] = [["part", overviewPartOf], ["row", overviewRowOf], ["chat", overviewChatOf], ["formerly", overviewFormerlyOf], ["profiles", overviewProfilesOf], ["profiled", overviewProfiledOf], ["software", overviewSoftwareOf], ["connects", overviewConnectsOf], ["settings", overviewSettingsOf], ["origin", overviewOriginOf], ["alerts", overviewAlertsOf]];
 export const PROFILE_PART_SET = new Set(PROFILE_PART_COLUMNS.map(([c]) => c));
 export const partTableOf = (column: string): "station_part" | "station_part_profiles" => (PROFILE_PART_SET.has(column) ? "station_part_profiles" : "station_part");
 /// The revision of a column of the part (`<column>_rev`), beside it: raised by the triggers as its text changes, so that
@@ -573,8 +722,13 @@ const overviewTriggers = (): [string, string][] => [
   ["station_part_put", `CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL
       BEGIN
         DELETE FROM station_part WHERE address = new.address AND NOT json_valid(new.json);
-        DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
         ${triggerPutTable("station_part", HOT_PART_COLUMNS)}
+      END`],
+  // (each table's triggers its own, so one table's changed is made again alone: a core from before keeps its
+  // `station_part_put` writing both, the rows the same as these make)
+  ["station_part_profiles_put", `CREATE TRIGGER station_part_profiles_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL
+      BEGIN
+        DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
         ${triggerPutTable("station_part_profiles", PROFILE_PART_COLUMNS)}
       END`],
   ["station_part_set", `CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json AND old.made IS new.made
@@ -598,6 +752,9 @@ const overviewTriggers = (): [string, string][] => [
         DELETE FROM station_part_profiles WHERE address = old.address;
       END`],
 ];
+
+/// The table an overview trigger keeps, by its name.
+const partsTableOf = (trigger: string) => (trigger.startsWith("station_part_profiles_") ? "station_part_profiles" : "station_part");
 
 /// A statement as compared with sqlite_master's: its spaces and line breaks one space.
 const spaced = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -651,8 +808,7 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
       return;
     }
   }
-  sql.exec("BEGIN IMMEDIATE");
-  try {
+  schemaStep(sql, () => {
     // Pion changes made when it writes the projections itself. Other writers leave it alone.
     if (!sql.all("PRAGMA table_info(station)").some((r) => r[1] === "made")) {
       sql.exec("ALTER TABLE station ADD COLUMN made INTEGER");
@@ -662,19 +818,16 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
       CREATE TABLE IF NOT EXISTS station_part_profiles (address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER);
     `);
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'station'").map((r) => [String(r[0]), String(r[1])]));
-    let remade = false;
-    // (a table an earlier core made: the columns it has not added, every part made again with them)
-    const columns = sql.all("PRAGMA table_info(station_part)").map((r) => r[1]);
-    for (const [column, type] of HOT_PART_COLUMNS.flatMap(([c]) => [[c, "TEXT"], [partRev(c), "INTEGER"]])) {
-      if (columns.includes(column)) continue;
-      sql.exec(`ALTER TABLE station_part ADD COLUMN ${column} ${type}`);
-      remade = true;
-    }
-    const profileCols = sql.all("PRAGMA table_info(station_part_profiles)").map((r) => r[1]);
-    for (const [column, type] of PROFILE_PART_COLUMNS.flatMap(([c]) => [[c, "TEXT"], [partRev(c), "INTEGER"]])) {
-      if (profileCols.includes(column)) continue;
-      sql.exec(`ALTER TABLE station_part_profiles ADD COLUMN ${column} ${type}`);
-      remade = true;
+    // Each table made again alone: of the hot one, only its columns and triggers; of the profiles', only theirs.
+    const remade = { station_part: false, station_part_profiles: false };
+    // (a table an earlier core made: the columns it has not added, every part of it made again with them)
+    for (const [table, cols] of [["station_part", HOT_PART_COLUMNS], ["station_part_profiles", PROFILE_PART_COLUMNS]] as const) {
+      const columns = sql.all(`PRAGMA table_info(${table})`).map((r) => r[1]);
+      for (const [column, type] of cols.flatMap(([c]) => [[c, "TEXT"], [partRev(c), "INTEGER"]])) {
+        if (columns.includes(column)) continue;
+        sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+        remade[table] = true;
+      }
     }
     for (const [name, statement] of overviewTriggers()) {
       const was = had.get(name);
@@ -682,15 +835,14 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
       if (was !== undefined) {
         sql.exec(`DROP TRIGGER ${name}`);
       }
-      // Missing or outdated trigger on an existing table may have left derived rows stale while an older writer ran.
-      if (snap.tables.has("station_part") || snap.tables.has("station_part_profiles")) remade = true;
+      // Missing or outdated trigger on an existing table may have left its derived rows stale while an older writer ran.
+      const table = partsTableOf(name);
+      if (snap.tables.has(table)) remade[table] = true;
       sql.exec(statement);
     }
     // (an earlier core's parts: all made again, of the overviews, by SQLite, also shedding legacy profiles blobs from station_part)
-    if (remade) {
-      sql.exec("DELETE FROM station_part");
-      sql.exec("DELETE FROM station_part_profiles");
-    }
+    if (remade.station_part) sql.exec("DELETE FROM station_part");
+    if (remade.station_part_profiles) sql.exec("DELETE FROM station_part_profiles");
     // (asked first by the rows' keys alone: an overview is read only where its part is missing)
     const missingHot = sql.all("SELECT s.address FROM station s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address)");
     const [putHot, countedHot] = partPutTable("station_part", HOT_PART_COLUMNS, "s.j", "s.address", backfillSource, "?");
@@ -704,15 +856,7 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
       sql.run(putProfiles, [address]);
       sql.run(countedProfiles, [address]);
     }
-    sql.exec("COMMIT");
-  } catch (e) {
-    try {
-      sql.exec("ROLLBACK");
-    } catch {
-      // Rolled back already.
-    }
-    throw e;
-  }
+  });
 }
 
 /// How this core derives a chat record's columns beyond those every core writes (CHAT_COLUMNS, `state`): another number
@@ -866,7 +1010,7 @@ export function ensureChatColumns(
   const unmadeSql = snap.indexes.get("chat_unmade");
   const sessionSql = snap.indexes.get("chat_session");
   const marksSql = snap.indexes.get("chat_marks");
-  const requiredIndexes = ["chat_named_id", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_station_archive_project", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_tag_archive"];
+  const requiredIndexes = ["chat_named_id", "chat_project", "chat_project_active", "chat_mine", "chat_visible", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_station_archive_project", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_active", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_tag_archive"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   const unmadeOk = unmadeSql !== undefined && spaced(unmadeSql).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
@@ -886,6 +1030,7 @@ export function ensureChatColumns(
     !/\(station,\s*archived,\s*project\b/.test(listedSql) &&
     groupSql !== undefined &&
     /\bwaiting\b/.test(groupSql) &&
+    /\bpinned_at\b/.test(groupSql) &&
     recentSql !== undefined &&
     /WHERE archived = 0/.test(recentSql) &&
     archiveSql !== undefined &&
@@ -919,8 +1064,7 @@ export function ensureChatColumns(
       return { rows: 0, read: 0, bytes: 0 };
     }
   }
-  sql.exec("BEGIN IMMEDIATE");
-  try {
+  return schemaStep(sql, () => {
     const has = new Set(sql.all("PRAGMA table_info(chat)").map((r) => String(r[1])));
     for (const column of ["state", "watched", "waiting", "made", ...CHAT_COLUMNS.map(([c]) => c)]) if (!has.has(column)) sql.exec(`ALTER TABLE chat ADD COLUMN ${column}`);
     // The indexes the declared reads are found by (chat-reads.ts; chat-plans.test.ts holds each read's plan to its
@@ -938,7 +1082,7 @@ export function ensureChatColumns(
       sql.exec("DROP INDEX chat_listed");
     }
     const groupWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_group'");
-    if (groupWas.length > 0 && !/\bwaiting\b/.test(String(groupWas[0]![0]))) {
+    if (groupWas.length > 0 && (!/\bwaiting\b/.test(String(groupWas[0]![0])) || !/\bpinned_at\b/.test(String(groupWas[0]![0])))) {
       sql.exec("DROP INDEX chat_group");
     }
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
@@ -994,6 +1138,8 @@ export function ensureChatColumns(
     if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) sql.exec("DROP INDEX chat_marks");
     sql.exec("DROP INDEX IF EXISTS chat_marked; DROP INDEX IF EXISTS chat_running; DROP INDEX IF EXISTS chat_desk");
     sql.exec(CHAT_TABLES);
+    const countsOld = snap.tables.has("chat_counts") && !/\bactive\b/.test(snap.tables.get("chat_counts") ?? "");
+    if (countsOld) sql.exec("DROP TABLE chat_counts");
     sql.exec(countsTable);
     // (each index missing made now where its table is empty or nothing is to wait (`later` not given); else named in
     // `later`, made after the first views (`Data.#ensureLogNumbers`), its reads walking the table meanwhile (`unbuilt`);
@@ -1013,7 +1159,7 @@ export function ensureChatColumns(
     }
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'").map((r) => [String(r[0]), String(r[1])]));
     let remade = tagTableAltered;
-    let countsChanged = !snap.tables.has("chat_counts");
+    let countsChanged = !snap.tables.has("chat_counts") || countsOld;
     for (const [name, statement] of chatTriggers()) {
       const was = had.get(name);
       if (was !== undefined && spaced(was) === spaced(statement)) continue;
@@ -1060,16 +1206,8 @@ export function ensureChatColumns(
         later.push(CHAT_REMAKE);
       }
     }
-    sql.exec("COMMIT");
     return out;
-  } catch (e) {
-    try {
-      sql.exec("ROLLBACK");
-    } catch {
-      // Rolled back already.
-    }
-    throw e;
-  }
+  });
 }
 
 /// Run in a single maintenance step. An interruption rolls all three statements back.
@@ -1102,8 +1240,10 @@ function chatIndexes(): readonly (readonly [string, string, string])[] {
   return [
     ["chat_recent", "chat", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
     ["chat_project", "chat", "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
+    ["chat_project_active", "chat", "CREATE INDEX IF NOT EXISTS chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1)"],
     ["chat_mine", "chat", "CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0"],
-    ["chat_group", "chat", "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0"],
+    ["chat_group", "chat", "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led, pinned_at) WHERE archived = 0 AND coalesce(led, 0) = 0"],
+    ["chat_visible", "chat", "CREATE INDEX IF NOT EXISTS chat_visible ON chat (station, (mine = 1), pinned_at DESC, last_active DESC, ord, id, archived, mine, hidden, led, thread, session) WHERE archived = 0 AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0"],
     ["chat_unread", "chat", "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"],
     ["chat_watched", "chat", "CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1"],
     ["chat_hidden", "chat", "CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1"],
@@ -1121,6 +1261,7 @@ function chatIndexes(): readonly (readonly [string, string, string])[] {
     ["chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"],
     ["chat_agent_row", "chat_agent", "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id)"],
     ["chat_tag_window", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0"],
+    ["chat_tag_active", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_active ON chat_tag (archived, tag, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1)"],
     ["chat_tag_unread", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"],
     ["chat_tag_station", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0"],
     ["chat_tag_row", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id)"],
@@ -1331,9 +1472,6 @@ export function ensureLogNumbersOnOpen(sql: Sql, snapshot?: SchemaSnapshot): str
   return deferred;
 }
 
-/// Only possible media, links and edits. Keep the partial predicate identical to LogsStore.logThings.
-export const ENTRY_THINGS = "CREATE INDEX IF NOT EXISTS entry_things ON entry (station, thread, n) WHERE json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit'";
-
 /// The threads of a station with something unread, by an index of their own (`sessions-threads.ts` `FIRST_FOUND`):
 /// those few found without every listed thread of the station walked. Made on open where `thread` is empty, else
 /// after the first views (`index:thread_unread`, `ensureLogNumberIndex`), FIRST read till then. Its statement is
@@ -1362,9 +1500,11 @@ export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): vo
     sql.exec(entry[1]);
     return;
   }
-  if (name === "entry_things") {
-    sql.exec(ENTRY_THINGS);
-  } else if (name === "entry_edit") {
+  if (name === "entry_edit") {
+    if (!inStep) return ensureEntryEditIndex(sql);
+    const was = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'")[0]?.[0];
+    if (typeof was === "string" && spaced(was) === spaced(ENTRY_EDIT_SQL)) return;
+    if (typeof was === "string") sql.exec("DROP INDEX entry_edit");
     sql.exec(ENTRY_EDIT_INDEX);
   } else if (name === "entry_person") {
     if (!inStep) return ensureEntryPersonIndex(sql);
@@ -1409,6 +1549,26 @@ export function ensureSyncTag(sql: Sql, snapshot?: SchemaSnapshot): void {
     "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_put AFTER INSERT ON station WHEN new.kind = 'usage' BEGIN DELETE FROM sync_tag WHERE station = new.address AND kind = 'usage'; END;" +
     "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_set AFTER UPDATE OF json ON station WHEN new.kind = 'usage' AND old.json IS NOT new.json BEGIN DELETE FROM sync_tag WHERE station = new.address AND kind = 'usage'; END;" +
     "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_drop AFTER DELETE ON station WHEN old.kind = 'usage' BEGIN DELETE FROM sync_tag WHERE station = old.address AND kind = 'usage'; END;",
+  );
+}
+
+// Keep the body out of the primary key index. A legacy writer must retire the daily answer, even after a downgrade.
+export function ensureUsageBlocks(sql: Sql, snapshot: SchemaSnapshot): void {
+  if (snapshot.tables.has("usage_block") && snapshot.triggers.has("usage_index_drop") && snapshot.indexes.has("station_usage_days_kind_address")) return;
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS usage_block (address TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, scope, digest));" +
+    "CREATE TRIGGER IF NOT EXISTS usage_index_drop AFTER DELETE ON station WHEN old.kind = 'usage_index' BEGIN DELETE FROM usage_block WHERE address = old.address; END;" +
+    "CREATE INDEX IF NOT EXISTS station_usage_days_kind_address ON station (kind, address) WHERE kind IN ('usage_index', 'usage_summary');",
+  );
+}
+
+/// Dedicated compact profile pace snapshot table, created during open when absent (snapshot fast-path runs zero DDL on
+/// steady-state cold opens). Mirrors `pion/client-core/packages/store/src/profile_pace.pion` `sql_ensure_profile_pace`.
+export function ensureProfilePace(sql: Sql, snapshot?: SchemaSnapshot): void {
+  if (snapshot && snapshot.tables.has("profile_pace") && snapshot.triggers.has("profile_pace_drop")) return;
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
+    "CREATE TRIGGER IF NOT EXISTS profile_pace_drop AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM profile_pace WHERE address = old.address; END;",
   );
 }
 
@@ -1465,7 +1625,7 @@ export function ensureKept(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// (account.ts countLogs), the only ones the triggers keep counting: a station's logs are counted before they are read,
 /// as they first are, never as the database opens; what changes of one not counted yet is nothing of the counts. Made where missing at every open, as `said`; a trigger that is not
 /// this core's (missing, or another's statement) made again and every count let go with it, to be counted anew.
-export const LOG_TABLES = { entry: "thread", transcript: "session" } as const;
+export const LOG_TABLES = { entry: "thread", transcript: "session", entry_preview: "thread" } as const;
 const logTriggers = (): [string, string][] =>
   (Object.entries(LOG_TABLES) as [string, string][]).flatMap(([table, key]) => {
     // (only where the station's logs of the table are counted: one not counted yet is counted whole as it is, so a
@@ -1475,7 +1635,7 @@ const logTriggers = (): [string, string][] =>
       `INSERT INTO log_bytes (tbl, station, id, bytes) SELECT '${table}', ${row}.station, ${row}.${key}, ${sign}length(${from === "" ? `${row}.json` : "w.json"}) ${from === "" ? "WHERE" : `${from} AND`} ${counted(row)}
           ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;`;
     const gone = (row: "new" | "old") => `DELETE FROM log_bytes WHERE tbl = '${table}' AND station = ${row}.station AND id = ${row}.${key} AND bytes = 0;`;
-    const n = table === "entry" ? "n" : "i";
+    const n = key === "thread" ? "n" : "i";
     return [
       [`log_bytes_${table}_was`, `CREATE TRIGGER log_bytes_${table}_was BEFORE INSERT ON ${table}
       BEGIN
@@ -1553,6 +1713,7 @@ export const LOG_CURSOR_TABLES: readonly (readonly [string, string, string])[] =
   ["entry", "thread", "n"],
   ["transcript", "session", "i"],
   ["md_kept", "of", "key"],
+  ["entry_preview", "thread", "n"],
 ];
 
 /// What a row of a table counted in `log_bytes` takes: the logs' characters of their JSON, a tree's `size` (the same).
@@ -1662,11 +1823,21 @@ export function resetLogCounts(sql: Sql, had: (trigger: string) => boolean): voi
   for (const [table] of LOG_CURSOR_TABLES) if (logCountCursorTriggers(table).some(([name]) => had(name))) dropLogCountCursor(sql, table);
 }
 
+// A replacement does not fire DELETE. Even an older core writing an entry must retire its previous
+// originals. Writers put the new ones after their entry, in the same transaction.
+const previewTriggers: [string, string][] = [
+  ["entry_preview_put", "CREATE TRIGGER entry_preview_put AFTER INSERT ON entry BEGIN DELETE FROM entry_preview WHERE station = new.station AND thread = new.thread AND n = new.n; END"],
+  ["entry_preview_set", "CREATE TRIGGER entry_preview_set AFTER UPDATE ON entry BEGIN DELETE FROM entry_preview WHERE station = old.station AND thread = old.thread AND n = old.n; END"],
+  ["entry_preview_drop", "CREATE TRIGGER entry_preview_drop AFTER DELETE ON entry BEGIN DELETE FROM entry_preview WHERE station = old.station AND thread = old.thread AND n = old.n; END"],
+];
+
 export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const md = snap.tables.has(MD_COUNTED);
-  const triggers = md ? [...logTriggers(), ...mdKeptTriggers()] : logTriggers();
+  const logs = [...logTriggers(), ...previewTriggers];
+  const triggers = md ? [...logs, ...mdKeptTriggers()] : logs;
   if (
+    snap.tables.has("entry_preview") &&
     snap.tables.has("log_bytes") &&
     snap.tables.has("log_bytes_done") &&
     triggers.every(([name, statement]) => {
@@ -1676,35 +1847,34 @@ export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
   ) {
     return;
   }
-  sql.exec("BEGIN IMMEDIATE");
-  try {
+  schemaStep(sql, () => {
     sql.exec(`
+      CREATE TABLE IF NOT EXISTS entry_preview (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS log_bytes (tbl TEXT NOT NULL, station TEXT NOT NULL, id NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (tbl, station, id)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS log_bytes_done (tbl TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (tbl, station)) WITHOUT ROWID;
     `);
-    const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('entry', 'transcript', 'md_kept')").map((r) => [String(r[0]), String(r[1])]));
+    const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('entry', 'entry_preview', 'transcript', 'md_kept')").map((r) => [String(r[0]), String(r[1])]));
     let remade = false;
-    for (const [name, statement] of logTriggers()) {
+    let previews = false;
+    for (const [name, statement] of logs) {
       const was = had.get(name);
       if (was !== undefined && spaced(was) === spaced(statement)) continue;
       if (was !== undefined) sql.exec(`DROP TRIGGER ${name}`);
       sql.exec(statement);
-      remade = true;
+      if (name.startsWith("log_bytes_entry_preview_")) previews = true;
+      else if (!name.startsWith("entry_preview_")) remade = true;
     }
     // (a trigger missing or not this core's: what was counted may have missed a write; and a station counted in parts
     // with them, its cursor and triggers let go of)
     if (remade) resetLogCounts(sql, (name) => had.has(name));
+    else if (previews) {
+      // Adding the empty log on upgrade never invalidates counts of the existing logs.
+      sql.exec("DELETE FROM log_bytes WHERE tbl = 'entry_preview'; DELETE FROM log_bytes_done WHERE tbl = 'entry_preview';");
+      if (logCountCursorTriggers("entry_preview").some(([name]) => had.has(name))) dropLogCountCursor(sql, "entry_preview");
+    }
     // (the trees' counts, where they are kept: let go of with the logs' above, or alone with a trigger of theirs made again)
     if (md) ensureMdKeptBytes(sql, had);
-    sql.exec("COMMIT");
-  } catch (e) {
-    try {
-      sql.exec("ROLLBACK");
-    } catch {
-      // Rolled back already.
-    }
-    throw e;
-  }
+  });
 }
 
 /// What a chat shows small (an image's thumbnail, a video's poster), kept on the device as its station sent it (base64,
@@ -1726,10 +1896,7 @@ export function ensureFilesKept(sql: Sql): void {
 /// let go with it; `size` and `used` as file_kept's (the least lately shown let go first past MD_KEPT, account.ts).
 /// Made as the first is kept.
 export function ensureMdKept(sql: Sql, counted = false, fresh = false): void {
-  sql.exec(`CREATE TABLE IF NOT EXISTS md_kept (
-    station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL,
-    json TEXT NOT NULL, PRIMARY KEY (station, key)
-  ) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS md_kept_used ON md_kept (used); CREATE INDEX IF NOT EXISTS md_kept_of ON md_kept (station, of);`);
+  sql.exec(MD_LAYOUT.MD_TABLE);
   // (its counts kept with it where the logs' are: `counted`, `log_bytes` there; when `fresh`, `md_kept` did not exist
   // before this call so it cannot have stale triggers, skipping a full scan of `sqlite_master`)
   if (counted) ensureMdKeptBytes(sql, fresh ? new Map<string, string>() : new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'md_kept'").map((r) => [String(r[0]), String(r[1])])));
@@ -1799,19 +1966,10 @@ function ensureSlackSaidInner(
   // (returning `fillNow: false`), so cold open never scans/parses 256 MB–1 GB of `transcript` rows and an
   // interrupted upgrade (including DBs that already added `bot` before this fix) resumes cleanly in the background.
   if (cols !== null && cols.has("refused") && cols.has("agent_identity") && !cols.has("bot")) {
-    sql.exec("BEGIN IMMEDIATE");
-    try {
+    schemaStep(sql, () => {
       sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
       clearBackfillDone();
-      sql.exec("COMMIT");
-    } catch (e) {
-      try {
-        sql.exec("ROLLBACK");
-      } catch {
-        // Rolled back already.
-      }
-      throw e;
-    }
+    });
     const deferAtIndex = handleAtIndex();
     return { fillNow: false, deferAtIndex, backfillBot: hasMeta, backfillIdentity: false };
   }
@@ -1820,8 +1978,7 @@ function ensureSlackSaidInner(
   if (cols !== null && cols.has("refused") && !cols.has("agent_identity")) {
     const addingBot = !cols.has("bot");
     let backfillIdentity = false;
-    sql.exec("BEGIN IMMEDIATE");
-    try {
+    schemaStep(sql, () => {
       sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
       if (addingBot) {
         sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
@@ -1843,15 +2000,7 @@ function ensureSlackSaidInner(
         sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [SLACK_IDENTITY_FILL_KEY]);
         backfillIdentity = true;
       }
-      sql.exec("COMMIT");
-    } catch (e) {
-      try {
-        sql.exec("ROLLBACK");
-      } catch {
-        // Rolled back already.
-      }
-      throw e;
-    }
+    });
     const deferAtIndex = handleAtIndex();
     return { fillNow: false, deferAtIndex, backfillBot: addingBot ? hasMeta : !isBackfillDone(), backfillIdentity };
   }
@@ -2002,8 +2151,7 @@ export function ensureSessionDetail(sql: Sql, snapshot?: SchemaSnapshot): void {
   ) {
     return;
   }
-  sql.exec("BEGIN IMMEDIATE");
-  try {
+  schemaStep(sql, () => {
     sql.exec("CREATE TABLE IF NOT EXISTS session_detail (station TEXT NOT NULL, key TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY (station, key))");
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session'").map((r) => [String(r[0]), String(r[1])]));
     const want = sessionDetailTriggers();
@@ -2013,15 +2161,7 @@ export function ensureSessionDetail(sql: Sql, snapshot?: SchemaSnapshot): void {
       sql.exec("DELETE FROM session_detail WHERE NOT EXISTS (SELECT 1 FROM session s WHERE s.station = session_detail.station AND s.key = session_detail.key AND s.detail IS NULL)");
       for (const [, body] of want) sql.exec(body);
     }
-    sql.exec("COMMIT");
-  } catch (e) {
-    try {
-      sql.exec("ROLLBACK");
-    } catch {
-      // Rolled back already.
-    }
-    throw e;
-  }
+  });
 }
 
 /// How many free pages `giveBackRoomStep` returns to the OS at once (about 1 MB at SQLite's 4 KB page size).
@@ -2087,29 +2227,29 @@ export function versionOf(sql: Sql): number {
   return typeof v === "number" ? v : 0;
 }
 
+/// `pending`'s rows not listed yet (`local.ts` `pendingRows` skips `listed: true`), by station: what `json_type` says
+/// `true` is JSON's true alone, as `listed === true` reads it; a row that is not JSON is in it.
+export const PENDING_UNLISTED = "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')";
+
 /// Brings the database to VERSION, each migration in a transaction of its own. A database past it is left as it is:
 /// false then (it is read only).
 export function migrate(sql: Sql): boolean {
   let version = versionOf(sql);
   if (version > VERSION) return false;
   while (version < VERSION) {
-    sql.exec("BEGIN IMMEDIATE");
-    try {
+    schemaStep(sql, () => {
       sql.exec(MIGRATIONS[version]);
       sql.exec(`PRAGMA user_version = ${version + 1}`);
-      sql.exec("COMMIT");
-    } catch (e) {
-      try {
-        sql.exec("ROLLBACK");
-      } catch {
-        // Rolled back already.
-      }
-      throw e;
-    }
+    });
     version++;
   }
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
     sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
+  }
+  // The new chats not listed yet alone: those listed stay, one for every chat asked for here, and the Pion core's list
+  // reads only these (`chat_list.pion` `list_pending_for_stations`).
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_unlisted'").length === 0) {
+    sql.exec(PENDING_UNLISTED);
   }
   // A full (kind, address) index also changes the plan for stationsWithUsage. Only memory windows need it.
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'station_memory_kind_address'").length === 0) {

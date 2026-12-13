@@ -251,21 +251,44 @@ fn ordered_attached_paths(cols : Array[(String, base_codec::Json)]) -> Array[Str
   out
 }
 
-fn record_export_attached_ordered(
-  db : sql_db::Db,
-  files : Files,
-  data_dir : String,
-  thread_roots : Map[String, Array[String]],
+fn preview_items(raw : String) -> Array[js_json::JValue] {
+  // An escaped property name can also spell inlinePreview.
+  if !raw.contains("inlinePreview") && !raw.contains("\\") { return [] }
+  match js_json::parse(raw) {
+    Ok(js_json::JValue::Arr(items)) => {
+      for item in items {
+        if jval_get(item, "inlinePreview").is_some() { return items }
+      }
+      []
+    }
+    _ => []
+  }
+}
+
+fn scoped_preview_attachments(
+  files : Files, data_dir : String, roots : Array[String], items : Array[js_json::JValue],
+) -> Option[String] {
+  let mut changed = false
+  let scoped : Array[js_json::JValue] = []
+  for item in items {
+    let path = text_or(jval_get(item, "path"), "")
+    if jval_get(item, "inlinePreview").is_some() && !export_preview_path_allowed(files, data_dir, path, roots) {
+      scoped.push(jval_without(item, "inlinePreview"))
+      changed = true
+    } else {
+      scoped.push(item)
+    }
+  }
+  if changed { Some(js_json::stringify(jval_arr(scoped))) } else { None }
+}
+
+fn record_export_attachments(
+  paths : Array[String],
+  roots : Array[String],
   files_said : Array[(String, Array[String])],
   files_said_roots : Map[String, Array[String]],
   ws : String,
-  cols : Array[(String, base_codec::Json)],
 ) -> Unit {
-  let paths = ordered_attached_paths(cols)
-  if paths.length() == 0 {
-    return
-  }
-  let troots = export_thread_roots(db, files, data_dir, thread_roots, ordered_col_num(cols, "thread"))
   for pi in 0..<paths.length() {
     let path = paths[pi]
     let rkey = ws + "\u{0}" + path
@@ -277,8 +300,8 @@ fn record_export_attached_ordered(
         xs
       }
     }
-    for ri in 0..<troots.length() {
-      arr_push_unique_str(existing, troots[ri])
+    for ri in 0..<roots.length() {
+      arr_push_unique_str(existing, roots[ri])
     }
     let mut found_idx = -1
     for i in 0..<files_said.length() {

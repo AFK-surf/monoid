@@ -179,7 +179,7 @@ test "an overview written with nothing of its accounts moved places no account a
     let rt = effect::Runtime::new()
     let (core, s) = pcs_open(rt, n)
     let kept = pcs_kept(core)
-    let made = core.pc.made
+    let made = core.pc.made.get(OPS_WS)
     let gen = pcs_int(core, "SELECT gen FROM pc_view_gen")
     pcs_write(core, 2, pcs_overview(pcs_profiles(2), 7))
     let from = s.ran.length()
@@ -187,7 +187,7 @@ test "an overview written with nothing of its accounts moved places no account a
     let to = s.ran.length()
     pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "read again: marked no more")
     // (nothing kept changed: its view not written again, no making counted, so the list whole made of it stands)
-    pcs_must(core.pc.made == made && pcs_int(core, "SELECT gen FROM pc_view_gen") == gen, n.to_string() + " stations: no making counted, its view as it was")
+    pcs_must(core.pc.made.get(OPS_WS) == made && pcs_int(core, "SELECT gen FROM pc_view_gen") == gen, n.to_string() + " stations: no making counted, its view as it was")
     for head in [
       "INSERT OR REPLACE INTO pc_view_gen",
       "INSERT OR REPLACE INTO pc_account_member", "DELETE FROM pc_account_member", "INSERT OR REPLACE INTO pc_account ", "DELETE FROM pc_account ",
@@ -204,7 +204,7 @@ test "an overview written with nothing of its accounts moved places no account a
     pcs_must(core.pw_profiles_whole(0L, OPS_WS) is None, "written: the list whole not said of what is kept till it is read again")
     pcs_turns(rt)
     pcs_must(core.pw_profiles_whole(0L, OPS_WS) is Some(_), "read again: fresh")
-    pcs_must(core.pc.made == made && pcs_kept(core) == kept, n.to_string() + " stations: still no making counted")
+    pcs_must(core.pc.made.get(OPS_WS) == made && pcs_kept(core) == kept, n.to_string() + " stations: still no making counted")
     core.stop()
   }
   pcs_must(asked[0] == asked[1], "as many statements at twelve stations as at three: " + asked[0].to_string() + ", " + asked[1].to_string())

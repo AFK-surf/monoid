@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "station_cloud"
@@ -33,7 +34,7 @@ fn station_version(w : World,data : String,app : String,source : ReleaseSource,i
 }
 
 fn read_config(w : World, data : String) -> base_codec::Json {
-  match fs_read(w, host_mesh::config_path(w, data)) {
+  match host_native::station_text(w, host_mesh::config_path(w, data), config_override=true) {
     Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
     Err(_) => base_codec::json_obj([])
   }
@@ -47,7 +48,7 @@ fn release_source_for_data(w : World, data : String, app : String) -> (Option[Re
   let app_ch = match fs_read(w, app + "/CHANNEL") { Ok(t) => t.trim(); Err(_) => "" }
   let ch = if cfg_ch == "beta" || cfg_ch == "stable" { cfg_ch } else if app_ch == "beta" || app_ch == "stable" { app_ch } else { "stable" }
   let installed_ch = if app_ch == "beta" || app_ch == "stable" { app_ch } else { ch }
-  let base = match fs_read(w, station_cloud::state_path(data)) {
+  let base = match host_native::station_text(w, station_cloud::state_path(data)) {
     Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => station_cli::release_base_of(j); Err(_) => None }
     Err(_) => None
   }

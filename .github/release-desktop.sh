@@ -22,10 +22,6 @@ if [ -z "$out" ]; then
 fi
 dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stillfail-release.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
-if [ -n "${POSTHOG_JSON:-}" ]; then
-  (umask 077 && printf '%s' "$POSTHOG_JSON" > "$dir/posthog.json")
-  export STILLFAIL_POSTHOG="$dir/posthog.json"
-fi
 unset UNSIGNED
 export RELEASE_DIR="$dir/releases"
 # The signing helper removes its secrets from the child's environment. release.sh checks the signed archive's

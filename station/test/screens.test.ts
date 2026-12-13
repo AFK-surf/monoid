@@ -4686,7 +4686,7 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
     let refreshedLangs: string[] = [];
     let events2!: Events;
     events2 = new Events({
-      readers: { read: async () => '{"rows":[]}' } as any,
+      readers: { read: async () => '{"rows":[],"scope":null}' } as any,
       said: () => [],
       subscribe: () => () => {},
       host: async () => ({}),

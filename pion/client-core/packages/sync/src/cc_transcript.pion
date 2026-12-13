@@ -53,20 +53,6 @@ pub struct TOlder {
   misses : Int
 }
 
-/// Cached live transcript timeline and timeline-derived activity for one `(station, key)`.
-pub struct LiveTimeline {
-  db_id : Int
-  mut tr_gen : Int64
-  mut from : Int
-  mut end : Int
-  mut used : Int64
-  mut timeline : Array[base_codec::Json]
-  scan : present::TimelineScan
-  mut act_base : Option[present::ActivityTimeline]
-  mut act_lang : String
-  mut act_stations : Array[(String, String)]
-}
-
 /// Cached window read of `slack_said` for one `(station, session)` (`cc_elsewhere.pion`).
 pub struct SlackSaidCacheEntry {
   own : Option[String]
@@ -119,8 +105,9 @@ pub struct TranscriptState {
   sessions_reading : Map[String, Bool]
   // what waits on the read of each station's sessions out now, told as it lands (cc_history.pion's lists)
   sessions_waiters : Map[String, Array[(Bool) -> Unit]]
-  // the sessions whose live, history, session or card changed since last asked
-  touched : Map[String, (String, String)]
+  // the sessions whose live, history, session or card changed since last asked, each with whether a chat page that
+  // reads it is to be told too (all but a plain timeline read: `transcript_touch`)
+  touched : Map[String, (String, String, Bool)]
   mut stations_touched : Bool
   // the account's turn (`clear`), and each station's (`drop_stations`): an answer is taken only under both as asked
   mut epoch : Int64
@@ -129,10 +116,10 @@ pub struct TranscriptState {
   room : TranscriptRoom
   // by each chat shown (`cc_elsewhere.pion` `chat_ident`): the transcripts it reads what was said in Slack of, and its
   // agents; and whether what was said in Slack changed since last asked
-  chat_reads : Map[String, Array[(String, String)]]
+  chat_reads : ChatReadSources
   chat_agents : Map[String, Array[(String, String)]]
   slack_touched : Map[String, (String, String)]
-  watch_sources : Map[String, (String, Array[String])]
+  watch_sources : WatchSources
   slack_names_read : Map[String, Array[(String, String)]]
   slack_said_cache : Map[String, SlackSaidCacheEntry]
   slack_said_order : Array[String]
@@ -177,10 +164,10 @@ pub fn TranscriptState::new() -> TranscriptState {
     epoch: 0L,
     station_epochs: Map::new(),
     room: TranscriptRoom::new(),
-    chat_reads: Map::new(),
+    chat_reads: ChatReadSources::new(),
     chat_agents: Map::new(),
     slack_touched: Map::new(),
-    watch_sources: Map::new(),
+    watch_sources: WatchSources::new(),
     slack_names_read: Map::new(),
     slack_said_cache: Map::new(),
     slack_said_order: [],
@@ -347,25 +334,36 @@ fn ClientCore::session_touch(self : ClientCore, st : String, key : String) -> Un
   self.pick_session_changed(st, Some(key))
 }
 
-/// What changed of a session: its `live`, `history`, `session` and card are said again.
-fn ClientCore::transcript_touch(self : ClientCore, st : String, key : String) -> Unit {
-  self.transcripts.touched.set(tk(st, key), (st, key))
+/// What changed of a session: its `live`, `history`, `session` and card are said again; and a chat page that reads
+/// it, unless `chat` is false: a timeline read whole that changed nothing a chat page reads of it (its detail, what it
+/// said in Slack and who: `cc_elsewhere.pion`). Told once a session however often, the chat told where any said so.
+fn ClientCore::transcript_touch(self : ClientCore, st : String, key : String, chat : Bool = true) -> Unit {
+  let k = tk(st, key)
+  let told = match self.transcripts.touched.get(k) {
+    Some((_, _, was)) => was || chat
+    None => chat
+  }
+  self.transcripts.touched.set(k, (st, key, told))
 }
 
-/// The sessions whose `live`, `history`, `session` or card changed since last asked, and whether a station's
-/// listed sessions did (`sessions`).
-pub fn ClientCore::take_transcripts_touched(self : ClientCore) -> (Array[(String, String)], Bool) {
+/// The sessions whose `live`, `history`, `session` or card changed since last asked, those of them a chat page is to
+/// be told of, and whether a station's listed sessions did (`sessions`).
+pub fn ClientCore::take_transcripts_touched(self : ClientCore) -> (Array[(String, String)], Array[(String, String)], Bool) {
   let out : Array[(String, String)] = []
+  let chats : Array[(String, String)] = []
   for k in self.transcripts.touched.keys() {
     match self.transcripts.touched.get(k) {
-      Some(p) => out.push(p)
+      Some((st, key, chat)) => {
+        out.push((st, key))
+        if chat { chats.push((st, key)) }
+      }
       None => ()
     }
   }
   self.transcripts.touched.clear()
   let st = self.transcripts.stations_touched
   self.transcripts.stations_touched = false
-  (out, st)
+  (out, chats, st)
 }
 
 // ── what shows a transcript ──
@@ -373,13 +371,10 @@ pub fn ClientCore::take_transcripts_touched(self : ClientCore) -> (Array[(String
 /// `store.watched({ topic: "live", … })`: a page that reads a session's transcript is shown (its `live` topic, its
 /// history, its card).
 pub fn ClientCore::transcript_watched(self : ClientCore, st : String, key : String) -> Bool {
-  for t in self.all_active_topics() {
-    if (t.name == "live" || t.name == "history" || t.name == "agentCard") && topic_text(t, "station") == st && topic_text(t, "key") == key {
-      return true
-    }
-  }
-  // (a chat shown that reads what it said in Slack: `#sources`' `live` of it)
-  self.slack_said_read(st, key) || self.chat_watch_open_keys(st).contains(key)
+  self.holders.streams.direct.has(st, key) ||
+  self.extra_held(fn(t) { shows_transcript(t) && topic_text(t, "station") == st && topic_text(t, "key") == key }) ||
+  self.slack_said_read(st, key) ||
+  (self.transcripts.watch_sources.readers.has(st, key) && self.can_read_station_key(st, "chats:" + st))
 }
 
 /// `#transcriptWhole`: only when a chat shown reads what its agent said in Slack (`slackSaidRead`): a bring that finds it
@@ -409,76 +404,6 @@ fn ClientCore::transcript_raise(self : ClientCore, st : String, key : String, n 
   match self.transcripts.heads.get(k) {
     Some(h) => if n > h { self.transcripts.heads.set(k, n) }
     None => if n > 0 { self.transcripts.heads.set(k, n) }
-  }
-}
-
-// ── fill.ts ──
-
-fn lower_bound(xs : Array[Int], n : Int) -> Int {
-  let mut lo = 0
-  let mut hi = xs.length()
-  while lo < hi {
-    let mid = lo + (hi - lo) / 2
-    if xs[mid] < n {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  lo
-}
-
-/// `fill.ts` `missing`: the highest item not held, up to how far it goes; none where every one is.
-pub fn fill_missing(held : Array[Int], last : Int) -> Option[Int] {
-  if held.length() == 0 {
-    return if last >= 1 { Some(last) } else { None }
-  }
-  let top = held[held.length() - 1]
-  if last > top {
-    return Some(last)
-  }
-  let offset = top - held.length() + 1
-  let mut lo = 0
-  let mut hi = held.length() - 1
-  while lo < hi {
-    let mid = lo + (hi - lo) / 2
-    if held[mid] - mid < offset {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  if held[lo] > 1 { Some(held[lo] - 1) } else { None }
-}
-
-/// `fill.ts` `next`: the read that brings the next of a channel's items.
-pub fn fill_next(held : Array[Int], last : Int, page : Int) -> Option[TRead] {
-  if held.length() == 0 {
-    return Some(TRead::Latest)
-  }
-  let top = held[held.length() - 1]
-  if last > top {
-    return Some(TRead::After(top))
-  }
-  let hole = match fill_missing(held, last) {
-    Some(h) => h
-    None => return None
-  }
-  let at = lower_bound(held, hole)
-  let below = if at > 0 { held[at - 1] } else { 0 }
-  let a = below + 1
-  let b = hole - page + 1
-  Some(TRead::Range(if a > b { a } else { b }, hole, false))
-}
-
-/// `fill.ts` `behind`.
-pub fn fill_behind(held : Array[Int], last : Int) -> Bool {
-  if held.length() == 0 {
-    return false
-  }
-  match fill_missing(held, last) {
-    Some(h) => h > held[0]
-    None => false
   }
 }
 
@@ -675,16 +600,17 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
             items.push(it)
           }
         }
-        self.transcript_put_db(st, key, items, None)
+        // (a timeline put clearly and saying nothing new in Slack changes nothing a chat page reads of it)
+        let plain = self.transcript_put_db_plain(st, key, items, None)
         self.transcript_room_written()
         if !filter {
           match transcript_last(body) {
             Some(last) => if last > self.transcript_head(st, key) { self.transcript_raise(st, key, last) }
             None => ()
           }
-          self.transcript_known(st, key, tr_u64(base_codec::json_get(body, "end")))
+          self.transcript_known(st, key, tr_u64(base_codec::json_get(body, "end")), chat=!plain)
         }
-        self.transcript_touch(st, key)
+        self.transcript_touch(st, key, chat=!plain)
         k(Ok(items.length()))
       } else {
         let e = self.station_refusal(status, body)
@@ -801,7 +727,7 @@ pub fn ClientCore::transcript_goes_to(self : ClientCore, st : String, key : Stri
 
 /// `#transcriptKnown`: a transcript was read, or told as it stands: its history is loaded; `end` how many entries the
 /// read said it has.
-fn ClientCore::transcript_known(self : ClientCore, st : String, key : String, end : Option[Int]) -> Unit {
+fn ClientCore::transcript_known(self : ClientCore, st : String, key : String, end : Option[Int], chat : Bool = true) -> Unit {
   let tkey = tk(st, key)
   let view = self.transcript_view_or_new(st, key)
   self.transcripts.misses.remove(tkey)
@@ -833,7 +759,7 @@ fn ClientCore::transcript_known(self : ClientCore, st : String, key : String, en
   }
   view.loaded = true
   view.failed = None
-  self.transcript_touch(st, key)
+  self.transcript_touch(st, key, chat~)
 }
 
 /// `#transcriptFailed`: a read of a transcript failed: why, for its history to say, and read again after a while, less
@@ -995,6 +921,11 @@ fn ClientCore::transcript_told(self : ClientCore, st : String, key : String, ite
 /// `putLog` of a transcript: its items written, what is past `cut_after` cut, and what they say of Slack kept with them in
 /// the same transaction (`cc_elsewhere.pion` `transcript_slack`). The one way this core writes a transcript.
 fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int], soon : Bool = false) -> Unit {
+  let _ = self.transcript_put_db_plain(st, key, items, cut_after, soon~)
+}
+
+/// `transcript_put_db`, and whether it was put clearly (committed, not read only) saying nothing new in Slack.
+fn ClientCore::transcript_put_db_plain(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int], soon : Bool = false) -> Bool {
   self.ensure_search_chat_observer()
   let cached = log_index_key(st, base_codec::json_stringify(base_codec::json_str(key)), false)
   let before = self.db.write_generation()
@@ -1022,6 +953,7 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
         self.transcripts.slack_touched.set(tk(st, key), (st, key))
         self.transcripts.drop_slack_said_cache(tk(st, key))
       }
+      !said[0]
     }
     _ => {
       self.log_indices.drop(cached)
@@ -1030,6 +962,7 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
       self.transcripts.unbroken.remove(tk(st, key))
       self.transcripts.probing.remove(tk(st, key))
       self.transcripts.drop_slack_said_cache(tk(st, key))
+      false
     }
   }
 }
@@ -1089,7 +1022,7 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
 /// station's sessions listed where they were not this run.
 pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = topic_text(topic, "station")
-  if st.length() == 0 {
+  if st.length() == 0 || st == "hub" {
     return
   }
   let key = topic_text(topic, "key")
@@ -1167,34 +1100,21 @@ fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) ->
 
 /// `#wanted`'s `open`: the sessions whose live events a station's stream is to carry (`spare=1&open=…`), sorted.
 pub fn ClientCore::transcript_open_keys(self : ClientCore, st : String) -> Array[String] {
-  let out : Array[String] = []
-  for t in self.all_active_topics() {
-    if (t.name == "live" || t.name == "history" || t.name == "agentCard") && topic_text(t, "station") == st {
-      let k = topic_text(t, "key")
-      if k.length() > 0 && !out.contains(k) {
-        out.push(k)
-      }
+  let keys : Map[String, Bool] = Map::new()
+  self.holders.streams.direct.include(st, keys)
+  if !self.extra_indexed && self.extra_subs_provider is Some(extra) {
+    for t in extra() {
+      if shows_transcript(t) && topic_text(t, "station") == st { keys.set(topic_text(t, "key"), true) }
     }
   }
-  for p in self.chat_watched_pairs() {
-    if p.0 == st && p.1.length() > 0 && !out.contains(p.1) {
-      out.push(p.1)
-    }
+  self.transcripts.chat_reads.readers.include(st, keys)
+  // Direct readers and Slack can watch an empty key without opening it.
+  keys.remove("")
+  if self.can_read_station_key(st, "chats:" + st) {
+    self.transcripts.watch_sources.readers.include(st, keys)
   }
-  for key in self.chat_watch_open_keys(st) {
-    if !out.contains(key) { out.push(key) }
-  }
-  // (as JavaScript's sort orders them: by UTF-16 units, the same as by bytes for what keys hold)
-  let n = out.length()
-  for i in 1..<n {
-    let x = out[i]
-    let mut j = i
-    while j > 0 && out[j - 1] > x {
-      out[j] = out[j - 1]
-      j -= 1
-    }
-    out[j] = x
-  }
+  let out = keys.keys()
+  out.sort()
   out
 }
 
@@ -1209,15 +1129,12 @@ pub fn ClientCore::transcript_wants_again(self : ClientCore, st : String) -> Uni
 /// A station's stream opened again (`#catchUpShown`): the transcripts shown are read up to date, as their first read
 /// may have failed while it was away and a session at rest tells nothing.
 pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> Unit {
-  let seen : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
   let mut listed = false
-  for t in self.all_active_topics() {
-    if topic_text(t, "station") != st {
-      continue
-    }
+  for t in self.stream_topics(StreamGroup::Reopen(st)) {
     let key = topic_text(t, "key")
-    if (t.name == "live" || t.name == "history" || t.name == "agentCard") && !seen.contains(key) {
-      seen.push(key)
+    if shows_transcript(t) && !seen.contains(key) {
+      seen.set(key, true)
       self.transcript_bring(st, key, false)
     }
     // (a detail or a list whose first read may have failed while it was away)
@@ -1231,10 +1148,10 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
     }
   }
   // (what the chats shown read of it: what was said in Slack, as a `live` topic shown is read: sync.ts `#catchUpShown`)
-  for p in self.chat_watched_pairs() {
-    if p.0 == st && !seen.contains(p.1) {
-      seen.push(p.1)
-      self.transcript_bring(st, p.1, false)
+  for key in self.transcripts.chat_reads.reopen(st) {
+    if !seen.contains(key) {
+      seen.set(key, true)
+      self.transcript_bring(st, key, false)
     }
   }
   for key in self.chat_watch_open_keys(st) {

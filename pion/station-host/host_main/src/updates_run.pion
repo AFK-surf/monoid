@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -32,7 +33,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   let items : Map[String, Item] = Map::new()
   let kinds = ["station"]
   for k in station_drivers::runtime_kinds() {
-    if !(k is Acp) { kinds.push(station_drivers::runtime_kind_to_str(k)) }
+    if !(k is Acp) && !(k is Mar) { kinds.push(station_drivers::runtime_kind_to_str(k)) }
   }
   for k in kinds { items.set(k, empty_item()) }
   remove_own_node_links(env_get(w, "HOME").unwrap_or(""), data, station_sys::os_name())
@@ -84,9 +85,9 @@ fn run_updates(w : World, s : Scope, data : String, app : String, door : host_up
     let setting = u.setting(w)
     if setting != u.last_setting { u.last_setting = setting; u.changed(w) }
   }
-  for c in u.waiters { let _ = c.send(Err((503, "station stopping"))) }
-  for c in u.waiters_again { let _ = c.send(Err((503, "station stopping"))) }
-  match u.planning { Some(c) => { let _ = c.send(Err((503, "station stopping"))) }; None => () }
+  for c in u.waiters { let _ = c.send(Err((503, "station stopping", None))) }
+  for c in u.waiters_again { let _ = c.send(Err((503, "station stopping", None))) }
+  match u.planning { Some(c) => { let _ = c.send(Err((503, "station stopping", None))) }; None => () }
 }
 
 fn Updates::next_due(self : Updates) -> Int64 {
@@ -124,7 +125,7 @@ fn Updates::schedule(self : Updates, w : World) -> Unit {
 
 /// `check`: every version read again and what is out (once at a time; asked meanwhile with the station's, once more
 /// after it). `reply` is told once it ended.
-fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, reply : Option[Channel[Result[Unit, (Int, String)]]]) -> Unit {
+fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, reply : Option[Channel[Result[Unit, (Int, String, Option[String])]]]) -> Unit {
   if self.checking {
     if !station { match reply { Some(r) => { let _ = r.send(Ok(())) }; None => () }; return }
     self.again = true
@@ -147,6 +148,7 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, reply : 
     let kinds_here = move kinds
     scope(w, fn(inner : Scope) -> Unit {
       if station { spawn(inner, fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants_included)) }) }
+      spawn(inner, fn() -> Unit { works.put(door, Work::MarRead(probe_mar(w, stop, app))) })
       for entry in kinds_here {
         let (kind, gen) = entry
         spawn(inner, fn() -> Unit { works.put(door, Work::RuntimeRead(kind, gen, read_runtime(w, stop, data, app, kind))) })
@@ -204,6 +206,13 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
     }
     // Match Node `updates.ts:707-711`: apply each runtime as it arrives without broadcasting per-runtime overview bursts;
     // `Checked` publishes once after all runtimes settle.
+    MarRead(version) => {
+      let item = empty_item()
+      item.installed = version is Some(_)
+      item.version = version
+      self.items.set("mar", item)
+      self.changed(w)
+    }
     RuntimeRead(kind, gen, seen) => self.apply_runtime_read(kind, gen, item_of(seen))
     Checked => {
       self.checking = false
@@ -242,7 +251,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
 
 // A check asked again after the one before (its waiters already kept).
 fn Updates::check_waiting(self : Updates, w : World, s : Scope) -> Unit {
-  let waiting : Array[Channel[Result[Unit, (Int, String)]]] = []
+  let waiting : Array[Channel[Result[Unit, (Int, String, Option[String])]]] = []
   for r in self.waiters { waiting.push(r) }
   self.waiters.clear()
   self.check(w, s, true, None)
@@ -363,7 +372,7 @@ fn Updates::auto_update(self : Updates, w : World, s : Scope, why : String) -> U
   match self.to_update_to(w) {
     Some(to) => {
       io_eprintln(w, "updates: " + why + ": the station updates itself to " + to)
-      match self.update_station(w, s, None, config_lang(w, self.data)) { Err((_, e)) => io_eprintln(w, "updates: the station not updated by itself: " + e); Ok(_) => () }
+      match self.update_station(w, s, None, config_lang(w, self.data)) { Err((_, e, _)) => io_eprintln(w, "updates: the station not updated by itself: " + e); Ok(_) => () }
     }
     None => ()
   }
@@ -492,5 +501,5 @@ fn station_note(w : World, data : String, app : String) -> Option[host_upkeep::S
 
 /// The still.fail cloud the station is in (cloud.json's origin), as station_cli reads it.
 fn origin_of(w : World, data : String) -> Option[String] {
-  match fs_read(w, data + "/mesh/cloud.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => station_cli::release_base_of(j); Err(_) => None }; Err(_) => None }
+  match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => station_cli::release_base_of(j); Err(_) => None }; Err(_) => None }
 }

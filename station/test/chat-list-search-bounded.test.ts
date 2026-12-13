@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { sessionOps } from "./reference/ops-sessions.ts";
 import { makeStore } from "./reference/store.ts";
 import type { Hub } from "../src/sessions/hub.ts";
 import { chatList } from "../src/sessions/others.ts";
-import { RECENT_CHAT_LIST, SEARCH_CHAT_LIST, SEARCH_CHAT_LIST_KEYS } from "../src/store/chat-list.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
+import { readersOf } from "./reference.ts";
+import { type ChatListFilter, type RecentChatList, searchChats, RECENT_CHAT_LIST, SEARCH_CHAT_LIST, SEARCH_CHAT_LIST_KEYS } from "../src/store/chat-list.ts";
 import { Store } from "../src/store/store.ts";
 
 for (const reader of [false, true]) test(`searching chats does not read people or other unused details (reader ${reader})`, async () => {
@@ -109,4 +114,91 @@ test("empty-query and filtered searchChatList skip merged scans on excluded rows
     Object.defineProperty(store, "db", { value: db, configurable: true });
     store.close();
   }
+});
+
+const binary = pionBinary();
+for (const reader of [false, true]) {
+  test(`empty search counts every match but reads details only on the page (reader ${reader})`,
+    { skip: reader && !binary ? "the reader is not built here" : false }, async () => {
+    const data = mkdtempSync(join(tmpdir(), "chat-page-"));
+    const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+    const db = store.db;
+    const program = reader ? readersOf(data, binary) : null;
+    const page = async (filter: ChatListFilter, limit = 2): Promise<RecentChatList> => {
+      if (!program) return store.searchChatList("here", "here", limit, "", filter);
+      return JSON.parse(await program.read("searchChatList", { ws: "here", home: "here", query: "", limit, ...filter }, "en"));
+    };
+    try {
+      for (const key of ["live", "archived", "away", "outside"]) {
+        store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/work",
+          token: key, createdAt: 1, lastActiveAt: 1, ws: key === "away" ? "there" : "here" });
+      }
+      db.exec("UPDATE sessions SET archived_at = 0 WHERE key = 'archived'");
+      for (let id = 1; id <= 60; id++) {
+        const t = store.openThread("ember", "CHAT", String(id), `chat ${id}`, null).id;
+        store.joinThread(t, id === 1 ? "outside" : id === 58 ? "archived" : "live", "ember");
+        if (id === 56) store.joinThread(t, "away", "ember");
+        db.prepare(`UPDATE threads SET created_at = 10, home = ?, project = ?, hidden_at = ? WHERE id = ?`)
+          .run(id === 60 ? "away" : id >= 58 ? "archived" : null, id === 56 ? "" : id === 55 ? "项目" : null, id === 57 ? 0 : null, t);
+      }
+      // All four sort keys tie except id. 59's archived home isn't a member. 60's home wins over its local member.
+      const ids = (r: RecentChatList) => r.threads.map((t) => t.thread.id);
+      const active = { archived: false, project: "" };
+      const first = await page(active);
+      assert.equal(first.total, 56);
+      assert.deepEqual(ids(first), [59, 56]);
+      assert.deepEqual(first.sessions.map((s) => s.key).sort(), ["away", "live"]);
+      assert.deepEqual(ids(await page({ archived: true })), [58, 57]);
+      assert.deepEqual(ids(await page({ project: "项目" })), [55]);
+      assert.deepEqual(ids(await page({ ...active, offset: 55 })), [1]);
+      assert.deepEqual(await page(active, 0), { threads: [], sessions: [], total: 0 });
+
+      // Either reading the off-page wide row or encoding its member in JSON would fail. Check both traps independently.
+      db.exec("ALTER TABLE threads ADD COLUMN probe AS (CASE WHEN id = 1 THEN abs(-9223372036854775808) END)");
+      assert.throws(() => db.prepare("SELECT * FROM threads WHERE id = 1").get(), /overflow/);
+      assert.deepEqual(ids(await page({ ...active, offset: 1 })), [56, 54]);
+      db.exec("ALTER TABLE threads DROP COLUMN probe");
+      db.exec("UPDATE sessions SET title = x'FF' WHERE key = 'outside'");
+      assert.throws(() => db.prepare("SELECT json_object('title', title) FROM sessions WHERE key = 'outside'").get(), /BLOB/);
+      assert.deepEqual(await page(active), first);
+      if (program) {
+        // peer_chat_list always supplies the optional keys, unlike the Node hub.
+        const raw = await program.read("searchChatList", { ws: "here", home: "here", query: "", limit: 2,
+          offset: 1, model: "", createdBy: "", project: null, archived: null }, "en");
+        assert.deepEqual(ids(JSON.parse(raw)), [58, 57]);
+      }
+      assert.deepEqual(await page({ ...active, offset: 99 }), { threads: [], sessions: [], total: 56 });
+      assert.deepEqual(await page({ project: "absent" }), { threads: [], sessions: [], total: 0 });
+      db.exec("UPDATE sessions SET title = NULL WHERE key = 'outside'");
+      db.exec("ALTER TABLE threads RENAME COLUMN project TO old_project");
+      assert.equal((await page(active)).total, 57);
+    } finally {
+      program?.close();
+      store.close();
+      rmSync(data, { recursive: true, force: true });
+    }
+  });
+}
+
+test("nonstandard page arguments keep the original search and its coercions", () => {
+  const store = Store.open(":memory:");
+  const db = store.db;
+  try {
+    const inputs: [unknown, unknown][] = [
+      ...[-1, 1.5, 501, Infinity, NaN, "2", ""].map((limit): [unknown, unknown] => [limit, {}]),
+      ...[-1, 1.5, 2 ** 32, Infinity, NaN, "2", ""].map((offset): [unknown, unknown] => [2, { offset }]),
+      [2, { archived: "true" }], [2, { project: null }], [2, { model: 2 }], [2, { createdBy: 1 }],
+    ];
+    for (const [limit, filter] of inputs) {
+      const seen: string[] = [];
+      const instrumented = new Proxy(db, {
+        get(target, property) {
+          if (property === "prepare") return (sql: string) => { seen.push(sql); return target.prepare(sql); };
+          return Reflect.get(target, property, target);
+        },
+      });
+      searchChats(instrumented, null, null, limit as number, "", () => null, undefined, filter as ChatListFilter);
+      assert.deepEqual(seen, [SEARCH_CHAT_LIST_KEYS]);
+    }
+  } finally { store.close(); }
 });

@@ -741,7 +741,7 @@ let init_fixture : Unit = {
 }
 
 // origin: fixture.mbt:3165:1:61:61
-let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("rateOverlay", false), ("commaLook", false), ("winTextPolish", false)]
+let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("rateOverlay", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false)]
 
 // origin: fixture.mbt:3174:1:45:45
 let fixture_beta_features : Array[String] = ["backupSlowTiming"]
@@ -763,6 +763,8 @@ let fixture_languages : collections::OrderedMap[Int, String] = collections::orde
 
 // origin: fixture.mbt:3261:1:58:111
 let fixture_screen_prefs : collections::OrderedMap[Int, collections::OrderedMap[String, codec::Json]] = collections::ordered_map_new()
+let fixture_inbox_dismissed : collections::OrderedMap[Int, collections::OrderedMap[String, Bool]] = collections::ordered_map_new()
+let fixture_inbox_snoozed : collections::OrderedMap[Int, collections::OrderedMap[String, Double]] = collections::ordered_map_new()
 
 // origin: fixture.mbt:4499:5:40:40
 pub let fix_failed_again_ms : Double = 1500.0

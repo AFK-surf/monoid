@@ -264,7 +264,7 @@ fn cfp_send(core : ClientCore, k : Int, mention : Bool, compose : Bool) -> Unit 
 
 fn cfp_discard(core : ClientCore, k : Int) -> Unit {
   let reply = cfp_wire(core, "{\"id\":" + (9000 + k).to_string() + ",\"call\":\"chat.discard\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"thread\":6,\"id\":\"ck-" + k.to_string() + "\"}}")
-  cf_must(reply.contains("\"ok\"") && core.local_outbox.queued_messages.is_empty(), "discard left a queued send: " + reply)
+  cf_must(reply.contains("\"ok\"") && core.local_outbox.queued_messages.length() == 0, "discard left a queued send: " + reply)
 }
 
 /// Clear a finished walk before asking again so neither a cached miss nor an empty gram is timed.

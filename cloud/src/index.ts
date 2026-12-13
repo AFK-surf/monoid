@@ -5,8 +5,12 @@
 // connection and serves no page. Each host has an old name too (ember.3720.org, admin.ember.3720.org: the
 // *_ORIGIN_ALIASES, compat.ts), answered the same; links, and signing in with Google, use the new ones.
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
+import rulesWasm from "../../pion/rules/js/rules.wasm";
+import { initWasm } from "../../shared/rules-runtime.ts";
 import { verifyMlDsa87With } from "../../shared/lock.ts";
 import { installScript, releaseType, sharedRelease, tuiInstallScript } from "./install.ts";
+
+initWasm(rulesWasm);
 
 // Cloudflare workerd's `node:crypto` does not implement OpenSSL 3.5 ML-DSA-87 SPKI; register audited `@noble/post-quantum`
 // once at the Worker entrypoint (keeping `cloud/src/{lock,personal-lock}.ts` free of cloud-only npm deps for station tests).

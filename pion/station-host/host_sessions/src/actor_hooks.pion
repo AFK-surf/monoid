@@ -297,6 +297,7 @@ pub fn send_title_done(
     lock_proof: None,
   }
   let done = TitleDone::{
+    expired: AtomicInt::new(0),
     thread: thread,
     title: title,
     revision: revision,

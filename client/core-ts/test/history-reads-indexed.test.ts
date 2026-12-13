@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Effect } from "effect";
 import { Core } from "../src/core.ts";
 import { AccountDb } from "../src/db/account.ts";
+import { ENTRY_COVERAGE } from "../src/db/logs.ts";
 import { ENTRIES_FILL_BATCH } from "../src/db/sessions-threads.ts";
 import { THREAD_UNREAD, ensureChatColumns, ensureLetters, ensureLogNumbers, migrate } from "../src/db/schema.ts";
 import type { Sql, SqlRow, SqlValue } from "../src/host.ts";
@@ -135,7 +136,7 @@ test("historyStart defers rest preparation (0 older-thread SQL while first batch
       dbSql.all = (stmt: string, params?: readonly SqlValue[]): SqlRow[] => {
         if (trackingFirst && (stmt.includes("NOT IN") || stmt.includes("NOT (COALESCE"))) olderSqlDuringFirst++;
         if (stmt === ENTRIES_FILL_BATCH) batchFillQueries++;
-        if (stmt.startsWith("SELECT min(n), max(n), count(*) FROM entry")) perThreadSpanQueries++;
+        if (stmt === ENTRY_COVERAGE || stmt.startsWith("SELECT min(n), max(n), count(*) FROM entry")) perThreadSpanQueries++;
         return origAll(stmt, params);
       };
       return dbSql;

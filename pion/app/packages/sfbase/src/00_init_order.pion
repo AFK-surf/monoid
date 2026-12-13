@@ -25,7 +25,7 @@ pub let station_open_more : signals::Ref[(Source, Workspace, String, codec::Json
 })
 
 // origin: act.mbt:15:5:27:27
-pub let acting : Acting = Acting::{ doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
+pub let acting : Acting = Acting::{ moves: sf::LiveMap::new(), doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
 
 // origin: act.mbt:134:1:26:26
 let failed_ms : Double = 6000.0
@@ -475,7 +475,7 @@ let opening_looks : signals::Ref[Int] = signals::ref_new(0)
 let opening_indexed : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: chat_move_watch.mbt:6:1:52:71
-let chat_move_watchers : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
+let chat_move_watchers : collections::OrderedMap[String, ChatMoveWatcher] = collections::ordered_map_new()
 
 // origin: chat_screens.mbt:9:5:50:62
 pub let terminals_capable_fn : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
@@ -633,7 +633,7 @@ let doc_note_w : Double = 320.0
 pub let doc_notes_foot_room : Double = 56.0
 
 // origin: downloads.mbt:20:1:29:29
-let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), unread: 0 }
+let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), copy: None, retry_notice: None, unread: 0 }
 
 // origin: downloads.mbt:25:1:49:49
 let saved_paths : sf::LiveMap[String, String] = sf::LiveMap::new()
@@ -1686,6 +1686,30 @@ let drawables : collections::OrderedMap[String, pixels::Vector] = collections::o
     ty: 0.0,
   }, pixels::VectorPath::{
     d: "M28.1 26C28.1 25.12 28.82 24.4 29.7 24.4C30.58 24.4 31.3 25.12 31.3 26C31.3 26.88 30.58 27.6 29.7 27.6C28.82 27.6 28.1 26.88 28.1 26ZM34.9 26C34.9 25.12 35.62 24.4 36.5 24.4C37.38 24.4 38.1 25.12 38.1 26C38.1 26.88 37.38 27.6 36.5 27.6C35.62 27.6 34.9 26.88 34.9 26Z",
+    fill: 0xFFFFFFFFL,
+    stroke: 0x00000000L,
+    width: 0.0,
+    even_odd: false,
+    sx: 1.0,
+    sy: 1.0,
+    tx: 0.0,
+    ty: 0.0,
+  }],
+}), ("telegram", pixels::Vector::{
+  w: 48.0,
+  h: 48.0,
+  layers: [pixels::VectorPath::{
+    d: "M24 0C37.2548 0 48 10.7452 48 24C48 37.2548 37.2548 48 24 48C10.7452 48 0 37.2548 0 24C0 10.7452 10.7452 0 24 0Z",
+    fill: 0x26A5E4FFL,
+    stroke: 0x00000000L,
+    width: 0.0,
+    even_odd: false,
+    sx: 1.0,
+    sy: 1.0,
+    tx: 0.0,
+    ty: 0.0,
+  }, pixels::VectorPath::{
+    d: "M10.864 23.747C17.86 20.698 22.526 18.689 24.86 17.718C31.525 14.946 32.91 14.464 33.813 14.448C34.011 14.445 34.455 14.494 34.743 14.727C34.986 14.924 35.052 15.19 35.084 15.377C35.116 15.564 35.156 15.989 35.124 16.322C34.763 20.117 33.2 29.326 32.405 33.577C32.069 35.375 31.406 35.978 30.765 36.037C29.371 36.166 28.313 35.116 26.963 34.231C24.851 32.847 23.658 31.985 21.607 30.634C19.238 29.072 20.774 28.214 22.124 26.811C22.478 26.444 28.618 20.859 28.737 20.352C28.752 20.289 28.766 20.052 28.626 19.928C28.485 19.803 28.278 19.846 28.129 19.88C27.917 19.928 24.542 22.158 18.005 26.571C17.047 27.228 16.18 27.549 15.403 27.532C14.546 27.514 12.897 27.048 11.672 26.649C10.169 26.161 8.974 25.902 9.078 25.073C9.132 24.64 9.728 24.198 10.864 23.747Z",
     fill: 0xFFFFFFFFL,
     stroke: 0x00000000L,
     width: 0.0,
@@ -3816,7 +3840,7 @@ let sent_out_told_at : collections::OrderedMap[String, Double] = collections::or
 pub let sent_out_hold_ms : Double = 0.12 * flight_desk_ms
 
 // origin: fresh.mbt:32:5:82:89
-pub let fresh_composer_at : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None)
+pub let fresh_composer_at : ui::WindowSlot[Option[(Double, Double, Double, Double)]] = ui::WindowSlot::new(fn() { Option::None })
 
 /// The chat made for a new chat whose words did not go, its page the new chat again (new_chat.pion's
 /// return_to_new_chat): what coming back to it keeps (`fresh.made`, sent again there), its key; "" for none.
@@ -3829,7 +3853,7 @@ pub let fresh_composer_over : signals::Signal[Double] = signals::signal(0.0, sam
 pub let fresh_over_held : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
 
 // origin: fresh.mbt:51:5:84:91
-pub let composer_handoff_at : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None)
+pub let composer_handoff_at : ui::WindowSlot[Option[(Double, Double, Double, Double)]] = ui::WindowSlot::new(fn() { Option::None })
 
 // origin: fresh.mbt:57:5:53:53
 pub let fresh_fly_after : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
@@ -3876,6 +3900,9 @@ let held_read_now : signals::Ref[Array[HeldTopic]] = signals::ref_new([])
 
 // origin: held.mbt:32:1:33:45
 let held_building : signals::Ref[Bool] = signals::ref_new(false)
+
+// kept across runs: only a change matters to readers that still wait for a page to hold its row.
+let chat_row_opened : signals::Signal[Int] = signals::signal(0)
 
 // origin: held.mbt:170:5:32:32
 pub let drive_scope : String = "drive"
@@ -4264,7 +4291,7 @@ let columns_set_off_next : signals::Ref[Int] = signals::ref_new(0)
 let columns_set_off_said : signals::Signal[Int] = signals::signal(0)
 
 // origin: pages.mbt:554:5:74:81
-pub let chat_foot_dropped : signals::Signal[Option[(String, Double, Double)]] = signals::signal(Option::None)
+pub let chat_foot_dropped : ui::WindowSlot[Option[(String, Double, Double)]] = ui::WindowSlot::new(fn() { Option::None })
 
 /// What marks a side chat's pane (pages.pion in_side_pane).
 pub let side_pane_lent : view::Lent[Bool] = view::Lent::new()
@@ -4737,7 +4764,7 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
 let pick_serial : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: pick.mbt:80:5:98:105
-pub let share_offered : signals::Signal[Option[(Double, Double, () -> Unit, String, String, String)]] = signals::signal_by(Option::None, same=fn(a, b) {
+pub let share_offered : ui::WindowSlot[Option[(Double, Double, () -> Unit, String, String, String)]] = ui::WindowSlot::new(fn() { None }, same=fn(a, b) {
   match (a, b) {
     (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1 && a.3 == b.3 && a.4 == b.4 && a.5 == b.5
     (None, None) => true
@@ -4746,10 +4773,10 @@ pub let share_offered : signals::Signal[Option[(Double, Double, () -> Unit, Stri
 })
 
 // origin: pick.mbt:95:5:50:50
-pub let message_menu : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+pub let message_menu : ui::WindowSlot[String] = ui::WindowSlot::new(fn() { "" }, same=fn(a, b) { a == b })
 
 // origin: pick.mbt:102:5:50:50
-pub let message_more : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+pub let message_more : ui::WindowSlot[String] = ui::WindowSlot::new(fn() { "" }, same=fn(a, b) { a == b })
 
 // origin: pick.mbt:184:5:33:33
 pub let picked_alpha : Double = 0.26
@@ -4997,6 +5024,15 @@ pub let chat_grow_rows : Int = 20
 // origin: rows.mbt:216:1:40:59
 let windows_asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
+/// How many rows each project group of a list grouped by project was last told it shows (`chats.window`'s `group` and
+/// `groupRows`), by its list's key and the group's (`list_window_key` + U+0002 + group key): told once each, let go of
+/// with its list's window.
+let group_windows_asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
+/// The lists (by `list_window_key`) whose group a person has just pressed to show more of (`chats_expand_group_query`):
+/// stores `(gkey, prev_loaded)` so only an update where `gkey` actually grows (or shows all `chat_count`) consumes it.
+let group_expand_pressed : collections::OrderedMap[String, (String, Int)] = collections::ordered_map_new()
+
 // origin: rows.mbt:458:1:54:81
 let chats_read_last : signals::Ref[Array[(codec::Json, ChatItem)]] = signals::ref_new([])
 
@@ -5052,6 +5088,8 @@ pub let shown_days : collections::OrderedMap[String, Array[ChatDay]] = collectio
 
 // origin: rows.mbt:566:1:47:66
 let held_from : collections::OrderedMap[String, Array[ChatDay]] = collections::ordered_map_new()
+
+let acted_here : collections::OrderedMap[String, ActedHere] = collections::ordered_map_new()
 
 // origin: rows.mbt:838:1:62:62
 let stations_glance_kept : Kept[(sf::GlyphCounts, String)] = Kept::new()
@@ -5350,6 +5388,9 @@ let empty_topic_params : codec::Json = codec::Json::Object(collections::ordered_
 
 // origin: source.mbt:616:1:40:52
 let last_said : signals::Ref[Array[LastSaid]] = signals::ref_new([])
+
+// monoid-process-global: per-workspace auth-invalidation epoch shared across all windows (tracks Core auth boundaries alongside last_said)
+let auth_epochs : collections::OrderedMap[String, signals::Signal[Int]] = collections::ordered_map_new()
 
 // origin: source.mbt:649:1:29:41
 let last_count : signals::Ref[Int] = signals::ref_new(0)
@@ -6293,6 +6334,9 @@ let words_keys : String =
 "common.login.confirmClaudeWarning\u{1e}" +
 "common.more\u{1e}" +
 "common.noMatch\u{1e}" +
+"common.notices.folded\u{1e}" +
+"common.notices.newer\u{1e}" +
+"common.notices.older\u{1e}" +
 "common.opening\u{1e}" +
 "common.pathOn\u{1e}" +
 "common.provider.uses\u{1e}" +
@@ -6312,6 +6356,7 @@ let words_keys : String =
 "common.search\u{1e}" +
 "common.sort.asc\u{1e}" +
 "common.sort.desc\u{1e}" +
+"common.switchAccount\u{1e}" +
 "common.telemetry.note\u{1e}" +
 "common.telemetry.title\u{1e}" +
 "common.uploadConfirming\u{1e}" +
@@ -6320,6 +6365,7 @@ let words_keys : String =
 "core-logic.decisions.replied\u{1e}" +
 "core-logic.decisions.you\u{1e}" +
 "core-logic.format.ago.now\u{1e}" +
+"core-logic.hubConnect.changed\u{1e}" +
 "core-logic.jobs.every.jobs\u{1e}" +
 "core-logic.jobs.every.services\u{1e}" +
 "core-logic.jobs.every.watches\u{1e}" +
@@ -6428,6 +6474,7 @@ let words_keys : String =
 "desktop.window.maximize\u{1e}" +
 "desktop.window.restore\u{1e}" +
 "station.drive.exists\u{1e}" +
+"station.refused.copies.cleanupPending\u{1e}" +
 "web-main.act.failed\u{1e}" +
 "web-main.activity.busy\u{1e}" +
 "web-main.activity.lastAt\u{1e}" +
@@ -6448,21 +6495,61 @@ let words_keys : String =
 "web-main.archived.restore\u{1e}" +
 "web-main.archived.restoring\u{1e}" +
 "web-main.archived.sendRestores\u{1e}" +
+"web-main.attention.ago.days\u{1e}" +
+"web-main.attention.ago.hours\u{1e}" +
+"web-main.attention.ago.minutes\u{1e}" +
+"web-main.attention.ago.now\u{1e}" +
 "web-main.attention.alertOne\u{1e}" +
+"web-main.attention.archive\u{1e}" +
+"web-main.attention.clear\u{1e}" +
+"web-main.attention.clearNote\u{1e}" +
 "web-main.attention.dismiss\u{1e}" +
+"web-main.attention.dismissAlert\u{1e}" +
+"web-main.attention.dismissCard\u{1e}" +
 "web-main.attention.dismissFailNote\u{1e}" +
 "web-main.attention.dismissNote\u{1e}" +
 "web-main.attention.empty\u{1e}" +
+"web-main.attention.emptyAction\u{1e}" +
+"web-main.attention.emptyDone\u{1e}" +
+"web-main.attention.emptyHistory\u{1e}" +
 "web-main.attention.entry\u{1e}" +
+"web-main.attention.filterSpace\u{1e}" +
+"web-main.attention.invite.ignore\u{1e}" +
+"web-main.attention.invite.join\u{1e}" +
 "web-main.attention.label\u{1e}" +
 "web-main.attention.loginLast\u{1e}" +
 "web-main.attention.loginLeft\u{1e}" +
+"web-main.attention.meta.alert\u{1e}" +
+"web-main.attention.meta.login\u{1e}" +
+"web-main.attention.meta.options\u{1e}" +
 "web-main.attention.next\u{1e}" +
+"web-main.attention.openChat\u{1e}" +
+"web-main.attention.pick\u{1e}" +
+"web-main.attention.prev\u{1e}" +
+"web-main.attention.read\u{1e}" +
 "web-main.attention.readAll\u{1e}" +
+"web-main.attention.readAllN\u{1e}" +
 "web-main.attention.reviewAt\u{1e}" +
 "web-main.attention.reviewDone\u{1e}" +
+"web-main.attention.section.action\u{1e}" +
+"web-main.attention.section.done\u{1e}" +
 "web-main.attention.settings\u{1e}" +
 "web-main.attention.skip\u{1e}" +
+"web-main.attention.snooze\u{1e}" +
+"web-main.attention.snooze.1h\u{1e}" +
+"web-main.attention.snooze.3h\u{1e}" +
+"web-main.attention.snooze.tomorrow\u{1e}" +
+"web-main.attention.snoozedHeader\u{1e}" +
+"web-main.attention.space.all\u{1e}" +
+"web-main.attention.space.current\u{1e}" +
+"web-main.attention.space.muted\u{1e}" +
+"web-main.attention.sys.profileLogin\u{1e}" +
+"web-main.attention.sys.profileReauth\u{1e}" +
+"web-main.attention.tab.action\u{1e}" +
+"web-main.attention.tab.all\u{1e}" +
+"web-main.attention.tab.done\u{1e}" +
+"web-main.attention.tab.history\u{1e}" +
+"web-main.attention.unsnooze\u{1e}" +
 "web-main.attention.untitled\u{1e}" +
 "web-main.attention.waitOne\u{1e}" +
 "web-main.board.add\u{1e}" +
@@ -6548,8 +6635,10 @@ let words_keys : String =
 "web-main.chat.moveFailedDismiss\u{1e}" +
 "web-main.chat.moveFailedTitle\u{1e}" +
 "web-main.chat.moveFailedToast\u{1e}" +
+"web-main.chat.moveRequesting\u{1e}" +
 "web-main.chat.moveRetry\u{1e}" +
 "web-main.chat.moveStarted\u{1e}" +
+"web-main.chat.movingReadOnly\u{1e}" +
 "web-main.chat.movingTo\u{1e}" +
 "web-main.chat.mute\u{1e}" +
 "web-main.chat.mutedMark\u{1e}" +
@@ -6635,6 +6724,7 @@ let words_keys : String =
 "web-main.composer.pastedText\u{1e}" +
 "web-main.composer.placeholder\u{1e}" +
 "web-main.composer.placeholderArchived\u{1e}" +
+"web-main.composer.placeholderMoving\u{1e}" +
 "web-main.composer.placeholderOffline\u{1e}" +
 "web-main.composer.placeholderUpdating\u{1e}" +
 "web-main.composer.pressToTypeCjk\u{1e}" +
@@ -6651,13 +6741,16 @@ let words_keys : String =
 "web-main.composer.retryPaste\u{1e}" +
 "web-main.composer.retryUpload\u{1e}" +
 "web-main.composer.send\u{1e}" +
+"web-main.decisions.answerSome\u{1e}" +
 "web-main.decisions.answerWhat\u{1e}" +
 "web-main.decisions.dismiss\u{1e}" +
 "web-main.decisions.dismissWhat\u{1e}" +
 "web-main.decisions.otherGo\u{1e}" +
 "web-main.decisions.otherText\u{1e}" +
 "web-main.decisions.otherTitle\u{1e}" +
+"web-main.decisions.recommended\u{1e}" +
 "web-main.decisions.reply\u{1e}" +
+"web-main.decisions.replyCount\u{1e}" +
 "web-main.decisions.replyPlaceholder\u{1e}" +
 "web-main.decisions.shutArchived\u{1e}" +
 "web-main.decisions.shutOffline\u{1e}" +
@@ -7038,6 +7131,9 @@ let words_keys : String =
 "web-main.preview.closeKey\u{1e}" +
 "web-main.preview.comments\u{1e}" +
 "web-main.preview.copyPath\u{1e}" +
+"web-main.preview.copyVideo\u{1e}" +
+"web-main.preview.copyVideoAgain\u{1e}" +
+"web-main.preview.copyVideoWait\u{1e}" +
 "web-main.preview.dimensions\u{1e}" +
 "web-main.preview.download\u{1e}" +
 "web-main.preview.files\u{1e}" +
@@ -7941,6 +8037,24 @@ let words_keys : String =
 "web-pages.appearance.theme.title\u{1e}" +
 "web-pages.appearance.title\u{1e}" +
 "web-pages.archive.about\u{1e}" +
+"web-pages.archive.cascade.checking\u{1e}" +
+"web-pages.archive.cascade.kept\u{1e}" +
+"web-pages.archive.cascade.kept.one\u{1e}" +
+"web-pages.archive.cascade.keptAlone\u{1e}" +
+"web-pages.archive.cascade.keptAlone.one\u{1e}" +
+"web-pages.archive.cascade.noteSep\u{1e}" +
+"web-pages.archive.cascade.onlyMain\u{1e}" +
+"web-pages.archive.cascade.onlyMainNote\u{1e}" +
+"web-pages.archive.cascade.previewFailed\u{1e}" +
+"web-pages.archive.cascade.remote\u{1e}" +
+"web-pages.archive.cascade.remote.one\u{1e}" +
+"web-pages.archive.cascade.rootOutdated\u{1e}" +
+"web-pages.archive.cascade.running\u{1e}" +
+"web-pages.archive.cascade.running.one\u{1e}" +
+"web-pages.archive.cascade.unarchived\u{1e}" +
+"web-pages.archive.cascade.unarchived.one\u{1e}" +
+"web-pages.archive.cascade.withSubchats\u{1e}" +
+"web-pages.archive.cascade.withSubchats.one\u{1e}" +
 "web-pages.archive.deleteConfirm\u{1e}" +
 "web-pages.archive.deleteNamed\u{1e}" +
 "web-pages.archive.deleteText\u{1e}" +
@@ -7972,6 +8086,11 @@ let words_keys : String =
 "web-pages.backup.s3.partialCount\u{1e}" +
 "web-pages.backup.s3.partialNames\u{1e}" +
 "web-pages.backup.station.adminOnly\u{1e}" +
+"web-pages.backup.station.compactAccepted\u{1e}" +
+"web-pages.backup.station.compactAction\u{1e}" +
+"web-pages.backup.station.compactNote\u{1e}" +
+"web-pages.backup.station.compactTitle\u{1e}" +
+"web-pages.backup.station.compactWhat\u{1e}" +
 "web-pages.backup.station.history\u{1e}" +
 "web-pages.backup.station.historyBatches\u{1e}" +
 "web-pages.backup.station.historyChats\u{1e}" +
@@ -8094,6 +8213,18 @@ let words_keys : String =
 "web-pages.chat.thisMachine\u{1e}" +
 "web-pages.chat.transcript\u{1e}" +
 "web-pages.chat.xshare\u{1e}" +
+"web-pages.chat.xshare.idle\u{1e}" +
+"web-pages.chat.xshare.idle.d1\u{1e}" +
+"web-pages.chat.xshare.idle.d30\u{1e}" +
+"web-pages.chat.xshare.idle.d7\u{1e}" +
+"web-pages.chat.xshare.idle.days\u{1e}" +
+"web-pages.chat.xshare.idle.h1\u{1e}" +
+"web-pages.chat.xshare.idle.h6\u{1e}" +
+"web-pages.chat.xshare.idle.hours\u{1e}" +
+"web-pages.chat.xshare.idle.minutes\u{1e}" +
+"web-pages.chat.xshare.idle.never\u{1e}" +
+"web-pages.chat.xshare.idleNote\u{1e}" +
+"web-pages.chat.xshare.idleNote.never\u{1e}" +
 "web-pages.chat.xshare.lead\u{1e}" +
 "web-pages.chat.xshare.others\u{1e}" +
 "web-pages.chat.xshare.verb\u{1e}" +
@@ -8103,7 +8234,9 @@ let words_keys : String =
 "web-pages.chatWindow.inWindow\u{1e}" +
 "web-pages.chatWindow.open\u{1e}" +
 "web-pages.chatWindow.openTab\u{1e}" +
+"web-pages.chatWindow.pin\u{1e}" +
 "web-pages.chatWindow.title\u{1e}" +
+"web-pages.chatWindow.unpin\u{1e}" +
 "web-pages.cloud.inviteCode\u{1e}" +
 "web-pages.cloud.join\u{1e}" +
 "web-pages.cloud.joinFailed\u{1e}" +
@@ -8115,6 +8248,7 @@ let words_keys : String =
 "web-pages.connect.added\u{1e}" +
 "web-pages.connect.added.comma\u{1e}" +
 "web-pages.connect.added.group\u{1e}" +
+"web-pages.connect.added.telegram\u{1e}" +
 "web-pages.connect.added.weixin\u{1e}" +
 "web-pages.connect.afterChange\u{1e}" +
 "web-pages.connect.auto\u{1e}" +
@@ -8151,11 +8285,13 @@ let words_keys : String =
 "web-pages.connect.deleteBody.comma\u{1e}" +
 "web-pages.connect.deleteBody.feishu\u{1e}" +
 "web-pages.connect.deleteBody.group\u{1e}" +
+"web-pages.connect.deleteBody.telegram\u{1e}" +
 "web-pages.connect.deleteBody.weixin\u{1e}" +
 "web-pages.connect.deleteBodySessions\u{1e}" +
 "web-pages.connect.deleteBodySessions.comma\u{1e}" +
 "web-pages.connect.deleteBodySessions.feishu\u{1e}" +
 "web-pages.connect.deleteBodySessions.group\u{1e}" +
+"web-pages.connect.deleteBodySessions.telegram\u{1e}" +
 "web-pages.connect.deleteBodySessions.weixin\u{1e}" +
 "web-pages.connect.deleteConfirm\u{1e}" +
 "web-pages.connect.deleted\u{1e}" +
@@ -8163,6 +8299,7 @@ let words_keys : String =
 "web-pages.connect.disabled.comma\u{1e}" +
 "web-pages.connect.disabled.feishu\u{1e}" +
 "web-pages.connect.disabled.group\u{1e}" +
+"web-pages.connect.disabled.telegram\u{1e}" +
 "web-pages.connect.disabled.weixin\u{1e}" +
 "web-pages.connect.disabling\u{1e}" +
 "web-pages.connect.enable\u{1e}" +
@@ -8236,6 +8373,8 @@ let words_keys : String =
 "web-pages.connect.hub.hosted\u{1e}" +
 "web-pages.connect.hub.installSlack\u{1e}" +
 "web-pages.connect.hub.manual\u{1e}" +
+"web-pages.connect.hub.modelPartial\u{1e}" +
+"web-pages.connect.hub.modelsUnavailable\u{1e}" +
 "web-pages.connect.hub.moveIn\u{1e}" +
 "web-pages.connect.hub.moveInLead\u{1e}" +
 "web-pages.connect.hub.moveOut\u{1e}" +
@@ -8309,6 +8448,7 @@ let words_keys : String =
 "web-pages.connect.recentNone.comma\u{1e}" +
 "web-pages.connect.recentNone.feishu\u{1e}" +
 "web-pages.connect.recentNone.group\u{1e}" +
+"web-pages.connect.recentNone.telegram\u{1e}" +
 "web-pages.connect.recentNone.weixin\u{1e}" +
 "web-pages.connect.reconnect\u{1e}" +
 "web-pages.connect.reconnectFailedShort\u{1e}" +
@@ -8358,6 +8498,33 @@ let words_keys : String =
 "web-pages.connect.takeover.title\u{1e}" +
 "web-pages.connect.takeover.to\u{1e}" +
 "web-pages.connect.teamLead\u{1e}" +
+"web-pages.connect.telegram.bot\u{1e}" +
+"web-pages.connect.telegram.changeToken\u{1e}" +
+"web-pages.connect.telegram.changeTokenHint\u{1e}" +
+"web-pages.connect.telegram.codeCopied\u{1e}" +
+"web-pages.connect.telegram.copyCode\u{1e}" +
+"web-pages.connect.telegram.expired\u{1e}" +
+"web-pages.connect.telegram.expires\u{1e}" +
+"web-pages.connect.telegram.groupsHint\u{1e}" +
+"web-pages.connect.telegram.name\u{1e}" +
+"web-pages.connect.telegram.newCode\u{1e}" +
+"web-pages.connect.telegram.noUsers\u{1e}" +
+"web-pages.connect.telegram.note\u{1e}" +
+"web-pages.connect.telegram.open\u{1e}" +
+"web-pages.connect.telegram.pair\u{1e}" +
+"web-pages.connect.telegram.pairLead\u{1e}" +
+"web-pages.connect.telegram.paired\u{1e}" +
+"web-pages.connect.telegram.qr\u{1e}" +
+"web-pages.connect.telegram.section\u{1e}" +
+"web-pages.connect.telegram.takeOver\u{1e}" +
+"web-pages.connect.telegram.token\u{1e}" +
+"web-pages.connect.telegram.tokenHint\u{1e}" +
+"web-pages.connect.telegram.unbind\u{1e}" +
+"web-pages.connect.telegram.unbindBody\u{1e}" +
+"web-pages.connect.telegram.users\u{1e}" +
+"web-pages.connect.telegram.verify\u{1e}" +
+"web-pages.connect.telegram.waiting\u{1e}" +
+"web-pages.connect.telegram.webhook\u{1e}" +
 "web-pages.connect.tokenSavedConnecting\u{1e}" +
 "web-pages.connect.tokenSavedReconnecting\u{1e}" +
 "web-pages.connect.tokenWhy\u{1e}" +
@@ -9105,6 +9272,17 @@ let words_keys : String =
 "web-pages.profiles.share.localNote\u{1e}" +
 "web-pages.profiles.share.modelPolicyUpgrade\u{1e}" +
 "web-pages.profiles.share.pickedStations\u{1e}" +
+"web-pages.profiles.share.poolArtifactsOffNote\u{1e}" +
+"web-pages.profiles.share.poolContextCapNote\u{1e}" +
+"web-pages.profiles.share.poolEnableHere\u{1e}" +
+"web-pages.profiles.share.poolFollow\u{1e}" +
+"web-pages.profiles.share.poolFollowCap\u{1e}" +
+"web-pages.profiles.share.poolProvided\u{1e}" +
+"web-pages.profiles.share.poolSessionCapHint\u{1e}" +
+"web-pages.profiles.share.poolSessionCapNote\u{1e}" +
+"web-pages.profiles.share.poolSessionFollowHint\u{1e}" +
+"web-pages.profiles.share.poolSessionOverCap\u{1e}" +
+"web-pages.profiles.share.poolUnreachable\u{1e}" +
 "web-pages.profiles.share.stationHostUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotectedTooOld\u{1e}" +
@@ -9755,6 +9933,7 @@ let words_keys : String =
 "web-pages.stations.copies.restoreTitle\u{1e}" +
 "web-pages.stations.copies.restoreWhat\u{1e}" +
 "web-pages.stations.copies.s3Add\u{1e}" +
+"web-pages.stations.copies.s3ConditionalHelp\u{1e}" +
 "web-pages.stations.copies.s3Delete\u{1e}" +
 "web-pages.stations.copies.s3DeleteBody\u{1e}" +
 "web-pages.stations.copies.s3DeleteTitle\u{1e}" +
@@ -9773,12 +9952,16 @@ let words_keys : String =
 "web-pages.stations.copies.s3FieldRegion\u{1e}" +
 "web-pages.stations.copies.s3FieldSecretKeep\u{1e}" +
 "web-pages.stations.copies.s3FieldSecretKey\u{1e}" +
+"web-pages.stations.copies.s3ForceRemove\u{1e}" +
+"web-pages.stations.copies.s3ForceRemoveTitle\u{1e}" +
 "web-pages.stations.copies.s3FormAddTitle\u{1e}" +
 "web-pages.stations.copies.s3FormEditTitle\u{1e}" +
 "web-pages.stations.copies.s3Heading\u{1e}" +
 "web-pages.stations.copies.s3KeyFp\u{1e}" +
 "web-pages.stations.copies.s3Test\u{1e}" +
+"web-pages.stations.copies.s3TestConditionalFail\u{1e}" +
 "web-pages.stations.copies.s3TestFail\u{1e}" +
+"web-pages.stations.copies.s3TestNote\u{1e}" +
 "web-pages.stations.copies.s3TestOk\u{1e}" +
 "web-pages.stations.copies.saveWhat\u{1e}" +
 "web-pages.stations.copies.saved\u{1e}" +
@@ -11233,6 +11416,9 @@ let en_packed : String =
 "Important: If the environment is unsuitable or you are unsure, cancel and switch to an appropriate environment before signing in.\u{1e}" +
 "More\u{1e}" +
 "No matches\u{1e}" +
+"{n} system notices\u{1e}" +
+"Show {n} newer\u{1e}" +
+"Show {n} older\u{1e}" +
 "Opening\u{1e}" +
 "File on {station}: {path}\u{1e}" +
 "Works for: {uses}\u{1e}" +
@@ -11252,6 +11438,7 @@ let en_packed : String =
 "Search\u{1e}" +
 "ascending\u{1e}" +
 "descending\u{1e}" +
+"Switch account\u{1e}" +
 "Never includes your chats.\u{1e}" +
 "Send usage and error reports\u{1e}" +
 "Waiting for the station to confirm\u{1e}" +
@@ -11260,6 +11447,7 @@ let en_packed : String =
 "{name} replied\u{1e}" +
 "You\u{1e}" +
 "just now\u{1e}" +
+"The connection changed. Reopen its details and try again.\u{1e}" +
 "Background jobs\u{1e}" +
 "Web services\u{1e}" +
 "Scheduled watches\u{1e}" +
@@ -11368,6 +11556,7 @@ let en_packed : String =
 "Maximize\u{1e}" +
 "Restore\u{1e}" +
 "There's already one with that name\u{1e}" +
+"This S3/R2 target still has pending cleanup ({deletes} deletes, {legacy} legacy items, {compaction} bundles to compact). Run Clean up now first, or force-remove it if the bucket is unreachable (old objects may remain in the bucket)\u{1e}" +
 "Couldn't {what}: {error}\u{1e}" +
 "Working\u{1e}" +
 "last progress {time}\u{1e}" +
@@ -11388,21 +11577,61 @@ let en_packed : String =
 "Restore\u{1e}" +
 "Restoring\u{1e}" +
 "Archived · Sending restores chat\u{1e}" +
+"{n}d\u{1e}" +
+"{n}h\u{1e}" +
+"{n}m\u{1e}" +
+"now\u{1e}" +
 "Went wrong\u{1e}" +
+"Archive\u{1e}" +
+"All caught up\u{1e}" +
+"New items will show up here\u{1e}" +
 "Dismiss\u{1e}" +
+"Dismiss error\u{1e}" +
+"Dismiss card\u{1e}" +
 "Dismiss: remove from your to-do list until it fails again\u{1e}" +
 "Dismiss: remove from your to-do list (options still work in the chat)\u{1e}" +
 "Nothing to do\u{1e}" +
+"Nothing needs you\u{1e}" +
+"No unread messages\u{1e}" +
+"No recent notifications\u{1e}" +
 "To do\u{1e}" +
+"Filter workspace\u{1e}" +
+"Ignore\u{1e}" +
+"Join\u{1e}" +
 "{n} items to do, click to view\u{1f}1 item to do, click to view\u{1e}" +
 "under a minute left\u{1e}" +
 "{minutes} min left\u{1e}" +
+"Error\u{1e}" +
+"Sign in required\u{1e}" +
+"{n} options\u{1e}" +
 "Next\u{1e}" +
+"Open chat\u{1e}" +
+"Select a conversation on the left\u{1e}" +
+"Previous\u{1e}" +
+"Mark as read\u{1e}" +
 "Mark all read\u{1e}" +
+"Mark all as read ({n})\u{1e}" +
 "To do {i} of {n}\u{1e}" +
+"Done\u{1e}" +
+"Needs attention\u{1e}" +
 "Done\u{1e}" +
 "Notification settings\u{1e}" +
 "Skip\u{1e}" +
+"Snooze\u{1e}" +
+"In 1 hour\u{1e}" +
+"In 3 hours\u{1e}" +
+"Tomorrow 9:00\u{1e}" +
+"Snoozed {n}\u{1e}" +
+"All workspaces\u{1e}" +
+"This workspace\u{1e}" +
+"{name} (muted)\u{1e}" +
+"Sign-in expired\u{1e}" +
+"Sign-in expiring soon\u{1e}" +
+"To do\u{1e}" +
+"All\u{1e}" +
+"Done\u{1e}" +
+"History\u{1e}" +
+"Restore\u{1e}" +
 "New chat\u{1e}" +
 "Needs you\u{1e}" +
 "Add\u{1e}" +
@@ -11488,8 +11717,10 @@ let en_packed : String =
 "Dismiss migration failure\u{1e}" +
 "Failed to move to “{station}”\u{1e}" +
 "Failed to move to “{station}”: {error}\u{1e}" +
+"Requesting a move\u{1e}" +
 "Retry\u{1e}" +
 "Moving to “{station}”\u{1e}" +
+"Read-only while moving\u{1e}" +
 "Moving to {station}\u{1e}" +
 "Mute\u{1e}" +
 "Muted\u{1e}" +
@@ -11575,6 +11806,7 @@ let en_packed : String =
 "Pasted text\u{1e}" +
 "Message\u{1e}" +
 "Archived · Send to restore\u{1e}" +
+"Read-only until the move is done\u{1e}" +
 "Offline · Sends when back\u{1e}" +
 "Updating · Sends when back\u{1e}" +
 "Press {key} to type\u{1e}" +
@@ -11591,13 +11823,16 @@ let en_packed : String =
 "Retry upload\u{1e}" +
 "Retry upload\u{1e}" +
 "Send\u{1e}" +
+"Reply with {n} selected\u{1e}" +
 "reply \"{option}\"\u{1e}" +
 "Dismiss\u{1e}" +
 "dismiss it\u{1e}" +
 "Answer anyway\u{1e}" +
 "{who}. Your answer goes straight to the agent.\u{1e}" +
 "Answer for someone else?\u{1e}" +
+"Recommended\u{1e}" +
 "Reply\u{1e}" +
+"Reply with {n}\u{1e}" +
 "Write your reply\u{1e}" +
 "Archived. Restore the chat to answer\u{1e}" +
 "Station offline. You can answer once it reconnects\u{1e}" +
@@ -11978,6 +12213,9 @@ let en_packed : String =
 "Close (Esc)\u{1e}" +
 "{count} comments\u{1f}{count} comment\u{1e}" +
 "Copy path\u{1e}" +
+"Copy video\u{1e}" +
+"Video not copied. Click “Copy video” again.\u{1e}" +
+"Downloading the video. It will be copied when ready.\u{1e}" +
 "Dimensions\u{1e}" +
 "Download\u{1e}" +
 "{count} files\u{1f}{count} file\u{1e}" +
@@ -12881,6 +13119,24 @@ let en_packed : String =
 "Theme\u{1e}" +
 "Appearance\u{1e}" +
 "Chats archived manually, plus finished chats idle for over a day (not running, not blocked, no unread messages). A chat returns to the list when it gets a new message.\u{1e}" +
+"Checking the sub-chats it opened…\u{1e}" +
+"{n} sub-chats can't be deleted with it (protected, over the limit, or their station is offline or out of date) and will stay as chats of their own. The main chat will be kept.\u{1f}1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own. The main chat will be kept.\u{1e}" +
+"1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own. The main chat will be kept.\u{1e}" +
+"{n} sub-chats can't be deleted with it (protected, over the limit, or their station is offline or out of date) and will stay as chats of their own.\u{1f}1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own.\u{1e}" +
+"1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own.\u{1e}" +
+", \u{1e}" +
+"Delete only the main chat\u{1e}" +
+"Its sub-chats stay, as chats of their own\u{1e}" +
+"Couldn't check its sub-chats: {error}. Only the main chat will be deleted; its sub-chats stay as chats of their own.\u{1e}" +
+"{n} on other stations\u{1f}1 on another station\u{1e}" +
+"1 on another station\u{1e}" +
+"This station is out of date and can't check or delete sub-chats with it. Only the main chat will be deleted; its sub-chats stay as chats of their own.\u{1e}" +
+"{n} running (stopped first)\u{1f}1 running (stopped first)\u{1e}" +
+"1 running (stopped first)\u{1e}" +
+"{n} not archived\u{1f}1 not archived\u{1e}" +
+"1 not archived\u{1e}" +
+"Delete it with its {n} sub-chats\u{1f}Delete it with its 1 sub-chat\u{1e}" +
+"Delete it with its 1 sub-chat\u{1e}" +
 "Delete archived chat\u{1e}" +
 "Delete “{title}”\u{1e}" +
 "Its session, chat history and workspace folder will be deleted. This can't be undone.\u{1e}" +
@@ -12912,6 +13168,11 @@ let en_packed : String =
 "Configured on {count} of {n} online stations\u{1e}" +
 "Configured on {names} only ({count} of {n} online)\u{1e}" +
 "Only workspace owners and admins can change this station's backup settings.\u{1e}" +
+"Cloud backup cleanup scheduled\u{1e}" +
+"Clean up now\u{1e}" +
+"Remove deleted content from this workspace’s cloud backups early.\u{1e}" +
+"Cloud backup cleanup\u{1e}" +
+"schedule cloud backup cleanup\u{1e}" +
 "Backup history\u{1e}" +
 "{n} batches\u{1e}" +
 "{n} chats\u{1e}" +
@@ -13034,7 +13295,19 @@ let en_packed : String =
 "This device\u{1e}" +
 "Session file\u{1e}" +
 "Share with other workspaces\u{1e}" +
-"Agents in the selected workspaces can read this chat; after 6 hours unused, it must be shared again\u{1e}" +
+"Expiry\u{1e}" +
+"1 day\u{1e}" +
+"30 days\u{1e}" +
+"7 days\u{1e}" +
+"{n} days\u{1e}" +
+"1 hour\u{1e}" +
+"6 hours\u{1e}" +
+"{n} hours\u{1e}" +
+"{n} min\u{1e}" +
+"Never\u{1e}" +
+"Ends after {d} unused\u{1e}" +
+"Stays shared until you stop sharing it\u{1e}" +
+"Agents in the selected workspaces can read this chat\u{1e}" +
 "This chat is also shared with {n} workspaces you are not in: they stay shared, and a change to “Can send messages” applies to them too\u{1e}" +
 "share the chat\u{1e}" +
 "Can send messages\u{1e}" +
@@ -13043,7 +13316,9 @@ let en_packed : String =
 "In its own window\u{1e}" +
 "Open chat in new window\u{1e}" +
 "Open in New Tab\u{1e}" +
+"Keep window on top\u{1e}" +
 "Chat\u{1e}" +
+"Stop keeping window on top\u{1e}" +
 "Invite code\u{1e}" +
 "Join\u{1e}" +
 "Couldn't join: {error}\u{1e}" +
@@ -13055,6 +13330,7 @@ let en_packed : String =
 "Connect added, connecting\u{1e}" +
 "Connect added, connecting to Comma\u{1e}" +
 "Connect added, joining the Group server\u{1e}" +
+"Connect added, connecting to Telegram\u{1e}" +
 "Connect added, connecting to WeChat\u{1e}" +
 "What changes\u{1e}" +
 "Choose model by complexity\u{1e}" +
@@ -13091,11 +13367,13 @@ let en_packed : String =
 "Disconnects from Comma. Remove this device on Comma's still.fail page if needed.\u{1e}" +
 "It disconnects. You need to delete the app in the developer console yourself.\u{1e}" +
 "Disconnects from Group. Server admin must remove the member and device if needed.\u{1e}" +
+"Disconnects from Telegram and stops reading the bot's messages.\u{1e}" +
 "Disconnects from WeChat and stops polling iLink.\u{1e}" +
 "Disconnects from Slack; {n} chats keep history without new messages. Delete the Slack app yourself.\u{1f}Disconnects from Slack; 1 chat keeps history without new messages. Delete the Slack app yourself.\u{1e}" +
 "Disconnects from Comma; {n} chats keep history without new messages. Remove the device in Comma if needed.\u{1f}Disconnects from Comma; 1 chat keeps history without new messages. Remove the device in Comma if needed.\u{1e}" +
 "Disconnects; {n} chats keep history without new messages. Delete the app in the console yourself.\u{1f}Disconnects; 1 chat keeps history without new messages. Delete the app in the console yourself.\u{1e}" +
 "Disconnects from Group; {n} chats keep history without new messages. Server admin removes the member if needed.\u{1f}Disconnects from Group; 1 chat keeps history without new messages. Server admin removes the member if needed.\u{1e}" +
+"Disconnects from Telegram; {n} chats keep history without new messages.\u{1f}Disconnects from Telegram; 1 chat keeps history without new messages.\u{1e}" +
 "Disconnects from WeChat; {n} chats keep history without new messages.\u{1f}Disconnects from WeChat; 1 chat keeps history without new messages.\u{1e}" +
 "Delete connection\u{1e}" +
 "Connect deleted\u{1e}" +
@@ -13103,6 +13381,7 @@ let en_packed : String =
 "Disabled, Comma disconnected\u{1e}" +
 "Disabled and disconnected\u{1e}" +
 "Disabled, Group disconnected\u{1e}" +
+"Disabled, Telegram disconnected\u{1e}" +
 "Disabled, WeChat disconnected\u{1e}" +
 "Disabling\u{1e}" +
 "Enable\u{1e}" +
@@ -13176,6 +13455,8 @@ let en_packed : String =
 "Host on Monoid Hub\u{1e}" +
 "Install Slack app\u{1e}" +
 "Enter credentials\u{1e}" +
+"Some online Stations do not support this model. New conversations may fail. Adjust the selection in “New conversations run on”.\u{1e}" +
+"No models available. Check which Stations receive new conversations and which accounts are bound.\u{1e}" +
 "Move to Monoid Hub\u{1e}" +
 "The Station disconnects first. Monoid Hub then takes over message delivery.\u{1e}" +
 "Move to a Station\u{1e}" +
@@ -13249,6 +13530,7 @@ let en_packed : String =
 "No sessions yet. Each Task Comma gives it starts a session of its own.\u{1e}" +
 "No sessions yet. @-mention {name} in a group or message it directly to start\u{1e}" +
 "No sessions yet. @{name} in a group or message it to start\u{1e}" +
+"No sessions yet. Message {name} in Telegram to start\u{1e}" +
 "No sessions yet. Message {name} in WeChat to start\u{1e}" +
 "Reconnect\u{1e}" +
 "Couldn't reconnect\u{1e}" +
@@ -13298,6 +13580,33 @@ let en_packed : String =
 "Take over connect\u{1e}" +
 "Take over to\u{1e}" +
 "Choose the Slack workspace whose configuration token will create the app.\u{1e}" +
+"Bot\u{1e}" +
+"Change token\u{1e}" +
+"Paste a new token for the same bot (@BotFather /token). A token of another bot is refused.\u{1e}" +
+"Pairing code copied\u{1e}" +
+"Copy the pairing code\u{1e}" +
+"This code has expired. Press New code for another one.\u{1e}" +
+"Expires in {minutes} min\u{1e}" +
+"In groups, @-mention the bot or reply to it. To let it read every group message, turn off Group Privacy in @BotFather (/setprivacy).\u{1e}" +
+"Telegram\u{1e}" +
+"New code\u{1e}" +
+"No account is paired yet\u{1e}" +
+"Use a bot you create in @BotFather to chat in Telegram\u{1e}" +
+"Open in Telegram\u{1e}" +
+"Pair an account\u{1e}" +
+"Scan with your phone's camera, or send this code to the bot in a private chat.\u{1e}" +
+"{name} paired\u{1e}" +
+"QR code to open the bot in Telegram\u{1e}" +
+"Telegram bot\u{1e}" +
+"Remove the webhook and let this Station read the bot\u{1e}" +
+"Bot token\u{1e}" +
+"In Telegram open @BotFather, send /newbot, follow the prompts to name it, then paste the token it gives you here\u{1e}" +
+"Remove\u{1e}" +
+"{name} will no longer be able to talk to this bot.\u{1e}" +
+"Paired accounts\u{1e}" +
+"Check\u{1e}" +
+"Waiting for pairing…\u{1e}" +
+"This bot has a webhook set ({url}).\u{1e}" +
 "Tokens saved, connecting\u{1e}" +
 "Tokens saved, reconnecting\u{1e}" +
 "With it, {name} creates the Slack app for you: set its name, avatar and permissions here instead of in Slack's admin. Only you can use it; others on this station can't see it.\u{1e}" +
@@ -14045,6 +14354,17 @@ let en_packed : String =
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
 "Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Selected stations\u{1e}" +
+"Accounts provided by Monoid do not support Claude Code Artifacts\u{1e}" +
+"Monoid caps context at {cap}. Changes apply only on this station.\u{1e}" +
+"Enable this account on this station\u{1e}" +
+"Follow Monoid\u{1e}" +
+"Follow Monoid ({cap})\u{1e}" +
+"Provided by Monoid\u{1e}" +
+"Enter an integer from 1 to {cap}. Leave blank or enter 0 to follow Monoid.\u{1e}" +
+"Monoid caps concurrent sessions at {cap}. Leave blank to follow Monoid.\u{1e}" +
+"Enter a positive integer. Leave blank or enter 0 to follow Monoid.\u{1e}" +
+"Cannot exceed the Monoid cap ({cap})\u{1e}" +
+"Cannot connect to the account pool right now\u{1e}" +
 "Protected · cannot receive shares from unprotected host\u{1e}" +
 "Unprotected · cannot receive shares\u{1e}" +
 "Outdated & unprotected · update first\u{1e}" +
@@ -14695,6 +15015,7 @@ let en_packed : String =
 "Restore backup\u{1e}" +
 "restore the chats\u{1e}" +
 "Add\u{1e}" +
+"Check read, write, and delete permissions. Confirm the bucket supports conditional writes and strong ETags.\u{1e}" +
 "Remove\u{1e}" +
 "Stops syncing backups here. Encrypted files already in the bucket stay.\u{1e}" +
 "Remove backup target\u{1e}" +
@@ -14713,12 +15034,16 @@ let en_packed : String =
 "Region\u{1e}" +
 "Leave blank to keep current secret\u{1e}" +
 "Secret Access Key\u{1e}" +
+"Force remove\u{1e}" +
+"Pending cleanup\u{1e}" +
 "Add R2 / S3 storage\u{1e}" +
 "Edit {name}\u{1e}" +
 "R2 / S3 storage\u{1e}" +
 "Key {fp}\u{1e}" +
 "Test connection\u{1e}" +
+"Write test failed. {help} A test file may remain under .stillfail-test/.\u{1e}" +
 "Connection failed: {error}\u{1e}" +
+"After listing the bucket, newer stations write a temporary file and try to delete it. Older stations may only list the bucket.\u{1e}" +
 "Connection succeeded\u{1e}" +
 "save backup settings\u{1e}" +
 "Backup settings saved\u{1e}" +
@@ -16161,6 +16486,9 @@ let ja_packed : String =
 "注意：環境が適していない場合や不明な場合はキャンセルし、適切な環境に切り替えてからサインインしてください。\u{1e}" +
 "その他\u{1e}" +
 "一致する結果がありません\u{1e}" +
+"{n} 件のシステム通知\u{1e}" +
+"新しい {n} 件を表示\u{1e}" +
+"さらに {n} 件を表示\u{1e}" +
 "開いています\u{1e}" +
 "{station} 上のファイル：{path}\u{1e}" +
 "対応用途：{uses}\u{1e}" +
@@ -16180,6 +16508,7 @@ let ja_packed : String =
 "検索\u{1e}" +
 "昇順\u{1e}" +
 "降順\u{1e}" +
+"アカウント切替\u{1e}" +
 "チャットの内容は一切含まれません\u{1e}" +
 "使用状況とエラーレポートを送信\u{1e}" +
 "station の受信確認を待っています\u{1e}" +
@@ -16188,6 +16517,7 @@ let ja_packed : String =
 "{name} が返信しました\u{1e}" +
 "あなた\u{1e}" +
 "たった今\u{1e}" +
+"接続が変更されました。詳細を開き直して再試行してください。\u{1e}" +
 "バックグラウンドジョブ\u{1e}" +
 "Web サービス\u{1e}" +
 "定期監視\u{1e}" +
@@ -16296,6 +16626,7 @@ let ja_packed : String =
 "最大化\u{1e}" +
 "元に戻す\u{1e}" +
 "同じ名前の項目がすでに存在します\u{1e}" +
+"この S3/R2 ターゲットには未完了のクラウドクリーンアップがあります（削除待ち {deletes} 件、旧形式 {legacy} 件、圧縮待ちパック {compaction} 件）。先に「今すぐ整理」を実行するか、バケットに到達できない場合は強制削除してください（古いオブジェクトが残る場合があります）\u{1e}" +
 "{what}に失敗しました：{error}\u{1e}" +
 "処理中\u{1e}" +
 "最後の進捗 {time}\u{1e}" +
@@ -16316,21 +16647,61 @@ let ja_packed : String =
 "チャットを復元\u{1e}" +
 "復元中\u{1e}" +
 "アーカイブ済み · メッセージを送ると復元されます\u{1e}" +
+"{n}日\u{1e}" +
+"{n}時間\u{1e}" +
+"{n}分\u{1e}" +
+"たった今\u{1e}" +
 "エラー\u{1e}" +
+"アーカイブ\u{1e}" +
+"すべて対応済みです\u{1e}" +
+"新しい項目はここに表示されます\u{1e}" +
 "非表示\u{1e}" +
+"エラーを閉じる\u{1e}" +
+"カードを閉じる\u{1e}" +
 "非表示：次にエラーが起きるまで要対応リストから外します\u{1e}" +
 "非表示：要対応リストから外します（チャット内の選択肢は引き続き使えます）\u{1e}" +
 "要対応の項目はありません\u{1e}" +
+"対応が必要な項目はありません\u{1e}" +
+"未読のメッセージはありません\u{1e}" +
+"最近の通知はありません\u{1e}" +
 "要対応\u{1e}" +
+"ワークスペースで絞り込む\u{1e}" +
+"無視\u{1e}" +
+"参加\u{1e}" +
 "{n} 件の要対応（クリックして表示）\u{1e}" +
 "残り 1 分未満\u{1e}" +
 "残り {minutes} 分\u{1e}" +
+"エラー\u{1e}" +
+"ログインが必要\u{1e}" +
+"{n} 件の選択肢\u{1e}" +
 "次へ\u{1e}" +
+"チャットを開く\u{1e}" +
+"左側の会話を選択して表示\u{1e}" +
+"前へ\u{1e}" +
+"既読にする\u{1e}" +
 "すべて既読にする\u{1e}" +
+"すべて既読にする（{n}）\u{1e}" +
 "要対応 {n} 件中 {i} 件目\u{1e}" +
+"完了\u{1e}" +
+"要対応\u{1e}" +
 "完了\u{1e}" +
 "通知設定\u{1e}" +
 "スキップ\u{1e}" +
+"スヌーズ\u{1e}" +
+"1時間後\u{1e}" +
+"3時間後\u{1e}" +
+"明朝 9:00\u{1e}" +
+"スヌーズ中 {n}\u{1e}" +
+"すべてのワークスペース\u{1e}" +
+"このワークスペース\u{1e}" +
+"{name}（ミュート中）\u{1e}" +
+"ログインの期限切れ\u{1e}" +
+"ログインの期限が間もなく切れます\u{1e}" +
+"要対応\u{1e}" +
+"すべて\u{1e}" +
+"完了\u{1e}" +
+"履歴\u{1e}" +
+"今すぐ戻す\u{1e}" +
 "新しいチャット\u{1e}" +
 "確認待ち\u{1e}" +
 "追加\u{1e}" +
@@ -16416,8 +16787,10 @@ let ja_packed : String =
 "移行失敗の通知を閉じる\u{1e}" +
 "「{station}」へ移行できませんでした\u{1e}" +
 "「{station}」へ移行できませんでした：{error}\u{1e}" +
+"移行をリクエストしています\u{1e}" +
 "再試行\u{1e}" +
 "「{station}」へ移行を開始しました\u{1e}" +
+"移行中は閲覧のみ\u{1e}" +
 "{station} へ移行中\u{1e}" +
 "ミュート\u{1e}" +
 "ミュート中\u{1e}" +
@@ -16503,6 +16876,7 @@ let ja_packed : String =
 "貼り付けたテキスト\u{1e}" +
 "メッセージを入力\u{1e}" +
 "アーカイブ済み · 送信すると復元します\u{1e}" +
+"移行が完了するまで閲覧のみ\u{1e}" +
 "オフライン · 再接続後に送信されます\u{1e}" +
 "アップデート中 · 復帰後に送信されます\u{1e}" +
 "{key} を押して入力\u{1e}" +
@@ -16519,13 +16893,16 @@ let ja_packed : String =
 "再アップロード\u{1e}" +
 "再アップロード\u{1e}" +
 "送信\u{1e}" +
+"選んだ {n} 件で返信\u{1e}" +
 "「{option}」と返信\u{1e}" +
 "非表示\u{1e}" +
 "非表示にする\u{1e}" +
 "代わりに回答\u{1e}" +
 "{who}。あなたの回答はそのまま agent に渡されます。\u{1e}" +
 "代わりに回答しますか？\u{1e}" +
+"おすすめ\u{1e}" +
 "返信\u{1e}" +
+"{n} 件で返信\u{1e}" +
 "返信を入力\u{1e}" +
 "アーカイブ済みです。チャットを復元すると回答できます\u{1e}" +
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
@@ -16906,6 +17283,9 @@ let ja_packed : String =
 "閉じる（Esc）\u{1e}" +
 "{count} 件のコメント\u{1e}" +
 "パスをコピー\u{1e}" +
+"動画をコピー\u{1e}" +
+"動画はコピーされていません。もう一度「動画をコピー」をクリックしてください\u{1e}" +
+"ダウンロードが完了すると動画がコピーされます\u{1e}" +
 "寸法\u{1e}" +
 "ダウンロード\u{1e}" +
 "{count} 個のファイル\u{1e}" +
@@ -17809,6 +18189,24 @@ let ja_packed : String =
 "テーマ\u{1e}" +
 "外観\u{1e}" +
 "手動でアーカイブしたチャット、および完了後に 1 日以上アイドル状態のチャット（実行中でない・ブロックされていない・未読なし）が表示されます。新しいメッセージが届くと自動的に一覧へ戻ります。\u{1e}" +
+"開かれたサブチャットを確認しています…\u{1e}" +
+"{n} 件のサブチャットは一緒に削除できません（保護中、上限超過、Station のオフラインまたはバージョン不足）。独立したチャットとして残り、メインチャットも残ります。\u{1f}1 件のサブチャットは一緒に削除できません（保護中、上限超過、Station のオフラインまたはバージョン不足）。独立したチャットとして残り、メインチャットも残ります。\u{1e}" +
+"1 件のサブチャットは一緒に削除できません（保護中、上限超過、Station のオフラインまたはバージョン不足）。独立したチャットとして残り、メインチャットも残ります。\u{1e}" +
+"{n} 件のサブチャットは一緒に削除できないため（保護中、上限超過、Station のオフラインまたはバージョン不足）、独立したチャットとして残ります。\u{1f}1 件のサブチャットは一緒に削除できないため（保護中、上限超過、Station のオフラインまたはバージョン不足）、独立したチャットとして残ります。\u{1e}" +
+"1 件のサブチャットは一緒に削除できないため（保護中、上限超過、Station のオフラインまたはバージョン不足）、独立したチャットとして残ります。\u{1e}" +
+"、\u{1e}" +
+"メインチャットのみ削除\u{1e}" +
+"サブチャットは独立したチャットとして残ります\u{1e}" +
+"サブチャットを確認できませんでした：{error}。メインチャットのみ削除され、サブチャットは独立したチャットとして残ります。\u{1e}" +
+"{n} 件が他の Station\u{1f}1 件が別の Station\u{1e}" +
+"1 件が別の Station\u{1e}" +
+"この Station はバージョンが古いため、サブチャットの確認や一括削除ができません。メインチャットのみ削除され、サブチャットは独立したチャットとして残ります。\u{1e}" +
+"{n} 件が実行中（先に停止）\u{1f}1 件が実行中（先に停止）\u{1e}" +
+"1 件が実行中（先に停止）\u{1e}" +
+"{n} 件が未アーカイブ\u{1f}1 件が未アーカイブ\u{1e}" +
+"1 件が未アーカイブ\u{1e}" +
+"{n} 件のサブチャットも一緒に削除\u{1f}1 件のサブチャットも一緒に削除\u{1e}" +
+"1 件のサブチャットも一緒に削除\u{1e}" +
 "アーカイブ済みチャットを削除\u{1e}" +
 "「{title}」を削除\u{1e}" +
 "セッション、チャット履歴、ワークスペースフォルダが削除されます。この操作は元に戻せません。\u{1e}" +
@@ -17840,6 +18238,11 @@ let ja_packed : String =
 "オンライン {n} 台のうち {count} 台に設定済み\u{1e}" +
 "{names} のみ設定済み（オンライン {count}/{n} 台）\u{1e}" +
 "この Station のバックアップ設定を変更できるのはワークスペースのオーナーと管理者のみです。\u{1e}" +
+"クラウドバックアップの整理を予約しました\u{1e}" +
+"今すぐ整理\u{1e}" +
+"現在のワークスペースのクラウドバックアップから、削除済みの内容を早めに消去します。\u{1e}" +
+"クラウドバックアップの整理\u{1e}" +
+"クラウドバックアップの整理を予約\u{1e}" +
 "バックアップ履歴\u{1e}" +
 "{n} バッチ\u{1e}" +
 "{n} 件のチャット\u{1e}" +
@@ -17962,7 +18365,19 @@ let ja_packed : String =
 "このデバイス\u{1e}" +
 "セッションファイル\u{1e}" +
 "他のワークスペースと共有\u{1e}" +
-"選択したワークスペースの agent がこのチャットを読み取れるようになります。6 時間連続で使用されないと失効し、再共有が必要です\u{1e}" +
+"有効期限\u{1e}" +
+"1 日\u{1e}" +
+"30 日\u{1e}" +
+"7 日\u{1e}" +
+"{n} 日\u{1e}" +
+"1 時間\u{1e}" +
+"6 時間\u{1e}" +
+"{n} 時間\u{1e}" +
+"{n} 分\u{1e}" +
+"無期限\u{1e}" +
+"{d}連続で使用されないと失効し、再共有が必要です\u{1e}" +
+"共有を解除するまで有効です\u{1e}" +
+"選択したワークスペースの agent がこのチャットを読み取れるようになります\u{1e}" +
 "このチャットは、あなたが参加していない {n} 個のワークスペースにも共有されています。その共有は維持され、「メッセージの送信を許可」の変更はそれらにも適用されます\u{1e}" +
 "チャットを共有\u{1e}" +
 "メッセージの送信を許可\u{1e}" +
@@ -17971,7 +18386,9 @@ let ja_packed : String =
 "別のウィンドウで表示中\u{1e}" +
 "チャットを新しいウィンドウで開く\u{1e}" +
 "新しいタブで開く\u{1e}" +
+"ウィンドウを常に最前面に表示\u{1e}" +
 "チャット\u{1e}" +
+"ウィンドウの最前面表示を解除\u{1e}" +
 "招待コード\u{1e}" +
 "参加\u{1e}" +
 "参加できませんでした：{error}\u{1e}" +
@@ -17983,6 +18400,7 @@ let ja_packed : String =
 "接続を追加しました。Slack に接続中\u{1e}" +
 "接続を追加しました。Comma に接続中\u{1e}" +
 "接続を追加しました。Group サーバーに参加しています\u{1e}" +
+"コネクトを追加しました。Telegram に接続中\u{1e}" +
 "コネクトを追加しました。WeChat に接続中\u{1e}" +
 "変更後の動作\u{1e}" +
 "複雑さでモデルを自動選択\u{1e}" +
@@ -18019,11 +18437,13 @@ let ja_packed : String =
 "Comma との接続を切断します。デバイスを削除する場合は Comma の still.fail ページで操作してください。\u{1e}" +
 "接続を切断します。開発者コンソール上のアプリは手動で削除する必要があります。\u{1e}" +
 "Group との接続を切断します。サーバー上のメンバーとデバイスは管理者が削除する必要があります。\u{1e}" +
+"Telegram との接続を切断し、ボットのメッセージの取得を停止します。\u{1e}" +
 "WeChat との接続を切断し、メッセージ取得を停止します。\u{1e}" +
 "Slack との接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。Slack アプリは手動で削除してください。\u{1e}" +
 "Comma との接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。デバイスを削除する場合は Comma 側で操作してください。\u{1e}" +
 "接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。開発者コンソール上のアプリは手動で削除してください。\u{1e}" +
 "Group との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。サーバー上のメンバーは管理者が削除する必要があります。\u{1e}" +
+"Telegram との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "WeChat との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "接続を削除\u{1e}" +
 "接続を削除しました\u{1e}" +
@@ -18031,6 +18451,7 @@ let ja_packed : String =
 "無効化し、Comma との接続を切断しました\u{1e}" +
 "無効化し、接続を切断しました\u{1e}" +
 "無効化され、Group との接続が切断されました\u{1e}" +
+"無効化し、Telegram との接続を切断しました\u{1e}" +
 "無効化しました。WeChat との接続を切断しました\u{1e}" +
 "無効化中\u{1e}" +
 "有効化\u{1e}" +
@@ -18104,6 +18525,8 @@ let ja_packed : String =
 "Monoid Hub でホスト\u{1e}" +
 "Slack アプリをインストール\u{1e}" +
 "認証情報を入力\u{1e}" +
+"一部のオンラインの Station はこのモデルに対応していないため、新しいチャットが失敗することがあります。「新しいチャットの実行先」で対象を変更できます。\u{1e}" +
+"利用できるモデルがありません。新しいチャットを受け取る Station の範囲と連携アカウントを確認してください。\u{1e}" +
 "Monoid Hub に移行\u{1e}" +
 "最初に Station が切断され、その後 Monoid Hub がメッセージの配信を引き継ぎます。\u{1e}" +
 "Station に戻す\u{1e}" +
@@ -18177,6 +18600,7 @@ let ja_packed : String =
 "セッションはまだありません。Comma から割り当てられる Task ごとに個別のセッションが開始されます。\u{1e}" +
 "セッションはまだありません。グループで @{name} にメンションするか、直接メッセージを送ると開始できます\u{1e}" +
 "セッションはまだありません。グループ内で @{name} とメンションするか、ダイレクトメッセージを送ると開始できます\u{1e}" +
+"まだセッションがありません。Telegram で {name} にメッセージを送って開始してください\u{1e}" +
 "まだセッションがありません。WeChat で {name} にメッセージを送って開始してください\u{1e}" +
 "再接続\u{1e}" +
 "再接続できませんでした\u{1e}" +
@@ -18226,6 +18650,33 @@ let ja_packed : String =
 "接続を引き継ぐ\u{1e}" +
 "引き継ぎ先\u{1e}" +
 "アプリの作成に使用する Slack ワークスペースの設定トークンを選択します。\u{1e}" +
+"ボット\u{1e}" +
+"トークンを変更\u{1e}" +
+"同じボットの新しいトークンを貼り付けます（@BotFather の /token）。別のボットのトークンは受け付けません。\u{1e}" +
+"ペアリングコードをコピーしました\u{1e}" +
+"ペアリングコードをコピー\u{1e}" +
+"このコードは期限切れです。「新しいコード」を押して発行してください。\u{1e}" +
+"{minutes} 分後に期限切れ\u{1e}" +
+"グループではボットを @ メンションするか返信してください。グループ内のすべてのメッセージを読ませるには、@BotFather で Group Privacy をオフにします（/setprivacy）。\u{1e}" +
+"Telegram\u{1e}" +
+"新しいコード\u{1e}" +
+"連携済みのアカウントはまだありません\u{1e}" +
+"@BotFather で作成したボットで Telegram 上で会話\u{1e}" +
+"Telegram で開く\u{1e}" +
+"アカウントを連携\u{1e}" +
+"スマートフォンのカメラでスキャンするか、このコードをボットへのプライベートチャットで送信してください。\u{1e}" +
+"{name} を連携しました\u{1e}" +
+"Telegram でボットを開く QR コード\u{1e}" +
+"Telegram ボット\u{1e}" +
+"webhook を削除し、この Station でボットのメッセージを読み取る\u{1e}" +
+"ボットのトークン\u{1e}" +
+"Telegram で @BotFather を開き、/newbot を送信して名前を付け、発行されたトークンをここに貼り付けます\u{1e}" +
+"削除\u{1e}" +
+"{name} はこのボットと会話できなくなります。\u{1e}" +
+"連携済みアカウント\u{1e}" +
+"確認\u{1e}" +
+"ペアリングを待っています…\u{1e}" +
+"このボットには webhook が設定されています（{url}）。\u{1e}" +
 "トークンを保存しました。接続中\u{1e}" +
 "トークンを保存しました。再接続中\u{1e}" +
 "{name} がこのトークンを使って Slack アプリを自動作成します。名前、アイコン、権限をすべてここで設定でき、Slack 管理画面で個別に設定する必要はありません。あなた専用で、この station 上の他のメンバーには表示されません。\u{1e}" +
@@ -18973,6 +19424,17 @@ let ja_packed : String =
 "この station のマシンで動きます。同じ workspace の人は、新しいチャットでこの station を選ぶと使えます\u{1e}" +
 "古い Station を更新するか、オフラインのコピーの API キーを更新してください。\u{1e}" +
 "指定した station\u{1e}" +
+"Monoid が提供するアカウントは Claude Code Artifacts に対応していません\u{1e}" +
+"Monoid の上限は {cap} です。この設定はこのステーションにのみ適用されます\u{1e}" +
+"この station でこのアカウントを有効にする\u{1e}" +
+"Monoid に従う\u{1e}" +
+"Monoid に従う（{cap}）\u{1e}" +
+"Monoid が提供\u{1e}" +
+"1〜{cap} の整数を入力してください。空欄または 0 で Monoid に従います\u{1e}" +
+"Monoid の上限は {cap} です。空欄にすると Monoid の設定に従います\u{1e}" +
+"正の整数を入力してください。空欄または 0 で Monoid に従います\u{1e}" +
+"Monoid の上限（{cap}）を超えることはできません\u{1e}" +
+"現在、アカウントプールに接続できません\u{1e}" +
 "保護済み・未保護 station からの共有は不可\u{1e}" +
 "未保護のため共有を受信できません\u{1e}" +
 "バージョンが古く未保護・先に更新が必要\u{1e}" +
@@ -19623,6 +20085,7 @@ let ja_packed : String =
 "バックアップを復元\u{1e}" +
 "チャットの復元\u{1e}" +
 "追加\u{1e}" +
+"読み取り、書き込み、削除の権限を確認してください。バケットが条件付き書き込みと強い ETag に対応しているか確認してください。\u{1e}" +
 "削除\u{1e}" +
 "この保存先へのバックアップ同期を停止します。バケット内の暗号化済みファイルはそのまま残ります。\u{1e}" +
 "バックアップ先を削除\u{1e}" +
@@ -19641,12 +20104,16 @@ let ja_packed : String =
 "Region\u{1e}" +
 "空欄のままにすると現在のシークレットを維持します\u{1e}" +
 "Secret Access Key\u{1e}" +
+"強制削除\u{1e}" +
+"未完了のクリーンアップ\u{1e}" +
 "R2 / S3 ストレージを追加\u{1e}" +
 "{name} を編集\u{1e}" +
 "R2 / S3 ストレージ\u{1e}" +
 "キーのフィンガープリント {fp}\u{1e}" +
 "接続テスト\u{1e}" +
+"書き込みテストに失敗しました。{help}テストファイルが .stillfail-test/ に残っている場合があります。\u{1e}" +
 "接続に失敗しました：{error}\u{1e}" +
+"新しい Station はバケット内のオブジェクト一覧を取得した後、一時ファイルを書き込み、削除を試みます。古い Station は一覧の取得だけを確認する場合があります。\u{1e}" +
 "接続テストに成功しました\u{1e}" +
 "バックアップ設定の保存\u{1e}" +
 "バックアップ設定を保存しました\u{1e}" +
@@ -21089,6 +21556,9 @@ let ko_packed : String =
 "주의: 환경이 적합하지 않거나 확실하지 않다면 취소한 뒤 적합한 환경으로 전환하여 로그인하세요.\u{1e}" +
 "더보기\u{1e}" +
 "일치하는 결과 없음\u{1e}" +
+"시스템 알림 {n}건\u{1e}" +
+"최신 알림 {n}건 보기\u{1e}" +
+"이전 알림 {n}건 보기\u{1e}" +
 "여는 중\u{1e}" +
 "{station}의 파일: {path}\u{1e}" +
 "사용 가능: {uses}\u{1e}" +
@@ -21108,6 +21578,7 @@ let ko_packed : String =
 "검색\u{1e}" +
 "오름차순\u{1e}" +
 "내림차순\u{1e}" +
+"계정 전환\u{1e}" +
 "대화 내용은 절대 포함되지 않습니다.\u{1e}" +
 "사용 통계 및 오류 보고서 전송\u{1e}" +
 "station 수신 확인 대기 중\u{1e}" +
@@ -21116,6 +21587,7 @@ let ko_packed : String =
 "{name} 응답함\u{1e}" +
 "본인\u{1e}" +
 "방금\u{1e}" +
+"연결이 변경되었습니다. 세부 정보를 다시 열고 다시 시도하세요.\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "웹 서비스\u{1e}" +
 "예약 모니터링\u{1e}" +
@@ -21224,6 +21696,7 @@ let ko_packed : String =
 "최대화\u{1e}" +
 "복원\u{1e}" +
 "같은 이름의 항목이 이미 있습니다\u{1e}" +
+"이 S3/R2 대상에 아직 완료되지 않은 클라우드 정리가 남아 있습니다(삭제 대기 {deletes}건, 구형 항목 {legacy}건, 압축 대기 묶음 {compaction}개). 먼저 '지금 정리'를 실행하거나 버킷에 연결할 수 없는 경우 강제 제거하세요(이전 객체가 버킷에 남을 수 있습니다)\u{1e}" +
 "{what} 실패: {error}\u{1e}" +
 "작업 중\u{1e}" +
 "마지막 진행 {time}\u{1e}" +
@@ -21244,21 +21717,61 @@ let ko_packed : String =
 "대화 복원\u{1e}" +
 "복원 중\u{1e}" +
 "보관됨 · 메시지를 보내면 복원됩니다\u{1e}" +
+"{n}일\u{1e}" +
+"{n}시간\u{1e}" +
+"{n}분\u{1e}" +
+"방금\u{1e}" +
 "오류 발생\u{1e}" +
+"보관\u{1e}" +
+"모두 처리했습니다\u{1e}" +
+"새 항목이 여기에 표시됩니다\u{1e}" +
 "무시\u{1e}" +
+"오류 닫기\u{1e}" +
+"카드 닫기\u{1e}" +
 "무시: 다시 오류가 발생할 때까지 할 일 목록에서 제거합니다\u{1e}" +
 "무시: 할 일 목록에서 제거합니다(대화 내 선택지는 계속 사용 가능)\u{1e}" +
 "할 일 없음\u{1e}" +
+"처리할 항목이 없습니다\u{1e}" +
+"읽지 않은 메시지가 없습니다\u{1e}" +
+"최근 알림이 없습니다\u{1e}" +
 "할 일\u{1e}" +
+"워크스페이스 필터\u{1e}" +
+"무시\u{1e}" +
+"참여\u{1e}" +
 "할 일 {n}개, 클릭하여 보기\u{1e}" +
 "1분 미만 남음\u{1e}" +
 "{minutes}분 남음\u{1e}" +
+"오류\u{1e}" +
+"로그인 필요\u{1e}" +
+"선택지 {n}개\u{1e}" +
 "다음\u{1e}" +
+"대화 열기\u{1e}" +
+"왼쪽 대화를 선택하여 확인\u{1e}" +
+"이전\u{1e}" +
+"읽음으로 표시\u{1e}" +
 "모두 읽음 처리\u{1e}" +
+"모두 읽음으로 표시 ({n})\u{1e}" +
 "할 일 {n}개 중 {i}번째\u{1e}" +
 "완료\u{1e}" +
+"처리 필요\u{1e}" +
+"완료됨\u{1e}" +
 "알림 설정\u{1e}" +
 "건너뛰기\u{1e}" +
+"다시 알림\u{1e}" +
+"1시간 후\u{1e}" +
+"3시간 후\u{1e}" +
+"내일 오전 9:00\u{1e}" +
+"보류됨 {n}\u{1e}" +
+"모든 워크스페이스\u{1e}" +
+"현재 워크스페이스\u{1e}" +
+"{name} (음소거됨)\u{1e}" +
+"로그인 만료됨\u{1e}" +
+"로그인 곧 만료\u{1e}" +
+"할 일\u{1e}" +
+"전체\u{1e}" +
+"완료\u{1e}" +
+"기록\u{1e}" +
+"지금 복원\u{1e}" +
 "새 대화\u{1e}" +
 "확인 필요\u{1e}" +
 "추가\u{1e}" +
@@ -21344,8 +21857,10 @@ let ko_packed : String =
 "이전 실패 알림 닫기\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다: {error}\u{1e}" +
+"이전 요청 중\u{1e}" +
 "다시 시도\u{1e}" +
 "“{station}”(으)로 이전 중\u{1e}" +
+"이전 중 읽기 전용\u{1e}" +
 "{station}(으)로 이전 중\u{1e}" +
 "음소거\u{1e}" +
 "알림 꺼짐\u{1e}" +
@@ -21431,6 +21946,7 @@ let ko_packed : String =
 "붙여넣은 텍스트\u{1e}" +
 "메시지 입력\u{1e}" +
 "보관됨 · 메시지를 보내면 복원됩니다\u{1e}" +
+"이전이 끝날 때까지 읽기만 가능\u{1e}" +
 "오프라인 · 연결되면 전송됩니다\u{1e}" +
 "업데이트 중 · 복구되면 전송됩니다\u{1e}" +
 "{key} 키를 눌러 입력\u{1e}" +
@@ -21447,13 +21963,16 @@ let ko_packed : String =
 "다시 업로드\u{1e}" +
 "다시 업로드\u{1e}" +
 "전송\u{1e}" +
+"선택한 {n}개로 답장\u{1e}" +
 "\"{option}\" 답장\u{1e}" +
 "다시 알리지 않음\u{1e}" +
 "알림 해제\u{1e}" +
 "대신 답하기\u{1e}" +
 "{who}. 내 답변이 agent에게 바로 전달됩니다.\u{1e}" +
 "대신 답할까요?\u{1e}" +
+"추천\u{1e}" +
 "답장\u{1e}" +
+"{n}개로 답장\u{1e}" +
 "답장 입력\u{1e}" +
 "보관됨. 대화를 복원하면 답할 수 있습니다\u{1e}" +
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
@@ -21834,6 +22353,9 @@ let ko_packed : String =
 "닫기 (Esc)\u{1e}" +
 "댓글 {count}개\u{1e}" +
 "경로 복사\u{1e}" +
+"동영상 복사\u{1e}" +
+"동영상이 복사되지 않았습니다. ‘동영상 복사’를 다시 클릭해 주세요\u{1e}" +
+"다운로드가 끝나면 동영상이 자동으로 복사됩니다\u{1e}" +
 "해상도\u{1e}" +
 "다운로드\u{1e}" +
 "파일 {count}개\u{1e}" +
@@ -22737,6 +23259,24 @@ let ko_packed : String =
 "테마\u{1e}" +
 "모양\u{1e}" +
 "직접 보관한 대화와, 완료된 후 하루 이상 유휴 상태인 대화(실행 중 아님, 대기 중 아님, 읽지 않은 메시지 없음)가 여기에 표시됩니다. 새 메시지가 오면 자동으로 목록으로 돌아옵니다.\u{1e}" +
+"열어 둔 하위 대화를 확인하는 중…\u{1e}" +
+"하위 대화 {n}개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남으며 메인 대화도 유지됩니다.\u{1f}하위 대화 1개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남으며 메인 대화도 유지됩니다.\u{1e}" +
+"하위 대화 1개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남으며 메인 대화도 유지됩니다.\u{1e}" +
+"하위 대화 {n}개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남습니다.\u{1f}하위 대화 1개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남습니다.\u{1e}" +
+"하위 대화 1개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남습니다.\u{1e}" +
+", \u{1e}" +
+"메인 대화만 삭제\u{1e}" +
+"하위 대화는 독립 대화로 남습니다\u{1e}" +
+"하위 대화를 확인하지 못했습니다: {error}. 메인 대화만 삭제되며 하위 대화는 독립 대화로 남습니다.\u{1e}" +
+"{n}개는 다른 Station\u{1f}1개는 다른 Station\u{1e}" +
+"1개는 다른 Station\u{1e}" +
+"이 Station의 버전이 오래되어 하위 대화를 확인하거나 함께 삭제할 수 없습니다. 메인 대화만 삭제되며 하위 대화는 독립 대화로 남습니다.\u{1e}" +
+"{n}개 실행 중(먼저 중지)\u{1f}1개 실행 중(먼저 중지)\u{1e}" +
+"1개 실행 중(먼저 중지)\u{1e}" +
+"{n}개 미보관\u{1f}1개 미보관\u{1e}" +
+"1개 미보관\u{1e}" +
+"하위 대화 {n}개와 함께 삭제\u{1f}하위 대화 1개와 함께 삭제\u{1e}" +
+"하위 대화 1개와 함께 삭제\u{1e}" +
 "보관된 대화 삭제\u{1e}" +
 "‘{title}’ 삭제\u{1e}" +
 "해당 세션, 대화 기록 및 워크스페이스 폴더가 삭제되며 복구할 수 없습니다.\u{1e}" +
@@ -22768,6 +23308,11 @@ let ko_packed : String =
 "온라인 Station {n}대 중 {count}대에 설정됨\u{1e}" +
 "{names}에만 설정됨(온라인 {count}/{n}대)\u{1e}" +
 "워크스페이스 소유자와 관리자만 이 Station의 백업 설정을 변경할 수 있습니다.\u{1e}" +
+"클라우드 백업 정리를 예약했습니다\u{1e}" +
+"지금 정리\u{1e}" +
+"현재 워크스페이스의 클라우드 백업에서 삭제된 콘텐츠를 미리 정리합니다.\u{1e}" +
+"클라우드 백업 정리\u{1e}" +
+"클라우드 백업 정리 예약\u{1e}" +
 "백업 기록\u{1e}" +
 "{n}배치\u{1e}" +
 "대화 {n}개\u{1e}" +
@@ -22890,7 +23435,19 @@ let ko_packed : String =
 "이 기기\u{1e}" +
 "세션 파일\u{1e}" +
 "다른 워크스페이스에 공유\u{1e}" +
-"선택한 워크스페이스의 agent가 이 대화를 읽을 수 있습니다. 6시간 연속 사용하지 않으면 만료되며 다시 공유해야 합니다\u{1e}" +
+"유효 기간\u{1e}" +
+"1일\u{1e}" +
+"30일\u{1e}" +
+"7일\u{1e}" +
+"{n}일\u{1e}" +
+"1시간\u{1e}" +
+"6시간\u{1e}" +
+"{n}시간\u{1e}" +
+"{n}분\u{1e}" +
+"무기한\u{1e}" +
+"{d} 연속 사용하지 않으면 만료되며 다시 공유해야 합니다\u{1e}" +
+"공유를 해제할 때까지 유효합니다\u{1e}" +
+"선택한 워크스페이스의 agent가 이 대화를 읽을 수 있습니다\u{1e}" +
 "이 대화는 내가 속하지 않은 워크스페이스 {n}개에도 공유되어 있습니다. 해당 공유는 유지되며, '메시지 전송 허용' 변경은 그 워크스페이스에도 적용됩니다\u{1e}" +
 "대화 공유\u{1e}" +
 "메시지 전송 허용\u{1e}" +
@@ -22899,7 +23456,9 @@ let ko_packed : String =
 "별도 창에서 열림\u{1e}" +
 "대화를 새 창에서 열기\u{1e}" +
 "새 탭에서 열기\u{1e}" +
+"창을 항상 위에 표시\u{1e}" +
 "대화\u{1e}" +
+"창을 항상 위에 표시 해제\u{1e}" +
 "초대 코드\u{1e}" +
 "참여\u{1e}" +
 "참여할 수 없음: {error}\u{1e}" +
@@ -22911,6 +23470,7 @@ let ko_packed : String =
 "연결 추가됨, Slack에 연결하는 중\u{1e}" +
 "연결 추가됨, Comma에 연결하는 중\u{1e}" +
 "연결이 추가됨, Group 서버에 합류하는 중\u{1e}" +
+"커넥트가 추가되었습니다. Telegram에 연결 중\u{1e}" +
 "커넥트가 추가되었습니다. WeChat에 연결 중\u{1e}" +
 "변경 후 영향\u{1e}" +
 "복잡도에 따라 모델 자동 선택\u{1e}" +
@@ -22947,11 +23507,13 @@ let ko_packed : String =
 "Comma 연결이 해제됩니다. 기기를 제거하려면 Comma의 still.fail 페이지에서 처리하세요.\u{1e}" +
 "연결이 해제됩니다. 개발자 콘솔의 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Group 연결을 해제합니다. 서버의 멤버와 기기는 관리자가 직접 제거해야 합니다.\u{1e}" +
+"Telegram 연결을 해제하고 봇 메시지 읽기를 중단합니다.\u{1e}" +
 "WeChat 연결을 해제하고 메시지 폴링을 중단합니다.\u{1e}" +
 "Slack 연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. Slack 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Comma 연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. 기기를 제거하려면 Comma 페이지에서 처리하세요.\u{1e}" +
 "연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. 개발자 콘솔의 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Group 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않으며, 서버의 멤버는 관리자가 직접 제거해야 합니다.\u{1e}" +
+"Telegram 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "WeChat 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "연결 삭제\u{1e}" +
 "연결 삭제됨\u{1e}" +
@@ -22959,6 +23521,7 @@ let ko_packed : String =
 "비활성화됨, Comma 연결 해제됨\u{1e}" +
 "비활성화됨, 연결 해제됨\u{1e}" +
 "비활성화됨, Group 연결이 해제되었습니다\u{1e}" +
+"비활성화되었고 Telegram 연결이 끊어졌습니다\u{1e}" +
 "비활성화됨, WeChat 연결 해제됨\u{1e}" +
 "비활성화하는 중\u{1e}" +
 "활성화\u{1e}" +
@@ -23032,6 +23595,8 @@ let ko_packed : String =
 "Monoid Hub에서 호스팅\u{1e}" +
 "Slack 앱 설치\u{1e}" +
 "인증 정보 입력\u{1e}" +
+"일부 온라인 Station에서 이 모델을 지원하지 않아 새 대화가 실패할 수 있습니다. ‘새 대화 실행 위치’에서 범위를 조정하세요.\u{1e}" +
+"사용 가능한 모델이 없습니다. 새 대화를 받을 Station 범위와 연결된 계정을 확인하세요.\u{1e}" +
 "Monoid Hub로 이전\u{1e}" +
 "먼저 Station 연결을 끊고 Monoid Hub에서 메시지 전송을 이어갑니다.\u{1e}" +
 "Station으로 이전\u{1e}" +
@@ -23105,6 +23670,7 @@ let ko_packed : String =
 "아직 세션이 없습니다. Comma가 전달하는 각 Task마다 개별 세션이 시작됩니다.\u{1e}" +
 "아직 세션이 없습니다. 그룹에서 @{name} 멘션하거나 1:1 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. 그룹에서 @{name} 멘션하거나 개인 메시지를 보내 시작하세요\u{1e}" +
+"아직 세션이 없습니다. Telegram에서 {name}에게 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. WeChat에서 {name}에게 메시지를 보내 시작하세요\u{1e}" +
 "다시 연결\u{1e}" +
 "다시 연결 실패\u{1e}" +
@@ -23154,6 +23720,33 @@ let ko_packed : String =
 "연결 인계\u{1e}" +
 "인계할 Station\u{1e}" +
 "앱 생성에 사용할 Slack 워크스페이스 구성 토큰을 선택하세요.\u{1e}" +
+"봇\u{1e}" +
+"토큰 변경\u{1e}" +
+"같은 봇의 새 토큰을 붙여넣으세요(@BotFather의 /token). 다른 봇의 토큰은 거부됩니다.\u{1e}" +
+"페어링 코드 복사됨\u{1e}" +
+"페어링 코드 복사\u{1e}" +
+"이 코드는 만료되었습니다. “새 코드”를 눌러 새로 받으세요.\u{1e}" +
+"{minutes}분 후 만료\u{1e}" +
+"그룹에서는 봇을 @멘션하거나 답장하세요. 그룹의 모든 메시지를 읽게 하려면 @BotFather에서 Group Privacy를 끄세요(/setprivacy).\u{1e}" +
+"Telegram\u{1e}" +
+"새 코드\u{1e}" +
+"아직 연결된 계정이 없습니다\u{1e}" +
+"@BotFather에서 만든 봇으로 Telegram에서 대화\u{1e}" +
+"Telegram에서 열기\u{1e}" +
+"계정 연결\u{1e}" +
+"휴대폰 카메라로 스캔하거나 이 코드를 봇에게 개인 채팅으로 보내세요.\u{1e}" +
+"{name} 연결됨\u{1e}" +
+"Telegram에서 봇을 여는 QR 코드\u{1e}" +
+"Telegram 봇\u{1e}" +
+"webhook을 삭제하고 이 Station이 봇 메시지를 읽도록 허용\u{1e}" +
+"봇 토큰\u{1e}" +
+"Telegram에서 @BotFather를 열고 /newbot을 보낸 뒤 안내에 따라 이름을 정하고, 받은 토큰을 여기에 붙여넣으세요\u{1e}" +
+"제거\u{1e}" +
+"{name}은(는) 더 이상 이 봇과 대화할 수 없습니다.\u{1e}" +
+"연결된 계정\u{1e}" +
+"확인\u{1e}" +
+"페어링을 기다리는 중…\u{1e}" +
+"이 봇에는 webhook이 설정되어 있습니다({url}).\u{1e}" +
 "토큰 저장됨, 연결하는 중\u{1e}" +
 "토큰 저장됨, 다시 연결하는 중\u{1e}" +
 "{name}에서 이를 사용해 대신 Slack 앱을 생성합니다. Slack 관리 페이지에서 일일이 설정할 필요 없이 이름, 프로필 이미지, 권한을 이곳에서 바로 지정할 수 있습니다. 본인만 사용할 수 있으며, 이 station의 다른 사용자는 볼 수 없습니다.\u{1e}" +
@@ -23901,6 +24494,17 @@ let ko_packed : String =
 "이 station의 기기에서 실행됩니다. 같은 workspace의 사람은 새 대화에서 이 station을 선택하면 사용할 수 있습니다\u{1e}" +
 "이전 버전의 Station을 업데이트하거나 오프라인 복제본의 API 키를 교체하세요.\u{1e}" +
 "지정한 station\u{1e}" +
+"Monoid에서 제공하는 계정은 Claude Code Artifacts를 지원하지 않습니다\u{1e}" +
+"Monoid 상한은 {cap}입니다. 이 설정은 이 스테이션에만 적용됩니다\u{1e}" +
+"이 station에서 이 계정 활성화\u{1e}" +
+"Monoid 따르기\u{1e}" +
+"Monoid 따르기 ({cap})\u{1e}" +
+"Monoid에서 제공\u{1e}" +
+"1–{cap} 사이의 정수를 입력하세요. 비워 두거나 0을 입력하면 Monoid 설정을 따릅니다\u{1e}" +
+"Monoid 상한은 {cap}입니다. 비워 두면 Monoid 설정을 따릅니다\u{1e}" +
+"양의 정수를 입력하세요. 비워 두거나 0을 입력하면 Monoid 설정을 따릅니다\u{1e}" +
+"Monoid 상한({cap})을 초과할 수 없습니다\u{1e}" +
+"지금은 계정 풀에 연결할 수 없습니다\u{1e}" +
 "보호됨 · 미보호 station의 공유를 받을 수 없음\u{1e}" +
 "미보호 상태 · 공유를 받을 수 없음\u{1e}" +
 "구버전 미보호 · 먼저 업데이트 필요\u{1e}" +
@@ -24551,6 +25155,7 @@ let ko_packed : String =
 "백업 복원\u{1e}" +
 "대화 복원\u{1e}" +
 "추가\u{1e}" +
+"읽기, 쓰기, 삭제 권한을 확인하세요. 버킷이 조건부 쓰기와 강한 ETag를 지원하는지 확인하세요.\u{1e}" +
 "삭제\u{1e}" +
 "이 대상으로의 백업 동기화를 중지합니다. 버킷에 이미 업로드된 암호화 파일은 유지됩니다.\u{1e}" +
 "백업 대상 삭제\u{1e}" +
@@ -24569,12 +25174,16 @@ let ko_packed : String =
 "Region\u{1e}" +
 "비워 두면 현재 시크릿 유지\u{1e}" +
 "Secret Access Key\u{1e}" +
+"강제 제거\u{1e}" +
+"완료되지 않은 클라우드 정리\u{1e}" +
 "R2 / S3 오브젝트 스토리지 추가\u{1e}" +
 "{name} 편집\u{1e}" +
 "R2 / S3 오브젝트 스토리지\u{1e}" +
 "키 지문 {fp}\u{1e}" +
 "연결 테스트\u{1e}" +
+"쓰기 테스트에 실패했습니다. {help} .stillfail-test/ 아래에 테스트 파일이 남아 있을 수 있습니다.\u{1e}" +
 "연결 실패: {error}\u{1e}" +
+"새 버전의 Station은 버킷의 객체 목록을 가져온 뒤 임시 파일을 쓰고 삭제를 시도합니다. 이전 버전은 목록 조회만 확인하는 경우도 있습니다.\u{1e}" +
 "연결 성공\u{1e}" +
 "백업 설정 저장\u{1e}" +
 "백업 설정 저장됨\u{1e}" +
@@ -26017,6 +26626,9 @@ let zh_packed : String =
 "注意：环境不合适或不确定时，请取消，切换到合适的环境后再登录。\u{1e}" +
 "更多\u{1e}" +
 "没有匹配的结果\u{1e}" +
+"{n} 条系统提醒\u{1e}" +
+"显示较新的 {n} 条\u{1e}" +
+"显示更早的 {n} 条\u{1e}" +
 "正在打开\u{1e}" +
 "{station} 上的文件：{path}\u{1e}" +
 "可用于：{uses}\u{1e}" +
@@ -26036,6 +26648,7 @@ let zh_packed : String =
 "搜索\u{1e}" +
 "升序\u{1e}" +
 "降序\u{1e}" +
+"换账号\u{1e}" +
 "不会包含你的聊天内容\u{1e}" +
 "发送使用统计和错误报告\u{1e}" +
 "等待 station 确认收到\u{1e}" +
@@ -26044,6 +26657,7 @@ let zh_packed : String =
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
 "刚刚\u{1e}" +
+"连接已变更。重新打开详情后再试。\u{1e}" +
 "后台任务\u{1e}" +
 "网页服务\u{1e}" +
 "定时监控\u{1e}" +
@@ -26152,6 +26766,7 @@ let zh_packed : String =
 "最大化\u{1e}" +
 "还原\u{1e}" +
 "已存在同名项\u{1e}" +
+"这个 S3/R2 目标仍有未完成的云端清理（{deletes} 条待删、{legacy} 项旧档、{compaction} 个待压实包）；请先点击「立即清理」，若桶已不可达可强制移除（桶内可能残留旧对象）\u{1e}" +
 "无法{what}：{error}\u{1e}" +
 "处理中\u{1e}" +
 "最后进展 {time}\u{1e}" +
@@ -26172,21 +26787,61 @@ let zh_packed : String =
 "还原对话\u{1e}" +
 "正在还原\u{1e}" +
 "已归档，发送消息将还原\u{1e}" +
+"{n} 天\u{1e}" +
+"{n} 小时\u{1e}" +
+"{n} 分钟\u{1e}" +
+"刚刚\u{1e}" +
 "出错\u{1e}" +
+"归档\u{1e}" +
+"全部处理完毕\u{1e}" +
+"新的待处理会出现在这里\u{1e}" +
 "忽略\u{1e}" +
+"忽略故障\u{1e}" +
+"忽略此卡\u{1e}" +
 "忽略：从待处理中移除，再出错时会重新出现\u{1e}" +
 "忽略：从待处理中移除（选项在对话中仍可使用）\u{1e}" +
 "暂无待处理\u{1e}" +
+"没有待你处理的\u{1e}" +
+"没有未读的消息\u{1e}" +
+"暂无最近通知\u{1e}" +
 "待处理\u{1e}" +
+"筛选空间\u{1e}" +
+"忽略\u{1e}" +
+"加入\u{1e}" +
 "{n} 个待处理，点击查看\u{1e}" +
 "不到 1 分钟\u{1e}" +
 "剩 {minutes} 分钟\u{1e}" +
+"运行出错\u{1e}" +
+"需要登录\u{1e}" +
+"{n} 个选项待选\u{1e}" +
 "下一条\u{1e}" +
+"打开对话\u{1e}" +
+"选择左侧对话查看\u{1e}" +
+"上一条\u{1e}" +
+"标为已读\u{1e}" +
 "全部已读\u{1e}" +
+"全部标为已读（{n}）\u{1e}" +
 "待处理第 {i} 条，共 {n} 条\u{1e}" +
 "完成\u{1e}" +
+"需要处理\u{1e}" +
+"已完成\u{1e}" +
 "通知设置\u{1e}" +
 "跳过\u{1e}" +
+"稍后提醒\u{1e}" +
+"1 小时后\u{1e}" +
+"3 小时后\u{1e}" +
+"明早 9:00\u{1e}" +
+"已延后 {n}\u{1e}" +
+"全部空间\u{1e}" +
+"当前空间\u{1e}" +
+"{name}（已静音）\u{1e}" +
+"登录已过期\u{1e}" +
+"登录即将过期\u{1e}" +
+"待处理\u{1e}" +
+"全部\u{1e}" +
+"已完成\u{1e}" +
+"记录\u{1e}" +
+"提前恢复\u{1e}" +
 "新对话\u{1e}" +
 "待你处理\u{1e}" +
 "添加\u{1e}" +
@@ -26272,8 +26927,10 @@ let zh_packed : String =
 "关闭迁移失败提示\u{1e}" +
 "未能迁移到「{station}」\u{1e}" +
 "未能迁移到「{station}」：{error}\u{1e}" +
+"正在请求迁移\u{1e}" +
 "重试\u{1e}" +
 "开始迁移到「{station}」\u{1e}" +
+"迁移期间只读\u{1e}" +
 "迁移到 {station}\u{1e}" +
 "静音\u{1e}" +
 "已静音\u{1e}" +
@@ -26359,6 +27016,7 @@ let zh_packed : String =
 "粘贴的文字\u{1e}" +
 "发消息\u{1e}" +
 "已归档，发消息自动还原\u{1e}" +
+"迁移完成前只能浏览\u{1e}" +
 "离线，消息连上后送达\u{1e}" +
 "更新中，恢复后送达\u{1e}" +
 "按{key}输入\u{1e}" +
@@ -26375,13 +27033,16 @@ let zh_packed : String =
 "重试上传\u{1e}" +
 "重试上传\u{1e}" +
 "发送\u{1e}" +
+"回复所选的 {n} 项\u{1e}" +
 "回复「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
 "不再提醒\u{1e}" +
 "代为回答\u{1e}" +
 "{who}。你的回答会直接交给 agent。\u{1e}" +
 "代为回答？\u{1e}" +
+"推荐\u{1e}" +
 "回复\u{1e}" +
+"回复 {n} 项\u{1e}" +
 "写下你的回复\u{1e}" +
 "已归档，还原对话后可回复\u{1e}" +
 "Station 离线，恢复连接后可回复\u{1e}" +
@@ -26762,6 +27423,9 @@ let zh_packed : String =
 "关闭（Esc）\u{1e}" +
 "{count} 条评论\u{1e}" +
 "复制路径\u{1e}" +
+"复制视频\u{1e}" +
+"视频未复制，请再点「复制视频」\u{1e}" +
+"正在下载，完成后会自动复制视频\u{1e}" +
 "尺寸\u{1e}" +
 "下载\u{1e}" +
 "{count} 个文件\u{1e}" +
@@ -27665,6 +28329,24 @@ let zh_packed : String =
 "主题\u{1e}" +
 "外观\u{1e}" +
 "手动归档的对话，以及空闲超过一天且已完成的对话（未在运行、未停在 block、无未读）。对话收到新消息时会自动回到列表。\u{1e}" +
+"正在查看它开出的子会话…\u{1e}" +
+"{n} 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话，主对话也将保留。\u{1f}1 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话，主对话也将保留。\u{1e}" +
+"1 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话，主对话也将保留。\u{1e}" +
+"{n} 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话。\u{1f}1 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话。\u{1e}" +
+"1 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话。\u{1e}" +
+"，\u{1e}" +
+"仅删除主对话\u{1e}" +
+"子会话保留，成为独立对话\u{1e}" +
+"没能查到它的子会话：{error}。只会删除主对话，子会话保留为独立对话。\u{1e}" +
+"{n} 个在其他 Station\u{1f}1 个在其他 Station\u{1e}" +
+"1 个在其他 Station\u{1e}" +
+"当前 Station 版本过旧，无法查看或一并删除子会话。只会删除主对话，子会话保留为独立对话。\u{1e}" +
+"{n} 个正在运行（会先停止）\u{1f}1 个正在运行（会先停止）\u{1e}" +
+"1 个正在运行（会先停止）\u{1e}" +
+"{n} 个未归档\u{1f}1 个未归档\u{1e}" +
+"1 个未归档\u{1e}" +
+"连同 {n} 个子会话一起删除\u{1f}连同 1 个子会话一起删除\u{1e}" +
+"连同 1 个子会话一起删除\u{1e}" +
 "删除归档对话\u{1e}" +
 "删除「{title}」\u{1e}" +
 "其会话、对话记录和 workspace 目录将被删除，且无法恢复。\u{1e}" +
@@ -27696,6 +28378,11 @@ let zh_packed : String =
 "仅 {count}/{n} 台在线 Station 已配置\u{1e}" +
 "仅 {names} 已配置（{count}/{n} 台在线）\u{1e}" +
 "仅工作区管理员可修改这台 Station 的备份设置。\u{1e}" +
+"已安排云端备份清理\u{1e}" +
+"立即清理\u{1e}" +
+"从云端备份中提前清除当前工作区已删除的内容。\u{1e}" +
+"云端备份清理\u{1e}" +
+"安排云端备份清理\u{1e}" +
 "备份记录\u{1e}" +
 "{n} 批\u{1e}" +
 "{n} 个聊天\u{1e}" +
@@ -27818,7 +28505,19 @@ let zh_packed : String =
 "本机\u{1e}" +
 "Session 文件\u{1e}" +
 "分享给其他 workspace\u{1e}" +
-"所选 workspace 中的 agent 可读取此对话；连续 6 小时未使用即失效，需重新分享\u{1e}" +
+"有效期\u{1e}" +
+"1 天\u{1e}" +
+"30 天\u{1e}" +
+"7 天\u{1e}" +
+"{n} 天\u{1e}" +
+"1 小时\u{1e}" +
+"6 小时\u{1e}" +
+"{n} 小时\u{1e}" +
+"{n} 分钟\u{1e}" +
+"永久\u{1e}" +
+"连续 {d}未使用即失效，需重新分享\u{1e}" +
+"一直有效，直到你取消分享\u{1e}" +
+"所选 workspace 中的 agent 可读取此对话\u{1e}" +
 "此对话还分享给了 {n} 个你不在的 workspace：它们会保留，「可发送消息」的改动对它们同样生效\u{1e}" +
 "分享对话\u{1e}" +
 "可发送消息\u{1e}" +
@@ -27827,7 +28526,9 @@ let zh_packed : String =
 "在独立窗口中\u{1e}" +
 "在新窗口打开对话\u{1e}" +
 "在新标签页打开\u{1e}" +
+"窗口始终置顶\u{1e}" +
 "对话\u{1e}" +
+"取消窗口置顶\u{1e}" +
 "邀请码\u{1e}" +
 "加入\u{1e}" +
 "无法加入：{error}\u{1e}" +
@@ -27839,6 +28540,7 @@ let zh_packed : String =
 "已添加连接，正在连接 Slack\u{1e}" +
 "已添加连接，正在连接 Comma\u{1e}" +
 "已添加连接，正在加入 Group 服务器\u{1e}" +
+"已添加连接，正在连接 Telegram\u{1e}" +
 "已添加连接，正在连接微信\u{1e}" +
 "更改后\u{1e}" +
 "按复杂度自动选模\u{1e}" +
@@ -27875,11 +28577,13 @@ let zh_packed : String =
 "断开 Comma 连接；如需移除设备，请在 Comma 的 still.fail 页面操作。\u{1e}" +
 "连接将断开。开放平台中的应用需要你手动删除。\u{1e}" +
 "断开 Group 连接；服务器上的成员与设备需由管理员移除。\u{1e}" +
+"断开 Telegram 连接并停止读取机器人的消息。\u{1e}" +
 "断开微信连接并停止拉取消息。\u{1e}" +
 "断开 Slack 连接，{n} 个会话记录保留但不再收消息；Slack 应用需手动删除。\u{1e}" +
 "断开 Comma 连接，{n} 个会话记录保留但不再收消息；如需移除设备，请在 Comma 页面操作。\u{1e}" +
 "断开连接，{n} 个会话记录保留但不再收消息；开放平台应用需手动删除。\u{1e}" +
 "断开 Group 连接，{n} 个会话记录保留但不再收消息；服务器上的成员需管理员移除。\u{1e}" +
+"断开 Telegram 连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "断开微信连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "删除连接\u{1e}" +
 "已删除连接\u{1e}" +
@@ -27887,6 +28591,7 @@ let zh_packed : String =
 "已停用，Comma 连接已断开\u{1e}" +
 "已停用，连接已断开\u{1e}" +
 "已停用，Group 连接已断开\u{1e}" +
+"已停用，Telegram 连接已断开\u{1e}" +
 "已停用，微信连接已断开\u{1e}" +
 "正在停用\u{1e}" +
 "启用\u{1e}" +
@@ -27960,6 +28665,8 @@ let zh_packed : String =
 "由 Monoid Hub 托管\u{1e}" +
 "安装 Slack 应用\u{1e}" +
 "手动输入凭据\u{1e}" +
+"部分在线 Station 不支持这个模型，新对话可能失败。可在「新对话开在」中调整范围。\u{1e}" +
+"没有可用的模型。请检查接收新对话的 Station 范围及绑定账号。\u{1e}" +
 "迁入 Monoid Hub\u{1e}" +
 "Station 将断开。Monoid Hub 接管后会继续接收消息。\u{1e}" +
 "迁回 Station\u{1e}" +
@@ -28033,6 +28740,7 @@ let zh_packed : String =
 "暂无会话。Comma 交给它的每个 Task 各开启一个会话。\u{1e}" +
 "暂无会话，在群里 @{name} 或私聊它即可开始\u{1e}" +
 "暂无会话，在群里 @{name} 或私聊它即可开始\u{1e}" +
+"暂无会话，在 Telegram 中给 {name} 发消息即可开始\u{1e}" +
 "暂无会话，在微信中给 {name} 发消息即可开始\u{1e}" +
 "重新连接\u{1e}" +
 "重新连接失败\u{1e}" +
@@ -28082,6 +28790,33 @@ let zh_packed : String =
 "接管连接\u{1e}" +
 "接管到\u{1e}" +
 "选择用于创建 app 的 Slack 工作区配置 token。\u{1e}" +
+"机器人\u{1e}" +
+"更换 Token\u{1e}" +
+"粘贴同一个机器人的新 token（@BotFather 的 /token）。其他机器人的 token 会被拒绝。\u{1e}" +
+"配对码已复制\u{1e}" +
+"复制配对码\u{1e}" +
+"这个配对码已过期。点「新的配对码」重新获取。\u{1e}" +
+"{minutes} 分钟后过期\u{1e}" +
+"在群里 @ 机器人或回复它即可对话；若要让它读取群里的所有消息，请在 @BotFather 里关闭 Group Privacy（/setprivacy）。\u{1e}" +
+"Telegram\u{1e}" +
+"新的配对码\u{1e}" +
+"还没有绑定账号\u{1e}" +
+"用你在 @BotFather 创建的机器人，在 Telegram 里对话\u{1e}" +
+"在 Telegram 中打开\u{1e}" +
+"绑定账号\u{1e}" +
+"用手机相机扫码，或在 Telegram 里私聊机器人发送这个配对码。\u{1e}" +
+"已绑定 {name}\u{1e}" +
+"在 Telegram 中打开机器人的二维码\u{1e}" +
+"Telegram 机器人\u{1e}" +
+"关闭 webhook，由这台 Station 读取机器人消息\u{1e}" +
+"机器人 Token\u{1e}" +
+"在 Telegram 打开 @BotFather，发送 /newbot，按提示取名，把它给的 token 粘贴到这里\u{1e}" +
+"移除\u{1e}" +
+"{name} 将不能再和这个机器人对话。\u{1e}" +
+"已绑定的账号\u{1e}" +
+"检查\u{1e}" +
+"等待绑定…\u{1e}" +
+"这个机器人设置了 webhook（{url}）。\u{1e}" +
 "已保存 token，正在连接\u{1e}" +
 "已保存 token，正在重新连接\u{1e}" +
 "{name} 可用它替你在 Slack 创建 app：名称、头像、权限均在此填写，无需在 Slack 后台逐项配置。它仅供你使用，此 station 上的其他人无法查看。\u{1e}" +
@@ -28829,6 +29564,17 @@ let zh_packed : String =
 "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用\u{1e}" +
 "请升级旧版 Station，或为离线副本轮换 API Key。\u{1e}" +
 "指定 station\u{1e}" +
+"Monoid 下发的账号不支持 Claude Code Artifacts\u{1e}" +
+"Monoid 上限为 {cap}。此设置仅对本机生效\u{1e}" +
+"在此 station 启用此账号\u{1e}" +
+"跟随 Monoid\u{1e}" +
+"跟随 Monoid（{cap}）\u{1e}" +
+"Monoid 下发\u{1e}" +
+"填写 1–{cap} 的整数。留空或填 0 可跟随 Monoid\u{1e}" +
+"Monoid 上限为 {cap}。留空可跟随 Monoid\u{1e}" +
+"填写正整数。留空或填 0 可跟随 Monoid\u{1e}" +
+"不能超过 Monoid 上限（{cap}）\u{1e}" +
+"暂时无法连接号池\u{1e}" +
 "已受保护，无法接收未受保护 station 分享\u{1e}" +
 "未受保护，暂无法接收分享\u{1e}" +
 "版本过旧未受保护，需先更新\u{1e}" +
@@ -29479,6 +30225,7 @@ let zh_packed : String =
 "恢复备份\u{1e}" +
 "恢复聊天\u{1e}" +
 "添加\u{1e}" +
+"请检查读、写和删除权限，并确认存储桶支持条件写入和强 ETag。\u{1e}" +
 "删除\u{1e}" +
 "不再向此目标同步备份；桶里已上传的加密文件保留。\u{1e}" +
 "删除备份目标\u{1e}" +
@@ -29497,12 +30244,16 @@ let zh_packed : String =
 "Region\u{1e}" +
 "留空表示保持当前密钥不变\u{1e}" +
 "Secret Access Key\u{1e}" +
+"仍然移除\u{1e}" +
+"云端清理未完成\u{1e}" +
 "添加 R2 / S3 对象存储\u{1e}" +
 "编辑 {name}\u{1e}" +
 "R2 / S3 对象存储\u{1e}" +
 "密钥指纹 {fp}\u{1e}" +
 "测试连接\u{1e}" +
+"写入测试失败。{help}测试文件可能残留在 .stillfail-test/ 下。\u{1e}" +
 "连接失败：{error}\u{1e}" +
+"新版 Station 会在列出桶内对象后写入临时文件，再尝试删除。旧版可能只检查能否列出对象。\u{1e}" +
 "连接测试通过\u{1e}" +
 "保存备份设置\u{1e}" +
 "备份设置已保存\u{1e}" +
@@ -30945,6 +31696,9 @@ let zh_tw_packed : String =
 "注意：環境不合適或不確定時，請取消，切換到合適的環境後再登入。\u{1e}" +
 "更多\u{1e}" +
 "沒有符合的結果\u{1e}" +
+"{n} 則系統提醒\u{1e}" +
+"顯示較新的 {n} 則\u{1e}" +
+"顯示更早的 {n} 則\u{1e}" +
 "正在開啟\u{1e}" +
 "{station} 上的檔案：{path}\u{1e}" +
 "可用於：{uses}\u{1e}" +
@@ -30964,6 +31718,7 @@ let zh_tw_packed : String =
 "搜尋\u{1e}" +
 "遞增\u{1e}" +
 "遞減\u{1e}" +
+"換帳號\u{1e}" +
 "不會包含你的聊天內容\u{1e}" +
 "傳送使用統計與錯誤報告\u{1e}" +
 "等待 station 確認收到\u{1e}" +
@@ -30972,6 +31727,7 @@ let zh_tw_packed : String =
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
 "剛剛\u{1e}" +
+"連線已變更。重新開啟詳細資料後再試。\u{1e}" +
 "背景任務\u{1e}" +
 "網頁服務\u{1e}" +
 "定時監控\u{1e}" +
@@ -31080,6 +31836,7 @@ let zh_tw_packed : String =
 "最大化\u{1e}" +
 "還原\u{1e}" +
 "已存在同名項目\u{1e}" +
+"這個 S3/R2 目標仍有未完成的雲端清理（{deletes} 條待刪、{legacy} 項舊檔、{compaction} 個待壓實包）；請先點擊「立即清理」，若桶已無法存取可強制移除（桶內可能殘留舊物件）\u{1e}" +
 "無法{what}：{error}\u{1e}" +
 "處理中\u{1e}" +
 "最後進展 {time}\u{1e}" +
@@ -31100,21 +31857,61 @@ let zh_tw_packed : String =
 "還原對話\u{1e}" +
 "正在還原\u{1e}" +
 "已封存，傳送訊息將還原\u{1e}" +
+"{n} 天\u{1e}" +
+"{n} 小時\u{1e}" +
+"{n} 分鐘\u{1e}" +
+"剛剛\u{1e}" +
 "發生錯誤\u{1e}" +
+"封存\u{1e}" +
+"全部處理完畢\u{1e}" +
+"新的待處理會出現在這裡\u{1e}" +
 "忽略\u{1e}" +
+"忽略異常\u{1e}" +
+"忽略此卡\u{1e}" +
 "忽略：從待處理中移除，再次出錯時會重新出現\u{1e}" +
 "忽略：從待處理中移除（選項在對話中仍可使用）\u{1e}" +
 "尚無待處理\u{1e}" +
+"沒有待你處理的\u{1e}" +
+"沒有未讀的訊息\u{1e}" +
+"暫無最近通知\u{1e}" +
 "待處理\u{1e}" +
+"篩選空間\u{1e}" +
+"忽略\u{1e}" +
+"加入\u{1e}" +
 "{n} 個待處理，點擊查看\u{1e}" +
 "不到 1 分鐘\u{1e}" +
 "剩 {minutes} 分鐘\u{1e}" +
+"執行出錯\u{1e}" +
+"需要登入\u{1e}" +
+"{n} 個選項待選\u{1e}" +
 "下一條\u{1e}" +
+"開啟對話\u{1e}" +
+"選擇左側對話檢視\u{1e}" +
+"上一則\u{1e}" +
+"標為已讀\u{1e}" +
 "全部已讀\u{1e}" +
+"全部標為已讀（{n}）\u{1e}" +
 "待處理第 {i} 條，共 {n} 條\u{1e}" +
 "完成\u{1e}" +
+"需要處理\u{1e}" +
+"已完成\u{1e}" +
 "通知設定\u{1e}" +
 "跳過\u{1e}" +
+"稍後提醒\u{1e}" +
+"1 小時後\u{1e}" +
+"3 小時後\u{1e}" +
+"明早 9:00\u{1e}" +
+"已延後 {n}\u{1e}" +
+"全部空間\u{1e}" +
+"目前空間\u{1e}" +
+"{name}（已靜音）\u{1e}" +
+"登入已過期\u{1e}" +
+"登入即將過期\u{1e}" +
+"待處理\u{1e}" +
+"全部\u{1e}" +
+"已完成\u{1e}" +
+"紀錄\u{1e}" +
+"提前恢復\u{1e}" +
 "新對話\u{1e}" +
 "待你處理\u{1e}" +
 "新增\u{1e}" +
@@ -31200,8 +31997,10 @@ let zh_tw_packed : String =
 "關閉遷移失敗提示\u{1e}" +
 "未能遷移到「{station}」\u{1e}" +
 "未能遷移到「{station}」：{error}\u{1e}" +
+"正在請求遷移\u{1e}" +
 "重試\u{1e}" +
 "開始遷移到「{station}」\u{1e}" +
+"遷移期間唯讀\u{1e}" +
 "遷移到 {station}\u{1e}" +
 "靜音\u{1e}" +
 "已靜音\u{1e}" +
@@ -31287,6 +32086,7 @@ let zh_tw_packed : String =
 "貼上的文字\u{1e}" +
 "傳送訊息\u{1e}" +
 "已封存，傳送訊息自動還原\u{1e}" +
+"遷移完成前只能瀏覽\u{1e}" +
 "離線，訊息連上後送達\u{1e}" +
 "更新中，恢復後送達\u{1e}" +
 "按{key}輸入\u{1e}" +
@@ -31303,13 +32103,16 @@ let zh_tw_packed : String =
 "重試上傳\u{1e}" +
 "重試上傳\u{1e}" +
 "傳送\u{1e}" +
+"回覆所選的 {n} 項\u{1e}" +
 "回覆「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
 "不再提醒\u{1e}" +
 "代為回答\u{1e}" +
 "{who}。你的回答會直接交給 agent。\u{1e}" +
 "代為回答？\u{1e}" +
+"推薦\u{1e}" +
 "回覆\u{1e}" +
+"回覆 {n} 項\u{1e}" +
 "寫下你的回覆\u{1e}" +
 "已封存，還原對話後可回覆\u{1e}" +
 "Station 離線，恢復連線後可回覆\u{1e}" +
@@ -31690,6 +32493,9 @@ let zh_tw_packed : String =
 "關閉（Esc）\u{1e}" +
 "{count} 則留言\u{1e}" +
 "複製路徑\u{1e}" +
+"複製影片\u{1e}" +
+"影片尚未複製，請再按一次「複製影片」\u{1e}" +
+"正在下載，完成後會自動複製影片\u{1e}" +
 "尺寸\u{1e}" +
 "下載\u{1e}" +
 "{count} 個檔案\u{1e}" +
@@ -32593,6 +33399,24 @@ let zh_tw_packed : String =
 "主題\u{1e}" +
 "外觀\u{1e}" +
 "手動封存的對話，以及閒置超過一天且已完成的對話（未在執行、未停在 block、無未讀）。對話收到新訊息時會自動回到列表。\u{1e}" +
+"正在查看它開出的子對話…\u{1e}" +
+"{n} 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話，主對話也將保留。\u{1f}1 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話，主對話也將保留。\u{1e}" +
+"1 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話，主對話也將保留。\u{1e}" +
+"{n} 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話。\u{1f}1 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話。\u{1e}" +
+"1 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話。\u{1e}" +
+"，\u{1e}" +
+"僅刪除主對話\u{1e}" +
+"子對話保留，成為獨立對話\u{1e}" +
+"沒能查到它的子對話：{error}。只會刪除主對話，子對話保留為獨立對話。\u{1e}" +
+"{n} 個在其他 Station\u{1f}1 個在其他 Station\u{1e}" +
+"1 個在其他 Station\u{1e}" +
+"目前 Station 版本過舊，無法查看或一併刪除子對話。只會刪除主對話，子對話保留為獨立對話。\u{1e}" +
+"{n} 個正在執行（會先停止）\u{1f}1 個正在執行（會先停止）\u{1e}" +
+"1 個正在執行（會先停止）\u{1e}" +
+"{n} 個未封存\u{1f}1 個未封存\u{1e}" +
+"1 個未封存\u{1e}" +
+"連同 {n} 個子對話一起刪除\u{1f}連同 1 個子對話一起刪除\u{1e}" +
+"連同 1 個子對話一起刪除\u{1e}" +
 "刪除封存對話\u{1e}" +
 "刪除「{title}」\u{1e}" +
 "其會話、對話紀錄和 workspace 目錄將被刪除，且無法復原。\u{1e}" +
@@ -32624,6 +33448,11 @@ let zh_tw_packed : String =
 "僅 {count}/{n} 台線上 Station 已設定\u{1e}" +
 "僅 {names} 已設定（{count}/{n} 台線上）\u{1e}" +
 "僅工作區管理員可修改這台 Station 的備份設定。\u{1e}" +
+"已安排雲端備份清理\u{1e}" +
+"立即清理\u{1e}" +
+"從雲端備份中提前清除目前工作區已刪除的內容。\u{1e}" +
+"雲端備份清理\u{1e}" +
+"安排雲端備份清理\u{1e}" +
 "備份紀錄\u{1e}" +
 "{n} 批\u{1e}" +
 "{n} 個聊天\u{1e}" +
@@ -32746,7 +33575,19 @@ let zh_tw_packed : String =
 "本機\u{1e}" +
 "Session 檔案\u{1e}" +
 "分享給其他 workspace\u{1e}" +
-"所選 workspace 中的 agent 可讀取此對話；連續 6 小時未使用即失效，需重新分享\u{1e}" +
+"有效期\u{1e}" +
+"1 天\u{1e}" +
+"30 天\u{1e}" +
+"7 天\u{1e}" +
+"{n} 天\u{1e}" +
+"1 小時\u{1e}" +
+"6 小時\u{1e}" +
+"{n} 小時\u{1e}" +
+"{n} 分鐘\u{1e}" +
+"永久\u{1e}" +
+"連續 {d}未使用即失效，需重新分享\u{1e}" +
+"一直有效，直到你取消分享\u{1e}" +
+"所選 workspace 中的 agent 可讀取此對話\u{1e}" +
 "此對話還分享給了 {n} 個你不在的 workspace：它們會保留，「可傳送訊息」的變更對它們同樣生效\u{1e}" +
 "分享對話\u{1e}" +
 "可傳送訊息\u{1e}" +
@@ -32755,7 +33596,9 @@ let zh_tw_packed : String =
 "在獨立視窗中\u{1e}" +
 "在新視窗開啟對話\u{1e}" +
 "在新分頁開啟\u{1e}" +
+"視窗保持在最上層\u{1e}" +
 "對話\u{1e}" +
+"取消視窗置頂\u{1e}" +
 "邀請碼\u{1e}" +
 "加入\u{1e}" +
 "無法加入：{error}\u{1e}" +
@@ -32767,6 +33610,7 @@ let zh_tw_packed : String =
 "已新增連線，正在連線至 Slack\u{1e}" +
 "已新增連線，正在連線至 Comma\u{1e}" +
 "已新增連線，正在加入 Group 伺服器\u{1e}" +
+"已新增連線，正在連線 Telegram\u{1e}" +
 "已新增連線，正在連線微信\u{1e}" +
 "變更後\u{1e}" +
 "依複雜度自動選模型\u{1e}" +
@@ -32803,11 +33647,13 @@ let zh_tw_packed : String =
 "中斷 Comma 連線；如需移除裝置，請在 Comma 的 still.fail 頁面操作。\u{1e}" +
 "連線將中斷。開放平台中的應用程式需要你手動刪除。\u{1e}" +
 "中斷 Group 連線；伺服器上的成員與裝置需由管理員移除。\u{1e}" +
+"中斷 Telegram 連線並停止讀取機器人的訊息。\u{1e}" +
 "中斷微信連線並停止拉取訊息。\u{1e}" +
 "中斷 Slack 連線，{n} 個會話紀錄會保留但不再接收訊息；Slack 應用程式需手動刪除。\u{1e}" +
 "中斷 Comma 連線，{n} 個會話紀錄會保留但不再接收訊息；如需移除裝置，請在 Comma 頁面操作。\u{1e}" +
 "中斷連線，{n} 個會話紀錄會保留但不再接收訊息；開放平台應用程式需手動刪除。\u{1e}" +
 "中斷 Group 連線，{n} 個會話紀錄保留但不再收訊息；伺服器上的成員需由管理員移除。\u{1e}" +
+"中斷 Telegram 連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "中斷微信連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "刪除連線\u{1e}" +
 "已刪除連線\u{1e}" +
@@ -32815,6 +33661,7 @@ let zh_tw_packed : String =
 "已停用，Comma 連線已中斷\u{1e}" +
 "已停用，連線已中斷\u{1e}" +
 "已停用，Group 連線已中斷\u{1e}" +
+"已停用，Telegram 連線已中斷\u{1e}" +
 "已停用，微信連線已中斷\u{1e}" +
 "正在停用\u{1e}" +
 "啟用\u{1e}" +
@@ -32888,6 +33735,8 @@ let zh_tw_packed : String =
 "由 Monoid Hub 託管\u{1e}" +
 "安裝 Slack 應用程式\u{1e}" +
 "手動輸入憑證\u{1e}" +
+"部分線上 Station 不支援這個模型，新對話可能失敗。可在「新對話開在」中調整範圍。\u{1e}" +
+"沒有可用的模型。請檢查接收新對話的 Station 範圍及綁定帳號。\u{1e}" +
 "遷入 Monoid Hub\u{1e}" +
 "Station 將中斷連線。Monoid Hub 接手後會繼續接收訊息。\u{1e}" +
 "遷回 Station\u{1e}" +
@@ -32961,6 +33810,7 @@ let zh_tw_packed : String =
 "尚無會話。Comma 交給它的每個 Task 各開啟一個會話。\u{1e}" +
 "尚無會話，在群組裡 @{name} 或傳私訊給它即可開始\u{1e}" +
 "暫無會話，在群組裡 @{name} 或私訊它即可開始\u{1e}" +
+"尚無會話，在 Telegram 中傳訊息給 {name} 即可開始\u{1e}" +
 "尚無會話，在微信中傳訊息給 {name} 即可開始\u{1e}" +
 "重新連線\u{1e}" +
 "重新連線失敗\u{1e}" +
@@ -33010,6 +33860,33 @@ let zh_tw_packed : String =
 "接管連接\u{1e}" +
 "接管到\u{1e}" +
 "選擇用於建立 app 的 Slack 工作區設定 token。\u{1e}" +
+"機器人\u{1e}" +
+"更換 Token\u{1e}" +
+"貼上同一個機器人的新 token（@BotFather 的 /token）。其他機器人的 token 會被拒絕。\u{1e}" +
+"配對碼已複製\u{1e}" +
+"複製配對碼\u{1e}" +
+"這個配對碼已過期。按「新的配對碼」重新取得。\u{1e}" +
+"{minutes} 分鐘後過期\u{1e}" +
+"在群組中 @ 機器人或回覆它即可對話；若要讓它讀取群組內所有訊息，請在 @BotFather 中關閉 Group Privacy（/setprivacy）。\u{1e}" +
+"Telegram\u{1e}" +
+"新的配對碼\u{1e}" +
+"尚未綁定帳號\u{1e}" +
+"用你在 @BotFather 建立的機器人，在 Telegram 中對話\u{1e}" +
+"在 Telegram 中開啟\u{1e}" +
+"綁定帳號\u{1e}" +
+"用手機相機掃描，或在 Telegram 中私訊機器人傳送這個配對碼。\u{1e}" +
+"已綁定 {name}\u{1e}" +
+"在 Telegram 中開啟機器人的 QR Code\u{1e}" +
+"Telegram 機器人\u{1e}" +
+"關閉 webhook，由這台 Station 讀取機器人訊息\u{1e}" +
+"機器人 Token\u{1e}" +
+"在 Telegram 開啟 @BotFather，傳送 /newbot，依提示取名，把它給的 token 貼到這裡\u{1e}" +
+"移除\u{1e}" +
+"{name} 將不能再和這個機器人對話。\u{1e}" +
+"已綁定的帳號\u{1e}" +
+"檢查\u{1e}" +
+"等待綁定…\u{1e}" +
+"這個機器人設定了 webhook（{url}）。\u{1e}" +
 "已儲存 token，正在連線\u{1e}" +
 "已儲存 token，正在重新連線\u{1e}" +
 "{name} 可用它替你在 Slack 建立 app：名稱、頭像、權限均在此填寫，無需在 Slack 後台逐項設定。它僅供你使用，此 station 上的其他人無法檢視。\u{1e}" +
@@ -33757,6 +34634,17 @@ let zh_tw_packed : String =
 "它在這台 station 的機器上執行。同 workspace 的人新增對話時選這台 station 就能用\u{1e}" +
 "請升級舊版 Station，或為離線副本輪替 API Key。\u{1e}" +
 "指定 station\u{1e}" +
+"Monoid 下發的帳號不支援 Claude Code Artifacts\u{1e}" +
+"Monoid 上限為 {cap}。此設定僅在本機生效\u{1e}" +
+"在此 station 啟用此帳號\u{1e}" +
+"跟隨 Monoid\u{1e}" +
+"跟隨 Monoid（{cap}）\u{1e}" +
+"Monoid 下發\u{1e}" +
+"填寫 1–{cap} 的整數。留空或填 0 可跟隨 Monoid\u{1e}" +
+"Monoid 上限為 {cap}。留空可跟隨 Monoid\u{1e}" +
+"填寫正整數。留空或填 0 可跟隨 Monoid\u{1e}" +
+"不能超過 Monoid 上限（{cap}）\u{1e}" +
+"暫時無法連線至號池\u{1e}" +
 "已受保護，無法接收未受保護 station 分享\u{1e}" +
 "未受保護，暫無法接收分享\u{1e}" +
 "版本過舊未受保護，需先更新\u{1e}" +
@@ -34407,6 +35295,7 @@ let zh_tw_packed : String =
 "還原備份\u{1e}" +
 "還原聊天\u{1e}" +
 "新增\u{1e}" +
+"請檢查讀取、寫入和刪除權限，並確認儲存貯體支援條件式寫入和強 ETag。\u{1e}" +
 "刪除\u{1e}" +
 "不再向此目標同步備份；儲存貯體裡已上傳的加密檔案保留。\u{1e}" +
 "刪除備份目標\u{1e}" +
@@ -34425,12 +35314,16 @@ let zh_tw_packed : String =
 "Region\u{1e}" +
 "留空表示保持目前金鑰不變\u{1e}" +
 "Secret Access Key\u{1e}" +
+"仍然移除\u{1e}" +
+"雲端清理未完成\u{1e}" +
 "新增 R2 / S3 物件儲存\u{1e}" +
 "編輯 {name}\u{1e}" +
 "R2 / S3 物件儲存\u{1e}" +
 "金鑰指紋 {fp}\u{1e}" +
 "測試連線\u{1e}" +
+"寫入測試失敗。{help}測試檔可能留在 .stillfail-test/ 下。\u{1e}" +
 "連線失敗：{error}\u{1e}" +
+"新版 Station 會先列出儲存貯體內的物件，再寫入暫存檔並嘗試刪除。舊版可能只檢查能否列出物件。\u{1e}" +
 "連線測試通過\u{1e}" +
 "儲存備份設定\u{1e}" +
 "備份設定已儲存\u{1e}" +
@@ -35679,6 +36572,14 @@ let tab_viewers : collections::OrderedMap[String, TabViewer] = collections::orde
 // origin: viewer_tab.mbt:221:1:49:49
 let tab_viewer_revokes : signals::Signal[Int] = signals::signal(0)
 
+// A request and its watch belong to the account that picked the destination.
+let init_chat_moves : Unit = {
+  on_account_revoked(fn(owner) { chat_moves_revoke(fn(account, _) { account == owner }) })
+  on_workspace_owner_change(fn(ws, old, _) {
+    chat_moves_revoke(fn(account, station) { account == old && settings::workspace_of(station) == ws })
+  })
+}
+
 // origin: viewer_tab.mbt:250:1:9:42
 let init_viewer_tab : Unit = {
   on_account_revoked(fn(old_account) {
@@ -36111,7 +37012,7 @@ pub let viz_ways : ui::Style = ui::css("row w=Full pt=S0_5 h=S6 gap=S0_5 justify
 pub let viz_way : ui::Style = ui::style(w=sf::viz_way_side, h=sf::viz_way_side, radius=.Full, align=.ACenter, justify=.JCenter)
 
 // origin: viz_page.mbt:531:5:48:55
-pub let viz_full : signals::Signal[Option[VizFull]] = signals::signal(Option::None)
+pub let viz_full : ShellSignal[Option[VizFull]] = ShellSignal::new(signals::signal(Option::None))
 
 // origin: viz_page.mbt:804:5:37:37
 pub let viz_full_page : ui::Style = ui::style(w=.Full, h=sf::grow, px=.S3)
@@ -37857,9 +38758,15 @@ let window_attention : collections::OrderedMap[Int, (Bool, Bool, String)] = coll
 let focus_windows : collections::OrderedMap[Int, Source] = collections::ordered_map_new()
 
 // window_shell.pion: what each shell keeps apart, the shell in place, the windows' shells
-let shells_kept : Array[ShellKept] = []
+let navigation : ShellState = ShellState::new()
 
-let shell_slots : collections::OrderedMap[Int, Array[() -> Unit]] = collections::ordered_map_new()
+let preview_state : ShellState = ShellState::new()
+
+let display_in : signals::Ref[Int] = signals::ref_new(0)
+
+let preview_choice : signals::Ref[Int] = signals::ref_new(0)
+
+let registering_preview : signals::Ref[Bool] = signals::ref_new(false)
 
 let shell_in : signals::Ref[Int] = signals::ref_new(0)
 
@@ -37875,7 +38782,7 @@ let shell_enter_first : () -> (() -> Unit) = fn() { shell_enter(0) }
 
 let window_ws_pin : signals::Ref[String] = signals::ref_new("")
 
-// (each open shell's life, by its id, and the count they are numbered by: window_shell_begin)
+// One generation per open workspace or standalone chat window.
 let shell_gens : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
 let shell_gen_count : signals::Ref[Int] = signals::ref_new(0)
@@ -37917,6 +38824,12 @@ let notice_cancelled_by : collections::OrderedMap[Int, String] = collections::or
 let notice_targets : collections::OrderedMap[String, LinkTarget] = collections::ordered_map_new()
 let notice_target_order : Array[String] = []
 
+// A parsed tap has no account to bind it to until the workspace is known. Never carry it past sign-out.
+let notice_waiting : Array[(LinkTarget, Option[Double], Bool)] = []
+let init_notice_waiting : Unit = on_account_revoked(fn(old) {
+  if old != "" { notice_waiting.clear() }
+})
+
 // (the library's copy keys say a copy the system refused in the toast, as the app's own do: act.pion's copy_then)
 let init_copy_failed : Unit = sf::set_copy_failed(copy_failed_said)
 
@@ -37949,19 +38862,21 @@ let init_window_shell : Unit = {
   })
   // (each window's own list filters: projects.pion)
   shell_kept(list_scope_take, list_scope_fresh)
-  // (each shell's own full-window preview overlay and marking state: viewer.pion, viewer_marks.pion)
   shell_kept_signal(security_return, fn() { signals::signal_ref(Option::None) })
-  shell_kept_signal(viewer, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
-  shell_kept_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })
-  shell_kept_signal(pv_under, fn() { signals::signal_ref(Option::None) })
-  shell_kept_signal(pv_info_open, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
-  shell_kept_ref(pv_info_panel, fn() { 0 })
-  shell_kept_ref(marks_tab, fn() { Option::None })
-  shell_kept_signal(marks_told, fn() { signals::signal(0) })
-  shell_kept_signal(marks_foot_taken, fn() { signals::signal(0.0) })
-  shell_kept(marking_take, marking_fresh)
-  shell_kept(fn() {
+  // A chat window shares navigation with its opener but has its own full-window viewer.
+  preview_state.keep_signal(viz_full, fn() { signals::signal(Option::None) })
+  preview_state.keep_ref(preview_choice, fn() { 0 })
+  preview_state.keep_signal(viewer, fn() { signals::signal_ref(Option::None) })
+  preview_state.keep_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })
+  preview_state.keep_signal(pv_under, fn() { signals::signal_ref(Option::None) })
+  preview_state.keep_signal(pv_info_open, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
+  preview_state.keep_ref(pv_info_panel, fn() { 0 })
+  preview_state.keep_ref(marks_tab, fn() { Option::None })
+  preview_state.keep_signal(marks_told, fn() { signals::signal(0) })
+  preview_state.keep_signal(marks_foot_taken, fn() { signals::signal(0.0) })
+  preview_state.keep(marking_take, marking_fresh)
+  preview_state.keep(fn() {
     let (way, leaving, pinned, near, wheel) = (pv_strip.way, pv_strip.leaving, pv_strip.pinned, pv_strip.near, pv_strip.wheel)
     fn() {
       pv_strip.way = way

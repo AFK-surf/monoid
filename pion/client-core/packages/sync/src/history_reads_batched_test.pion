@@ -382,7 +382,7 @@ test "consecutive 5-page backfill uses incremental entry_spans cache with zero r
       es.push(base_codec::json_obj([("thread", base_codec::json_int(42)), ("n", base_codec::json_int(n)), ("text", base_codec::json_str("m"))]))
     }
     let body = base_codec::json_obj([("last", base_codec::json_int(250)), ("entries", base_codec::json_arr(es))])
-    let nexts = core.history_apply_entries_group(station, [(42, "/threads/42/entries", body)], false)
+    let nexts = core.history_apply_entries_group(station, [(42, if pi == 0 { TRead::Latest } else { TRead::Range(from_n, to_n, false) }, body)], false)
     let got_next = if nexts.length() > 0 { nexts[0].path() } else { "" }
     hrb_must(got_next == expected_next[pi], "page " + pi.to_string() + " next=" + got_next + " expected=" + expected_next[pi])
   }

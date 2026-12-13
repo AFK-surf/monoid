@@ -72,7 +72,7 @@ struct RuntimeSession {
   prefs_reread_in_flight : Array[Bool]
   prefs_reread_gen : Array[Int]
   station_online : Map[String, Bool]
-  runtime_subs : Array[RuntimeSub]
+  runtime_subs : protocol::Subscriptions[RuntimeSub]
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
   sign_out_routes : Map[Int64, SignOutRoutes]
@@ -349,7 +349,7 @@ fn close_sign_out_routes(sess : RuntimeSession, epoch : Int64) -> Unit {
 /// A slot let go of whose last withdrawal's routes closed no longer held among those leaving (`retire_slot`): nothing
 /// of it kept past its last answer.
 fn slot_left(sess : RuntimeSession) -> Unit {
-  if !sess.stopped || sess.sign_out_routes.keys().length() > 0 {
+  if !sess.stopped || sess.sign_out_routes.length() > 0 {
     return
   }
   let leaving = sess.slots.leaving
@@ -418,13 +418,14 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   sess.md_stores.clear()
   sess.station_online.clear()
   sess.core.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
-  for i in 0..<sess.runtime_subs.length() {
-    sess.runtime_subs[i].last_val = None
-    sess.runtime_subs[i].kept_token = None
-    sess.runtime_subs[i].last_err = None
-    sess.runtime_subs[i].source = None
-    sess.runtime_subs[i].walks = protocol::DiffWork::new()
-    sess.runtime_subs[i].asked = None
+  for sub in sess.runtime_subs.all() {
+    sub.last_val = None
+    if sub.kept_token.is_some() { sess.runtime_subs.note_token(sub.id, false) }
+    sub.kept_token = None
+    sub.last_err = None
+    sub.source = None
+    sub.walks = protocol::DiffWork::new()
+    sub.asked = None
   }
 }
 
@@ -598,7 +599,7 @@ fn new_runtime_session(
     prefs_reread_in_flight: [false],
     prefs_reread_gen: [0],
     station_online: Map::new(),
-    runtime_subs: [],
+    runtime_subs: protocol::Subscriptions::new(),
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     sign_out_routes: Map::new(),

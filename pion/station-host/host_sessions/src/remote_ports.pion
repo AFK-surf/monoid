@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "host_mesh"
@@ -150,8 +151,8 @@ fn Remoting::places(self : Remoting) -> station_sessions_host::PlacesPort {
 }
 
 fn Remoting::cloud_state(self : Remoting) -> base_codec::Json {
-  match station_sys::read_file_strict(self.data+"/mesh/cloud.json") {
-    Ok(text) => match base_codec::json_parse(text.to_string()) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  match host_native::cloud_snapshot(self.data) {
+    Ok(text) => match base_codec::json_parse(text.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
 }
@@ -194,9 +195,9 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
       self.remote_tree("treeBytes", path, reply)
     },
     workspace_size:fn(path : String, limit : Int64, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      let waits = self.place_waits
+      let pool = self.trees.pool
       reply(Ok(self.workspace_sizes.remote_size(path, limit, fn(job : host_upkeep::WorkspaceWalk) -> Bool {
-        match waits { Some(pool) => pool.submit(Job::WorkspaceWalk(job)); None => false }
+        pool.submit(Job::WorkspaceWalk(job))
       })))
     },
     bring_back:fn(entry : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
@@ -212,7 +213,7 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
     unlink_landed_async:fn(path : String, done : () -> Unit) -> Unit { let _ = station_sys::unlink(path); done() },
     is_symlink:fn(path : String) -> Bool { station_sys::readlink(path).is_some() },
     on_log:fn(level : String, message : String, _fields : base_codec::Json) -> Unit { if level!="info" { host_shim::write_stderr_line("remote: "+message) } },
-    on_trace:fn(_ : base_codec::Json) -> Unit { () },
+    on_trace:fn(payload : base_codec::Json) -> Unit { host_mesh::record_trace_payload(self.task_traces, payload) },
     on_used:fn(_ : String, _ : base_codec::Json) -> Unit { () },
     on_used_ready:fn() -> Unit { () },
   }
@@ -754,7 +755,7 @@ fn job_json(job : base_codec::Json) -> base_codec::Json {
 // The `#remote` program's store reads (store.ts).
 fn Remoting::remote_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   match op {
-    "now" => reply(Ok(base_codec::json_int64(remote_now())))
+    "now" => reply(Ok(base_codec::json_int64((self.now_fn)())))
     "getSession" => match self.db.first("SELECT key,workspace,ws,created_by AS createdBy FROM sessions WHERE key=? LIMIT 1",[base_codec::json_str(arg_str(args,0))]) {
       Ok(Some(row)) => reply(Ok(base_codec::json_obj([("key",sql_db::row_val(row,"key")),("workspace",sql_db::row_val(row,"workspace")),("ws",sql_db::row_val(row,"ws")),("createdBy",sql_db::row_val(row,"createdBy"))])))
       Ok(None) => reply(Ok(base_codec::json_null()))

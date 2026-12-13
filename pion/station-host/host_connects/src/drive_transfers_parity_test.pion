@@ -255,6 +255,17 @@ test "a transfer written by Node with an errorCode is read as it was and kept wh
   }
 }
 
+test "more than 32 pinned roots are refused with Node's words and code, 32 are not" {
+  debug_assert(drive_roots_cap(0).is_none() && drive_roots_cap(32).is_none(), "up to 32 roots pass")
+  match drive_roots_cap(33) {
+    Some(e) => {
+      debug_assert(e.status == 400, "400")
+      debug_assert(base_codec::json_stringify(drive_err_json(e)) == "{\"code\":\"invalid_request\",\"error\":\"roots: at most 32 paths\",\"errorCode\":{\"key\":\"station.refused.drive.tooManyRoots\",\"args\":{\"limit\":32}}}", "code, error, errorCode with the limit")
+    }
+    None => panic("33 roots must be refused")
+  }
+}
+
 test "a drive error body keeps code, error, errorCode, have in that order" {
   let plain = base_codec::json_stringify(drive_err_json(d_err(400, "invalid_request", "x")))
   debug_assert(plain == "{\"code\":\"invalid_request\",\"error\":\"x\"}", "no code: as before")

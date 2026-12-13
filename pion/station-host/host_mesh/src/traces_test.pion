@@ -366,6 +366,19 @@ test "parity(traces): Comma provider skips trace export with zero HTTP requests;
   debug_assert(got_hdrs.contains("x-stillfail-station: st-sf-1"), "signed header includes station")
   debug_assert(got_hdrs.contains("x-stillfail-signature:"), "signed header includes signature")
   debug_assert(got_body.contains("\"stillfail.station\"") && got_body.contains("\"st-sf-1\""), "OTLP body carries station")
+  let doc = match base_codec::json_parse(got_body) { Ok(v) => v; Err(_) => panic("invalid OTLP") }
+  let resources = match base_codec::json_get(doc, "resourceSpans") { Some(Arr(xs)) => xs; _ => panic("missing resource spans") }
+  let resource = base_codec::json_get(resources[0], "resource").unwrap_or(base_codec::json_null())
+  let attrs = match base_codec::json_get(resource, "attributes") { Some(Arr(xs)) => xs; _ => panic("missing resource attributes") }
+  let mut versions = 0
+  for attr in attrs {
+    let (key, value) = attr_str(attr)
+    if key == "service.version" {
+      versions += 1
+      debug_assert(value == "1.2.3", "OTLP resource has the running station version")
+    }
+  }
+  debug_assert(versions == 1, "exactly one service.version")
 
   let _ = station_sys::unlink(mesh_dir + "/cloud.json")
   let _ = station_sys::unlink(mesh_dir + "/secret.key")

@@ -469,6 +469,9 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
   }
   expect(s_agy.program == "agy" && s_agy.args[0] == "acp", "agy acp")
   expect(opt_str_eq(env_get(s_agy.env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), Some("1")), "agy file tokens")
+  // (agy takes only the word "true": "1" left its updater on, FB-152; every other start of agy says the same constants)
+  expect(opt_str_eq(env_get(s_agy.env, "AGY_CLI_DISABLE_AUTO_UPDATE"), Some("true")), "agy updates off")
+  expect(AGY_NO_UPDATES_VAR == "AGY_CLI_DISABLE_AUTO_UPDATE" && AGY_NO_UPDATES_VALUE == "true", "agy updates off everywhere")
   expect(opt_str_eq(agy_variant("gemini-4-neon", Some("medium"), ["gemini-4-neon-low", "gemini-4-neon-medium"]), Some("gemini-4-neon-medium")), "agy variant")
 
   // 4) Cursor
@@ -788,7 +791,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 92, "all 92 notes 121..212 present")
+  expect(notes.length() == 96, "all 96 notes 121..216 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -809,7 +812,11 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[89].0 == 210 && station_common::str_contains(notes[89].1, "sf-<server>"), "note 210 present")
   expect(notes[90].0 == 211 && station_common::str_contains(notes[90].1, "mine: true"), "note 211 present")
   expect(notes[91].0 == 212 && station_common::str_contains(notes[91].1, "local profile"), "note 212 present")
-  expect(latest_told(true) == 212, "latest_told(true) == 212")
+  expect(notes[92].0 == 213 && station_common::str_contains(notes[92].1, "Monoid Agent Runtime"), "note 213 present")
+  expect(notes[93].0 == 214 && station_common::str_contains(notes[93].1, "In Pi sessions") && station_common::str_contains(notes[93].1, "tool_search"), "note 214 present")
+  expect(notes[94].0 == 215 && station_common::str_contains(notes[94].1, "via=\"telegram\""), "note 215 present")
+  expect(notes[95].0 == 216 && station_common::str_contains(notes[95].1, "Antigravity CLI (agy)") && station_common::str_contains(notes[95].1, "sf_plugins"), "note 216 present")
+  expect(latest_told(true) == 216, "latest_told(true) == 216")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -954,17 +961,17 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 9933, "out1 byte length must match TS 9933, got " + len1.to_string())
+  expect(len1 == 10118, "out1 byte length must match TS 10118, got " + len1.to_string())
   expect(
-    sha1 == "9f262d9dcb42d412baba252b8bfbae382d95795ad35505b3d29199c4eb0797c7",
+    sha1 == "6b5d95aa70643d868a41124e3afdf3950581ab9597e88262195ffe97629ef708",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 8807, "out2 byte length must match TS 8807, got " + len2.to_string())
+  expect(len2 == 8992, "out2 byte length must match TS 8992, got " + len2.to_string())
   expect(
-    sha2 == "42115ce2e9c29116fcde8008571d8801e95a3b1318374e7d19b7972fe4e40e65",
+    sha2 == "42cb17900aa2356a7acd5aba40f7a898e46e14ee7e5889acbd3e3fbbcfaeda17",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
@@ -993,9 +1000,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 7903, "out_cm byte length must match TS 7903, got " + len_cm.to_string())
+  expect(len_cm == 8088, "out_cm byte length must match TS 8088, got " + len_cm.to_string())
   expect(
-    sha_cm == "d8807e5dbd3b9c01644f963c4788b20eb26702753a4134f647543b4ca97ddc57",
+    sha_cm == "4d7f3e00eadecac7b948413d8a318c144b18350826af4aa6384e27815f651e58",
     "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
   )
 
@@ -1017,9 +1024,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 7853, "out_cm_empty byte length must match TS 7853, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 8038, "out_cm_empty byte length must match TS 8038, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "d4884630b3bc85c9b6e79594ff580af23048abad0e5ba1bfc26bcb9303554c1b",
+    sha_cm_empty == "0945b9b293d648435a0e018f171c5b1f4e7e7f986f6a4b421eedc2f5e89b2b51",
     "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
   )
 
@@ -1038,9 +1045,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 9858, "out_norm byte length must match TS 9858, got " + len_norm.to_string())
+  expect(len_norm == 10043, "out_norm byte length must match TS 10043, got " + len_norm.to_string())
   expect(
-    sha_norm == "ea1427b72622892f238ef0d327f0926a3eb3bf4c2d9027987c5df5a554c317dd",
+    sha_norm == "3fc523c012a29c5b18cd04db607ace33f3331ddc7bfe362198e1c7e1ee70e9ed",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
@@ -2275,6 +2282,22 @@ test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota g
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w95], 2000L, None), 3000L, cooldown), "newer 95% poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w100_past], 2000L, None), 6000L, cooldown), "past resets_at with newer poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w99], 2000L, None), spent_at + cooldown + 1L, cooldown), "cooldown expiry clears spent")
+
+  let monthly = "429 You've reached your monthly Google AI Ultra allowance in third-party apps."
+  expect(is_monthly_limit_message(monthly), "detects monthly allowance message")
+  expect(!is_monthly_limit_message("Rate limit reached, try again later"), "generic rate limit is not monthly")
+  expect(is_monthly_limit_message("Monthly quota exceeded"), "noun then exhaustion word")
+  expect(is_monthly_limit_message("You have hit your monthly usage limit."), "hit ... monthly usage limit")
+  expect(is_monthly_limit_message("Your monthly budget is used up"), "used up")
+  expect(!is_monthly_limit_message("429 Rate limit per minute exceeded. Monthly quota remaining: 90%"), "what is left of a monthly quota is no monthly limit")
+  expect(!is_monthly_limit_message("Rate limit exceeded; monthly quota left: 12 requests"), "monthly quota left")
+  expect(!is_monthly_limit_message("Your monthly limit resets on the 1st"), "a monthly limit named, none said used up")
+  expect(spent_cooldown_ms(true, 900000L, monthly, 3) == 900000L, "ok-quota account keeps default cooldown")
+  expect(spent_cooldown_ms(false, 900000L, "rate limit", 1) == UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 1 is 1h")
+  expect(spent_cooldown_ms(false, 900000L, "rate limit", 2) == 2L * UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 2 is 2h")
+  expect(spent_cooldown_ms(false, 900000L, monthly, 1) == MONTHLY_LIMIT_SPENT_BASE_MS, "monthly strike 1 is 6h")
+  expect(spent_cooldown_ms(false, 900000L, monthly, 2) == 2L * MONTHLY_LIMIT_SPENT_BASE_MS, "monthly strike 2 is 12h")
+  expect(spent_cooldown_ms(false, 900000L, monthly, 3) == SPENT_BACKOFF_MAX_MS, "monthly strike 3 caps at 24h")
 }
 
 test "pick_profile prefers reachable host over host_unreachable and falls back when all hosts are unreachable" {
@@ -2930,7 +2953,7 @@ pub fn runtime_package(kind : RuntimeKind) -> String {
     RuntimeKind::Copilot => "@microsoft/copilot-sdk"
     RuntimeKind::Kiro => "kiro-cli"
     RuntimeKind::Fx => "fx"
-    RuntimeKind::Acp => ""
+    RuntimeKind::Acp | RuntimeKind::Mar => ""
   }
 }
 
@@ -3365,8 +3388,8 @@ test "instructions: session_instructions injects extra_instructions for CMFT Rou
 
 test "isolated_session_instructions matches the Node station byte for byte" {
   // (the same literals as `station/test/cmft-host-isolation.test.ts`)
-  expect(isolated_session_instructions("/ws/1", "/repos", "gt1", "linux") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: gt1. OS: linux.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "named station")
-  expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "unnamed station")
+  expect(isolated_session_instructions("/ws/1", "/repos", "gt1", "linux") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: gt1. OS: linux.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: call station_tool with no name to list those it reaches, then call one through it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "named station")
+  expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: call station_tool with no name to list those it reaches, then call one through it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "unnamed station")
 }
 
 test "claude profile claude_artifacts: false disables Artifacts in settings and env for -p and TUI, leaving terminal sessions untouched" {
@@ -3697,4 +3720,43 @@ test "a Codex subscription's speed changed alone changes the tier its turns ask,
   let key = make_profile("p-cx-key", Some(RuntimeKind::Codex), "/homes/cxk", true, false, None, AccessKind::Env, "", None, None, [], None)
   let keyed = match build_codex_launch(OpenOptions::{ ..test_opts("chat:t-key", key, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), speed: Some("fast") }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(keyed.codex_turn_tier is None, "a key's turn asks none")
+}
+
+test "agy mounts stillfail and each third-party server apart, by path over HTTP and by X-Stillfail-Mcp-Scope over unix://" {
+  let p_sub = Profile::{
+    ..Profile::default("agy-split", Some(RuntimeKind::Agy), "/home/agy"),
+    access_kind: AccessKind::Subscription,
+  }
+  let base = OpenOptions::{
+    ..test_opts("chat:agy-split", p_sub, "/ws/agy", "http://127.0.0.1:9000/mcp", "tok-1"),
+    data_dir: "/var/stillfail",
+    mcp_servers: ["cft=cft", "github", "a b=open loop@st1", "cft=other"],
+    plugin_tools: true,
+  }
+  let direct = match build_agy_launch(base) { Ok(s) => s; Err(e) => panic(e) }
+  let auth = "{\"name\":\"Authorization\",\"value\":\"Bearer tok-1\"}"
+  let want_http = "[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"http://127.0.0.1:9000/mcp/core\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf-cft\",\"url\":\"http://127.0.0.1:9000/mcp/x/cft%3Dcft\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf-github\",\"url\":\"http://127.0.0.1:9000/mcp/x/github\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf-a b\",\"url\":\"http://127.0.0.1:9000/mcp/x/a%20b%3Dopen%20loop%40st1\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf_plugins\",\"url\":\"http://127.0.0.1:9000/mcp/plugins\",\"headers\":[" + auth + "]}]"
+  expect(direct.mcp_config_json == Some(want_http), "HTTP mounts: " + direct.mcp_config_json.unwrap_or(""))
+  expect(!acp_mcp_all_unix(direct.mcp_config_json.unwrap_or("")), "HTTP mounts are not unix://")
+  // Over unix:// (behind its proxy) each keeps the socket's URL and names its scope.
+  let unix = acp_split_mcp_servers_json(base, agy_mcp_unix_url("/var/stillfail", "/"))
+  let sock = "unix:///var/stillfail/run/mcp.sock"
+  let scoped = fn(s : String) -> String { "[" + auth + ",{\"name\":\"X-Stillfail-Mcp-Scope\",\"value\":\"" + s + "\"}]" }
+  let want_unix = "[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"" + sock + "\",\"headers\":" + scoped("core") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf-cft\",\"url\":\"" + sock + "\",\"headers\":" + scoped("x:cft%3Dcft") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf-github\",\"url\":\"" + sock + "\",\"headers\":" + scoped("x:github") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf-a b\",\"url\":\"" + sock + "\",\"headers\":" + scoped("x:a%20b%3Dopen%20loop%40st1") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf_plugins\",\"url\":\"" + sock + "\",\"headers\":" + scoped("plugins") + "}]"
+  expect(unix == want_unix, "unix:// mounts: " + unix)
+  expect(acp_mcp_all_unix(unix), "every unix:// mount checked")
+  expect(!acp_mcp_all_unix("[{\"url\":\"" + sock + "\"},{\"url\":\"http://127.0.0.1:9000/mcp/x/cft\"}]"), "one HTTP mount among unix:// ones is refused")
+  expect(!acp_mcp_all_unix("[]") && !acp_mcp_all_unix("nope"), "none, or not a list, is not unix://")
+  // No local tools: the station's own alone; probe and text-only: none.
+  let bare = match build_agy_launch(OpenOptions::{ ..base, no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(bare.mcp_config_json == Some("[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"http://127.0.0.1:9000/mcp/core\",\"headers\":[" + auth + "]}]"), "no local tools: stillfail alone")
+  match build_agy_launch(OpenOptions::{ ..base, probe: true }) { Ok(s) => expect(s.mcp_config_json == Some("[]"), "probe: none"); Err(e) => panic(e) }
 }

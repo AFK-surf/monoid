@@ -13,7 +13,7 @@ import { Data, dbName } from "../src/data.ts";
 import { CoreError } from "../src/error.ts";
 import { AccountDb } from "../src/db/account.ts";
 import { KEPT } from "../src/db/kept.ts";
-import { CHAT_MADE } from "../src/db/schema.ts";
+import { CHAT_MADE, migrate, VERSION, versionOf } from "../src/db/schema.ts";
 import { HostError, SqlError, type Sql, type SqlRow, type SqlValue } from "../src/host.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import { Signer } from "../src/lock.ts";
@@ -416,6 +416,166 @@ test("B1: Signer.load coalesces legacy plain-file cleanup and retries after stor
   await run(Signer.load(host));
   await host.settle();
   assert.equal(deleteCalls, 2, "succeeded legacy cleanup must not repeat");
+});
+
+// Count transaction statements, not the BEGIN in each trigger definition. Check SQLite's actual
+// transaction state too: counting commits alone misses DDL run in autocommit mode.
+function opening(t: import("node:test").TestContext) {
+  const raw = new DatabaseSync(":memory:");
+  const outside: string[] = [];
+  const forks: boolean[] = [];
+  const sql = new class extends CountingSql {
+    before: (statement: string) => void = () => {};
+    override exec(q: string): void {
+      if (!raw.isTransaction && /\b(CREATE|ALTER|DROP|INSERT|REPLACE|UPDATE|DELETE|user_version)\b/i.test(q)) outside.push(q);
+      this.before(q);
+      super.exec(q);
+    }
+    override run(q: string, params?: readonly SqlValue[]): number {
+      if (!raw.isTransaction) outside.push(q);
+      this.before(q);
+      return super.run(q, params);
+    }
+  }(new NodeSql(raw, true));
+  const runner = new class extends Runner {
+    override fork<A, E>(effect: Effect.Effect<A, E>, scoped = this.root) {
+      forks.push(raw.isTransaction);
+      return super.fork(effect, scoped);
+    }
+  }(new FakeHost().time.clock);
+  t.after(() => {
+    runner.shutdown();
+    raw.close();
+  });
+  const open = () => new AccountDb("s1", "account-s1", sql, runner, chatDerive);
+  const schema = () => [
+    sql.inner.all("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"),
+    sql.inner.all("SELECT key, value FROM meta ORDER BY key"),
+    versionOf(sql.inner),
+  ];
+  return { raw, sql, outside, forks, open, schema };
+}
+
+test("B1: fresh account commits once before starting the writer", (t) => {
+  const fresh = opening(t);
+  const { sql, raw, outside, forks, open } = fresh;
+  open().close();
+  assert.deepEqual({
+    begin: sql.execs.filter(q => /^BEGIN IMMEDIATE$/i.test(q.trim())).length,
+    commit: sql.execs.filter(q => /^COMMIT$/i.test(q.trim())).length,
+    outside: outside.length,
+  }, { begin: 1, commit: 1, outside: 0 });
+  assert.equal(raw.isTransaction, false);
+  assert.deepEqual(forks, [false]);
+
+  const separate = opening(t);
+  assert.equal(migrate(separate.sql), true);
+  assert.equal(separate.sql.beginImmediates(), VERSION);
+  separate.sql.reset();
+  separate.open().close();
+  assert.deepEqual(fresh.schema(), separate.schema());
+  const probe = "SELECT 1 FROM sqlite_master LIMIT 1";
+  assert.equal(sql.reads.filter(q => q === probe).length, 1);
+  assert.deepEqual(sql.reads.filter(q => q !== probe), separate.sql.reads);
+  sql.reset();
+  open().close();
+  assert.deepEqual(sql.ddlOrWrites(), []);
+  assert.ok(!sql.reads.includes(probe));
+});
+
+test("B1: a version-zero database with an object and a future database keep their open paths", (t) => {
+  const { raw, sql, open } = opening(t);
+  raw.exec("CREATE VIEW existing AS SELECT 1");
+  open().close();
+  assert.ok(sql.beginImmediates() > VERSION);
+  assert.ok(!sql.execs.some(q => /^SAVEPOINT/i.test(q)));
+  assert.equal(versionOf(sql), VERSION);
+  raw.exec(`PRAGMA user_version = ${VERSION + 1}`);
+  sql.reset();
+  const future = open();
+  assert.equal(future.readOnly, true);
+  future.close();
+  assert.deepEqual(sql.ddlOrWrites(), []);
+  assert.equal(versionOf(sql), VERSION + 1);
+});
+
+test("B1: a failed optional install rolls back only its own table and triggers", (t) => {
+  const { sql, open, outside } = opening(t);
+  sql.before = q => {
+    if (q.startsWith("CREATE TRIGGER entry_thing_set ")) throw new SqlError("no room", "full");
+  };
+  open().close();
+  assert.ok(sql.execs.some(q => q.startsWith("CREATE TRIGGER entry_thing_put ")));
+  assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'entry_thing%'"), []);
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = 'account'"), [["s1"]]);
+  assert.equal(sql.all("SELECT 1 FROM sqlite_master WHERE name = 'log_bytes'").length, 1);
+  assert.deepEqual(outside, []);
+  sql.before = () => {};
+  open().close();
+  assert.equal(sql.all("SELECT 1 FROM sqlite_master WHERE name = 'entry_thing_set'").length, 1);
+});
+
+test("B1: an optional statement failing outside a schema step keeps the creation going", (t) => {
+  const { sql, raw, forks, open, outside } = opening(t);
+  let refused = 0;
+  sql.before = q => {
+    if (!q.startsWith("PRAGMA journal_size_limit")) return;
+    refused++;
+    assert.equal(raw.isTransaction, true);
+    throw new SqlError("not supported", "other");
+  };
+  open().close();
+  assert.equal(refused, 1);
+  assert.deepEqual({
+    begin: sql.execs.filter(q => /^BEGIN IMMEDIATE$/i.test(q.trim())).length,
+    commit: sql.execs.filter(q => /^COMMIT$/i.test(q.trim())).length,
+  }, { begin: 1, commit: 1 });
+  assert.deepEqual(outside, []);
+  assert.equal(raw.isTransaction, false);
+  assert.deepEqual(forks, [false]);
+  assert.equal(versionOf(sql), VERSION);
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = 'account'"), [["s1"]]);
+  assert.equal(sql.all("SELECT 1 FROM sqlite_master WHERE name = 'log_bytes'").length, 1);
+});
+
+test("B1: failed creation leaves no schema or writer, even if SQLite already rolled back", (t) => {
+  for (const [at, abort] of [
+    ["CREATE TABLE IF NOT EXISTS letter ", false],
+    ["COMMIT", false],
+    ["CREATE TRIGGER entry_thing_set ", true],
+    ["CREATE TABLE IF NOT EXISTS moved ", true],
+    ["CREATE TABLE IF NOT EXISTS log_bytes ", true],
+  ] as const) {
+    const { sql, raw, forks, open, outside } = opening(t);
+    const failure = new SqlError(at, "full");
+    sql.before = q => {
+      if (!q.includes(at)) return;
+      if (abort) {
+        // Force SQLite itself to discard the whole transaction, as it can on SQLITE_FULL.
+        assert.throws(() => raw.exec("INSERT OR ROLLBACK INTO meta VALUES ('account','duplicate')"), /UNIQUE/);
+      }
+      throw failure;
+    };
+    assert.throws(open, e => e === failure, at);
+    assert.equal(raw.isTransaction, false);
+    assert.deepEqual(forks, []);
+    assert.deepEqual(outside, []);
+    assert.equal(versionOf(sql), 0);
+    assert.deepEqual(sql.all("SELECT name FROM sqlite_master"), []);
+    sql.before = () => {};
+    open().close();
+    assert.deepEqual(forks, [false]);
+  }
+});
+
+test("B1: a failed BEGIN leaves the caller's transaction open", (t) => {
+  const { raw, sql, open } = opening(t);
+  raw.exec("BEGIN IMMEDIATE");
+  assert.throws(open, /within a transaction/);
+  assert.equal(raw.isTransaction, true);
+  assert.throws(() => migrate(sql), /within a transaction/);
+  assert.equal(raw.isTransaction, true);
+  raw.exec("ROLLBACK");
 });
 
 test("B1: steady-state AccountDb cold open performs zero write transactions while initializing all state and repairing downgrade mutations", async () => {

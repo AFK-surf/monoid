@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ci_plan_pion_station_main as planner
 
 
@@ -54,16 +59,51 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(all(res.values()))
         self.assertEqual(planner.portable_targets_of(res), ["linux-x64", "linux-arm64"])
 
-    def test_main_mode_scopes_c_shims_only(self) -> None:
-        res = planner.plan_paths(["pion/station-host/host_sessions/src/app.pion"], main_mode=True)
-        self.assertFalse(res["c_shims"])
-        for k in planner.ALL_WORK_KEYS:
-            self.assertTrue(res[k], k)
+    def test_main_inputs_and_unmapped_fail_open(self) -> None:
+        # MAIN_INPUTS paths map to their required groups on push: main.
+        for p, expected_key in (
+            ("station/native/runner/src/main.rs", "host_unit"),
+            (".node-version", "main_unit"),
+            ("station/package.json", "host_e2e"),
+            ("pion/rules/pion.lock", "host_unit"),
+            ("scripts/with-timeout.sh", "host_upkeep"),
+            ("station/test/w10-0-station-pion-guards.test.ts", "test_harness"),
+        ):
+            changed = planner._input_changes([p])
+            self.assertIn(expected_key, changed, (p, changed))
 
-        res_shim = planner.plan_paths(["pion/station-main/packages/station_sys/native/station_sys.c"], main_mode=True)
-        self.assertTrue(res_shim["c_shims"])
-        for k in planner.ALL_WORK_KEYS:
-            self.assertTrue(res_shim[k], k)
+        # pion/app/ real compile/run deps match MAIN_INPUTS before MAIN_IGNORED_PREFIXES.
+        hygiene = planner._input_changes(["pion/app/scripts/check-hygiene.sh"])
+        self.assertIn("host_unit", hygiene)
+        self.assertIn("test_harness", hygiene)
+        for p in ("pion/app/native/station_uninstall_test.c", "pion/app/native/station_uninstall.h"):
+            nat = planner._input_changes([p])
+            self.assertIn("host_unit", nat, (p, nat))
+            self.assertIn("host_token", nat, (p, nat))
+        # scripts/check.sh and scripts/mesh-base.ts cover both test_harness and host_unit.
+        for p in ("scripts/check.sh", "scripts/mesh-base.ts"):
+            guard = planner._input_changes([p])
+            self.assertIn("test_harness", guard, (p, guard))
+            self.assertIn("host_unit", guard, (p, guard))
+
+        # Unmapped non-doc paths (incl. unmapped client/core-ts/ and cloud/ files) fail open to ALL_WORK_KEYS on push: main.
+        for p in ("scripts/unknown-helper.mjs", "client/core-ts/package.json", "cloud/package.json"):
+            unmapped = planner._input_changes([p])
+            self.assertEqual(set(unmapped), set(planner.ALL_WORK_KEYS), (p, unmapped))
+        # client/core-ts/src/** is mapped (never ignored) and enables host_portable_x64 + host_token.
+        self.assertEqual(set(planner._input_changes(["client/core-ts/src/a.ts"])), {"host_portable_x64", "host_token"})
+
+        # Pure docs and non-station subpaths not matched by MAIN_INPUTS remain no-ops on push: main.
+        self.assertEqual(
+            planner._input_changes([
+                "docs/development.md",
+                "pion/station-host/AGENTS.md",
+                "pion/app/packages/sfapp/src/x.pion",
+                "pion/ui/src/y.pion",
+                "web/src/z.ts",
+            ]),
+            {},
+        )
 
     def test_host_unit_test_only_skips_heavy_suites(self) -> None:
         res = planner.plan_paths(["pion/station-host/host_vault/src/vault_test.pion"])
@@ -474,6 +514,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             )
 
     def test_host_sessions_unit_test_triggers_host_unit_and_pipeline_gate_shard(self) -> None:
+        import os
         import subprocess
 
         # Editing only a host_sessions unit test must enable host_unit (not host_engines).
@@ -495,23 +536,22 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 cwd=REPO_ROOT,
                 input=f"{path}\n",
                 text=True,
+                env={**os.environ, "GITHUB_REF": "refs/pull/1/merge", "GITHUB_EVENT_NAME": "pull_request"},
             )
             self.assertIn("station_host_sessions=true", out.splitlines(), f"plan.sh missed {path}")
 
-        # On push to refs/heads/main, --main enables host_unit=true for any path; plan.sh must match.
-        import os
-
-        main_env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push"}
+        # Pipeline only repeats host_sessions tests on main workflow_dispatch, not main push.
         for path in ("station/native/launcher/src/main.rs", "scripts/check.sh"):
-            self.assertTrue(planner.plan_paths([path], main_mode=True)["host_unit"], f"expected main host_unit for {path}")
-            out = subprocess.check_output(
-                ["bash", "scripts/plan.sh"],
-                cwd=REPO_ROOT,
-                input=f"{path}\n",
-                text=True,
-                env=main_env,
-            )
-            self.assertIn("station_host_sessions=true", out.splitlines(), f"main push plan.sh missed {path}")
+            self.assertTrue(planner.plan_paths([path], force_all=True)["host_unit"], f"expected all host_unit for {path}")
+            for event, expected in (("push", "false"), ("workflow_dispatch", "true")):
+                out = subprocess.check_output(
+                    ["bash", "scripts/plan.sh"],
+                    cwd=REPO_ROOT,
+                    input=f"{path}\n",
+                    text=True,
+                    env={**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": event},
+                )
+                self.assertIn(f"station_host_sessions={expected}", out.splitlines(), f"main {event}: {path}")
 
         # pion-station-main.yml's station-host must gate on host_unit (never host_engines) and exclude host_sessions,
         # and pion-station-main.yml's station-host-sessions runs hub_rig and host_mesh/host_connects only: Linux
@@ -668,6 +708,276 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         # while companion station/src/** edits alongside a trigger path still enable host_engines.
         self.assertFalse(matches_workflow("station/src/sessions/hub.ts"))
         self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_engines"])
+
+
+def _station_api_jobs(*skipped: str) -> list[dict]:
+    jobs: list[dict] = []
+    # pion-main-unit always runs; main_unit and c_shims gate steps inside it.
+    pmu_steps = [
+        {"name": planner.PLAN_STEP, "conclusion": "success"},
+        {"name": planner.MAIN_UNIT_STEP, "conclusion": "skipped" if "main_unit" in skipped else "success"},
+        {"name": planner.C_SHIMS_LINUX_STEP, "conclusion": "skipped" if "c_shims" in skipped else "success"},
+    ]
+    jobs.append({"name": "pion-main-unit", "status": "completed", "conclusion": "success", "run_attempt": 1, "steps": pmu_steps})
+    # launcher-guards-and-harness
+    lgh_steps = [
+        {"name": planner.HARNESS_GATE_STEP, "conclusion": "skipped" if "test_harness" in skipped else "success"},
+        {"name": planner.HARNESS_RUN_STEP, "conclusion": "success"},
+    ]
+    jobs.append({"name": "launcher-guards-and-harness", "status": "completed", "conclusion": "success", "run_attempt": 1, "steps": lgh_steps})
+    # c-sys-shims-{macos,windows}
+    for name in ("c-sys-shims-macos", "c-sys-shims-windows"):
+        is_skip = "c_shims" in skipped
+        jobs.append({
+            "name": name, "status": "completed", "conclusion": "skipped" if is_skip else "success",
+            "run_attempt": 1, "steps": [] if is_skip else [{"name": "Run", "conclusion": "success"}],
+        })
+    # station-host-portable (dynamic matrix — real GitHub API skipped placeholder includes expression name)
+    x64_skip = "host_portable_x64" in skipped
+    arm_skip = "host_portable_arm64" in skipped
+    if x64_skip and arm_skip:
+        jobs.append({"name": "station-host-portable (${{ matrix.target }})", "status": "completed", "conclusion": "skipped", "run_attempt": 1, "steps": []})
+    else:
+        if not x64_skip:
+            jobs.append({"name": "station-host-portable (linux-x64)", "status": "completed", "conclusion": "success", "run_attempt": 1, "steps": [{"name": "Build", "conclusion": "success"}]})
+        if not arm_skip:
+            jobs.append({"name": "station-host-portable (linux-arm64)", "status": "completed", "conclusion": "success", "run_attempt": 1, "steps": [{"name": "Build", "conclusion": "success"}]})
+    # station-host-e2e (static matrix — real GitHub API skipped placeholder includes expression name)
+    if "host_e2e" in skipped:
+        jobs.append({"name": "station-host-e2e (${{ matrix.shard }})", "status": "completed", "conclusion": "skipped", "run_attempt": 1, "steps": []})
+    else:
+        for run_name in planner.GROUP_RUNS["host_e2e"]:
+            jobs.append({"name": run_name, "status": "completed", "conclusion": "success", "run_attempt": 1, "steps": [{"name": "Run", "conclusion": "success"}]})
+    # Remaining single-job groups
+    for g in ("host_unit", "host_upkeep", "host_token", "host_engines"):
+        is_skip = g in skipped
+        for run_name in planner.GROUP_RUNS[g]:
+            jobs.append({
+                "name": run_name, "status": "completed", "conclusion": "skipped" if is_skip else "success",
+                "run_attempt": 1, "steps": [] if is_skip else [{"name": "Run", "conclusion": "success"}],
+            })
+    return jobs
+
+
+class TestStationMainPushAndSchedule(unittest.TestCase):
+    def setUp(self) -> None:
+        self._old_git_env = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_")}
+        os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+        self.tmp = tempfile.mkdtemp(prefix="pion-station-main-plan-")
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
+        self.addCleanup(self._restore_git_env)
+        self.git("init", "-q")
+        self.git("config", "user.email", "test@example.com")
+        self.git("config", "user.name", "Test")
+        self.shas = [
+            self.commit("docs/a.md"),
+            self.commit("pion/station-host/host_vault/src/vault_test.pion"),
+            self.commit("pion/station-test-harness/packages/station_test_harness/src/main.pion"),
+        ]
+
+    def _restore_git_env(self) -> None:
+        for k in list(os.environ):
+            if k.startswith("GIT_"):
+                del os.environ[k]
+        os.environ.update(self._old_git_env)
+
+    def git(self, *args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=self.tmp).decode().strip()
+
+    def commit(self, path: str) -> str:
+        full = os.path.join(self.tmp, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "a", encoding="utf-8") as fh:
+            fh.write(f"# {path}\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", path)
+        return self.git("rev-parse", "HEAD")
+
+    def base(self, sha: str, **kw) -> dict:
+        r = {
+            "id": 50, "run_number": 50, "event": "push", "head_branch": "main",
+            "status": "completed", "conclusion": "success", "path": planner.WORKFLOW,
+            "head_sha": sha, "run_attempt": 1, "head_repository": {"full_name": "o/r"},
+        }
+        r.update(kw)
+        return r
+
+    def run_main(self, runs, jobs=None, attempt="1", sha=None, fail=None, pr_runs=None, pr_trees=None):
+        jobs = _station_api_jobs() if jobs is None else jobs
+        pr_runs = [] if pr_runs is None else pr_runs
+        pr_trees = {} if pr_trees is None else pr_trees
+
+        def gh(api, path, token, deadline):
+            if fail:
+                raise fail
+            if "/git/commits/" in path:
+                csha = path.rsplit("/", 1)[-1]
+                tsha = pr_trees.get(csha)
+                return {"tree": {"sha": tsha}} if tsha else {}
+            if "event=pull_request" in path:
+                return {"workflow_runs": pr_runs}
+            if "/jobs?" in path:
+                rid = int(path.split("/")[-2])
+                rows = jobs[rid] if isinstance(jobs, dict) else jobs
+                return {"total_count": len(rows), "jobs": rows}
+            return {"workflow_runs": runs}
+
+        env = {
+            "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t",
+            "GITHUB_RUN_ID": "100", "GITHUB_RUN_NUMBER": "100",
+            "GITHUB_SHA": sha or self.git("rev-parse", "HEAD"),
+        }
+        old_env, old_gh, old_cwd = dict(os.environ), planner._gh, os.getcwd()
+        logs: list[str] = []
+        try:
+            os.environ.update(env)
+            planner._gh = gh
+            os.chdir(self.tmp)
+            try:
+                res = planner.main_push(logs.append)
+            except Exception as e:
+                logs.append(repr(e))
+                res = {k: True for k in planner.ALL_BOOL_KEYS}
+        finally:
+            os.chdir(old_cwd)
+            planner._gh = old_gh
+            os.environ.clear()
+            os.environ.update(old_env)
+        return {k for k, v in res.items() if v}, logs
+
+    def test_planned_skip_matches_real_github_matrix_names(self) -> None:
+        skipped_jobs = _station_api_jobs("host_portable_x64", "host_portable_arm64", "host_e2e")
+        self.assertTrue(planner._planned_skip("host_portable_x64", skipped_jobs))
+        self.assertTrue(planner._planned_skip("host_portable_arm64", skipped_jobs))
+        self.assertTrue(planner._planned_skip("host_e2e", skipped_jobs))
+
+    def test_main_reuses_same_repo_pr_tree_evidence(self) -> None:
+        head_tree = self.git("rev-parse", "HEAD^{tree}")
+        pr_sha = "d" * 40
+        pr_run = self.base(pr_sha, id=90, run_number=90, event="pull_request", head_branch="feat/x")
+        # 1. All green same-repo PR at exact same tree skips everything.
+        got, logs = self.run_main([], jobs={90: _station_api_jobs()}, pr_runs=[pr_run], pr_trees={pr_sha: head_tree})
+        self.assertEqual(got, set(), logs)
+
+        # 2. Partial PR (test_harness ran & passed, others skipped with real API matrix names) + green main baseline at shas[1]:
+        # shas[1]->shas[2] only changed station-test-harness, which passed in PR 90 -> skips everything!
+        pr_partial = _station_api_jobs("c_shims", "main_unit", "host_unit", "host_upkeep", "host_portable_x64",
+                                       "host_portable_arm64", "host_e2e", "host_token", "host_engines")
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _station_api_jobs(), 90: pr_partial},
+            pr_runs=[pr_run],
+            pr_trees={pr_sha: head_tree},
+        )
+        self.assertEqual(got, set(), logs)
+
+        # 3. Failed job in PR at same tree forces that group to run.
+        pr_fail = _station_api_jobs()
+        for j in pr_fail:
+            if j["name"] == "station-host-token":
+                j["conclusion"] = "failure"
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _station_api_jobs(), 90: pr_fail},
+            pr_runs=[pr_run],
+            pr_trees={pr_sha: head_tree},
+        )
+        self.assertEqual(got, {"host_token"}, logs)
+
+        # 4. Fork PR is ignored and falls back to main baseline diff.
+        fork_pr = dict(pr_run, head_repository={"full_name": "fork/r"})
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _station_api_jobs(), 90: _station_api_jobs()},
+            pr_runs=[fork_pr],
+            pr_trees={pr_sha: head_tree},
+        )
+        self.assertEqual(got, {"test_harness"}, logs)
+
+    def test_main_baseline_diff_and_fail_open(self) -> None:
+        # shas[1] -> shas[2] touched only station-test-harness: only test_harness runs.
+        got, logs = self.run_main([self.base(self.shas[1])])
+        self.assertEqual(got, {"test_harness"}, logs)
+
+        # Fail-open on API error, repeat attempt, non-ancestor, or missing baseline.
+        all_keys = set(planner.ALL_BOOL_KEYS)
+        for label, kw in (
+            ("api fail", dict(runs=[self.base(self.shas[1])], fail=TimeoutError("timeout"))),
+            ("attempt 2", dict(runs=[self.base(self.shas[1])], attempt="2")),
+            ("baseline attempt 2", dict(runs=[self.base(self.shas[1], run_attempt=2)])),
+            ("no baseline", dict(runs=[])),
+            ("non-ancestor", dict(runs=[self.base("f" * 40)])),
+            ("sha mismatch", dict(runs=[self.base(self.shas[1])], sha="e" * 40)),
+        ):
+            got, logs = self.run_main(**kw)
+            self.assertEqual(got, all_keys, f"{label}: {logs}")
+
+    def test_schedule_lazy_skip_and_warm(self) -> None:
+        head = self.git("rev-parse", "HEAD")
+        now_epoch = 1800000000.0
+        fresh_ts = "2027-01-14T00:00:00Z"
+        stale_ts = "2027-01-01T00:00:00Z"
+
+        def run_sched(runs, jobs_by_id=None, sha=None, fail=None):
+            jobs_by_id = {} if jobs_by_id is None else jobs_by_id
+
+            def gh(api, path, token, deadline):
+                if fail:
+                    raise fail
+                if "/jobs?" in path:
+                    rid = int(path.split("/")[-2])
+                    rows = jobs_by_id[rid]
+                    return {"total_count": len(rows), "jobs": rows}
+                return {"workflow_runs": runs}
+
+            env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_RUN_ID": "200", "GITHUB_SHA": sha or head}
+            old_env, old_gh, old_cwd = dict(os.environ), planner._gh, os.getcwd()
+            logs: list[str] = []
+            try:
+                os.environ.update(env)
+                planner._gh = gh
+                os.chdir(self.tmp)
+                try:
+                    res = planner.schedule_plan(logs.append, now_epoch=now_epoch)
+                except Exception as e:
+                    logs.append(repr(e))
+                    res = {k: True for k in planner.ALL_BOOL_KEYS}
+            finally:
+                os.chdir(old_cwd)
+                planner._gh = old_gh
+                os.environ.clear()
+                os.environ.update(old_env)
+            return {k for k, v in res.items() if v}, logs
+
+        # Fresh full-pass push or schedule at HEAD -> skip all.
+        self.assertEqual(
+            run_sched([self.base(head, id=150, run_number=150, updated_at=fresh_ts)], {150: _station_api_jobs()})[0],
+            set(),
+        )
+        self.assertEqual(
+            run_sched([self.base(head, id=151, run_number=151, event="schedule", updated_at=fresh_ts)], {151: _station_api_jobs()})[0],
+            set(),
+        )
+        # Push at HEAD that skipped work groups does NOT count as full-pass -> runs all!
+        self.assertEqual(
+            run_sched([self.base(head, id=150, run_number=150, updated_at=fresh_ts)], {150: _station_api_jobs("host_e2e")})[0],
+            set(planner.ALL_BOOL_KEYS),
+        )
+        # Stale (> 5 days) or older SHA or failed or API error -> runs all!
+        self.assertEqual(
+            run_sched([self.base(head, id=150, run_number=150, updated_at=stale_ts)], {150: _station_api_jobs()})[0],
+            set(planner.ALL_BOOL_KEYS),
+        )
+        self.assertEqual(
+            run_sched([self.base(self.shas[0], id=150, run_number=150, updated_at=fresh_ts)], {150: _station_api_jobs()})[0],
+            set(planner.ALL_BOOL_KEYS),
+        )
+        self.assertEqual(
+            run_sched([self.base(head, id=150, run_number=150, conclusion="failure", updated_at=fresh_ts)], {150: _station_api_jobs()})[0],
+            set(planner.ALL_BOOL_KEYS),
+        )
+        self.assertEqual(run_sched([], fail=TimeoutError("api down"))[0], set(planner.ALL_BOOL_KEYS))
 
 
 if __name__ == "__main__":

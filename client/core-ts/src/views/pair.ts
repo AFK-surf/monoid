@@ -369,7 +369,7 @@ export type Admit = { lock: string; role: string; email: string; again: boolean;
 const LATER_LOCK_PLACEHOLDER = "0".repeat(64);
 function admitOf(inner: Inner, ws: string, account: string, c: { sub: string; email: string }, hello: J, peer: string, later = false): Admit | null {
   if (c.sub === account || (!later && c.email === "")) return null;
-  const f = stateWithOwn(inner, ws, account, inner.adb.personal().entriesWithPending(account));
+  const f = stateWithOwn(inner, ws, account, inner.adb.personal().entries(account));
   const role = f.members.get(account)?.role;
   if (role !== "owner" && role !== "admin") return null;
   // Never silently replace a member already bound to a personal lock or already holding an app device on the roster.
@@ -1113,8 +1113,6 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
     }
     const done: string[] = [];
     const failed: { ws: string; error: string; code: string }[] = [];
-    // (its entry pending in a lock, no station of it up: the first such row, which the answer carries)
-    let pending: unknown = null;
     const chains: Record<string, Entry[]> = {};
     let boxPriv: Uint8Array | null = null;
     const handed: HandedVault[] = [];
@@ -1150,7 +1148,6 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
         const added = yield* Effect.result(withBound(inner, sub, Effect.tap(add, () => putOnBound(inner, sub, { id: a.device, label: a.label, signKey: a.signKey }))));
         if (added._tag === "Success") chains[sub] = added.success;
         else failed.push({ ws: personOf(sub), error: added.failure.message, code: added.failure.code });
-        pending ??= inner.adb.personal().pendingShown(sub).find(({ item }) => item.state === "waiting" && item.entry.kind === "device" && get(item.entry.body, "key") === key)?.row ?? null;
       }
       const joinedSubs = Object.keys(chains);
       done.push(...joinedSubs.map(personOf));
@@ -1181,7 +1178,6 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
         // (a newcomer let in where the chain moved: their ask off the list, as below)
         if (requestedHere(inner, p.ws, a.device)) letIn(inner, p.ws, p.account, a.device);
       } else failed.push({ ws: p.ws, error: said.failure.message, code: said.failure.code });
-      if (pending === null && said._tag === "Success" && isObject(said.success) && isObject(said.success.pending)) pending = said.success.pending;
     }
     // (and, moved nowhere, a web page of this person's own where the chain binds them to the lock of theirs pinned here:
     // that lock's `web` too, which lets it into every workspace that binds them at once, views/lock.ts `boundHere`)
@@ -1195,7 +1191,6 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
         if (put._tag === "Success") done.push(p.ws);
         else failed.push({ ws: p.ws, error: put.failure.message, code: put.failure.code });
       }
-      if (put._tag === "Success" && put.success !== null) pending ??= put.success.pending;
       const within = asked(inner);
       for (const p of moved) yield* within.wait(Effect.ignore(read(inner, p.ws), { log: "Unhandled", message: "pairing workspace read" }));
     // (a newcomer let in by their people's logs: their ask off the list too, as below)
@@ -1218,7 +1213,6 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
         // (a newcomer let in: their ask to be let in off the list its owners and admins see, views/lock-newcomers.ts)
         if (requestedHere(inner, p.ws, a.device)) letIn(inner, p.ws, p.account, a.device);
       } else failed.push({ ws: p.ws, error: signed.failure.message, code: signed.failure.code });
-      if (pending === null && signed._tag === "Success" && isObject(signed.success) && isObject(signed.success.pending)) pending = signed.success.pending;
       yield* within.wait(Effect.ignore(read(inner, p.ws), { log: "Unhandled", message: "pairing workspace read" }));
     }
     if (signedWs.length > 0 && a.kind === "app" && a.signKey !== null && a.boxCerts) {
@@ -1232,7 +1226,7 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
       }
     }
     boxPriv?.fill(0);
-    return { t: "approved", workspaces: done, failed, ...(a.personal ? { chains } : {}), ...(handed.length > 0 ? { vaults: handed } : {}), ...(pending !== null ? { pending } : {}) };
+    return { t: "approved", workspaces: done, failed, ...(a.personal ? { chains } : {}), ...(handed.length > 0 ? { vaults: handed } : {}) };
   });
 }
 
@@ -2529,7 +2523,7 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
         changed(inner, y);
       }
     };
-    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, y.later, y.adoptRoot?.ws));
+    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, y.later, y.adoptRoot?.ws, y.elsewhere));
     const tryAll = (ms: Met[]) =>
       Effect.gen(function* () {
         const tried: (readonly [Met, Effect.Success<ReturnType<typeof attempt>>])[] = [];
@@ -2805,7 +2799,7 @@ function ended(answer: unknown): CoreError {
 /// person did not get through its prompt, the code still good there (`retry`): why, to say.
 /// `later`: what this device says of itself only to one that proved it knows the code, with the confirmation
 /// (`personalBegin`'s `elsewhere`).
-export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUntil = Infinity, onAsking?: () => void, later?: J, adoptWs?: string): Effect.Effect<{ approved: J } | { left: number; retryError?: string }, CoreError> {
+export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUntil = Infinity, onAsking?: () => void, later?: J, adoptWs?: string, elsewhereSub?: string): Effect.Effect<{ approved: J } | { left: number; retryError?: string }, CoreError> {
   return Effect.gen(function* () {
     const p = pakeStart(code, pairSession(base, m.id, m.workspaces), (b) => inner.host.randomBytes(b));
     // (a fresh nonce each try: a confirmation of an earlier one never checks)
@@ -2846,7 +2840,7 @@ export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUn
       const roots = m.first === undefined ? rootsSaid(r.roots) : null;
       if (roots !== null) {
         const personal = inner.adb.personal();
-        for (const [sub, root] of Object.entries(roots)) if (m.workspaces.includes(personOf(sub)) && (yield* personal.noteJoinRoot(sub, root, m.id))) m.rootsKept = true;
+        for (const [sub, root] of Object.entries(roots)) if (m.workspaces.includes(personOf(sub)) && (yield* personal.noteJoinRoot(sub, root, m.id, elsewhereSub === sub))) m.rootsKept = true;
       }
       yield* m.d.send({ t: "confirm", mac: hex(mine), waitAsk: true, ...(m.v2 === true ? { v: PAIR_WIRE_V2 } : {}), ...(later !== undefined ? { later } : {}) });
       if (roots !== null) m.roots = roots;

@@ -40,13 +40,13 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS lock_entries (workspace TEXT NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (workspace, seq));
       CREATE TABLE IF NOT EXISTS devices (workspace TEXT NOT NULL, sub TEXT NOT NULL, device TEXT NOT NULL, base TEXT, kind TEXT, label TEXT, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (workspace, sub, device));
-      CREATE TABLE IF NOT EXISTS lock_aside (workspace TEXT NOT NULL, hash TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (workspace, hash));
       CREATE TABLE IF NOT EXISTS lock_turned_off (workspace TEXT NOT NULL, genesis TEXT NOT NULL, seq INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (workspace, genesis, seq));
       CREATE TABLE IF NOT EXISTS lock_requests (workspace TEXT NOT NULL, base TEXT NOT NULL, sub TEXT NOT NULL, request TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (workspace, base));
       CREATE INDEX IF NOT EXISTS users_by_email ON users (lower(email));
       CREATE TABLE IF NOT EXISTS apple_identities (apple_sub TEXT PRIMARY KEY, user_sub TEXT NOT NULL, email TEXT NOT NULL, refresh_token TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS apple_identities_by_user ON apple_identities (user_sub);
       CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key TEXT NOT NULL, body TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS outbox_retry ON outbox (next_at) WHERE tries > 0;
       CREATE TABLE IF NOT EXISTS live (kind TEXT NOT NULL, key TEXT NOT NULL, gen INTEGER NOT NULL, PRIMARY KEY (kind, key));
       CREATE TABLE IF NOT EXISTS hits (hour INTEGER NOT NULL, family TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (hour, family));
       CREATE TABLE IF NOT EXISTS operators (sub TEXT PRIMARY KEY, email TEXT NOT NULL, seen_at INTEGER NOT NULL);
@@ -62,7 +62,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // nor own_picture (the picture the account put up for itself: setOwnPicture) before it could; the table in
   // production gains them here.
   const columns = new Set(db.rows("PRAGMA table_info(users)").map((r) => r.name as string));
-  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER"]) {
+  // (and its email lowered as JavaScript lowers it, which SQLite's lower() does not past ASCII: emailLowers)
+  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT"]) {
     if (!columns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE users ADD COLUMN ${column}`);
   }
   // Nor its referral code (made as it is first asked for), when it first enrolled a whole station, whether the admin
@@ -75,6 +76,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     CREATE INDEX IF NOT EXISTS referrals_by_inviter ON referrals (inviter_sub, activated_at);
     CREATE UNIQUE INDEX IF NOT EXISTS referrals_by_station ON referrals (activated_station) WHERE activated_station IS NOT NULL;
   `);
+  db.run("DROP TABLE IF EXISTS lock_aside");
   // Nor had feedback where it was fixed (the changelog's version and parts, changelog.ts) and when its station was
   // told, before the changelog.
   const reported = new Set(db.rows("PRAGMA table_info(feedback)").map((r) => r.name as string));
@@ -112,7 +114,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   }
   // Nor had workspaces limits of their own (people, stations; both or neither), before the admin could make one for
   // a company. max_stations is its full station cap (its rigs keep the shared one).
-  for (const column of ["max_members INTEGER", "max_stations INTEGER", "lock_strict INTEGER", "hub_enabled INTEGER"]) {
+  for (const column of ["max_members INTEGER", "max_stations INTEGER", "hub_enabled INTEGER"]) {
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
   db.ctx.storage.sql.exec(`
@@ -164,6 +166,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   for (const table of ["station_members", "enrollments"]) {
     if (!db.rows(`PRAGMA table_info(${table})`).some((r) => r.name === "rig")) db.run(`ALTER TABLE ${table} ADD COLUMN rig INTEGER`);
   }
+  // The first whole membership is the station's home. The index breaks enrollment ties by rowid.
+  db.run("CREATE INDEX IF NOT EXISTS station_members_whole_by_station ON station_members (station, enrolled_at) WHERE rig IS NULL");
   migrateReferralHistory(db);
   // The cloud's list of relays (relay-registry.ts), and the tokens made for relays to put themselves on it. (What a
   // deploy's config said before was taken as the list once, 2026-11-17: the `relays-listed` migration.)
@@ -171,6 +175,82 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   if (!db.rows("PRAGMA table_info(relays)").some((r) => r.name === "quarantined_at")) db.run("ALTER TABLE relays ADD COLUMN quarantined_at INTEGER");
   if (!db.rows("PRAGMA table_info(relays)").some((r) => r.name === "move_to")) db.run("ALTER TABLE relays ADD COLUMN move_to TEXT");
   db.ctx.storage.sql.exec(MESH_RELAY_TABLES);
+  // The console's lists in their order, and a user's code by who redeemed it (directory/admin-pages.ts).
+  db.ctx.storage.sql.exec(`
+    CREATE INDEX IF NOT EXISTS users_by_created ON users (created_at DESC, sub);
+    CREATE INDEX IF NOT EXISTS users_by_seen ON users (last_seen DESC, created_at DESC, sub);
+    CREATE INDEX IF NOT EXISTS users_unseen_by_created ON users (created_at DESC, sub) WHERE last_seen IS NULL OR last_seen <= 0;
+    CREATE INDEX IF NOT EXISTS workspaces_by_created ON workspaces (created_at DESC, id);
+    CREATE INDEX IF NOT EXISTS pending_by_added ON pending (added_at DESC);
+    CREATE INDEX IF NOT EXISTS invite_codes_by_created ON invite_codes (created_at DESC, code);
+    CREATE INDEX IF NOT EXISTS invite_codes_by_user ON invite_codes (used_by) WHERE used_by IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS users_by_email_lower ON users (email_lower);
+    CREATE INDEX IF NOT EXISTS users_email_lower_null ON users (sub) WHERE email_lower IS NULL;
+    -- (an email changed without its lowered one, by code from before it, run again: it is lowered again as next read)
+    CREATE TRIGGER IF NOT EXISTS users_email_lower_stale AFTER UPDATE OF email ON users
+      WHEN NEW.email IS NOT OLD.email AND OLD.email_lower IS NOT NULL AND NEW.email_lower IS OLD.email_lower
+      BEGIN UPDATE users SET email_lower = NULL WHERE sub = NEW.sub; END;
+    -- (the versions machines run, each sought once: admin-pages.ts #versions; and the invitations by when they end)
+    CREATE INDEX IF NOT EXISTS stations_by_version ON stations (version, id) WHERE version IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS invitations_by_expires ON invitations (expires_at);
+  `);
+  // When a workspace's machine (a whole station or a rig) was last seen, kept on the workspace so its list by activity
+  // is read along an index (admin-pages.ts workspacesByActive): NULL not known (worked out as next read:
+  // workspaceLatestSeen), 0 none seen, else the latest. A machine seen later raises it in place; anything that may lower
+  // it (a machine gone, seen earlier than before, moved between workspaces or kinds) makes it not known.
+  if (!db.rows("PRAGMA table_info(workspaces)").some((r) => r.name === "latest_seen")) db.run("ALTER TABLE workspaces ADD COLUMN latest_seen INTEGER");
+  const machinesOf = (station: string) => `SELECT workspace FROM station_members WHERE station = ${station} AND (rig IS NULL OR rig = 1)`;
+  const raise = `UPDATE workspaces SET latest_seen = NEW.last_seen WHERE latest_seen IS NOT NULL AND latest_seen < NEW.last_seen AND id IN (${machinesOf("NEW.id")});`;
+  const unknown = `UPDATE workspaces SET latest_seen = NULL WHERE latest_seen = OLD.last_seen AND id IN (${machinesOf("OLD.id")});`;
+  db.ctx.storage.sql.exec(`
+    CREATE INDEX IF NOT EXISTS workspaces_by_active ON workspaces (latest_seen DESC, created_at DESC, id) WHERE latest_seen > 0;
+    CREATE INDEX IF NOT EXISTS workspaces_unseen_by_created ON workspaces (created_at DESC, id) WHERE latest_seen = 0;
+    CREATE INDEX IF NOT EXISTS workspaces_latest_seen_null ON workspaces (id) WHERE latest_seen IS NULL;
+    -- (made again at each start, so a trigger's condition is always this code's)
+    DROP TRIGGER IF EXISTS stations_seen_insert;
+    DROP TRIGGER IF EXISTS stations_seen_later;
+    DROP TRIGGER IF EXISTS stations_seen_earlier;
+    DROP TRIGGER IF EXISTS stations_seen_delete;
+    DROP TRIGGER IF EXISTS station_members_seen_insert;
+    DROP TRIGGER IF EXISTS station_members_seen_update;
+    DROP TRIGGER IF EXISTS station_members_seen_delete;
+    CREATE TRIGGER stations_seen_insert AFTER INSERT ON stations WHEN NEW.last_seen > 0 BEGIN ${raise} END;
+    CREATE TRIGGER stations_seen_later AFTER UPDATE OF last_seen ON stations
+      WHEN NEW.last_seen > 0 AND (OLD.last_seen IS NULL OR NEW.last_seen >= OLD.last_seen) BEGIN ${raise} END;
+    CREATE TRIGGER stations_seen_earlier AFTER UPDATE OF last_seen ON stations
+      WHEN OLD.last_seen > 0 AND (NEW.last_seen IS NULL OR NEW.last_seen < OLD.last_seen) BEGIN ${unknown} END;
+    CREATE TRIGGER stations_seen_delete AFTER DELETE ON stations WHEN OLD.last_seen > 0 BEGIN ${unknown} END;
+    CREATE TRIGGER station_members_seen_insert AFTER INSERT ON station_members
+      BEGIN UPDATE workspaces SET latest_seen = NULL WHERE id = NEW.workspace; END;
+    CREATE TRIGGER station_members_seen_update AFTER UPDATE OF workspace, station, rig ON station_members
+      BEGIN UPDATE workspaces SET latest_seen = NULL WHERE id IN (OLD.workspace, NEW.workspace); END;
+    CREATE TRIGGER station_members_seen_delete AFTER DELETE ON station_members
+      BEGIN UPDATE workspaces SET latest_seen = NULL WHERE id = OLD.workspace; END;
+  `);
+  emailLowers(db);
+  workspaceLatestSeen(db);
+}
+
+/**
+ * Each workspace's `latest_seen` worked out where it is not known (schema above): new workspaces, those whose machines
+ * changed, all of them as the column is added. Read of those alone (their own index), nothing once done: run as the
+ * Directory starts, and before the console reads its workspaces by it.
+ */
+export function workspaceLatestSeen(db: DirectoryDb): void {
+  db.run(`UPDATE workspaces INDEXED BY workspaces_latest_seen_null SET latest_seen = COALESCE((SELECT MAX(CASE WHEN s.last_seen > 0 THEN s.last_seen END)
+    FROM station_members sm JOIN stations s ON s.id = sm.station WHERE sm.workspace = workspaces.id AND (sm.rig IS NULL OR sm.rig = 1)), 0)
+    WHERE latest_seen IS NULL`);
+}
+
+/**
+ * Each account's email lowered as JavaScript lowers it (admin.ts `isAdmin`), where it is not yet: accounts from before
+ * the column, or put in another way (a move's import, a test's rows). Read of those alone (their own index), as cheap
+ * as nothing once done: run as the Directory starts, and before the console finds ADMIN_EMAIL's accounts by it.
+ */
+export function emailLowers(db: DirectoryDb): void {
+  for (const r of db.rows("SELECT sub, email FROM users INDEXED BY users_email_lower_null WHERE email_lower IS NULL")) {
+    db.run("UPDATE users SET email_lower = ? WHERE sub = ?", String(r.email).toLowerCase(), r.sub);
+  }
 }
 
 /**

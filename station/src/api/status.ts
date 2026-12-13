@@ -24,6 +24,9 @@
 //   PUT    /v1/bootstrap            apply one-shot local bootstrap (acceptAutoChats + default runtimes) by revision
 //
 // `curl --unix-socket "$STILLFAIL_DATA/run/status.sock" http://station/v1/status` reads it.
+import type { Duplex } from "node:stream";
+import { servePoolBrowser } from "../browser/pool-browser-stream.ts";
+import { POOL_BROWSER_UPGRADE, poolBrowserUpgrade } from "../browser/pool-browser-wire.ts";
 import { chmod, mkdir, rename, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -149,7 +152,7 @@ export function routeOf(method: string | undefined, url: string | undefined): St
 }
 
 /// A pool sign-in's request: which, and of which id (none: a new one).
-export type PoolLoginAsk = { kind: "start" } | { kind: "get" | "code" | "cancel"; id: string };
+export type PoolLoginAsk = { kind: "start" } | { kind: "get" | "code" | "cancel" | "browser" | "stream"; id: string };
 export function poolLoginOf(method: string | undefined, pathname: string): PoolLoginAsk | null {
   if (pathname === "/v1/pool/logins") return method === "POST" ? { kind: "start" } : null;
   if (!pathname.startsWith("/v1/pool/logins/")) return null;
@@ -164,6 +167,10 @@ export function poolLoginOf(method: string | undefined, pathname: string): PoolL
   if (parts.length === 1 && method === "GET") return { kind: "get", id };
   if (parts.length === 1 && method === "DELETE") return { kind: "cancel", id };
   if (parts.length === 2 && parts[1] === "code" && method === "POST") return { kind: "code", id };
+  if (parts[1] === "browser") {
+    if (parts.length === 2 && method === "POST") return { kind: "browser", id };
+    if (parts.length === 3 && parts[2] === "stream" && method === "GET") return { kind: "stream", id };
+  }
   return null;
 }
 
@@ -244,6 +251,11 @@ async function answerPoolLogin(req: IncomingMessage, res: ServerResponse, pool: 
   }
   try {
     if (ask.kind === "start") return answerJson(res, 200, await logins.start(parsePoolLoginStart(body), gen));
+    if (ask.kind === "browser") {
+      const browser = await logins.openBrowser(ask.id, gen);
+      return answerJson(res, 200, { ok: true, id: ask.id, browser_open: true, ...browser.tabs() });
+    }
+    if (ask.kind === "stream") return answerJson(res, 400, { error: "a pool browser stream needs an HTTP upgrade" });
     if (ask.kind === "get") return answerJson(res, 200, await logins.get(ask.id));
     if (ask.kind === "code") {
       const { code, seq } = parsePoolLoginCode(body);
@@ -283,6 +295,33 @@ async function answerBootstrap(route: "bootstrapGet" | "bootstrapPut", req: Inco
     if (e instanceof BootstrapError) return answerJson(res, e.status, { error: e.message });
     log.warn("status", "the bootstrap state was not read", { error: (e as Error).message });
     return answerJson(res, 500, { error: "the bootstrap state was not read" });
+  }
+}
+
+function rejectUpgrade(socket: Duplex, status: number, words: string, body: unknown) {
+  const text = JSON.stringify(body);
+  socket.end(`HTTP/1.1 ${status} ${words}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(text)}\r\n\r\n${text}`);
+}
+
+function upgradePoolBrowser(req: IncomingMessage, socket: Duplex, head: Buffer, pool: () => PoolSide | null) {
+  const ask = poolLoginOf(req.method, new URL(req.url ?? "/", "http://station").pathname);
+  if (ask?.kind !== "stream") return rejectUpgrade(socket, 404, "Not Found", { error: "not found" });
+  const logins = pool()?.logins;
+  if (!logins) return rejectUpgrade(socket, 503, "Service Unavailable", { error: "the station is starting; ask again" });
+  if (!logins.isPool()) return rejectUpgrade(socket, 409, "Conflict", { error: POOL_NOT_POOL });
+  if (req.httpVersion !== "1.1" || !poolBrowserUpgrade(req.headers.connection, req.headers.upgrade)) {
+    return rejectUpgrade(socket, 400, "Bad Request", { error: "a pool browser stream needs an HTTP upgrade" });
+  }
+  const gen = logins.leftGen();
+  try {
+    const browser = logins.browserForStream(ask.id, gen);
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${POOL_BROWSER_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`);
+    void servePoolBrowser(socket, head, browser, () => {
+      try { return logins.browserForStream(ask.id, gen) === browser; } catch { return false; }
+    }).catch(() => socket.destroy());
+  } catch (e) {
+    if (e instanceof PoolLoginRefused) return rejectUpgrade(socket, e.status, "Conflict", e.body());
+    rejectUpgrade(socket, 500, "Internal Server Error", { error: "the pool login request failed" });
   }
 }
 
@@ -347,6 +386,13 @@ export function statusServer(
     watchers.add(res);
     res.on("close", () => void watchers.delete(res));
   });
+  const upgraded = new Set<Duplex>();
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => socket.destroy());
+    upgraded.add(socket);
+    socket.once("close", () => upgraded.delete(socket));
+    try { upgradePoolBrowser(req, socket, head, pool); } catch { socket.destroy(); }
+  });
   return {
     server,
     close: () => {
@@ -354,6 +400,7 @@ export function statusServer(
       pending?.();
       for (const res of watchers) res.end();
       watchers.clear();
+      for (const socket of upgraded) socket.destroy();
       server.close();
     },
   };

@@ -54,8 +54,6 @@ struct PairAsking {
   // its approval said on its line (`settled`): approved since from what was kept of the code proved on it
   mut on_settled : (base_codec::Json) -> Unit
   mut on_end : () -> Unit
-  // what of its entries waits on stations, as the first signing that says so said it (`approve`'s `pending`)
-  mut pending : Option[base_codec::Json]
   // asked into the person's own lock too (`personal`), and the chains it was put on, by account (`approve`'s `chains`)
   mut personal : Option[PairAskPersonal]
   // asked to confirm a workspace's root (`adoptRoot`): the workspace, the genesis and whose it asks for (`reqSub`)
@@ -710,7 +708,6 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     on_away: fn() -> Unit { () },
     on_settled: fn(_ : base_codec::Json) -> Unit { () },
     on_end: fn() -> Unit { () },
-    pending: None,
     personal: match asked_personal { Some((p, _)) => Some(p); None => None },
     chains: [],
     adopt_root: match adopt { Some((w, g)) => Some((w, g, "")); None => None },
@@ -1169,13 +1166,8 @@ fn ClientCore::pair_approve_k(
   let sign_device = fn() -> Unit {
     self.lock_append_k(fence, "device", device_body, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match r {
-        Ok(said) => {
+        Ok(_) => {
           done.push(p.ws)
-          // (its entry waiting on stations none of which took it: the first such row, which the answer carries)
-          match base_codec::json_get(said, "pending") {
-            Some(row) => if a.pending.is_none() { a.pending = Some(row) }
-            None => ()
-          }
         }
         Err(e) => failed.push((p.ws, e))
       }
@@ -1210,13 +1202,12 @@ fn pair_pending_of(email : String) -> Option[String] {
 /// letting this device approve them, the name held for their email and this device's own role there. One the lock has
 /// heard of since is not signed over; a name held for them taken out meanwhile is left taken out.
 fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking, sub : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  let init_st = match self.held_lock_state(fence.ws) {
+  match self.held_lock_state(fence.ws) {
     Some(st) => {
       if st.members.contains(sub) {
         k(Ok(()))
         return
       }
-      st
     }
     None => {
       k(Err(lock_err("lock_none", "the workspace has no lock")))
@@ -1225,32 +1216,12 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
   }
   let email = a.email
   let name = pair_pending_of(email)
-  let init_chain_pending = match name {
-    Some(n) => init_st.members.contains(n)
-    None => false
-  }
-  let init_added : Option[(String, String)] = if init_chain_pending {
-    None
-  } else {
-    match name {
-      Some(n) => match self.find_waiting_added_pending(fence.ws, n) {
-        Ok(found) => found
-        Err(msg) => {
-          k(Err(lock_err("storage", msg)))
-          return
-        }
-      }
-      None => None
-    }
-  }
   let changed = protocol::CoreError::{ code: "lock_refused", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", email)]) }
   // (the name taken out after it, where the role it held was given: as the body signed last said)
   let gave : Array[Option[String]] = [None]
-  let used_added_id : Array[Option[String]] = [None]
   let already_in = [false]
   self.lock_append_k(fence, "member", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
     gave[0] = None
-    used_added_id[0] = None
     already_in[0] = false
     if now_st.members.contains(sub) {
       already_in[0] = true
@@ -1268,53 +1239,19 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
       Some(n) => now_st.members.get(n)
       None => None
     }
-    let now_added : Option[(String, String)] = if pending.is_some() {
-      None
-    } else {
-      match name {
-        Some(n) => match self.find_waiting_added_pending(fence.ws, n) {
-          Ok(found) => found
-          Err(msg) => return Err(lock_err("storage", msg))
-        }
-        None => None
-      }
-    }
-    match init_added {
-      Some((id0, r0)) => match (pending, now_added) {
-        (Some(m), _) => if m.role != r0 { return Err(changed) }
-        (None, Some((id1, r1))) => if id1 != id0 || r1 != r0 { return Err(changed) }
-        (None, None) => return Err(changed)
-      }
-      None => if !init_chain_pending && now_added.is_some() {
-        return Err(changed)
-      }
-    }
-    let added_role = match now_added {
-      Some((_, r)) => Some(r)
-      None => None
-    }
     let role = match pending {
       Some(m) => m.role
-      None => added_role.unwrap_or("member")
+      None => "member"
     }
-    let gives = (pending.is_some() || added_role.is_some()) && (role != "owner" || self.signer_role_in(now_st, fence.sub) == Some("owner"))
-    if gives && pending.is_some() {
+    let gives = pending.is_some() && (role != "owner" || self.signer_role_in(now_st, fence.sub) == Some("owner"))
+    if gives {
       gave[0] = name
-    } else if gives {
-      used_added_id[0] = match now_added {
-        Some((aid, _)) => Some(aid)
-        None => None
-      }
     }
     Ok(member_body(sub, email, if gives { role } else { "member" }))
   }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match r {
       Err(e) => if already_in[0] { k(Ok(())) } else { k(Err(e)) }
       Ok(_) => {
-        match used_added_id[0] {
-          Some(aid) => self.drop_lock_pending_by_id(fence.ws, aid)
-          None => ()
-        }
         match gave[0] {
           Some(n) => {
             // (taken out meanwhile: said by this body alone, never by an answer's code)

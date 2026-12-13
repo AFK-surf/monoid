@@ -5,7 +5,7 @@
 // reads them as one (read/tail.ts ChainTail).
 import { access, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { agyCacheOver, coldAfresh, coldWorth, stationAfresh, thresholdFor } from "../../../client/core-ts/src/cache-policy.ts";
+import { agyCacheOver, coldAfresh, coldWorth, stationAfresh, thresholdFor } from "../../../shared/cache-policy.ts";
 import { LONG_CHAT, afresh, cleared, longChat, resumeLost, threadAddress } from "../agents/instructions.ts";
 import type { Profile } from "../agents/runtime.ts";
 import { cloneFile } from "../ops/clone.ts";

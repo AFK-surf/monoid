@@ -31,7 +31,7 @@ pub fn Mesh::wake(
   self.note_woke()
   let gen = self.woke.gen
   if checks {
-    let lks = self.links.keys()
+    let lks = if target.length() > 0 { self.address_keys(target) } else { self.links.keys() }
     for i in 0..<lks.length() {
       match self.links.get(lks[i]) {
         Some(opening) =>
@@ -62,11 +62,13 @@ pub fn Mesh::wake(
   }
   self.woke.told = gen
   let lks = self.links.keys()
+  // Count every connection, but snapshot the addressed keys before callbacks can change them.
+  let targets = if target.length() > 0 { self.address_keys(target) } else { lks }
   // (what each peer was narrowed to taken back: the connections are suspected)
   if target.length() > 0 {
     self.relax_station(target_peer)
-    for i in 0..<lks.length() {
-      match self.links.get(lks[i]) {
+    for i in 0..<targets.length() {
+      match self.links.get(targets[i]) {
         Some(opening) => if matches(opening.place) { self.wake_steer(opening.place) }
         None => ()
       }
@@ -99,8 +101,8 @@ pub fn Mesh::wake(
   let reconnect = network || retry || away_ms >= 600000L || (self.stuck && open == 0)
   self.tell_network_change(why, reconnect=reconnect)
   if target.length() > 0 {
-    for i in 0..<lks.length() {
-      match self.links.get(lks[i]) {
+    for i in 0..<targets.length() {
+      match self.links.get(targets[i]) {
         Some(opening) => if matches(opening.place) {
           match self.ways_of.get(opening.place.map_key()) {
             Some(ws) => {
@@ -131,8 +133,8 @@ pub fn Mesh::wake(
   self.relay_timeouts.clear()
   let head_start = if !network && !retry && away_ms < 600000L { wake_probe_head_start_ms } else { 0 }
   let mut raced = 0
-  for i in 0..<lks.length() {
-    match self.links.get(lks[i]) {
+  for i in 0..<targets.length() {
+    match self.links.get(targets[i]) {
       Some(opening) =>
       if matches(opening.place) {
         match opening.result {

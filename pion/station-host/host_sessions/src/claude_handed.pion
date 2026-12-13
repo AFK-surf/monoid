@@ -62,6 +62,7 @@ pub enum ClaudeLogin {
 // A local login as the wait pool last read it: what it gave, until when it stands (`HANDED_MARGIN_MS` before its
 // token runs out; a minute for one handed as kept or refused), under which logical login generation.
 struct HandedLogin {
+  expires : Int64
   token : Option[String]
   renews : Bool
   refused : String
@@ -219,9 +220,9 @@ fn Borrowing::claude_read(self : Borrowing, profile : String, generation : Int64
       } else {
         now + HANDED_FALLBACK_MS
       }
-      HandedLogin::{ token: h.token, renews: h.renews, refused: "", until, generation }
+      HandedLogin::{ expires: h.expires_at, token: h.token, renews: h.renews, refused: "", until, generation }
     }
-    Err(e) => HandedLogin::{ token: None, renews: false, refused: e, until: now + HANDED_FALLBACK_MS, generation }
+    Err(e) => HandedLogin::{ expires: 0L, token: None, renews: false, refused: e, until: now + HANDED_FALLBACK_MS, generation }
   }
   self.logins.set(profile, l)
   true
@@ -318,7 +319,7 @@ fn wait_login_start_with(owner : TurnOwner, st : LoginStart, set_running : () ->
 // The opening run a session waiting for its login holds its place with.
 fn held_run(profile : String, turn : String, tried : Array[String], prompt : String) -> Result[Running,String] {
   let held : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
-  Ok(Running::{progress_post:false,progress_seq:0L,pending:None,tried:tried,profile:profile,prompt:prompt,steerable:false,stop:host_runtime::CancelToken::new(),turn:turn,input:held,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true})
+  Ok(Running::{progress_post:false,progress_seq:0L,pending:None,tried:tried,profile:profile,prompt:prompt,steerable:false,stop:host_runtime::CancelToken::new(),turn:turn,input:held,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true, direct_ack: 0})
 }
 
 // What asked for a process on `profile` kept (`p`, of session `key`) while its login is read, its session's place held

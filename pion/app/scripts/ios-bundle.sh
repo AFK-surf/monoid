@@ -2,7 +2,7 @@
 # current directory's out/core and $HERMES_SLICE: the core's bytecode, Hermes's framework (neither for the Pion core's
 # app, STILLFAIL_CORE=pion), its words (ios/*.lproj, and its share extension's ios/share/*.lproj), the
 # product's identity (MBUI_IOS_PRODUCT: monoid's names and cloud; iOS has no macOS LSEnvironment, so the app reads the
-# signed MBUIEnvironment before the core starts) and PostHog's key (STILLFAIL_POSTHOG).
+# signed MBUIEnvironment before the core starts).
 IOS_BUNDLE_D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_bundle() {
   # (the Pion core's app, STILLFAIL_CORE=pion: neither)
@@ -31,13 +31,6 @@ app_bundle() {
       ;;
     *) echo 'ios.sh: MBUI_IOS_PRODUCT must be stillfail or monoid' >&2; return 1 ;;
   esac
-  if [ -n "${STILLFAIL_POSTHOG:-}" ]; then
-    host=$(plutil -extract host raw -o - "$STILLFAIL_POSTHOG") && key=$(plutil -extract key raw -o - "$STILLFAIL_POSTHOG") \
-      && [ -n "$key" ] || { echo "ios.sh: no PostHog key in $STILLFAIL_POSTHOG" >&2; return 1; }
-    plutil -replace StillfailPosthogHost -string "$host" $APPDIR/Info.plist
-    plutil -replace StillfailPosthogKey -string "$key" $APPDIR/Info.plist
-    echo "PostHog's key: in the Info.plist (crash reports go)"
-  fi
   if [ "${STILLFAIL_CORE:-dual}" = pion ]; then
     echo "the core: the Pion core, linked in (no core.hbc, no hermes.framework)"
   else

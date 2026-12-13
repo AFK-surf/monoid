@@ -394,7 +394,7 @@ test("the_logs_are_counted_a_part_of_a_station_at_a_time_with_what_is_written_be
   assert.ok(steps > 6);
   assert.deepEqual(kept(), sums());
   assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'pc_log_count_%'"), [], "its triggers let go of once whole");
-  assert.deepEqual(sql.all("SELECT tbl FROM log_bytes_done WHERE station = '' ORDER BY tbl").map((r) => r[0]), ["entry", "transcript"]);
+  assert.deepEqual(sql.all("SELECT tbl FROM log_bytes_done WHERE station = '' ORDER BY tbl").map((r) => r[0]), ["entry", "entry_preview", "transcript"]);
   runner.shutdown();
 });
 
@@ -611,7 +611,7 @@ test("the_logs_counts_are_made_again_once_as_they_are_first_read_where_former_re
   sql.exec("UPDATE log_bytes SET bytes = bytes - 10 WHERE tbl = 'md_kept' AND station = 'w/a'");
   await run(data.logsCounted());
   assert.deepEqual(kept(), sums(), "counted to their rows");
-  assert.deepEqual(sql.all("SELECT tbl FROM log_bytes_done WHERE station = '' ORDER BY tbl").map((r) => r[0]), ["entry", "md_kept", "transcript"]);
+  assert.deepEqual(sql.all("SELECT tbl FROM log_bytes_done WHERE station = '' ORDER BY tbl").map((r) => r[0]), ["entry", "entry_preview", "md_kept", "transcript"]);
   assert.deepEqual(marked(), ["done"]);
   // Once: short again after, the mark kept, nothing counted again.
   sql.exec("UPDATE log_bytes SET bytes = bytes - 5 WHERE tbl = 'entry' AND station = 'w/b' AND id = '2'");

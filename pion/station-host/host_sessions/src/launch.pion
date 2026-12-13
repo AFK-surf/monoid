@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_connects"
 import "proc"
@@ -17,7 +18,7 @@ fn station_environment() -> Array[(String,String)] {
 }
 
 fn disk_json(w : World, path : String) -> Result[base_codec::Json,String] {
-  let text = match fs_read(w,path) { Ok(t) => t; Err(_) => return Err("cannot read station configuration") }
+  let text = match host_native::station_text(w,path) { Ok(t) => t; Err(_) => return Err("cannot read station configuration") }
   match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(_) => Err("invalid station configuration") }
 }
 
@@ -221,7 +222,17 @@ fn profile_config(w : World, data : String, id : String, runtime : String) -> Re
   parse_profile_config(cfg,data,id,runtime)
 }
 
-fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
+// A batch walks the original entries, but a lookup by id always parses the first one.
+fn first_profile_positions(raw : Array[base_codec::Json]) -> Map[String, Int] {
+  let first : Map[String, Int] = Map::new()
+  for i in 0..<raw.length() {
+    let id = field(raw[i], "id")
+    if !first.contains(id) { first.set(id, i) }
+  }
+  first
+}
+
+fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String, positions~ : Option[Map[String, Int]] = None) -> Result[station_drivers::Profile,String] {
   let entries = match prop(cfg,"profiles") {
     Arr(a) => a
     _ => {
@@ -231,33 +242,42 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
       return Err("missing station profiles")
     }
   }
+  if let Some(first) = positions {
+    return match first.get(id) {
+      Some(i) => parse_profile_entry(entries[i],data,id,runtime)
+      None => Err("unknown session profile")
+    }
+  }
   for j in entries {
-    if field(j,"id") != id { continue }
-    if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) && !resolved_profile_runtimes(j).contains(runtime) { return Err("session profile has a different runtime") }
-    match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
-    // (a borrowed copy runs on the login its host lends each process: borrow.pion)
-    let access = prop(j,"access")
-    let home = field(j,"home")
-    if home == "" { return Err("session profile has no home") }
-    let dir = if home.starts_with("/") { home } else { data + "/" + home }
-    let base = station_drivers::Profile::default(id,station_drivers::runtime_kind_from_str(runtime),dir)
-    let env : Array[(String,String)] = []
-    match prop(j,"env") {
-      Obj(entries) => { for pair in entries { let (key,value) = pair; match value { Str(s) => env.push((key,s)); _ => return Err("invalid profile environment") } } }
-      _ => ()
-    }
-    let withheld : Array[String] = []
-    match prop(j,"withheld") {
-      Arr(ws) => { for value in ws { match value { Str(name) => withheld.push(name); _ => return Err("invalid withheld workspace") } } }
-      Null => ()
-      _ => return Err("invalid withheld workspaces")
-    }
-    let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
-    let share = prop(j,"share")
-    if let Some(problem) = station_drivers::acp_profile_problem(j) { return Err(problem) }
-    return Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,agy_fast_reset:prop(j,"agyFastReset") is Bool(true),fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
+    if field(j,"id") == id { return parse_profile_entry(j,data,id,runtime) }
   }
   Err("unknown session profile")
+}
+
+fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
+  if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) && !resolved_profile_runtimes(j).contains(runtime) { return Err("session profile has a different runtime") }
+  match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
+  // (a borrowed copy runs on the login its host lends each process: borrow.pion)
+  let access = prop(j,"access")
+  let home = field(j,"home")
+  if home == "" { return Err("session profile has no home") }
+  let dir = if home.starts_with("/") { home } else { data + "/" + home }
+  let base = station_drivers::Profile::default(id,station_drivers::runtime_kind_from_str(runtime),dir)
+  let env : Array[(String,String)] = []
+  match prop(j,"env") {
+    Obj(entries) => { for pair in entries { let (key,value) = pair; match value { Str(s) => env.push((key,s)); _ => return Err("invalid profile environment") } } }
+    _ => ()
+  }
+  let withheld : Array[String] = []
+  match prop(j,"withheld") {
+    Arr(ws) => { for value in ws { match value { Str(name) => withheld.push(name); _ => return Err("invalid withheld workspace") } } }
+    Null => ()
+    _ => return Err("invalid withheld workspaces")
+  }
+  let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
+  let share = prop(j,"share")
+  if let Some(problem) = station_drivers::acp_profile_problem(j) { return Err(problem) }
+  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,agy_fast_reset:prop(j,"agyFastReset") is Bool(true),fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:if runtime == "claude" { claude_artifacts_enabled(j) } else { !(prop(j,"claudeArtifacts") is Bool(false)) },access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
 }
 
 fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[String],String] {
@@ -354,12 +374,14 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
     "kiro" => "Kiro"
     "fx" => "fx"
     "acp" => "ACP"
+    "mar" => "Monoid Agent Runtime"
     _ => prog
   }
   "⚠️ 无法启动 agent：此 station 尚未安装 " + label
 }
 
 fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, ws : Option[String], home : Option[String]) -> Bool {
+  if is_pool_copy(raw) { return false }
   let at = match ws { Some(v) if v != "" => Some(v); _ => home }
   match at {
     None => true
@@ -542,15 +564,18 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
       None => "profile \"" + name + "\" has all models disabled; enable a model first"
     })
   }
-  let profile = resolve_served_profile(live_profile, served_endpoint)
+  let resolved = resolve_served_profile(live_profile, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
+  let profile = if runtime == "mar" {
+    station_drivers::Profile::{ ..resolved, runtime: station_drivers::runtime_kind_from_str(field(raw_profile,"runtime")) }
+  } else { resolved }
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
   if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) {
     let why = workspace_profile_refusal_text(Some(w),data,"",runtime,[profile.id],optional(text_column(row,"ws")),home).unwrap_or("profile unavailable in this workspace")
     return Err(why)
   }
-  let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
+  let kind = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k; None => return Err("unknown agent runtime") }
   // (codex.ts `prompt`: Ultrafast is a ChatGPT subscription's alone)
   if runtime == "codex" && text_column(row, "speed") == "ultrafast" && !station_drivers::access_kind_eq(profile.access_kind, station_drivers::AccessKind::Subscription) {
     return Err(host_upkeep::config_lang(w, data).tr("station.speed.ultrafast_unavailable", []))
@@ -562,7 +587,10 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let skey = text_column(row,"key")
   // (an external user's chat through a plugin's connect runs with no shell or file tool, on Claude Code alone, and is
   // given no skills: plugin_external.pion)
-  let no_local = is_external_plugin_session(db, skey) || (runtime == "acp" && cmft_host_isolated(db,skey))
+  let plugin_external = is_external_plugin_session(db, skey)
+  if runtime == "mar" && plugin_external { return Err(station_drivers::NO_LOCAL_TOOLS_REFUSAL) }
+  let isolated = (runtime == "acp" || runtime == "mar") && cmft_host_isolated(db,skey)
+  let no_local = plugin_external || isolated
   if runtime == "acp" && no_local { return Err(host_upkeep::config_lang(w,data).tr("station.profile.acpRestrictedRefused",[])) }
   // (actor.ts `openOptions`: launch_open.pion)
   let open = session_open_fields(row, runtime, profile, prop(raw_profile, "contextDefault"), cwd, station_sys::geteuid(), sep=path_sep(station_sys::os_name()))
@@ -633,6 +661,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     resume_opt,
     external,
     session_git_identity(data, db, row, home),
+    isolated=isolated,
   )?
   // Pure-Pion station host handles `claude-tui` natively (`hooks_tui.pion` -> `claude_tui_run.pion`) with zero Node
   // dependency when `assets/claude-tui.mjs` is absent (or `STILLFAIL_NODE` is not set).
@@ -653,7 +682,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let base_path = env_get(w, "PATH").unwrap_or("")
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
-  if !in_process_runner && runtime != "acp" {
+  if !in_process_runner && runtime != "acp" && runtime != "mar" {
     apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch)?
   }
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
@@ -692,6 +721,7 @@ fn build_planned_launch_spec(
   external : Option[String],
   git_identity : Option[station_drivers::SessionGitIdentity],
   station_env : Array[(String, String)] = station_environment(),
+  isolated~ : Bool = false,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   if kind is station_drivers::RuntimeKind::Agy {
     install_agy_hook_with(assets, profile.home, node_exec, station_sys::os_name())?
@@ -712,36 +742,37 @@ fn build_planned_launch_spec(
   }
   // (its context as `plan` worked it out, on the runtimes that take one: launch_open.pion `context_of_run`)
   let context_cap = opts.context
-  let spec = station_drivers::build_driver_launch(
-    kind,
-    station_drivers::OpenOptions::{
-      ..opts,
-      instructions: instructions,
-      skills: skills,
-      os_name: station_sys::os_name(),
-      assets_dir: assets,
-      data_dir: data,
-      station_env: station_env,
-      agent_env: agent_env,
-      node_exec: node_exec,
-      sdk_dir: sdk_dir,
-      cursor_key: ckey,
-      copilot_token: ctok,
-      model: row_model,
-      effort: optional(text_column(row, "effort")),
-      fast: fast,
-      speed: optional(text_column(row, "speed")),
-      context: context_cap,
-      tui: (kind is station_drivers::RuntimeKind::Claude) && int_column(row, "tui") == 1L,
-      resume: resume_opt,
-      hermes_header_line: hermes_header(profile.home, text_column(row, "runtime"), resume_opt),
-      external_token: external,
-      model_sees_images: launch_sees_images,
-      model_context: launch_context,
-      model_output: launch_output,
-      git_identity: git_identity,
-    },
-  )?
+  let launch = station_drivers::OpenOptions::{
+    ..opts,
+    instructions: instructions,
+    skills: skills,
+    os_name: station_sys::os_name(),
+    assets_dir: assets,
+    data_dir: data,
+    station_env: station_env,
+    agent_env: agent_env,
+    node_exec: node_exec,
+    sdk_dir: sdk_dir,
+    cursor_key: ckey,
+    copilot_token: ctok,
+    model: row_model,
+    effort: optional(text_column(row, "effort")),
+    fast: fast,
+    speed: optional(text_column(row, "speed")),
+    context: context_cap,
+    tui: (kind is station_drivers::RuntimeKind::Claude) && int_column(row, "tui") == 1L,
+    resume: resume_opt,
+    hermes_header_line: hermes_header(profile.home, text_column(row, "runtime"), resume_opt),
+    external_token: external,
+    model_sees_images: launch_sees_images,
+    model_context: launch_context,
+    model_output: launch_output,
+    git_identity: git_identity,
+  }
+  let spec = station_drivers::build_driver_launch(kind, launch)?
+  if kind is Mar {
+    return Ok(station_drivers::DriverLaunchSpec::{ ..spec, setup_json: if profile.access_kind is Subscription && external.is_none() { None } else { Some(mar_setup(launch,isolated=isolated)?) } })
+  }
   // (fx's home absolute, as fx.ts `fxHome` resolves it: fx refuses a relative one)
   Ok(if kind is station_drivers::RuntimeKind::Fx { station_drivers::DriverLaunchSpec::{ ..spec, env: fx_env_abs(spec.env) } } else { spec })
 }
@@ -770,8 +801,8 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
   let isolated = match channel { Some(r) => text_column(r, "outbound_mode") == "mcp_only"; None => false }
   let project = optional(text_column(row, "cwd"))
   if !for_continued && !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
-  let own_name = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  let own_name = match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
       Err(_) => station_sys::hostname()
     }
