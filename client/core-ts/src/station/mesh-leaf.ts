@@ -10,7 +10,9 @@ import { BUILD_HEADER, ownBuild } from "./oldest.ts";
 
 const LIMIT=1024*1024;
 export const ATTACH_TIMEOUT_MS=2_500;
-export const FOLLOW_INIT_TIMEOUT_MS=ATTACH_TIMEOUT_MS;
+// The first GET /events runs on an already open, authenticated link and is answered from memory, so it is bounded well
+// below ATTACH_TIMEOUT_MS: a dial can wait out one or two stalled successors and still get the next one's config and POST.
+export const FOLLOW_INIT_TIMEOUT_MS=800;
 export const MAX_FOLLOW_INIT_FAILURES=2;
 type LeafConfig=IrohMeshScope & { credentialExpiresUnixMs?:number;stations?:string[] };
 const sameBytes=(a:readonly number[],b:readonly number[])=>a.length===b.length && a.every((v,i)=>v===b[i]);
