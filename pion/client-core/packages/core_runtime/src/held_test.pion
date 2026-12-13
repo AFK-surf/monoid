@@ -229,3 +229,48 @@ test "a held turn says its thread CPU time when known and omits it when unavaila
   held_must(!out3.contains("\"stillfail.cpu_ms\""), out3)
   held_must(!out3.contains("\"stillfail.rounds_cpu_ms\""), out3)
 }
+
+test "core.fg counts every foreground subscription and call in its 8 bands, says the longest by name alone, and tells once a minute" {
+  let sub = fn(topic : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("id", base_codec::json_int(2)),
+      ("subscribe", base_codec::json_obj([("topic", base_codec::json_str(topic)), ("params", base_codec::json_obj([("station", base_codec::json_str("secret-station"))]))])),
+    ])
+  }
+  let call = fn(name : String) -> base_codec::Json {
+    base_codec::json_obj([("id", base_codec::json_int(1)), ("call", base_codec::json_str(name)), ("params", base_codec::json_obj([("text", base_codec::json_str("secret words"))]))])
+  }
+  // (the bands' edges: each band's floor in it, the µs below it in the band before)
+  held_must(fg_bucket(0L) == 0 && fg_bucket(1999L) == 0 && fg_bucket(2000L) == 1 && fg_bucket(15999L) == 3, "bands under 16 ms")
+  held_must(fg_bucket(16000L) == 4 && fg_bucket(99999L) == 6 && fg_bucket(100000L) == 7 && fg_bucket(5000000L) == 7, "bands from 16 ms")
+  held_must(fg_buckets_said([10, 4, 2, 1, 0, 0, 0, 0]) == "[10,4,2,1,0,0,0,0]", "bands said")
+  let h = HeldTurns::new()
+  // (the first counted begins the window: nothing told at once)
+  held_must(fg_record(h, 1000L, 0L, sub("chats")).is_none(), "told at the first")
+  for us in [1999L, 2000L, 15999L, 16000L, 99999L, 100000L] {
+    held_must(fg_record(h, 1000L + us / 1000L, us, sub("chat")).is_none(), "told within the minute")
+  }
+  held_must(fg_record(h, 2000L, 3000L, call("chat.send")).is_none(), "call told within the minute")
+  held_must(fg_record(h, 2000L, 17000L, call("chat.read")).is_none(), "call told within the minute")
+  // (what is neither, and a turn of no message's, counted by none)
+  held_must(fg_record(h, 2000L, 500000L, base_codec::json_obj([("unsubscribe", base_codec::json_int(2))])).is_none(), "unsubscribe")
+  held_must(h.fg_sub_n == 7 && h.fg_call_n == 2, "counted " + h.fg_sub_n.to_string() + " " + h.fg_call_n.to_string())
+  // (59.999 s on: not yet)
+  held_must(fg_record(h, 60999L, 1000L, call("chat.read")).is_none(), "told before the minute")
+  let told = match fg_record(h, 61000L, 1000L, sub("chats")) { Some(a) => a; None => panic("held: core.fg not told at the minute") }
+  let said = base_codec::json_stringify(base_codec::json_obj(told))
+  held_must(
+    said == "{\"stillfail.sub_n\":8,\"stillfail.sub_over_16\":3,\"stillfail.sub_max_ms\":100,\"stillfail.sub_worst\":\"subscribe:chat\",\"stillfail.sub_buckets\":\"[3,1,0,1,1,0,1,1]\",\"stillfail.call_n\":3,\"stillfail.call_over_16\":1,\"stillfail.call_max_ms\":17,\"stillfail.call_worst\":\"call:chat.read\",\"stillfail.call_buckets\":\"[1,1,0,0,1,0,0,0]\"}",
+    said,
+  )
+  held_must(!said.contains("secret"), "params said")
+  // (the window begun again from the minute it was told: counts and the longest gone)
+  held_must(h.fg_sub_n == 0 && h.fg_call_n == 0 && h.fg_sub_worst == "" && h.fg_call_max_us == 0L, "not begun again")
+  held_must(fg_buckets_said(h.fg_sub_buckets) == "[0,0,0,0,0,0,0,0]" && fg_buckets_said(h.fg_call_buckets) == "[0,0,0,0,0,0,0,0]", "bands not begun again")
+  held_must(fg_record(h, 120999L, 4000L, call("cache.usage")).is_none(), "told again within the minute")
+  let again = match fg_record(h, 121000L, 0L, call("cache.usage")) { Some(a) => a; None => panic("held: next window not told") }
+  let said2 = base_codec::json_stringify(base_codec::json_obj(again))
+  held_must(said2.contains("\"stillfail.sub_n\":0") && said2.contains("\"stillfail.sub_worst\":\"\"") && said2.contains("\"stillfail.call_n\":2"), said2)
+  held_must(said2.contains("\"stillfail.call_max_ms\":4") && said2.contains("\"stillfail.call_worst\":\"call:cache.usage\""), said2)
+  held_must(said2.contains("\"stillfail.call_buckets\":\"[1,0,1,0,0,0,0,0]\""), said2)
+}
