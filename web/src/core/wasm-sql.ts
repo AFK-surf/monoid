@@ -43,8 +43,9 @@ export type WasmSqlite = {
 function configureWasmDb(db: WasmDb, capi: WasmCapi | undefined): WasmSql {
   try {
     // One worker holds the pool's files (worker.ts): the lock is ours alone; no WAL (no shared memory here).
-    // Cap page cache to 4 MiB so WASM linear memory stays bounded.
-    db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -4096;");
+    // Use PERSIST journal (zeroes header instead of truncating SAH file on every commit) and a 16 MiB page cache
+    // to curb OPFS write amplification during large syncs while keeping rollback-journal crash recovery intact.
+    db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = PERSIST; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384;");
     return new WasmSql(db, capi);
   } catch (error) {
     try { db.close() } catch {}
@@ -59,7 +60,7 @@ export function openWasmDbSync(sqlite: WasmSqlite, name: string): WasmSql {
 }
 
 /// The owner holds the pool lock. Open with room for both the database and its journal.
-/// Use a single writer, no WAL (the pool has no shared memory), and a 4 MiB page cache.
+/// Use a single writer, no WAL (the pool has no shared memory), PERSIST journal, and a 16 MiB page cache.
 export async function openWasmDb(sqlite: WasmSqlite, name: string): Promise<WasmSql> {
   return configureWasmDb(await sqlite.open(`/${name}.sqlite3`), sqlite.capi);
 }
