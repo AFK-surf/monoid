@@ -488,8 +488,9 @@ pub fn check_profile_full(
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
   prior_models~ : Option[Array[String]] = None,
+  prev_check~ : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
-  check_profile_into(w, stop, data, profile, recheck, [], share=share, assets=assets, prior_models=prior_models)
+  check_profile_into(w, stop, data, profile, recheck, [], share=share, assets=assets, prior_models=prior_models, prev_check=prev_check)
 }
 
 // A check and the allowance it read on its way that is kept with it (`agy_check_quota`), if any.
@@ -502,9 +503,11 @@ fn check_profile_with_quota(
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
   prior_models~ : Option[Array[String]] = None,
+  prev_check~ : Option[base_codec::Json] = None,
+  keep_models_on_codex_err~ : Bool = true,
 ) -> (base_codec::Json, Option[base_codec::Json]) {
   let quota : Array[base_codec::Json] = []
-  let check = check_profile_into(w, stop, data, profile, recheck, quota, share=share, assets=assets, prior_models=prior_models)
+  let check = check_profile_into(w, stop, data, profile, recheck, quota, share=share, assets=assets, prior_models=prior_models, prev_check=prev_check, keep_models_on_codex_err=keep_models_on_codex_err)
   (check, if quota.length() > 0 { Some(quota[0]) } else { None })
 }
 
@@ -518,8 +521,23 @@ fn check_profile_into(
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
   prior_models~ : Option[Array[String]] = None,
+  prev_check~ : Option[base_codec::Json] = None,
+  keep_models_on_codex_err~ : Bool = true,
 ) -> base_codec::Json {
-  let check = check_profile_checked(w, stop, data, profile, recheck, quota_out, share=share, assets=assets, prior_models=prior_models)
+  let mut check = check_profile_checked(w, stop, data, profile, recheck, quota_out, share=share, assets=assets, prior_models=prior_models)
+  // Codex capabilities kept for each account, including providers whose model ids came from their API
+  // (`station/src/accounts/index.ts:2615-2641`, `codex_catalog.pion`).
+  let state = field(check, "state")
+  if (state == "ok" || state == "unknown") && !is_borrowed(profile) && resolved_profile_runtimes(profile).contains("codex") {
+    let codex_subscription = field(prop(profile, "access"), "kind") == "subscription" && field(profile, "runtime") == "codex"
+    match codex_catalog(w, stop, data, profile) {
+      Ok(catalog) => check = apply_codex_catalog(check, catalog, codex_subscription)
+      Err(err) => {
+        io_eprintln(w, "accounts: could not list codex model capabilities profile=" + field(profile, "id") + " error=" + err)
+        check = apply_codex_catalog_error(check, prev_check, codex_subscription, host_upkeep::config_lang(w, data), keep_models=keep_models_on_codex_err)
+      }
+    }
+  }
   // (fx's own check says whether its credential works; only a session opened to ask says its models' levels:
   // accounts/index.ts `modelEfforts`, fx_catalog.pion)
   if field(profile, "runtime") != "fx" || field(check, "state") != "ok" { return check }

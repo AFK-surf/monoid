@@ -991,13 +991,15 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         None => ()
       }
       let (prev_check,prev_quota) = status_of(db,id)
-      let raw_check = preserve_prior_models(prev_check, match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() })
+      let parsed_check = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      let fresh_models = !(prop(parsed_check, "models") is Null) && string_items(prop(parsed_check, "models")).length() > 0
+      let raw_check = preserve_prior_models(prev_check, parsed_check)
       let prof_opt = config_profile(w,self.data,id)
       let borrowed = match prof_opt { Some(p) => is_borrowed(p); None => false }
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
       let words = host_upkeep::config_lang(w,self.data)
       let (check0, skip_keep, skip_notify) = self.apply_checked_fb44(db,id,text,quota_text,borrowed,ticket,prev_check,raw_check,prof_opt,cloud_opt,words,clock_now_ms(w))
-      let check = machine_login_plan(w, machine_logins, prof_opt, stamp_check_models_plan(check0, prev_check, prev_quota, prof_opt=prof_opt, fresh_models=string_items(prop(raw_check, "models")).length() > 0))
+      let check = machine_login_plan(w, machine_logins, prof_opt, stamp_check_models_plan(check0, prev_check, prev_quota, prof_opt=prof_opt, fresh_models=fresh_models))
       let next_state = field(check,"state")
       if !skip_keep { keep_checked_at(db,id,check,quota_text,borrowed,clock_now_ms(w)) }
       let prev_state = match prev_check { Some(c) => field(c,"state"); None => "" }

@@ -287,6 +287,16 @@ case "$1" in
 esac
 `, { mode: 0o755 });
   writeFileSync(join(dir, "codex"), `#!/bin/sh
+if [ "$1" = "app-server" ]; then
+  while IFS= read -r line; do
+    id=\${line#*'"id":'}; id=\${id%%,*}
+    case "$line" in
+      *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\\n' "$id" ;;
+      *'"method":"model/list"'*) printf '{"id":%s,"result":{"data":[],"nextCursor":null}}\\n' "$id" ;;
+    esac
+  done
+  exit 0
+fi
 [ "$1 $2" = "login status" ] || exit 9
 [ -n "$CODEX_HOME" ] && [ -f "$CODEX_HOME/status.txt" ] || exit 3
 /bin/cat "$CODEX_HOME/status.txt"

@@ -974,6 +974,7 @@ codex)
       id=\${line#*'"id":'}; id=\${id%%,*}
       case "$line" in
         *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+        *'"method":"model/list"'*) printf '{"id":%s,"result":{"data":[],"nextCursor":null}}\n' "$id" ;;
         *'"method":"account/read"'*) printf '{"id":%s,"error":{"code":-32603,"message":"failed to refresh token: 401 Unauthorized"}}\n' "$id" ;;
       esac
     done

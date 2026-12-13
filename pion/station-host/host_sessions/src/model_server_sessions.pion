@@ -419,6 +419,8 @@ fn check_profile_with_quota_person(
   by_person : Bool,
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
+  prev_check~ : Option[base_codec::Json] = None,
+  keep_models_on_codex_err~ : Bool = true,
 ) -> (base_codec::Json, Option[base_codec::Json]) {
   let lang = station_lang_code(w, data)
   check_profile_with_quota_person_with(
@@ -431,7 +433,7 @@ fn check_profile_with_quota_person(
       }
     },
     fn() -> (base_codec::Json, Option[base_codec::Json]) {
-      check_profile_with_quota(w, stop, data, prof, recheck, share=share, assets=assets)
+      check_profile_with_quota(w, stop, data, prof, recheck, share=share, assets=assets, prev_check=prev_check, keep_models_on_codex_err=keep_models_on_codex_err)
     },
   )
 }
