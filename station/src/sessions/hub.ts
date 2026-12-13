@@ -2115,6 +2115,11 @@ export class Hub {
         if ((connect.kind === "weixin" || connect.kind === "telegram") && !(error instanceof PermanentSessionError)) {
           throw error;
         }
+        // (a connect that is not Telegram's tells every refusal, as before: only a durable-cursor update that comes again needs a mark)
+        if (connect.kind !== "telegram") {
+          await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []);
+          return;
+        }
         // (said once to a thread, and again to a message that mentions the bot)
         const told = `${connect.id}\0${here.channel}\0${here.threadTs}`;
         if (this.refusedTold.has(told) && !message.addressed) return;
@@ -2133,7 +2138,7 @@ export class Hub {
         return;
       }
       // (taken, so a later refusal of this thread is told anew)
-      this.refusedTold.delete(`${connect.id}\0${here.channel}\0${here.threadTs}`);
+      if (connect.kind === "telegram") this.refusedTold.delete(`${connect.id}\0${here.channel}\0${here.threadTs}`);
       // As the broker did: a new session says first where it can be followed. Once, as it starts; not waited for. In
       // Slack's own link form: what the station posts is sent as written.
       const link = single ? undefined : this.link(key);

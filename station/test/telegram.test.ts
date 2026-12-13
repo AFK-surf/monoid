@@ -434,6 +434,32 @@ describe("telegram polling", () => {
     }
   });
 
+  it("tells a refused chat of a connect that is not Telegram's every time, as before Telegram was added", async () => {
+    // (the same refusal for good, on a Slack connect: no thread is marked as told, and a notice that fails still throws)
+    const dir = makeTemp();
+    const time = testClock();
+    const store = Store.open(":memory:", null, time.clock);
+    const cfg = hubConfig({ profiles: [{ id: "cl", runtime: "claude", home: join(dir, "h") }], connects: [{ id: "mybot", kind: "slack", mode: "single-session", requireMention: false, bind: { runtime: "acp" } }] }, dir);
+    const fake = makeFake();
+    const state = new TelegramState(join(dir, "telegram-state.json"));
+    const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state, users: () => new Set([String(ALICE.id)]), fetch: fake.fetch, clock: time.clock });
+    const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "mybot" ? surface : undefined), drivers: [new FakeDriver("claude")], mcpUrl: "http://127.0.0.1:1/mcp", internal: null });
+    hub.actor = (() => ({ kick() {}, stop() {}, compact() {} })) as unknown as typeof hub.actor;
+    try {
+      await surface.start((ev) => hub.receive("mybot", ev));
+      for (const id of [1, 2, 3]) {
+        fake.push([update(id, message(id, `m${id}`, {}, GROUP))]);
+        await time.adjust(1000);
+        await settle();
+      }
+      assert.equal(fake.of("sendMessage").length, 3, "each refusal of a thread is told: only a Telegram connect's is told once");
+    } finally {
+      await surface.stop();
+      await hub.shutdown();
+      store.close();
+    }
+  });
+
   it("keeps a photo's file when its update comes again after the files could not be written", async () => {
     const dir = makeTemp();
     const time = testClock();
