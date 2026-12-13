@@ -466,9 +466,35 @@ pub fn ClientCore::prepare_chat_open_sync(
       let latest = self.chat_latest(st, th)
       if span_max > 0 && span_max < latest {
         self.schedule_chat_open_after(st, th, span_max)
+      } else if span_max == 0 {
+        slot.opened = false
       }
     }
-    return None
+    if slot.opened {
+      match self.chat_pages.get(chat_page_key(st, th)) {
+        Some(p) => match p.entries {
+          Some(raw) if raw.length() == 0 => {
+            let held_max = match store::log_max_n(self.db, "entry", st, th) {
+              sql::SqlResult::Ok(n) => n
+              _ => 0
+            }
+            let latest = self.chat_latest(st, th)
+            if held_max > 0 || (online && latest > 0) {
+              p.first = None
+              p.last = None
+              p.entries = None
+              p.tail_changed = false
+              slot.opened = false
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    if slot.opened {
+      return None
+    }
   }
 
   // (its summary and the highest entry held read once for all of the opening's questions: `chat_latest`,
@@ -477,10 +503,6 @@ pub fn ClientCore::prepare_chat_open_sync(
     sql::SqlResult::Ok(r) => r
     _ => None
   }
-  let known_chat = summary_rec.is_some() || (match store::get_chat_by_thread(self.db, st, th) {
-    sql::SqlResult::Ok(Some(_)) => true
-    _ => false
-  })
   let held_max = match store::log_max_n(self.db, "entry", st, th) {
     sql::SqlResult::Ok(n) => n
     _ => 0
@@ -568,7 +590,7 @@ pub fn ClientCore::prepare_chat_open_sync(
 
   // Branch 2: Cold chat (`!has_span`, or retrying missing cold `summary` after partial fallback, `chat-reconnect.test.ts` `[1]-[4]`).
   if !has_span || (summary_rec.is_none() && slot.retry_attempt > 0 && !slot.cold_done) {
-    if known_chat && latest == 0 {
+    if summary_rec.is_some() && latest == 0 {
       slot.opened = true
       self.sync_page_waiting_hook(st)
       return None
@@ -578,12 +600,25 @@ pub fn ClientCore::prepare_chat_open_sync(
       self.sync_page_waiting_hook(st)
       return None
     }
-    if !online {
-      if known_chat {
-        slot.opened = true
-        self.sync_page_waiting_hook(st)
-        return None
+    let has_outbox = if !has_span {
+      match store::get_outbox(self.db, st, th) {
+        sql::SqlResult::Ok(Some(_)) => true
+        _ => false
       }
+    } else {
+      false
+    }
+    if has_outbox {
+      if online {
+        self.schedule_chat_open_cold(st, th, summary_rec.is_none(), read_parent)
+      } else {
+        slot.capped_offline = true
+        slot.opened = true
+      }
+      self.sync_page_waiting_hook(st)
+      return None
+    }
+    if !online {
       self.sync_page_waiting_hook(st)
       return Some(protocol::CoreEvent::Waiting(id))
     }

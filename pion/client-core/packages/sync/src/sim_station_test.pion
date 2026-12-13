@@ -5024,6 +5024,7 @@ test "E2E 12: ClientCore wired to packages/views projects chats, chat, workspace
 
   let _ = store::upsert_workspace(db, "ws-views", "{\"name\":\"Views WS\",\"role\":\"owner\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@still.fail\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\"}]}", confirmed=Some(1000.to_int64()))
   let _ = store::upsert_station_doc(db, "ws-views/st1", "overview", "{\"id\":\"st1\",\"name\":\"Tokyo Studio\",\"online\":true,\"apiProviders\":[{\"secret\":\"strip-me\"}]}", confirmed=Some(1000.to_int64()))
+  let _ = store::put_thread_json(db, "st1", 7, "{\"id\":7,\"last\":0}")
   let _ = store::put_account_doc(db, "accounts", "[{\"id\":\"a1\",\"email\":\"alice@still.fail\",\"name\":\"Alice\",\"token\":\"secret-tok\"}]")
   let _ = store::put_account_doc(db, "active_account", "\"a1\"")
   let _ = store::put_account_doc(db, "vaults:ws-views", "{\"vaults\":[{\"id\":\"v1\",\"name\":\"Personal\",\"owner\":\"u-alice\",\"ownerName\":\"Alice\",\"mine\":true,\"members\":[],\"station\":\"ws-views/st1\",\"stationName\":\"Tokyo Studio\",\"items\":2,\"devices\":1,\"open\":true,\"keyed\":true,\"missing\":0,\"recoverable\":false}],\"requests\":[],\"refused\":[]}")

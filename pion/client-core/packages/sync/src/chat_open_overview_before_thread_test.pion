@@ -1,0 +1,252 @@
+// Regression tests for cold chat open when a chat row arrives from overview before thread summary or entries.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "store"
+
+fn cobt_setup_stream_core(
+  rt : effect::Runtime,
+  name : String,
+  st : String,
+  batch_fn : (String, Bytes) -> (Int, Array[(String, String)], Bytes),
+  stream_open : Array[Bool],
+  sse_chunk_cb : Array[Option[(Bytes) -> Unit]],
+  sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]],
+  fail_entries~ : Bool = false,
+) -> (ClientCore, sql::Sql, Array[String]) {
+  let tr = StationTransport::{
+    request_k: fn(method_name : String, path : String, _h : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if method_name == "POST" && path == "/batch" {
+        let (status, hs, resp) = batch_fn(path, body)
+        k(effect::Exit::Succeeded(HttpReply::{ status, headers: hs, body: resp }))
+        return
+      }
+      if path == "/changed/shared" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      if method_name == "GET" && path.starts_with("/chats?marks=1") {
+        k(effect::Exit::Succeeded(HttpReply::{
+          status: 200,
+          headers: [("content-type", "application/json")],
+          body: "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}".to_bytes(),
+        }))
+        return
+      }
+      if method_name == "GET" && path.starts_with("/chats?shared=1") {
+        k(effect::Exit::Succeeded(HttpReply::{
+          status: 200,
+          headers: [("content-type", "application/json")],
+          body: "{\"chats\":[],\"entries\":[]}".to_bytes(),
+        }))
+        return
+      }
+      if method_name == "GET" && path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{
+          status: 200,
+          headers: [("content-type", "application/json")],
+          body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 2, 2, 0)).to_bytes(),
+        }))
+        return
+      }
+      if method_name == "GET" && path.starts_with("/threads/7/entries") {
+        if fail_entries {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "{}".to_bytes() }))
+          return
+        }
+        k(effect::Exit::Succeeded(HttpReply::{
+          status: 200,
+          headers: [("content-type", "application/json")],
+          body: base_codec::json_stringify(b6c2a_cor_entries_range_body(7, 1, 2, 2)).to_bytes(),
+        }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("unused")))
+    },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(path, _h, on_headers, on_chunk, k) -> Unit {
+      if !stream_open[0] {
+        k(effect::Exit::Failed(effect::EffectError::IoError("stream down")))
+        return
+      }
+      let headers : Array[(String, String)] = if path.contains("since=") {
+        [("stillfail-resumed", "1"), ("stillfail-head", "ev.1")]
+      } else {
+        []
+      }
+      on_headers(headers)
+      sse_chunk_cb[0] = Some(on_chunk)
+      sse_done_cb[0] = Some(k)
+      on_chunk(": ok\n\n".to_bytes())
+    },
+  }
+  b6c2a_cor_setup_core(rt, name, st, tr, es=Some(es))
+}
+
+fn cobt_seed_chat_row(core : ClientCore, th : Int, state_text : String, client_key~ : String = "") -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("c-" + th.to_string())),
+    ("session", base_codec::json_str("sess-" + th.to_string())),
+    ("thread", base_codec::json_int(th)),
+    ("title", base_codec::json_str("Test Chat")),
+    ("lastActive", base_codec::json_int64(1700000005000L)),
+    ("state", base_codec::json_obj([("kind", base_codec::json_str("done")), ("text", base_codec::json_str(state_text))])),
+  ]
+  if client_key.length() > 0 {
+    fields.push(("clientKey", base_codec::json_str(client_key)))
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([base_codec::json_obj(fields)]))]))
+}
+
+fn cobt_batch_lines(body_s : String, last_n : Int) -> Bytes {
+  let line1 = "{\"status\":200,\"body\":" + base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, last_n, last_n, 0)) + "}\n"
+  let line2 = "{\"status\":200,\"body\":" + base_codec::json_stringify(b6c2a_cor_entries_range_body(7, 1, last_n, last_n)) + "}\n"
+  let payload = if body_s.contains("\"/threads/7\",") { line1 + line2 } else { line2 }
+  payload.to_bytes()
+}
+
+test "cold chat open: chat row from overview without thread summary waits and fetches instead of opening empty" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let stream_open : Array[Bool] = [true]
+  let sse_chunk_cb : Array[Option[(Bytes) -> Unit]] = [None]
+  let sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let batch_reqs : Array[String] = []
+  let batch_fn = fn(_path : String, body : Bytes) -> (Int, Array[(String, String)], Bytes) {
+    let body_s = bytes_to_str(body)
+    batch_reqs.push(body_s)
+    (200, [("content-type", BATCH_LINES)], cobt_batch_lines(body_s, 3))
+  }
+  let (core, _db, emitted) = cobt_setup_stream_core(rt, "cobt-overview-first", st, batch_fn, stream_open, sse_chunk_cb, sse_done_cb)
+  core.start()
+  b6c2a_cor_pump(rt, 100)
+  cobt_seed_chat_row(core, 7, "Done")
+  let sub_reply = b6c2a_cor_sub_chat(core, 10, st, 7)
+  b6c2a_cor_must(sub_reply.contains("\"waiting\":true"), "chat row without thread summary must emit waiting, got: " + sub_reply)
+  b6c2a_cor_pump(rt, 100)
+  b6c2a_cor_must(batch_reqs.length() == 1 && batch_reqs[0].contains("/threads/7/entries"), "cold fetch scheduled")
+  b6c2a_cor_must(emitted.length() > 0, "emitted chat view after fetch")
+  let seqs = b6c2a_cor_extract_seqs(emitted[emitted.length() - 1])
+  b6c2a_cor_must(seqs == [1, 2, 3], "expected fetched messages [1,2,3], got len=" + seqs.length().to_string())
+  core.stop()
+}
+
+test "cold chat open: offline chat row without thread summary stays waiting and fetches on reconnect" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let stream_open : Array[Bool] = [true]
+  let sse_chunk_cb : Array[Option[(Bytes) -> Unit]] = [None]
+  let sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let batch_reqs : Array[String] = []
+  let batch_fn = fn(_path : String, body : Bytes) -> (Int, Array[(String, String)], Bytes) {
+    let body_s = bytes_to_str(body)
+    batch_reqs.push(body_s)
+    (200, [("content-type", BATCH_LINES)], cobt_batch_lines(body_s, 2))
+  }
+  let (core, _db, emitted) = cobt_setup_stream_core(rt, "cobt-offline-known", st, batch_fn, stream_open, sse_chunk_cb, sse_done_cb)
+  core.start()
+  b6c2a_cor_pump(rt, 100)
+  match sse_chunk_cb[0] {
+    Some(cb) => cb("id: ev.1\nevent: workload\ndata: {}\n\n".to_bytes())
+    None => panic("expected initial stream")
+  }
+  b6c2a_cor_pump(rt, 50)
+  cobt_seed_chat_row(core, 7, "Done")
+  // Go offline before opening thread 7.
+  stream_open[0] = false
+  match sse_done_cb[0] {
+    Some(done) => done(effect::Exit::Failed(effect::EffectError::IoError("dropped")))
+    None => ()
+  }
+  b6c2a_cor_pump(rt, 20)
+  let sub_reply = b6c2a_cor_sub_chat(core, 10, st, 7)
+  b6c2a_cor_must(sub_reply.contains("\"waiting\":true"), "offline chat row without thread summary must wait, got: " + sub_reply)
+  // Bring stream back online: must retry and deliver messages.
+  stream_open[0] = true
+  b6c2a_cor_pump(rt, 4000)
+  let mut got_two = false
+  for i in 0..<emitted.length() {
+    if b6c2a_cor_extract_seqs(emitted[i]) == [1, 2] { got_two = true }
+  }
+  b6c2a_cor_must(got_two, "expected messages [1,2] on reconnect, batches=" + batch_reqs.length().to_string() + " emitted=" + emitted.length().to_string())
+  core.stop()
+}
+
+test "cold chat open: reconciled new: session without outbox waits and fetches instead of marking cold done" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let stream_open : Array[Bool] = [true]
+  let sse_chunk_cb : Array[Option[(Bytes) -> Unit]] = [None]
+  let sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let batch_reqs : Array[String] = []
+  let batch_fn = fn(_path : String, body : Bytes) -> (Int, Array[(String, String)], Bytes) {
+    let body_s = bytes_to_str(body)
+    batch_reqs.push(body_s)
+    (200, [("content-type", BATCH_LINES)], cobt_batch_lines(body_s, 2))
+  }
+  let (core, _db, emitted) = cobt_setup_stream_core(rt, "cobt-made-pending", st, batch_fn, stream_open, sse_chunk_cb, sse_done_cb)
+  core.start()
+  b6c2a_cor_pump(rt, 100)
+  cobt_seed_chat_row(core, 7, "Done", client_key="new:c1")
+  let sub_reply = match core.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"new:c1\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6c2a_cor_must(sub_reply.contains("\"waiting\":true"), "reopened new: session without outbox must wait and fetch, got: " + sub_reply)
+  b6c2a_cor_pump(rt, 100)
+  b6c2a_cor_must(batch_reqs.length() == 1, "batch fetch triggered for made new: session")
+  b6c2a_cor_must(emitted.length() > 0, "emitted chat view after fetch")
+  let seqs = b6c2a_cor_extract_seqs(emitted[emitted.length() - 1])
+  b6c2a_cor_must(seqs == [1, 2], "expected [1,2] after cold fetch for new:c1, got len=" + seqs.length().to_string())
+  core.stop()
+}
+
+test "chat page: empty-opened page recovers when non-contiguous entries arrive with gap at 1" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let stream_open : Array[Bool] = [true]
+  let sse_chunk_cb : Array[Option[(Bytes) -> Unit]] = [None]
+  let sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let batch_fn = fn(_path : String, _body : Bytes) -> (Int, Array[(String, String)], Bytes) {
+    (404, [], "".to_bytes())
+  }
+  let (core, _db, emitted) = cobt_setup_stream_core(rt, "cobt-empty-recover", st, batch_fn, stream_open, sse_chunk_cb, sse_done_cb, fail_entries=true)
+  core.start()
+  b6c2a_cor_pump(rt, 100)
+  cobt_seed_chat_row(core, 7, "Done")
+  let _ = core.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 0, 0, 0)])
+  // Authoritative thread summary with last=0 opens empty initially.
+  let sub_reply = b6c2a_cor_sub_chat(core, 12, st, 7)
+  b6c2a_cor_must(sub_reply.contains("\"messages\":[]"), "empty thread with summary opens empty: " + sub_reply)
+  // Simulate page.first stuck at Some(1) while entry n=3 arrives (entries 1..2 missing).
+  match core.chat_pages.get(chat_page_key(st, 7)) {
+    Some(p) => p.first = Some(1)
+    None => ()
+  }
+  match sse_chunk_cb[0] {
+    Some(cb) => {
+      let ev_data = base_codec::json_stringify(base_codec::json_obj([
+        ("id", base_codec::json_int(7)),
+        ("last", base_codec::json_int(3)),
+        ("entries", base_codec::json_arr([b6c2a_cor_entry_json(7, 3, "msg-3")])),
+      ]))
+      cb(("id: ev.2\nevent: thread\ndata: " + ev_data + "\n\n").to_bytes())
+    }
+    None => panic("expected sse chunk cb")
+  }
+  b6c2a_cor_pump(rt, 100)
+  let sub_after = b6c2a_cor_sub_chat(core, 13, st, 7)
+  let seqs_sub = b6c2a_cor_extract_seqs(sub_after)
+  let mut got_three = seqs_sub == [3]
+  for i in 0..<emitted.length() {
+    if b6c2a_cor_extract_seqs(emitted[i]) == [3] { got_three = true }
+  }
+  b6c2a_cor_must(got_three, "empty page cleared stale first=1 and showed [3], sub=" + sub_after + " emitted_n=" + emitted.length().to_string())
+  core.stop()
+}

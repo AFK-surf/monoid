@@ -880,7 +880,6 @@ fn ClientCore::answer_pending_chat_topic(
     match self.resolve_made_pending_session(st, key) {
       Some((made_key, th)) if th > 0 => {
         self.page_read_target(st, Some(th), Some(made_key))
-        self.mark_chat_cold_done(st, th)
         let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
         if compact {
           params.push(("compact", base_codec::json_bool(true)))
@@ -896,7 +895,6 @@ fn ClientCore::answer_pending_chat_topic(
   match op.made {
     Some((made_key, th)) => {
       self.page_read_target(st, Some(th), Some(made_key))
-      self.mark_chat_cold_done(st, th)
       let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
       if compact {
         params.push(("compact", base_codec::json_bool(true)))
