@@ -340,6 +340,24 @@ pub fn session_detail_triggers() -> Array[(String, String)] {
   ]
 }
 
+/// Whether `session_detail` exists in this database, cached in `db.verified_tables` (both `true` and `false`).
+/// `open_account_db` populates the cache eagerly so cold opens issue zero extra probes; direct `sql::Sql::open`
+/// callers probe `sqlite_master` at most once. Transient `SqlResult::Err` is never cached.
+pub fn has_session_detail(db : sql::Sql) -> Bool {
+  match db.verified_tables.get("session_detail") {
+    Some(v) => v
+    None =>
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_detail'") {
+      sql::SqlResult::Ok(rows) => {
+        let exists = rows.length() > 0
+        db.verified_tables.set("session_detail", exists)
+        exists
+      }
+      sql::SqlResult::Err(_) => false
+    }
+  }
+}
+
 /// Keeps each session's large detail JSON out of the `session` row so summary upserts never rewrite its overflow pages
 /// (1:1 with `client/core-ts/src/db/schema.ts` `ensureSessionDetail`). Never migrates legacy inline `session.detail`
 /// rows on open (v13 fast-open invariant); those move lazily on write or via `maint_session_detail_migrate`.
@@ -374,7 +392,7 @@ pub fn ensure_session_detail(db : sql::Sql) -> sql::SqlResult[Unit] {
           sql::SqlResult::Ok(_) => ()
         }
       }
-      match b.exec("DELETE FROM session_detail WHERE NOT EXISTS (SELECT 1 FROM session s WHERE s.station = session_detail.station AND s.key = session_detail.key AND s.detail IS NULL)") {
+      match b.exec("DELETE FROM session_detail WHERE station >= '' AND NOT EXISTS (SELECT 1 FROM session s WHERE s.station = session_detail.station AND s.key = session_detail.key AND s.detail IS NULL)") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -843,7 +861,7 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Err(_) => ()
     }
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_detail'") {
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set("session_detail", true) }
+      sql::SqlResult::Ok(rows) => db.verified_tables.set("session_detail", rows.length() > 0)
       sql::SqlResult::Err(_) => ()
     }
     match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)", params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME)]) {

@@ -1252,7 +1252,7 @@ pub fn project_chat(
     }
     None => Some("/")
   }
-  let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, false), now_ms, utc_offset_min, lang, memo=message_memo)
+  let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, newer), now_ms, utc_offset_min, lang, memo=message_memo)
   chat_agents_answered(chat_agents_out, chat_agents_raw, under, outbox_out)
   let shown_messages = notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms, origin=notice_ctx.origin)
   // (its people as its thread names them, `views.ts` `#chat`: each named as the viewer knows them as it goes out)

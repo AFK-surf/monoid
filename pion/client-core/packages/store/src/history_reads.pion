@@ -529,7 +529,7 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
     marks.push("?")
     params.push(base_codec::json_str(k))
   }
-  let has_sd = db.verified_tables.contains("session_detail")
+  let has_sd = has_session_detail(db)
   let join = if has_sd { " LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key" } else { "" }
   let held_expr = if has_sd {
     "(EXISTS (SELECT 1 FROM session_detail sd2 WHERE sd2.station = s.station AND sd2.key = s.key) OR s.detail IS NOT NULL)"

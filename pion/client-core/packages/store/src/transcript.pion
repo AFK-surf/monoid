@@ -314,7 +314,7 @@ pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
 
 /// A session's detail as kept (its threads by their ids), none where none is.
 fn session_detail_raw(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
-  let q = if db.verified_tables.contains("session_detail") {
+  let q = if has_session_detail(db) {
     "SELECT COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?"
   } else {
     "SELECT detail FROM session WHERE station = ? AND key = ?"
@@ -335,7 +335,7 @@ fn session_detail_raw(db : sql::Sql, st : String, key : String) -> Option[base_c
 
 /// Read only the jobs of a held session, without opening its turns or thread records.
 pub fn session_jobs(db : sql::Sql, st : String, key : String) -> Option[Array[base_codec::Json]] {
-  let q = if db.verified_tables.contains("session_detail") {
+  let q = if has_session_detail(db) {
     "SELECT json_extract(COALESCE(sd.detail, s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ? AND json_valid(COALESCE(sd.detail, s.detail))"
   } else {
     "SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)"
@@ -500,7 +500,7 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
   }
   fields.push(("threadIds", base_codec::json_arr(ids)))
   let json = base_codec::json_stringify(base_codec::json_obj(fields))
-  if db.verified_tables.contains("session_detail") {
+  if has_session_detail(db) {
     let row = match db.all(
       "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?",
       params=tr_params(st, key),
@@ -752,7 +752,7 @@ fn detail_jobs_patched(
   key : String,
   change : (Array[base_codec::Json]) -> Array[base_codec::Json],
 ) -> sql::SqlResult[Bool] {
-  let has_sd = b.db.verified_tables.contains("session_detail")
+  let has_sd = has_session_detail(b.db)
   let (has_legacy, raw) = if has_sd {
     match b.all(
       "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?",
