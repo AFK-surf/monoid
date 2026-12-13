@@ -192,3 +192,40 @@ test "overview work: commit and roll back the prepared rows and account digests"
   pcs_must(!core.pc.station_gens.contains(DL_ST) && !core.pc.profile_sums.contains(DL_ST) && !core.choose.checked_scanned.contains(DL_ST),"workspace dropped")
   s.dispose()
 }
+
+test "overview work: patch fit-check skips untouched valid fields and keeps edited or malformed fields" {
+  let doc = base_codec::json_obj([
+    ("connects", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c1"))])])),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station"))])])),
+    ("processes", base_codec::json_arr([base_codec::json_obj([("pgid", base_codec::json_int(1))])])),
+    ("automaticDecisions", base_codec::json_obj([("canEdit", base_codec::json_bool(true))])),
+    ("archiving", base_codec::json_obj([("enabled", base_codec::json_bool(false))])),
+    ("counts", base_codec::json_obj([("running", base_codec::json_int(1))])),
+  ])
+  let ed_counts : Map[String, Option[base_codec::Json]] = Map::new()
+  ed_counts.set("counts", Some(base_codec::json_obj([("running", base_codec::json_int(2))])))
+  let trimmed = overview_for_fit_check(doc, true, true, None, Some(ed_counts))
+  pcs_must(present::cj_arr(trimmed, "connects").length() == 0, "untouched connects emptied")
+  pcs_must(present::cj_arr(trimmed, "updates").length() == 0, "untouched updates emptied")
+  pcs_must(present::cj_arr(trimmed, "processes").length() == 0, "untouched processes emptied")
+  pcs_must(base_codec::json_get(trimmed, "automaticDecisions").is_none(), "untouched automaticDecisions skipped")
+  pcs_must(base_codec::json_get(trimmed, "archiving").is_none(), "untouched archiving skipped")
+  // Editing archiving must keep both archiving and automaticDecisions (present_archiving reads automaticDecisions).
+  let ed_arch : Map[String, Option[base_codec::Json]] = Map::new()
+  ed_arch.set("archiving", Some(base_codec::json_obj([("enabled", base_codec::json_bool(true))])))
+  let kept_arch = overview_for_fit_check(doc, true, true, None, Some(ed_arch))
+  pcs_must(base_codec::json_get(kept_arch, "automaticDecisions").is_some(), "automaticDecisions kept when archiving edited")
+  pcs_must(base_codec::json_get(kept_arch, "archiving").is_some(), "edited archiving kept")
+  // Malformed untouched field fails closed (returns full value).
+  let bad_doc = present::cj_with(doc, "connects", base_codec::json_str("not-an-array"))
+  let checked_bad = overview_for_fit_check(bad_doc, true, true, None, Some(ed_counts))
+  pcs_must(present::cj_string(checked_bad, "connects") == Some("not-an-array"), "malformed untouched connects preserved")
+  // End-to-end equivalence on a full valid overview and on a malformed edited field.
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let full = store::station_part_parsed(mm_overview(""))
+  let full_trimmed = overview_for_fit_check(full, true, true, None, Some(ed_counts))
+  pcs_must(present::overview_fits(full_trimmed, clock, DL_ST) == present::cj_is_obj(present::overview_shown(full, clock, DL_ST)) && present::overview_fits(full_trimmed, clock, DL_ST), "valid full overview fits end-to-end")
+  let bad_counts = present::cj_with(full, "counts", base_codec::json_int(7))
+  let bad_trimmed = overview_for_fit_check(bad_counts, true, true, None, Some(ed_counts))
+  pcs_must(present::overview_fits(bad_trimmed, clock, DL_ST) == present::cj_is_obj(present::overview_shown(bad_counts, clock, DL_ST)) && !present::overview_fits(bad_trimmed, clock, DL_ST), "malformed edited counts fails end-to-end")
+}
