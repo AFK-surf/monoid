@@ -93,6 +93,7 @@ pub enum Request {
   PublishOverview
   CatalogRepriced(String)
   CatalogNewModels(String)
+  ColabQuotaRefresh(String)
   DeleteConnectFinish(host_http::Pending)
   JobUpkeepDone
   RemoteUpkeep(host_upkeep::RemoteMaintenance)

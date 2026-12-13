@@ -1180,6 +1180,12 @@ let job_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.F
 // origin: sheets.mbt:1810:1:36:36
 let job_name_off : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
 
+let colab_gpu_row_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=true)
+
+let colab_gpu_row_meta : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=true)
+
+let colab_gpu_row_usage : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
 // origin: sheets.mbt:1815:1:29:29
 fn jobs_none() -> ui::Style {
   css_kept("w=Full py=S3 gap=S1")

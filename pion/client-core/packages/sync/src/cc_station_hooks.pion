@@ -595,6 +595,11 @@ fn ClientCore::wire_station_hooks(
         (if tst.length() > 0 { tst } else { self.station }) == st && overview_changes_station_part(changed, topic_text(t, "part"), delta=delta)
       } else if (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch") && changed.contains("part") {
         self.chat_topic_at(t, st)
+      } else if t.name == "chatGpus" {
+        let tst = topic_text(t, "station")
+        let eff = present::choose_scope_of(if tst.length() > 0 { tst } else { self.station })
+        ((ws.length() == 0 || eff == ws) && (changed.contains("profiles") || overview_changes_profiled(changed, delta=delta))) ||
+          (changed.contains("part") && self.chat_topic_at(t, st))
       } else if t.name == "profiles" || t.name == "profile" || t.name == "profilesOverview" || t.name == "usage" {
         // (an account's page is of the workspace's accounts whole, `views.ts` `#profileOf`)
         let sc = topic_text(t, "scope")

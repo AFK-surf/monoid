@@ -25,6 +25,7 @@ struct ChatOwn {
   info_open : signals::Signal[Bool]
   jobs_open : signals::Signal[Bool]
   subchats_open : signals::Signal[Bool]
+  gpus_open : signals::Signal[Bool]
 }
 
 ///|
@@ -44,6 +45,7 @@ fn own_here() -> ChatOwn {
         info_open: signals::signal(false, same=fn(a, b) { a == b }),
         jobs_open: signals::signal(false, same=fn(a, b) { a == b }),
         subchats_open: signals::signal(false, same=fn(a, b) { a == b }),
+        gpus_open: signals::signal(false, same=fn(a, b) { a == b }),
       }
       windows_chat_own.set(wid, o)
       o
@@ -59,7 +61,7 @@ fn pops_here() -> ChatPops {
   match collections::ordered_map_get_mapkey(windows_chat_pops, wid) {
     Some(p) => p
     Option::None => {
-      let p = ChatPops::{ info: 0, jobs: 0, subchats: 0, left: signals::signal(0) }
+      let p = ChatPops::{ info: 0, jobs: 0, subchats: 0, gpus: 0, left: signals::signal(0) }
       windows_chat_pops.set(wid, p)
       p
     }
@@ -73,9 +75,11 @@ fn chat_page_reset() -> Unit {
   chat_own.info_open.set(false)
   chat_own.jobs_open.set(false)
   chat_own.subchats_open.set(false)
+  chat_own.gpus_open.set(false)
   chat_pops.info = 0
   chat_pops.jobs = 0
   chat_pops.subchats = 0
+  chat_pops.gpus = 0
   chat_jobs_wait.v = Option::None
   side_front_wait.v = Option::None
   side_under_chat.v = ""
@@ -173,6 +177,34 @@ pub fn toggle_subchats_pop() -> Unit {
 pub fn subchats_pop_open() -> Bool {
   let own_ = own_here()
   own_.subchats_open.get()
+}
+
+///|
+pub fn open_gpus_pop() -> Unit {
+  let own_ = own_here()
+  own_.info_open.set(false)
+  own_.jobs_open.set(false)
+  own_.subchats_open.set(false)
+  own_.gpus_open.set(false)
+  own_.gpus_open.set(true)
+}
+
+///|
+pub fn toggle_gpus_pop() -> Unit {
+  let own_ = own_here()
+  let next = !own_.gpus_open.untracked()
+  if next {
+    own_.info_open.set(false)
+    own_.jobs_open.set(false)
+    own_.subchats_open.set(false)
+  }
+  own_.gpus_open.set(next)
+}
+
+///|
+pub fn gpus_pop_open() -> Bool {
+  let own_ = own_here()
+  own_.gpus_open.get()
 }
 
 ///|

@@ -316,7 +316,7 @@ pub fn ClientCore::chat_tally_refresh(
       covered.push("fleet")
     }
     if pending_made || t.rows_meta {
-      for name in ["chatRow", "chatWatch", "chatPeek", "chatJobs"] {
+      for name in ["chatRow", "chatWatch", "chatPeek", "chatJobs", "chatGpus"] {
         covered.push(name)
       }
     }

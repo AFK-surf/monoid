@@ -1432,6 +1432,11 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     fixture_with_tabs(f, params, subchats_dressed(with_subchats_one_note(value)))
     "chat" if f.mode.starts_with("chat-subchats") && params.get("session") is Some(codec::Json::String("s-c1")) =>
     fixture_with_tabs(f, params, subchats_dressed(with_subchats(value)))
+    "chat" if f.mode == "chat-colab-gpu-crowded" && params.get("session") is Some(codec::Json::String("s-c1")) =>
+    fixture_with_tabs(f, params, match subchats_dressed(with_subchats(value)) {
+      Some(j) => Some(with_chat_screens(j, true))
+      Option::None => Option::None
+    })
     "chat" if f.mode == "chat-lineage-long" && params.get("session") is Some(codec::Json::String("s-c1")) =>
     fixture_with_tabs(f, params, with_lineage_long(value))
     "chat" if f.mode == "chat-lineage" && params.get("session") is Some(codec::Json::String("s-c1")) =>

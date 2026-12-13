@@ -797,3 +797,209 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
   }
   map
 }
+
+
+/// Short hardware label for the chat composer capsule (`present.ts` `colabGpuShort`).
+pub fn colab_gpu_short(gpu : Option[String], lang : String) -> String {
+  match gpu {
+    None => i18n::tr(lang, "core-views.present.machine.cpu")
+    Some(g) =>
+    if g == "" {
+      i18n::tr(lang, "core-views.present.machine.cpu")
+    } else if g == "T4" {
+      "T4"
+    } else if g == "L4" {
+      "L4"
+    } else if g == "G4" {
+      "RTX PRO 6000"
+    } else if g == "A100" {
+      "A100"
+    } else if g == "H100" {
+      "H100"
+    } else {
+      match pt_tpu_name(g) {
+        Some(tpu) => i18n::tr(lang, "core-views.present.machine.tpu", args=[("tpu", tpu)])
+        None => i18n::tr(lang, "core-views.present.machine.gpu", args=[("gpu", g)])
+      }
+    }
+  }
+}
+
+pub struct ChatGpuInput {
+  pub station : String
+  pub station_name : String
+  pub profile : String
+  pub account : String
+  pub is_cross_station : Bool
+  pub machine : base_codec::Json
+  pub checked_at : Option[Double]
+}
+
+struct ChatGpuSortRow {
+  has_started : Bool
+  started_at : Double
+  station : String
+  profile : String
+  id : String
+  rate : Option[Double]
+  short_title : String
+  title : String
+  info_end : String
+  json : base_codec::Json
+}
+
+fn chat_gpu_row_less(a : ChatGpuSortRow, b : ChatGpuSortRow) -> Bool {
+  if a.has_started != b.has_started {
+    return a.has_started
+  }
+  if a.has_started && a.started_at != b.started_at {
+    return a.started_at < b.started_at
+  }
+  if a.station != b.station {
+    return a.station < b.station
+  }
+  if a.profile != b.profile {
+    return a.profile < b.profile
+  }
+  a.id < b.id
+}
+
+/// Formats active/warm Google Colab pool GPUs serving a chat into a `ChatGpusView` payload (`present.ts` `presentChatGpus`).
+pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> base_codec::Json {
+  let rows : Array[ChatGpuSortRow] = []
+  for e in entries {
+    let m = e.machine
+    let gpu = cj_string(m, "gpu")
+    let pool = cj_at(m, "pool")
+    let started_opt : Option[Double] = if cj_is_obj(pool) {
+      match cj_num(pool, "startedAt") {
+        Some(n) if n > 0.0 => Some(n)
+        _ => None
+      }
+    } else {
+      None
+    }
+    let rate : Option[Double] = match cj_num(m, "rateHourly") {
+      Some(r) if r > 0.0 => Some(r)
+      _ => None
+    }
+    let presented = pt_present_machine(m, e.checked_at, lang)
+    let title = cj_string(presented, "title").unwrap_or("")
+    let machine_note = cj_string(presented, "note").unwrap_or("")
+    let machine_usage = cj_string(presented, "usage").unwrap_or("")
+    let short_title = colab_gpu_short(gpu, lang)
+    let note_parts : Array[String] = []
+    if e.account.length() > 0 { note_parts.push(e.account) }
+    if e.is_cross_station && e.station_name.length() > 0 { note_parts.push(e.station_name) }
+    if machine_note.length() > 0 { note_parts.push(machine_note) }
+    let note = pt_join(note_parts, " · ")
+    let ran : Option[Double] = match (started_opt, e.checked_at) {
+      (Some(from), Some(to)) if to > from => Some(to - from)
+      _ => None
+    }
+    let usage = if machine_usage.length() > 0 {
+      machine_usage
+    } else if started_opt.is_some() {
+      i18n::tr(lang, "core-views.present.machine.ranUnderMinute")
+    } else {
+      ""
+    }
+    let compact_duration = match ran {
+      Some(ms) => {
+        let minutes = ph_math_round(ms / 60000.0)
+        if minutes < 1.0 {
+          i18n::tr(lang, "core-views.present.machine.ranUnderMinute")
+        } else {
+          br_minutes_words(minutes, lang)
+        }
+      }
+      None =>
+      if started_opt.is_some() {
+        i18n::tr(lang, "core-views.present.machine.ranUnderMinute")
+      } else {
+        ""
+      }
+    }
+    let info_parts : Array[String] = []
+    if compact_duration.length() > 0 { info_parts.push(compact_duration) }
+    match rate {
+      Some(r) => info_parts.push(i18n::tr(lang, "core-views.present.machine.rate", args=[("cu", js_fixed2(r))]))
+      None => ()
+    }
+    let info_end = pt_join(info_parts, " · ")
+    let id = cj_string(m, "id").unwrap_or("")
+    let item = base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("station", base_codec::json_str(e.station)),
+      ("stationName", base_codec::json_str(e.station_name)),
+      ("profile", base_codec::json_str(e.profile)),
+      ("account", base_codec::json_str(e.account)),
+      ("title", base_codec::json_str(title)),
+      ("shortTitle", base_codec::json_str(short_title)),
+      ("note", base_codec::json_str(note)),
+      ("usage", base_codec::json_str(usage)),
+      ("infoEnd", base_codec::json_str(info_end)),
+    ])
+    rows.push(ChatGpuSortRow::{
+      has_started: started_opt.is_some(),
+      started_at: started_opt.unwrap_or(0.0),
+      station: e.station,
+      profile: e.profile,
+      id: id,
+      rate: rate,
+      short_title: short_title,
+      title: title,
+      info_end: info_end,
+      json: item,
+    })
+  }
+  let mut i = 1
+  while i < rows.length() {
+    let cur = rows[i]
+    let mut j = i
+    while j > 0 && chat_gpu_row_less(cur, rows[j - 1]) {
+      rows[j] = rows[j - 1]
+      j = j - 1
+    }
+    rows[j] = cur
+    i = i + 1
+  }
+  let items : Array[base_codec::Json] = []
+  for r in rows { items.push(r.json) }
+  if rows.length() == 0 {
+    return base_codec::json_obj([
+      ("items", base_codec::json_arr([])),
+      ("capsuleTitle", base_codec::json_str("")),
+      ("infoTitle", base_codec::json_str("")),
+      ("infoEnd", base_codec::json_str("")),
+    ])
+  }
+  if rows.length() == 1 {
+    return base_codec::json_obj([
+      ("items", base_codec::json_arr(items)),
+      ("capsuleTitle", base_codec::json_str(rows[0].short_title)),
+      ("infoTitle", base_codec::json_str(rows[0].title)),
+      ("infoEnd", base_codec::json_str(rows[0].info_end)),
+    ])
+  }
+  let count_text = i18n::tr(lang, "core-views.present.machine.count", args=[("n", rows.length().to_string())])
+  let mut all_rates = true
+  let mut total_rate = 0.0
+  for r in rows {
+    match r.rate {
+      Some(v) => total_rate = total_rate + v
+      None => all_rates = false
+    }
+  }
+  let info_end = if all_rates {
+    count_text + " · " + i18n::tr(lang, "core-views.present.machine.rate", args=[("cu", js_fixed2(total_rate))])
+  } else {
+    count_text
+  }
+  base_codec::json_obj([
+    ("items", base_codec::json_arr(items)),
+    ("capsuleTitle", base_codec::json_str(rows.length().to_string())),
+    ("infoTitle", base_codec::json_str("Colab GPU")),
+    ("infoEnd", base_codec::json_str(info_end)),
+  ])
+}

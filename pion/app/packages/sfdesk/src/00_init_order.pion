@@ -211,6 +211,7 @@ let chat_own : ChatOwn = ChatOwn::{
   info_open: signals::signal(false, same=fn(a, b) { a == b }),
   jobs_open: signals::signal(false, same=fn(a, b) { a == b }),
   subchats_open: signals::signal(false, same=fn(a, b) { a == b }),
+  gpus_open: signals::signal(false, same=fn(a, b) { a == b }),
 }
 
 // origin: chat_page.mbt:45:1:48:67
@@ -224,6 +225,8 @@ let jobs_pop_w : Double = 360.0
 
 // origin: chat_page.mbt:386:1:31:31
 let subchats_pop_w : Double = 340.0
+
+let gpus_pop_w : Double = 340.0
 
 // origin: chat_page.mbt:390:1:29:29
 let info_pulls_most : Int = 3
@@ -355,7 +358,7 @@ fn info_people_list() -> ui::Style {
 let info_width : FixedArray[Double] = [0.0]
 
 // origin: chat_pops_node.mbt:22:1:28:28
-let chat_pops : ChatPops = ChatPops::{ info: 0, jobs: 0, subchats: 0, left: signals::signal(0) }
+let chat_pops : ChatPops = ChatPops::{ info: 0, jobs: 0, subchats: 0, gpus: 0, left: signals::signal(0) }
 
 // origin: chat_talk.mbt:13:1:30:30
 let list_head_gap : Double = 24.0
@@ -778,6 +781,22 @@ let job_name_off : ui::TextStyle = job_name.then(ui::text_style(color=.Muted))
 
 // origin: jobs.mbt:131:1:38:38
 let job_meta_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
+
+let colab_gpu_pop_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, wrap=true)
+
+let colab_gpu_pop_meta : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=true)
+
+let colab_gpu_pop_usage : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+fn colab_gpus_head() -> ui::Style {
+  css_kept("row w=Full pt=S1_5 px=S2_5 pb=S1_5 gap=S2 align=ACenter justify=JBetween")
+}
+
+let colab_gpus_head_title : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Muted)
+
+fn colab_gpus_head_divider() -> ui::Style {
+  sf::rule_line
+}
 
 // origin: jobs.mbt:136:1:27:27
 fn job_end() -> ui::Style {

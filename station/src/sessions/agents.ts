@@ -884,6 +884,7 @@ export const AgentsLive = (control: Control) =>
       remote.setColabQuota((id) => accounts.health(id).quota);
       remote.setSandboxes(sandboxesFor);
       jobs.setColabAccounts(colabFor);
+      jobs.setOnColabChange(() => accounts.colabPoolChanged());
       jobs.setSandboxes((name, workspace) => sandboxesFor(workspace).find((s) => s.name === name) ?? null);
       sharing = new Sharing({
         data, config, cloud,
@@ -1233,7 +1234,7 @@ export const AgentsLive = (control: Control) =>
       yield* eachHeard(plane.changes, "station", "what cloud.json said was not all done; the next change of it is followed as ever", follow).pipe(Effect.forkScoped);
 
       // Its Colab sandboxes' VMs no task holds, stopped once kept warm long enough (agents/sandbox.ts).
-      yield* Effect.promise(() => reapColab(data, allColabAccounts(accounts.profiles())).catch(() => {})).pipe(
+      yield* Effect.promise(() => reapColab(data, allColabAccounts(accounts.profiles())).then(() => accounts.colabPoolChanged()).catch(() => {})).pipe(
         Effect.repeat(Schedule.spaced(COLAB_REAP_MS)), // timer: a deadline (an idle Colab VM is stopped 3 minutes after its last task; Colab tells nothing and never takes one back)
         Effect.forkScoped,
       );

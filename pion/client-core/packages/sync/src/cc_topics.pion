@@ -104,6 +104,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "agentRates" => self.evaluate_agent_rates_topic(id, topic)
     "stationRates" => self.evaluate_station_rates_topic(id, topic)
     "chatJobs" => self.evaluate_chat_jobs_topic(id, topic)
+    "chatGpus" => self.evaluate_chat_gpus_topic(id, topic)
     "longJobs" => self.evaluate_long_jobs_topic(id, topic)
     "status" => self.evaluate_status_topic(id, topic)
     "connection" => self.evaluate_connection_topic(id, topic)

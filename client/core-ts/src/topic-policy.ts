@@ -202,6 +202,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   shareIn: LIVE,
   pick: { ...viewKept(12), lazyWhenIdle: true },
   chatJobs: viewKept(16),
+  chatGpus: viewKept(16),
   chatLetters: LIVE,
   chatFeedback: { retention: "delta", keep: 8, topicPolicy: true },
   chatThings: LIVE,

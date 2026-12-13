@@ -458,7 +458,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       }
       Some(codec::Json::Array(rows))
     }
-    "chatJobs" => if f.mode == "chat-subchats-jobs" { Some(fix_chat_jobs()) } else { Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([]))]))) }
+    "chatJobs" => if f.mode == "chat-subchats-jobs" || f.mode == "chat-colab-gpu-crowded" { Some(fix_chat_jobs()) } else { Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([]))]))) }
+    "chatGpus" => Some(fix_chat_gpus(f.mode))
     // what people said in the chat, by the day (the core's `chatOutline`: outline_fixture.mbt)
     // what people said in the chat, by the day (the core's `chatOutline`: outline_fixture.mbt)
     "chatOutline" => fixture_outline(f, params)
@@ -3273,4 +3274,65 @@ fn fixture_moving(f : Fixture, brief : Bool) -> Option[codec::Json] {
     }
   }
   Some(codec::Json::Object(o))
+}
+
+///|
+/// Active Google Colab GPUs fixture for `chat-colab-gpu*` modes; empty on all existing fixtures.
+fn fix_chat_gpus(mode : String) -> codec::Json {
+  let g4 = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("gpu-g4-1")),
+    ("station", codec::Json::String("ws1/st1")),
+    ("stationName", codec::Json::String("Willow")),
+    ("profile", codec::Json::String("colab")),
+    ("account", codec::Json::String("lin@colab.example")),
+    ("title", codec::Json::String("NVIDIA RTX PRO 6000 Blackwell")),
+    ("shortTitle", codec::Json::String("RTX PRO 6000")),
+    ("note", codec::Json::String("lin@colab.example · G4 · 显存 96 GB · 运行 1 小时 20 分")),
+    ("usage", codec::Json::String("12.35 CU/h")),
+  ]))
+  let g4_multi = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("gpu-g4-1")),
+    ("station", codec::Json::String("ws1/st1")),
+    ("stationName", codec::Json::String("Willow")),
+    ("profile", codec::Json::String("colab")),
+    ("account", codec::Json::String("lin@colab.example")),
+    ("title", codec::Json::String("NVIDIA RTX PRO 6000 Blackwell")),
+    ("shortTitle", codec::Json::String("RTX PRO 6000")),
+    ("note", codec::Json::String("lin@colab.example · Willow · G4 · 显存 96 GB · 运行 1 小时 20 分")),
+    ("usage", codec::Json::String("12.35 CU/h")),
+  ]))
+  let l4 = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("gpu-l4-2")),
+    ("station", codec::Json::String("ws1/st2")),
+    ("stationName", codec::Json::String("Maple")),
+    ("profile", codec::Json::String("colab-lab")),
+    ("account", codec::Json::String("lin-lab@colab.example")),
+    ("title", codec::Json::String("NVIDIA L4")),
+    ("shortTitle", codec::Json::String("L4")),
+    ("note", codec::Json::String("lin-lab@colab.example · Maple · L4 · 显存 24 GB · 运行 45 分")),
+    ("usage", codec::Json::String("4.24 CU/h")),
+  ]))
+  match mode {
+    "chat-colab-gpu" | "chat-colab-gpu-sheet" | "chat-colab-gpu-pop" | "chat-colab-gpu-info" | "chat-colab-gpu-info-pop" | "chat-colab-gpu-crowded" =>
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("items", codec::Json::Array([g4])),
+      ("capsuleTitle", codec::Json::String("RTX PRO 6000")),
+      ("infoTitle", codec::Json::String("Colab GPU")),
+      ("infoEnd", codec::Json::String("RTX PRO 6000 · 12.35 CU/h")),
+    ]))
+    "chat-colab-gpu-multi" | "chat-colab-gpu-multi-sheet" | "chat-colab-gpu-multi-pop" | "chat-colab-gpu-multi-info" | "chat-colab-gpu-multi-info-pop" =>
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("items", codec::Json::Array([g4_multi, l4])),
+      ("capsuleTitle", codec::Json::String("2")),
+      ("infoTitle", codec::Json::String("Colab GPU")),
+      ("infoEnd", codec::Json::String("2 台 · 16.59 CU/h")),
+    ]))
+    _ =>
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("items", codec::Json::Array([])),
+      ("capsuleTitle", codec::Json::String("")),
+      ("infoTitle", codec::Json::String("")),
+      ("infoEnd", codec::Json::String("")),
+    ]))
+  }
 }

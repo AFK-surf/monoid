@@ -829,6 +829,11 @@ fn run_catalog_and_feed_watcher(
   }
   if host_runtime::cancelled(stop) { return }
   let mut last_cfg = fs_read(w, data + "/config.json").unwrap_or("")
+  let colab_state_path = host_upkeep::colab_pool(data) + "/state.json"
+  let mut last_colab_stat = station_sys::stat_raw(colab_state_path).unwrap_or("")
+  let (init_colab_sig, init_colab_ids) = colab_pool_snapshot(data, colab_holder_alive)
+  let mut last_colab_sig = init_colab_sig
+  let mut last_colab_ids = init_colab_ids
   let mut feedback_startup_due_ms : Int64 = if feedback_offered(w, data, app) {
     clock_monotonic_us() / 1000L + 300000L
   } else {
@@ -913,6 +918,23 @@ fn run_catalog_and_feed_watcher(
     if cfg_now != last_cfg {
       last_cfg = cfg_now
       let _ = on_change.send(true)
+    }
+    let colab_stat = station_sys::stat_raw(colab_state_path).unwrap_or("")
+    if colab_stat != last_colab_stat {
+      last_colab_stat = colab_stat
+      let (next_sig, next_ids) = colab_pool_snapshot(data, colab_holder_alive)
+      if next_sig != last_colab_sig {
+        last_colab_sig = next_sig
+        let _ = on_change.send(true)
+      }
+      let changed_accounts = colab_changed_accounts(last_colab_ids, next_ids)
+      last_colab_ids = next_ids
+      if changed_accounts.length() > 0 {
+        match box {
+          Some(b) => if b.try_send(Request::ColabQuotaRefresh(changed_accounts.join(","))) { wake() }
+          None => ()
+        }
+      }
     }
   }
 }

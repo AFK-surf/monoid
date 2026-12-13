@@ -251,22 +251,213 @@ fn colab_quota_seen(quota : base_codec::Json, held : Array[(String, String, Stri
   base_codec::json_obj(out)
 }
 
-/// A Colab profile's allowance as `viewer` is told it (accounts/index.ts `quotaSeen`): read of the pool only where the
-/// quota lists a machine this station's pool started, and none told with no viewer.
+/// Active or warm-kept pool VM on this station's Colab pool (`station/src/accounts/colab.ts` `ColabPoolEntry`).
+struct ColabPoolEntry {
+  id : String
+  gpu : Option[String]
+  started_at : Double
+  chat : String
+  ws : String
+}
+
+/// `colabPoolActive`: active (live holder) and warm keep-alive (`state == "ready"`, `holder == null`) VMs on `account`.
+fn colab_pool_active(pool : String, account : String, alive : (Int) -> Bool) -> Array[ColabPoolEntry] {
+  let out : Array[ColabPoolEntry] = []
+  let raw = match colab_small_file(pool + "/state.json", COLAB_POOL_STATE_MOST_BYTES) { Some(t) => t; None => return out }
+  let st = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return out }
+  let vms = match prop(st, "vms") { Obj(fields) => fields; _ => return out }
+  let mut read = 0
+  for entry in vms {
+    if read >= COLAB_MACHINES_MOST { break }
+    let (vm, v) = entry
+    if !colab_pool_vm_name_ok(vm) || field(v, "account") != account { continue }
+    read = read + 1
+    let vm_state = field(v, "state")
+    if vm_state == "starting" || vm_state == "stopping" { continue }
+    let chat = match base_codec::json_get(v, "chat") { Some(Str(c)) if c != "" && c.length() <= COLAB_HELD_CHAT_MOST => c; _ => continue }
+    let ws = match base_codec::json_get(v, "ws") { Some(Str(w)) if w.length() <= COLAB_HELD_CHAT_MOST => w; _ => continue }
+    let active_ok = match base_codec::json_get(v, "holder") {
+      Some(Num(d, _)) if d > 0.0 && d <= 2147483647.0 && d == d.floor() => alive(d.to_int())
+      Some(Null) => vm_state == "ready"
+      _ => false
+    }
+    if !active_ok { continue }
+    let gpu = match base_codec::json_get(v, "gpu") { Some(Str(g)) if g != "" && g != "NONE" => Some(g); _ => None }
+    let started_at = match base_codec::json_get(v, "started") { Some(Num(d, _)) if d > 0.0 && d < 1.0e300 => d; _ => continue }
+    let record = match colab_small_file(pool + "/vms/" + vm + ".json", COLAB_VM_RECORD_MOST_BYTES) { Some(t) => t; None => continue }
+    let endpoint = match base_codec::json_parse(record) {
+      Ok(j) => field(prop(j, vm), "endpoint")
+      Err(_) => continue
+    }
+    if endpoint == "" { continue }
+    out.push(ColabPoolEntry::{ id: endpoint, gpu: gpu, started_at: started_at, chat: chat, ws: ws })
+  }
+  out
+}
+
+fn colab_chat_ref_json(chat : String) -> base_codec::Json {
+  match colab_other_stations_chat(chat) {
+    Some((station, session)) => base_codec::json_obj([("station", base_codec::json_str(station)), ("session", base_codec::json_str(session))])
+    None => base_codec::json_obj([("session", base_codec::json_str(chat))])
+  }
+}
+
+/// `colabQuotaWithPool`: merges active/warm pool entries into a Colab quota for one viewer, synthesizing
+/// active/warm VMs missing from `quota.machines` on `state == "ok"` only where `sees(ws)` holds.
+fn colab_quota_with_pool(quota : base_codec::Json, active : Array[ColabPoolEntry], sees : (String) -> Bool) -> base_codec::Json {
+  if active.length() == 0 { return quota }
+  let fields = match quota { Obj(fs) => fs; _ => return quota }
+  let existing = match prop(quota, "machines") { Arr(ms) => ms; _ => [] }
+  let mut told = false
+  let next : Array[base_codec::Json] = []
+  let seen_ids : Map[String, Bool] = Map::new()
+  for m in existing {
+    let mid = field(m, "id")
+    seen_ids.set(mid, true)
+    let mut found : Option[ColabPoolEntry] = None
+    for a in active {
+      if a.id == mid {
+        if sees(a.ws) { found = Some(a) }
+        break
+      }
+    }
+    match found {
+      Some(entry) => {
+        let pool_next : Array[(String, base_codec::Json)] = []
+        let mut has_started = false
+        match prop(m, "pool") {
+          Obj(pf) => {
+            for f in pf {
+              if f.0 != "chat" {
+                if f.0 == "startedAt" { has_started = true }
+                pool_next.push(f)
+              }
+            }
+          }
+          _ => ()
+        }
+        if !has_started {
+          pool_next.push(("startedAt", colab_js_number(entry.started_at)))
+        }
+        pool_next.push(("chat", colab_chat_ref_json(entry.chat)))
+        let m_next : Array[(String, base_codec::Json)] = []
+        let mut had_pool = false
+        match m {
+          Obj(mf) => {
+            for f in mf {
+              if f.0 == "pool" {
+                m_next.push(("pool", base_codec::json_obj(pool_next)))
+                had_pool = true
+              } else {
+                m_next.push(f)
+              }
+            }
+          }
+          _ => ()
+        }
+        if !had_pool { m_next.push(("pool", base_codec::json_obj(pool_next))) }
+        next.push(base_codec::json_obj(m_next))
+        told = true
+      }
+      None => next.push(m)
+    }
+  }
+  if field(quota, "state") == "ok" {
+    for entry in active {
+      if seen_ids.contains(entry.id) { continue }
+      if !sees(entry.ws) { continue }
+      if next.length() >= COLAB_MACHINES_MOST { break }
+      let pool_fs : Array[(String, base_codec::Json)] = []
+      pool_fs.push(("startedAt", colab_js_number(entry.started_at)))
+      pool_fs.push(("chat", colab_chat_ref_json(entry.chat)))
+      let m_fs : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(entry.id)),
+        ("gpu", match entry.gpu { Some(g) => base_codec::json_str(g); None => base_codec::json_null() }),
+        ("highRam", base_codec::json_bool(false)),
+        ("pool", base_codec::json_obj(pool_fs)),
+      ]
+      next.push(base_codec::json_obj(m_fs))
+      seen_ids.set(entry.id, true)
+      told = true
+    }
+  }
+  if !told { return quota }
+  let out : Array[(String, base_codec::Json)] = []
+  let mut had_machines = false
+  for f in fields {
+    if f.0 == "machines" {
+      out.push(("machines", base_codec::json_arr(next)))
+      had_machines = true
+    } else {
+      out.push(f)
+    }
+  }
+  if !had_machines { out.push(("machines", base_codec::json_arr(next))) }
+  base_codec::json_obj(out)
+}
+
+/// Snapshot of all active/warm VMs across every Colab account in `<data>/colab/state.json`:
+/// returns (deterministic active signature, map of account -> sorted endpoint CSV).
+fn colab_pool_snapshot(data : String, alive : (Int) -> Bool) -> (String, Map[String, String]) {
+  let pool = host_upkeep::colab_pool(data)
+  let ids_by_account : Map[String, String] = Map::new()
+  let raw = match colab_small_file(pool + "/state.json", COLAB_POOL_STATE_MOST_BYTES) { Some(t) => t; None => return ("", ids_by_account) }
+  let st = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return ("", ids_by_account) }
+  let vms = match prop(st, "vms") { Obj(fields) => fields; _ => return ("", ids_by_account) }
+  let accounts_seen : Map[String, Bool] = Map::new()
+  let account_list : Array[String] = []
+  for entry in vms {
+    let (vm, v) = entry
+    if !colab_pool_vm_name_ok(vm) { continue }
+    let acc = field(v, "account")
+    if acc != "" && !accounts_seen.contains(acc) {
+      accounts_seen.set(acc, true)
+      account_list.push(acc)
+    }
+  }
+  account_list.sort()
+  let sig_lines : Array[String] = []
+  for acc in account_list {
+    let active = colab_pool_active(pool, acc, alive)
+    if active.length() == 0 { continue }
+    let eps : Array[String] = []
+    let lines : Array[String] = []
+    for e in active {
+      eps.push(e.id)
+      let g = match e.gpu { Some(x) => x; None => "" }
+      lines.push(acc + "|" + e.id + "|" + e.chat + "|" + e.ws + "|" + g)
+    }
+    eps.sort()
+    lines.sort()
+    ids_by_account.set(acc, eps.join(","))
+    for l in lines { sig_lines.push(l) }
+  }
+  (sig_lines.join("\n"), ids_by_account)
+}
+
+/// Sorted list of Colab profile IDs whose active endpoint set changed between two snapshots.
+fn colab_changed_accounts(prev : Map[String, String], next : Map[String, String]) -> Array[String] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  for k in prev.keys() {
+    seen.set(k, true)
+    if prev.get(k).unwrap_or("") != next.get(k).unwrap_or("") { out.push(k) }
+  }
+  for k in next.keys() {
+    if seen.contains(k) { continue }
+    if next.get(k).unwrap_or("") != "" { out.push(k) }
+  }
+  out.sort()
+  out
+}
+
+/// A Colab profile's allowance as `viewer` is told it (accounts/index.ts `quotaSeen`): includes active and warm-kept
+/// pool VMs for this viewer's workspace alone, and none told with no viewer.
 fn colab_quota_for_viewer(data : String, p : base_codec::Json, quota : base_codec::Json, sight : Option[OverviewScope]) -> base_codec::Json {
   let sees_ws = match sight { Some(s) => s; None => return quota }
   // (its service as a profile's view reads it: `access.service`, as the Node station writes it, else its own)
   let svc = { let s = field(prop(p, "access"), "service").trim(); if s != "" { s } else { field(p, "service").trim() } }
   if svc != COLAB_SERVICE_ID { return quota }
-  let pooled = match prop(quota, "machines") {
-    Arr(ms) => {
-      let mut any = false
-      for m in ms { if prop(m, "pool") is Obj(_) { any = true; break } }
-      any
-    }
-    _ => false
-  }
-  if !pooled { return quota }
-  let held = colab_pool_held(host_upkeep::colab_pool(data), field(p, "id"), colab_holder_alive)
-  colab_quota_seen(quota, held, fn(ws) { scope_sees(Some(sees_ws), ws) })
+  let active = colab_pool_active(host_upkeep::colab_pool(data), field(p, "id"), colab_holder_alive)
+  colab_quota_with_pool(quota, active, fn(ws) { scope_sees(Some(sees_ws), ws) })
 }
