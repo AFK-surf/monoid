@@ -77,8 +77,8 @@ import { installSessionCounts, sessionCountsReady, SESSION_COUNT_TOTAL, SESSION_
 import { installPostBlocks, PostBlocksUnavailable, POST_BLOCK_SIZE, type PostPosition } from "./post-blocks.ts";
 import { checkWidgetSources, installWidgetSources, widgetSourceBeforeAddNeedsRepair, WIDGET_SOURCE, WIDGET_SOURCE_MISSING, WIDGET_SOURCE_ORIGINAL,
   WIDGET_SOURCE_UNUSUAL, WidgetSourcesUnavailable } from "./widget-sources.ts";
-import { indexedCcThreads, installCcIndex } from "./cc-thread-index.ts";
-import { indexedSessionChat, installSessionChatIndex, SESSION_CHAT_SMALL, SESSION_CHAT_VERSION, SessionChatUnavailable } from "./session-chat-index.ts";
+import { indexedCcThreads } from "./cc-thread-index.ts";
+import { indexedSessionChat, installCcAndSessionChatIndexes, SESSION_CHAT_SMALL, SESSION_CHAT_VERSION, SessionChatUnavailable } from "./session-chat-index.ts";
 import { installLatestThreadIndex, LATEST_THREAD_ATTEMPT, LATEST_THREADS_INDEXED, LATEST_THREAD_VERSION } from "./latest-thread-index.ts";
 import { cardPostsReady, installCardPosts } from "./card-post-index.ts";
 import { ANSWER_AFTER, ANSWER_AT, ANSWER_BETWEEN, ASKED_DURING_NO_PROPOSAL, ASKED_LATEST, ASKED_LATEST_NO_PROPOSAL, CARDED_OR_PROPOSAL_AT, CONVERSATION_CARD_BEFORE, CONVERSATION_CARD_LATEST, SYSTEM_CARD_AT, SYSTEM_CARD_KEPT, SYSTEM_CARD_WAITING, systemCardSql } from "./card-kinds.ts";
@@ -1032,8 +1032,7 @@ export class Store {
       installSaidState(db);
       installArchiveLast(db);
       installWidgetSources(db);
-      installCcIndex(db);
-      installSessionChatIndex(db);
+      installCcAndSessionChatIndexes(db);
       installLatestThreadIndex(db);
       installCardPosts(db);
       renameOwnChats(db, (t) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) !== undefined);
