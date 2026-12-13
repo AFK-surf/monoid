@@ -8,6 +8,15 @@ import "sqlite_ffi"
 
 pub let KEPT_MOST : Int = 256
 
+/// What a long-lived read connection runs as it opens (`reader_data::Reader::db_now`, the members' read lane's
+/// `ReadConn::attach` in station-host): a page cache of 16 MiB (SQLite's default is 2 MiB; the writer keeps 32 MiB) and
+/// temporary b-trees (a `DISTINCT`, an `ORDER BY` with no index, `IN (SELECT ...)`) in memory, not in a file.
+/// The cache is a ceiling filled only as pages are read, so the most it holds is 16 MiB a read connection. The Pion
+/// station keeps at most 4 lane connections (fast `clamp(cores - 1, 1, 2)` + slow 1 or 2): 4 x 16 MiB = 64 MiB. The Node
+/// station keeps one in each `stillfail-pion --data` reader, of 8 + 2 x `STILLFAIL_READERS` (2 unless set: read/pool.ts
+/// lines) = 12: 12 x 16 MiB = 192 MiB. Either is far under the 20 GiB a station's memory may reach.
+pub let READ_CONN_PRAGMAS : String = "PRAGMA cache_size = -16384; PRAGMA temp_store = MEMORY;"
+
 pub fn safe_most() -> Int64 {
   // 2^53 - 1 = 9007199254740991
   (1.to_int64() << 53.to_int64()) - 1.to_int64()
@@ -58,6 +67,9 @@ fn is_tx_word(sql : String) -> Bool {
 
 struct KeptStmt {
   stmt : sqlite_ffi::Stmt
+  /// The SQL it was prepared from (its key in `Kept`) and its slot in `Kept`'s recency list.
+  sql : String
+  mut slot : Int
   names : Array[String]
   reads_only : Bool
   /// Its SQL's fingerprint (meter.pion) and its entry in the connection's meter, made as it is prepared and again
@@ -66,10 +78,114 @@ struct KeptStmt {
   mut entry : Int
 }
 
+/// A connection's prepared statements, least recently used let go first, one at a time (`Db::prepared`): a connection
+/// over its most never finalizes every statement at once, so the statements it runs again and again stay prepared
+/// however many one-off ones pass through. Recency is a doubly linked list over slot indices (`prev`/`next`, -1 for
+/// none; `head` the one used last, `tail` the one let go next), so a use and a letting go are O(1) and no statement
+/// refers to another (no RC cycle).
+struct Kept {
+  by_sql : Map[String, KeptStmt]
+  slots : Array[Option[KeptStmt]]
+  prev : Array[Int]
+  next : Array[Int]
+  free : Array[Int]
+  mut head : Int
+  mut tail : Int
+  mut live : Int
+}
+
+fn Kept::new() -> Kept {
+  Kept::{ by_sql: Map::new(), slots: [], prev: [], next: [], free: [], head: -1, tail: -1, live: 0 }
+}
+
+fn Kept::unlink(self : Kept, s : Int) -> Unit {
+  let p = self.prev[s]
+  let n = self.next[s]
+  if p >= 0 { self.next[p] = n } else { self.head = n }
+  if n >= 0 { self.prev[n] = p } else { self.tail = p }
+  self.prev[s] = -1
+  self.next[s] = -1
+}
+
+fn Kept::to_front(self : Kept, s : Int) -> Unit {
+  self.prev[s] = -1
+  self.next[s] = self.head
+  if self.head >= 0 { self.prev[self.head] = s } else { self.tail = s }
+  self.head = s
+}
+
+/// `sql`'s statement, now the one used last.
+fn Kept::take(self : Kept, sql : String) -> Option[KeptStmt] {
+  match self.by_sql.get(sql) {
+    Some(k) => {
+      if self.head != k.slot {
+        self.unlink(k.slot)
+        self.to_front(k.slot)
+      }
+      Some(k)
+    }
+    None => None
+  }
+}
+
+fn Kept::add(self : Kept, k : KeptStmt) -> Unit {
+  let s = match self.free.pop() {
+    Some(f) => f
+    None => {
+      self.slots.push(None)
+      self.prev.push(-1)
+      self.next.push(-1)
+      self.slots.length() - 1
+    }
+  }
+  k.slot = s
+  self.slots[s] = Some(k)
+  self.to_front(s)
+  self.by_sql.set(k.sql, k)
+  self.live = self.live + 1
+}
+
+/// Finalizes the statement used least recently. Called only while no streaming cursor steps on the connection
+/// (`iter_depth == 0`): every other statement is reset as its call ends, so none let go here is stepping.
+fn Kept::drop_last(self : Kept) -> Unit {
+  let s = self.tail
+  if s < 0 { return }
+  self.unlink(s)
+  match self.slots[s] {
+    Some(k) => {
+      self.by_sql.remove(k.sql)
+      let _ = k.stmt.finalize()
+    }
+    None => ()
+  }
+  self.slots[s] = None
+  self.free.push(s)
+  self.live = self.live - 1
+}
+
+/// Finalizes every statement (the connection closing, or its schema replaced whole by a backup).
+fn Kept::drop_all(self : Kept) -> Unit {
+  for i in 0..<self.slots.length() {
+    match self.slots[i] {
+      Some(k) => { let _ = k.stmt.finalize() }
+      None => ()
+    }
+  }
+  self.by_sql.clear()
+  self.slots.clear()
+  self.prev.clear()
+  self.next.clear()
+  self.free.clear()
+  self.head = -1
+  self.tail = -1
+  self.live = 0
+}
+
 pub struct Db {
   raw : sqlite_ffi::Db
-  mut kept : Map[String, KeptStmt]
-  mut kept_list : Array[KeptStmt]
+  kept : Kept
+  /// How many statements this connection prepared (each a miss of `kept`).
+  mut prepares : Int
   mut changed : Int
   mut closed : Bool
   mut observer : Option[(String, Array[base_codec::Json], Int, Int) -> Unit]
@@ -79,6 +195,9 @@ pub struct Db {
   mut timing_label : String
   /// What `sqlite_master` holds, kept across reads while SQLite's schema cookie stays as it was (schema.pion).
   schema : SchemaKnown
+  /// Whether a table has a column (`has_column`, keyed `table.column`), kept as `schema` is, under `cols_cookie`.
+  cols : Map[String, Bool]
+  mut cols_cookie : Int64
   mut iter_depth : Int
   /// A budget armed on the connection by a call `*_within` (meter.pion's contract): no test ceiling armed beside it.
   mut armed : Bool
@@ -93,8 +212,8 @@ pub struct Db {
   /// (`preempted_error`) and only what closes a transaction runs, so a read that swallowed the error makes no answer
   /// of what it did not read.
   mut sticky : Bool
-  /// How many prepared statements this connection keeps (`KEPT_MOST` unless `set_kept_most` said fewer): every kept
-  /// one holds a slot of `sqlite_ffi`'s process-wide statement table.
+  /// How many prepared statements this connection keeps (`KEPT_MOST` unless `set_kept_most` said fewer), the least
+  /// recently used let go first (`Kept`): every kept one holds a slot of `sqlite_ffi`'s process-wide statement table.
   mut kept_most : Int
   /// The word this connection was stopped on (`stop_on`): once said, no new statement starts here (only what closes a
   /// transaction), and SQLite gives up the one running at its next look.
@@ -513,8 +632,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
   }
   let db = Db::{
     raw: raw,
-    kept: Map::new(),
-    kept_list: [],
+    kept: Kept::new(),
+    prepares: 0,
     changed: 0,
     closed: false,
     observer: None,
@@ -523,6 +642,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     timing_global: false,
     timing_label: "",
     schema: SchemaKnown::new(),
+    cols: Map::new(),
+    cols_cookie: -1L,
     iter_depth: 0,
     armed: false,
     strict_armed: false,
@@ -557,8 +678,8 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 pub fn Db::mock_for_test(handle : Int64) -> Db {
   Db::{
     raw: sqlite_ffi::Db::{ handle: handle },
-    kept: Map::new(),
-    kept_list: [],
+    kept: Kept::new(),
+    prepares: 0,
     changed: 0,
     closed: false,
     observer: None,
@@ -567,6 +688,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     timing_global: false,
     timing_label: "",
     schema: SchemaKnown::new(),
+    cols: Map::new(),
+    cols_cookie: -1L,
     iter_depth: 0,
     armed: false,
     strict_armed: false,
@@ -588,12 +711,9 @@ pub fn Db::close(self : Db) -> Unit {
     return
   }
   self.closed = true
-  for i in 0..<self.kept_list.length() {
-    let _ = self.kept_list[i].stmt.finalize()
-  }
-  self.kept = Map::new()
-  self.kept_list = []
+  self.kept.drop_all()
   self.schema.forget()
+  self.forget_cols()
   let _ = self.raw.close()
 }
 
@@ -641,8 +761,44 @@ pub fn table_use() -> (Int64, Int64, Int64, Int64) {
   sqlite_ffi::table_use()
 }
 
+/// What `has_column` kept let go (a backup replacing the schema whole, or the connection closing).
+fn Db::forget_cols(self : Db) -> Unit {
+  self.cols.clear()
+  self.cols_cookie = -1L
+}
+
+/// Whether `table` has a column named `column` (`pragma_table_info`), kept across reads as what `has_schema` answers
+/// is (schema.pion): while the schema cookie stays, and nothing seen while this connection has a write of its own open.
+/// A read asking it of every page (readops' `/entries`) asks SQLite once.
+pub fn Db::has_column(self : Db, table : String, column : String) -> Result[Bool, SqlError] {
+  let sql = "SELECT 1 AS x FROM pragma_table_info(?1) WHERE name = ?2 LIMIT 1"
+  let params = [base_codec::json_str(table), base_codec::json_str(column)]
+  if !self.schema_usable()? {
+    return match self.first(sql, params) { Ok(r) => Ok(r is Some(_)); Err(e) => Err(e) }
+  }
+  if self.cols_cookie != self.schema.cookie {
+    self.cols.clear()
+    self.cols_cookie = self.schema.cookie
+  }
+  let key = table + "." + column
+  match self.cols.get(key) {
+    Some(b) => return Ok(b)
+    None => ()
+  }
+  let has = match self.first(sql, params) { Ok(r) => r is Some(_); Err(e) => return Err(e) }
+  if self.schema_still()? && self.cols_cookie == self.schema.cookie {
+    self.cols.set(key, has)
+  }
+  Ok(has)
+}
+
 pub fn Db::kept_len(self : Db) -> Int {
-  self.kept_list.length()
+  self.kept.live
+}
+
+/// How many statements this connection prepared since it opened: each one a miss of its statement cache.
+pub fn Db::prepares(self : Db) -> Int {
+  self.prepares
 }
 
 pub fn Db::autocommit(self : Db) -> Bool {
@@ -663,13 +819,10 @@ pub fn Db::backup_from(self : Db, src : Db) -> Result[Unit, SqlError] {
   self.changed = self.changed + 1
   let done = self.raw.backup_from(src.raw)
   self.schema.forget()
+  self.forget_cols()
   match done {
     Ok(_) => {
-      for i in 0..<self.kept_list.length() {
-        let _ = self.kept_list[i].stmt.finalize()
-      }
-      self.kept = Map::new()
-      self.kept_list = []
+      self.kept.drop_all()
       Ok(())
     }
     Err(e) => Err(sql_error(e.code, e.message))
@@ -769,7 +922,7 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
-  let kept = match self.kept.get(sql) {
+  let kept = match self.kept.take(sql) {
     Some(k) => k
     None => {
       let stmt = match self.raw.prepare(sql) {
@@ -781,19 +934,26 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
       for i in 0..<col_count {
         names.push(decode_utf8_lossy_bytes(stmt.column_name_bytes(i)))
       }
-      // Defer cache eviction while a streaming cursor (`each_row` / `each_ordered`) is actively stepping
-      // so nested queries inside the callback never finalize the in-flight statement.
-      if self.iter_depth == 0 && self.kept_list.length() >= self.kept_most {
-        for i in 0..<self.kept_list.length() {
-          let _ = self.kept_list[i].stmt.finalize()
+      self.prepares = self.prepares + 1
+      // Over its most, the statements used least recently are let go one by one (back to the most, as nested
+      // queries may have grown it past). Never while a streaming cursor (`each_row` / `each_ordered`) steps: the one
+      // it steps, and those of the cursors around it, may be any of them; the cache grows till the cursor ends.
+      if self.iter_depth == 0 {
+        while self.kept.live >= self.kept_most {
+          self.kept.drop_last()
         }
-        self.kept = Map::new()
-        self.kept_list = []
       }
       let p = sqlite_ffi::print_of(sql)
-      let k = KeptStmt::{ stmt: stmt, names: names, reads_only: stmt.readonly(), print: p, entry: self.raw.meter_entry(p) }
-      self.kept.set(sql, k)
-      self.kept_list.push(k)
+      let k = KeptStmt::{
+        stmt: stmt,
+        sql: sql,
+        slot: -1,
+        names: names,
+        reads_only: stmt.readonly(),
+        print: p,
+        entry: self.raw.meter_entry(p),
+      }
+      self.kept.add(k)
       k
     }
   }

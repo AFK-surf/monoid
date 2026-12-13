@@ -52,10 +52,14 @@ fn ReadWait::is_shown(self : ReadWait) -> Bool {
   }
 }
 
-// (each queue's most, and the statements each lane connection keeps of the process's table: sqlite_ffi STQ_MAX_STMTS)
+// (each queue's most, and the statements each lane connection keeps of sqlite_ffi's process-wide table of
+// STQ_MAX_STMTS = 4096: at most 4 lane threads, each a read connection keeping `LANE_KEPT_MOST` and a writer for what a
+// read brings on keeping `LANE_WRITER_KEPT_MOST`, so 4 x (256 + 64) = 1280 of the table, the actor's 256 and the
+// pools' beside them; each lets the least recently used go one at a time, sql_db `Kept`)
 let LANE_FAST_MOST : Int = 32
 let LANE_SLOW_MOST : Int = 16
-let LANE_KEPT_MOST : Int = 64
+let LANE_KEPT_MOST : Int = 256
+let LANE_WRITER_KEPT_MOST : Int = 64
 
 /// A connection reads go on: the lane's own (`query_only`), a wait pool thread's (`pool_read_conn`), or a test's
 /// (`ReadConn::of`). A write a read needs first (`bring_on`) goes on `writer`, opened once it is needed.
@@ -87,7 +91,8 @@ fn pool_read_conn(db : sql_db::Db) -> ReadConn {
   ReadConn::{ db: db, path: "", writer: Some(db), same: true, stop: None, memory_cache: readops_local::MemoryCache::new() }
 }
 
-/// A connection of the lane's: the store's file opened `query_only`, keeping `LANE_KEPT_MOST` statements.
+/// A connection of the lane's: the store's file opened `query_only`, keeping `LANE_KEPT_MOST` statements, with a page
+/// cache and temporary b-trees in memory for its reads (`sql_db::READ_CONN_PRAGMAS`: its memory budget).
 fn ReadConn::attach(path : String, stop~ : Option[Ptr] = None) -> Result[ReadConn, String] {
   if path == "" || path == ":memory:" || path.starts_with("file::memory:") {
     return Err("the members' read lane reads a store on disk, not one in memory")
@@ -96,7 +101,7 @@ fn ReadConn::attach(path : String, stop~ : Option[Ptr] = None) -> Result[ReadCon
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  match db.exec("PRAGMA query_only = ON;") {
+  match db.exec("PRAGMA query_only = ON; " + sql_db::READ_CONN_PRAGMAS) {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -115,13 +120,14 @@ fn ReadConn::attach(path : String, stop~ : Option[Ptr] = None) -> Result[ReadCon
 }
 
 /// The connection what a read needs first is written on: opened at its first need with a short busy wait, as every
-/// writer beside the actor (`BEGIN IMMEDIATE` in `Db::tx_err`), keeping `LANE_KEPT_MOST` statements as the reads do.
+/// writer beside the actor (`BEGIN IMMEDIATE` in `Db::tx_err`), keeping `LANE_WRITER_KEPT_MOST` statements: what a read
+/// brings on is a few small steps.
 fn ReadConn::write(self : ReadConn) -> Result[sql_db::Db, String] {
   match self.writer {
     Some(d) => Ok(d)
     None => match sql_db::Db::attach(self.path, wait_ms=250) {
       Ok(d) => {
-        d.set_kept_most(LANE_KEPT_MOST)
+        d.set_kept_most(LANE_WRITER_KEPT_MOST)
         match self.stop {
           Some(p) => if !d.stop_on(p) {
             d.close()
