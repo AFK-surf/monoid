@@ -103,16 +103,19 @@ struct WpCtx {
   /// The cloud's address, for the words that name still.fail.
   origin : String
   overview_only : Bool
+  /// The accounts' list's own (`skip_station_rows`): no rows of each station (`stations`), which only an account's own
+  /// page (`WorkspaceProfile`) says; its members, places, allow and all else as they are.
+  skip_station_rows : Bool
 }
 
-fn WpCtx::new(stations : Array[ProfilesStation], lang : String, origin : String, overview_only : Bool = false) -> WpCtx {
+fn WpCtx::new(stations : Array[ProfilesStation], lang : String, origin : String, overview_only : Bool = false, skip_station_rows : Bool = false) -> WpCtx {
   let by_id_map : Map[String, ProfilesStation] = Map::new()
   for s in stations {
     if by_id_map.get(s.id).is_none() {
       by_id_map.set(s.id, s)
     }
   }
-  WpCtx::{ stations, by_id_map, lang, origin, overview_only }
+  WpCtx::{ stations, by_id_map, lang, origin, overview_only, skip_station_rows }
 }
 
 fn WpCtx::by_id(self : WpCtx, id : String) -> Option[ProfilesStation] {
@@ -262,8 +265,14 @@ struct WpIdentity {
 }
 
 /// `workspaceProfiles`' items: each account of the workspace whole (`WorkspaceProfile` and what the core reads of it).
-pub fn workspace_profile_items(stations : Array[ProfilesStation], lang : String, origin : String, overview_only : Bool = false) -> Array[base_codec::Json] {
-  let cx = WpCtx::new(stations, lang, origin, overview_only=overview_only)
+pub fn workspace_profile_items(
+  stations : Array[ProfilesStation],
+  lang : String,
+  origin : String,
+  overview_only : Bool = false,
+  skip_station_rows : Bool = false,
+) -> Array[base_codec::Json] {
+  let cx = WpCtx::new(stations, lang, origin, overview_only=overview_only, skip_station_rows=skip_station_rows)
   let listed_by_station : Array[Array[base_codec::Json]] = []
   for s in stations {
     listed_by_station.push(if cj_is_obj(s.overview) { wp_listed(s) } else { [] })
@@ -463,8 +472,14 @@ fn wp_sort_items(items : Array[base_codec::Json]) -> Array[base_codec::Json] {
 /// priority (none last) then name, every other kind those needing a look first, then by name (a stable sort, names as
 /// JavaScript's `<` compares them); how many need a look; and what the list still waits on (each station up whose
 /// overview is not read yet, by name).
-pub fn workspace_profiles(stations : Array[ProfilesStation], lang : String, origin : String, overview_only : Bool = false) -> base_codec::Json {
-  let items = wp_sort_items(workspace_profile_items(stations, lang, origin, overview_only=overview_only))
+pub fn workspace_profiles(
+  stations : Array[ProfilesStation],
+  lang : String,
+  origin : String,
+  overview_only : Bool = false,
+  skip_station_rows : Bool = false,
+) -> base_codec::Json {
+  let items = wp_sort_items(workspace_profile_items(stations, lang, origin, overview_only=overview_only, skip_station_rows=skip_station_rows))
   let cx = WpCtx::new(stations, lang, origin, overview_only=overview_only)
   let waiting : Array[String] = []
   for s in stations {
@@ -981,35 +996,37 @@ fn WpCtx::item_rest(
   }
   fs.push(("where", base_codec::json_str(where_)))
   fs.push(("allow", match allow { Some(xs) => base_codec::json_arr(xs); None => base_codec::Json::Null }))
-  let rows : Array[base_codec::Json] = []
-  let allow_names = match allow { Some(xs) => Some(ch_strings(xs, empty=true)); None => None }
-  for x in self.stations {
-    let allowed = if has_share {
-      self.allowed_here(key.starts_with("pool:"), share, x.id, list)
-    } else {
-      match allow_names { None => true; Some(ns) => ns.contains(x.id) } || x.id == host
+  if !self.skip_station_rows {
+    let rows : Array[base_codec::Json] = []
+    let allow_names = match allow { Some(xs) => Some(ch_strings(xs, empty=true)); None => None }
+    for x in self.stations {
+      let allowed = if has_share {
+        self.allowed_here(key.starts_with("pool:"), share, x.id, list)
+      } else {
+        match allow_names { None => true; Some(ns) => ns.contains(x.id) } || x.id == host
+      }
+      let r : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(x.id)),
+        ("station", base_codec::json_str(x.station)),
+        ("name", base_codec::json_str(x.name)),
+        ("online", base_codec::json_bool(x.online)),
+        ("allowed", base_codec::json_bool(allowed)),
+        ("acceptAutoChats", base_codec::json_bool(cj_true(cj_at(x.overview, "autoChats"), "enabled"))),
+        ("tasksOnly", base_codec::json_bool(x.mode == "tasks")),
+      ]
+      if x.unprotected {
+        r.push(("unprotected", base_codec::json_bool(true)))
+      }
+      if x.too_old {
+        r.push(("tooOld", base_codec::json_bool(true)))
+      }
+      if x.can_protect {
+        r.push(("canProtect", base_codec::json_bool(true)))
+      }
+      rows.push(base_codec::json_obj(r))
     }
-    let r : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(x.id)),
-      ("station", base_codec::json_str(x.station)),
-      ("name", base_codec::json_str(x.name)),
-      ("online", base_codec::json_bool(x.online)),
-      ("allowed", base_codec::json_bool(allowed)),
-      ("acceptAutoChats", base_codec::json_bool(cj_true(cj_at(x.overview, "autoChats"), "enabled"))),
-      ("tasksOnly", base_codec::json_bool(x.mode == "tasks")),
-    ]
-    if x.unprotected {
-      r.push(("unprotected", base_codec::json_bool(true)))
-    }
-    if x.too_old {
-      r.push(("tooOld", base_codec::json_bool(true)))
-    }
-    if x.can_protect {
-      r.push(("canProtect", base_codec::json_bool(true)))
-    }
-    rows.push(base_codec::json_obj(r))
+    fs.push(("stations", base_codec::json_arr(rows)))
   }
-  fs.push(("stations", base_codec::json_arr(rows)))
   fs.push(("editable", base_codec::json_bool(editable)))
   fs.push(("canShare", base_codec::json_bool(can_share)))
   fs.push(("members", base_codec::json_arr(members)))

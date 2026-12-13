@@ -613,7 +613,7 @@ fn ClientCore::wire_station_hooks(
       }
     }
     self.queue_view_refresh(include)
-    self.push_subs_where(fn(t) { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
+    self.push_subs_changed_where(fn(t) { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
   })
 }
 

@@ -89,7 +89,7 @@ test "runtime frame-driven: RowsCommitted evaluates eager topics once, scopes se
   let chat2 = "{\"id\":\"c-1\",\"session\":\"c-1\",\"thread\":1,\"title\":\"Two\",\"updatedAt\":200}"
 
   // First RowsCommitted on st1: hook must not synchronously evaluate topics before frame drain.
-  match evs1.apply_sse_batch([wire::Event::{ id: None, name: "chat-changed", data: chat1 }]) {
+  match evs1.apply_sse_batch([wire::Event::{ id: None, name: "chat-mark", data: chat1 }]) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic("chat1 failed: " + e.message)
   }
@@ -108,7 +108,7 @@ test "runtime frame-driven: RowsCommitted evaluates eager topics once, scopes se
   frd_must(frd_count(counts, 10L) == 0 && frd_count(counts, 11L) == 0, "agentRates deferred via queue_view_refresh")
 
   // Second RowsCommitted on st1 within coalescing window: lazy topics still coalesced.
-  match evs1.apply_sse_batch([wire::Event::{ id: None, name: "chat-changed", data: chat2 }]) {
+  match evs1.apply_sse_batch([wire::Event::{ id: None, name: "chat-mark", data: chat2 }]) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic("chat2 failed: " + e.message)
   }
