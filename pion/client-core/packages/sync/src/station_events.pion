@@ -254,8 +254,11 @@ pub fn StationTransport::from_link(
 }
 
 // SQL statements used by single-transaction `Burst` ingestion (matching `client/core-ts/src/db/*.ts`).
+/// One entry put, as `store::log_put` puts it: written (anew, its 12 triggers as ever) only where the row held differs,
+/// so an entry said again as it is held writes no page and runs no trigger (`client/core-ts/src/db/logs.ts` compares
+/// in memory first). Never `ON CONFLICT DO UPDATE`: `log_bytes_entry_was` is `BEFORE INSERT` and would run alone.
 pub fn sql_entry_put() -> String {
-  "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)"
+  store::sql_log_put("entry")
 }
 
 /// PUT_CHAT in collection.ts. An older records database only supplies rows missing here.
@@ -282,12 +285,27 @@ pub fn sql_thread_upsert() -> String {
   "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 }
 
+/// A thread's row put in place as `sessions-threads.ts` `threadPut` writes it: the columns `set` names alone updated
+/// where the row is held, so an index of columns that did not move (`thread_listed`, `thread_first`) is not written.
+pub fn sql_thread_put(set : Array[String]) -> String {
+  let parts : Array[String] = []
+  for c in set { parts.push(c + " = excluded." + c) }
+  "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, id) DO UPDATE SET " + parts.join(", ")
+}
+
+/// Whether a statement puts one thread's row whole of its eleven values (`sql_thread_upsert` or `sql_thread_put`).
+pub fn sql_is_thread_put(stmt : String) -> Bool {
+  stmt == sql_thread_upsert() || stmt.starts_with(sql_thread_put([]))
+}
+
 pub fn sql_session_upsert() -> String {
   "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
 }
 
+/// A job's row put anew (a new `rowid`, the latest kept: `jobs.ts` `#putJobRow`) only where the row held differs in
+/// any column; one said again as it is held writes nothing and keeps its `rowid`.
 pub fn sql_job_upsert() -> String {
-  "INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  "INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM job WHERE station = ?1 AND id = ?2 AND session IS ?3 AND open IS ?4 AND ord IS ?5 AND chat IS ?6 AND json IS ?7)"
 }
 
 pub fn sql_station_overview_upsert() -> String {

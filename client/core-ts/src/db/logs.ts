@@ -1144,7 +1144,10 @@ export class LogsStore {
           written.push([n, value]);
           changed = true;
         }
-        // Batch multi-row INSERTs (200 rows * 4 params = 800 <= 999 SQLite parameter cap).
+        // Batch multi-row INSERTs (200 rows * 4 params = 800 <= 999 SQLite parameter cap). An item held as it is never
+        // gets here (`was === json` above), so one said again writes no row and runs no trigger, as Pion's guarded
+        // `store::sql_log_put` does a row at a time; a `WHERE NOT EXISTS` over a multi-row batch would read the table
+        // as it was before the batch and drop the last of A → B → A at one number.
         for (let i = 0; i < toWrite.length; i += 200) {
           const chunk = toWrite.slice(i, i + 200);
           const placeholders = chunk.map(() => "(?, ?, ?, ?)").join(", ");
