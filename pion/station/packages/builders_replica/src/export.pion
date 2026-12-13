@@ -3405,9 +3405,14 @@ fn Exporter::lstat_checked(self : Exporter, path : String) -> Result[Option[(Str
     Some(f) => if map_has(f.lstat_err, path) { return Err(()) }
     None => ()
   }
-  match self.files.lstat(path) {
-    Some(st) => Ok(Some(st))
-    None => if c_missing(path, false) { Ok(None) } else { Err(()) }
+  self.files.lstat_result(path)
+}
+
+/// Whether a test fault makes looking at `path` fail (`lstat_checked`'s `Err`).
+fn Exporter::lstat_faulted(self : Exporter, path : String) -> Bool {
+  match self.test_faults {
+    Some(f) => map_has(f.lstat_err, path)
+    None => false
   }
 }
 
@@ -3621,6 +3626,9 @@ fn Exporter::export_transcripts(
       None => sess_by_ws.set(ws, [sess])
     }
   }
+  // Each AGY `conversations`/`annotations` directory's names, read once a pass (`Err`: it could not be read): a session's
+  // database, its `.db-wal` and its annotation are found only where named, instead of looking for each by itself.
+  let agy_dir_cache : Map[String, Result[Option[Map[String, Bool]], Unit]] = Map::new()
   // What the look for a transcript found of it (`lstat_checked`'s answer of a file), taken once by the scan.
   let discovered_lstat : Map[String, (String, Double, Int, Double)] = Map::new()
   let finder_over = fn() -> Result[Unit, String] {
@@ -3805,9 +3813,41 @@ fn Exporter::export_transcripts(
           None => continue
         }
         let cli = self.files.join([self.data_dir, "homes", profile, "agy", ".gemini", "antigravity-cli"])
-        add_path(self.files.join([cli, "conversations", r.id + ".db"]))
-        add_path(self.files.join([cli, "conversations", r.id + ".db-wal"]))
-        add_path(self.files.join([cli, "annotations", r.id + ".pbtxt"]))
+        let wanted = [("conversations", r.id + ".db"), ("conversations", r.id + ".db-wal"), ("annotations", r.id + ".pbtxt")]
+        for wk in 0..<wanted.length() {
+          let (sub, name) = wanted[wk]
+          let dir = self.files.join([cli, sub])
+          let path = self.files.join([dir, name])
+          let listed = match agy_dir_cache.get(dir) {
+            Some(l) => l
+            None => {
+              let l = match self.listing_checked(dir) {
+                Ok(Some(entries)) => {
+                  let names : Map[String, Bool] = Map::new()
+                  for ei in 0..<entries.length() {
+                    let (n, _) = entries[ei]
+                    names.set(n, true)
+                  }
+                  Ok(Some(names))
+                }
+                Ok(None) => Ok(None)
+                Err(Some(e)) => return Err(e)
+                Err(None) => Err(())
+              }
+              agy_dir_cache.set(dir, l)
+              l
+            }
+          }
+          let there = match listed {
+            Ok(Some(names)) => map_has(names, name)
+            Ok(None) => false
+            // A directory that cannot be read is looked through name by name, as the scan below looks at each path.
+            Err(_) => true
+          }
+          if there || self.lstat_faulted(path) {
+            add_path(path)
+          }
+        }
         let brain = self.files.join([cli, "brain", r.id])
         let walked = match walked_brains.get(ws) {
           Some(w) => w
