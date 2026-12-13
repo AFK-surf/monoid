@@ -199,6 +199,7 @@ fn ClientCore::ask_thread_list(
           }
           None => { finish(false, false); return }
         }
+        let writes_gen = self.db.table_generation("thread")
         let delta = match held {
           Some(h) if body.is_some() => match thread_changes(value, h) {
             Some(d) => d
@@ -209,19 +210,40 @@ fn ClientCore::ask_thread_list(
             None => { finish(false, false); return }
           }
         }
+        let finalize = fn() -> Unit {
+          // Discard the list's own writes before tracking the next offer.
+          let stamp = match watch {
+            Some(w) if w.finish() => self.new_thread_held(st, link, delta)
+            _ => None
+          }
+          if delta.changed { self.thread_list_changed(st) }
+          for id in delta.recheck.keys() { self.schedule_read_summary(st, id, self.rt.now()) }
+          finish(true, delta.retry)
+          match (stamp, watch, link.thread_watch) {
+            (Some(next), Some(w), Some(now)) if physical_equal(w, now) => self.prepare_thread_held(st, link, next, delta.fresh, valid)
+            _ => match watch { Some(w) => w.release(); None => () }
+          }
+        }
+        if sent_held.is_none() && delta.rows.length() > THREAD_APPLY_SLICE_ROWS {
+          let state = ThreadWholeApply::{
+            st,
+            ev,
+            delta,
+            ext_writes: writes,
+            prev_gen: writes_gen,
+            cut: summary_cut,
+            valid,
+            writable,
+            finish,
+            finalize,
+          }
+          let _ = self.rt.fork_quiet_named("thread-list-apply:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            self.apply_thread_whole_k(state, 0, done)
+          })
+          return
+        }
         if !ev.put_thread_changes(delta, sent_held, writes, cut=summary_cut) { finish(false, true); return }
-        // Discard the list's own writes before tracking the next offer.
-        let stamp = match watch {
-          Some(w) if w.finish() => self.new_thread_held(st, link, delta)
-          _ => None
-        }
-        if delta.changed { self.thread_list_changed(st) }
-        for id in delta.recheck.keys() { self.schedule_read_summary(st, id, self.rt.now()) }
-        finish(true, delta.retry)
-        match (stamp, watch, link.thread_watch) {
-          (Some(next), Some(w), Some(now)) if physical_equal(w, now) => self.prepare_thread_held(st, link, next, delta.fresh, valid)
-          _ => match watch { Some(w) => w.release(); None => () }
-        }
+        finalize()
       }
     }
   }, held=body, may=may, on_drop=dropped, on_lost_post=Some(lost))
@@ -234,6 +256,99 @@ fn ClientCore::thread_list_changed(self : ClientCore, st : String) -> Unit {
   if self.chat_sub_targets.counts.stations.contains(st) {
     self.outbox.tell(CoreEvent::OverlayApplied(st, "", "history_threads"))
   }
+}
+
+struct ThreadWholeApply {
+  st : String
+  ev : StationEvents
+  delta : ThreadChanges
+  ext_writes : store::ThreadWrites
+  mut prev_gen : Int64
+  cut : Int64
+  valid : () -> Bool
+  writable : () -> Bool
+  finish : (Bool, Bool) -> Unit
+  finalize : () -> Unit
+}
+
+fn merge_thread_writes(into : store::ThreadWrites, more : store::ThreadWrites) -> Unit {
+  for id in more.rows.keys() {
+    match more.rows.get(id) {
+      Some(kind) => into.rows.set(id, kind)
+      None => ()
+    }
+  }
+  for id in more.water.keys() {
+    into.water.set(id, true)
+  }
+  for id in more.absent.keys() {
+    match more.absent.get(id) {
+      Some(n) => {
+        let prev = into.absent.get(id).unwrap_or(-1)
+        if n > prev { into.absent.set(id, n) }
+      }
+      None => ()
+    }
+  }
+}
+
+fn ClientCore::apply_thread_whole_k(
+  self : ClientCore,
+  s : ThreadWholeApply,
+  start : Int,
+  done : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if !(s.valid)() || !(s.writable)() {
+    (s.finish)(false, false)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  if self.db.table_generation("thread") != s.prev_gen {
+    match store::thread_since(self.db, s.st, s.prev_gen) {
+      Some(more) => merge_thread_writes(s.ext_writes, more)
+      None => {
+        (s.finish)(false, true)
+        done(effect::Exit::Succeeded(()))
+        return
+      }
+    }
+  }
+  let total = s.delta.rows.length()
+  let end = if start + THREAD_APPLY_SLICE_ROWS < total { start + THREAD_APPLY_SLICE_ROWS } else { total }
+  let is_last = end >= total
+  if !s.ev.put_thread_slice(s.delta, None, s.ext_writes, start, end, is_last, cut=s.cut) {
+    (s.finish)(false, true)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  s.prev_gen = self.db.table_generation("thread")
+  if is_last {
+    // Drop any earlier-slice `fresh` row that an external concurrent write later modified.
+    if s.ext_writes.rows.length() > 0 || s.ext_writes.water.length() > 0 {
+      let filtered : Array[base_codec::Json] = []
+      for row in s.delta.fresh {
+        let id = thread_row_id(row).unwrap_or(-1)
+        if s.ext_writes.rows.contains(id) || s.ext_writes.water.contains(id) {
+          s.delta.partial = true
+        } else {
+          filtered.push(row)
+        }
+      }
+      s.delta.fresh.clear()
+      for row in filtered { s.delta.fresh.push(row) }
+    }
+    (s.finalize)()
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    if ex is effect::Exit::Succeeded(_) {
+      self.apply_thread_whole_k(s, end, done)
+    } else {
+      (s.finish)(false, false)
+      done(ex)
+    }
+  })
 }
 
 /// Only validated changes reach the burst. A missing row stays in the database, unlisted.

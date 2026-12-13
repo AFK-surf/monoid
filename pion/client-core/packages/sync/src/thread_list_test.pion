@@ -101,6 +101,7 @@ test "thread list reads changes after the first list and yields while it makes d
     sh.ran.clear()
     fs.reply(200, [], reply)
     if phase == 0 {
+      let _ = rt.run_ready_while(fn() -> Bool { answers.length() == 0 })
       hrb_must(answers == [true] && link.thread_held.is_none(), "first value before hashing")
       let ran = [false]
       let slices = [0]
