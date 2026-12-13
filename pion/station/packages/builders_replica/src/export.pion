@@ -3,7 +3,7 @@
 // O(1) `fold_gen` file dedup, and `--test-faults`).
 // Zero raw transaction SQL:
 // - Source `stillfail.db`: `sql_db::Db::attach(wait_ms=5000)` + `deferred_tx_err`
-// - State `export.db`: `sql_db::Db::create(wait_ms=5000)` + `tx_err`
+// - State `export.db`: `sql_db::Db::create(wait_ms=EXPORT_STATE_WAIT_MS)` + `tx_err`
 // - Temporary `Folded`: `Folded::with_open` (`with_temp_write_tx`)
 
 import "base_codec"
@@ -24,6 +24,9 @@ pub let TRANSCRIPT_PASS_FILES : Int = 512
 pub let TRANSCRIPT_PASS_BYTES : Int = 33554432
 pub let TRANSCRIPT_PASS_DELETES : Int = 2000
 pub let CHUNK_GC_GRACE_MS : Double = 600000.0
+/// How long a connection to `export.db` waits for its lock. Longer than the process before can hold it at a handover:
+/// its last pass gets `copies.ts` `#close`'s 10 s budget and the runner's 2 s close grace (`runner.ts` `closeGraceMs`).
+pub let EXPORT_STATE_WAIT_MS : Int = 15000
 
 let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID;"
 
@@ -327,7 +330,7 @@ pub fn Exporter::new(
       return Err(e)
     }
   }
-  let state = match sql_db::Db::create(files.join([replica, "export.db"]), wait_ms=5000) {
+  let state = match sql_db::Db::create(files.join([replica, "export.db"]), wait_ms=EXPORT_STATE_WAIT_MS) {
     Ok(d) => d
     Err(e) => {
       reading.close()
@@ -440,6 +443,14 @@ pub fn Exporter::new(
 
 pub fn Exporter::set_test_faults(self : Exporter, faults : Option[TestFaults]) -> Unit {
   self.test_faults = faults
+}
+
+/// The busy timeout of the exporter's `export.db` connection, as SQLite says it.
+pub fn Exporter::state_busy_timeout_ms(self : Exporter) -> Result[Int, String] {
+  match self.state.all("PRAGMA busy_timeout", []) {
+    Ok(rows) => if rows.length() > 0 { Ok(field_num(rows[0], "timeout").to_int()) } else { Err("no busy_timeout") }
+    Err(e) => Err(e.message)
+  }
 }
 
 pub fn Exporter::close(self : Exporter) -> Unit {

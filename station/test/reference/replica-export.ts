@@ -38,6 +38,8 @@ export const TRANSCRIPT_PASS_FILES = 512;
 export const TRANSCRIPT_PASS_BYTES = 32 * 1024 * 1024;
 export const TRANSCRIPT_PASS_DELETES = 2000;
 export const CHUNK_GC_GRACE_MS = 10 * 60_000;
+/** How long export.db's connection waits for its lock: longer than the process before holds it at a handover (copies.ts `#close`'s 10 s budget + runner.ts `closeGraceMs` 2 s). */
+export const EXPORT_STATE_WAIT_MS = 15_000;
 
 const ONE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.@+-]*$/;
 
@@ -459,13 +461,18 @@ export class Exporter {
     this.#o = o;
     this.#db = o.open ? o.open(o.db) : new DatabaseSync(o.db, { readOnly: true, timeout: 5000 });
     mkdirSync(o.replica, { recursive: true }); // sync: in the export's own thread (worker.ts)
-    this.#state = new DatabaseSync(join(o.replica, "export.db"), { timeout: 5000 });
+    this.#state = new DatabaseSync(join(o.replica, "export.db"), { timeout: EXPORT_STATE_WAIT_MS });
     this.#state.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     this.#state.exec(STATE);
     // A database rolled back under its exporter (a backup put back): what it says now was never exported as it is.
     const at = this.#meta("entries");
     const max = num((this.#q(READS.maxEntry).get() as Row | undefined)?.m);
     if (at !== null && Number(at) > max) this.#forget();
+  }
+
+  /** The busy timeout of the export.db connection, as SQLite says it. */
+  stateBusyTimeoutMs(): number {
+    return Number((this.#state.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout);
   }
 
   close(): void {
