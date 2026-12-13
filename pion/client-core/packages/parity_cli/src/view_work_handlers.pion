@@ -290,6 +290,7 @@ fn vw_make_event_stream(vw : ViewWorkState, st : String) -> sync::StationEventSt
 
 fn vw_install_hosts(sess : ParityCoreSession, vw : ViewWorkState) -> Unit {
   let rt = sess.rt
+  sess.core.set_frame_driven(fn() -> Bool { true })
   sess.core.set_asks_host(sync::AsksHost::{
     kept: sync::KeptHost::{
       get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {

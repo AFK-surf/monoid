@@ -272,7 +272,7 @@ pub fn ClientCore::station_tally_refresh(
   if s.chats_head && !t.chats {
     out.push(ChatRefresh::ChatsHead)
   }
-  for told in self.chat_tally_refresh(t, chat_subs, s.pending_made, s.jobs) {
+  for told in self.chat_tally_refresh(t, chat_subs, s.pending_made, s.stations || s.jobs) {
     out.push(told)
   }
   if s.pending_made {
@@ -295,6 +295,28 @@ pub fn ClientCore::station_tally_refresh(
         }
         false
       }))
+    }
+  }
+  if !s.pending_made {
+    if s.stations_broad {
+      all("chatRow")
+    } else {
+      let part_stations : Array[String] = []
+      for ev in s.overviews {
+        if ev.1.contains("part") && !part_stations.contains(ev.0) {
+          part_stations.push(ev.0)
+        }
+      }
+      if part_stations.length() > 0 {
+        out.push(ChatRefresh::Topic("chatRow", fn(topic : protocol::Topic) -> Bool {
+          for st in part_stations {
+            if self.chat_topic_at(topic, st) {
+              return true
+            }
+          }
+          false
+        }))
+      }
     }
   }
   if s.stations && !s.pending_made {
@@ -324,7 +346,7 @@ pub fn ClientCore::station_tally_refresh(
     }
     if settings { all("settings") }
     // (a shared thing's sheet lists the stations up: `share-in.ts` `#stations`)
-    all("shareIn")
+    if !t.chats { all("shareIn") }
     // (the forms read their station's overview: `forms.ts` `overviewOf`)
     for name in form_topic_names() {
       all(name)
@@ -342,16 +364,45 @@ pub fn ClientCore::station_tally_refresh(
   }
   // These views read the profile projection and link availability, not the station's counts.
   if s.station_accounts {
-    for name in ["profiles", "profilesOverview", "usage", "profileDetail", "profileModels", "profilePlaces"] {
+    for name in ["profiles", "profilesOverview", "usage"] {
       all(name)
     }
+    if !t.chats {
+      all("profileDetail")
+    }
+    all("profileModels")
+    all("profilePlaces")
   }
   // (a station's page and its parts read its overview, its link and the lock: `views.ts` `#stationsOf`; an account's
   // page and the stations to add say what safe mode does to each: `unprotected`, `needsLock`)
   if s.stations || s.lock {
-    for name in ["station", "overview", "profile", "profileDetail", "profileModels", "profilePlaces", "joinable"] {
-      all(name)
+    if !s.stations_broad && !s.lock && s.overviews.length() > 0 {
+      let overviews = s.overviews
+      let match_station = fn(topic : protocol::Topic) -> Bool {
+        let tst = topic_text(topic, "station")
+        let eff = if tst.length() > 0 { tst } else { self.station }
+        for ev in overviews {
+          if ev.0 == eff {
+            return true
+          }
+        }
+        false
+      }
+      out.push(ChatRefresh::Topic("station", match_station))
+      out.push(ChatRefresh::Topic("overview", match_station))
+    } else {
+      all("station")
+      all("overview")
     }
+    all("profile")
+    if !t.chats && !s.station_accounts {
+      all("profileDetail")
+    }
+    if !s.station_accounts {
+      all("profileModels")
+      all("profilePlaces")
+    }
+    all("joinable")
   }
   let overviews = s.overviews
   if s.stations_broad || s.lock {
@@ -440,8 +491,11 @@ pub fn ClientCore::station_tally_refresh(
   }
   if s.jobs {
     // (a job's card: what is held of it as it was told, `job`)
-    for name in ["chatJobs", "longJobs", "job", "fleet"] {
+    for name in ["chatJobs", "longJobs", "job"] {
       all(name)
+    }
+    if !s.stations {
+      all("fleet")
     }
   }
   out

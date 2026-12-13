@@ -170,3 +170,113 @@ test "touched refresh: a thread's entries and a station's jobs a tally said are 
   tch_must(!dirty.contains(10L), "the thread the tally said not read again")
   tch_must(dirty.contains(14L), "the thread it did not still read again")
 }
+
+test "station and chat tally: dedupes overlapping topics, respects lazy_when_idle, and scopes search/overview/chatRow" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let held = HeldStation::new()
+  let core = ops_core(rt, sim_db, held)
+  let ws2 = "ws-other"
+  let st1 = OPS_WS + "/st1"
+  let st2 = ws2 + "/st2"
+  let _ = core.membership.bind_station(OPS_WS, st1)
+  let _ = core.membership.bind_station(ws2, st2)
+
+  // Register lazy_when_idle chat-reading topics + covered topics on router so chat_reads tracks them.
+  let seq = [0]
+  core.router.set_topic_evaluator(fn(id : Int64, _t : protocol::Topic) -> Option[protocol::CoreEvent] {
+    let _ = core.db.all("SELECT id FROM chat WHERE station = ? LIMIT 1", params=[base_codec::json_str(st1)])
+    seq[0] = seq[0] + 1
+    Some(protocol::CoreEvent::Value(id, base_codec::json_obj([("n", base_codec::json_int(seq[0]))]), None))
+  })
+  let _ = core.router.handle(lifetime_sub(1L, protocol::Topic::{ name: "search", params: [("scope", base_codec::json_str(OPS_WS)), ("query", base_codec::json_str("hi"))] }))
+  let _ = core.router.handle(lifetime_sub(2L, protocol::Topic::{ name: "chatSearch", params: [("scope", base_codec::json_str(OPS_WS)), ("query", base_codec::json_str("hi"))] }))
+  let _ = core.router.handle(lifetime_sub(3L, protocol::Topic::{ name: "profileDetail", params: [("scope", base_codec::json_str(OPS_WS))] }))
+  let _ = core.router.handle(lifetime_sub(4L, protocol::Topic::{ name: "fleet", params: [("scope", base_codec::json_str(OPS_WS))] }))
+  let _ = core.router.handle(lifetime_sub(5L, protocol::Topic::{ name: "agentRates", params: [("scope", base_codec::json_str(OPS_WS))] }))
+
+  // 1) RowsCommitted alone: search/chatSearch/profileDetail covered (0 in Made), fleet/agentRates emitted as Topic (lazy) & workspace-scoped.
+  let t1 = ChatTally::new()
+  let _ = core.tally_chat_event(t1, CoreEvent::ChatsChanged(st1, ["c1"]))
+  let res1 = core.chat_tally_refresh(t1, [], false, false)
+  let mut made_names : Array[String] = []
+  let mut topic_counts : Map[String, Int] = Map::new()
+  let mut search_ok_ws1 = false
+  let mut search_ok_ws2 = true
+  let mut fleet_ok_ws1 = false
+  let mut fleet_ok_ws2 = true
+  let mut rates_ok_ws1 = false
+  let mut rates_ok_ws2 = true
+  for item in res1 {
+    match item {
+      ChatRefresh::Made(evs) => {
+        for pair in evs { made_names.push(pair.0.name) }
+      }
+      ChatRefresh::Topic(name, only) => {
+        topic_counts.set(name, topic_counts.get(name).unwrap_or(0) + 1)
+        if name == "search" {
+          search_ok_ws1 = only(protocol::Topic::{ name: "search", params: [("scope", base_codec::json_str(OPS_WS))] })
+          search_ok_ws2 = only(protocol::Topic::{ name: "search", params: [("scope", base_codec::json_str(ws2))] })
+        }
+        if name == "fleet" {
+          fleet_ok_ws1 = only(protocol::Topic::{ name: "fleet", params: [("scope", base_codec::json_str(OPS_WS))] })
+          fleet_ok_ws2 = only(protocol::Topic::{ name: "fleet", params: [("scope", base_codec::json_str(ws2))] })
+        }
+        if name == "agentRates" {
+          rates_ok_ws1 = only(protocol::Topic::{ name: "agentRates", params: [("scope", base_codec::json_str(OPS_WS))] })
+          rates_ok_ws2 = only(protocol::Topic::{ name: "agentRates", params: [("scope", base_codec::json_str(ws2))] })
+        }
+      }
+      _ => ()
+    }
+  }
+  for name in ["search", "chatSearch", "profileDetail", "fleet", "agentRates"] {
+    tch_must(!made_names.contains(name), "not synchronously evaluated in refresh_chat_reads: " + name)
+    tch_must(topic_counts.get(name).unwrap_or(0) == 1, "emitted once as Topic: " + name)
+  }
+  tch_must(search_ok_ws1 && !search_ok_ws2, "search scoped to affected station workspace")
+  tch_must(fleet_ok_ws1 && !fleet_ok_ws2, "fleet scoped to affected workspace")
+  tch_must(rates_ok_ws1 && !rates_ok_ws2, "agentRates scoped to affected workspace")
+
+  // 2) Combined RowsCommitted + OverviewChanged(part, profiles) + JobChanged: each overlapping topic emitted once;
+  //    overview, station, and chatRow(part) scoped to st1.
+  let t2 = ChatTally::new()
+  let s2 = StationTally::new()
+  let _ = core.tally_chat_event(t2, CoreEvent::ChatsChanged(st1, ["c1"]))
+  let _ = core.tally_station_event(s2, t2, CoreEvent::OverviewChanged(st1, ["part", "profiles"]))
+  let _ = core.tally_station_event(s2, t2, CoreEvent::JobChanged(st1, "j1", false))
+  let res2 = core.station_tally_refresh(s2, t2, [])
+  let counts2 : Map[String, Int] = Map::new()
+  let mut ov_st1 = false
+  let mut ov_st2 = true
+  let mut st_st1 = false
+  let mut st_st2 = true
+  let mut crow_st1 = false
+  let mut crow_st2 = true
+  for item in res2 {
+    match item {
+      ChatRefresh::Topic(name, only) => {
+        counts2.set(name, counts2.get(name).unwrap_or(0) + 1)
+        if name == "overview" {
+          ov_st1 = only(protocol::Topic::{ name: "overview", params: [("station", base_codec::json_str(st1))] })
+          ov_st2 = only(protocol::Topic::{ name: "overview", params: [("station", base_codec::json_str(st2))] })
+        }
+        if name == "station" {
+          st_st1 = only(protocol::Topic::{ name: "station", params: [("station", base_codec::json_str(st1))] })
+          st_st2 = only(protocol::Topic::{ name: "station", params: [("station", base_codec::json_str(st2))] })
+        }
+        if name == "chatRow" {
+          crow_st1 = only(protocol::Topic::{ name: "chatRow", params: [("station", base_codec::json_str(st1)), ("session", base_codec::json_str("c1"))] })
+          crow_st2 = only(protocol::Topic::{ name: "chatRow", params: [("station", base_codec::json_str(st2)), ("session", base_codec::json_str("c2"))] })
+        }
+      }
+      _ => ()
+    }
+  }
+  for name in ["profileDetail", "profileModels", "profilePlaces", "shareIn", "fleet", "overview", "station", "chatRow"] {
+    tch_must(counts2.get(name).unwrap_or(0) == 1, "deduped to 1 emission in station_tally_refresh: " + name + " got " + counts2.get(name).unwrap_or(0).to_string())
+  }
+  tch_must(ov_st1 && !ov_st2, "overview scoped to st1")
+  tch_must(st_st1 && !st_st2, "station scoped to st1")
+  tch_must(crow_st1 && !crow_st2, "chatRow(part) scoped to st1")
+}

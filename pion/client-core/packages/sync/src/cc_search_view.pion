@@ -530,7 +530,7 @@ fn ClientCore::search_readers(self : ClientCore) -> Array[protocol::Topic] {
 
 /// Each shown search listing messages, for the batch of station entries committed this frame: walked again, said again
 /// where what it shows moved.
-pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[String]) -> Unit {
+pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[String], push : Bool = true) -> Unit {
   if stations.length() == 0 {
     return
   }
@@ -544,7 +544,7 @@ pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[St
       again.set(key, self.search_said_changed(key))
     }
   }
-  if again.length() > 0 {
+  if push && again.length() > 0 {
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       again.get(protocol::topic_key(t)).unwrap_or(false)
     }, names=Some(SEARCH_TOPICS))
