@@ -15,8 +15,8 @@ fn crx_must(cond : Bool, msg : String) -> Unit {
 
 fn crx_put_chat(core : ClientCore, st : String, sess : String, thread_id : Int, creator_id : String) -> Unit {
   let raw =
-    "{\"id\":\"" + sess + "\",\"session\":\"" + sess + "\",\"thread\":" + thread_id.to_string() +
-    ",\"title\":\"Cross-ws share test\",\"lastActiveAt\":1700000000000,\"creator\":{\"id\":\"" + creator_id + "\"},\"agents\":[],\"last\":{\"seq\":1,\"preview\":\"hi\"}}"
+  "{\"id\":\"" + sess + "\",\"session\":\"" + sess + "\",\"thread\":" + thread_id.to_string() +
+  ",\"title\":\"Cross-ws share test\",\"lastActiveAt\":1700000000000,\"creator\":{\"id\":\"" + creator_id + "\"},\"agents\":[],\"last\":{\"seq\":1,\"preview\":\"hi\"}}"
   zu_put_chat(core, st, sess, thread_id, raw, 0, None)
 }
 
