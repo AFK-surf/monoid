@@ -217,34 +217,8 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "machineLogin" || name == "machineLoginScreen" || name == "job" {
     return Some([("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
   }
-  if name == "loginSessions" || name == "adminOverview" {
+  if name == "loginSessions" {
     return Some([("account", req_s.0, req_s.1)])
-  }
-  if name == "admin" {
-    return Some([("account", req_s.0, req_s.1), ("list", req_s.0, req_s.1)])
-  }
-  if name == "adminList" {
-    return Some([
-      ("account", ParamKind::PStr, ParamHow::HReq),
-      ("list", ParamKind::PStr, ParamHow::HReq),
-      ("query", ParamKind::PStr, ParamHow::HDef),
-      ("filter", ParamKind::PStr, ParamHow::HSkip),
-      ("sort", ParamKind::PStr, ParamHow::HSkip),
-      ("limit", ParamKind::PU32, ParamHow::HSkip),
-    ])
-  }
-  if name == "adminItem" {
-    return Some([
-      ("account", ParamKind::PStr, ParamHow::HReq),
-      ("list", ParamKind::PStr, ParamHow::HReq),
-      ("id", ParamKind::PStr, ParamHow::HReq),
-    ])
-  }
-  if name == "adminRelays" || name == "adminHubLoad" || name == "adminClientMetrics" {
-    return Some([
-      ("account", ParamKind::PStr, ParamHow::HReq),
-      ("range", ParamKind::PStr, ParamHow::HSkip),
-    ])
   }
   if name == "chats" {
     return Some([
@@ -692,7 +666,6 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
   n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
-  n == "adminList" || n == "adminItem" || n == "adminOverview" || n == "adminRelays" || n == "adminHubLoad" || n == "adminClientMetrics" ||
   n == "workspaceWays" || n == "projects" || n == "project" || n == "tags" || n == "hub"
 }
 
@@ -705,12 +678,6 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "machineLogin" ||
   n == "machineLoginScreen" ||
   n == "loginSessions" ||
-  n == "admin" ||
-  n == "adminList" ||
-  n == "adminItem" ||
-  n == "adminOverview" ||
-  n == "adminRelays" ||
-  n == "adminHubLoad" || n == "adminClientMetrics" ||
   n == "rigs" ||
   n == "devices" ||
   n == "slackTokens" ||

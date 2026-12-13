@@ -232,34 +232,9 @@ export interface OperationParams {
   "account.removePicture": {  };
   "account.referral": {  };
   "account.claimReferral": { code: string };
-  "admin.me": {  };
-  "admin.createCode": { note?: string | null | undefined; days?: number | null | undefined; beta?: boolean | null | undefined };
-  "admin.revokeCode": { code: string };
-  "admin.setBeta": { user: string; on?: boolean | null | undefined };
-  "admin.setMayCreate": { user: string; on?: boolean | null | undefined };
-  "admin.block": { user: string; on?: boolean | null | undefined };
-  "admin.setPending": { email: string; beta?: boolean | null | undefined; may_create?: boolean | null | undefined };
-  "admin.removePending": { email: string };
-  "admin.deleteWorkspace": { workspace: string };
-  "admin.createWorkspace": { name: string; owners: string[]; members: number; stations: number };
-  "admin.setLimits": { workspace: string; members?: number | null | undefined; stations?: number | null | undefined; reset?: boolean | null | undefined };
-  "admin.addOwners": { workspace: string; emails: string[] };
-  "admin.removeAdded": { workspace: string; email: string };
-  "admin.enroll": { workspace: string; name: string };
-  "admin.feedbackStatus": { id: string; status?: string | null | undefined };
-  "admin.feedbackReply": { id: string; text: string };
-  "admin.relayToken": { name: string; url?: string | null | undefined; target?: string | null | undefined };
-  "admin.relayTokenRevoke": { id: string };
-  "admin.relayPut": { url: string; name: string; target?: string | null | undefined };
-  "admin.relayRemove": { url: string };
-  "admin.createKey": { name: string; days?: number | null | undefined; scopes?: string[] | null | undefined };
-  "admin.revokeKey": { id: string };
-  "admin.hubSet": { url?: string | null | undefined; mode?: string | null | undefined };
-  "admin.hubRotateKey": {  };
-  "admin.workspaceSetHub": { workspace: string; enabled: boolean };
 }
 
-export const UNTRACKED_OPERATIONS = new Set(["account.referral", "admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.deletePreview", "session.transcript", "session.warm", "signin.fill", "slack.createAppUrl", "slack.people", "station.interrupted", "tools.access", "widget.setState", "widget.state"]);
+export const UNTRACKED_OPERATIONS = new Set(["account.referral", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.deletePreview", "session.transcript", "session.warm", "signin.fill", "slack.createAppUrl", "slack.people", "station.interrupted", "tools.access", "widget.setState", "widget.state"]);
 
 type Call = (name: string, params: Record<string, unknown>) => Promise<unknown>;
 
@@ -502,30 +477,5 @@ export function bindCloudOperations(call: Call) {
     accountRemovePicture: <T = unknown>(params: OperationParams["account.removePicture"] = {}) => call("account.removePicture", params) as Promise<T>,
     accountReferral: <T = unknown>(params: OperationParams["account.referral"] = {}) => call("account.referral", params) as Promise<T>,
     accountClaimReferral: <T = unknown>(params: OperationParams["account.claimReferral"]) => call("account.claimReferral", params) as Promise<T>,
-    adminMe: <T = unknown>(params: OperationParams["admin.me"] = {}) => call("admin.me", params) as Promise<T>,
-    adminCreateCode: <T = unknown>(params: OperationParams["admin.createCode"] = {}) => call("admin.createCode", params) as Promise<T>,
-    adminRevokeCode: <T = unknown>(params: OperationParams["admin.revokeCode"]) => call("admin.revokeCode", params) as Promise<T>,
-    adminSetBeta: <T = unknown>(params: OperationParams["admin.setBeta"]) => call("admin.setBeta", params) as Promise<T>,
-    adminSetMayCreate: <T = unknown>(params: OperationParams["admin.setMayCreate"]) => call("admin.setMayCreate", params) as Promise<T>,
-    adminBlock: <T = unknown>(params: OperationParams["admin.block"]) => call("admin.block", params) as Promise<T>,
-    adminSetPending: <T = unknown>(params: OperationParams["admin.setPending"]) => call("admin.setPending", params) as Promise<T>,
-    adminRemovePending: <T = unknown>(params: OperationParams["admin.removePending"]) => call("admin.removePending", params) as Promise<T>,
-    adminDeleteWorkspace: <T = unknown>(params: OperationParams["admin.deleteWorkspace"]) => call("admin.deleteWorkspace", params) as Promise<T>,
-    adminCreateWorkspace: <T = unknown>(params: OperationParams["admin.createWorkspace"]) => call("admin.createWorkspace", params) as Promise<T>,
-    adminSetLimits: <T = unknown>(params: OperationParams["admin.setLimits"]) => call("admin.setLimits", params) as Promise<T>,
-    adminAddOwners: <T = unknown>(params: OperationParams["admin.addOwners"]) => call("admin.addOwners", params) as Promise<T>,
-    adminRemoveAdded: <T = unknown>(params: OperationParams["admin.removeAdded"]) => call("admin.removeAdded", params) as Promise<T>,
-    adminEnroll: <T = unknown>(params: OperationParams["admin.enroll"]) => call("admin.enroll", params) as Promise<T>,
-    adminFeedbackStatus: <T = unknown>(params: OperationParams["admin.feedbackStatus"]) => call("admin.feedbackStatus", params) as Promise<T>,
-    adminFeedbackReply: <T = unknown>(params: OperationParams["admin.feedbackReply"]) => call("admin.feedbackReply", params) as Promise<T>,
-    adminRelayToken: <T = unknown>(params: OperationParams["admin.relayToken"]) => call("admin.relayToken", params) as Promise<T>,
-    adminRelayTokenRevoke: <T = unknown>(params: OperationParams["admin.relayTokenRevoke"]) => call("admin.relayTokenRevoke", params) as Promise<T>,
-    adminRelayPut: <T = unknown>(params: OperationParams["admin.relayPut"]) => call("admin.relayPut", params) as Promise<T>,
-    adminRelayRemove: <T = unknown>(params: OperationParams["admin.relayRemove"]) => call("admin.relayRemove", params) as Promise<T>,
-    adminCreateKey: <T = unknown>(params: OperationParams["admin.createKey"]) => call("admin.createKey", params) as Promise<T>,
-    adminRevokeKey: <T = unknown>(params: OperationParams["admin.revokeKey"]) => call("admin.revokeKey", params) as Promise<T>,
-    adminHubSet: <T = unknown>(params: OperationParams["admin.hubSet"] = {}) => call("admin.hubSet", params) as Promise<T>,
-    adminHubRotateKey: <T = unknown>(params: OperationParams["admin.hubRotateKey"] = {}) => call("admin.hubRotateKey", params) as Promise<T>,
-    adminWorkspaceSetHub: <T = unknown>(params: OperationParams["admin.workspaceSetHub"]) => call("admin.workspaceSetHub", params) as Promise<T>,
   };
 }

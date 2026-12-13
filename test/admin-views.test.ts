@@ -1,13 +1,12 @@
 // The Rust core's views/admin.rs tests, ported.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { holdLanguage } from "../src/i18n.ts";
-import { admin, feedback, list, overview, sources, user, workspace } from "../src/views/admin.ts";
-import { request } from "../src/ops.ts";
-import { CoreError } from "../src/error.ts";
-import { relays } from "../src/views/admin-relays.ts";
+import "./admin-words.ts";
+import { admin, feedback, list, overview, sources, user, workspace } from "../web/src/admin/views/admin.ts";
+import { clientMetrics } from "../web/src/admin/views/admin-client-metrics.ts";
+import { ApiError } from "../web/src/admin/error.ts";
+import { relays } from "../web/src/admin/views/admin-relays.ts";
 
-holdLanguage();
 // deno-lint-ignore no-explicit-any
 type J = any;
 const NOW = 1_790_000_000;
@@ -178,8 +177,8 @@ test("the_relays_page_says_each_relays_load_now_and_over_the_range", () => {
   const answer = {
     relays: [
       { url: "https://app.still.fail", name: "Cloudflare", at: now - 30, now: { sent: 14_336, recv: 2048, dropped: 0.021, rx: null, tx: null }, open: 71, load1: null, today: { bytes: 4.5 * 1024 ** 3, frames: 1000 }, limits: { bytes: 5 * 1024 ** 3, frames: 20_000_000 }, day: day((i) => (i < 5 ? null : 2048)), week },
-      { url: "https://47.76.247.168", name: "香港", at: now - 3600, now: null, open: null, load1: null, today: { bytes: 0, frames: 0 }, day: day(() => null), week },
-      { url: "https://39.105.157.122", name: "北京", at: now - 10, now: { sent: 0, recv: 0, dropped: 0.3, rx: 50_000, tx: 64_000 }, open: 2, load1: 0.04, today: { bytes: 0, frames: 0 }, day: day(() => 0), week },
+      { url: "https://192.0.2.12", name: "香港", at: now - 3600, now: null, open: null, load1: null, today: { bytes: 0, frames: 0 }, day: day(() => null), week },
+      { url: "https://198.51.100.7", name: "北京", at: now - 10, now: { sent: 0, recv: 0, dropped: 0.3, rx: 50_000, tx: 64_000 }, open: 2, load1: 0.04, today: { bytes: 0, frames: 0 }, day: day(() => 0), week },
       { url: "https://relay.example", name: "深圳", at: null, now: null, open: null, load1: null, today: { bytes: 0, frames: 0 }, day: day(() => null), week },
     ],
   };
@@ -187,6 +186,7 @@ test("the_relays_page_says_each_relays_load_now_and_over_the_range", () => {
   assert.equal(v.range, "day");
   assert.deepEqual(v.ranges.map((r: J) => r.label), ["24 小时", "7 天"]);
   const [cf, hk, bj, sz] = v.relays;
+  assert.ok(cf && hk && bj && sz);
   assert.deepEqual([cf.state, hk.state, bj.state, sz.state], ["online", "offline", "online", "error"]);
   assert.deepEqual([cf.seen, hk.seen, sz.seen], ["刚刚更新", "1 小时前更新", "暂无数据"]);
   // Never heard from: nothing but that.
@@ -201,14 +201,14 @@ test("the_relays_page_says_each_relays_load_now_and_over_the_range", () => {
   assert.deepEqual(hk.numbers.map((n: J) => n.value), ["–", "–", "–", "–"]);
   assert.deepEqual(bj.numbers.slice(3), [{ label: "丢包率", value: "30.0%", tone: "red" }, { label: "网卡", value: "出 63 KB/s · 入 49 KB/s" }, { label: "负载", value: "0.04" }]);
   assert.deepEqual(cf.charts.map((c: J) => [c.id, c.peak, c.series.map((s: J) => s.id)]), [["rate", "峰值 2.0 KB/s", ["sent", "recv"]], ["open", "峰值 71", ["open"]]]);
-  assert.equal(cf.charts[0].series[0].values[0], null);
+  assert.equal(cf.charts[0]!.series[0]!.values[0], null);
   // Every six hours, local: four marks a day.
   assert.equal(cf.ticks.length, 4);
   assert.ok(cf.ticks.every((tick: J) => ["00:00", "06:00", "12:00", "18:00"].includes(tick.label)));
   const w = relays(answer, "week", now, 480);
   assert.equal(w.range, "week");
-  assert.equal(w.relays[0].charts[0].series[0].values.length, 168);
-  assert.ok(w.relays[0].ticks.every((tick: J) => /^\d+\/\d+$/.test(tick.label)));
+  assert.equal(w.relays[0]!.charts[0]!.series[0]!.values.length, 168);
+  assert.ok(w.relays[0]!.ticks.every((tick: J) => /^\d+\/\d+$/.test(tick.label)));
 });
 
 test("the_relays_page_has_a_card_of_the_directorys_own_load_its_calls_an_hour_and_the_sockets_still_on_it", () => {
@@ -251,15 +251,15 @@ test("the_relays_page_keeps_the_clouds_list_each_relay_removable_but_its_own_wit
   const answer = {
     relays: [
       { ...seen, url: "https://app.still.fail", name: "Cloudflare" },
-      { ...seen, url: "https://47.76.247.168", name: "香港" },
+      { ...seen, url: "https://192.0.2.12", name: "香港" },
       { ...seen, url: "https://tokyo.example:8445", name: "东京" },
       { ...seen, url: "https://seoul.example", name: "首尔" },
     ],
     registry: {
       own: "https://app.still.fail",
       relays: [
-        { url: "https://47.76.247.168", name: "香港", target: null, added_at: now - 99, added_by: "config", enrolled: false },
-        { url: "https://39.105.157.122/", name: "北京", target: "https://47.76.247.168", added_at: now - 99, added_by: "config", enrolled: false },
+        { url: "https://192.0.2.12", name: "香港", target: null, added_at: now - 99, added_by: "config", enrolled: false },
+        { url: "https://198.51.100.7/", name: "北京", target: "https://192.0.2.12", added_at: now - 99, added_by: "config", enrolled: false },
         { url: "https://tokyo.example:8445", name: "东京", target: null, added_at: now - 9, added_by: "token:ops@x.io", enrolled: true },
         { url: "https://seoul.example", name: "", target: null, added_at: now - 9, added_by: "ops@x.io", enrolled: false },
       ],
@@ -270,24 +270,23 @@ test("the_relays_page_keeps_the_clouds_list_each_relay_removable_but_its_own_wit
   assert.equal(v.manage, true);
   assert.deepEqual(v.relays.map((r: J) => [r.name, r.removable, r.how?.join(" · ")]), [
     ["Cloudflare", false, "云自带的中继，不能删除"],
-    ["香港", true, "47.76.247.168 · 从部署配置导入 · 负载按来源 IP 认定"],
+    ["香港", true, "192.0.2.12 · 从部署配置导入 · 负载按来源 IP 认定"],
     ["东京", true, "tokyo.example:8445 · 用令牌接入"],
     ["首尔", true, "seoul.example · ops@x.io 添加 · 负载按来源 IP 认定"],
   ]);
-  assert.deepEqual(v.relays[1].entries, [{ url: "https://39.105.157.122/", name: "北京", host: "39.105.157.122", target: "https://47.76.247.168" }]);
+  assert.deepEqual(v.relays[1]!.entries, [{ url: "https://198.51.100.7/", name: "北京", host: "198.51.100.7", target: "https://192.0.2.12" }]);
   assert.deepEqual(v.tokens.map((k: J) => [k.name, k.line]), [["大阪", "地址由 relay 接入时自报 · 3 小时后过期"], ["首尔2", "seoul2.example · 10 分钟后过期"]]);
   // A still.fail cloud from before says nothing of its list: nothing to keep from here.
   const before = relays({ relays: answer.relays }, null, now, 480);
   assert.deepEqual([before.manage, before.tokens, before.relays.map((r: J) => r.removable)], [false, [], [false, false, false, false]]);
 });
 
-test("a_bug_making_a_view_is_thrown_for_the_store_to_report_and_a_core_error_is_the_views", () => {
+test("a_bug_making_a_view_is_thrown_for_the_store_to_report_and_an_api_error_is_the_views", () => {
   const view = (list: string, id?: string) => ({ topic: "adminItem", account: "a", list, ...(id ? { id } : {}) });
   // The page's own error (no such user) is the view's value.
   const missing = admin(view("users", "nobody"), (_, l) => ({ ok: l === "users" ? users() : workspaces() }), NOW * 1000, 0);
-  assert.ok(missing && "err" in missing && missing.err instanceof CoreError && missing.err.code === "http_404");
-  // A bug is not passed off as a CoreError (the web host sends one by its toJSON: a TypeError has none, and took the
-  // whole core down as "t.error.toJSON is not a function"): it is thrown, for the store to fail this topic with.
+  assert.ok(missing && "err" in missing && missing.err instanceof ApiError && missing.err.code === "http_404");
+  // Programming errors still propagate to the caller.
   assert.throws(() => admin(view("feedback", "F1"), () => ({ ok: { get feedback(): J { throw new TypeError("a bug"); } } }), NOW * 1000, 0), TypeError);
 });
 
@@ -669,15 +668,7 @@ test("Client metrics shows the first-round byte ledger, by whole rounds, with ol
   }
 });
 
-test("admin.createKey forwards optional scopes to /v1/admin/keys/scoped and keys list keeps scopes searchable", () => {
-  const withScopes = request("admin.createKey", { account: "a", name: "Provision", days: 30, scopes: ["read", "workspaces:provision"] });
-  assert.equal(withScopes?.method, "POST");
-  assert.equal(withScopes?.path, "/v1/admin/keys/scoped");
-  assert.deepEqual(withScopes?.body, { name: "Provision", days: 30, scopes: ["read", "workspaces:provision"] });
-  const withoutScopes = request("admin.createKey", { account: "a", name: "ReadOnly" });
-  assert.equal(withoutScopes?.method, "POST");
-  assert.equal(withoutScopes?.path, "/v1/admin/keys");
-  assert.deepEqual(withoutScopes?.body, { name: "ReadOnly" });
+test("the keys list keeps scopes searchable", () => {
   const keysData = {
     keys: [
       { id: "ak_1", name: "Fleet Ops", prefix: "sfa_12345678", scopes: ["read", "workspaces:provision"], created_by_email: "ops@example.test", created_at: NOW - 10, expires_at: null, last_used_at: null, revoked_at: null },
@@ -688,4 +679,29 @@ test("admin.createKey forwards optional scopes to /v1/admin/keys/scoped and keys
   assert.deepEqual(all.rows[0].scopes, ["read", "workspaces:provision"]);
   assert.deepEqual(all.rows[1].scopes, ["read"]);
   assert.deepEqual(ids(list("keys", keysData, "workspaces:provision", null, null, null, NOW)), ["ak_1"]);
+});
+
+test("a full client metrics week fits in the topic budget", () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const bins = (value: number) => Array<number>(168).fill(value);
+  const rows = (size: number, label: string, p50?: number, sync?: boolean) => Array.from({ length: size }, (_, i) => ({
+    name: i === 0 ? "other" : `${i}${label}`, samples: max, p50,
+    ...(sync ? { sync_n: max, sync_fail: max, sync_p95: 120_001 } : {}),
+  }));
+  const week = {
+    start: 1_790_000_000, step: 3600, empty: false,
+    series: {
+      first_page: bins(20_001), chat_open: bins(20_001), chat_send: bins(20_001), mesh_connect: bins(20_001),
+      first_page_ready: bins(120_001), back_contact: bins(120_001), back_unreached_30s: bins(max),
+      mesh_speed: bins(100_000_001), hang_windows: bins(max),
+    },
+    dims: {
+      platform: rows(7, "unknown", undefined, true), version: rows(11, "a".repeat(30), undefined, true), error_source: rows(8, "watchdog_hang"),
+      via: rows(13, "a".repeat(62), 100_000_001), network: rows(13, "𠮷".repeat(62), 100_000_001, true),
+    },
+  };
+  const value = clientMetrics({ week }, "week", 0);
+  const bytes = Buffer.byteLength(JSON.stringify({ kind: "sub", id: 1, ok: value }));
+  assert.ok(bytes < 28 * 1024, `${bytes} bytes`);
+  if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`adminClientMetrics: ${bytes} bytes`);
 });

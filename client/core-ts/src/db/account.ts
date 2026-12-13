@@ -1265,8 +1265,7 @@ export class AccountDb {
   dropAdminDocs(): void {
     if (this.readOnly || this.#closed) return;
     for (const [name] of this.sql.all("SELECT name FROM account_doc WHERE name GLOB 'admin/*'")) {
-      const list = String(name).slice("admin/".length);
-      this.dropAccountDoc(String(name), { topic: "admin", account: this.sub, list });
+      this.dropAccountDoc(String(name), null);
     }
   }
   workspace(id: string): J { return this.#docs.workspace(id); }

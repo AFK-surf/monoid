@@ -138,3 +138,14 @@ test("changes to the SQLite WASM build or its hosts run the Pion scale gate on b
   }
   assert.equal(plan("client/core-ts/src/core.ts").pion_scale, "false");
 });
+
+test("shared client helpers cold start the app only on branches and do not select side-core", () => {
+  for (const file of ["base64", "calendar", "format", "json", "whitespace"]) {
+    const path = `client/${file}.ts`;
+    const branch = plan(path);
+    assert.equal(branch.cold_start, "true", path);
+    assert.equal(branch.side_core, "false", path);
+    assert.equal(plan(path, { GITHUB_REF: "refs/heads/main" }).cold_start, "false", path);
+  }
+  for (const path of ["client/format.tsx", "client/x/json.ts", "client/other.ts"]) assert.equal(plan(path).cold_start, "false", path);
+});

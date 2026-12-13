@@ -1,14 +1,13 @@
 // The admin's console: still.fail cloud's operator lists as its pages show them, so the page only
 // draws. `adminList`: one list found, filtered and sorted, with how many each filter holds; `adminItem`: one user's,
 // workspace's or bug report's page; `adminOverview`: the counts and what wants a look. Times stay in seconds.
-import { CoreError } from "../error.ts";
-import * as format from "../format.ts";
-import { t } from "../i18n.ts";
-import { branded } from "../../../i18n/brand.ts";
-import * as brand from "../brand.ts";
-import type { Topic } from "../protocol.ts";
-import type { Value } from "../store.ts";
-import { arr as arrU, compareKeys, get as getU, isObject, toJson } from "../util.ts";
+import { ApiError } from "../error.ts";
+import * as format from "../../../../client/format.ts";
+import { t } from "../../../ui/src/words.ts";
+import { PRODUCT } from "../../channel.ts";
+import { branded } from "../../../../client/i18n/brand.ts";
+import { splitWhitespace } from "../../../../client/whitespace.ts";
+import { arr as arrU, compareKeys, get as getU, isObject, toJson } from "../../../../client/json.ts";
 import { clientMetrics } from "./admin-client-metrics.ts";
 import { hubLoad } from "./admin-hub-load.ts";
 import { relays } from "./admin-relays.ts";
@@ -18,12 +17,15 @@ type J = any;
 const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 
+export type Topic = { topic: string; account: string; [k: string]: unknown };
+export type Value = { ok: unknown } | { err: ApiError };
+
 const DAY = 86_400;
 const LIMIT = 50;
 
 /// The operator lists a view of `list` is built from.
 export function sources(view: Topic): Topic[] {
-  const of = (account: unknown, list: string): Topic => ({ topic: "admin", account, list });
+  const of = (account: string, list: string): Topic => ({ topic: "admin", account, list });
   switch (view.topic) {
     case "adminList":
       return [of(view.account, view.list as string)];
@@ -72,7 +74,7 @@ function versionKey(v: string): number[] {
 }
 
 function compareVersions(a: number[], b: number[]): number {
-  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i]! - b[i]!;
   return a.length - b.length;
 }
 
@@ -161,8 +163,8 @@ const FEEDBACK_STATUSES = ["new", "triaged", "fixed", "wontfix"];
 const channelLabel = (channel: string) => (channel === "beta" ? t("core-views.admin.channel.beta") : t("core-views.admin.channel.stable"));
 
 function areaLabel(area: string): string {
-  const fixed: Record<string, string> = { station: "Station", web: "Web", android: "Android", slack: "Slack", cloud: branded("still.fail cloud", brand.current()) };
-  if (area in fixed) return fixed[area];
+  const fixed: Record<string, string> = { station: "Station", web: "Web", android: "Android", slack: "Slack", cloud: branded("still.fail cloud", PRODUCT) };
+  if (area in fixed) return fixed[area]!;
   return area === "desktop" ? t("core-views.admin.area.desktop") : t("core-views.admin.area.unsure");
 }
 
@@ -582,14 +584,14 @@ export function list(name: string, value: J, query: string, filter: string | nul
   else if (name === "feedback") kind = feedbackKind();
   else if (name === "audit") kind = auditKind();
   else if (name === "keys") kind = keyKind(now);
-  else throw CoreError.invalid(t("core-views.admin.error.no_list"));
-  const words = format.splitWhitespace(query.toLowerCase());
+  else throw new ApiError("invalid_params", t("core-views.admin.error.no_list"));
+  const words = splitWhitespace(query.toLowerCase());
   const searched = all.filter((v) => words.length === 0 || found(haystack(name, v), words));
   // A report's list is narrowed by its area too, said after its tab (`new@android`): the topic's own filter, no other.
   const [tab, area] = name === "feedback" && filter !== null && filter.includes("@") ? [filter.slice(0, filter.indexOf("@")), filter.slice(filter.indexOf("@") + 1)] : [filter, null];
   const matched = area ? searched.filter((v) => strOf(v, "area") === area) : searched;
-  const f = kind.filters.find((x) => x[0] === tab) ?? kind.filters[0];
-  const s = (kind.sorts.find((x) => x[0] === sort) ?? kind.sorts[0])[0];
+  const f = kind.filters.find((x) => x[0] === tab) ?? kind.filters[0]!;
+  const s = (kind.sorts.find((x) => x[0] === sort) ?? kind.sorts[0]!)[0];
   const shown = matched.filter((v) => f[2](v)).sort((a, b) => order(name, s, a, b));
   const max = Math.max(limit ?? LIMIT, 1);
   return {
@@ -612,7 +614,7 @@ export function list(name: string, value: J, query: string, filter: string | nul
 export function user(id: string, users: J, workspaces: J, codes: J, now: number): J {
   if (id.startsWith(PENDING)) return pending(id, users);
   const u = rowsOf("users", users).find((x) => strOf(x, "sub") === id);
-  if (u === undefined) throw new CoreError("http_404", t("core-views.admin.error.no_user"), 404);
+  if (u === undefined) throw new ApiError("http_404", t("core-views.admin.error.no_user"), 404);
   const byId = new Map(rowsOf("workspaces", workspaces).map((w) => [strOf(w, "id"), w] as [string, J]));
   const theirs = items(u, "workspaces").map((m) => {
     const w = byId.get(strOf(m, "id"));
@@ -664,7 +666,7 @@ export function user(id: string, users: J, workspaces: J, codes: J, now: number)
 /// An email's page, given rights before anyone signed in with it: what it has, as an account's page says it.
 function pending(id: string, users: J): J {
   const p = pendingOf(users).find((x) => pendingId(x.email) === id);
-  if (p === undefined) throw new CoreError("http_404", t("core-views.admin.error.no_user"), 404);
+  if (p === undefined) throw new ApiError("http_404", t("core-views.admin.error.no_user"), 404);
   return {
     id,
     pending: true,
@@ -691,7 +693,7 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
   const all = rowsOf("workspaces", workspaces);
   const newest = newestVersion(all);
   const w = all.find((x) => strOf(x, "id") === id);
-  if (w === undefined) throw new CoreError("http_404", t("core-views.admin.error.no_workspace"), 404);
+  if (w === undefined) throw new ApiError("http_404", t("core-views.admin.error.no_workspace"), 404);
   const seen = new Map<string, J>(users !== undefined && users !== null ? rowsOf("users", users).map((u) => [strOf(u, "sub"), orNull(get(u, "last_seen"))] as [string, J]) : []);
   const members = items(w, "members").map((m) => {
     const sub = strOf(m, "sub");
@@ -807,7 +809,7 @@ const contextText = (v: J) => (typeof v === "string" ? v : toJson(v));
 /// carries no logs), its own read with them still to come.
 export function feedback(id: string, value: J, logsLoading = false): J {
   const f = rowsOf("feedback", value).find((x) => strOf(x, "id") === id);
-  if (f === undefined) throw new CoreError("http_404", t("core-views.admin.error.no_feedback"), 404);
+  if (f === undefined) throw new ApiError("http_404", t("core-views.admin.error.no_feedback"), 404);
   const status = strOf(f, "status") || "new";
   const raw = get(f, "context");
   let context: [string, string][];
@@ -917,7 +919,7 @@ export function overview(usersV: J, workspacesV: J, codesV: J, feedbackV: J, now
       const at = num(u, "created_at");
       return at !== null && at > start && at <= end;
     }).length;
-    weeks.push({ count: n, label: ago === 0 ? t("core-views.admin.overview.this_week") : format.dayLabel(start * 1000, now * 1000, offsetMin) });
+    weeks.push({ count: n, label: ago === 0 ? t("core-views.admin.overview.this_week") : format.dayLabelIn(t, start * 1000, now * 1000, offsetMin) });
   }
   const stuck = count(users, (u) => get(u, "admission") === undefined || u.admission === null);
   const bare = count(workspaces, (w) => machinesOf(w).length === 0);
@@ -963,12 +965,12 @@ export function overview(usersV: J, workspacesV: J, codesV: J, feedbackV: J, now
 /// The console's views, from the operator lists they rest on; an error of one is theirs.
 export function admin(view: Topic, read: (account: string, list: string) => Value | undefined, nowMs: number, offsetMin: number): Value | undefined {
   const now = nowMs / 1000;
-  const account = view.account as string;
+  const account = view.account;
   const attempt = (f: () => J): Value => {
     try {
       return { ok: f() };
     } catch (e) {
-      if (!(e instanceof CoreError)) throw e;
+      if (!(e instanceof ApiError)) throw e;
       return { err: e };
     }
   };

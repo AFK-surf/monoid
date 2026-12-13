@@ -1,10 +1,11 @@
+import { local } from "../../../../client/calendar.ts";
 // The console's 中继 page (`adminRelays`): how loaded still.fail's relays are, from what still.fail cloud worked out of
 // their counters (GET /v1/admin/relays, cloud/src/relay-load-view.ts): the numbers now, and a chart over a day or a week.
 // And a card of the same shape for still.fail cloud's Directory, of what it counts of itself (cloud/src/directory.ts
 // adminLoad): its calls an hour, all of them and by what they serve, the sockets still on it, its storage.
-import * as format from "../format.ts";
-import { t } from "../i18n.ts";
-import { arr as arrU, get as getU } from "../util.ts";
+import * as format from "../../../../client/format.ts";
+import { t } from "../../../ui/src/words.ts";
+import { arr as arrU, get as getU } from "../../../../client/json.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -31,7 +32,7 @@ export function ticks(start: number, step: number, count: number, range: Range, 
   const out: { index: number; label: string }[] = [];
   for (let i = 0; i < count; i++) {
     const ms = (start + i * step) * 1000;
-    const [, month, day, , hour, minute] = format.local(ms, offsetMin);
+    const [, month, day, , hour, minute] = local(ms, offsetMin);
     if (minute !== 0) continue;
     if (range === "day" && hour % 6 === 0) out.push({ index: i, label: format.clock(ms, offsetMin) });
     if (range === "week" && hour === 0) out.push({ index: i, label: `${month}/${day}` });
@@ -95,7 +96,7 @@ function probed(r: J, now: number, offsetMin: number) {
     const tone = rtt === null || (loss !== null && loss >= 20) ? "red" : (loss !== null && loss >= 5) || rtt >= 300 ? "amber" : undefined;
     items.push({ label: t(`core-views.admin.relay.probe.${id}`), value, ...(tone ? { tone } : {}) });
   }
-  return { seen: t("core-views.admin.relay.probe.seen", { when: format.relativeTime(at * 1000, now * 1000, offsetMin) }), items };
+  return { seen: t("core-views.admin.relay.probe.seen", { when: format.relativeTimeIn(t, at * 1000, now * 1000, offsetMin) }), items };
 }
 
 function relay(r: J, range: Range, now: number, offsetMin: number, registry: J) {
@@ -108,7 +109,7 @@ function relay(r: J, range: Range, now: number, offsetMin: number, registry: J) 
   const probes = probed(r, now, offsetMin);
   if (at === null) return { url, name, ...kept, ...(probes ? { probes } : {}), state: "error", seen: t("core-views.admin.relay.never"), numbers: [], charts: [], ticks: [] };
   const state = now - at <= FRESH ? "online" : "offline";
-  const seen = t("core-views.admin.relay.seen", { when: format.relativeTime(at * 1000, now * 1000, offsetMin) });
+  const seen = t("core-views.admin.relay.seen", { when: format.relativeTimeIn(t, at * 1000, now * 1000, offsetMin) });
   const current = get(r, "now");
   const numbers: { label: string; value: string; tone?: "amber" | "red" }[] = [];
   const sent = num(current, "sent"), recv = num(current, "recv");
@@ -209,7 +210,7 @@ function directory(d: J, range: Range, now: number, offsetMin: number) {
     how: null,
     entries: [],
     state: at !== null && now - at <= FRESH ? "online" : "offline",
-    seen: at === null ? t("core-views.admin.relay.never") : t("core-views.admin.relay.seen", { when: format.relativeTime(at * 1000, now * 1000, offsetMin) }),
+    seen: at === null ? t("core-views.admin.relay.never") : t("core-views.admin.relay.seen", { when: format.relativeTimeIn(t, at * 1000, now * 1000, offsetMin) }),
     numbers: [
       { label: t("core-views.admin.directory.calls"), value: String(lastHour) },
       // Those from before their objects: none once every device and station has reconnected.
@@ -247,7 +248,7 @@ export function relays(v: J, range: string | null, now: number, offsetMin: numbe
       // An entry's: what relay it is a way into, by that relay's name.
       const target = typeof get(k, "target") === "string" ? String(k.target) : null;
       const into = target === null ? null : t("core-views.admin.relay.token.entry", { name: nameOn(v, target) });
-      const parts = [into, where, at === null ? null : t("core-views.admin.relay.token.expires", { until: format.timeUntil(at * 1000, now * 1000) })].filter((x): x is string => x !== null);
+      const parts = [into, where, at === null ? null : t("core-views.admin.relay.token.expires", { until: format.timeUntilIn(t, at * 1000, now * 1000) })].filter((x): x is string => x !== null);
       return { key: `${i}:${String(get(k, "name") ?? "")}`, id: typeof get(k, "id") === "string" ? String(k.id) : null, name: String(get(k, "name") ?? ""), line: parts.join(" · ") };
     }),
     // (a still.fail cloud from before says nothing of its Directory)

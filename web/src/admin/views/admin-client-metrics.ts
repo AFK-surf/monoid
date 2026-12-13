@@ -1,6 +1,6 @@
-import * as format from "../format.ts";
-import { t } from "../i18n.ts";
-import { arr, get } from "../util.ts";
+import * as format from "../../../../client/format.ts";
+import { t } from "../../../ui/src/words.ts";
+import { arr, get } from "../../../../client/json.ts";
 import { peak, rate, RANGES, ticks, values, type Range } from "./admin-relays.ts";
 
 const word = (key: string) => t(`core-views.admin.metrics.${key}`);
@@ -168,7 +168,7 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
         {
           id: "transport", title: word("transport"), columns: [word("transport"), word("samples"), word("bytes"), word("time")],
           rows: ["direct", "relay"].map((key) => ({
-            label: word(key), cells: [count(total(`${key}_samples`)), format.bytes(total(`${key}_bytes`)), format.duration(total(`${key}_ms`))],
+            label: word(key), cells: [count(total(`${key}_samples`)), format.bytes(total(`${key}_bytes`)), format.durationIn(t, total(`${key}_ms`))],
           })),
         },
         breakdown("via"), breakdown("network"),
