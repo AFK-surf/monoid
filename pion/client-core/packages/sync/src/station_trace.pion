@@ -257,10 +257,36 @@ fn station_failed(e : effect::EffectError) -> Bool {
   }
 }
 
+/// The HTTP status a station answered a stream's opening with, as the transports fail it (`events stream status <N>`,
+/// or `events stream status <N>: <why>`; the first of `BothFailed`, as `link_426_old` reads it): `requests.ts` says it on
+/// the span whatever it is. 0 where it answered none, or said no status in 100–599.
+fn events_stream_status(e : effect::EffectError) -> Int {
+  match e {
+    effect::EffectError::Custom(text) => {
+      let head = "events stream status "
+      if !text.starts_with(head) { return 0 }
+      let mut n = 0
+      let mut digits = 0
+      let mut i = head.length()
+      while i < text.length() {
+        let c = text.code_unit_at(i)
+        if c == 58 { break }
+        if c < 48 || c > 57 || digits >= 3 { return 0 }
+        n = n * 10 + (c - 48)
+        digits += 1
+        i += 1
+      }
+      if digits == 3 && n >= 100 && n <= 599 { n } else { 0 }
+    }
+    effect::EffectError::BothFailed(a, _) => events_stream_status(a)
+    _ => 0
+  }
+}
+
 fn ClientReports::end_station_open(reports : ClientReports, trace : ClientSpan, answer : effect::Exit[Unit]) -> Unit {
   match answer {
     effect::Exit::Succeeded(_) => reports.end_http_span(trace, 200, -1)
-    effect::Exit::Failed(e) => reports.end_http_span(trace, 0, -1, failed=true, error_type=client_error_type_of(e))
+    effect::Exit::Failed(e) => reports.end_http_span(trace, events_stream_status(e), -1, failed=true, error_type=client_error_type_of(e))
     effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
   }
 }

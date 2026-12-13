@@ -271,9 +271,14 @@ fn client_path_category(path : String) -> String {
 }
 
 /// The code a failure says as its span's `error.type` (`requests.ts`, `link.ts`: `error.code`): the mesh's own code, or
-/// what the Hub said as `hub-wire.ts`' `CoreError` codes say it, or the text of a failure that is one of the codes
-/// alone; only ever one of `client_allowed_error_type`'s words, never what a station or an error said otherwise.
+/// what the Hub said as `hub-wire.ts`' `CoreError` codes say it, a station's refusal for its lock by its kind alone, the
+/// transport gone, a station's answer by its status (401, 403, 429, 5xx: never 404 or 426, which `link_426_old` reads),
+/// or the text of a failure that is one of the codes alone; only ever one of `client_allowed_error_type`'s words, never
+/// what a station or an error said otherwise.
 fn client_error_type_of(e : effect::EffectError) -> Option[String] {
+  if e is effect::EffectError::BothFailed(a, _) {
+    return client_error_type_of(a)
+  }
   let code = match mesh::mesh_error_of(e) {
     Some(me) => me.code
     None =>
@@ -287,8 +292,22 @@ fn client_error_type_of(e : effect::EffectError) -> Option[String] {
         "workspace_locked"
       } else if text == "hub_rst:6" {
         "unsupported"
+      } else if text.starts_with("lock_unconfirmed:") || text.starts_with(LINK_UNCONFIRMED) {
+        "lock_unconfirmed"
+      } else if text.starts_with(LINK_OTHER_LOCK) {
+        "lock_other"
+      } else if text.starts_with("lock_station:") {
+        "lock_station"
+      } else if text == "not_connected" || text == "mesh transport closed" || text == "mesh_not_started" {
+        "mesh"
       } else {
-        text
+        match events_stream_status(e) {
+          401 => "unauthorized"
+          403 => "forbidden"
+          429 => "rate_limited"
+          s if s >= 500 => "server_error"
+          _ => text
+        }
       }
       _ => return None
     }
@@ -299,9 +318,10 @@ fn client_error_type_of(e : effect::EffectError) -> Option[String] {
 fn client_allowed_error_type(code : String) -> Bool {
   match code {
     "mesh" | "host" | "invalid_params" | "unauthorized" | "forbidden" | "signed_out" |
-    "rate_limited" | "not_beta" | "cred_epoch_changed" | "credential_failed" | "auth_stale" |
+    "rate_limited" | "not_beta" | "cred_epoch_changed" | "credential_failed" | "credential_refused" | "auth_stale" |
     "p2p_not_dialed" | "station_sleeping" | "station_wake_failed" | "hub_down" | "hub_timeout" |
-    "station_offline" | "workspace_locked" | "unsupported" | "timeout" | "cancelled" => true
+    "station_offline" | "workspace_locked" | "unsupported" | "timeout" | "cancelled" |
+    "lock_unconfirmed" | "lock_station" | "lock_other" | "server_error" => true
     _ => false
   }
 }
