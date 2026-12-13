@@ -356,8 +356,8 @@ pub fn js_fixed2(v : Double) -> String {
   whole.to_string() + "." + (if frac < 10L { "0" } else { "" }) + frac.to_string()
 }
 
-/// `history.ts` `usageOf`'s context in percent and cost, as a card reads them.
-fn br_usage_of(u : base_codec::Json, lang : String) -> (Option[Double], base_codec::Json) {
+/// `history.ts` `usageOf`'s context in percent and `brief.ts` `card`'s cost (`—` when all calls are unpriced).
+fn br_usage_of(u : base_codec::Json) -> (Option[Double], base_codec::Json) {
   let usage = br_usage_like(u)
   let n = fn(k : String) -> Double { if usage { match br_num(u, k) { Some(x) => x; None => 0.0 } } else { 0.0 } }
   let has = fn(k : String) -> Bool { usage && br_num(u, k).is_some() }
@@ -368,7 +368,7 @@ fn br_usage_of(u : base_codec::Json, lang : String) -> (Option[Double], base_cod
   }
   let cost = if has("cost") && n("modelCalls") > 0.0 {
     if n("unpricedCalls") >= n("modelCalls") {
-      base_codec::json_str(i18n::tr(lang, "core-logic.history.usage.cost.unpriced"))
+      base_codec::json_str("—")
     } else {
       base_codec::json_str((if n("unpricedCalls") > 0.0 { "≥" } else { "" }) + money(n("cost")))
     }
@@ -633,7 +633,7 @@ fn br_card(agent : base_codec::Json, live : base_codec::Json, latest : Array[bas
   let u = usage_now(session, live)
   let n = fn(k : String) -> Double { match br_num(u, k) { Some(x) => x; None => 0.0 } }
   if n("modelCalls") > 0.0 {
-    let (context_percent, cost) = br_usage_of(u, lang)
+    let (context_percent, cost) = br_usage_of(u)
     out.push(("cost", cost))
     out.push(("tokens", base_codec::json_str(i18n::tr(lang, "core-views.agent.tokens", args=[("input", compact_number(n("inputTokens"))), ("output", compact_number(n("outputTokens")))]))))
     if n("inputTokens") > 0.0 {
