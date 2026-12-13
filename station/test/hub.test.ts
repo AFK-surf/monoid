@@ -2209,6 +2209,7 @@ test("a post over a message the agent has not read is held back, then sent as wr
   const said = () => r.said(r.thread("C1", m.threadTs).id).filter((x) => x.text === "Done.");
   const held = await r.call(key, "chat_post", { to, text: "Done.", kind: "all_done", done: "构建修好了，CI 已通过" });
   assert.match(held, /^Not posted: a message you had not read came in .*\(ts 9999\.3\).*Held as (held-\d+)/, held);
+  assert.match(held, /it comes to you next/);
   const id = held.match(/Held as (held-\d+)/)![1]!;
   assert.equal(said().length, 0, "nothing went up");
   assert.equal(r.store.listTurns(key).at(-1)?.summary.declared ?? null, null, "no state was recorded");
@@ -4331,6 +4332,150 @@ test("a deleted profile's sessions go on on another, and stop when no other can 
   assert.ok(moved.disposed, "not left running on the deleted profile");
   assert.equal(r.claude.last(), moved, "no process started without a profile");
   await r.close();
+});
+
+test("a held post during profile handover waits for the new run, even when resent", async () => {
+  const r = new Rig();
+  try {
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const to = `C1/${m.threadTs}`;
+    const thread = r.thread("C1", m.threadTs).id;
+    const old = r.claude.last();
+    const turn = r.hub.actors.get(key)!.currentTurnId();
+    assert.ok(turn);
+    r.edit(withProfile("cc2", "another", ["opus"]));
+    r.edit((raw) => { raw.profiles = raw.profiles.filter((p: any) => p.id !== "cc"); });
+    await r.hub.profileGone("cc");
+    await settle();
+    assert.equal(r.session(key).profile, "cc2");
+    assert.equal(r.hub.actors.get(key)!.currentTurnId(), turn);
+    assert.deepEqual([r.claude.count(), old.busy(), old.disposed, old.aborts], [1, true, false, 0]);
+    assert.equal(r.store.hasPending(key), false);
+
+    await r.accept(reply(m, "9999.6", "check the release notes"));
+    await settle();
+    const text = "Build report ready.";
+    const ending = { kind: "all_done", done: "Finished the build report" };
+    const before = r.store.pendingBefore.bind(r.store);
+    let queries = 0;
+    r.store.pendingBefore = (...args) => { queries++; return before(...args); };
+    const held = await r.call(key, "chat_post", { to, text, ...ending });
+    r.store.pendingBefore = before;
+    assert.equal(queries, 1);
+    assert.match(held, /^Not posted: no state was recorded\. Held as held-\d+\./);
+    const send = held.match(/Held as (held-\d+)/)![1]!;
+    assert.ok(matches(held, [`This turn cannot receive the pending messages in ${to} (ts 9999.6)`,
+      "Do not wait or retry here", "Save your work safely and end this turn normally", "In the next turn",
+      "after receiving and reading", "still fits as written", `send="${send}"`, "ID is gone", "write a new post"]), held);
+    assert.doesNotMatch(held, /comes? to you next|check the release notes|all_done|waiting/);
+    old.reads();
+    await settle();
+    assert.equal(await r.call(key, "chat_post", { to, send, ...ending }), held);
+    assert.deepEqual(r.store.pendingBefore(key, thread, Number.MAX_SAFE_INTEGER), ["9999.6"]);
+    assert.equal(r.store.lastTurn(key)!.declared, null);
+    assert.equal(r.hub.actors.get(key)!.currentTurnId(), turn);
+    assert.deepEqual([old.aborts, old.disposed, r.claude.count()], [0, false, 1]);
+    assert.ok(!r.chat.texts().includes(text));
+
+    old.complete();
+    await settle();
+    assert.equal(old.disposed, true);
+    assert.equal(r.claude.count(), 2);
+    const original = r.store.listTurns(key).find((t) => t.id === turn)!.summary;
+    assert.deepEqual([original.outcome, original.declared], ["completed", null]);
+    const next = r.claude.last();
+    assert.equal(next.options.profile.id, "cc2");
+    assert.ok(next.busy());
+    assert.notEqual(r.hub.actors.get(key)!.currentTurnId(), turn);
+    const copies = (s: typeof old) => [...s.prompts, ...s.steers].join("\n").split("check the release notes").length - 1;
+    assert.deepEqual([copies(old), copies(next), r.store.hasPending(key)], [0, 1, false]);
+    assert.ok(!r.chat.texts().includes(text));
+    next.reads();
+    await settle();
+    assert.match(await r.call(key, "chat_post", { to, send }), /^Posted to /);
+    assert.equal(r.store.lastTurn(key)!.declared, null, "the held state was discarded");
+    assert.equal(r.chat.texts().filter((s) => s === text).length, 1);
+    await assert.rejects(r.call(key, "chat_post", { to, send }), /no held post/);
+  } finally { await r.close(); }
+});
+
+test("a held post during profile handover distinguishes delivered unread from pending in its own thread", async () => {
+  const r = new Rig();
+  try {
+    const a = message(), b = message({ channel: "C2" });
+    await r.accept(a, "team");
+    await settle();
+    const key = r.store.binding("team")!;
+    const old = r.claude.last();
+    const to = `C1/${a.threadTs}`;
+    await r.accept(reply(a, "9999.4", "already steered"), "team");
+    await settle();
+    assert.ok(old.steers.some((s) => s.includes("already steered")));
+    r.hub.profileLoginChanged("cc");
+    await settle();
+    await r.accept(b, "team");
+    await settle();
+    assert.equal(r.store.pendingCount(key), 1);
+    const held = await r.call(key, "chat_post", { to, text: "Update for A" });
+    assert.match(held, /\(ts 9999\.4\), and it comes to you next/);
+    const send = held.match(/Held as (held-\d+)/)![1]!;
+    await r.accept(reply(a, "9999.5", "still pending"), "team");
+    await settle();
+    const mixed = await r.call(key, "chat_post", { to, send });
+    assert.ok(matches(mixed, [`Held as ${send}`, `pending messages in ${to} (ts 9999.5)`,
+      "Read the messages already delivered (ts 9999.4) in this turn", "end this turn normally"]), mixed);
+    assert.ok(!mixed.includes(b.ts));
+    assert.ok(!old.steers.some((s) => s.includes("still pending")));
+    old.reads();
+    await settle();
+    const pending = await r.call(key, "chat_post", { to, send });
+    assert.match(pending, /cannot receive .*\(ts 9999\.5\)/);
+    assert.doesNotMatch(pending, /9999\.4|already delivered/);
+    assert.equal(r.store.pendingCount(key), 2);
+    assert.equal(old.aborts, 0);
+    await r.hub.stop(key);
+    await settle();
+    assert.equal(old.aborts, 1);
+    old.end({ kind: "aborted" });
+    await settle();
+    assert.equal(r.store.listTurns(key)[0]!.summary.outcome, "aborted");
+    assert.ok(!r.teamChat.texts().includes("Update for A"));
+  } finally { await r.close(); }
+});
+
+test("a held post keeps the ordinary guidance with a legacy mirror or no current turn", async () => {
+  const r = new Rig();
+  try {
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const actor = r.hub.actors.get(key)!;
+    const mirror = actor.mirrored.bind(actor);
+    const states: Parameters<typeof mirror>[0][] = [];
+    actor.mirrored = (state) => { states.push(state); mirror(state); };
+    r.hub.profileLoginChanged("cc");
+    await settle();
+    await r.accept(reply(m, "9999.7", "next run"));
+    await settle();
+    actor.mirrored = mirror;
+    const current = states.at(-1)!;
+    assert.ok(current.turn && current.agent !== null);
+    const legacy = { ...current };
+    Reflect.deleteProperty(legacy, "stale");
+    const to = `C1/${m.threadTs}`;
+    for (const state of [legacy, { ...current, turn: null }, { ...current, agent: null }]) {
+      mirror(state);
+      const held = await r.call(key, "chat_post", { to, text: "Update" });
+      assert.match(held, /^Not posted: .*\(ts 9999\.7\), and it comes to you next.*Held as held-\d+/);
+    }
+    mirror(current);
+    assert.equal(r.store.pendingCount(key), 1);
+    assert.ok(!r.chat.texts().includes("Update"));
+  } finally { await r.close(); }
 });
 
 test("a deleted profile moves no session nobody is using: it picks another at its next turn, said then", async () => {
