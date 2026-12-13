@@ -4,7 +4,7 @@
 // month catches up; the stations that keep a copy change without fewer than two holding it; a
 // workspace's copies stay with its stations; a station rolled back loses nothing they hold.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,6 +15,9 @@ import { TestClock } from "effect/testing";
 import { type Fs, direct } from "../src/drive/fs.ts";
 import { CHECK_BYTES, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes } from "../src/mesh/files.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN, peerCall } from "../src/mesh/peer.ts";
+import { Cloud } from "../src/cloud/state.ts";
+import { memoryMesh } from "./memory-mesh.ts";
 import type { Traces } from "../src/mesh/traces.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import { Fibers } from "../src/ops/fibers.ts";
@@ -74,6 +77,8 @@ class Mesh {
   readonly slow = new Set<string>();
   /// Every request, in the order asked: to which station, and what.
   readonly log: { to: string; what: string }[] = [];
+  /// Stations asked through the station transport itself (mesh/peer.ts `peerCall`), as the test sets it up.
+  readonly through = new Map<string, (ws: string | null, request: Json) => Promise<Json>>();
 
   add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { sleep?: (ms: number) => Promise<void>; traces?: () => Traces | null; backup?: () => NormalizedBackupConfig }): Node {
     const data = made?.data ?? dataDir(id.slice(0, 4));
@@ -95,6 +100,8 @@ class Mesh {
       m.set(what, (m.get(what) ?? 0) + 1);
       this.log.push({ to, what });
       if (this.gone.has(to)) throw new NoLink("peer unavailable or does not support station RPC: timed out");
+      const through = this.through.get(to);
+      if (through !== undefined) return await through(ws, request);
       if (this.slow.has(to) && request?.method === "replica.put") throw new Error("peer request timed out; execution may have happened — query the same task key");
       const there = this.nodes.get(to);
       if (there === undefined || !there.up || !node.up) throw new Error("station unreachable");
@@ -780,6 +787,88 @@ test("while a keeper is not reached, the next station holds the copy; once it is
   await mesh.clock.move(60_000);
   await mesh.settle();
   assert.deepEqual(holders(mesh, HOME, A).sort(), [first!, second!].sort());
+});
+
+test("a keeper whose dial times out before a connection comes is said offline at once, asked no hello after its failures, and the next station holds the copy (mesh/peer.ts: a dial late is NoLink)", async () => {
+  /// The same four stations, the first kept from: `gone` by the test's mesh (NoLink at once), or `dial`, asked through
+  /// the station transport whose dials hang until given up, as iroh's to a station that is not there (20 ms a request).
+  const run = async (how: "gone" | "dial") => {
+    const mesh = new Mesh();
+    const A = id("a");
+    const others = ["b", "c", "d"].map(id);
+    mesh.rosters.set(HOME, [A, ...others]);
+    const a = mesh.add(A, [HOME], station());
+    for (const s of others) mesh.add(s, [HOME]);
+    const [first, second] = keepers(HOME, A, [A, ...others]);
+    const third = others.find((s) => s !== first && s !== second)!;
+    const failures: unknown[] = [];
+    // (requests through the transport fail by its wall timer, not the test's clock: each waited for before the clock
+    // moves, so a retry's timer is armed before it is due, as it is for one failing at once)
+    const pending = new Set<Promise<unknown>>();
+    const quiet = async () => {
+      for (;;) {
+        await mesh.settle();
+        if (pending.size === 0) return;
+        await Promise.allSettled([...pending]);
+      }
+    };
+    let givenUp = 0;
+    if (how === "gone") mesh.gone.add(first!);
+    else {
+      const endpoints = memoryMesh();
+      const source = await endpoints.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+      closing.push(() => source.close());
+      const hanging = new Proxy(source, {
+        get(e, prop) {
+          if (prop === "connect") return (_addr: unknown, _offered: unknown, _more: unknown, gaveUp?: Promise<void>) =>
+            new Promise((_, reject) => void gaveUp?.then(() => { givenUp++; reject(new Error("dial given up")); }));
+          const v = (e as any)[prop];
+          return typeof v === "function" ? v.bind(e) : v;
+        },
+      });
+      const cloud: Json = Object.assign(Object.create(Cloud.prototype), {
+        state: { workspace: HOME, workspace_name: HOME, name: "", station: source.id(), peers: [{ id: first }], revocations: [], joined: [] },
+        lock: null,
+        peersCurrent: true,
+        relays: () => [],
+      });
+      const call = peerCall(hanging, cloud, (peer) => ({ id: peer }), undefined, 20, { checkMs: 60_000 });
+      mesh.through.set(first!, (ws, request) => {
+        const asked = call(first!, ws, request).catch((error) => { failures.push(error); throw error; });
+        pending.add(asked);
+        void asked.finally(() => pending.delete(asked)).catch(() => {});
+        return asked;
+      });
+    }
+    for (const n of mesh.nodes.values()) await n.copies.start();
+    await quiet();
+    await mesh.clock.move(60_000);
+    await quiet();
+    const o = (await a.copies.overview(HOME)) as Json;
+    return {
+      failures,
+      givenUp,
+      hellos: mesh.log.filter((r) => r.to === first && r.what === "replica.hello").length,
+      asked: mesh.log.filter((r) => r.to === first && r.what !== "replica.hello").length,
+      said: mesh.log.filter((r) => r.to === first).map((r) => r.what).join(","),
+      holdersRight: JSON.stringify(holders(mesh, HOME, A).sort()) === JSON.stringify([second!, third].sort()),
+      reason: o.keepers.find((k: Json) => k.station === first).reason,
+      thirdError: o.keepers.find((k: Json) => k.station === third).error,
+    };
+  };
+  const gone = await run("gone");
+  const dial = await run("dial");
+  assert.ok(dial.failures.length > 0, "the first was asked, through its dial");
+  for (const e of dial.failures) {
+    assert.ok(e instanceof NoLink, `failed as no link: ${(e as Error).message}`);
+    assert.equal((e as Error).message, "the other station did not answer: its connection timed out");
+  }
+  assert.ok(dial.givenUp > 0, "its dials given up");
+  assert.ok(dial.asked > 0 && gone.asked > 0, "copies asked of it");
+  assert.equal(dial.hellos, gone.hellos, `no hello asked after its failures: only those every station is told, as of a station no link opens to (${dial.said} / ${gone.said})`);
+  assert.ok(dial.holdersRight, "the next station holds the copy at once");
+  assert.equal(dial.reason, "offline");
+  assert.equal(dial.thirdError, null, "the next one is among those said to hold it");
 });
 
 test("copies go only to stations on the local network: one reached through a relay is sent nothing, said nowhere, and the next station keeps the copy", async () => {
