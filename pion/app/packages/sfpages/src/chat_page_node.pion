@@ -170,11 +170,11 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   // (how its opening goes, told once it shows its words or is left before: chat_open_timing; nothing kept where none
   // is told it, as under a Tester)
   let opening : Option[ChatOpening] = match chat_open_timing.v {
-    Some(_) => Some(ChatOpening::{ from: v.cause_at(), core_at: -1.0, ws_at: -1.0, bones: false, told: false })
+    Some(_) => Some(ChatOpening::{ from: v.cause_at(), core_at: -1.0, ws_at: -1.0, open_id: 0, bones: false, told: false })
     Option::None => Option::None
   }
   match opening {
-    Some(o) => v.on_leaving(fn() { o.tell(v.cause_at(), true) }) |> ignore
+    Some(o) => v.on_leaving(fn() { o.tell(v.cause_at(), true, r) }) |> ignore
     Option::None => ()
   }
   v.on_rest(fn() {
@@ -182,7 +182,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
     leave_tag_visit()
     // (put by before it showed, as left: its opening told cancelled now, not as the kept page goes for good)
     match opening {
-      Some(o) => o.tell(v.cause_at(), true)
+      Some(o) => o.tell(v.cause_at(), true, r)
       Option::None => ()
     }
     read_rest()
@@ -214,7 +214,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   v.reacts(fn() { read.get() is Some(_) }, fn(loaded) {
     if loaded {
       match opening {
-        Some(o) if o.core_at < 0.0 => o.core_at = v.cause_at()
+        Some(o) if o.core_at < 0.0 => {
+          o.core_at = v.cause_at()
+          o.capture_open_id(r)
+        }
         _ => ()
       }
       feedback_held.get() |> ignore
@@ -317,11 +320,12 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
           // (shown here before the reactions above ran: both had come by now)
           if op.core_at < 0.0 {
             op.core_at = o.cause_at()
+            op.capture_open_id(r)
           }
           if op.ws_at < 0.0 {
             op.ws_at = o.cause_at()
           }
-          op.tell(o.cause_at(), false)
+          op.tell(o.cause_at(), false, r)
         }
         Option::None => ()
       }
@@ -442,6 +446,7 @@ pub struct ChatOpenTiming {
   waiting_seen : Bool
   cancelled : Bool
   first : Bool
+  open_id : Int
 }
 
 ///|
@@ -451,13 +456,30 @@ struct ChatOpening {
   from : Double
   mut core_at : Double
   mut ws_at : Double
+  mut open_id : Int
   mut bones : Bool
   mut told : Bool
 }
 
 ///|
+fn read_chat_open_sub_id(r : sfbase::ChatRef) -> Int {
+  match chat_open_sub_id.v {
+    Some(f) => f(r)
+    Option::None => 0
+  }
+}
+
+///|
+fn ChatOpening::capture_open_id(self : ChatOpening, r : sfbase::ChatRef) -> Unit {
+  let id = read_chat_open_sub_id(r)
+  if id > 0 {
+    self.open_id = id
+  }
+}
+
+///|
 /// The opening told at `at` (chat_open_timing), once: shown, or `cancelled` (left before it showed).
-fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool) -> Unit {
+fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool, r : sfbase::ChatRef) -> Unit {
   if self.told {
     return
   }
@@ -465,6 +487,8 @@ fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool) -> Unit 
   let first = chat_opens_told.v == 0
   chat_opens_told.v = chat_opens_told.v + 1
   let since = fn(t : Double) { if t >= 0.0 { t - self.from } else { -1.0 } }
+  let current_id = read_chat_open_sub_id(r)
+  let open_id = if current_id > 0 { current_id } else { self.open_id }
   match chat_open_timing.v {
     Some(tell) =>
     tell(ChatOpenTiming::{
@@ -474,6 +498,7 @@ fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool) -> Unit 
       waiting_seen: self.bones,
       cancelled: cancelled,
       first: first,
+      open_id: open_id,
     })
     Option::None => ()
   }

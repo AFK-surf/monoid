@@ -750,6 +750,9 @@ fn reports_start() -> Unit {
   // (a chat opened, from its page entered till its words show or it is left: ui.chat_open; cold, the process's first
   // or opened within chat_open_cold_ms of these reports being set up as the app starts)
   let reports_from = core::monotonic_ms()
+  sfpages::chat_open_sub_id.v = Some(fn(r) {
+    core::sub_id("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(r)))
+  })
   sfpages::chat_open_timing.v = Some(fn(o) {
     if reporting_allowed() {
       let cold = o.first || core::monotonic_ms() - o.duration_ms - reports_from < chat_open_cold_ms
@@ -762,6 +765,9 @@ fn reports_start() -> Unit {
         ("waiting_seen", flag(o.waiting_seen)),
         ("cancelled", flag(o.cancelled)),
       ])
+      if o.open_id > 0 {
+        attrs.set("open_id", codec::Json::Number(o.open_id.to_double(), Option::None))
+      }
       let kind = active_core_kind()
       if kind != "" {
         attrs.set("core_kind", codec::Json::String(kind))

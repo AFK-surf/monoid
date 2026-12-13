@@ -18817,6 +18817,9 @@ fn xshare_write_wide() -> ui::Style {
 /// it was the first chat opened in this process. Set by stillfail's reports (client.metric `chat_open`); none in tests.
 pub let chat_open_timing : signals::Ref[Option[(ChatOpenTiming) -> Unit]] = signals::ref_new(Option::None)
 
+/// Read-only lookup of the active `chat` subscription id for a chat opening, set by stillfail's reports; none in tests.
+pub let chat_open_sub_id : signals::Ref[Option[(sfbase::ChatRef) -> Int]] = signals::ref_new(Option::None)
+
 /// How many chats' openings were told in this process (chat_open_timing).
 let chat_opens_told : signals::Ref[Int] = signals::ref_new(0)
 

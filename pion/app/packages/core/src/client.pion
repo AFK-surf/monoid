@@ -1338,6 +1338,16 @@ pub fn Client::peek_topic(self : Client, topic : String, params? : collections::
 }
 
 ///|
+/// Read-only lookup of an existing subscription's integer id (0 when absent). Acquires no subscription and adds no signal dependency.
+pub fn Client::sub_id(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Int {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
+  match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
+    Some(s) => s.id
+    Option::None => 0
+  }
+}
+
+///|
 /// The core generation and whether this topic's retained value came from it. This lookup acquires no subscription.
 pub fn Client::topic_generation(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> (Int, Bool) {
   let params = match params { Some(v) => v, None => collections::ordered_map_new() }
