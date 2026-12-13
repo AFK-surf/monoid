@@ -276,7 +276,7 @@ fn ClientCore::history_idle_slice(self : ClientCore, st : String, link : History
     }
     cur.at = end
   } else if cur.phase == 2 {
-    let page = match store::history_thread_page(self.db, st, cur.older_before, HISTORY_REST_THREAD_PAGE) {
+    let (ids, next_before) = match store::history_listed_thread_page(self.db, st, cur.older_before, HISTORY_REST_THREAD_PAGE) {
       sql::SqlResult::Ok(p) => p
       // (not read: the rest stays owed, never taken for none)
       sql::SqlResult::Err(_) => {
@@ -284,30 +284,29 @@ fn ClientCore::history_idle_slice(self : ClientCore, st : String, link : History
       }
     }
     let slice : Array[Int] = []
-    for row in page {
-      if row.1 == 1 && cur.first_seen_threads.get(row.0).is_none() {
-        slice.push(row.0)
+    for id in ids {
+      if cur.first_seen_threads.get(id).is_none() {
+        slice.push(id)
       }
     }
     if !self.history_threads_slice(st, slice, cur.reads, cur.probes) {
       return false
     }
-    if page.length() < HISTORY_REST_THREAD_PAGE {
-      cur.phase = 3
-    } else {
-      cur.older_before = Some(page[page.length() - 1].0)
+    match next_before {
+      None => cur.phase = 3
+      Some(b) => cur.older_before = Some(b)
     }
   } else if cur.phase == 3 {
-    let page = match store::history_session_page(self.db, st, cur.older_session_after, HISTORY_REST_SESSION_PAGE) {
+    let (keys, next_after) = match store::history_listed_session_page(self.db, st, cur.older_session_after, HISTORY_REST_SESSION_PAGE) {
       sql::SqlResult::Ok(p) => p
       sql::SqlResult::Err(_) => {
         return false
       }
     }
     let group : Array[String] = []
-    for row in page {
-      if row.1 == 1 && cur.first_seen_sessions.get(row.0).is_none() {
-        group.push(row.0)
+    for key in keys {
+      if cur.first_seen_sessions.get(key).is_none() {
+        group.push(key)
       }
     }
     if group.length() > 0 {
@@ -317,10 +316,9 @@ fn ClientCore::history_idle_slice(self : ClientCore, st : String, link : History
         }
       }
     }
-    if page.length() < HISTORY_REST_SESSION_PAGE {
-      cur.phase = 4
-    } else {
-      cur.older_session_after = Some(page[page.length() - 1].0)
+    match next_after {
+      None => cur.phase = 4
+      Some(a) => cur.older_session_after = Some(a)
     }
   } else {
     match self.history_probe_step(st, cur.probes) {
@@ -387,8 +385,7 @@ fn ClientCore::history_slice_summaries(
   if sums.length() != spans.length() || self.db.table_generation("entry") != gen { return false }
   for id in missing {
     match sums.get(id) {
-      Some(s) if s.cnt >= 0 => self.entry_span_put(st, id, gen, if s.cnt > 0 { Some((s.min_n, s.max_n, s.cnt)) } else { None })
-      Some(_) => ()
+      Some(s) => self.entry_span_put(st, id, gen, if s.cnt == 0 { None } else { Some((s.min_n, s.max_n, s.cnt)) })
       None => return false
     }
   }

@@ -28,6 +28,26 @@ pub fn thread_unread_seen(db : sql::Sql) -> Unit {
   db.verified_tables.set(THREAD_UNREAD_SEEN, true)
 }
 
+/// Covering partial index for key-ordered pagination of listed threads (`history_listed_thread_page`),
+/// avoiding heap lookups of `thread.json` and skipping unlisted rows.
+pub let THREAD_LISTED_ID_NAME : String = "thread_listed_id"
+pub let THREAD_LISTED_ID : String = "CREATE INDEX IF NOT EXISTS thread_listed_id ON thread (station, id DESC) WHERE listed = 1"
+pub let THREAD_LISTED_ID_SEEN : String = "index thread_listed_id"
+
+pub fn thread_listed_id_seen(db : sql::Sql) -> Unit {
+  db.verified_tables.set(THREAD_LISTED_ID_SEEN, true)
+}
+
+/// Covering partial index for key-ordered pagination of listed sessions (`history_listed_session_page`),
+/// avoiding heap lookups of `session.summary`/`detail` and skipping unlisted rows.
+pub let SESSION_LISTED_KEY_NAME : String = "session_listed_key"
+pub let SESSION_LISTED_KEY : String = "CREATE INDEX IF NOT EXISTS session_listed_key ON session (station, key) WHERE listed = 1"
+pub let SESSION_LISTED_KEY_SEEN : String = "index session_listed_key"
+
+pub fn session_listed_key_seen(db : sql::Sql) -> Unit {
+  db.verified_tables.set(SESSION_LISTED_KEY_SEEN, true)
+}
+
 /// The three small indexed sets that `history_first` names (`?1`: the station, `?2`: how many): those with something
 /// unread (`thread_unread`), its `?2` latest (`thread_listed`), and those pinned (from `chat` by `chat_recent`, named:
 /// without it SQLite 3.53 walks `chat_thread`, every chat of the station). Every branch produces a non-NULL thread id
@@ -232,13 +252,13 @@ pub fn history_threads_last_batch(db : sql::Sql, st : String, ids : Array[Int]) 
 /// it, or below 0, counting would walk all of a long chat's numbers.
 pub let HISTORY_COUNTED_MOST : Int = 512
 
-/// `history_entries_batch`'s statement (`sessions-threads.ts` `ENTRIES_FILL_BATCH`, byte for byte): each thread's
-/// `thread.last`, how many of its entries are held where it is small (`cnt`, -1 where `max_n > 512` or `min_n < 0`),
-/// and its lowest and highest held, each a step down `entry_n` from either end.
+/// `history_entries_batch`'s statement: each thread's `thread.last`, how many of its entries are held where it is small
+/// (`cnt`, -1 where `max_n > 512` or `min_n < 0`), and its lowest and highest held, each evaluated once per input id via
+/// a materialized CTE (`entry_n` for `entry`, `sqlite_autoindex_thread_1` for `thread`, zero temp B-tree).
 pub fn sql_history_entries_batch() -> String {
   let lo = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)"
   let hi = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)"
-  "SELECT k.value, COALESCE(t.last, 0), CASE WHEN COALESCE(" + lo + ", 0) >= 0 AND COALESCE(" + hi + ", 0) <= 512 THEN (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = k.value) ELSE -1 END, COALESCE(" + lo + ", 0), COALESCE(" + hi + ", 0) FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid"
+  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, " + lo + " AS lo, " + hi + " AS hi FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN COALESCE(s.lo, 0) >= 0 AND COALESCE(s.hi, 0) <= 512 THEN (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = s.id) ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s"
 }
 
 /// Batch summary of `ids`'s `thread.last` and held `entry` span (`cnt`, `min_n`, `max_n`), preserving input order
@@ -317,6 +337,68 @@ pub fn history_session_page(db : sql::Sql, st : String, after : Option[String], 
         out.push((sql::col_text(r, 0), sql::col_int(r, 1)))
       }
       sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Key-ordered page of a station's listed threads (`(ids, next_before)`): uses covering index `thread_listed_id`
+/// once built (0 heap lookups, skips unlisted rows), falling back to `history_thread_page` while the index is pending.
+pub fn history_listed_thread_page(db : sql::Sql, st : String, before : Option[Int], most : Int) -> sql::SqlResult[(Array[Int], Option[Int])] {
+  if db.verified_tables.contains(THREAD_LISTED_ID_SEEN) {
+    let res = match before {
+      None => db.all("SELECT id FROM thread INDEXED BY thread_listed_id WHERE station = ? AND listed = 1 ORDER BY id DESC LIMIT ?", params=[base_codec::json_str(st), base_codec::json_int(most)])
+      Some(id) => db.all("SELECT id FROM thread INDEXED BY thread_listed_id WHERE station = ? AND listed = 1 AND id < ? ORDER BY id DESC LIMIT ?", params=[base_codec::json_str(st), base_codec::json_int(id), base_codec::json_int(most)])
+    }
+    return match res {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        let out : Array[Int] = []
+        for r in rows { out.push(sql::col_int(r, 0)) }
+        let next = if out.length() < most { None } else { Some(out[out.length() - 1]) }
+        sql::SqlResult::Ok((out, next))
+      }
+    }
+  }
+  match history_thread_page(db, st, before, most) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(page) => {
+      let out : Array[Int] = []
+      for row in page {
+        if row.1 == 1 { out.push(row.0) }
+      }
+      let next = if page.length() < most { None } else { Some(page[page.length() - 1].0) }
+      sql::SqlResult::Ok((out, next))
+    }
+  }
+}
+
+/// Key-ordered page of a station's listed sessions (`(keys, next_after)`): uses covering index `session_listed_key`
+/// once built (0 heap lookups, skips unlisted rows), falling back to `history_session_page` while the index is pending.
+pub fn history_listed_session_page(db : sql::Sql, st : String, after : Option[String], most : Int) -> sql::SqlResult[(Array[String], Option[String])] {
+  if db.verified_tables.contains(SESSION_LISTED_KEY_SEEN) {
+    let res = match after {
+      None => db.all("SELECT key FROM session INDEXED BY session_listed_key WHERE station = ? AND listed = 1 ORDER BY key ASC LIMIT ?", params=[base_codec::json_str(st), base_codec::json_int(most)])
+      Some(k) => db.all("SELECT key FROM session INDEXED BY session_listed_key WHERE station = ? AND listed = 1 AND key > ? ORDER BY key ASC LIMIT ?", params=[base_codec::json_str(st), base_codec::json_str(k), base_codec::json_int(most)])
+    }
+    return match res {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        let out : Array[String] = []
+        for r in rows { out.push(sql::col_text(r, 0)) }
+        let next = if out.length() < most { None } else { Some(out[out.length() - 1]) }
+        sql::SqlResult::Ok((out, next))
+      }
+    }
+  }
+  match history_session_page(db, st, after, most) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(page) => {
+      let out : Array[String] = []
+      for row in page {
+        if row.1 == 1 { out.push(row.0) }
+      }
+      let next = if page.length() < most { None } else { Some(page[page.length() - 1].0) }
+      sql::SqlResult::Ok((out, next))
     }
   }
 }

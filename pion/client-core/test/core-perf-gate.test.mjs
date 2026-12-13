@@ -503,6 +503,7 @@ test("the threads behind among the first are found by three small sets, by one p
         runTs: () => tsStore.entriesFillBatch("w/a", [1, 2]),
         runPion: (s) => pion.call(s, "l5real.history", { what: "entriesBatch", station: "w/a", ids: [1, 2] }, false),
         params: ["[1,2]", "w/a"],
+        sameSql: false,
       },
       {
         label: "threadPage",
@@ -531,13 +532,19 @@ test("the threads behind among the first are found by three small sets, by one p
       await op.runPion(captureSql(sql, pionRan));
       const pionStmt = pionRan.filter((s) => !s.includes("sqlite_master"))[0];
       assert.ok(tsStmt && pionStmt, `${name} ${op.label}: captured both SQL statements`);
-      assert.equal(spaced(pionStmt), spaced(tsStmt), `${name} ${op.label}: identical SQL in TS and Pion`);
+      if (op.sameSql !== false) {
+        assert.equal(spaced(pionStmt), spaced(tsStmt), `${name} ${op.label}: identical SQL in TS and Pion`);
+      }
       const rows = sql.raw.prepare(`EXPLAIN QUERY PLAN ${pionStmt}`).all(...op.params);
       if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ plan: `${name}:${op.label}`, rows: rows.map((r) => r.detail) }));
       if (op.exactPlan) {
         assert.deepEqual(rows.map((r) => String(r.detail).replace("COVERING INDEX chat_recent", "INDEX chat_recent")), op.exactPlan, `${name}: ${op.label}`);
       } else {
         assert.deepEqual(badOf(rows), [], `${name}: ${op.label} plan has no scan or temp B-tree: ${JSON.stringify(rows.map((r) => r.detail))}`);
+      }
+      if (op.label === "entriesBatch") {
+        const correlated = rows.filter((r) => String(r.detail).includes("CORRELATED SCALAR SUBQUERY")).length;
+        assert.equal(correlated, 3, `${name}: entriesBatch evaluates lo/hi once each (3 correlated subqueries, not 5)`);
       }
     }
     sql.close();

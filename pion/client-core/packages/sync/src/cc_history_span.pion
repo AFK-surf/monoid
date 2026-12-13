@@ -119,7 +119,9 @@ fn ClientCore::entry_span_cached(self : ClientCore, st : String, id : Int) -> Op
     Some(idx) if idx.from == -1 => {
       let n = idx.numbers.length()
       if n == 0 { return Some(None) }
-      if idx.numbers[0] < 0 || idx.numbers[n - 1] > store::HISTORY_COUNTED_MOST { return None }
+      if idx.numbers[0] < 0 || idx.numbers[n - 1] > store::HISTORY_COUNTED_MOST {
+        return Some(Some((idx.numbers[0], idx.numbers[n - 1], -1)))
+      }
       return Some(Some((idx.numbers[0], idx.numbers[n - 1], n)))
     }
     _ => ()
@@ -174,6 +176,33 @@ fn HistoryState::entry_span_committed_pairs(
     let span = match kept.get(k) {
       Some(c) => c
       None => continue
+    }
+    // Uncounted long spans (`cnt == -1`) track exact `(min_n, max_n)` for positive keys.
+    match span {
+      Some((lo, hi, -1)) => {
+        if lo <= 0 || hi <= 0 {
+          kept.remove(k)
+          continue
+        }
+        let mut low = lo
+        let mut high = hi
+        let mut evict = false
+        for n in by_thread.get(id).unwrap_or([]) {
+          if n <= 0 {
+            evict = true
+            break
+          }
+          if n < low { low = n }
+          if n > high { high = n }
+        }
+        if evict {
+          kept.remove(k)
+        } else {
+          kept.set(k, Some((low, high, -1)))
+        }
+        continue
+      }
+      _ => ()
     }
     // Only a contiguous span tells us which numbers are already present.
     let (lo, hi, count) = match span {
