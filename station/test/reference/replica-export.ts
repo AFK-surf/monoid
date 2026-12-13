@@ -724,19 +724,29 @@ export class Exporter {
         if (cursor[table] > 0) this.#state.prepare("INSERT OR REPLACE INTO entering (ws, thread, tbl, after, upto) VALUES (?, ?, ?, 0, ?)").run(ws, thread, table, cursor[table]);
       }
     };
-    /// A row of a table that changes in place, written where it differs from what was written of it.
-    const changed = (ws: string, table: string, row: Row) => {
+    // (each row said once a pass, however often it is asked to be said again)
+    const emittedThisPass = new Set<string>();
+    /// A row of a table that changes in place, written where it differs from what was written of it; with `republish`,
+    /// said again where it does not (a thread entered again: its retirement removed its rows from the copy).
+    const changed = (ws: string, table: string, row: Row, republish = false) => {
       const clean = strip(row);
       const k = `${table}|${keyOf(table, clean)}`;
+      const emitted = `${ws}\0${k}`;
+      const again = () => {
+        if (republish && !emittedThisPass.has(emitted)) {
+          say(ws, { r: table, row: clean });
+          emittedThisPass.add(emitted);
+        }
+      };
       const hash = digest(clean);
       const tracked = table === "threads" || table === "sessions";
       const cold = typeof clean.cloud_evicted_at === "number";
       const d = tracked ? (cold ? "cold:" : "live:") + hash : hash;
       const old = (getDigest.get(ws, k) as { d: string } | undefined)?.d;
-      if (old === d) return;
+      if (old === d) return again();
       putDigest.run(ws, k, d);
       if (tracked && old !== undefined) {
-        if (!cold && old === hash) return;
+        if (!cold && old === hash) return again();
         if (cold && !old.startsWith("cold:")) outs.get(ws)!.gone = true;
         else if (!cold && !old.startsWith("live:")) {
           if (table === "threads") replay(ws, num(clean.id));
@@ -744,6 +754,7 @@ export class Exporter {
         }
       }
       say(ws, { r: table, row: clean });
+      emittedThisPass.add(emitted);
     };
     // The workspaces a thread is in (those of its sessions; one with none is the home one's), as of this pass.
     const threadWs = new Map<number, string[]>();
@@ -796,9 +807,9 @@ export class Exporter {
       for (const r of all(READS.sessionOpened, key)) changed(ws, "opened_chats", r);
       for (const r of all(marksOf("pins", "session"), key)) changed(ws, "pins", r);
     };
-    const threadRows = (ws: string, thread: number) => {
+    const threadRows = (ws: string, thread: number, republish: boolean) => {
       const t = all(READS.thread, thread)[0];
-      if (t !== undefined) changed(ws, "threads", t);
+      if (t !== undefined) changed(ws, "threads", t, republish);
       const members = all(READS.threadSessions, thread);
       if (members.length) {
         const prefix = "thread_sessions|[" + thread + ",";
@@ -813,7 +824,7 @@ export class Exporter {
         if (left) replay(ws, thread);
       }
       for (const r of members) {
-        changed(ws, "thread_sessions", r);
+        changed(ws, "thread_sessions", r, republish);
         // Its session too: a chat whose entries come before the session is told of (a pass between its commit and
         // the told note) is otherwise copied without its `sessions` row.
         const key = typeof r.session === "string" ? r.session : "";
@@ -823,17 +834,17 @@ export class Exporter {
           sessionOwn(ws, key);
         }
       }
-      for (const r of all(READS.threadCards, thread)) changed(ws, "closed_cards", r);
+      for (const r of all(READS.threadCards, thread)) changed(ws, "closed_cards", r, republish);
       if (this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry_proposals'").get() !== undefined) {
-        for (const r of all(READS.threadEntryProposals, thread)) changed(ws, "entry_proposals", r);
+        for (const r of all(READS.threadEntryProposals, thread)) changed(ws, "entry_proposals", r, republish);
       }
       if (this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proposal_outcomes'").get() !== undefined) {
-        for (const r of all(READS.threadProposals, thread)) changed(ws, "proposal_outcomes", r);
+        for (const r of all(READS.threadProposals, thread)) changed(ws, "proposal_outcomes", r, republish);
       }
       if (this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deferred_files'").get() !== undefined) {
-        for (const r of all(READS.threadDeferredFiles, thread)) changed(ws, "deferred_files", r);
+        for (const r of all(READS.threadDeferredFiles, thread)) changed(ws, "deferred_files", r, republish);
       }
-      for (const table of THREAD_MARKS) for (const r of all(marksOf(table, "thread"), thread)) changed(ws, table, r);
+      for (const table of THREAD_MARKS) for (const r of all(marksOf(table, "thread"), thread)) changed(ws, table, r, republish);
     };
     // (its logs up to there a page at a time, in this pass and those after it, as a batch has room: `entering`)
     const entering = this.#state.prepare("INSERT OR IGNORE INTO entering (ws, thread, tbl, after, upto) VALUES (?, ?, ?, 0, ?)");
@@ -841,7 +852,8 @@ export class Exporter {
       for (const ws of wsOfThread(thread)) {
         if (hasThread.get(ws, thread) !== undefined) continue;
         addThread.run(ws, thread);
-        threadRows(ws, thread);
+        // (a previous retirement removed these rows, even if their digests still match)
+        threadRows(ws, thread, true);
         if (cursor.entries > 0) entering.run(ws, thread, "entries", cursor.entries);
         if (cursor.letters > 0) entering.run(ws, thread, "letters", cursor.letters);
       }
@@ -915,6 +927,12 @@ export class Exporter {
         const hasProposalOutcomes = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proposal_outcomes'").get() !== undefined;
         const hasDeferredFiles = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deferred_files'").get() !== undefined;
         const seen = new Map<string, Set<string>>();
+        // A thread new to a workspace is entered where the scan meets it, its rows said again as the scan reaches each
+        // of its tables, not asked again one by one. With turns read before, its sessions' last turns are sent after.
+        const turnsCursor = Number(this.#meta("turns") ?? 0);
+        const enteredInScan = new Set<string>();
+        const enteredSessions = new Map<string, [string, string]>();
+        const sessionWsOf = new Map<string, string>();
         for (const table of SMALL) {
           if ((table === "entry_proposals" && !hasEntryProposals) || (table === "proposal_outcomes" && !hasProposalOutcomes) || (table === "deferred_files" && !hasDeferredFiles)) continue;
           for (let after = 0; ; ) {
@@ -926,13 +944,23 @@ export class Exporter {
                 if (xs === undefined) runRows.set(r.session_key, (xs = []));
                 xs.push(r);
               }
-              const wss = table === "sessions" || table === "runtime_sessions" || table === "pins" || table === "opened_chats"
-                ? this.#sessionWs(table, r, wsOfSession)
-                : wsOfThread(num(table === "threads" ? r.id : r.thread));
+              const bySession = table === "sessions" || table === "runtime_sessions" || table === "pins" || table === "opened_chats";
+              const thread = bySession ? 0 : num(table === "threads" ? r.id : r.thread);
+              const wss = bySession ? this.#sessionWs(table, r, wsOfSession) : wsOfThread(thread);
+              if (table === "sessions" && typeof r.key === "string") sessionWsOf.set(r.key, wsOfSession(r.ws));
               for (const ws of wss) {
                 if (!outs.has(ws)) continue;
-                if (table === "threads") enter(num(r.id));
-                changed(ws, table, r);
+                if (table === "threads" && hasThread.get(ws, thread) === undefined) {
+                  addThread.run(ws, thread);
+                  enteredInScan.add(`${ws}\0${thread}`);
+                  if (cursor.entries > 0) entering.run(ws, thread, "entries", cursor.entries);
+                  if (cursor.letters > 0) entering.run(ws, thread, "letters", cursor.letters);
+                }
+                const republish = !bySession && enteredInScan.has(`${ws}\0${thread}`);
+                if (republish && table === "thread_sessions" && turnsCursor > 0 && typeof r.session === "string" && sessionWsOf.get(r.session) === ws) {
+                  enteredSessions.set(`${ws}\0${r.session}`, [ws, r.session]);
+                }
+                changed(ws, table, r, republish);
                 let s = seen.get(ws);
                 if (s === undefined) seen.set(ws, (s = new Set()));
                 s.add(`${table}|${keyOf(table, strip(r))}`);
@@ -942,7 +970,8 @@ export class Exporter {
             after = num(rows[rows.length - 1]!._rowid);
           }
         }
-        // What was written of before and is not there now: gone.
+        for (const [ws, key] of enteredSessions.values()) for (const r of all(READS.sessionTurns, key)) changed(ws, "turns", r);
+        // What was written of before and is not there now: gone (a member gone from a thread entered here too).
         for (const ws of outs.keys()) {
           const s = seen.get(ws) ?? new Set();
           for (const { k } of this.#state.prepare("SELECT k FROM digests WHERE ws = ?").all(ws) as { k: string }[]) {
@@ -970,7 +999,7 @@ export class Exporter {
       for (const key of told.sessions) sessionRows(key);
       for (const thread of told.threads) {
         enter(thread);
-        for (const ws of wsOfThread(thread)) threadRows(ws, thread);
+        for (const ws of wsOfThread(thread)) threadRows(ws, thread, false);
       }
       for (const { table, key } of told.marks) {
         const cols = keyColumns(table);
