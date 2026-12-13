@@ -440,20 +440,27 @@ export function chatTitle(thread: unknown): string {
   return titles.chatTitle(thread as titles.Titled, str(get(thread, "firstText")) ?? null, str(get(thread, "channelName")) ?? null, words);
 }
 
+function findThread(threads: unknown[], channel: string, ts: string): unknown {
+  return threads.find((t) => str(get(t, "channel")) === channel && str(get(t, "threadTs")) === ts);
+}
+
 /// A thread named for people: where (a still.fail chat by its title, chatTitle; a Slack or Feishu thread by its place,
 /// placeName) and when it began.
 export function threadName(threads: unknown[], channel: string, threadTs: string, offsetMin: number): [string, string] {
-  const thread = threads.find((t) => str(get(t, "channel")) === channel && str(get(t, "threadTs")) === threadTs);
+  const thread = findThread(threads, channel, threadTs);
   const parsed = Number(threadTs);
   // A Feishu thread's ts is a message's id: it began when its thread was made.
   const made = get(thread, "createdAt");
   const started = Number.isFinite(parsed) && threadTs.trim() !== "" ? parsed * 1000 : typeof made === "number" ? made : 0;
   const [, month, day] = local(started, offsetMin);
   const when = tr(current(), "core-logic.format.date_time", { date: monthDay(current(), month, day), time: clock(started, offsetMin) });
+  return [threadWhere(thread, channel), when];
+}
+
+function threadWhere(thread: unknown, channel: string): string {
   const own = titles.isOwnChannel(channel);
   // (a thread its station has not told of is a Slack one by its channel)
-  const where = own ? chatTitle({ ...(thread as object), surface: "chat" }) : placeName(str(get(thread, "surface")) || "slack", channel, str(get(thread, "channelName")) ?? "") ?? `#${channel}`;
-  return [where, when];
+  return own ? chatTitle({ ...(thread as object), surface: "chat" }) : placeName(str(get(thread, "surface")) || "slack", channel, str(get(thread, "channelName")) ?? "") ?? `#${channel}`;
 }
 
 /// A Feishu chat's id (`oc_…`).
@@ -517,14 +524,64 @@ export function commaLinks(raw: unknown): { url: string | null; app: string | nu
   return { url, app };
 }
 
+/// A page's thread lookups stop at the first match. Keep the prefix already passed for the next
+/// address, including the first string name (even "") per channel only for messages sent elsewhere.
+export class ThreadPlaces {
+  readonly #threads: unknown[];
+  readonly #exact = new Map<string, unknown>();
+  #named: Map<string, unknown> | undefined;
+  #next = 0;
+
+  constructor(threads: unknown[], withNames = false) {
+    this.#threads = threads;
+    if (withNames) this.#named = new Map();
+  }
+
+  #rememberName(channel: string, thread: unknown): boolean {
+    if (!this.#named || typeof get(thread, "channelName") !== "string") return false;
+    if (!this.#named.has(channel)) this.#named.set(channel, thread);
+    return true;
+  }
+
+  find(channel: string, ts?: string): unknown {
+    // Exact lookups need no names. A later channel lookup must also see the prefix they passed.
+    if (ts === undefined && !this.#named) {
+      this.#named = new Map();
+      for (let i = 0; i < this.#next; i++) {
+        const thread = this.#threads[i];
+        const ch = str(get(thread, "channel"));
+        if (ch !== undefined) this.#rememberName(ch, thread);
+      }
+    }
+    const known = ts === undefined ? this.#named?.get(channel) : this.#exact.get(threadKey(channel, ts));
+    if (known !== undefined) return known;
+    while (this.#next < this.#threads.length) {
+      const thread = this.#threads[this.#next++];
+      const ch = str(get(thread, "channel"));
+      if (ch === undefined) continue;
+      const at = str(get(thread, "threadTs"));
+      if (at !== undefined) {
+        const key = threadKey(ch, at);
+        if (!this.#exact.has(key)) this.#exact.set(key, thread);
+      }
+      const named = this.#rememberName(ch, thread);
+      if (ch === channel && (ts === undefined ? named : at === ts)) return thread;
+    }
+    return undefined;
+  }
+}
+
+// A raw row can have slashes in either field.
+const threadKey = (channel: string, ts: string) => `${channel.length}:${channel}${ts}`;
+
 /// A thread a history entry came from or went to: its name, where it is, and the way there (`app`: into Slack's app,
 /// at `message` when it is one of the thread's, else at its root).
-export function place(threads: unknown[], address: string, offsetMin: number, workspaces: Map<string, SlackWorkspace>, message: string | null = null): unknown {
+export function place(threads: unknown[] | ThreadPlaces, address: string, _offsetMin: number, workspaces: Map<string, SlackWorkspace>, message: string | null = null): unknown {
   const split = splitThread(address);
   if (!split) return null;
   const [channel, ts] = split;
-  const [n] = threadName(threads, channel, ts, offsetMin);
-  const thread = threads.find((t) => str(get(t, "channel")) === channel && str(get(t, "threadTs")) === ts);
+  const thread = threads instanceof ThreadPlaces ? threads.find(channel, ts) : findThread(threads, channel, ts);
+  const n = threadWhere(thread, channel);
   const first = (get(thread, "sessions") as unknown[] | undefined)?.[0];
   const session = str(get(first, "session")) ?? null;
   if (titles.isOwnChannel(channel)) return { name: n, surface: "chat", session };

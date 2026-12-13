@@ -1412,3 +1412,30 @@ test("activity_says_when_its_step_began_and_when_the_turn_last_moved_on", () => 
   assert.equal(none.since, undefined);
   assert.equal(none.lastProgressAt, undefined);
 });
+
+test("one history page keeps the first thread, its session and each message's own link", () => {
+  const threads = [
+    { channel: "C1", threadTs: "1.0", surface: "slack:T1", channelName: "one", sessions: [{ session: "a" }, { session: "b" }] },
+    { channel: "C1", threadTs: "1.0", surface: "group:g", channelName: "duplicate" },
+    { channel: "C1", threadTs: "2.0", surface: "group:g", channelName: "two" },
+    { channel: "oc_room", threadTs: "om_a", surface: "feishu:f", channelName: "room" },
+    { channel: "wxid_a", threadTs: "wxid_a", surface: "weixin:w", channelName: "friend" },
+    { channel: "CHAT", threadTs: "3.0", title: "own" },
+    { channel: "TASK", threadTs: "4.0", surface: "comma:t", links: { web: "https://example.com/task" } },
+    { channel: "D1", threadTs: "5.0", surface: "slack:T1" },
+  ];
+  const addresses = ["C1/1.0", "D1/5.0", "C1/2.0", "C1/1.0", "oc_room/om_a", "wxid_a/wxid_a", "CHAT/3.0", "TASK/4.0", "C1/bad", "C2/9.0"];
+  const text = addresses.map((to, i) => `<message via="slack" thread="${to}" from="Lin (U3)" ts="7.${i}">note</message>`).join("\n");
+  const live = { timeline: [{ kind: "user", text }] };
+  const context = cx(threads, [], []);
+  const first = presentHistory(live, context);
+  const original = JSON.stringify(first);
+  const messages = first.items[0].body.content.messages;
+  assert.deepEqual(messages.map((m: J) => m.place), addresses.map((to, i) => format.place(threads, to, 480, context.workspaces, `7.${i}`)));
+  assert.deepEqual([messages[0].place.name, messages[0].place.session, messages[2].place.name, messages[2].place.session], ["Acme#one", "a", "two", null]);
+  assert.equal(messages[3].place.app, "slack://channel?team=T1&id=C1&message=7.3&thread_ts=1.0");
+  assert.equal(presentHistory(live, context).items[0], first.items[0]);
+  const changed = cx([{ ...threads[0], channelName: "new" }, ...threads.slice(1)], [], []);
+  assert.equal(presentHistory(live, changed).items[0].body.content.messages[0].place.name, "Acme#new");
+  assert.equal(JSON.stringify(first), original);
+});

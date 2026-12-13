@@ -1169,6 +1169,18 @@ import { isOwnSurface, isStationAuthor, withoutMentions } from "../titles.ts";
 export { noticeOf, softwareNoticeTarget };
 const brandName = () => brand.name();
 
+function elsewherePlace(threads: format.ThreadPlaces | J[], to: string, offsetMin: number, workspaces: Map<string, format.SlackWorkspace>): J {
+  if (to === "") return null;
+  const place = format.place(threads, to, offsetMin, workspaces);
+  if (place !== null) return place;
+  // A message of its own in a channel, before its ts is known.
+  const channel = to.split("/")[0]!;
+  const named = threads instanceof format.ThreadPlaces ? threads.find(channel)
+    : threads.find((th) => get(th, "channel") === channel && typeof get(th, "channelName") === "string");
+  const surface = str(get(named, "surface")) || "slack";
+  return { name: format.placeName(surface, channel, str(get(named, "channelName")) ?? "") ?? `#${channel}`, surface: format.placeKind(surface, channel) };
+}
+
 /// The pictures of the Slack people a session heard, by their Slack id, as the station gives them: those who wrote in its
 /// threads (`participants`), and its threads' people and starters; and of its station's bots (`connects`), another
 /// agent's words it was given.
@@ -8060,6 +8072,22 @@ export class Views implements Owner {
     return archiveFiltersQuery(this, scope, q, limit, offset, version);
   }
 
+  // Only load an agent's session once a row needs it (after search has matched).
+  #outlineSources(station: string, agents: J[], connects: J[]) {
+    const agentByKey = new Map(agents.map((a) => [str(get(a.session, "key")) ?? "", a]));
+    const sources = new Map<string, { threads: format.ThreadPlaces; pictures: Map<string, string> }>();
+    return (key: string) => {
+      let source = sources.get(key);
+      if (source === undefined) {
+        const threads = arr(get(this.ok({ topic: "session", station, key }), "threads"));
+        const a = agentByKey.get(key);
+        source = { threads: new format.ThreadPlaces(threads, true), pictures: a !== undefined ? slackPictures(a.session, threads, connects) : new Map() };
+        sources.set(key, source);
+      }
+      return source;
+    };
+  }
+
   outlineRows(station: string, id: number, seqs: readonly number[], keys: readonly string[] = []): J {
     const of = this.#core.held?.(station, id).of ?? this.#core.data.logEnds("entry", station, String(id))?.max ?? 0;
     // `#outlineMade` WeakMap reuse relies on `#logCache` keeping parsed entry objects stable so `merge()` hits its
@@ -8098,31 +8126,13 @@ export class Views implements Owner {
       const overview = this.#chatOverview(station);
       const workspaces = slackWorkspaces(overview);
       const connects = arr(get(overview, "connects"));
-      const agentByKey = new Map(agents.map((a) => [str(get(a.session, "key")) ?? "", a]));
-      const threadsCache = new Map<string, J[]>();
-      const picturesCache = new Map<string, Map<string, string>>();
+      const sourceOf = this.#outlineSources(station, agents, connects);
       for (const k of keys) {
         const entry = extByKey.get(k);
         if (entry === undefined) continue;
         const s = entry.said;
-        let threads = threadsCache.get(entry.agentKey);
-        if (threads === undefined) {
-          threads = arr(get(this.ok({ topic: "session", station, key: entry.agentKey }), "threads"));
-          threadsCache.set(entry.agentKey, threads);
-        }
-        let pictures = picturesCache.get(entry.agentKey);
-        if (pictures === undefined) {
-          const a = agentByKey.get(entry.agentKey);
-          pictures = a !== undefined ? slackPictures(a.session, threads, connects) : new Map();
-          picturesCache.set(entry.agentKey, pictures);
-        }
-        let place: J = s.to === "" ? null : format.place(threads, s.to, clock.offsetMin, workspaces);
-        if (place === null && s.to !== "") {
-          const channel = s.to.split("/")[0]!;
-          const named = threads.find((th) => get(th, "channel") === channel && typeof get(th, "channelName") === "string");
-          const surface = str(get(named, "surface")) || "slack";
-          place = { name: format.placeName(surface, channel, str(get(named, "channelName")) ?? "") ?? `#${channel}`, surface: format.placeKind(surface, channel) };
-        }
+        const { threads, pictures } = sourceOf(entry.agentKey);
+        const place = elsewherePlace(threads, s.to, clock.offsetMin, workspaces);
         const picture = s.user === null ? undefined : pictures.get(s.user.replace(/^<@(.+)>$/, "$1"));
         const sender = { name: elsewhereSenderName(s, bots, members_), ...(picture !== undefined ? { picture } : {}) };
         const split = heardFiles(s.text);
@@ -8261,32 +8271,14 @@ export class Views implements Owner {
         const overview = this.#chatOverview(station);
         const workspaces = slackWorkspaces(overview);
         const connects = arr(get(overview, "connects"));
-        const agentByKey = new Map(agents.map((a) => [str(get(a.session, "key")) ?? "", a]));
-        const threadsCache = new Map<string, J[]>();
-        const picturesCache = new Map<string, Map<string, string>>();
+        const sourceOf = this.#outlineSources(station, agents, connects);
         for (const e of ext) {
           const split = heardFiles(e.said.text);
           const text = present.mentions(split.text, bots, members_);
           const low = text.toLowerCase();
           if (!lowered.every((w) => low.includes(w))) continue;
-          let threads = threadsCache.get(e.agentKey);
-          if (threads === undefined) {
-            threads = arr(get(this.ok({ topic: "session", station, key: e.agentKey }), "threads"));
-            threadsCache.set(e.agentKey, threads);
-          }
-          let pictures = picturesCache.get(e.agentKey);
-          if (pictures === undefined) {
-            const a = agentByKey.get(e.agentKey);
-            pictures = a !== undefined ? slackPictures(a.session, threads, connects) : new Map();
-            picturesCache.set(e.agentKey, pictures);
-          }
-          let place: J = e.said.to === "" ? null : format.place(threads, e.said.to, clock.offsetMin, workspaces);
-          if (place === null && e.said.to !== "") {
-            const channel = e.said.to.split("/")[0]!;
-            const named = threads.find((th) => get(th, "channel") === channel && typeof get(th, "channelName") === "string");
-            const surface = str(get(named, "surface")) || "slack";
-            place = { name: format.placeName(surface, channel, str(get(named, "channelName")) ?? "") ?? `#${channel}`, surface: format.placeKind(surface, channel) };
-          }
+          const { threads, pictures } = sourceOf(e.agentKey);
+          const place = elsewherePlace(threads, e.said.to, clock.offsetMin, workspaces);
           const picture = e.said.user === null ? undefined : pictures.get(e.said.user.replace(/^<@(.+)>$/, "$1"));
           const sender = { name: elsewhereSenderName(e.said, bots, members_), ...(picture !== undefined ? { picture } : {}) };
           const at = e.said.at > 0 ? e.said.at : null;
@@ -8460,6 +8452,7 @@ export class Views implements Owner {
       const agent = { name: meta.agentText, agent: key, maker: meta.maker, runtime: meta.runtime };
       const pictures = slackPictures(session, threads, connects);
       const placeCache = new Map<string, J>();
+      const places = said.length === 1 ? threads : new format.ThreadPlaces(threads, true);
       let threadKeys: Set<string> | null = null;
       for (let si = 0; si < said.length; si++) {
         const s = said[si]!;
@@ -8489,14 +8482,7 @@ export class Views implements Owner {
         if (s.to === "") place = null;
         else if (placeCache.has(s.to)) place = placeCache.get(s.to);
         else {
-          place = format.place(threads, s.to, offsetMin, workspaces);
-          if (place === null) {
-            // A message of its own in a channel, before its ts is known.
-            const channel = s.to.split("/")[0]!;
-            const named = threads.find((th) => get(th, "channel") === channel && typeof get(th, "channelName") === "string");
-            const surface = str(get(named, "surface")) || "slack";
-            place = { name: format.placeName(surface, channel, str(get(named, "channelName")) ?? "") ?? `#${channel}`, surface: format.placeKind(surface, channel) };
-          }
+          place = elsewherePlace(places, s.to, offsetMin, workspaces);
           placeCache.set(s.to, place);
         }
         // (a bot is said as its mention, `<@U…>`)
