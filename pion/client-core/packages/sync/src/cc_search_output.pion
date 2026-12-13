@@ -368,11 +368,12 @@ fn ClientCore::search_listed_whole(
       _ => None
     }
   }
-  let row = views::row_record_taken(views::row_station_on(views::listed_chat_row(b, briefs.length() > 1, id, raw, pinned_at, last_active, marks, read, hint, self.lang), b), raw)
+  let fails_gone = self.current_fails_gone_for_station(station)
+  let row = views::row_record_taken(views::row_station_on(views::listed_chat_row(b, briefs.length() > 1, id, raw, pinned_at, last_active, marks, read, hint, self.lang, fails_gone~), b), raw)
   let session = present::cj_string(row, "session").unwrap_or(id)
   // (made of the record in hand, as `views.ts` `#wholeOf` makes a listed row's whole of what the list holds: none read
   // again)
-  let whole = match views::project_chat_row_of_record(self.db, station, session, id, read, raw, briefs, marks, self.choose_now(), self.lang, true, archive_hint=Some(hint)) {
+  let whole = match views::project_chat_row_of_record(self.db, station, session, id, read, raw, briefs, marks, self.choose_now(), self.lang, true, archive_hint=Some(hint), fails_gone~) {
     sql::SqlResult::Ok((w, raw_whole)) => with_row_origin_links(w, raw_whole, part)
     sql::SqlResult::Err(_) => base_codec::Json::Null
   }
