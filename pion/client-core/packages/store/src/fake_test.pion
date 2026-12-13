@@ -245,6 +245,9 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       self.usage_blocks = true
       return shell::AskResult::Ok(base_codec::json_null())
     }
+    if stmt == sql_ensure_profile_pace() {
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
     if stmt == migrations()[0] {
       return shell::AskResult::Ok(base_codec::json_null())
     }

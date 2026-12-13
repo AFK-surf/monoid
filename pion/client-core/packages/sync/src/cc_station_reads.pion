@@ -122,12 +122,13 @@ fn ClientCore::station_get_k(
   dial : Bool = false,
   if_none_match : Option[String] = None,
   on_etag : Option[(Option[String]) -> Unit] = None,
+  on_headers : Option[(Array[(String, String)]) -> Unit] = None,
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
 ) -> Bool {
   self.station_read_k(st, path, label, k, on_drop=on_drop, may=may, require_json=require_json,
     bounded=bounded, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
-    on_etag=on_etag, on_raw=on_raw, read_parent=read_parent)
+    on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent)
 }
 
 /// A changed-list request is a read. Use the same transport, trace and authorization checks as a GET.
@@ -148,6 +149,7 @@ fn ClientCore::station_read_k(
   dial : Bool = false,
   if_none_match : Option[String] = None,
   on_etag : Option[(Option[String]) -> Unit] = None,
+  on_headers : Option[(Array[(String, String)]) -> Unit] = None,
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
 ) -> Bool {
@@ -204,22 +206,27 @@ fn ClientCore::station_read_k(
               }
               None => ()
             }
-            let raw = bytes_to_str(reply.body)
-            match base_codec::json_parse(raw) {
-              base_codec::JsonParseResult::Ok(body) => {
-                match on_raw { Some(take) => take(raw); None => () }
-                k(StationGot::Answered(reply.status, body))
-              }
-              base_codec::JsonParseResult::Err(_) =>
-              if reply.status >= 200 && reply.status < 300 && require_json {
-                k(StationGot::NotAnswered("bad_response"))
-              } else {
-                let body = if raw.length() == 0 || (reply.status >= 200 && reply.status < 300) {
-                  base_codec::json_obj([])
-                } else {
-                  base_codec::json_obj([("error", base_codec::json_str(raw))])
+            match on_headers { Some(cb) => cb(reply.headers); None => () }
+            if reply.status == 304 {
+              k(StationGot::Answered(304, base_codec::json_null()))
+            } else {
+              let raw = bytes_to_str(reply.body)
+              match base_codec::json_parse(raw) {
+                base_codec::JsonParseResult::Ok(body) => {
+                  match on_raw { Some(take) => take(raw); None => () }
+                  k(StationGot::Answered(reply.status, body))
                 }
-                k(StationGot::Answered(reply.status, body))
+                base_codec::JsonParseResult::Err(_) =>
+                if reply.status >= 200 && reply.status < 300 && require_json {
+                  k(StationGot::NotAnswered("bad_response"))
+                } else {
+                  let body = if raw.length() == 0 || (reply.status >= 200 && reply.status < 300) {
+                    base_codec::json_obj([])
+                  } else {
+                    base_codec::json_obj([("error", base_codec::json_str(raw))])
+                  }
+                  k(StationGot::Answered(reply.status, body))
+                }
               }
             }
           }
@@ -579,9 +586,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "moves-current" {
     self.moves_current(st)
   } else if name == "overview-pace" {
-    self.read_profile_pace_if_shown(st)
+    self.read_profile_pace_if_shown(st, force=present::cj_true(data, "force"))
   } else if name == "usage" {
-    self.read_profile_pace_if_shown(st)
+    self.read_profile_pace_if_shown(st, force=false)
     self.usage_event_told(st, data)
   } else if name == "chat-moved" {
     self.chat_move_told(st, data)

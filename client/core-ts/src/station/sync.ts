@@ -37,7 +37,7 @@ import { type Channel, Channels } from "../channels/channels.ts";
 import type * as fill from "../channels/fill.ts";
 import { COUNTED_MOST } from "../db/sessions-threads.ts";
 import { ENTRIES, LETTERS, PAGE, TRANSCRIPT, TRANSCRIPT_PAGE, entriesOf, heldIn, lettersOf, transcriptOf } from "./channel-kinds.ts";
-import { HistoryQueue, HoleProbes, type HistoryRead, type Link, Links, type LiveView, type OwedRead, LAST_SEEN, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, CHAT_PEEK_KEY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
+import { HistoryQueue, HoleProbes, type HistoryRead, type Link, Links, type LiveView, type OwedRead, type PaceLinkState, LAST_SEEN, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, CHAT_PEEK_KEY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
 import { concat, readAll, replyHeader, type StationWire } from "./wire.ts";
 import { SseParser } from "../sse.ts";
 import * as logins from "./machine-logins.ts";
@@ -46,7 +46,8 @@ import * as revisions from "./attachment-revisions.ts";
 import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
-import { MAX_CONCURRENT_USAGE, MAX_CONCURRENT_WORKLOAD, ReadSlots } from "./read-slots.ts";
+import { MAX_CONCURRENT_PACE, MAX_CONCURRENT_USAGE, MAX_CONCURRENT_WORKLOAD, ReadSlots } from "./read-slots.ts";
+import { decodePaceCompact, encodePaceCompact, mergePace, paceBounds, pacePrefixSha, type MergePaceResult, type PaceTailReq } from "./pace-codec.ts";
 import { blockName, confirmIndex, indexAsk, missingBlocks, takeBlocks, takeIndex, usageIndex } from "../db/usage-days.ts";
 import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, trimHeldUsage, usageDelta, usageHistoryRange, usageMetaComplete, usageSameHistoryPrefix, usageSamePricesPrefix, withPart } from "./usage-part.ts";
 import { usageRollupKey } from "../views/usage-rollup.ts";
@@ -70,129 +71,10 @@ import type { Wake } from "../wake.ts";
 export { HOST_KEY, LINK_KEY, LONG_MISSES, MISSES, OFFLINE_RETRY_MS, RECONNECT_MAX_MS, RECONNECT_MS, STREAM_IDLE_MS, STREAM_QUIET_MS, Link } from "./link.ts";
 export type { EventsFor, LiveView } from "./link.ts";
 
-export type MergePaceResult =
-  | { kind: "unchanged"; value: unknown; rev: string | null }
-  | { kind: "refetch" }
-  | { kind: "merged"; changed: boolean; value: unknown; rev: string | null };
-
-/// Merges a `GET /profiles/pace` (v1 or v2 full/unchanged/delta) answer into the previous cached PaceView,
-/// preserving unchanged profile and speed object references so downstream WeakMaps stay warm.
-export function mergePace(prev: unknown, said: unknown, prevRev: string | null): MergePaceResult {
-  if (isObject(said) && said.unchanged === true) {
-    if (prevRev !== null && prevRev !== "" && typeof said.rev === "string" && said.rev === prevRev && isObject(prev) && isObject(prev.profiles)) {
-      return { kind: "unchanged", value: prev, rev: prevRev };
-    }
-    return { kind: "refetch" };
-  }
-  if (isObject(said) && said.delta === true) {
-    if (
-      !isObject(prev) ||
-      !isObject(prev.profiles) ||
-      typeof said.base !== "string" ||
-      typeof said.rev !== "string" ||
-      said.rev === "" ||
-      said.rev === said.base ||
-      prevRev === null ||
-      prevRev === "" ||
-      said.base !== prevRev ||
-      !Array.isArray(said.keep) ||
-      !isObject(said.profiles)
-    ) {
-      return { kind: "refetch" };
-    }
-    const prevProfiles = prev.profiles as Record<string, unknown>;
-    const nextProfiles: Record<string, unknown> = {};
-    for (const id of said.keep) {
-      if (typeof id !== "string" || !(id in prevProfiles)) return { kind: "refetch" };
-      nextProfiles[id] = prevProfiles[id];
-    }
-    for (const [id, val] of Object.entries(said.profiles as Record<string, unknown>)) {
-      nextProfiles[id] = val;
-    }
-    const nextSpeedHours = "speedHours" in said ? said.speedHours : prev.speedHours;
-    const nextSpeedQuarters = "speedQuarters" in said ? said.speedQuarters : prev.speedQuarters;
-    const nextCacheHours = "cacheHours" in said ? said.cacheHours : prev.cacheHours;
-    const nextCacheQuarters = "cacheQuarters" in said ? said.cacheQuarters : prev.cacheQuarters;
-    const nextFromHour = "fromHour" in said ? said.fromHour : prev.fromHour;
-    const nextNowAt = "nowAt" in said ? said.nowAt : prev.nowAt;
-    const prevKeys = Object.keys(prevProfiles);
-    const nextKeys = Object.keys(nextProfiles);
-    let profilesSame = prevKeys.length === nextKeys.length;
-    if (profilesSame) {
-      for (const k of nextKeys) {
-        if (prevProfiles[k] !== nextProfiles[k]) { profilesSame = false; break; }
-      }
-    }
-    const same =
-      profilesSame &&
-      prev.fromHour === nextFromHour &&
-      prev.speedHours === nextSpeedHours &&
-      prev.speedQuarters === nextSpeedQuarters &&
-      prev.cacheHours === nextCacheHours &&
-      prev.cacheQuarters === nextCacheQuarters;
-    const rev = said.rev;
-    if (same) return { kind: "merged", changed: false, value: prev, rev };
-    const value: Record<string, unknown> = { profiles: nextProfiles };
-    if (nextNowAt !== undefined) value.nowAt = nextNowAt;
-    if (nextFromHour !== undefined) value.fromHour = nextFromHour;
-    if (nextSpeedHours !== undefined) value.speedHours = nextSpeedHours;
-    if (nextSpeedQuarters !== undefined) value.speedQuarters = nextSpeedQuarters;
-    if (nextCacheHours !== undefined) value.cacheHours = nextCacheHours;
-    if (nextCacheQuarters !== undefined) value.cacheQuarters = nextCacheQuarters;
-    return { kind: "merged", changed: true, value, rev };
-  }
-  if (!isObject(said) || !isObject(said.profiles)) {
-    return { kind: "refetch" };
-  }
-  const rev = typeof said.rev === "string" && said.rev !== "" ? said.rev : null;
-  const prevObj = isObject(prev) ? (prev as Record<string, unknown>) : null;
-  const prevProfiles = prevObj !== null && isObject(prevObj.profiles) ? (prevObj.profiles as Record<string, unknown>) : null;
-  const saidProfiles = said.profiles as Record<string, unknown>;
-  const nextProfiles: Record<string, unknown> = {};
-  let allProfilesRefSame = prevProfiles !== null && Object.keys(prevProfiles).length === Object.keys(saidProfiles).length;
-  for (const [id, nextP] of Object.entries(saidProfiles)) {
-    const prevP = prevProfiles?.[id];
-    if (isObject(prevP) && isObject(nextP)) {
-      const sameQuotas = equal(prevP.quotas, nextP.quotas);
-      const sameSpend = equal(prevP.spend, nextP.spend);
-      if (sameQuotas && sameSpend) {
-        nextProfiles[id] = prevP;
-        continue;
-      }
-      allProfilesRefSame = false;
-      nextProfiles[id] = {
-        ...nextP,
-        ...(sameQuotas ? { quotas: prevP.quotas } : {}),
-        ...(sameSpend ? { spend: prevP.spend } : {}),
-      };
-    } else {
-      allProfilesRefSame = false;
-      nextProfiles[id] = nextP;
-    }
-  }
-  const speedHours = prevObj !== null && equal(prevObj.speedHours, said.speedHours) ? prevObj.speedHours : said.speedHours;
-  const speedQuarters = prevObj !== null && equal(prevObj.speedQuarters, said.speedQuarters) ? prevObj.speedQuarters : said.speedQuarters;
-  // (a station from before the cache statistic says neither)
-  const cacheHours = prevObj !== null && equal(prevObj.cacheHours, said.cacheHours) ? prevObj.cacheHours : said.cacheHours;
-  const cacheQuarters = prevObj !== null && equal(prevObj.cacheQuarters, said.cacheQuarters) ? prevObj.cacheQuarters : said.cacheQuarters;
-  const same =
-    prevObj !== null &&
-    allProfilesRefSame &&
-    prevObj.fromHour === said.fromHour &&
-    speedHours === prevObj.speedHours &&
-    speedQuarters === prevObj.speedQuarters &&
-    cacheHours === prevObj.cacheHours &&
-    cacheQuarters === prevObj.cacheQuarters;
-  if (same) return { kind: "merged", changed: false, value: prevObj, rev };
-  const value: Record<string, unknown> = { profiles: nextProfiles };
-  if (said.nowAt !== undefined) value.nowAt = said.nowAt;
-  if (said.fromHour !== undefined) value.fromHour = said.fromHour;
-  if (speedHours !== undefined) value.speedHours = speedHours;
-  if (speedQuarters !== undefined) value.speedQuarters = speedQuarters;
-  if (cacheHours !== undefined) value.cacheHours = cacheHours;
-  if (cacheQuarters !== undefined) value.cacheQuarters = cacheQuarters;
-  return { kind: "merged", changed: true, value, rev };
-}
+export { mergePace, type MergePaceResult };
+export const PACE_SWR_MS = 30_000;
+export const PACE_KEEP_MS = 60_000;
+const PACE_NOW_AT_HEADER = "x-stillfail-now-at";
 
 /// A burst of `thread` events becomes one read of each thread's summary, and a burst of events naming the viewer's
 /// marks one read of them.
@@ -389,6 +271,8 @@ export class StationsSync {
   readonly usageSlots = new ReadSlots(MAX_CONCURRENT_USAGE);
   /// `/usage/workload` reads out at once across stations (by topic key), the rest waiting their turn.
   readonly workloadSlots = new ReadSlots(MAX_CONCURRENT_WORKLOAD);
+  /// `/profiles/pace` reads out at once across stations (by address), the rest waiting their turn.
+  readonly paceSlots = new ReadSlots(MAX_CONCURRENT_PACE);
   /// The windows waiting a workload place, by topic key.
   #workloadsQueued = 0;
   readonly #workloadWaiting = new Map<string, Topic>();
@@ -581,6 +465,8 @@ export class StationsSync {
       },
       gone: (address) => {
         this.channels.forget(address);
+        this.paceSlots.forget(address);
+        this.#pacePump();
       },
       links: (workspace) => this.linksWorkspace(workspace),
       later: (workspace) => this.#later(workspace),
@@ -627,6 +513,7 @@ export class StationsSync {
     core.scheduler.onReady = () => {
       if (this.usageSlots.waiting > 0) this.#usagePump();
       if (this.workloadSlots.waiting > 0) this.#workloadPump();
+      if (this.paceSlots.waiting > 0) this.#pacePump();
     };
     // A job's card shown: what is held of it stays, and what its station tells of it is written though it is over.
     core.data.jobShown = (station, id) => core.store.inUse({ topic: "job", station, id });
@@ -675,6 +562,13 @@ export class StationsSync {
         link.memory.flush(LAST_SEEN);
       } catch {
         // Best-effort flush per link so one failure does not skip the rest.
+      }
+      if (link.pace !== null && link.pace.dirty) {
+        try {
+          this.#writePaceNow(link.addr.toString(), link.pace);
+        } catch {
+          // Best-effort flush per link so one failure does not skip the rest.
+        }
       }
     }
   }
@@ -1841,42 +1735,281 @@ export class StationsSync {
     });
   }
 
+  #paceState(address: string, link: Link): PaceLinkState {
+    if (link.pace !== null && link.pace.loaded) return link.pace;
+    let value: unknown = undefined;
+    let compact: ReturnType<typeof encodePaceCompact> | null = null;
+    let etag = "";
+    let rev = "";
+    let fromHour = 0;
+    let maxHour = 0;
+    let maxQuarter = 0;
+    const rec = this.#core.data.profilePace(address);
+    if (rec !== undefined) {
+      const parsed = parseJson(rec.body);
+      if (parsed !== undefined) {
+        if (isObject(parsed) && parsed.compact === 1) {
+          const decoded = decodePaceCompact(parsed);
+          if (decoded !== null) {
+            value = decoded;
+            compact = parsed as ReturnType<typeof encodePaceCompact>;
+          }
+        } else if (isObject(parsed) && isObject(parsed.profiles)) {
+          value = parsed;
+          compact = encodePaceCompact(parsed);
+        }
+      }
+      if (value !== undefined) {
+        etag = rec.etag;
+        rev = rec.rev;
+        fromHour = rec.fromHour;
+        maxHour = rec.maxHour;
+        maxQuarter = rec.maxQuarter;
+      }
+    } else {
+      const legacy = this.#core.data.stationMemory(address, PACE);
+      if (isObject(legacy) && isObject(legacy.profiles)) {
+        value = legacy;
+        compact = encodePaceCompact(legacy);
+        const b = paceBounds(compact);
+        fromHour = b.fromHour;
+        maxHour = b.maxHour;
+        maxQuarter = b.maxQuarter;
+      }
+    }
+    const state: PaceLinkState = {
+      loaded: true,
+      value,
+      compact,
+      etag,
+      rev,
+      fromHour,
+      maxHour,
+      maxQuarter,
+      prefixKey: "",
+      prefixSha: "",
+      lastOkAt: null,
+      nowAt: null,
+      lastWrittenAt: null,
+      dirty: false,
+      writeDue: false,
+      writeTurn: 0,
+      swrPending: false,
+      swrTurn: 0,
+    };
+    link.pace = state;
+    return state;
+  }
+
+  #writePaceNow(address: string, state: PaceLinkState): void {
+    state.writeDue = false;
+    state.writeTurn++;
+    state.dirty = false;
+    if (state.value === undefined) return;
+    const compact = state.compact ?? encodePaceCompact(state.value);
+    state.compact = compact;
+    const now = this.#core.host.nowMs();
+    this.#core.data.putProfilePace(address, {
+      etag: state.etag,
+      rev: state.rev,
+      fromHour: state.fromHour,
+      maxHour: state.maxHour,
+      maxQuarter: state.maxQuarter,
+      body: JSON.stringify(compact),
+      updatedAt: now,
+    });
+    state.lastWrittenAt = now;
+  }
+
+  #keepPace(address: string, link: Link, state: PaceLinkState): void {
+    state.dirty = true;
+    const now = this.#core.host.nowMs();
+    if (state.lastWrittenAt !== null && now >= state.lastWrittenAt && now - state.lastWrittenAt < PACE_KEEP_MS) {
+      if (state.writeDue) return;
+      state.writeDue = true;
+      const turn = ++state.writeTurn;
+      const wait = state.lastWrittenAt + PACE_KEEP_MS - now;
+      // timer: throttle profile_pace SQLite persistence to at most once per PACE_KEEP_MS
+      this.#core.runner.fork(
+        Effect.andThen(Effect.sleep(wait), Effect.sync(() => {
+          if (this.#links.get(address) !== link || link.pace !== state) return;
+          if (state.writeDue && state.writeTurn === turn && state.dirty) this.#writePaceNow(address, state);
+        })),
+        link.scoped,
+      );
+      return;
+    }
+    this.#writePaceNow(address, state);
+  }
+
+  #pacePump(): void {
+    const canRun = (address: string) => !this.#links.has(address) || this.#core.scheduler.canStart(address, `${address} profilePace`, Priority.shown);
+    for (let turn = this.paceSlots.turns(canRun); turn.length > 0; turn = this.paceSlots.turns(canRun)) {
+      for (const address of turn) {
+        if (this.#links.has(address) && this.#core.store.inUse({ topic: "profilePace", station: address })) {
+          this.#settleWoken(this.#enqueue(address, "profilePace", Priority.shown, this.#pace(address)), () => {
+            this.paceSlots.settle(address);
+            this.#pacePump();
+          });
+        } else {
+          this.paceSlots.settle(address);
+        }
+      }
+    }
+  }
+
   /// Its accounts' last hours (GET /profiles/pace, the `profilePace` topic: what the Profile overview draws), read as
   /// the overview shows them, and again while it does as the station tells its allowances read (`overview`) or its
   /// calls counted (`usage`); what was read last shows meanwhile. A station from before (404) is as one with no hours.
-  paceShown(address: string): void {
+  paceShown(address: string, force = true): void {
+    const link = this.#links.get(address);
+    if (!force && link !== undefined) {
+      const state = this.#paceState(address, link);
+      const now = this.#core.host.nowMs();
+      if (state.lastOkAt !== null && now >= state.lastOkAt && now - state.lastOkAt < PACE_SWR_MS) {
+        if (!state.swrPending) {
+          state.swrPending = true;
+          const turn = ++state.swrTurn;
+          const wait = state.lastOkAt + PACE_SWR_MS - now;
+          // timer: coalesce background SSE profilePace refreshes within PACE_SWR_MS
+          this.#core.runner.fork(
+            Effect.andThen(Effect.sleep(wait), Effect.sync(() => {
+              if (this.#links.get(address) !== link || link.pace !== state) return;
+              if (!state.swrPending || state.swrTurn !== turn) return;
+              state.swrPending = false;
+              if (this.#core.store.inUse({ topic: "profilePace", station: address })) this.paceShown(address, true);
+            })),
+            link.scoped,
+          );
+        }
+        return;
+      }
+    }
+    if (link?.pace) {
+      link.pace.swrPending = false;
+      link.pace.swrTurn++;
+    }
     this.#enqueue(address, "profilePace", Priority.shown, this.#pace(address));
   }
 
   #pace(address: string, retry = false): Effect.Effect<void, CoreError> {
     const key = topicKey({ topic: "profilePace", station: address });
-    return Effect.gen({ self: this }, function* () {
+    const runRead = Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
       if (!link || !this.reachable(address)) return;
-      const prev = link.memory.get(PACE);
-      const prevRev = !retry && prev !== undefined ? link.paceRev : null;
-      const path = prevRev !== null ? `/profiles/pace?v=2&sinceRev=${encodeURIComponent(prevRev)}` : "/profiles/pace?v=2";
-      const answer = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, { quiet: true }));
-      if (this.#links.get(address) !== link) return;
-      const said = answer._tag === "Success" ? answer.success : answer.failure.status === 404 ? { profiles: {} } : undefined;
-      if (said === undefined) return;
+      const state = this.#paceState(address, link);
+      const prev = state.value;
+      const prevRev = !retry && prev !== undefined && state.rev !== "" ? state.rev : null;
+      let path = "/profiles/pace?v=2&compact=1";
+      let held: { tag: string; answer: unknown } | null = null;
+      let reqTail: PaceTailReq | null = null;
+      if (!retry && prev !== undefined) {
+        if (state.etag !== "") {
+          const now = this.#core.host.nowMs();
+          const clientFromHour = Math.max(state.fromHour, Math.floor(now / 3_600_000) - 192);
+          const sinceHour = Math.max(clientFromHour, state.maxHour - 1);
+          const fromQuarter = (clientFromHour + 184) * 4;
+          const sinceQuarter = Math.max(fromQuarter, state.maxQuarter - 1);
+          const pKey = `${clientFromHour}:${sinceHour}:${sinceQuarter}`;
+          if (state.prefixKey !== pKey) {
+            const compact = state.compact ?? encodePaceCompact(prev);
+            state.compact = compact;
+            state.prefixSha = pacePrefixSha(compact, clientFromHour, sinceHour, sinceQuarter);
+            state.prefixKey = pKey;
+          }
+          reqTail = { fromHour: clientFromHour, sinceHour, sinceQuarter, prefix: state.prefixSha };
+          path = `/profiles/pace?v=2&compact=1&fromHour=${clientFromHour}&sinceHour=${sinceHour}&sinceQuarter=${sinceQuarter}&prefix=${state.prefixSha}`;
+          held = { tag: state.etag, answer: prev };
+        } else if (prevRev !== null) {
+          path = `/profiles/pace?v=2&compact=1&sinceRev=${encodeURIComponent(prevRev)}`;
+        }
+      }
+      let answerTag: string | null = null;
+      let wasNotModified = false;
+      let notModifiedNowAt: number | null = null;
+      const answer = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, {
+        quiet: true,
+        held,
+        tagged: (tag) => { answerTag = tag; },
+        notModified: (headers) => {
+          wasNotModified = true;
+          const rawNow = headerOf(headers, PACE_NOW_AT_HEADER);
+          const n = rawNow === null ? NaN : Number(rawNow);
+          if (Number.isFinite(n)) notModifiedNowAt = n;
+          return prev;
+        },
+      }));
+      if (this.#links.get(address) !== link || link.pace !== state) return;
+      if (answer._tag === "Failure") {
+        // Unexpected 304 without If-None-Match: reject and refetch full unconditionally once.
+        if (answer.failure.status === 304) {
+          state.etag = "";
+          state.rev = "";
+          state.prefixKey = "";
+          if (!retry) yield* this.#pace(address, true);
+          return;
+        }
+        if (answer.failure.status !== 404) return;
+      }
+      if (wasNotModified && held !== null) {
+        link.errors.delete(key);
+        state.lastOkAt = this.#core.host.nowMs();
+        if (notModifiedNowAt !== null) state.nowAt = notModifiedNowAt;
+        return;
+      }
+      const said = answer._tag === "Success" ? answer.success : { profiles: {} };
       link.errors.delete(key);
-      const merged = mergePace(prev, said, prevRev);
+      const merged = mergePace(prev, said, prevRev, reqTail);
       if (merged.kind === "refetch") {
-        link.paceRev = null;
+        state.etag = "";
+        state.rev = "";
+        state.prefixKey = "";
         if (!retry) yield* this.#pace(address, true);
         return;
       }
-      link.paceRev = merged.rev;
-      if (merged.kind === "unchanged" || !merged.changed) return;
-      link.memory.set(PACE, merged.value);
+      state.lastOkAt = this.#core.host.nowMs();
+      const nextEtag = answerTag ?? "";
+      const nextRev = merged.rev ?? "";
+      const metaChanged = nextEtag !== state.etag || nextRev !== state.rev;
+      state.etag = nextEtag;
+      state.rev = nextRev;
+      if (merged.kind === "unchanged" || !merged.changed) {
+        if (metaChanged && state.value !== undefined) this.#keepPace(address, link, state);
+        return;
+      }
+      state.value = merged.value;
+      state.compact = encodePaceCompact(merged.value);
+      const b = paceBounds(state.compact);
+      state.fromHour = b.fromHour;
+      state.maxHour = b.maxHour;
+      state.maxQuarter = b.maxQuarter;
+      state.prefixKey = "";
+      this.#keepPace(address, link, state);
       this.onChange(address, "log", key);
+    });
+    if (retry) return runRead;
+    return Effect.suspend(() => {
+      if (!this.paceSlots.take(address)) return Effect.void;
+      return runRead.pipe(Effect.ensuring(Effect.sync(() => {
+        this.paceSlots.release(address);
+        this.#pacePump();
+      })));
     });
   }
 
   /// The accounts' hours as the station said them last; undefined while it has not.
   pace(address: string): unknown {
-    return this.#links.get(address)?.memory.get(PACE);
+    const link = this.#links.get(address);
+    if (link !== undefined) return this.#paceState(address, link).value;
+    const rec = this.#core.data.profilePace(address);
+    if (rec !== undefined) {
+      const parsed = parseJson(rec.body);
+      if (parsed !== undefined) {
+        if (isObject(parsed) && parsed.compact === 1) return decodePaceCompact(parsed) ?? undefined;
+        if (isObject(parsed) && isObject(parsed.profiles)) return parsed;
+      }
+    }
+    return this.#core.data.stationMemory(address, PACE);
   }
 
   #presets(address: string): Effect.Effect<void, CoreError> {
@@ -3850,8 +3983,11 @@ export class StationsSync {
     if (streamReadGen !== undefined && curGen !== streamReadGen) return;
     const effectiveReadGen = streamReadGen ?? curGen;
     if (SEARCHED.has(name)) this.#searchStale(address);
-    const paceRelevant = name === "overview" || name === "usage" || (name === "overview-patch" && overviewPatchTouches(data, "profiles"));
-    if (paceRelevant && core.store.inUse({ topic: "profilePace", station: address })) this.paceShown(address);
+    const paceForce = name === "overview-patch" && overviewPatchTouches(data, "profiles");
+    const paceBackground = name === "overview" || name === "usage";
+    if ((paceForce || paceBackground) && core.store.inUse({ topic: "profilePace", station: address })) {
+      this.paceShown(address, paceForce);
+    }
     // An archive and restore can be coalesced: there may be no second removal in the shared-row stream.
     if (name === "session" || name === "session-removed") {
       const session = str(get(data, "key"));

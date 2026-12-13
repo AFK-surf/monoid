@@ -363,6 +363,8 @@ test("no store statement reads chat whole, and the others' gaps are the known on
   const db = dbs[3].sql.raw;
   // (made only as a station's logs are first counted in parts: `transcript_room.pion` `log_count_cursor_ddl`)
   db.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID");
+  // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
+  db.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)");
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   db.exec("SAVEPOINT md_copy_plan");
   db.exec(MD_LAYOUT.MD_START);

@@ -656,7 +656,40 @@ fn ProfileDoor::crud_route(
       return Some(Some(said_json(503, "the station is busy; try again shortly")))
     }
     ("GET", 3) if parts[1] == "profiles" && parts[2] == "pace" => {
-      let job = MemberPaceJob::{ stop: self.stop, data: self.data, viewer: ask.viewer, query: query, ask: ask }
+      let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+      let inm = header_ci_opt(heads, "if-none-match")
+      let now_ms = clock_now_ms(w)
+      let from_hour = now_ms / PACE_HOUR_MS - PACE_HOURS_WINDOW
+      let cache_key = pace_kept_key(self.data, ask.viewer)
+      let cache_sig = match workload_db_sig(db) {
+        Some(ds) => pace_kept_sig(self.data, ds, from_hour)
+        None => ""
+      }
+      let mut kept_logical : Option[(String, String)] = None
+      if cache_sig != "" {
+        match pace_kept_get(cache_key, cache_sig, from_hour) {
+          Some((etag, logical_json)) => {
+            if readops_core::if_none_match_hit(inm, etag) {
+              ask.answer_headers(304, [("etag", etag), (PACE_NOW_AT_HEADER, now_ms.to_string())], "")
+              return Some(None)
+            }
+            kept_logical = Some((etag, logical_json))
+          }
+          None => ()
+        }
+      }
+      let job = MemberPaceJob::{
+        stop: self.stop,
+        data: self.data,
+        viewer: ask.viewer,
+        query: query,
+        cache_key: cache_key,
+        cache_sig: cache_sig,
+        from_hour: from_hour,
+        if_none_match: inm,
+        kept_logical: kept_logical,
+        ask: ask,
+      }
       return if self.pool.submit(Job::MemberPace(job)) { Some(None) } else { Some(Some(said_json(503, "the station is busy; try again shortly"))) }
     }
     ("PUT", 3) if parts[1] == "profiles" && parts[2] == "priorities" => {

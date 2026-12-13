@@ -204,6 +204,7 @@ fn OverviewRead::stands(self : OverviewRead, events : StationEvents) -> Bool {
 
 fn StationEvents::retell_overview(self : StationEvents, events : Array[(String, base_codec::Json)]) -> Unit {
   let mut pace = false
+  let mut pace_force = false
   for event in events {
     match self.overview_fetch {
       Some(read) if read.stands(self) => read.heard(event.0, event.1)
@@ -213,20 +214,20 @@ fn StationEvents::retell_overview(self : StationEvents, events : Array[(String, 
       pace = true
     } else {
       match base_codec::json_get(event.1, "profilesPatch") {
-        Some(base_codec::Json::Obj(_)) => pace = true
+        Some(base_codec::Json::Obj(_)) => { pace = true; pace_force = true }
         _ => ()
       }
       match base_codec::json_get(event.1, "set") {
-        Some(base_codec::Json::Obj(fields)) => if base_codec::json_obj_get(fields, "profiles").is_some() { pace = true }
+        Some(base_codec::Json::Obj(fields)) => if base_codec::json_obj_get(fields, "profiles").is_some() { pace = true; pace_force = true }
         _ => ()
       }
       match base_codec::json_get(event.1, "del") {
         Some(base_codec::Json::Arr(fields)) => {
-          for field in fields { if field is base_codec::Json::Str("profiles") { pace = true } }
+          for field in fields { if field is base_codec::Json::Str("profiles") { pace = true; pace_force = true } }
         }
         _ => ()
       }
     }
   }
-  if pace { (self.on_memory_event)("overview-pace", base_codec::json_null()) }
+  if pace { (self.on_memory_event)("overview-pace", base_codec::json_obj([("force", base_codec::json_bool(pace_force))])) }
 }
