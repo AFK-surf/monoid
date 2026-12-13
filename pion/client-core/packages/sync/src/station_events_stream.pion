@@ -801,6 +801,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     return
   }
   self.paused_for_admission = false
+  if self.waits_for_mesh_lock(rt, k) { return }
   if self.reopening {
     self.reopening = false
   } else if !self.handing_over {
