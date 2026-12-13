@@ -49,7 +49,7 @@ fn failover_needs_borrowed_handoff(
   match w_opt {
     Some(w) => {
       // Ask for both now. Each has its own wake, and the lend can be consumed by another session.
-      let slot = owner.borrow.waits_slot(w, owner, key, profile, force)
+      let slot = owner.borrow.waits_slot(w, owner, key, profile, force, ws=ws)
       let login = owner.borrow.waits(w, owner, profile, rt, ws)
       slot || login
     }

@@ -441,7 +441,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
   owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: is_steerable_runtime(kind, text_column(on, "runtime"), false), stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0 })
-  owner.borrow.adopt_slot(w, owner.data, key, profile)
+  owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   owner.borrow.sync_local_active(owner)
   let stop = slot.stop
   let leave = slot.leave

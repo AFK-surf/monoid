@@ -416,6 +416,8 @@ struct Plane {
   mut mesh_watch : Option[Reply]
   // This station's side of the rescue (rescue_plane.pion).
   rescue : RescueSide
+  // This station's membership token and expiry (seconds) from the cloud's `membership` frame (presence.ts:833-839).
+  mut membership_token : Option[(String, Int64)]
 }
 
 fn Plane::handle_switch_origin(self : Plane, origin : String, now : Int64, secs : Int64) -> Result[Bool, (Int, String)] {
@@ -481,6 +483,15 @@ fn Plane::ask_needed_person_locks(self : Plane, secs : Int64) -> Unit {
     }
     None => ()
   }
+}
+
+fn Plane::take_membership_token(self : Plane, token : String, expires_at : Int64) -> Bool {
+  let changed = match self.membership_token {
+    Some((prev, _)) => prev != token
+    None => true
+  }
+  self.membership_token = Some((token, expires_at))
+  changed
 }
 
 fn Plane::rosters_changed(self : Plane) -> Unit {
@@ -643,6 +654,14 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           Some((token, expires_at)) => self.take_relay_token(token, expires_at, secs)
           None => ()
         }
+        match applied.membership_token {
+          Some((token, expires_at)) => {
+            if self.take_membership_token(token, expires_at) {
+              self.rosters_changed()
+            }
+          }
+          None => ()
+        }
         match applied.person_wakeup_sub {
           Some(sub) => self.person_lock_retries.cancel_sub(sub)
           None => ()
@@ -748,7 +767,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     sbx_sandbox=env_get(w,"SBX_SANDBOX_ID").unwrap_or(""),
     on_sleep=match sleep_host { Some(host) => Some(fn() -> Bool { host.sleep(w) }); None => None },
     clock_ms=Some(fn() -> Int64 { clock_monotonic_us() / 1000L }))
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new()}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None}
   let said = p.said
   store.warn_lock = fn(line : String) -> Unit { said.push("WARN lock: " + line) }
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }

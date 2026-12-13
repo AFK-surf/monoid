@@ -381,7 +381,6 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
 }
 
 fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, ws : Option[String], home : Option[String]) -> Bool {
-  if is_pool_copy(raw) { return false }
   let at = match ws { Some(v) if v != "" => Some(v); _ => home }
   match at {
     None => true

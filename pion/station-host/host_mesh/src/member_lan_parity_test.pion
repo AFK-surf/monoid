@@ -53,7 +53,7 @@ test "parity(lan): Plane::member_line includes lan and tailnet on multi-NIC wild
   let store = station_cloud::CloudStore::open("/tmp/lan-hello-test", MemFs::{ files }.as_fs())
   let plane = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),

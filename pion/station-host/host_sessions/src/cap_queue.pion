@@ -349,12 +349,6 @@ fn cap_check_and_enqueue(
   let mut borrowed = false
   for p in values(prop(cfg, "profiles")) {
     if field(p, "id") != prof_id { continue }
-    // A pause left by Node must reach take_login's refusal without asking the pool for a slot.
-    if is_pool_copy(p) {
-      let _ = queue.remove(key)
-      owner.borrow.release_slot(key)
-      return Some(prof_id)
-    }
     borrowed = is_borrowed(p)
     break
   }
@@ -425,7 +419,7 @@ fn cap_check_and_enqueue(
   }
   if !denied && !local_full && prof.borrowed && (full || queued.is_some()) {
     // The host's cached count might be stale. A real, non-forced grant wins over it.
-    match owner.borrow.cap_slot(now_ms, key, prof_id) {
+    match owner.borrow.cap_slot(now_ms, key, prof_id, ws=text_column(row, "ws")) {
       SlotWaiting => return None
       SlotGranted => { let _ = queue.remove(key); return Some(prof_id) }
       SlotRefused => if let Some(info) = queued {
