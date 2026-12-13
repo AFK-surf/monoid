@@ -1896,11 +1896,18 @@ let parsed_cost : collections::OrderedMap[String, Int] = collections::ordered_ma
 // origin: markdown.mbt:140:1:30:42
 let parsed_used : signals::Ref[Int] = signals::ref_new(0)
 
+/// The messages read lately whose blocks the next reading of them, its words grown at their end, keeps where their
+/// nodes of the core's tree are the same (blocks_of's), the latest last; at most parsed_prefix_most.
+// monoid-process-global: what a message's words and nodes read as, the same in every window (as parsed is)
+let parsed_prefix : Array[ParsedPrefix] = []
+
+let parsed_prefix_most : Int = 8
+
 // origin: markdown.mbt:116:1:9:40
 // origin-probes: mbt_val_set_probe=118:76,119:64
 let init_markdown : Unit = {
   ui::on_reset(fn() {
-    parsed.clear(); parsed_order.clear(); parsed_cost.clear(); parsed_used.v = 0
+    parsed.clear(); parsed_order.clear(); parsed_cost.clear(); parsed_used.v = 0; parsed_prefix.clear()
     core_parsed.clear(); markdown_asked.clear(); markdown_read.v = Option::None
   })
 }

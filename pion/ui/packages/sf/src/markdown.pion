@@ -169,10 +169,96 @@ fn json_cost(j : codec::Json) -> Int {
 }
 
 ///|
+/// A message's words as last read (`text`), the core's top nodes of them (`nodes`), the block each was read as
+/// (`blocks`, one a node) and what each node weighs held (`costs`, json_cost's): parsed_prefix's. Each is what parsed
+/// holds for its words (and core_parsed them) as blocks_of returns: let go from there, it is let go here too.
+struct ParsedPrefix {
+  mut text : String
+  mut nodes : Array[codec::Json]
+  mut blocks : Array[MdBlock]
+  mut costs : Array[Int]
+}
+
+///|
+/// `nodes` (the core's tree of `text`, each a block alone: core_block_one) read as blocks, and what each node weighs
+/// held; a node the same (physical_equal) as the one in the same place when the same message was read last, its words
+/// then the start of these (a reply as it streams: the core keeps its unchanged nodes, core::apply_delta), keeps the
+/// block it was read as then and its weight, never read or weighed again. None where a node is not a block alone
+/// (core_blocks reads all of them then). Its reading is what core_blocks' would be: a node's words are runs of the text
+/// by their places in it, and those places hold the same words in any text that starts with the one read before. A
+/// node with a run past the end of `text` (its tree come before its words) is read again by its words to come: None,
+/// nothing kept of it.
+fn blocks_kept_of(text : String, nodes : Array[codec::Json]) -> Option[(Array[MdBlock], Array[Int])] {
+  guard nodes.length() > 0 else { return Option::None }
+  // (the message read before: its first node the same, its words the start of these)
+  let mut at = -1
+  for let mut k = parsed_prefix.length() - 1; k >= 0; k = k - 1 {
+    let p = parsed_prefix[k]
+    if p.nodes.length() > 0 && physical_equal(p.nodes[0], nodes[0]) && text.length() >= p.text.length() && text.starts_with(p.text) {
+      at = k
+      break
+    }
+  }
+  if at < 0 {
+    for j in nodes {
+      if !core_block_alone(j) { return Option::None }
+    }
+  }
+  let text_len = utf16::len(text)
+  let clipped = signals::ref_new(false)
+  let blocks : Array[MdBlock] = []
+  let costs : Array[Int] = []
+  for i, j in nodes {
+    if at >= 0 && i < parsed_prefix[at].nodes.length() && physical_equal(parsed_prefix[at].nodes[i], j) {
+      blocks.push(parsed_prefix[at].blocks[i])
+      costs.push(parsed_prefix[at].costs[i])
+      continue
+    }
+    match core_block_one(j, text, text_len, Some(clipped)) {
+      Some(b) if !clipped.v => { blocks.push(b); costs.push(json_cost(j)) }
+      _ => return Option::None
+    }
+  }
+  // (kept as the latest, the oldest let go past parsed_prefix_most)
+  let p = if at >= 0 {
+    let p = parsed_prefix[at]
+    collections::arr_remove(parsed_prefix, at) |> ignore
+    p.text = text; p.nodes = nodes; p.blocks = blocks; p.costs = costs
+    p
+  } else {
+    if parsed_prefix.length() >= parsed_prefix_most { collections::arr_remove(parsed_prefix, 0) |> ignore }
+    ParsedPrefix::{ text: text, nodes: nodes, blocks: blocks, costs: costs }
+  }
+  parsed_prefix.push(p)
+  Some((blocks, costs))
+}
+
+///|
 fn blocks_of(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
-  if collections::ordered_map_get_mapkey(parsed, text) is Some(b) && (collections::ordered_map_contains_mapkey(core_parsed, text) || (!(tree is Some(codec::Json::Array(_))) && markdown_read.v is Option::None)) { return b }
+  // (parsed emptied by hand, as a test does: nothing kept of it is held there any more)
+  if parsed.length() == 0 && parsed_prefix.length() > 0 { parsed_prefix.clear() }
+  // (the same words and nodes as read last, as each piece of a long reply asks them: what parsed holds for them,
+  // found by their objects)
+  if tree is Some(codec::Json::Array(nodes)) {
+    for let mut k = parsed_prefix.length() - 1; k >= 0; k = k - 1 {
+      let p = parsed_prefix[k]
+      if physical_equal(p.text, text) && physical_equal(p.nodes, nodes) { return p.blocks }
+    }
+  }
+  // (each look in these by the words hashes all of them: a long reply's, once a look)
+  let held = collections::ordered_map_get_mapkey(parsed, text)
+  if held is Some(b) && (collections::ordered_map_contains_mapkey(core_parsed, text) || (!(tree is Some(codec::Json::Array(_))) && markdown_read.v is Option::None)) { return b }
+  // (a message's blocks kept where its nodes are, each weighed once: blocks_kept_of)
+  let mut tree_cost = -1
   let b = match tree {
-    Some(codec::Json::Array(nodes)) => core_blocks(nodes, text)
+    Some(codec::Json::Array(nodes)) => match blocks_kept_of(text, nodes) {
+      Some((b, costs)) => {
+        tree_cost = 2
+        for c in costs { tree_cost = tree_cost + c }
+        b
+      }
+      Option::None => core_blocks(nodes, text)
+    }
     // a live client's words wait for its core
     // a live client's words wait for its core
     _ if markdown_read.v is Some(_) => []
@@ -184,20 +270,29 @@ fn blocks_of(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
       _ => [MdBlock::Paragraph([MdInline::Text(text)])]
     }
   }
-  let cost = utf16::len(text) + (match tree { Some(j) => json_cost(j); Option::None => 0 })
-  let old_cost = collections::ordered_map_get_mapkey(parsed_cost, text).unwrap_or(0)
+  let cost = utf16::len(text) + (if tree_cost >= 0 { tree_cost } else { match tree { Some(j) => json_cost(j); Option::None => 0 } })
+  // (parsed_cost holds what parsed holds, and only blocks_of changes either)
+  let mut present = held is Some(_)
+  let old_cost = if present { collections::ordered_map_get_mapkey(parsed_cost, text).unwrap_or(0) } else { 0 }
   parsed_used.v -= old_cost
   // One unusually large visible message can stand alone; it never pins all the older drawings beside it.
   while parsed_order.length() > 0 && (parsed_order.length() >= parsed_most || parsed_used.v + cost > parsed_budget) {
     let old = parsed_order[0]
     collections::arr_remove(parsed_order, 0) |> ignore
 
-    if old != text { parsed_used.v -= collections::ordered_map_get_mapkey(parsed_cost, old).unwrap_or(0) }
+    if old != text {
+      parsed_used.v -= collections::ordered_map_get_mapkey(parsed_cost, old).unwrap_or(0)
+      // (what was kept of it let go with it: nothing held past parsed_budget; not what blocks_kept_of just kept of
+      // `text`, held in parsed below)
+      for let mut k = parsed_prefix.length() - 1; k >= 0; k = k - 1 {
+        if physical_equal(parsed_prefix[k].text, old) || parsed_prefix[k].text == old { collections::arr_remove(parsed_prefix, k) |> ignore }
+      }
+    } else { present = false }
     parsed.remove(old); parsed_cost.remove(old); core_parsed.remove(old); markdown_asked.remove(old)
     // (what follows its answer gone with it, where nothing of the window's tree reads it now: md_let_go)
     md_forgotten(old)
   }
-  if !collections::ordered_map_contains_mapkey(parsed, text) { parsed_order.push(text) }
+  if !present { parsed_order.push(text) }
   parsed.set(text, b)
   parsed_cost.set(text, cost)
   parsed_used.v += cost
