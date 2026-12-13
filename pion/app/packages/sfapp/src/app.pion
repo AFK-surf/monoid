@@ -61,6 +61,8 @@ pub fn reset() -> Unit {
   sfdesk::reset()
   sheet_host.kind = .NoSheet
   sheet_host.serial = 0
+  notice_drawer_serial.v = 0
+  notice_drawer_open.v = Option::None
   bar_reset()
   sfbase::bar_timing.v = Option::None
   sfbase::bar_timed.v = Option::None
@@ -199,6 +201,8 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
       }
     },
     notice_on_board: fn(r) { wide && sfdesk::notice_on_board(src, r, window_width) },
+    open_notice_sheet: fn(s, r) { if !wide { open_notice_chat_sheet(s, r) } else { false } },
+    notice_sheet_open: fn() { !wide && notice_drawer_open.v is Some(_) },
     edit_rail: fn() { sfdesk::wide.editing.set(true) },
     stacked: !wide,
   }
