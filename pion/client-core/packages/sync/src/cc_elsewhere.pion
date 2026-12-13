@@ -443,9 +443,37 @@ pub fn ClientCore::slack_said_range_of(
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(_) => return []
   }
+  let repaired_at : Map[Int, Double] = Map::new()
   let out : Array[present::Said] = []
   for s in raw_rows {
-    out.push(el_to_present(s))
+    let fixed = if s.at >= 0.0 && s.at < 10000000000000.0 {
+      s
+    } else {
+      let at = match repaired_at.get(s.i) {
+        Some(v) => v
+        None => {
+          let recovered = match self.db.all(
+            "SELECT json FROM transcript WHERE station = ? AND session = ? AND i = ? LIMIT 1",
+            params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_int(s.i)],
+          ) {
+            sql::SqlResult::Ok(rs) if rs.length() > 0 =>
+              match base_codec::json_parse(sql::col_text(rs[0], 0)) {
+                base_codec::JsonParseResult::Ok(entry) =>
+                  match present::cj_text(entry, "at") {
+                    Some(ts) => present::epoch_ms(ts).unwrap_or(0.0)
+                    None => 0.0
+                  }
+                _ => 0.0
+              }
+            _ => 0.0
+          }
+          repaired_at.set(s.i, recovered)
+          recovered
+        }
+      }
+      store::SlackSaid::{ ..s, at }
+    }
+    out.push(el_to_present(fixed))
   }
   if self.transcripts.slack_said_cache.length() >= 64 && !self.transcripts.slack_said_cache.contains(ck) {
     if self.transcripts.slack_said_order.length() > 0 {

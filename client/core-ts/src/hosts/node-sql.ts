@@ -62,6 +62,21 @@ export class NodeSql implements Sql {
     try {
       return sqlTimed(() => this.#prepare(sql).all(...(params as SqlValue[])) as unknown as SqlRow[], false);
     } catch (e) {
+      if ((e as { code?: unknown } | null)?.code === "ERR_OUT_OF_RANGE") {
+        // Legacy rows may hold 64-bit integers outside ±(2^53 - 1); read them as BigInt and convert to number to uphold SqlValue.
+        try {
+          return sqlTimed(() => {
+            const s = this.db.prepare(sql);
+            s.setReturnArrays(true);
+            s.setReadBigInts(true);
+            return (s.all(...(params as SqlValue[])) as unknown[][]).map((row) =>
+              row.map((v) => (typeof v === "bigint" ? Number(v) : v)),
+            ) as SqlRow[];
+          }, false);
+        } catch (fallbackErr) {
+          throw sqlError(fallbackErr);
+        }
+      }
       throw sqlError(e);
     }
   }

@@ -394,7 +394,14 @@ export class WasmSql implements Sql {
     const rows: SqlRow[] = [];
     try {
       if (params.length > 0) s.bind(params);
-      while (s.step()) rows.push(s.get([]) as SqlRow);
+      while (s.step()) {
+        const row = s.get([]);
+        // Honor `SqlValue` (host-of.ts: no BigInt): sqlite-wasm returns BigInt for INTEGER values outside ±(2^53-1).
+        for (let i = 0; i < row.length; i++) {
+          if (typeof row[i] === "bigint") row[i] = Number(row[i]);
+        }
+        rows.push(row as SqlRow);
+      }
     } catch (e) {
       try {
         s.reset(true);

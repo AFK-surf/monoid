@@ -1,5 +1,6 @@
 // Slack messages extracted from session transcripts (`slack_said`) and per-station user names (`slack_who`) (account.ts).
-import { readItem, type Said } from "../elsewhere.ts";
+import { epochMs } from "../activity.ts";
+import { MAX_SAID_AT, readItem, type Said } from "../elsewhere.ts";
 import type { SqlRow, SqlValue } from "../host.ts";
 import { equal } from "../util.ts";
 import { type DbEnv, HEARD, type J, K, parse, slackId } from "./collection.ts";
@@ -460,12 +461,26 @@ export class SlackSaidStore {
       filtered = true;
     }
     if (!filtered) query += " ORDER BY i, k";
+    let repairedAt: Map<number, number> | null = null;
+    const recoverAt = (i: number): number => {
+      repairedAt ??= new Map();
+      const cached = repairedAt.get(i);
+      if (cached !== undefined) return cached;
+      const row = this.#env.sql.all("SELECT json FROM transcript WHERE station = ? AND session = ? AND i = ? LIMIT 1", [station, session, i])[0];
+      const entry = row !== undefined ? parse(row[0]) : null;
+      const recovered = typeof entry?.at === "string" ? (epochMs(entry.at) ?? 0) : 0;
+      repairedAt.set(i, recovered);
+      return recovered;
+    };
     const rows: Said[] = this.#env.sql.all(query, params).map((r) => {
       const rawIdentity = typeof r[11] === "string" ? parse(r[11]) : null;
       const agentIdentity = rawIdentity !== null && typeof rawIdentity === "object" && !Array.isArray(rawIdentity) ? rawIdentity : null;
+      const i = r[0] as number;
+      const rawAt = Number(r[6]);
+      const at = Number.isFinite(rawAt) && rawAt >= 0 && rawAt < MAX_SAID_AT ? rawAt : recoverAt(i);
       return {
-        i: r[0] as number, k: r[1] as number, out: r[2] === 1, call: (r[3] as string | null) ?? null, user: (r[4] as string | null) ?? null,
-        who: (r[5] as string | null) ?? null, at: r[6] as number, to: r[7] as string, text: r[8] as string, failed: r[9] === 1,
+        i, k: r[1] as number, out: r[2] === 1, call: (r[3] as string | null) ?? null, user: (r[4] as string | null) ?? null,
+        who: (r[5] as string | null) ?? null, at, to: r[7] as string, text: r[8] as string, failed: r[9] === 1,
         refused: r[10] === 1, agentIdentity, bot: hasBot && r[12] === 1,
       };
     });

@@ -8,6 +8,7 @@ import { Effect } from "effect";
 import { Asks } from "../src/asks.ts";
 import { AccountDb } from "../src/db/account.ts";
 import { SqlError, type SqlRow, type SqlValue } from "../src/host.ts";
+import { NodeSql } from "../src/hosts/node-sql.ts";
 import { WasmSql, WebHost, type WasmDb, type WasmSqlite, type WasmStmt } from "../src/hosts/web.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
@@ -457,3 +458,59 @@ for (const failure of ["reserve", "open"]) {
     assert.equal(p.capacity(), failure === "open" ? 3 : 2);
   });
 }
+
+test("WasmSql normalizes BigInt cells to numbers and slackSaidRange heals legacy out-of-range timestamps", () => {
+  let stepped = false;
+  const db: WasmDb = {
+    exec() {},
+    changes: () => 0,
+    close() {},
+    prepare(): WasmStmt {
+      const stmt: WasmStmt = {
+        bind: () => stmt,
+        step: () => {
+          if (stepped) return false;
+          stepped = true;
+          return true;
+        },
+        get: (into) => {
+          into.push(-2328031585866088448n, "ok", 42);
+          return into;
+        },
+        reset: () => stmt,
+        finalize() {},
+      };
+      return stmt;
+    },
+  };
+  const wasm = new WasmSql(db);
+  const rows = wasm.all("SELECT at, label, n FROM t");
+  assert.equal(typeof rows[0]![0], "number");
+  assert.equal(rows[0]![1], "ok");
+  assert.equal(rows[0]![2], 42);
+  wasm.close();
+
+  // Simulate an existing DB with a legacy WeChat row whose `at` overflowed i64 / MAX_SAFE_INTEGER before the fix.
+  const sqlite = new DatabaseSync(":memory:");
+  const memSql = new NodeSql(sqlite, true);
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const derive = { tone: () => null, asks: () => false, state: () => null, watched: () => false };
+  const account = new AccountDb("sub-wx", "acct-wx", memSql, runner, derive);
+  const at = "2026-12-13T05:01:37.520Z";
+  const replyAt = "2026-12-13T05:01:38.500Z";
+  account.putLog("transcript", "ws/st", "wx:u:t", [
+    [0, { kind: "user", at, text: '<message via="weixin" thread="u@im.wechat/u@im.wechat.r1" from="u@im.wechat" ts="7210348901234567890">\nhi\n</message>' }],
+    [1, { kind: "tool_call", at: replyAt, callId: "c1", tool: "mcp__stillfail__chat_post", text: JSON.stringify({ to: "u@im.wechat/u@im.wechat.r1", text: "hey" }) }],
+  ]);
+  account.commitNow();
+  // Overwrite row 0 with the legacy wrapped negative i64 timestamp and clear cache via reopen.
+  memSql.run("UPDATE slack_said SET at = ? WHERE station = 'ws/st' AND session = 'wx:u:t' AND i = 0", [-2328031585866088448]);
+  const reopened = new AccountDb("sub-wx", "acct-wx", memSql, runner, derive);
+  const said = reopened.slackSaidRange("ws/st", "wx:u:t");
+  assert.equal(said.length, 2);
+  assert.equal(said[0]!.at, Date.parse(at));
+  assert.equal(said[1]!.at, Date.parse(replyAt));
+  assert.doesNotThrow(() => [...said].sort((a, b) => a.at - b.at));
+  sqlite.close();
+});

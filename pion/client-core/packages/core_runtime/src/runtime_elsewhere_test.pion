@@ -528,3 +528,31 @@ test "runtime: a failed slack_said read is not kept as an empty one" {
   let r2 = sess.core.slack_said_range_of(station, "k-fail", Some("C0OWN/1.0"), None, None)
   re_must(r1.length() == 0 && r2.length() == 1, "after one failed read: r1=" + r1.length().to_string() + " r2=" + r2.length().to_string())
 }
+
+test "runtime: slack_said_range_of heals legacy out-of-range WeChat timestamps from transcript" {
+  let h = Harness::new()
+  let _said = re_said(h)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  let at = "2026-12-13T05:01:37.520Z"
+  sess.core.transcript_live_told(station, base_codec::json_obj([
+    ("key", base_codec::json_str("k-wx-heal")),
+    ("type", base_codec::json_str("timeline")),
+    ("start", base_codec::json_int(0)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("user")),
+        ("text", base_codec::json_str("<message from=\"u@im.wechat\" via=\"weixin\" ts=\"7210348901234567890\" thread=\"u@im.wechat/u@im.wechat.r1\">\nhi\n</message>")),
+        ("at", base_codec::json_str(at)),
+      ]),
+    ])),
+  ]))
+  let _ = sess.core.db.run("UPDATE slack_said SET at = -2328031585866088448 WHERE station = ? AND session = 'k-wx-heal' AND i = 0", params=[base_codec::json_str(station)])
+  sess.core.transcripts.drop_slack_said_cache(station + "\u{0000}k-wx-heal")
+  let got = sess.core.slack_said_range_of(station, "k-wx-heal", None, None, None)
+  let want = present::epoch_ms(at).unwrap_or(0.0)
+  re_must(got.length() == 1 && got[0].at == want, "legacy corrupted at healed: got=" + got[0].at.to_string() + " want=" + want.to_string())
+}
