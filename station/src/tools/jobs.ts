@@ -65,12 +65,12 @@ export function jobTools(jobs: Jobs, workspace: (session: string) => string | nu
     },
     {
       name: "job_list",
-      description: "This session's background jobs, newest first: their state (running, exited, stopped, failed), exit code, port and link.",
+      description: "This session's jobs, newest first.",
       inputSchema: {
         type: "object",
         properties: {
-          limit: { type: "integer", minimum: 1, maximum: 500, description: "Default 100." },
-          offset: { type: "integer", minimum: 0, description: "Skip newest N jobs." },
+          limit: { type: "integer", minimum: 1, maximum: 500 },
+          offset: { type: "integer", minimum: 0 },
         },
         additionalProperties: false,
       },
@@ -84,7 +84,7 @@ export function jobTools(jobs: Jobs, workspace: (session: string) => string | nu
     },
     {
       name: "job_log",
-      description: "The last lines of a background job's output.",
+      description: "Last lines of a job's output.",
       inputSchema: {
         type: "object",
         properties: { id: { type: "string" }, lines: { type: "integer", minimum: 1, maximum: 1000, description: "Default 50." } },
