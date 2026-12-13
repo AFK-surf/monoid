@@ -1,6 +1,6 @@
 // What the console shows of a relay's load (relay-load.ts), worked out from its counters when asked: rates from what
 // they grew by. Kept apart from the Durable Object so tests can run it.
-import type { ClosedCounts, Load, SizeCounts } from "./relay-metrics";
+import { SEND_EVENTS, type ClosedCounts, type DropCounts, type Load, type SizeCounts } from "./relay-metrics";
 
 /** Two samples further apart than this are a gap: no rate is made of them. */
 export const GAP = 600;
@@ -103,8 +103,10 @@ export type RelayMinute = {
   sent: number;
   recv: number;
   packets: number;
-  /** Packets dropped: the destination gone, its queue full, or one that waited there over 200 ms (zzj3720/iroh#1). */
+  /** The relay samples this total separately from the counts by reason. */
   dropped: number;
+  send_queue_closed?: number;
+  send_flush_failed?: number;
   load1?: number;
   /** Its relay token checks this minute (Load `tokens`), where both samples say them: how many connections came with a
    * valid token, with none, with a bad one, and were refused for it. */
@@ -118,9 +120,9 @@ export type RelayMinute = {
  * What else a relay from after them says each minute, flat as Cloud Logging's attributes are, where both samples say
  * them: its connections closed by how long each lived and whether it relayed (Load `closed`: `closed_lt1s_idle` the
  * probes and handshakes that went nowhere), and the datagram frames it received and their bytes by datagram size
- * (Load `sizes`: `recv_frames_le128`, `recv_bytes_gt1200`).
+ * (Load `sizes`: `recv_frames_le128`, `recv_bytes_gt1200`), and its drops by reason (Load `drops`).
  */
-export type RelayMinuteBuckets = Partial<Record<`closed_${keyof ClosedCounts}` | `recv_${keyof SizeCounts}`, number>>;
+export type RelayMinuteBuckets = Partial<Record<`closed_${keyof ClosedCounts}` | `recv_${keyof SizeCounts}` | `drop_${keyof DropCounts}`, number>>;
 
 /**
  * What each of two samples' counters of a kind grew by, named `<prefix><counter>`; none unless both have them. The kind's
@@ -139,6 +141,12 @@ export function relayMinute(before: Sample | null, after: Sample): RelayMinute |
   const secs = b.at - a.at;
   if (secs <= 0 || secs > GAP) return null;
   const by = (key: "accepts" | "disconnects" | "sent" | "recv" | "packets" | "dropped") => grew(a.load[key], b.load[key]);
+  const restarted = b.load.disconnects < a.load.disconnects || b.load.dropped < a.load.dropped;
+  const events: Pick<RelayMinute, (typeof SEND_EVENTS)[number]> = {};
+  for (const key of SEND_EVENTS) {
+    const first = a.load[key], last = b.load[key];
+    if (first !== undefined && last !== undefined) events[key] = restarted ? last : grew(first, last);
+  }
   return {
     secs,
     open: openOf(b.load),
@@ -148,6 +156,8 @@ export function relayMinute(before: Sample | null, after: Sample): RelayMinute |
     recv: by("recv"),
     packets: by("packets"),
     dropped: by("dropped"),
+    ...grewAll("drop_", a.load.drops, b.load.drops, restarted),
+    ...events,
     ...(b.load.load1 !== undefined ? { load1: b.load.load1 } : {}),
     ...(a.load.tokens && b.load.tokens
       ? {
@@ -172,7 +182,7 @@ export function relayLoadView(url: string, received: Sample[], now: number): Rel
   if (recent.length >= 2 && recent.at(-1)!.at > recent[0]!.at) {
     const secs = recent.at(-1)!.at - recent[0]!.at;
     // Step by step: a restart between two of them counts from zero there.
-    const sum = (key: Exclude<keyof Load, "tokens" | "closed" | "sizes">) => recent.slice(1).reduce((n, b, i) => n + grew(recent[i]!.load[key], b.load[key]), 0);
+    const sum = (key: "rx" | "tx" | "packets" | "dropped" | "sent" | "recv") => recent.slice(1).reduce((n, b, i) => n + grew(recent[i]!.load[key], b.load[key]), 0);
     const machine = (key: "rx" | "tx") => (recent.every((s) => s.load[key] !== undefined) ? Math.round(sum(key) / secs) : null);
     const packets = sum("packets"), dropped = sum("dropped");
     current = {

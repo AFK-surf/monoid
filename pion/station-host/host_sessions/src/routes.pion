@@ -32,6 +32,8 @@ pub enum Command {
   GetUsage
   GetSessionDetail(String)
   DeleteSession(String)
+  Subchats(String)
+  DeleteCascade(String)
   Mcp(String, String)
   McpScoped(String, String, String)
   Open(String)
@@ -83,9 +85,13 @@ pub enum Request {
   CommitShared(SharedCommit)
   ReplayDeletion(station_store::CloudReplay)
   DeleteSessionDone(Int64, String, host_http::Reply)
+  CascadeDeleteStep(Int64)
+  CascadeCommitShared(CascadeSharedCommit)
+  CascadeDeleteDone(Int64, host_http::Reply)
   PostProgress(String, String, Bool)
   StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
   PublishOverview
+  ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)
   DeleteConnectFinish(host_http::Pending)
@@ -390,6 +396,16 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Archive(key), done) })
     }))
+    routes.add("POST","/admin-api/sessions/subchats",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+        dispatch_later(box, Command::Subchats(text), done)
+      })
+    }))
+    routes.add("POST","/admin-api/sessions/delete",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+        dispatch_later(box, Command::DeleteCascade(text), done)
+      })
+    }))
     routes.pattern("DELETE","/admin-api/sessions/:key",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
@@ -511,6 +527,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("POST","/admin-api/weixin/registrations/:id/verify",connects_route("POST"))
     routes.pattern("DELETE","/admin-api/weixin/registrations/:id",connects_route("DELETE"))
     routes.add("POST","/admin-api/weixin/connects",connects_route("POST"))
+    routes.add("POST","/admin-api/telegram/verify",connects_route("POST"))
+    routes.add("POST","/admin-api/telegram/connects",connects_route("POST"))
+    routes.pattern("POST","/admin-api/telegram/connects/:id/pairings",connects_route("POST"))
+    routes.pattern("DELETE","/admin-api/telegram/connects/:id/pairings",connects_route("DELETE"))
+    routes.pattern("DELETE","/admin-api/telegram/connects/:id/users/:user",connects_route("DELETE"))
+    routes.pattern("PUT","/admin-api/telegram/connects/:id/token",connects_route("PUT"))
     routes.add("POST","/admin-api/comma/connects",connects_route("POST"))
     routes.add("POST","/admin-api/group/connects",connects_route("POST"))
     routes.pattern("GET","/admin-api/threads/:id/relay",connects_route("GET"))

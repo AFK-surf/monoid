@@ -454,7 +454,7 @@ test "two classification writes show independently and a refusal rolls back only
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
-  let raw = #|[{"id":"c1","thread":11,"title":"First chat","lastActive":1000,"project":"old-a","agents":[]},{"id":"c2","thread":12,"title":"Second chat","lastActive":900,"project":"old-b","agents":[]}]
+  let raw = #|[{"id":"c1","thread":11,"title":"First chat","lastActive":1000,"project":"old-a","agents":[{"key":"a","process":"running"}]},{"id":"c2","thread":12,"title":"Second chat","lastActive":900,"project":"old-b","agents":[{"key":"a","process":"running"}]}]
   pj_chats_snapshot(core, raw)
   let prefix = "{\"station\":\"" + ch_st("st1") + "\""
   let _ = ch_call(core, 51, "chat.classify", prefix + ",\"thread\":11,\"project\":\"new-a\",\"tags\":[\"one\"]}")

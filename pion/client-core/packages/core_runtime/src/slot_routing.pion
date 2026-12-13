@@ -224,9 +224,11 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
       }
     }
   }
-  match opt_str_param(params, "account") {
-    Some(a) => if a.length() > 0 { return route_account(dev, a) }
-    None => ()
+  if is_account_param_call(name) {
+    match opt_str_param(params, "account") {
+      Some(a) => if a.length() > 0 { return route_account(dev, a) }
+      None => ()
+    }
   }
   // (an account's own lock, of this phone's adb's page: `adb.personal*`'s `sub`)
   match opt_str_param(params, "sub") {
@@ -249,6 +251,18 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
     return SlotRoute::To(dev)
   }
   route_call_workspace(dev, ws)
+}
+
+/// Calls whose `params.account` names a signed-in still.fail account `sub` (not a third-party username such as
+/// `password.signinFill`'s `account`).
+fn is_account_param_call(name : String) -> Bool {
+  name.starts_with("auth.") ||
+  name.starts_with("account.") ||
+  name.starts_with("workspace.") ||
+  name.starts_with("invitation.") ||
+  name.starts_with("loginSession.") ||
+  name.starts_with("cloud.") ||
+  name.starts_with("push.")
 }
 
 /// The calls of the device that every slot's core is told (its preferences, attention, keys, notices of a wake, what
@@ -830,6 +844,8 @@ fn slots_changed_now(sess : RuntimeSession) -> Unit {
     for s in all_slots(dev) {
       if !s.stopped && s.core.db_account_sub.is_some() {
         s.core.adb_owners_moved()
+        emit_topic_refresh(s, "chatRow")
+        emit_topic_refresh(s, "chat")
       }
     }
   }

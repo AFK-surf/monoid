@@ -545,6 +545,7 @@ export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
       'platforms', json('["slack"' ||
         CASE json_type(${j}, '$.feishuRegistrations') WHEN 'array' THEN ',"feishu"' ELSE '' END ||
         CASE WHEN json_type(${j}, '$.weixin') = 'true' OR json_type(${j}, '$.weixinRegistrations') = 'array' THEN ',"weixin"' ELSE '' END ||
+        CASE json_type(${j}, '$.telegram') WHEN 'true' THEN ',"telegram"' ELSE '' END ||
         CASE json_type(${j}, '$.comma') WHEN 'true' THEN ',"comma"' ELSE '' END ||
         CASE json_type(${j}, '$.group') WHEN 'true' THEN ',"group"' ELSE '' END || ']'))
     ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'platforms', json('["slack"]')) END`;
@@ -916,7 +917,7 @@ export function ensureChatColumns(
   const unmadeSql = snap.indexes.get("chat_unmade");
   const sessionSql = snap.indexes.get("chat_session");
   const marksSql = snap.indexes.get("chat_marks");
-  const requiredIndexes = ["chat_named_id", "chat_project", "chat_mine", "chat_visible", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_station_archive_project", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_tag_archive"];
+  const requiredIndexes = ["chat_named_id", "chat_project", "chat_project_active", "chat_mine", "chat_visible", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_station_archive_project", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_active", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_tag_archive"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   const unmadeOk = unmadeSql !== undefined && spaced(unmadeSql).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
@@ -936,6 +937,7 @@ export function ensureChatColumns(
     !/\(station,\s*archived,\s*project\b/.test(listedSql) &&
     groupSql !== undefined &&
     /\bwaiting\b/.test(groupSql) &&
+    /\bpinned_at\b/.test(groupSql) &&
     recentSql !== undefined &&
     /WHERE archived = 0/.test(recentSql) &&
     archiveSql !== undefined &&
@@ -987,7 +989,7 @@ export function ensureChatColumns(
       sql.exec("DROP INDEX chat_listed");
     }
     const groupWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_group'");
-    if (groupWas.length > 0 && !/\bwaiting\b/.test(String(groupWas[0]![0]))) {
+    if (groupWas.length > 0 && (!/\bwaiting\b/.test(String(groupWas[0]![0])) || !/\bpinned_at\b/.test(String(groupWas[0]![0])))) {
       sql.exec("DROP INDEX chat_group");
     }
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
@@ -1043,6 +1045,8 @@ export function ensureChatColumns(
     if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) sql.exec("DROP INDEX chat_marks");
     sql.exec("DROP INDEX IF EXISTS chat_marked; DROP INDEX IF EXISTS chat_running; DROP INDEX IF EXISTS chat_desk");
     sql.exec(CHAT_TABLES);
+    const countsOld = snap.tables.has("chat_counts") && !/\bactive\b/.test(snap.tables.get("chat_counts") ?? "");
+    if (countsOld) sql.exec("DROP TABLE chat_counts");
     sql.exec(countsTable);
     // (each index missing made now where its table is empty or nothing is to wait (`later` not given); else named in
     // `later`, made after the first views (`Data.#ensureLogNumbers`), its reads walking the table meanwhile (`unbuilt`);
@@ -1062,7 +1066,7 @@ export function ensureChatColumns(
     }
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'").map((r) => [String(r[0]), String(r[1])]));
     let remade = tagTableAltered;
-    let countsChanged = !snap.tables.has("chat_counts");
+    let countsChanged = !snap.tables.has("chat_counts") || countsOld;
     for (const [name, statement] of chatTriggers()) {
       const was = had.get(name);
       if (was !== undefined && spaced(was) === spaced(statement)) continue;
@@ -1143,8 +1147,9 @@ function chatIndexes(): readonly (readonly [string, string, string])[] {
   return [
     ["chat_recent", "chat", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
     ["chat_project", "chat", "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
+    ["chat_project_active", "chat", "CREATE INDEX IF NOT EXISTS chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1)"],
     ["chat_mine", "chat", "CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0"],
-    ["chat_group", "chat", "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0"],
+    ["chat_group", "chat", "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led, pinned_at) WHERE archived = 0 AND coalesce(led, 0) = 0"],
     ["chat_visible", "chat", "CREATE INDEX IF NOT EXISTS chat_visible ON chat (station, (mine = 1), pinned_at DESC, last_active DESC, ord, id, archived, mine, hidden, led, thread, session) WHERE archived = 0 AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0"],
     ["chat_unread", "chat", "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"],
     ["chat_watched", "chat", "CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1"],
@@ -1163,6 +1168,7 @@ function chatIndexes(): readonly (readonly [string, string, string])[] {
     ["chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"],
     ["chat_agent_row", "chat_agent", "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id)"],
     ["chat_tag_window", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0"],
+    ["chat_tag_active", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_active ON chat_tag (archived, tag, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1)"],
     ["chat_tag_unread", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"],
     ["chat_tag_station", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0"],
     ["chat_tag_row", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id)"],
@@ -1456,6 +1462,16 @@ export function ensureUsageBlocks(sql: Sql, snapshot: SchemaSnapshot): void {
     "CREATE TABLE IF NOT EXISTS usage_block (address TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, scope, digest));" +
     "CREATE TRIGGER IF NOT EXISTS usage_index_drop AFTER DELETE ON station WHEN old.kind = 'usage_index' BEGIN DELETE FROM usage_block WHERE address = old.address; END;" +
     "CREATE INDEX IF NOT EXISTS station_usage_days_kind_address ON station (kind, address) WHERE kind IN ('usage_index', 'usage_summary');",
+  );
+}
+
+/// Dedicated compact profile pace snapshot table, created during open when absent (snapshot fast-path runs zero DDL on
+/// steady-state cold opens). Mirrors `pion/client-core/packages/store/src/profile_pace.pion` `sql_ensure_profile_pace`.
+export function ensureProfilePace(sql: Sql, snapshot?: SchemaSnapshot): void {
+  if (snapshot && snapshot.tables.has("profile_pace") && snapshot.triggers.has("profile_pace_drop")) return;
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
+    "CREATE TRIGGER IF NOT EXISTS profile_pace_drop AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM profile_pace WHERE address = old.address; END;",
   );
 }
 
@@ -2114,6 +2130,10 @@ export function versionOf(sql: Sql): number {
   return typeof v === "number" ? v : 0;
 }
 
+/// `pending`'s rows not listed yet (`local.ts` `pendingRows` skips `listed: true`), by station: what `json_type` says
+/// `true` is JSON's true alone, as `listed === true` reads it; a row that is not JSON is in it.
+export const PENDING_UNLISTED = "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')";
+
 /// Brings the database to VERSION, each migration in a transaction of its own. A database past it is left as it is:
 /// false then (it is read only).
 export function migrate(sql: Sql): boolean {
@@ -2128,6 +2148,11 @@ export function migrate(sql: Sql): boolean {
   }
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
     sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
+  }
+  // The new chats not listed yet alone: those listed stay, one for every chat asked for here, and the Pion core's list
+  // reads only these (`chat_list.pion` `list_pending_for_stations`).
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_unlisted'").length === 0) {
+    sql.exec(PENDING_UNLISTED);
   }
   // A full (kind, address) index also changes the plan for stationsWithUsage. Only memory windows need it.
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'station_memory_kind_address'").length === 0) {

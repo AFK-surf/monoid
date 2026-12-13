@@ -233,6 +233,17 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Ok(u) => self.uploads_now(u)
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
   }
+  let has_attachments = match attachments {
+    base_codec::Json::Arr(xs) => xs.length() > 0
+    _ => false
+  }
+  let has_quotes = match quotes {
+    base_codec::Json::Arr(xs) => xs.length() > 0
+    _ => false
+  }
+  if !has_attachments && uploads.length() == 0 && !has_quotes && trim_ws_cm(text).length() == 0 {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "station.admin.emptyMessage"))))
+  }
   let no_chat = Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.no_chat"))))
   let restore = self.local_outbox.restore_target(station, None, Some(session))
   let queued = fn() -> base_codec::Json {

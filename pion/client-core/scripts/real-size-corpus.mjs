@@ -29,12 +29,12 @@ import {
   currentLang, holdLanguage, applyKeyed, MOVE_PAGE, MOVE_SHOWN_MOST, moveLimit, Attend, askAnswers, keepOs, fetchProjectsInfo,
   NET_EVERY_MS, StationTopics, Runner, FakeHost, TestTime, OwnHeld, marksOf, mineFor, rowShared, rowWords, rowsMemo, rowsShared,
   sharedPlace, sidecarOf, digest, threadAfter, LAST_SEEN, chatPeekKey, topicKey, workloadWindow,
-  ASKED, CAUSES, LONG, WINDOWS, WINDOW_STEP, held, topicOf,
+  ASKED, CAUSES, LONG, WINDOWS, WINDOW_GROUPS, WINDOW_STEP, held, topicOf,
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, CHAT_MESSAGES, JOB, JOB_LOG_LINES, LETTERS_COUNT, MOVES_ASKED, OUTLINED, PEOPLE, STATIONS, UP,
   changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, thingsHeld, liveStepped, messageAdded, more, othersPresetsOf,
   outlinedEdit, outlinedRevision, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
   chatArchived, chatRenamed, DRIVE, driveAdded, SEARCH, subchatSearchOf,
-  devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, netOf, resourcesOf,
+  devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, telegramMoved, netOf, resourcesOf,
   boardDraftsChanged, changelogReleased, othersPresetsChanged, presetRecordsChanged, presetsChanged,
 } from "../../../client/core-ts/test/real-size-corpus-names.ts";
 import { buildPion } from "../test/parity-b6d2-budgets-support.mjs";
@@ -972,7 +972,7 @@ const TOLD = {
   // (the chats' lists scrolled near their foot: each told a window a step more, as the app calls `chats.window`)
   grown: () => Object.entries(WINDOWS).map(([name, rows], i) => {
     const { topic, ...params } = ASKED[name];
-    return { op: "core.wire", args: { msg: { id: 9100 + i, call: "chats.window", params: { ...params, rows: rows + WINDOW_STEP } } } };
+    return { op: "core.wire", args: { msg: { id: 9100 + i, call: "chats.window", params: { ...params, rows: rows + WINDOW_STEP, ...(WINDOW_GROUPS[name] ?? {}) } } } };
   }),
   // (a cold start's `POST /changed/shared` answered with nothing changed: no rows, none gone)
   sharedDelta: () => [{ op: "budget.sharedDelta", args: { station: CHAT.station, rows: [], gone: [] } }],
@@ -1010,6 +1010,8 @@ const TOLD = {
   login: (h, long, at) => [event(CHAT.station, "overview", overviewMoved(h.base, at, "login"))],
   archiving: (h, long, at) => [event(CHAT.station, "overview", overviewMoved(h.base, at, "archiving"))],
   off: ({ t }) => [event(CHAT.station, "overview", t.data.get({ topic: "overview", station: CHAT.station }))],
+  // (Willow's overview told again whole: the Telegram code used by a second person)
+  telegramPaired: (h) => [event("ws/willow", "overview", telegramMoved(h.base))],
   // (the workspace as the cloud lists it again: its `workspace` event read, GET /v1/workspaces/:id)
   member: (h) => [{ op: "budget.cloudWorkspace", args: { value: memberJoined(h.base), shortFixtureIds: true } }],
   // (its `devices` event: station/src/api/devices.ts)
@@ -1034,8 +1036,11 @@ const TOLD = {
     event(CHAT.station, "projects", { workspace: "ws" }),
   ],
   // (still.fail cloud says a release is out: the changelog's feed read again, answered with an entry more)
-  // (Maple's machine as its `/resources` stream tells it, and one more reading of the connection to it: `RUN.sample`)
+  // (Maple's machine as its `/resources` stream tells it, and one more reading of the connection to it: `RUN.sample`;
+  // GET /resources answering that reading from then on, as the station's `followed` answers its latest: the stream,
+  // silent `RESOURCES_SILENT_MS`, is opened again and told what it answers first, never the rig's first reading)
   sample: (h) => [
+    reply("/resources", resourcesOf(h.base, 0, 1)),
     { op: "budget.streamEvent", args: { station: CHAT.station, path: "/resources", event: "resources", body: resourcesOf(h.base, 0, 1) } },
     { op: "budget.netReading", args: { station: CHAT.station, ...h.net.readings.at(-1) } },
   ],
@@ -1097,7 +1102,10 @@ async function corpusOf({ causes = true, seeded = true } = {}) {
         told(new Map(h.t.host.takeEmitted().filter(([, m]) => m.id <= h.names.length).map(([, m]) => [m.id, [m]])));
         h.t.host.takeEmitted();
         await f();
-        await h.t.host.time.pass(ms, 100);
+        // (in 10 ms steps: what a timer wakes runs at its step's end, and the Pion replay runs it at the timer's own
+        // time. A page made again as the minute moves on says its times in words of then; 100 ms steps put that up to
+        // 100 ms later than the Pion core's, past a half second's rounding: `31 秒前` here, `30 秒前` there)
+        await h.t.host.time.pass(ms, 10);
         const out = new Map();
         for (const [, m] of h.t.host.takeEmitted()) out.set(m.id, [...(out.get(m.id) ?? []), m]);
         return out;

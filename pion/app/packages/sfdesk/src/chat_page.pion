@@ -250,7 +250,8 @@ fn archive_asked(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
 
 ///|
 /// The chat into the archive: on to the chat below it in the list (or above, at the end), so
-/// the keys go on working, the list if none; said at once, or why not.
+/// the keys go on working, the list if none (beside 待处理, on to its next: attention_advance); said at once, or why
+/// not.
 fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
   guard !sfbase::chat_moving_refused(src, r) else { return }
   let here = fn() {
@@ -260,14 +261,18 @@ fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v :
     }
   }
   if here() {
-    neighbour(src, w, 1)
-  }
-  if here() {
-    neighbour(src, w, -1)
-  }
-  if here() {
-    sfbase::close_page(.Chat(r)) |> ignore
-    wide.landed.set("")
+    if side_place() == "attention" {
+      attention_advance(src, w, r)
+    } else {
+      neighbour(src, w, 1)
+      if here() {
+        neighbour(src, w, -1)
+      }
+      if here() {
+        sfbase::close_page(.Chat(r)) |> ignore
+        wide.landed.set("")
+      }
+    }
   }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("archived", codec::Json::True)])
   match v.thread {

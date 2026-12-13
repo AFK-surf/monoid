@@ -629,8 +629,8 @@ export function parsePrompt(text: string): [Sourced[], string] {
       ts: attr(attrs, "ts") ?? "",
       text: b[0],
       thread: attr(attrs, "thread"),
-      // A person in an external chat (Slack, Feishu, WeChat, group, Comma) is told as one in Slack is.
-      slack: attr(attrs, "via") === "slack" || attr(attrs, "via") === "feishu" || attr(attrs, "via") === "weixin" || attr(attrs, "via") === "group" || attr(attrs, "via") === "comma",
+      // A person in an external chat (Slack, Feishu, WeChat, Telegram, group, Comma) is told as one in Slack is.
+      slack: attr(attrs, "via") === "slack" || attr(attrs, "via") === "feishu" || attr(attrs, "via") === "weixin" || attr(attrs, "via") === "telegram" || attr(attrs, "via") === "group" || attr(attrs, "via") === "comma",
       station: isStationAuthor(attr(attrs, "via")),
       agent: bare(attrs, "bot"),
     });
@@ -1181,7 +1181,13 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
     return true;
   };
 
-  const place = (address: string | null, message: string | null = null) => (address === null ? null : format.place(cx.threads, address, cx.offsetMin, cx.workspaces, message));
+  // A single received item may itself contain several messages.
+  let places: format.ThreadPlaces | undefined;
+  const place = (address: string | null, message: string | null = null, messages = 1) => {
+    if (address === null) return null;
+    const threads = items.length === 1 && messages === 1 ? cx.threads : (places ??= new format.ThreadPlaces(cx.threads));
+    return format.place(threads, address, cx.offsetMin, cx.workspaces, message);
+  };
   const render = (item: Item, first: number, last: number, md: [string, unknown][], names: [0 | 1 | 2 | 3, string, string | undefined][]): J => {
     // Only provisional older-reading Markdown trees can change once background refresh completes; current-reading
     // trees are pure functions of `text` and must not be re-queried through `markdown()` on every flush (which would
@@ -1246,7 +1252,7 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
             if (sent !== null) {
               const said = mentions(sent[2], cx);
               const title = withoutMentions(sent[0]).replace(/\s+/g, " ").trim() || mentions(sent[0], cx).replace(/^@/, "");
-              return [{ key: m.ts, from: { name: title, slackUser: null, bound: false }, text: said, place: place(m.thread, m.slack ? m.ts : null), md: mdOf(said) }];
+              return [{ key: m.ts, from: { name: title, slackUser: null, bound: false }, text: said, place: place(m.thread, m.slack ? m.ts : null, messages.length), md: mdOf(said) }];
             }
             let from: J;
             if (m.slack) {
@@ -1264,7 +1270,7 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
               return text;
             };
             const said = mentions(cleanReceivedMessageText(m.text, agyText), cx);
-            return [{ key: m.ts, from, text: said, place: place(m.thread, m.slack ? m.ts : null), ...(m.agent ? { md: mdOf(said) } : {}) }];
+            return [{ key: m.ts, from, text: said, place: place(m.thread, m.slack ? m.ts : null, messages.length), ...(m.agent ? { md: mdOf(said) } : {}) }];
           }),
         };
         break;

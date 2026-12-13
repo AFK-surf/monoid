@@ -7,6 +7,8 @@
 pub let MAX_CONCURRENT_USAGE : Int = 3
 /// At most this many `/usage/workload` reads out at once (`read-slots.ts` `MAX_CONCURRENT_WORKLOAD`).
 pub let MAX_CONCURRENT_WORKLOAD : Int = 3
+/// At most this many `/profiles/pace` reads out at once (`read-slots.ts` `MAX_CONCURRENT_PACE`).
+pub let MAX_CONCURRENT_PACE : Int = 3
 
 pub struct ReadSlots {
   most : Int

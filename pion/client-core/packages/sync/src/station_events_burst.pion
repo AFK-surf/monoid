@@ -214,6 +214,7 @@ fn old_count_row(r : Array[base_codec::Json], id : String, read : views::CountRe
     ask: sql::col_opt_int64(r, 6) == Some(1L),
     done: sql::col_opt_text(r, 5) == Some("done"),
     alert: sql::col_opt_text(r, 5) == Some("alert"),
+    active: (flags & 2) == 0 || sql::col_opt_int64(r, 6) == Some(1L) || sql::col_opt_int64(r, 3).is_some(),
     latest,
   })
 }
@@ -621,7 +622,8 @@ fn upsert_chat_change_in_burst(
       ord, pinned_at, project: j_opt_str(merged, "project"), session, thread, unread: unread == Some(1L),
       mine: mine == 1, watched, waiting, old_tags: None, hidden: j_bool(merged, "hidden"), led: is_led,
       run: state == Some("run"), group_run: state == Some("run") || (state.is_none() && running == 1),
-      ask: asks == 1, done: tone == Some("done"), alert: tone == Some("alert"), latest: last_active,
+      ask: asks == 1, done: tone == Some("done"), alert: tone == Some("alert"),
+      active: state.is_some() || asks == 1 || pinned_at.is_some(), latest: last_active,
     })
     Some(views::ListCountDelta::{ old, next })
   }

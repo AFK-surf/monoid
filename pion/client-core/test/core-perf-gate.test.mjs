@@ -63,6 +63,12 @@ const KNOWN_PLAN_GAPS = {
 /// `groupSummary*` their groups; printed beside with `CORE_PERF_PRINT=1`)
 const KNOWN_CHAT_PLAN_GAPS = {
   "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #948c60": "USE TEMP B-TREE FOR ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #18244e": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #675305": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #72171d": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #9ab169": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #d5f795": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #e5aeb2": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #ed50e4": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #fb9de7": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637": "USE TEMP B-TREE FOR ORDER BY",
@@ -363,6 +369,8 @@ test("no store statement reads chat whole, and the others' gaps are the known on
   const db = dbs[3].sql.raw;
   // (made only as a station's logs are first counted in parts: `transcript_room.pion` `log_count_cursor_ddl`)
   db.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID");
+  // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
+  db.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)");
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   db.exec("SAVEPOINT md_copy_plan");
   db.exec(MD_LAYOUT.MD_START);
@@ -503,6 +511,7 @@ test("the threads behind among the first are found by three small sets, by one p
         runTs: () => tsStore.entriesFillBatch("w/a", [1, 2]),
         runPion: (s) => pion.call(s, "l5real.history", { what: "entriesBatch", station: "w/a", ids: [1, 2] }, false),
         params: ["[1,2]", "w/a"],
+        sameSql: false,
       },
       {
         label: "threadPage",
@@ -531,13 +540,19 @@ test("the threads behind among the first are found by three small sets, by one p
       await op.runPion(captureSql(sql, pionRan));
       const pionStmt = pionRan.filter((s) => !s.includes("sqlite_master"))[0];
       assert.ok(tsStmt && pionStmt, `${name} ${op.label}: captured both SQL statements`);
-      assert.equal(spaced(pionStmt), spaced(tsStmt), `${name} ${op.label}: identical SQL in TS and Pion`);
+      if (op.sameSql !== false) {
+        assert.equal(spaced(pionStmt), spaced(tsStmt), `${name} ${op.label}: identical SQL in TS and Pion`);
+      }
       const rows = sql.raw.prepare(`EXPLAIN QUERY PLAN ${pionStmt}`).all(...op.params);
       if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ plan: `${name}:${op.label}`, rows: rows.map((r) => r.detail) }));
       if (op.exactPlan) {
         assert.deepEqual(rows.map((r) => String(r.detail).replace("COVERING INDEX chat_recent", "INDEX chat_recent")), op.exactPlan, `${name}: ${op.label}`);
       } else {
         assert.deepEqual(badOf(rows), [], `${name}: ${op.label} plan has no scan or temp B-tree: ${JSON.stringify(rows.map((r) => r.detail))}`);
+      }
+      if (op.label === "entriesBatch") {
+        const correlated = rows.filter((r) => String(r.detail).includes("CORRELATED SCALAR SUBQUERY")).length;
+        assert.equal(correlated, 3, `${name}: entriesBatch evaluates lo/hi once each (3 correlated subqueries, not 5)`);
       }
     }
     sql.close();

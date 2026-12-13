@@ -5,26 +5,20 @@
 
 /// `<way> | <knob> | <fingerprint> | <kind>`: the most of its measure with the knob three times.
 export const KNOWN_RUN = {
-  "archive | stations | 3813b73ae9f00691 | calls": 15,
+  "archive | stations | 3cf891224572cdc2 | calls": 15,
   "archive | stations | cbf769503e95152e | calls": 15,
-  "chats grouped | stations | 35618379633fe8d7 | steps": 138,
-  "chats grouped | stations | 35618379633fe8d7 | stepsMax": 138,
   "chats grouped | stations | 67fabeb8c86340ff | steps": 138,
   "chats grouped | stations | 67fabeb8c86340ff | stepsMax": 138,
   "chats grouped | stations | c27b1b70758d45ad | steps": 137,
   "chats grouped | stations | c27b1b70758d45ad | stepsMax": 137,
   "chats grouped | stations | c8b32b2cb609ee07 | steps": 138,
   "chats grouped | stations | c8b32b2cb609ee07 | stepsMax": 138,
-  "chats mine | stations | 35618379633fe8d7 | steps": 138,
-  "chats mine | stations | 35618379633fe8d7 | stepsMax": 138,
   "chats mine | stations | 67fabeb8c86340ff | steps": 138,
   "chats mine | stations | 67fabeb8c86340ff | stepsMax": 138,
   "chats mine | stations | c27b1b70758d45ad | steps": 137,
   "chats mine | stations | c27b1b70758d45ad | stepsMax": 137,
   "chats mine | stations | c8b32b2cb609ee07 | steps": 138,
   "chats mine | stations | c8b32b2cb609ee07 | stepsMax": 138,
-  "chats | stations | 35618379633fe8d7 | steps": 138,
-  "chats | stations | 35618379633fe8d7 | stepsMax": 138,
   "chats | stations | 67fabeb8c86340ff | steps": 138,
   "chats | stations | 67fabeb8c86340ff | stepsMax": 138,
   "chats | stations | c27b1b70758d45ad | steps": 137,
@@ -72,20 +66,17 @@ export const KNOWN_RUN = {
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN = {
-  "archive | stations | 3813b73ae9f00691 | calls": 50,
+  "archive | stations | 3cf891224572cdc2 | calls": 50,
   "archive | stations | cbf769503e95152e | calls": 50,
-  "chats grouped | stations | 35618379633fe8d7 | stepsPerG": 418,
   "chats grouped | stations | 67fabeb8c86340ff | stepsPerG": 418,
   "chats grouped | stations | c27b1b70758d45ad | stepsPerG": 417,
   "chats grouped | stations | c8b32b2cb609ee07 | stepsPerG": 418,
   "chats mine | stations | * | perOutSteps": 50624,
-  "chats mine | stations | 35618379633fe8d7 | stepsPerG": 418,
   "chats mine | stations | 67fabeb8c86340ff | stepsPerG": 418,
   "chats mine | stations | c27b1b70758d45ad | stepsPerG": 417,
   "chats mine | stations | c8b32b2cb609ee07 | stepsPerG": 418,
   "chats | stations | * | perOutCalls": 108,
   "chats | stations | * | perOutSteps": 86693,
-  "chats | stations | 35618379633fe8d7 | stepsPerG": 418,
   "chats | stations | 67fabeb8c86340ff | stepsPerG": 418,
   "chats | stations | c27b1b70758d45ad | stepsPerG": 417,
   "chats | stations | c8b32b2cb609ee07 | stepsPerG": 418,
@@ -162,9 +153,7 @@ export const WHY = {
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "27b20984e9467050":
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Ten times (fleet, stations): the most steps of one station's run (204 → 416), under SLACK and STEP_FREE at three times. Mender: the database performance line.",
-  "35618379633fe8d7":
-    "Its steps a run grow with the data (pending, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
-  "3813b73ae9f00691":
+  "3cf891224572cdc2":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "386796e4d2692cf3":
     "The workspace's preferences read whole (workspace_pref by workspace): they grow with its stations (a run 125 → 341 at ten times), under STEP_FREE at three. Mender: the database performance line.",

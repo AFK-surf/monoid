@@ -1809,15 +1809,17 @@ test("pion-station checks out the pipeline merge tree while pion-station-main st
     const lines = wf.split("\n");
     let count = 0;
     for (let i = 0; i < lines.length; i++) {
-      if (lines[i]!.trim() !== "- uses: actions/checkout@v5") continue;
+      const step = lines[i]!.trim();
+      if (!/^(?:-\s+)?uses:\s*["']?actions\/checkout@/.test(step)) continue;
+      assert.equal(step, "- uses: actions/checkout@v7", `${name}:${i + 1} must use actions/checkout@v7`);
       count++;
       if (name === "pion-station.yml") {
         assert.notEqual(lines[i + 1]?.trim(), "with:", "use the default checkout of github.sha");
         continue;
       }
-      assert.equal(lines[i + 1]?.trim(), "with:", `${name}:${i + 1} actions/checkout@v5 must declare with:`);
-      assert.equal(lines[i + 2]?.trim(), expectedRef, `${name}:${i + 1} actions/checkout@v5 must pin PR ref to head.sha`);
+      assert.equal(lines[i + 1]?.trim(), "with:", `${name}:${i + 1} actions/checkout@v7 must declare with:`);
+      assert.equal(lines[i + 2]?.trim(), expectedRef, `${name}:${i + 1} actions/checkout@v7 must pin PR ref to head.sha`);
     }
-    assert.ok(count >= minCount, `${name}: expected >= ${minCount} actions/checkout@v5 steps, got ${count}`);
+    assert.ok(count >= minCount, `${name}: expected >= ${minCount} actions/checkout@v7 steps, got ${count}`);
   }
 });

@@ -1461,7 +1461,7 @@ test("overview writes tell exactly the projections that changed and retain uncha
       part: { slackUsers: ["U"] }, row: { viewer: { name: "Lin" } }, chat: { context: { afreshAbove: 0.3 } },
       formerly: { copies: { formerly: ["w/old"] } }, profiles: { profiles: [{ id: "p", name: "New" }] },
       profiled: { mesh: { name: "Desk" } }, software: { updates: [{ id: "station", latest: "2" }] },
-      connects: { slackApps: [{ appId: "A" }] }, settings: { archiving: { days: 120 } },
+      connects: { slackApps: [{ appId: "A" }], weixin: true, telegram: true, comma: true, group: true }, settings: { archiving: { days: 120 } },
       origin: { mesh: { name: "Desk", origin: "https://example.com" } },
     };
     const cols = PART_COLUMNS.map(([name]) => name);
@@ -2159,7 +2159,8 @@ test("chat_counts tracks mixed writers on both schemas and deducts overlapping o
     const check = (step) => {
       const expected = db.all("SELECT station, ifnull(project,''), project IS NULL, mine=1, ifnull(hidden,0)=1," +
         " ifnull(watched,0)=1, ifnull(unread,0)=1, count(*), sum(state IS 'run'), sum(ifnull(state='run',running=1))," +
-        " sum(asks=1), sum(tone IS 'done'), sum(tone IS 'alert'), sum(ifnull(waiting,0)=1)" +
+        " sum(asks=1), sum(tone IS 'done'), sum(tone IS 'alert'), sum(ifnull(waiting,0)=1)," +
+        " sum(state IS NOT NULL OR ifnull(asks,0)=1 OR pinned_at IS NOT NULL)" +
         " FROM chat NOT INDEXED WHERE archived=0 AND ifnull(led,0)=0 GROUP BY 1,2,3,4,5,6,7 ORDER BY 1,2,3,4,5,6,7");
       assert.deepEqual(db.all("SELECT * FROM chat_counts ORDER BY 1,2,3,4,5,6,7"), expected, core + " step " + step);
       assert.deepEqual(db.all("SELECT n FROM chat_counts WHERE n<=0"), []);
@@ -2213,8 +2214,8 @@ test("chat_counts tracks mixed writers on both schemas and deducts overlapping o
         else if (i % 5 === 0) db.run("UPDATE chat SET json=?, project=?, mine=? WHERE id=?", [JSON.stringify({ project, hidden: !!bit() }), "B", bit(), id]);
         else {
           db.run("INSERT OR IGNORE INTO chat(station,id,archived,ord,thread,session,json,made) SELECT 's',?,0,?,7,'k','{}',5 WHERE NOT EXISTS (SELECT 1 FROM chat WHERE id=?)", [id, i, id]);
-          db.run("UPDATE chat SET archived=?, led=?, project=?, mine=?, hidden=?, watched=?, unread=?, state=?, running=?, asks=?, tone=?, waiting=?, last_active=? WHERE id=?",
-            [bit(), flag(), project, bit(), flag(), flag(), flag(), pick(["run", "idle", null]), bit(), bit(), pick(["done", "alert", null]), flag(), i, id]);
+          db.run("UPDATE chat SET archived=?, led=?, project=?, mine=?, hidden=?, watched=?, unread=?, state=?, running=?, asks=?, tone=?, waiting=?, pinned_at=?, last_active=? WHERE id=?",
+            [bit(), flag(), project, bit(), flag(), flag(), flag(), pick(["run", "idle", null]), bit(), bit(), pick(["done", "alert", null]), flag(), pick([null, 10, 20]), i, id]);
         }
         check(i);
         if (i % 7 === 0) compare({ ...p, threads: [], sessions: [], projectMode: int(0, 2), mine: !!bit(), watching: !!bit(), hidden: int(0, 2) });
@@ -2224,7 +2225,7 @@ test("chat_counts tracks mixed writers on both schemas and deducts overlapping o
     for (const op of ["INSERT", "UPDATE", "DELETE"]) {
       db.exec("CREATE TEMP TRIGGER forbid_" + op + " BEFORE " + op + " ON chat_counts BEGIN SELECT RAISE(ABORT,'stream touched counts'); END");
     }
-    db.exec("UPDATE chat SET last_active=last_active+1, ord=ord+1, pinned_at=12, state=state");
+    db.exec("UPDATE chat SET last_active=last_active+1, ord=ord+1, state=state");
     check("stream");
     db.close();
   }

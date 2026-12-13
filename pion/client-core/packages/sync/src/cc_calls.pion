@@ -276,6 +276,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if is_scheduling_call(call_name) {
     return self.call_scheduling(id, call_name, params)
   }
+  if is_session_delete_call(call_name, params) {
+    return self.call_session_delete(id, call_name, params)
+  }
   if is_choose_call(call_name) {
     return self.call_choose(id, call_name, params)
   }

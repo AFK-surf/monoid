@@ -20,7 +20,6 @@
 // by field beside what the owner's phone was sent (`PHONE_STATIONS`).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clientMetrics } from "../src/views/admin-client-metrics.ts";
 import { pluginValue, pluginsValue, readOf } from "../src/plugins-view.ts";
 import { diffKeyed, specOf } from "../src/collections.ts";
 import { WS, answerOf, entryOf, manifestOf, registryOf } from "./plugins-fixture.ts";
@@ -115,10 +114,6 @@ const NOT_MEASURED: Record<string, string> = {
   previewLoad: "200 rows at most, past it only while those that load have not finished (preview-load.ts)",
   accounts: UNBOUNDED, workspaces: UNBOUNDED, loginSessions: UNBOUNDED, status: UNBOUNDED, connection: UNBOUNDED, draft: UNBOUNDED, composer: UNBOUNDED,
   notify: UNBOUNDED, prefs: UNBOUNDED, doing: UNBOUNDED, adbShare: UNBOUNDED, rigs: UNBOUNDED, downloads: UNBOUNDED, driveTransfers: UNBOUNDED, lockPrompts: UNBOUNDED,
-  admin: "still.fail's operators' console, not the app's", adminList: "still.fail's operators' console, not the app's", adminItem: "still.fail's operators' console, not the app's",
-  adminHubLoad: "operator console only, one range with fixed chart buckets",
-  adminClientMetrics: "operator console only, capped dimensions and one fixed range, measured below",
-  adminOverview: "still.fail's operators' console, not the app's", adminRelays: "still.fail's operators' console, not the app's",
   screenCard: "eight fields of one screen (screens.ts screenCard)", terminalCard: "six fields of one terminal (terminals.ts terminalCard)", imageNear: "the two pictures beside one, at most (placed.ts near)",
   stationDiag: "fourteen fields of one offline station's local diagnostics, capped at 2 hops, 8 addresses and 12 ways (< 2 KB: views/views.ts stationDiagView)",
   chatWatch: "fourteen fixed scalar fields of one watched chat, no lists or maps (< 1 KB: views/views.ts #chatWatch)",
@@ -223,7 +218,7 @@ const EMPTY: Record<string, Record<string, string>> = {
   // (asked for its last line alone, a job's row: no lines, jobs.ts log)
   "jobLog line": { lines: ASKED_SO },
   // (a single-session connect's session, and the one weighed is many sessions')
-  "connect": { allowlist: "the fixture weighs a Station connector, which has no Hub routing allowlist", targets: "the page weighed is a connect of a station up: only a down station's connect says where it may be taken over to", "connect.group.relays": "the page weighed is a Slack connect's (c-slack-1), which has no group server", "connect.bind.profiles": STATE, "sessions[].profiles": STATE, "bound.profiles": STATE, "bound.efforts": STATE, "bound.time": STATE, "bound.watch.names": STATE },
+  "connect": { allowlist: "the fixture weighs a Station connector, which has no Hub routing allowlist", targets: "the page weighed is a connect of a station up: only a down station's connect says where it may be taken over to", "connect.group.relays": "the page weighed is a Slack connect's (c-slack-1), which has no group server", "connect.telegram.users": "the page weighed is a Slack connect's (c-slack-1), which has no Telegram bot", "connect.bind.profiles": STATE, "sessions[].profiles": STATE, "bound.profiles": STATE, "bound.efforts": STATE, "bound.time": STATE, "bound.watch.names": STATE },
   "newChat": { "pick.value.profiles": STATE },
   // (a new chat's pick names no account's allowance, choose.ts `#now` quiet; the model it takes with nothing chosen,
   // Fable, runs on one runtime and takes no Devin sidekick; borrow: a model only another station has, picked)
@@ -1011,31 +1006,6 @@ test("every topic of the core is measured or says why not", () => {
   assert.deepEqual(faults, []);
 });
 
-
-test("a full client metrics week fits in the topic budget", () => {
-  const max = Number.MAX_SAFE_INTEGER;
-  const bins = (value: number) => Array<number>(168).fill(value);
-  const rows = (size: number, label: string, p50?: number, sync?: boolean) => Array.from({ length: size }, (_, i) => ({
-    name: i === 0 ? "other" : `${i}${label}`, samples: max, p50,
-    ...(sync ? { sync_n: max, sync_fail: max, sync_p95: 120_001 } : {}),
-  }));
-  const week = {
-    start: 1_790_000_000, step: 3600, empty: false,
-    series: {
-      first_page: bins(20_001), chat_open: bins(20_001), chat_send: bins(20_001), mesh_connect: bins(20_001),
-      first_page_ready: bins(120_001), back_contact: bins(120_001), back_unreached_30s: bins(max),
-      mesh_speed: bins(100_000_001), hang_windows: bins(max),
-    },
-    dims: {
-      platform: rows(7, "unknown", undefined, true), version: rows(11, "a".repeat(30), undefined, true), error_source: rows(8, "watchdog_hang"),
-      via: rows(13, "a".repeat(62), 100_000_001), network: rows(13, "𠮷".repeat(62), 100_000_001, true),
-    },
-  };
-  const value = clientMetrics({ week }, "week", 0);
-  const bytes = Buffer.byteLength(JSON.stringify({ kind: "sub", id: 1, ok: value }));
-  assert.ok(bytes < 28 * 1024, `${bytes} bytes`);
-  if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`adminClientMetrics: ${bytes} bytes`);
-});
 
 test("a station's plugins fit their bars: a page of 128, one turned off, a plugin whose manifest is 64 KiB", () => {
   const viewer = { locked: true, canWrite: true, canSign: true };

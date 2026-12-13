@@ -99,7 +99,16 @@ pub fn combo_node(parent : view::View, label : () -> String, keys : () -> Array[
   // let go once it is over: a press makes its row the one chosen and takes it in one handler, the keys never)
   let keyed : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
   let picked : signals::Ref[Option[String]] = signals::ref_new(Option::None)
-  let at_of = fn(k : String) { collections::arr_search(keys(), k).unwrap_or(-1) }
+  let key_idx_c = signals::computed_by(fn(_) {
+    let m : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+    for i, k in keys() {
+      if !collections::ordered_map_contains_mapkey(m, k) {
+        m.set(k, i)
+      }
+    }
+    m
+  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/controls/offers_node.pion@ui")
+  let at_of = fn(k : String) { collections::ordered_map_get_mapkey(key_idx_c.get(), k).unwrap_or(-1) }
   let now = fn() { collections::arr_get(keys(), at.get()) }
   headless::combobox(parent, label, keys, now, fn(k) {
     match k {
@@ -128,7 +137,7 @@ pub fn combo_node(parent : view::View, label : () -> String, keys : () -> Array[
       cb.listbox(l, in_node=true, fn(_) { }, loc="src/controls/offers_node.pion@ui") |> ignore
       // (the one chosen, by member: a change tells the two rows it concerns)
       let on_is = l.selected(now)
-      l.each(keys, fn(k) { k }, fn(cell, k) {
+      l.each(keys, fn(k) { k }, at_once=true, fn(cell, k) {
         let key = k.untracked()
         let on = fn() { on_is(key) }
         cb.option(cell, fn() { key }, fn() { name(key) }, fn(r, _) {
@@ -327,7 +336,16 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
               // (what it offers a combobox's options (@headless.combobox), its field the caller's: ↓ ↑ Enter Tab and Escape
               // come to `around` as above, the field's keys; what a screen reader is told of it, and a press, the
               // combobox's)
-              let at_of = fn(k : String) { collections::arr_search(keys(), k).unwrap_or(-1) }
+              let key_idx_c = signals::computed_by(fn(_) {
+                let m : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+                for i, k in keys() {
+                  if !collections::ordered_map_contains_mapkey(m, k) {
+                    m.set(k, i)
+                  }
+                }
+                m
+              }, same=fn(a, b) { physical_equal(a, b) }, loc="src/controls/offers_node.pion@ui")
+              let at_of = fn(k : String) { collections::ordered_map_get_mapkey(key_idx_c.get(), k).unwrap_or(-1) }
               let now = fn() { collections::arr_get(keys(), current.get()) }
               headless::combobox(b, fn() { label }, keys, now, fn(k) {
                 match k {

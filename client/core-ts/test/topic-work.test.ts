@@ -174,7 +174,9 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   usage: { profiles: 312, stations: 552 },
   "usage all": { profiles: 432, stations: 904 },
   fleet: { profiles: 448, stations: 952 },
-  "switch 大屏 to 新对话/waited": { profiles: 152 },
+  // (a station's overview is read whole beside the part sent, so the Telegram connect the fixture gained on Willow,
+  // real-size.ts, crossed 152.0 KB to 152.1 KB with profiles × 3 while what is sent stayed the same, 2026-12-13)
+  "switch 大屏 to 新对话/waited": { profiles: 160 },
   "place profiles/waited": { profiles: 80, stations: 96 },
   "place profiles/idle": { profiles: 80, stations: 96 },
   "place usage/waited": { profiles: 312, stations: 552 },
@@ -205,7 +207,9 @@ const OVER_WRITE: Record<string, number> = {
 /// 203.7, 216.6 → 15.9, 28.8. Overview writes reuse their cached profile projection to rebuild kept rows.
 const GROWS_WRITE: Record<string, Partial<Record<Knob, number>>> = {
   "message alone": { people: 16 },
-  "archived held": { chats: 280 },
+  // (project-grouped display paging keeps ARCHIVED_ROW at the head of `invar` at chats × 3 instead of dropping it
+  // behind 36 pinned rows, so `windowGroups` reads 0.5 KB and crosses 280 KB to 280.0 KB, 2026-12-13)
+  "archived held": { chats: 288 },
 };
 
 // ── measuring ──

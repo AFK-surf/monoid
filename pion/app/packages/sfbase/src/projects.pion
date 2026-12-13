@@ -784,30 +784,22 @@ pub fn set_all_groups_collapsed(src : Source, ws : String, collapsed : Bool) -> 
 }
 
 ///|
-/// Count unloaded chats in expanded groups and loaded chats that the current order holds back.
-/// The core reports each group's `chat_count` and the list's `more` for the same filtered query.
-/// Each group uses part of the remaining count, even if the group is collapsed.
-/// Groups outside the window follow the default collapse state.
+/// How many rows a list grouped by project has past those it shows, and how many of those it holds the order under the
+/// hand keeps back: the core counts the first (`more`: each open group's rows within its own share not shown, the window
+/// paged group by group, every page come at its foot); the second, the rows the core sent to its open groups that the
+/// held order (`ordered`) does not show yet.
 pub fn project_rows_remaining(src : Source, ws : String, ordered : Array[ChatDay], raw : ChatsView, more : Int) -> (Int, Int) {
-  let st = collapse_state_of(src, ws)
-  let expanded = fn(k : String) { st.def == collapse_state_has_exc(st, k) }
-  let mut left = collections::int_max(more, 0)
-  let mut extra = 0
-  let mut loaded = 0
-  for group in raw.days {
-    let n = group.items.length()
-    let gap = collections::int_clamp(group.chat_count - n, min=0, max=left)
-    left = left - gap
-    if expanded(group.key) {
-      extra = extra + gap
-      loaded = loaded + n
-    }
-  }
-  if !st.def {
-    extra = extra + left
-  }
+  let extra = collections::int_max(more, 0)
   if physical_equal(ordered, raw.days) {
     return (extra, 0)
+  }
+  let st = collapse_state_of(src, ws)
+  let expanded = fn(k : String) { st.def == collapse_state_has_exc(st, k) }
+  let mut loaded = 0
+  for group in raw.days {
+    if expanded(group.key) {
+      loaded = loaded + group.items.length()
+    }
   }
   let mut listed = 0
   for d in ordered {

@@ -87,7 +87,6 @@ const OVER_HELD = {
   quota: ["rows", "bytes"],
   minute: ["rows", "bytes"],
   renamed: ["rows", "bytes"],
-  grown: ["bytes"],
   file: ["rows", "bytes"],
   device: ["rows", "bytes"],
   approved: ["rows", "bytes"],

@@ -36,6 +36,23 @@ pub fn side_chat_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef,
 }
 
 ///|
+/// Notification chat `c` made as nodes in a phone's bottom sheet drawer `q`, reusing `side_chat_nodes` 1:1.
+pub fn notice_chat_node(q : view::View, src : sfbase::Source, c : sfbase::ChatRef, tips : sf::TipLayer) -> Unit {
+  q.box(fn(p) {
+    p
+    .grow(.Is(1.0), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    .clips(.Is(true), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    |> ignore
+    sfpages::side_pane(p)
+    side_chat_nodes(p, src, c, tips)
+  }, loc="src/sfdesk/side_chat_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// Side chat `c` made as nodes in `p`: its own source (its reads let go with `p`) holding the chat's subscription, its
 /// words picked with the mouse and its menu, felt as it comes to need its viewer; its messages, the composer in their
 /// list's foot.
@@ -46,9 +63,9 @@ fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, ti
   p.owns(fn() { sfpages::chat_read_left(src, c, sfbase::chat_kept_from(own, c), unless_shown=true, told_left=false, quiet=true) |> ignore }) |> ignore
   sfpages::side_quiet(p)
   let shows = fn() { true }
-  // (on a phone's sheet, the sheet's own ground, one with its head: sfpages' side_ground)
-  let in_sheet = sfpages::side_in_sheet(p)
-  p.ground(.By(fn() { sfpages::side_ground(in_sheet) }), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
+  // (on a phone's sheet, the sheet's own opaque solid ground when solid_panel, else transparent over glass: side_ground_of)
+  let ground_of = sfpages::side_ground_of(p)
+  p.ground(.By(ground_of), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, own, c)
   sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, composer=fn(n) {

@@ -2443,6 +2443,8 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
     // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
     ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
+  } else if mode == "triage-place" {
+    ({ let pairs : Array[(String, Bool)] = [("inbox", true)]; collections::ordered_map_from_array(pairs) })
   } else {
     collections::ordered_map_new()
   }
@@ -2644,6 +2646,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
     // the workspace changing on its own: a person and a station come at 2 s, one of each goes at 3.6 s
     fix_later(2000.0, fn() { settings::fixture_motion(1) })
     fix_later(3600.0, fn() { settings::fixture_motion(2) })
+  }
+  if f.mode == "settings-new-connect-telegram-pair-paired" {
+    // the code used soon after the step is drawn: the station lets it go and says who paired
+    fix_later(500.0, fn() { settings::fixture_telegram_paired() })
   }
   // A move from the row can land before a single progress update reaches the phone.
   if f.mode == "home-move-held" {
@@ -2858,6 +2864,15 @@ pub fn fixture(mode : String) -> sfbase::Source {
       // an account moved to Maple, its answer held where a test says so (the settings' fixture_profile_move.pion)
       if name == "profile.move" {
         settings::profile_move_fixture_call(params, done)
+        return
+      }
+      // an archived chat deleted with the chats its agents opened, as the settings' fixture_cascade says (its preview
+      // held unanswered while it says `loading`)
+      if settings::fixture_cascade.v != "" && (name == "session.deletePreview" || (name == "session.delete" && settings::flag(Some(params), "cascade"))) {
+        match settings::fixture_cascade_call(name, params) {
+          Some(r) => done(r)
+          Option::None => ()
+        }
         return
       }
       match settings::fixture_call(name, params) {

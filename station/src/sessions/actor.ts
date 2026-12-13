@@ -150,6 +150,7 @@ export type SessionStore = {
 export type Surface = Pick<ChatSurface, "platform" | "sessionLink"> & {
   post(thread: { channel: string; threadTs: string }, text: string, files: unknown[]): Promise<string>;
   userName?(user: string): Promise<string | null>;
+  userHandle?(user: string): Promise<string | null>;
   working?(thread: { channel: string; threadTs: string }, messageTs: string | null, status: string, page?: string | null): void;
   standsAt?(thread: { channel: string; threadTs: string }, stands: { kind: "done" | "need" | "left"; words: string | null } | null): void;
   mention?(user: string): string;
@@ -192,8 +193,9 @@ export type SessionDeps = {
   /// `{ retry, credit: true }` when a billed-per-use key should wait and retry before failing over,
   /// or `{ paused: "session_cap", ... }` when only capped accounts remain.
   spend(key: string, ranOn: string | null, model?: string | null, message?: string, reason?: string, tried?: readonly string[]): [string, string] | { paused: "session_cap"; profile: string; profileId: string; active: number; cap: number } | { retry: number; credit: true } | null;
-  /// A turn completed on session `key`: clears transient credit-failure strikes on its profile.
-  turnSucceeded?(key: string): void;
+  /// A turn completed on session `key`, its process on `profile` running `model` (null: the profile's default), begun
+  /// at `startedAt`: clears what it says is over of that account's limits.
+  turnSucceeded?(key: string, profile?: string, model?: string | null, startedAt?: number): void;
   /// When session `key`'s profile, its allowance run out, is expected to run again (absent: in an hour).
   refillsAt?(key: string): number;
   /// A runtime failed to sign in on `profile`: it is checked again (the pool passes over one whose login is over);
@@ -690,6 +692,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
   const heard = new Set(store.heardThreads(key, threads));
   const newThreads = new Set<number>(threads.filter((t) => !heard.has(t)));
   const names = new Map<string, string>();
+  const handles = new Map<string, string>();
   for (const m of said) {
     if (names.has(m.message.author)) continue;
     if (m.message.authorKind === "agent") {
@@ -701,6 +704,8 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
     if (m.message.authorKind !== "person") continue;
     const name = await deps.chat(m.connect)?.userName?.(m.message.author).catch(() => null);
     if (name) names.set(m.message.author, name);
+    const handle = await deps.chat(m.connect)?.userHandle?.(m.message.author).catch(() => null);
+    if (handle) handles.set(m.message.author, handle);
   }
   // What the agent is called in each connect these came through: the bot's name there and its mention.
   const selves = new Map<string, string>();
@@ -765,7 +770,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
         return next;
       })
     : said;
-  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred);
+  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred, handles);
   if (deps.sessionSkills) {
     const humanTexts = said
       .filter((m) => m.message?.authorKind === "person" && typeof m.message?.text === "string")

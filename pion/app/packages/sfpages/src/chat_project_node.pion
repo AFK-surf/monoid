@@ -383,7 +383,7 @@ fn project_picker_body(body : view::View, close : () -> Unit, src : sfbase::Sour
         }
         let has_below = fn() { !snap().items.is_empty() || has_create() }
         list_col.show(has_below, at_once=true, fn(d) { proj_rule_node(d) }, loc="src/sfpages/chat_project_node.pion@stillfail")
-        list_col.each(fn() { snap().items }, fn(it) { it.name }, fn(row_slot, it_sig) {
+        list_col.each(fn() { snap().items }, fn(it) { it.name }, at_once=true, fn(row_slot, it_sig) {
           let pname = fn() { it_sig.get().name }
           proj_picker_item_row(row_slot, pname, fn() { cur_project() == Some(pname()) }, fn() { apply_project(signals::untracked(pname)) })
         }, loc="src/sfpages/chat_project_node.pion@stillfail")
@@ -565,7 +565,7 @@ fn tag_picker_body(body : view::View, _close : () -> Unit, src : sfbase::Source,
       }
       list_host.box(fn(list_col) {
         sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
-        list_col.each(merged_tags, fn(t) { t }, fn(row_slot, tag_sig) {
+        list_col.each(merged_tags, fn(t) { t }, at_once=true, fn(row_slot, tag_sig) {
           let tname = fn() { tag_sig.get() }
           proj_picker_item_row(row_slot, fn() { "#" + tname() }, fn() { cur_tags().contains(tname()) }, fn() { toggle_tag(signals::untracked(tname)) })
         }, loc="src/sfpages/chat_project_node.pion@stillfail")

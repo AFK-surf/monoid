@@ -199,7 +199,7 @@ fn ClientCore::entry_next(self : ClientCore, st : String, th : Int, last : Int, 
   if top < 0 { return if behind { EntryGap::Done } else { EntryGap::Page(TRead::Latest) } }
   if last > top { return EntryGap::Page(TRead::After(top)) }
   match self.entry_span_cached(st, th) {
-    Some(Some((lo, hi, count))) if lo >= 1 && hi == top && hi - lo + 1 == count => return entry_missing(lo, None, page, behind)
+    Some(Some((lo, hi, count))) if count > 0 && lo >= 1 && hi == top && hi - lo + 1 == count => return entry_missing(lo, None, page, behind)
     _ => ()
   }
   match self.entry_suffix(st, th, top, walk) {

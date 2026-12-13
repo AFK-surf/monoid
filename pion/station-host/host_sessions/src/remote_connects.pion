@@ -726,6 +726,8 @@ fn submit_remote_group_live(
           let _ = submit_routed_forward(connect_pool, waits, job)
         }
         Some(c) if c.kind == "slack" => submit_local_slack_live(connect_pool, waits, data, connect_id, want_ws, stands, space, thread_ts, SlackLiveAction::Working(status_text, trigger_ts))
+        // (a Telegram connect's "typing": `telegram_shown.pion`)
+        Some(c) if c.kind == "telegram" => telegram_working_submit(connect_pool, waits, data, connect_id, space, thread_ts, status_text)
         _ => ()
       }
       return

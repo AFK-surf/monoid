@@ -10,10 +10,24 @@ extern "C" fn host_pid_rss(pid : Int) -> Int64
 extern "C" fn sth_malloc_trim() -> Unit
 extern "C" fn pion_rt_trim() -> Unit
 
-fn trim_exporter_idle(exporter : ExporterHandle) -> (Int64, Array[json::JsonValue]) {
+fn trim_process_idle() -> Unit {
   // Pion's slab pages first: exiting threads hand theirs to a shared pool and only a trim gives them back.
   pion_rt_trim()
   sth_malloc_trim()
+}
+
+fn self_memory_cadence_step(
+  sample_once : () -> (Int64, Int64, String),
+  trim_process : () -> Unit,
+) -> (Int64, Int64, String) {
+  let res = sample_once()
+  // Reclaim freed Pion slab pool pages and glibc arena pages on every 30s cadence without touching exporter or warm runners.
+  trim_process()
+  res
+}
+
+fn trim_exporter_idle(exporter : ExporterHandle) -> (Int64, Array[json::JsonValue]) {
+  trim_process_idle()
   if exporter.enabled.load() == 0 {
     return (0L, [])
   }
@@ -139,7 +153,12 @@ fn run_self_memory_governor(
       Err(_) => break
     }
     if host_runtime::cancelled(token) { break }
-    let _ = sample_self_memory_once(w, data, token, exporter, pressure, sessions, control_fd, governor)
+    let _ = self_memory_cadence_step(
+      fn() -> (Int64, Int64, String) {
+        sample_self_memory_once(w, data, token, exporter, pressure, sessions, control_fd, governor)
+      },
+      trim_process_idle,
+    )
   }
   poll.close(w)
 }

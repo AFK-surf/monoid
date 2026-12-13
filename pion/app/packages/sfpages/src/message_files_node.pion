@@ -143,21 +143,23 @@ fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
                     // (its box as its data says it, at most the width given, bound to both; the same nodes whatever its
                     // data comes to say, a picture sent from here told its size as the core's row takes it over keeping
                     // its flight and how it came in: what shows of it bound inside, message_image_node)
-                    let size = fn() { media_size(a(), image_least, image_min_side, room.width()) }
+                    let size_in = fn(ra : sfbase::Attachment) { media_size(ra, image_least, image_min_side, room.width()) }
                     match from_now(p) {
                       // (Comma UI: a box goes the flight, the picture within it drawn as the tuned motion says: a
                       // flying node's own scale and offset are not drawn, sent_image_fly)
-                      Some(r) if sf::comma_look_now() =>
-                      p.box(fn(flyer) {
-                        flyer.box(fn(pic) {
-                          message_image_node(pic, src, place, a, by, at, fn() { size().0 }, fn() { size().1 })
-                          sent_image_fly(fly, flyer, pic, part, r, size)
+                      Some(r) if sf::comma_look_now() => {
+                        let size = fn() { size_in(a()) }
+                        p.box(fn(flyer) {
+                          flyer.box(fn(pic) {
+                            message_image_node(pic, src, place, a, by, at, size_in)
+                            sent_image_fly(fly, flyer, pic, part, r, size)
+                          }, loc="src/sfpages/message_files_node.pion@stillfail")
+                          |> ignore
                         }, loc="src/sfpages/message_files_node.pion@stillfail")
                         |> ignore
-                      }, loc="src/sfpages/message_files_node.pion@stillfail")
-                      |> ignore
+                      }
                       _ =>
-                      message_image_node(p, src, place, a, by, at, fn() { size().0 }, fn() { size().1 }, flies=sent_flies(fly, part, from_now(p)))
+                      message_image_node(p, src, place, a, by, at, size_in, flies=sent_flies(fly, part, from_now(p)))
                     }
                   }
                   "video" => {

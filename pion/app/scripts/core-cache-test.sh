@@ -38,7 +38,7 @@ args = sys.argv[1:]
 arg = lambda name: next(a[len(name):] for a in args if a.startswith(name))
 checkout = pathlib.Path(arg('--alias:@stillfail='))
 sources = [pathlib.Path(next(a for a in args if not a.startswith('--'))), pathlib.Path(arg('--alias:@core=')) / 'store.ts']
-sources += [checkout / p for p in ['rules/js/rules.js'] + os.environ.get('FAKE_IMPORTS', '').split() if (checkout / p).exists()]
+sources += [checkout / p for p in ['client/core-ts/src/rules-frozen.js'] + os.environ.get('FAKE_IMPORTS', '').split() if (checkout / p).exists()]
 out = pathlib.Path(arg('--outfile='))
 meta = pathlib.Path(arg('--metafile='))
 out.write_text(''.join(source.read_text() for source in sources))
@@ -83,8 +83,8 @@ if [ "${1:-all}" != checkout ]; then
   # not fall back to the old mtime stamp when the new key is absent from the cache.
   # (the checkout as the repository is: a tsconfig.json and a package.json at its root, over all it has)
   repo="$fixture/b"
-  mkdir -p "$repo/rules/js" "$repo/web/public/avatars" "$repo/docs" "$repo/station/src"
-  printf 'old rules\n' > "$repo/rules/js/rules.js"
+  mkdir -p "$repo/web/public/avatars" "$repo/docs" "$repo/station/src"
+  printf 'old rules\n' > "$repo/client/core-ts/src/rules-frozen.js"
   printf 'avatars\n' > "$repo/web/public/avatars/index.json"
   printf 'old core\n' > "$repo/client/core-ts/src/store.ts"
   printf 'a note\n' > "$repo/docs/note"
@@ -92,7 +92,7 @@ if [ "${1:-all}" != checkout ]; then
   printf '{"type":"module"}\n' > "$repo/package.json"
   git -C "$repo" init -q
   commit() {
-    git -C "$repo" add client/core-ts/src rules web docs station tsconfig.json package.json
+    git -C "$repo" add client/core-ts/src web docs station tsconfig.json package.json
     git -C "$repo" -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm "$1"
   }
   # what `hermes` said (shown where it fails), and the key it kept the core by (none: not kept)
@@ -132,20 +132,20 @@ if [ "${1:-all}" != checkout ]; then
   touch -r "$fixture/time" "$repo/client/core-ts/src/store.ts"
   commit new
   built
-  if ! made_of "$repo/client/core-ts/src/store.ts" "$repo/rules/js/rules.js"; then
+  if ! made_of "$repo/client/core-ts/src/store.ts" "$repo/client/core-ts/src/rules-frozen.js"; then
     echo 'a changed Git tree must not reuse a timestamp stamp for an older core' >&2
     exit 1
   fi
   echo 'core cache follows the content of a clean Git tree'
 
-  # The key is of everything the bundle takes: a file of it outside the core's own tree (the rules, the words) changed
+  # The key is of everything the bundle takes: the frozen rules changed
   # alone is another key, not the core of before under the same one.
   before=$(key)
-  printf 'new rules\n' > "$repo/rules/js/rules.js"
+  printf 'new rules\n' > "$repo/client/core-ts/src/rules-frozen.js"
   commit 'new rules'
   built
-  if ! made_of "$repo/client/core-ts/src/store.ts" "$repo/rules/js/rules.js" || [ "$(key)" = "$before" ]; then
-    echo "a change to rules/js/rules.js alone must make the core again, under a new key: $said" >&2
+  if ! made_of "$repo/client/core-ts/src/store.ts" "$repo/client/core-ts/src/rules-frozen.js" || [ "$(key)" = "$before" ]; then
+    echo "a change to client/core-ts/src/rules-frozen.js alone must make the core again, under a new key: $said" >&2
     exit 1
   fi
   # ... and what the bundle does not take changed alone is the same key: the core kept, not made.
@@ -180,14 +180,14 @@ if [ "${1:-all}" != checkout ]; then
     fi
   done
   # ... one added and not committed is no key.
-  printf '{}\n' > "$repo/rules/package.json"
-  git -C "$repo" add rules/package.json
+  printf '{}\n' > "$repo/client/package.json"
+  git -C "$repo" add client/package.json
   built
-  if [ -n "$(key)" ] || ! printf '%s\n' "$said" | grep -q 'core.hbc has no key.*: rules/package.json is changed'; then
+  if [ -n "$(key)" ] || ! printf '%s\n' "$said" | grep -q 'core.hbc has no key.*: client/package.json is changed'; then
     echo "a package.json added over files of the bundle and not committed is no key, and said: $said" >&2
     exit 1
   fi
-  git -C "$repo" rm -qf client/tsconfig.json web/package.json rules/package.json
+  git -C "$repo" rm -qf client/tsconfig.json web/package.json client/package.json
   commit 'no config but the root has'
   echo 'core cache key follows every input of the bundle, and nothing else'
 
@@ -211,7 +211,7 @@ if [ "${1:-all}" != checkout ]; then
     exit 1
   fi
   HBC_CACHE= FAKE_IMPORTS=client/i18n/made.json built
-  if ! made_of "$repo/client/core-ts/src/store.ts" "$repo/rules/js/rules.js" "$repo/client/i18n/made.json" \
+  if ! made_of "$repo/client/core-ts/src/store.ts" "$repo/client/core-ts/src/rules-frozen.js" "$repo/client/i18n/made.json" \
     || [ -n "$(key)" ] || [ "$(ls "$HBC_CACHE" | wc -l | tr -d ' ')" != "$kept" ]; then
     echo "with no key, a bundle taking a file git does not track is made and not kept: $said" >&2
     exit 1
@@ -264,10 +264,10 @@ if [ "${1:-all}" != checkout ]; then
     echo "the core of a clean Git tree must be kept by a content key, nothing said of none: $said" >&2
     exit 1
   fi
-  printf 'rules of one own\n' > "$repo/rules/js/rules.js"
+  printf 'rules of one own\n' > "$repo/client/core-ts/src/rules-frozen.js"
   built
-  if [ -n "$(key)" ] || ! printf '%s\n' "$said" | grep -q 'core.hbc has no key.*: rules/js/rules.js is changed' \
-    || ! made_of "$repo/client/core-ts/src/store.ts" "$repo/rules/js/rules.js"; then
+  if [ -n "$(key)" ] || ! printf '%s\n' "$said" | grep -q 'core.hbc has no key.*: client/core-ts/src/rules-frozen.js is changed' \
+    || ! made_of "$repo/client/core-ts/src/store.ts" "$repo/client/core-ts/src/rules-frozen.js"; then
     echo "a change not committed is no key, the core made, and the path said: $said" >&2
     exit 1
   fi
@@ -276,7 +276,7 @@ if [ "${1:-all}" != checkout ]; then
     echo "without HBC_CACHE nothing is said of a key: $said" >&2
     exit 1
   fi
-  git -C "$repo" checkout -q -- rules/js/rules.js
+  git -C "$repo" checkout -q -- client/core-ts/src/rules-frozen.js
   for fails in ls-tree status; do
     FAKE_GIT_FAILS=$fails built
     if [ -n "$(key)" ] || ! printf '%s\n' "$said" | grep -q "core.hbc has no key.*git $fails.* failed.*fatal: $fails made to fail"; then

@@ -710,6 +710,7 @@ pub fn project_chats(
   prepare_body : Option[(base_codec::Json) -> (base_codec::Json, Array[String])] = None,
   out_unknown_runtimes : Array[String] = [],
   fails_gone_by_station : Map[String, Array[String]] = Map::new(),
+  paging : Option[GroupPaging] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   // (`unread_only` is the filter's `unread`, as the topic said it before its other filters)
   let filter = ChatFilter::{
@@ -721,6 +722,11 @@ pub fn project_chats(
   }
   let unread_only = filter.unread
   let store_filter = filter.to_store()
+  // (grouped by project across its projects: paged group by group, `#chatsMade`'s `paging`)
+  let paging = match paging {
+    Some(pg) if filter.group_by_project && filter.project.is_none() && !filter.unclassified => Some(pg)
+    _ => None
+  }
   let utc_offset_min = (tz_offset_ms / 60000.to_int64()).to_int()
   let multi_station = stations.length() > 1
   let station_addrs : Array[String] = []
@@ -734,7 +740,7 @@ pub fn project_chats(
   // (one list for every station that let none go: none made a row)
   let no_gone : Array[String] = []
   let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint + fails_gone_sig(stations, fails_gone_by_station)
-  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,window_limit,local_day_index(now_ms,tz_offset_ms))
+  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,window_limit,local_day_index(now_ms,tz_offset_ms),paging_key=match paging { Some(pg) => pg.key; None => "" })
   let list = memo.list_for(body_key)
   if list.db_id != db.id {
     list.drop_reads()
@@ -795,7 +801,13 @@ pub fn project_chats(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => rows
   }
+  // (only what the list shows of them: one listed, or an empty `chat.create` not sent, is no row, so it keeps no read
+  // of the list from being taken again as it was, `has_pending`)
+  let mut pending_shown = 0
   for row in pending {
+    let pj = parse_json_or_null(row.json)
+    if pending_unshown(pj, pending_made_of(pj)) { continue }
+    pending_shown += 1
     let at = pending_by_station.get(row.station).unwrap_or([])
     at.push(row)
     pending_by_station.set(row.station, at)
@@ -864,12 +876,45 @@ pub fn project_chats(
     sql::SqlResult::Ok(n) => n
   }
   let cands : Array[(store::ChatWindowRow, Bool)] = []
-  if !outbox_empty || pending.length() > 0 || changing_by_station.length() > 0 { list.refill = None }
-  match list.window_rows(db, wq, store_filter, total) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => {
-      for i in 0..<rs.length() {
-        cands.push((rs[i], false))
+  if !outbox_empty || pending_shown > 0 || changing_by_station.length() > 0 { list.refill = None }
+  let totals : Map[String, GroupCounts] = Map::new()
+  if filter.group_by_project {
+    match list.group_totals(db, wq, store_filter, totals) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  match paging {
+    // (each open group's first rows of its own index, by what SQLite counts of each, `first` in all: `#window`,
+    // batched into one SQL statement per distinct cap bucket via `query_chat_window_groups`; cached in `list.window`
+    // so offscreen stopped-row inserts/removals reuse the priority window without SQL)
+    Some(pg) => match list.window {
+      Some(rs) => {
+        for i in 0..<rs.length() { cands.push((rs[i], false)) }
+        if gen >= 0L { list.window_gen = gen }
+      }
+      None => {
+        let fetched : Array[(store::ChatWindowRow, Bool)] = []
+        match read_grouped_window_rows(db, wq, store_filter, totals, pg, window_limit, station_addrs, fetched) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => {
+            let saved : Array[store::ChatWindowRow] = []
+            for i in 0..<fetched.length() {
+              saved.push(fetched[i].0)
+              cands.push(fetched[i])
+            }
+            list.window = Some(saved)
+            if gen >= 0L { list.window_gen = gen }
+          }
+        }
+      }
+    }
+    None => match list.window_rows(db, wq, store_filter, total) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        for i in 0..<rs.length() {
+          cands.push((rs[i], false))
+        }
       }
     }
   }
@@ -887,13 +932,6 @@ pub fn project_chats(
       for i in 0..<rs.length() {
         cands.push((rs[i], true))
       }
-    }
-  }
-  let totals : Map[String, GroupCounts] = Map::new()
-  if filter.group_by_project {
-    match list.group_totals(db, wq, store_filter, totals) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
     }
   }
 
@@ -1307,7 +1345,7 @@ pub fn project_chats(
 
   sort_projected_items(projected)
   // (the window's first rows of what it read, in the list's order; how many more it has, of the counts: `firstRows`)
-  if window_limit >= 0 && projected.length() > window_limit {
+  if paging.is_none() && window_limit >= 0 && projected.length() > window_limit {
     let kept : Array[ProjectedItem] = []
     for i in 0..<window_limit {
       kept.push(projected[i])
@@ -1317,7 +1355,7 @@ pub fn project_chats(
       projected.push(kept[i])
     }
   }
-  let more = total - projected.length()
+  let mut more = total - projected.length()
   chat_rows_failed_sends(projected, failed_sends, lang)
   list.opener_keys.clear()
   match row_openers {
@@ -1410,8 +1448,30 @@ pub fn project_chats(
   let view_fields : Array[(String, base_codec::Json)] = [
     ("days", base_codec::json_arr(if filter.group_by_project { [] } else { days_json })),
   ]
-  if filter.group_by_project {
-    view_fields.push(("groups", base_codec::json_arr(project_groups_of(day_rows, totals, lang))))
+  list.emitted_groups.clear()
+  list.expanded_groups.clear()
+  list.open_chat_station = ""
+  list.open_chat_thread = None
+  list.open_chat_session = None
+  match paging {
+    Some(pg) => {
+      list.open_chat_station = pg.open_station
+      list.open_chat_thread = pg.open_thread
+      list.open_chat_session = pg.open_session
+      for rk in pg.rows.keys() {
+        if pg.rows.get(rk).unwrap_or(0) > 0 { list.expanded_groups.set(rk, true) }
+      }
+      let (groups, rest) = project_groups_paged(day_rows, totals, lang, pg, window_limit)
+      for g in groups {
+        let gk = j_str(g, "key")
+        if gk.length() > 0 { list.emitted_groups.set(gk, true) }
+      }
+      view_fields.push(("groups", base_codec::json_arr(groups)))
+      more = rest
+    }
+    None => if filter.group_by_project {
+      view_fields.push(("groups", base_codec::json_arr(project_groups_of(day_rows, totals, lang))))
+    }
   }
   if more > 0 {
     view_fields.push(("more", base_codec::json_int(more)))
@@ -1422,7 +1482,7 @@ pub fn project_chats(
   list.moves = moves
   list.group_by_project = filter.group_by_project
   list.had_outbox = !outbox_empty
-  list.has_pending = pending.length() > 0
+  list.has_pending = pending_shown > 0
   list.has_changing = changing_by_station.length() > 0
   list.unknown_runtimes = unknown
   for runtime in unknown { out_unknown_runtimes.push(runtime) }

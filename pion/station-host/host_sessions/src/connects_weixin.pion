@@ -550,11 +550,7 @@ fn weixin_download_inbound_files(
         (saved_path, plain.length().to_int64())
       }
     }
-    let att_obj = base_codec::json_obj([
-      ("name", base_codec::json_str(fname)),
-      ("path", base_codec::json_str(saved)),
-      ("size", sql_db::int64_to_json(fsize)),
-    ])
+    let att_obj = attachment_obj_with_facts(fname, saved, fsize)
     let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let ns = t.all(
         "SELECT DISTINCT n FROM deferred_files WHERE thread=?1 AND file_id=?2 AND resolved_at IS NULL ORDER BY n LIMIT 500",

@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import * as format from "../src/format.ts";
-import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, stationRuntimes, Tokens, ultraEntries } from "../src/forms.ts";
+import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, stationRuntimes, telegramPairingQr, Tokens, ultraEntries } from "../src/forms.ts";
+import { qr } from "../src/qr.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { profile as shownProfile, signInOf } from "../src/present.ts";
 import type { Topic } from "../src/protocol.ts";
@@ -695,6 +696,95 @@ test("weixin_rebind_does_not_report_done_until_connectId_is_saved", () => {
   v = flows.value(topic);
   assert.equal(v.step, "done");
   assert.equal(v.weixin.connect, "wc1");
+});
+
+test("telegram_is_offered_only_where_its_station_says_so_and_its_ops_name_the_stations_routes", () => {
+  const s = store();
+  const flows = new ConnectFlows(s, () => undefined, () => {});
+  const topic: Topic = { topic: "connectFlow", station: "ws/st", form: "tg" };
+  const setOv = (extra: J) => s.set(overview, { ok: { profiles: [{ id: "p1", name: "Work", runtimes: ["claude"], models: ["claude-opus-5-5"], access: { kind: "subscription" }, check: { state: "ok" } }], ...extra } });
+  // A station from before the Telegram connect says no `telegram`: Slack's steps, and no way into Telegram's.
+  setOv({});
+  flows.open(topic, 1, {});
+  let v = flows.value(topic);
+  assert.deepEqual([v.step, v.platforms], ["team", ["slack"]]);
+  assert.throws(() => flows.go(topic, 1, "telegramBind"));
+  // `telegram: true` (even with the switch off: the app's to judge) offers it as a platform, after WeChat.
+  setOv({ telegram: true, weixin: true });
+  v = flows.value(topic);
+  assert.deepEqual([v.step, v.platforms], ["platform", ["slack", "weixin", "telegram"]]);
+  assert.throws(() => flows.edit(topic, 1, { platform: "nope" }));
+  flows.go(topic, 1, "telegramBind");
+  v = flows.value(topic);
+  assert.deepEqual([v.step, v.platform, v.back, v.number, v.total], ["telegramBind", "telegram", "platform", 2, 4]);
+  // (its model is not picked yet: the token step is not reached)
+  assert.throws(() => flows.go(topic, 1, "telegramToken"));
+  // A token that is not a bot's is said so, and is not sent to Telegram.
+  flows.edit(topic, 1, { telegram: { token: "not a token" } });
+  v = flows.value(topic);
+  assert.deepEqual([v.telegram.canVerify, typeof v.telegram.tokenError], [false, "string"]);
+  assert.throws(() => flows.edit(topic, 1, { telegram: { token: 5 } }));
+  assert.throws(() => flows.edit(topic, 1, { telegram: { takeOver: "yes" } }));
+  const token = "123456789:xAH_0123456789abcdefghijklmnopqrstuv";
+  flows.edit(topic, 1, { telegram: { token: ` ${token} ` } });
+  v = flows.value(topic);
+  assert.deepEqual([v.telegram.canVerify, v.telegram.tokenError, v.telegram.verified], [true, null, false]);
+  // The six ops: method, path and body.
+  const at = (name: string, p: J) => opRequest(name, { station: "ws/st", ...p });
+  assert.deepEqual([at("telegram.verify", { botToken: token })?.method, at("telegram.verify", { botToken: token })?.path, at("telegram.verify", { botToken: token })?.body], ["POST", "/telegram/verify", { botToken: token }]);
+  const created = at("telegram.createConnect", { telegram: { botToken: token, takeOverWebhook: false }, bind: { runtime: "claude" }, mode: "multi-session", requireMention: true });
+  assert.deepEqual([created?.method, created?.path, created?.effect], ["POST", "/telegram/connects", { kind: "connect", id: null }]);
+  assert.deepEqual(created?.body, { telegram: { botToken: token, takeOverWebhook: false }, bind: { runtime: "claude" }, mode: "multi-session", requireMention: true });
+  assert.deepEqual([at("telegram.pair", { id: "mybot" })?.method, at("telegram.pair", { id: "mybot" })?.path, at("telegram.pair", { id: "mybot" })?.body], ["POST", "/telegram/connects/mybot/pairings", null]);
+  assert.deepEqual([at("telegram.cancelPairing", { id: "mybot" })?.method, at("telegram.cancelPairing", { id: "mybot" })?.path], ["DELETE", "/telegram/connects/mybot/pairings"]);
+  assert.deepEqual([at("telegram.unbind", { id: "mybot", user: "987" })?.method, at("telegram.unbind", { id: "mybot", user: "987" })?.path], ["DELETE", "/telegram/connects/mybot/users/987"]);
+  assert.deepEqual([at("telegram.setToken", { id: "mybot", botToken: token })?.method, at("telegram.setToken", { id: "mybot", botToken: token })?.path, at("telegram.setToken", { id: "mybot", botToken: token })?.body], ["PUT", "/telegram/connects/mybot/token", { botToken: token }]);
+});
+
+test("an_overview_that_names_the_new_code_before_its_call_answers_then_drops_it_does_not_bring_the_code_back", () => {
+  const s = store();
+  const picked = { value: { runtime: "claude", model: "m", effort: "" }, valueOption: { id: "m" } };
+  const flows = new ConnectFlows(s, () => ({ ok: picked }), () => {});
+  const topic: Topic = { topic: "connectFlow", station: "ws/st", form: "tg-late" };
+  const pairing = (code: string) => ({ connect: "mybot", code, link: `https://t.me/my_bot?start=${code}`, expiresAt: 1_790_000_600_000 });
+  const setOv = (pairings: J[]) => s.set(overview, { ok: { telegram: true, telegramPairings: pairings, profiles: [{ id: "p1", name: "Work", runtimes: ["claude"], models: ["claude-opus-5-5"], access: { kind: "subscription" }, check: { state: "ok" } }] } });
+  setOv([]);
+  flows.open(topic, 1, {});
+  flows.go(topic, 1, "telegramBind");
+  flows.go(topic, 1, "telegramToken");
+  const token = "123456789:xAH_0123456789abcdefghijklmnopqrstuv";
+  flows.edit(topic, 1, { telegram: { token } });
+  const [verify] = flows.begin(topic, 1, "verify", {}, false);
+  flows.finish(topic, verify, "verify", { ok: { identity: { botId: "123456789", username: "my_bot" }, errors: [] } });
+  const [create] = flows.begin(topic, 1, "create", {}, false);
+  // (the station's overview has the code it gave while the call was out: the flow, busy, heard of none)
+  setOv([pairing("FIRST111")]);
+  assert.equal(flows.ready(topic), false);
+  flows.finish(topic, create, "create", { ok: { id: "mybot", pairing: pairing("FIRST111") } });
+  // the code is used, or let go, before the flow heard of another overview
+  setOv([]);
+  assert.equal(flows.value(topic).telegram.pairing, undefined, "a code the station had and let go is not shown again: create");
+  // the same for a code asked for again
+  const [pair] = flows.begin(topic, 1, "pair", {}, false);
+  setOv([pairing("SECOND22")]);
+  flows.finish(topic, pair, "pair", { ok: pairing("SECOND22") });
+  setOv([]);
+  assert.equal(flows.value(topic).telegram.pairing, undefined, "a code the station had and let go is not shown again: pair");
+  // a code no overview has (an older station's answer) is shown till one has it, as it was
+  const [again] = flows.begin(topic, 1, "pair", {}, false);
+  flows.finish(topic, again, "pair", { ok: pairing("THIRD333") });
+  assert.equal(flows.value(topic).telegram.pairing.code, "THIRD333");
+  // (an overview with another code does not make it seen: that code is shown, and this one is let go with it)
+  setOv([pairing("OTHER444")]);
+  assert.equal(flows.value(topic).telegram.pairing.code, "OTHER444");
+});
+
+test("a_telegram_pairing_code_has_a_qr_code_of_its_link_only_while_it_has_a_link", () => {
+  const link = "https://t.me/my_bot?start=K7Q2M9XA";
+  assert.deepEqual(telegramPairingQr({ connect: "mybot", code: "K7Q2M9XA", link }), qr(link));
+  assert.equal(telegramPairingQr({ connect: "mybot", code: "K7Q2M9XA", link: "" }), null);
+  assert.equal(telegramPairingQr({ connect: "mybot", code: "K7Q2M9XA" }), null);
+  assert.equal(telegramPairingQr(null), null);
 });
 
 test("LM Studio, llama.cpp and this machine's Ollama are offered where the station lists them, each with nothing to fill in", () => {

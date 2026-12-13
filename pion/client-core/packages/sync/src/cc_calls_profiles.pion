@@ -607,10 +607,7 @@ fn ClientCore::perform_asked(self : ClientCore, id : Int64, call_name : String, 
   match call_concurrency_policy(call_name) {
     CallConcurrencyPolicy::CoalesceByTarget => {
       let key = self.coalesce_key(call_name, sent)
-      if self.coalesce_join(key, id) {
-        return
-      }
-      let run = match self.coalesced_asks.get(key) {
+      let run = match self.coalesce_join(key, id) {
         Some(r) => r
         None => return
       }

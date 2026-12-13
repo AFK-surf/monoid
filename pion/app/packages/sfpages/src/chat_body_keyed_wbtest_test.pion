@@ -226,6 +226,7 @@ test "a jump prefers the first exact row to a folded notice and reads updated bo
     if list.read().said_seqs("m:notice") != Some((-3.0, 0.0)) { panic("answered card overrides the raw message") }
   })
   watch.stop()
+  (list.rest_unwatched)()
   if sfbase::chat_messages_read.v != before { panic("looking up a target read a message body") }
 }
 
@@ -394,6 +395,7 @@ test "outbox and message sharing a sent_as key on the same frame never duplicate
     let out1 = codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("out-1")), ("seq", codec::Json::Number(4.0, Option::None)), ("text", codec::Json::String("为啥不做成大圆角")), ("state", codec::Json::String("sending")), ("createdAt", codec::Json::Number(0.0, Option::None))]; collections::ordered_map_from_array(pairs) }))])
     head_sig.set(sfbase::chat_view_made(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("outbox", out1)]; collections::ordered_map_from_array(pairs) }))))
     keys1 = (keyed.keys)()
+    if chat_jump_target(keyed.read(), 4.0).2 != None { panic("outbox indexed as a message") }
     if keyed.read().said_seqs("o:local:1") != None { panic("outbox is not a message") }
     sending_sig.set([])
     // Frame 2: m4 (outgoing="out-1") enters messages while out-1 is STILL in outbox!
@@ -401,6 +403,7 @@ test "outbox and message sharing a sent_as key on the same frame never duplicate
     list.put(keyed_key(m4), m4)
     keys2 = (keyed.keys)()
     if keyed.read().said_seqs("o:local:1") != Some((4.0, 4.0)) { panic("message took over the outbox key") }
+    if chat_jump_target(keyed.read(), 4.0).2 != Some("o:local:1") { panic("outbox takeover under the same key") }
     row2 = (keyed.row)("o:local:1")
     // Frame 3: outbox clears to []
     head_sig.set(sfbase::chat_view_made(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("outbox", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) }))))
@@ -408,6 +411,7 @@ test "outbox and message sharing a sent_as key on the same frame never duplicate
     row3 = (keyed.row)("o:local:1")
   })
   watch.stop()
+  (keyed.rest_unwatched)()
   // No duplicate o:local:1 in frame 2, and message wins over outbox
   if !(collections::arr_filter(keys1, fn(k) { k == "o:local:1" }).length() == 1) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:405") }
   if !(collections::arr_filter(keys2, fn(k) { k == "o:local:1" }).length() == 1) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:406: duplicate key in overlap frame: \{repr_array(collections::arr_map(keys2, fn(x) { utf16::debug_quote(x) }))}") }
@@ -521,8 +525,8 @@ test "keyed chat collapses consecutive non-opened-chat notices, advances read cu
       if e is sfbase::Entry::Top || e is sfbase::Entry::Foot { None } else { Some(e.id()) }
     })
     if !(full_ks == ks) { panic("full-list and keyed keys must match 1:1") }
-    if !((rows.said_seqs)("m:t2") == Some((2.0, 5.0))) { panic("group said_seqs must span first seq to last notice_last_seq") }
-    if !((rows.said_seqs)("m:t8") == Some((8.0, 9.0))) { panic("tail group said_seqs mismatch") }
+    if !((rows.seqs.read)("m:t2") == Some((2.0, 5.0))) { panic("group said_seqs must span first seq to last notice_last_seq") }
+    if !((rows.seqs.read)("m:t8") == Some((8.0, 9.0))) { panic("tail group said_seqs mismatch") }
     let rs = rows.read()
     // Read cursor advances through trailing NoticeGroup to its last notice_last_seq
     if !(chat_read_whole_seq(rs, "m:t8", 0) == 9.0) { panic("chat_read_whole_seq must return trailing group's last seq") }
@@ -537,7 +541,7 @@ test "keyed chat collapses consecutive non-opened-chat notices, advances read cu
     list.put(keyed_key(n10), n10)
     let ks2 = (rows.keys)()
     if !(ks2 == ks) { panic("appending to existing group must preserve keys") }
-    if !((rows.said_seqs)("m:t8") == Some((8.0, 10.0))) { panic("appending to group must update said_seqs") }
+    if !((rows.seqs.read)("m:t8") == Some((8.0, 10.0))) { panic("appending to group must update said_seqs") }
     match (rows.row)("m:t8") {
       Some(r) => match r.entry {
         sfbase::Entry::NoticeGroup(g) if g.count == 3 => ()
@@ -805,4 +809,109 @@ test "keyed cold-open of 30 vs 120 consecutive foldable notices decodes zero col
   let (cold120, exp120) = run_cold(120)
   if cold30 != cold120 { panic("keyed cold-open decode count must stay constant for 30 vs 120 collapsed notices: " + cold30.to_string() + " vs " + cold120.to_string()) }
   if exp30 > 20 || exp120 > 20 { panic("expanding a large keyed notice group must decode at most 20 notices: " + exp30.to_string() + ", " + exp120.to_string()) }
+}
+
+///|
+test "find and jump share a lazy index across reads and forget it on rest" {
+  sfbase::reset()
+  reset()
+  let head = sfbase::chat_view_made(scale_chat(0))
+  let items = keyed_of(scale_chat(32))
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:460@stillfail")
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let card = signals::signal_ref(sfbase::message_of(scale_message(2, "hit")))
+  let mk = keyed_key(scale_message(2, ""))
+  let list = chat_body_keyed(kept, era, fn() { head }, sfbase::chat_messages_of(items), card=fn() { Some((mk, card.get())) })
+  let old = list.read()
+  if list.seqs.cached is Some(_) { panic("indexed before a lookup") }
+  let before = sfbase::chat_messages_read.v
+  let index = old.seq_index()
+  if chat_jump_target(old, 2.0).2 != Some("m:t2") || sfbase::chat_messages_read.v != before { panic("lookup read a body") }
+  let drawn = chat_find_drawn(old, ["hit"], [2.0, 35.0])
+  if drawn.length() != 1 || drawn.get(2.0) != Some(1) || sfbase::chat_messages_read.v != before + 1 { panic("read just the hit") }
+  if !physical_equal(list.read().seq_index(), index) { panic("did not reuse the index") }
+  let next = sfbase::Message::{ ..card.get(), seq: -5.0, text: "hit hit", md: None, notice_last_seq: 0.0 }
+  card.set(next)
+  if chat_jump_target(old, 0.0).2 != Some("m:t2") || chat_jump_target(old, 2.0).2 != None { panic("same-key card replacement") }
+  if chat_find_drawn(old, ["hit"], [-5.0]).get(-5.0) != Some(2) { panic("drawn kept the old card") }
+  let key = keyed_key(scale_message(4, ""))
+  items.put(key, bluedot_json("{\"seq\":38,\"ts\":\"t4\",\"text\":\"hit hit\"}"))
+  if chat_jump_target(old, 38.0) != (Some(1.0), Some(38.0), Some("m:t4")) { panic("same row key, new seq") }
+  items.put(key, bluedot_json("{\"seq\":38,\"ts\":\"t4\",\"text\":\"hit\"}"))
+  if chat_find_drawn(old, ["hit"], [38.0]).get(38.0) != Some(1) { panic("body edit") }
+  let added = scale_message(39, "hit")
+  items.put(keyed_key(added), added)
+  if chat_jump_target(list.read(), 39.0).2 != Some("m:t39") || chat_jump_target(old, 39.0).2 != None { panic("old sight gained a key") }
+  (list.rest_unwatched)()
+  if list.seqs.cached is Some(_) { panic("parked list kept its index") }
+  if chat_jump_target(list.read(), 39.0).2 != Some("m:t39") { panic("lost the new row after rest") }
+  (list.rest_unwatched)()
+}
+
+///|
+test "find uses the last row for a seq, jump the first and only then the first folded notice" {
+  let row = fn(s : String) { ChatBodyRow::new(.Said(sfbase::message_of(bluedot_json(s))), .Apart) }
+  let keys = ["a", "a", "b", "c", "d"]
+  let rows = collections::ordered_map_from_array([
+    ("a", row("{\"seq\":-8,\"notice\":{\"lastSeq\":1000000000}}")),
+    ("b", row("{\"seq\":-5,\"notice\":{\"lastSeq\":12}}")),
+    ("c", row("{\"seq\":4,\"text\":\"hit\"}")),
+    ("d", row("{\"seq\":4,\"text\":\"hit hit\"}")),
+  ])
+  let made = signals::signal_ref(ChatBodyRows::{ keys, rows })
+  let list = ChatBodyList::of_made(fn() { made.get() })
+  let rs = list.read()
+  if chat_jump_target(rs, 4.0) != (Some(-8.0), Some(1000000000.0), Some("c")) { panic("first exact") }
+  if chat_jump_target(rs, 5.0).2 != Some("a") { panic("first fold") }
+  let drawn = chat_find_drawn(rs, ["hit"], [4.0, 5.0])
+  if drawn.get(4.0) != Some(2) || drawn.contains(5.0) { panic("only exact, last row wins") }
+  let changed = rows.copy()
+  changed.set("d", row("{\"seq\":7,\"text\":\"hit\"}"))
+  made.set(ChatBodyRows::{ keys, rows: changed })
+  if chat_jump_target(rs, 7.0).2 != Some("d") || chat_find_drawn(rs, ["hit"], [4.0]).get(4.0) != Some(1) { panic("whole rows changed under the same keys") }
+  (list.rest_unwatched)()
+}
+
+///|
+test "find batches hits per NoticeGroup and jump greatest covers group last_notice_seq" {
+  let msg = fn(seq : Int, text : String) { sfbase::message_of(bluedot_json("{\"seq\":\{seq},\"ts\":\"t\{seq}\",\"text\":\"\{text}\"}")) }
+  let items = [msg(2, "hit"), msg(4, "hit hit"), msg(5, "hit")]
+  let calls = [0]
+  let loader = NoticeGroupLoader::{
+    load_range: fn(_, _) { [] },
+    load_seqs: fn(wanted) {
+      calls[0] = calls[0] + 1
+      collections::arr_filter(items, fn(m) { wanted.contains(m.seq) })
+    },
+    find_target: fn(_) { None },
+  }
+  let info = sfbase::NoticeGroupInfo::{
+    first_ts: "t2",
+    first_seq: 2.0,
+    last_seq: 5.0,
+    last_notice_seq: 6.0,
+    total: 4,
+    count: 3,
+    failed: false,
+    last_said: false,
+    items: [],
+  }
+  let rows = collections::ordered_map_from_array([
+    ("m:t1", ChatBodyRow::new(.Said(msg(1, "other")), .NoGap)),
+    ("m:t2", ChatBodyRow::with_group_loader(.NoticeGroup(info), .Apart, loader)),
+  ])
+  let made = signals::signal_ref(ChatBodyRows::{ keys: ["m:t1", "m:t2"], rows })
+  let list = ChatBodyList::of_made(fn() { made.get() })
+  let rs = list.read()
+  if chat_jump_target(rs, 4.0) != (Some(1.0), Some(6.0), Some("m:t2")) {
+    panic("NoticeGroup greatest must cover last_notice_seq")
+  }
+  let drawn = chat_find_drawn(rs, ["hit"], [2.0, 4.0, 5.0, 4.0])
+  if calls[0] != 1 {
+    panic("expected load_seqs to be called once per NoticeGroup, got " + calls[0].to_string())
+  }
+  if drawn.length() != 3 || drawn.get(2.0) != Some(1) || drawn.get(4.0) != Some(2) || drawn.get(5.0) != Some(1) {
+    panic("expected all hits inside NoticeGroup to be counted")
+  }
+  (list.rest_unwatched)()
 }

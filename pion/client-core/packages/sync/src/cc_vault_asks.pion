@@ -885,18 +885,36 @@ fn vault_save_targets(here : VaultHere) -> Option[base_codec::Json] {
 /// answers each request still waiting, from the vault as held here; any other message as it is.
 fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, station : String) -> base_codec::Json {
   let messages = vj_arr(base_codec::json_get(view, "messages"))
-  let mut any = false
+  let mut any_local = false
+  let mut any_pending = false
   for m in messages {
     match base_codec::json_get(m, "card") {
-      Some(c) => if vj_text(c, "vault").length() > 0 && vj_is_obj(base_codec::json_get(c, "vaultAsk")) { any = true }
+      Some(c) => {
+        let request = vj_text(c, "vault")
+        if request.length() > 0 {
+          match base_codec::json_get(c, "vaultAsk") {
+            Some(ask) if vj_is_obj(Some(ask)) && vj_text(ask, "status").length() == 0 =>
+            if self.vault_outcome(request).is_some() {
+              any_local = true
+            } else {
+              any_pending = true
+            }
+            _ => ()
+          }
+        }
+      }
       None => ()
     }
   }
-  if !any {
+  if !any_local && !any_pending {
     return view
   }
-  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-  let memo = self.vault_ask_memo_for(ws)
+  let memo : Option[VaultAskMemo] = if any_pending {
+    let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+    Some(self.vault_ask_memo_for(ws))
+  } else {
+    None
+  }
   let out : Array[base_codec::Json] = []
   for m in messages {
     let card = match base_codec::json_get(m, "card") {
@@ -917,13 +935,26 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
         continue
       }
     }
-    let save = base_codec::json_get(ask, "save").is_some() || base_codec::json_get(ask, "describe").is_some() || base_codec::json_get(ask, "remove").is_some()
-    let cross = match base_codec::json_get(ask, "cross") {
-      Some(c) => match vj_field(c, "workspace") { Some(w) => if w.length() > 0 { Some(w) } else { None }; None => None }
-      None => None
+    if vj_text(ask, "status").length() > 0 {
+      out.push(m)
+      continue
     }
-    let answered = self.vault_ask_answer_in(memo, request, save, base_codec::json_get(ask, "browse").is_some(), cross)
-    let shown = self.vault_card_decided(request, vault_merge(ask, vj_fields(Some(answered))))
+    let shown = if self.vault_outcome(request).is_some() {
+      self.vault_card_decided(request, ask)
+    } else {
+      match memo {
+        Some(mm) => {
+          let save = base_codec::json_get(ask, "save").is_some() || base_codec::json_get(ask, "describe").is_some() || base_codec::json_get(ask, "remove").is_some()
+          let cross = match base_codec::json_get(ask, "cross") {
+            Some(c) => match vj_field(c, "workspace") { Some(w) => if w.length() > 0 { Some(w) } else { None }; None => None }
+            None => None
+          }
+          let answered = self.vault_ask_answer_in(mm, request, save, base_codec::json_get(ask, "browse").is_some(), cross)
+          vault_merge(ask, vj_fields(Some(answered)))
+        }
+        None => ask
+      }
+    }
     out.push(vault_merge(m, [("card", vault_merge(card, [("vaultAsk", shown)]))]))
   }
   vault_merge(view, [("messages", base_codec::json_arr(out))])

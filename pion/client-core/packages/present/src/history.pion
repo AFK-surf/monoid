@@ -374,10 +374,10 @@ pub struct HistoryPage {
 
 /// `itemsOf`: a page's items.
 pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo] = None) -> HistoryPage {
-  project_history(held, from, cx, memo, None)
+  project_history(held, from, cx, memo, None, None)
 }
 
-fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog]) -> HistoryPage {
+fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces]) -> HistoryPage {
   let lang = cx.lang
   match memo { Some(m) => match m.take_page(held, from, cx, log) { Some(page) => return page; None => () }; None => () }
   let (carried, timeline, known) = history_projection(held, from, cx, memo, log)
@@ -637,12 +637,7 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
     }
     mentions(text, named, cx.members)
   }
-  let place = fn(address : Option[String], message : Option[String]) -> base_codec::Json {
-    match address {
-      Some(a) => hist_place(cx.threads, a, cx.workspaces, message, lang)
-      None => base_codec::Json::Null
-    }
-  }
+  let place = history_places(cx, workspaces, items.length())
   let render = fn(it : ItemAt, inputs : HistoryInputs) -> base_codec::Json {
     let md_of = fn(text : String) -> (base_codec::Json, String) {
       let value = (cx.md_of)(text)
@@ -763,7 +758,7 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
                   ("key", base_codec::json_str(m.ts)),
                   ("from", from_of(title, None, false)),
                   ("text", base_codec::json_str(said)),
-                  ("place", place(m.thread, if m.slack { Some(m.ts) } else { None })),
+                  ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, messages.length())),
                   ("md", md),
                 ]),
               )
@@ -801,7 +796,7 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
             ("key", base_codec::json_str(m.ts)),
             ("from", from),
             ("text", base_codec::json_str(said)),
-            ("place", place(m.thread, if m.slack { Some(m.ts) } else { None })),
+            ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, messages.length())),
           ]
           if m.agent {
             let (md, _) = md_of(said)
@@ -837,7 +832,7 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
         fields = [
           ("text", base_codec::json_str(said)),
           ("md", md),
-          ("place", place(hs_arg_str(a, "to"), None)),
+          ("place", place(hs_arg_str(a, "to"), None, 1)),
           ("block", base_codec::json_bool(pk == Some("block") || pk == Some("need_help") || pk == Some("need_decision"))),
           ("failed", base_codec::json_bool(is_failed)),
           ("unsent", base_codec::json_bool(unsent)),
@@ -1156,13 +1151,17 @@ fn hi_is_open_wait(item : base_codec::Json) -> Bool {
 
 /// `presentHistoryUncached`: an agent's history as the clients show it, of its `live` topic's value.
 pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo] = None, log : Option[TimelineLog] = None) -> base_codec::Json {
+  hi_present(live, cx, memo, log, None)
+}
+
+fn hi_present(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces]) -> base_codec::Json {
   let lang = cx.lang
   let held = match log { Some(source) => source.entries; None => hw_arr(live, "timeline") }
   let from = match log {
     Some(source) => source.segment.from
     None => match hw_num(live, "first") { Some(f) => f.to_int(); None => 0 }
   }
-  let page = project_history(held, from, cx, memo, log)
+  let page = project_history(held, from, cx, memo, log, workspaces)
   let base = page.base
   let mut shown = page.shown
   if cx.turn_open && shown.length() > 0 && hi_is_open_wait(shown[shown.length() - 1]) {
@@ -1475,6 +1474,7 @@ pub fn history_topic_value(
     }
   }
   let last_turn = hw_at(session, "lastTurn")
+  let workspaces = place_workspaces(overview)
   let cx = HistoryContext::{
     threads,
     members,
@@ -1485,7 +1485,7 @@ pub fn history_topic_value(
     runtime: hw_str(session, "runtime").unwrap_or("claude"),
     started: hw_str(session, "runtimeSessionId").is_some(),
     offset_min,
-    workspaces: slack_workspaces(overview),
+    workspaces: workspaces.rows,
     now: Some(now),
     stations,
     chat_title: Some(chat_title),
@@ -1495,5 +1495,5 @@ pub fn history_topic_value(
     lang,
     brand,
   }
-  present_history(cj_with(live, "usage", usage_now(session, live)), cx, memo=memo, log=log)
+  hi_present(cj_with(live, "usage", usage_now(session, live)), cx, memo, log, Some(workspaces))
 }

@@ -33,6 +33,10 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if names.contains("entry_things") {
     db.verified_tables.set(ENTRY_THINGS_SEEN, true)
   }
+  // (made by `migrate` before: the new chats' list reads it, `list_pending_for_stations`)
+  if names.contains("pending_unlisted") {
+    db.verified_tables.set("pending_unlisted", true)
+  }
   // An optional table that could not be installed this open is retried on the next.
   let _ = entry_thing_open(db, station_triggers, names.contains(ENTRY_THING_FILL_KEY), true)
   let entry_person_ok = match station_triggers.get("entry_person") {
@@ -71,13 +75,39 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   }
   if missing(["entry_n", "letter_n", "transcript_n"]) { let _ = ensure_log_numbers_on_open(db, names) }
-  // (`thread_unread` made now where `thread` is empty, else after the first views: schema.ts
-  // `ensureThreadUnreadOnOpen`; one that cannot be made now leaves the first threads found by FIRST this time)
+  // (`thread_unread`, `thread_listed_id`, `session_listed_key` made now where their table is empty, else after the first views)
+  let mut thread_empty_checked : Option[Bool] = None
+  let is_thread_empty = fn() -> Bool {
+    match thread_empty_checked {
+      Some(v) => v
+      None => {
+        let v = table_is_empty(db, "SELECT 1 FROM thread WHERE station >= '' LIMIT 1")
+        thread_empty_checked = Some(v)
+        v
+      }
+    }
+  }
   if names.contains(THREAD_UNREAD_NAME) {
     thread_unread_seen(db)
-  } else if table_is_empty(db, "SELECT 1 FROM thread WHERE station >= '' LIMIT 1") {
+  } else if is_thread_empty() {
     match db.exec(THREAD_UNREAD) {
       sql::SqlResult::Ok(_) => thread_unread_seen(db)
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  if names.contains(THREAD_LISTED_ID_NAME) {
+    thread_listed_id_seen(db)
+  } else if is_thread_empty() {
+    match db.exec(THREAD_LISTED_ID) {
+      sql::SqlResult::Ok(_) => thread_listed_id_seen(db)
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  if names.contains(SESSION_LISTED_KEY_NAME) {
+    session_listed_key_seen(db)
+  } else if table_is_empty(db, "SELECT 1 FROM session WHERE station >= '' LIMIT 1") {
+    match db.exec(SESSION_LISTED_KEY) {
+      sql::SqlResult::Ok(_) => session_listed_key_seen(db)
       sql::SqlResult::Err(_) => ()
     }
   }
@@ -93,6 +123,13 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  if missing(["profile_pace", "profile_pace_drop"]) {
+    match db.exec(sql_ensure_profile_pace()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  db.verified_tables.set("profile_pace", true)
   if missing(["sync_tag", "sync_tag_usage_put", "sync_tag_usage_set", "sync_tag_usage_drop"]) {
     match ensure_sync_tag(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

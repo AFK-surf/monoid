@@ -5,7 +5,7 @@
 import { p256 } from "@noble/curves/nist.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 // @ts-ignore: the MoonBit build's JS, untyped
-import * as rules from "../../../../rules/js/rules.js";
+import * as rules from "../rules-frozen.js";
 import { CoreError } from "../error.ts";
 import { type Entry, signedBytes } from "../lock.ts";
 import type { Chain } from "../lock-keep.ts";

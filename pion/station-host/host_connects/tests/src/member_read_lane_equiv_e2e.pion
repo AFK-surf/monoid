@@ -357,11 +357,18 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
           }
         }
         // (`TimelineEnd` crosses to the actor via `box`, a separate queue from `mq` where `GET /devices` enters:
-        // wait for the actor to consume it before the `GET /devices` barrier so `ends+1` cannot spill to the next ask)
+        // wait for the actor to consume it and persist `transcript_lengths` before the `GET /devices` barrier so
+        // `ends+1` and transient `SQLITE_BUSY` retries cannot spill to a later ask)
         if expects_timeline_end {
           let edead = clock_monotonic_us() + EQV_WAIT_MS * 1000L
           while ends_now() == ends && clock_monotonic_us() < edead {
             sleep_ms(w, 10)
+          }
+          while clock_monotonic_us() < edead {
+            match chk.first("SELECT 1 FROM transcript_lengths WHERE session=?1", [base_codec::json_str(segs[2])]) {
+              Ok(Some(_)) => break
+              _ => sleep_ms(w, 10)
+            }
           }
         }
         // (what the read told back to the actor taken before the store is looked at: one more ask of the actor's own,

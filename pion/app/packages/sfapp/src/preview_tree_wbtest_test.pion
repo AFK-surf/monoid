@@ -661,8 +661,9 @@ test "viewer on the tree, narrow, a mouse: the secondary button on the picture o
   if !(t.reachable("引用").length() == 0) { panic("assert_eq failed at preview_tree_wbtest.mbt:662") }
   // on it: its own, opened once as it is pressed, nothing of the chat's under it; reached where its way in ends
   let before = sf::last_presented()
+  let viewer_stack = collections::opt_unwrap(sfbase::viewer.get()).stack
   t.right_click(x + w / 2.0, y + h / 2.0)
-  if !((sf::last_presented() - before) == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:666") }
+  if !(sf::last_presented() > before && sf::last_presented() - viewer_stack == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:666") }
   if !(t.find("复制图片") is Some(_)) { panic("assertion failed at preview_tree_wbtest.mbt:667: expected true") }
   if !(t.reachable("引用").length() == 0) { panic("assert_eq failed at preview_tree_wbtest.mbt:668") }
   t.run_for(sf::presented_rest() - t.time())
@@ -1587,7 +1588,7 @@ test "viewer on the tree, a wide window, a mouse: the secondary button on the pi
   let (x, y, w, h) = collections::opt_unwrap(v.zoom.rect_at(t.time()))
   let before = sf::last_presented()
   t.right_click(x + w / 2.0, y + h / 2.0)
-  if !((sf::last_presented() - before) == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:1622: its own menu, once") }
+  if !(sf::last_presented() > before && sf::last_presented() - v.stack == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:1622: its own menu, once") }
   t.run_for(sf::presented_rest() - t.time())
   if !(t.reachable("复制图片").length() > 0) { panic("assertion failed at preview_tree_wbtest.mbt:1624: over it, reached") }
   if !(t.reachable("引用").length() == 0) { panic("assert_eq failed at preview_tree_wbtest.mbt:1625: nothing of the chat's") }

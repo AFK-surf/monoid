@@ -5264,6 +5264,69 @@ fn iroh_relay_token_rides_every_relay_config() {
 }
 
 #[test]
+fn iroh_qad_disabled_for_lookup_clients_and_preserved_for_stations() {
+    let url: iroh::RelayUrl = "https://relay-qad.invalid/".parse().unwrap();
+    assert!(crate::iroh_ops::relay_config(&url, std::iter::empty(), Some("tok"), false).quic.is_none());
+    assert!(crate::iroh_ops::relay_config(&url, std::iter::empty(), Some("tok"), true).quic.is_some());
+
+    let prod: Vec<Arc<iroh::RelayConfig>> = iroh::defaults::prod::default_relay_map().relays();
+    assert!(!prod.is_empty());
+    let prod_url = prod[0].url.to_string();
+    for config in &prod {
+        assert_eq!(crate::iroh_ops::public_relay_config(config.clone(), true).quic, config.quic);
+        assert!(crate::iroh_ops::public_relay_config(config.clone(), false).quic.is_none());
+    }
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let call = |id: u64, op: &str, a: Value, bytes: Option<Vec<u8>>| {
+        shell.call(id, op.into(), a.to_string().as_bytes(), bytes);
+        let (json, error, _) = answer(id);
+        assert_eq!(error, "", "{op}");
+        serde_json::from_str::<Value>(&json).unwrap()
+    };
+    let endpoint_of = |ep: u64| match shell.inner.handles.lock().unwrap().get(&ep) {
+        Some(Handle::Endpoint(endpoint, _)) => endpoint.clone(),
+        _ => panic!("expected endpoint handle"),
+    };
+    let taken = |endpoint: &iroh::Endpoint, url: &str| shell.runtime.block_on(endpoint.remove_relay(&url.parse().unwrap())).expect("relay in the map");
+
+    let r1 = "https://r1.invalid/";
+    let r2 = "https://r2.invalid/";
+    // Client endpoint (`lookup: true`): QAD disabled on bind, insertRelay, and publicRelays.
+    let client = call(
+        97_220,
+        "iroh.bind",
+        json!({ "relayUrls": [r1], "alpns": [], "lookup": true, "dht": false, "relayOnly": true }),
+        Some(vec![11; 32]),
+    );
+    let client_id = client["id"].as_u64().unwrap();
+    let client_ep = endpoint_of(client_id);
+    assert!(taken(&client_ep, r1).quic.is_none());
+    call(97_221, "iroh.insertRelay", json!({ "id": client_id, "url": r2 }), None);
+    assert!(taken(&client_ep, r2).quic.is_none());
+    call(97_222, "iroh.publicRelays", json!({ "id": client_id, "on": true }), None);
+    assert!(taken(&client_ep, &prod_url).quic.is_none());
+    call(97_223, "iroh.close", json!({ "id": client_id, "forget": true }), None);
+
+    // Station endpoint (`lookup: false`): QAD preserved on bind, insertRelay, and publicRelays.
+    let station = call(
+        97_224,
+        "iroh.bind",
+        json!({ "relayUrls": [r1], "alpns": [], "lookup": false, "dht": false, "relayOnly": true }),
+        Some(vec![12; 32]),
+    );
+    let station_id = station["id"].as_u64().unwrap();
+    let station_ep = endpoint_of(station_id);
+    assert!(taken(&station_ep, r1).quic.is_some());
+    call(97_225, "iroh.insertRelay", json!({ "id": station_id, "url": r2 }), None);
+    assert!(taken(&station_ep, r2).quic.is_some());
+    call(97_226, "iroh.publicRelays", json!({ "id": station_id, "on": true }), None);
+    assert!(taken(&station_ep, &prod_url).quic.is_some());
+    call(97_227, "iroh.close", json!({ "id": station_id, "forget": true }), None);
+}
+
+#[test]
 fn minimal_net_report_omits_http_ping_and_captive_portal_probes() {
     use iroh::Watcher as _;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

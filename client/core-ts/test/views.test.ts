@@ -570,7 +570,7 @@ test("a_hidden_chat_that_needs_the_viewer_remains_in_attention", async () => {
   assert.deepEqual(marks.value.workspaces.ws.items.map((item: J) => [item.kind, item.session]), [["wait", "hidden"]]);
 });
 
-test("待处理_lists_the_unread_the_badge_counts_last_of_all_with_how_far_to_read_them", async () => {
+test("待处理_lists_the_unread_last_of_all_with_how_far_to_read_them_whatever_the_badge_counts", async () => {
   const t = setup();
   const marks = ui();
   t.subscribe(1, { topic: "workspaceMarks" });
@@ -597,10 +597,10 @@ test("待处理_lists_the_unread_the_badge_counts_last_of_all_with_how_far_to_re
   const listed = () => marks.value.workspaces.ws.items.map((i: J) => [i.kind, i.session, i.seq]);
   assert.deepEqual(listed(), [["wait", "k1", 5], ["done", "person", 30], ["done", "agent", 30]]);
   assert.equal(marks.value.badge, listed().length, "every number on the badge can be found in it");
-  // a kind the badge does not count is not listed
+  // a kind the badge does not count is listed all the same: the badge is the app icon's number alone
   t.set(prefs(), { badgeKinds: { on: true, wait: true, failed: true, done: false, message: true, services: true } });
   await t.readAll([[marks, 1]]);
-  assert.deepEqual([listed(), marks.value.badge], [[["wait", "k1", 5], ["done", "person", 30]], 2]);
+  assert.deepEqual([listed(), marks.value.badge], [[["wait", "k1", 5], ["done", "person", 30], ["done", "agent", 30]], 2]);
 });
 
 test("a_chat_silenced_counts_only_what_asks_its_person_by_name", async () => {
@@ -6032,4 +6032,41 @@ test("stationPart waits for a known offline link before watching the overview", 
   await t.read(u, 1);
   assert.equal(t.store.watched(overview("ws/a")), true);
   sameTopics(t.started().filter((s) => s.topic === "link"), [a]);
+});
+
+test("an outline, its search and the chat resolve external messages in each agent's own threads", async () => {
+  const t = setup();
+  const u = ui();
+  const st = "ws/a";
+  const now = t.host.nowMs();
+  const agents = ["a", "b"].map((key) => fullSession(key, { connect: "ember" }));
+  const home = thread(7, ["a", "b"], now);
+  const source = (id: number, key: string, name: string) => ({ ...slackThread(id), channelName: name, sessions: [member(id, key, "ember")] });
+  const a = source(8, "a", "alpha");
+  const b = source(9, "b", "beta");
+  const other = { ...source(10, "a", "other"), threadTs: "2.0" };
+  t.subscribe(1, chatTopic(st, 7));
+  t.set(sessions(st), agents);
+  t.set(threads(st), [home, a, b, other]);
+  t.set(sessionOf(st, "a"), { session: agents[0], threads: [a, other], turns: [] });
+  t.set(sessionOf(st, "b"), { session: agents[1], threads: [b], turns: [] });
+  t.set(pageOf(st, 7), { first: 1, last: 1, entries: [{ ...entry(1, "start"), at: 1000 }], thread: null });
+  const heard = (to: string, at: number) => ({ kind: "user", at: "1970-01-01T00:00:02Z", text: `<message via="slack" thread="${to}" from="Lin (U9)" ts="${at}.0">needle ${at}</message>` });
+  t.data.putItems("transcript", st, "a", [[0, heard("C1/1.0", 2)], [1, heard("C1/2.0", 4)], [2, heard("C1/1.0", 5)]]);
+  t.data.putItems("transcript", st, "b", [[0, heard("C1/1.0", 3)]]);
+  await t.read(u, 1);
+  const names = (rows: J[]) => rows.map((r) => r.place.name);
+  const expected = ["#alpha", "#beta", "#other", "#alpha"];
+  assert.deepEqual(names([...u.value.elsewhere, ...u.value.messages.flatMap((m: J) => m.elsewhere ?? [])]), expected);
+  const found = (word: string) => t.views.outlineFound(st, 7, { words: [word], found: [], held: 1, of: 1, whole: true }).days.flatMap((d: J) => d.items);
+  assert.deepEqual(found("absent"), []);
+  const hits = found("needle");
+  assert.deepEqual(names(hits), expected);
+  const rows = () => t.views.outlineRows(st, 7, [], hits.map((r: J) => r.key)).rows;
+  const before = rows();
+  assert.deepEqual(names(before), expected);
+  assert.deepEqual(rows(), before);
+  t.set(threads(st), [home, { ...a, channelName: "renamed" }, b, other]);
+  assert.deepEqual(names(rows()), ["#renamed", "#beta", "#other", "#renamed"]);
+  assert.deepEqual(names(before), expected);
 });

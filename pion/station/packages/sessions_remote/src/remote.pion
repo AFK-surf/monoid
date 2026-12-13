@@ -1309,6 +1309,21 @@ fn arg_at(args : Array[base_codec::Json], i : Int) -> base_codec::Json {
   if i < args.length() { args[i] } else { base_codec::json_null() }
 }
 
+fn method_requires_root(method : String) -> Bool {
+  method == "handle" ||
+  method == "tool" ||
+  method == "changed" ||
+  method == "recordUse" ||
+  method == "closeSession" ||
+  method == "writeSession" ||
+  method == "movePrepared" ||
+  method == "expire" ||
+  method == "budget" ||
+  method == "sweep" ||
+  method == "relieve" ||
+  method == "revoke"
+}
+
 /// What Node asks of `#remote` (`remote.mbt:241-310`).
 pub fn RemoteCtx::remote_called_k(
   self : RemoteCtx,
@@ -1322,6 +1337,10 @@ pub fn RemoteCtx::remote_called_k(
       self.load_used_k(fk)
     })
     k(effect::Exit::Succeeded(base_codec::json_null()))
+    return
+  }
+  if self.state.root == "" && method_requires_root(method) {
+    k(effect::Exit::Failed(refusal("remote root is not initialized")))
     return
   }
   if method == "attached" {

@@ -1698,19 +1698,15 @@ fn vault_all_node(b : view::View, core : settings::Core, ws : () -> String, view
   let all = vault_all_of(core, ws, view)
   b.box(fn(col) {
     vault_find_node(col)
-    // (what is looked for another list, by what is typed: switched there at once, as the page's blocks are keyed by it,
-    // vault_all_keys)
-    col.switch_by(vault_found_by, fn(found, _) {
-      // (each secret by its vault and id: one added or taken out comes and goes where it is)
-      found.show(fn() { all.rows.get().length() > 0 }, fn(s) {
-        sf::group_node(s, fn(g) {
-          g.each(fn() { all.rows.get() }, fn(r) { r.0 }, fn(row, r) { vault_row_node(row, core, ws, fn() { r.get().1 }) }, loc="src/sfpages/vault.pion@stillfail")
-        }, loc="src/sfpages/vault.pion@stillfail")
+    // (each secret by its vault and id: kept in a stable container so typing reuses surviving rows with no leave lag)
+    col.show(at_once=true, fn() { all.rows.get().length() > 0 }, fn(s) {
+      sf::group_node(s, fn(g) {
+        g.each(fn() { all.rows.get() }, fn(r) { r.0 }, at_once=true, fn(row, r) { vault_row_node(row, core, ws, fn() { r.get().1 }) }, loc="src/sfpages/vault.pion@stillfail")
       }, loc="src/sfpages/vault.pion@stillfail")
-      // the accounts, folded under a row naming them (open where what is looked for is among them)
-      found.show(fn() { all.accounts.get().length() > 0 }, fn(s) { vault_accounts_node(s, core, all) }, loc="src/sfpages/vault.pion@stillfail")
-      found.pick(fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, ws, what) }, loc="src/sfpages/vault.pion@stillfail")
     }, loc="src/sfpages/vault.pion@stillfail")
+    // the accounts, folded under a row naming them (open where what is looked for is among them)
+    col.show(at_once=true, fn() { all.accounts.get().length() > 0 }, fn(s) { vault_accounts_node(s, core, all) }, loc="src/sfpages/vault.pion@stillfail")
+    col.pick(at_once=true, fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, ws, what) }, loc="src/sfpages/vault.pion@stillfail")
   }, loc="src/sfpages/vault.pion@stillfail")
   |> ignore
 }
@@ -1832,8 +1828,8 @@ fn vault_accounts_node(s : view::View, core : settings::Core, all : VaultAll) ->
         vault_accounts_open.set(!signals::untracked(open))
       }
     }, note=fn() { if open() { "" } else { collections::arr_map(all.accounts.get(), fn(a) { a.1 }).join("、") } }, folds=open, lead=.LeadMade(fn(l) { l.width(.Is(Some(vt_no_mark_w)), loc="src/sfpages/vault.pion@stillfail") |> ignore }), loc="src/sfpages/vault.pion@stillfail")
-    g.show(open, fn(o) {
-      o.each(fn() { all.accounts.get() }, fn(a) { a.0 }, fn(row, a) {
+    g.show(open, at_once=true, fn(o) {
+      o.each(fn() { all.accounts.get() }, fn(a) { a.0 }, at_once=true, fn(row, a) {
         let av = fn() { a.get() }
         sf::link_row_node(row, fn() { av().1 }, fn() { (core.push)(signals::untracked(av).5) }, note=fn() { av().2 }, trouble=fn() { av().3 }, lead=.LeadMade(fn(l) { l.pick(fn() { av().4 }, fn(m, group) { vt_group_mark_node(m, group) }, loc="src/sfpages/vault.pion@stillfail") }), loc="src/sfpages/vault.pion@stillfail")
       }, loc="src/sfpages/vault.pion@stillfail")

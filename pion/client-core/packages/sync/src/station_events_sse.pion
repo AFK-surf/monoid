@@ -1297,7 +1297,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
               self.finish_overview_read(overview_with_edits(base, read.edits))
               self.overview_unread = true
             } else {
-              match overview_with_profile_edits(base, read.edits, read.profile_edits) {
+              match overview_with_profile_edits(base, read.edits, read.profile_edits.items) {
                 Some(merged) => self.finish_overview_read(merged)
                 None => {
                   self.finish_overview_read(overview_with_edits(base, read.edits))
@@ -1334,7 +1334,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
               self.finish_overview_read(overview_with_edits(base, read.edits), overview_tag=next_tag)
               self.overview_unread = true
             } else {
-              match overview_with_profile_edits(base, read.edits, read.profile_edits) {
+              match overview_with_profile_edits(base, read.edits, read.profile_edits.items) {
                 Some(merged) => self.finish_overview_read(merged, overview_tag=next_tag, applied=Some(read.seq), clean=clean)
                 None => {
                   self.finish_overview_read(overview_with_edits(base, read.edits), overview_tag=next_tag)

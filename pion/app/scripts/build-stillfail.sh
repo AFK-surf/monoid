@@ -246,6 +246,13 @@ case "$PLATFORM" in
       --target wasm32 \
       "$APP_DIR/packages/stillfail_web" \
       -o "$OUT/stillfail_web.wasm"
+    if [ "${STILLFAIL_NO_CORE_WASM:-0}" != "1" ]; then
+      "$PIONC_BIN" build $BUILD_MODE \
+        --target wasm32 \
+        "$REPO_ROOT/pion/client-core/packages/core_runtime" \
+        -o "$OUT/core.wasm"
+      chmod u+w "$OUT/core.wasm"
+    fi
     if [ -z "${INVAR_WEB_DIR:-}" ]; then
       INVAR_REV="$(awk '/^name = "host_web"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
       INVAR_WEB_DIR="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$INVAR_REV/web"
@@ -260,6 +267,28 @@ case "$PLATFORM" in
       fi
       chmod u+w "$2"
     }
+    if [ "${STILLFAIL_NO_CORE_WASM:-0}" != "1" ]; then
+      CORE_WASM_RT="${PION_WASM_RT:-}"
+      if [ -z "$CORE_WASM_RT" ]; then
+        PIONC_REAL="$(readlink -f "$PIONC_BIN" 2>/dev/null || printf '%s\n' "$PIONC_BIN")"
+        PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_REAL")" && pwd)"
+        for cand in \
+          "$PIONC_DIR/../share/pion/pion_wasm_rt.mjs" \
+          "$PIONC_DIR/pion_wasm_rt.mjs" \
+          "$PIONC_DIR/../runtime/pion_wasm_rt.mjs"
+        do
+          if [ -f "$cand" ]; then
+            CORE_WASM_RT="$cand"
+            break
+          fi
+        done
+      fi
+      if [ -z "$CORE_WASM_RT" ] || [ ! -f "$CORE_WASM_RT" ]; then
+        echo "build-stillfail.sh: pion_wasm_rt.mjs not found beside $PIONC_BIN (set PION_WASM_RT or STILLFAIL_NO_CORE_WASM=1)" >&2
+        exit 1
+      fi
+      put_js "$CORE_WASM_RT" "$OUT/pion_wasm_rt.mjs"
+    fi
     for f in host.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
       if [ ! -f "$INVAR_WEB_DIR/$f" ]; then
         echo "build-stillfail.sh: $INVAR_WEB_DIR/$f not found (set INVAR_WEB_DIR to the pinned invar checkout's web/)" >&2
@@ -330,7 +359,9 @@ case "$PLATFORM" in
     cp -f "$APP_DIR/web/index.html" "$OUT/index.html"
     JS_HOW="as is"
     [ -z "$ESBUILD_BIN" ] || JS_HOW="minified"
-    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ghostty-vt.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
+    CORE_WASM_MSG=""
+    [ "${STILLFAIL_NO_CORE_WASM:-0}" = "1" ] || CORE_WASM_MSG="core.wasm + pion_wasm_rt.mjs + "
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ${CORE_WASM_MSG}ghostty-vt.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
     ;;
 
   *)

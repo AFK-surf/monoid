@@ -306,7 +306,7 @@ fn Copies::on_level_error(
   }
   let (reason, answers) = probe_peer(was_error is Some(_) && was_reason == "offline")
   let now_after = now_ms()
-  if reason != "old" && was_error is None { log_err("copies: a place not brought level (" + ws + ", " + peer + "): " + f.why) }
+  if reason != "old" && !not_lan && was_error is None { log_err("copies: a place not brought level (" + ws + ", " + peer + "): " + f.why) }
   if (was_error is None || reason != was_reason) && !not_lan {
     if !self.handle.history.record(ws, now_after, "sync", "station", peer, peer_name, false, (0, 0, 0, 0L), reason, Some(f.why)) { log_err("copies: backup history not saved") }
   }

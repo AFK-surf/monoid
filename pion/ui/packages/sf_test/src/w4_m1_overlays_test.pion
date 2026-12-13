@@ -33,6 +33,7 @@ fn w4_item(label : String, disabled? : Bool, heading? : Bool, select? : () -> Un
   sf::MenuItem::{
     label: label,
     icon: "",
+    mark: Option::None,
     danger: false,
     disabled: disabled,
     chosen: Option::None,

@@ -862,7 +862,10 @@ export class Local {
   vaultDecided(request: string, outcome: VaultOutcome): void {
     if (this.decidedVault(request)) return;
     this.#vaultDecided.push({ request, outcome });
-    if (this.#vaultDecided.length > 64) this.#vaultDecided.shift();
+    if (this.#vaultDecided.length > 64) {
+      const evicted = this.#vaultDecided.shift();
+      if (evicted !== undefined) this.#changed({ kind: "vault", request: evicted.request });
+    }
     this.#changed({ kind: "vault", request });
   }
 

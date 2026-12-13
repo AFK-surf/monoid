@@ -1803,7 +1803,7 @@ pub fn openers_opened_ordered(
   let od_sql = if has_ids {
     readops_core::OPENED_OF_SQL
   } else {
-    base_opened + " WHERE o.parent_station = '' ORDER BY o.created_at, o.rowid"
+    base_opened + " WHERE o.parent_station = '' AND (o.child_station <> '' OR c.key IS NOT NULL) ORDER BY o.created_at, o.rowid"
   }
   match db.all(od_sql, list) {
     Ok(rows) => {
@@ -1935,7 +1935,11 @@ pub fn chat_shares_ordered(
         Some(js_json::JValue::Num(u)) => u
         _ => readops_core::num(readops_core::field(r, "at"))
       }
-      if now - used < 6.0 * 3600000.0 {
+      let idle_ms = match readops_core::jget(Some(t), "idleMs") {
+        Some(js_json::JValue::Num(v)) if v >= 0.0 && js_json::is_safe_integer(v) => v
+        _ => 6.0 * 3600000.0
+      }
+      if idle_ms == 0.0 || now - used < idle_ms {
         live.push(base_codec::json_str(js_json::sanitize_str(ws)))
       }
     }

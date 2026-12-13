@@ -47,6 +47,7 @@ import { install as installScreens, screenViewAuthOf } from "./screens.ts";
 import { install as installTerminals, terminalViewAuthOf } from "./terminals.ts";
 import { install as installFarview, farviewViewAuthOf } from "./farview.ts";
 import { install as installScheduling } from "./scheduling.ts";
+import { install as installSessionDelete } from "./session-delete.ts";
 import { Composers, install as installComposer } from "./composer.ts";
 import { StationsSync } from "./station/sync.ts";
 import { SendTrace } from "./station/send-trace.ts";
@@ -61,7 +62,6 @@ import { ViewCalls } from "./views/calls.ts";
 import { Attend } from "./attend.ts";
 import { Attention } from "./attention.ts";
 import { Pills } from "./pill.ts";
-import { AdminRelays } from "./sync/admin-relays.ts";
 import type { Choose } from "./choose.ts";
 import { installChoose } from "./choose-calls.ts";
 import { install as installShareIn } from "./share-in.ts";
@@ -501,7 +501,6 @@ export class Core {
       store.setShaped((path, error) => console.warn(`[shape] dropped ${path}: ${error}`));
       store.setHeld((topic, forUi) => {
         if (topic.topic === "draft") return inner.composers.readDraft(String(topic.station), String(topic.chat));
-        if (topic.topic === "admin" && inner.cloudSync.adminDenial(String(topic.account))) return undefined;
         return forUi ? inner.data.held(topic) : inner.data.shared(topic);
       }, (topic) => inner.data.release(topic));
       inner.data.onChange((topic) => {
@@ -535,6 +534,7 @@ export class Core {
       installTerminals();
       installFarview();
       installScheduling();
+      installSessionDelete();
       inner.composers = new Composers(inner);
       installComposer();
       inner.views = new Views(envOf(inner));
@@ -859,10 +859,6 @@ export class Core {
       inner.router.owners.push(fontFiles);
       handlers.fonts = (_i, call) => fontFiles.run((call as Extract<Call, { kind: "fonts" }>).call);
       hooks.device = (_inner, facts) => inner.changelog.device(facts);
-      const adminRelays = new AdminRelays(inner);
-      inner.router.owners.push(adminRelays);
-      inner.cloudSync.onRelayLoad = (sub) => adminRelays.told(sub);
-      inner.cloudSync.onAdminSubList = (sub, prefix) => adminRelays.told(sub, prefix);
       inner.router.owners.push(new Pills(inner.store, inner.runner, () => inner.host.nowMs(), (station) => inner.views.stationName(station)));
       // The stations every account reaches are linked, as the workspaces say (once a burst of changes settles).
       let reconciling = false;
@@ -1570,6 +1566,9 @@ export function callAuthTarget(
     case "scheduling":
       // (read-only: what the workspace's stations say of its policy, asked under its permissions)
       return { protectedWrite: false, workspace: ofAddress(call.call.stations[0]!) };
+    case "sessionDelete":
+      // (the preview reads; deleting with them writes on each station of the chat's workspace)
+      return { protectedWrite: call.call.kind === "cascade", workspace: ofAddress(call.call.station) };
     case "farview": {
       if (call.call.kind === "view") {
         return { protectedWrite: false, workspace: ofAddress(call.call.station) };

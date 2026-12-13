@@ -53,11 +53,18 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", 
 WORKFLOW_PATH = os.path.join(REPO_ROOT, ".github", "workflows", "pion-ui.yml")
 
 
-def load_workflow_push_paths() -> list[str]:
+def load_workflow_paths(event: str = "push") -> list[str]:
     workflow_paths: list[str] = []
     in_paths = False
     with open(WORKFLOW_PATH, encoding="utf-8") as fh:
         for line in fh:
+            if line.rstrip() == f"  {event}:":
+                break
+        else:
+            raise AssertionError(f"missing {event} trigger")
+        for line in fh:
+            if line.startswith("  ") and not line.startswith("    ") and line.strip() and not line.strip().startswith("#"):
+                break
             if line.strip() == "paths:":
                 in_paths = True
                 continue
@@ -210,7 +217,7 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertFalse(res["client_core_contract"])
 
     def test_contract_only_paths(self) -> None:
-        patterns = load_workflow_push_paths()
+        patterns = load_workflow_paths()
         for p in (
             "cloud/src/auth.ts",
             "cloud/src/login.ts",
@@ -243,7 +250,7 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertFalse(oldest_res["ui_suites"])
 
     def test_direct_and_transitive_core_ts_and_i18n_inputs_run_client_core_test_and_contract(self) -> None:
-        patterns = load_workflow_push_paths()
+        patterns = load_workflow_paths()
         core_ts_inputs = (
             "client/core-ts/src/math-font.ts",
             "client/core-ts/src/mermaid-widths.ts",
@@ -260,7 +267,7 @@ class PlanPionUiTest(unittest.TestCase):
             # (and the contract job: its stateful parity runs the TypeScript core whole beside the Pion core)
             expected = {k: (k in ("client_core_test", "client_core_contract")) for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
-        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/test/views-rig.ts", "station/test/fixtures/vault-vectors.json", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "rules/js/rules.js"):
+        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/test/views-rig.ts", "station/test/fixtures/vault-vectors.json", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "client/core-ts/src/rules-frozen.js"):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             self.assertTrue(plan_paths([p])["client_core_contract"], msg=p)
 
@@ -301,7 +308,7 @@ class PlanPionUiTest(unittest.TestCase):
 
     def test_shell_contract_inputs_run_ui_check(self) -> None:
         """net_ops.pion, bridge.ts and the Rust shell's sources run pion-ui-check's shell-contract-parity gate."""
-        patterns = load_workflow_push_paths()
+        patterns = load_workflow_paths()
         for p in ("client/shell/src/net.rs", "client/shell/src/iroh_ops.rs", "client/core-ts/src/hosts/bridge.ts", "pion/base/packages/shell/src/net_ops.pion"):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             self.assertTrue(plan_paths([p])["ui_check"], msg=p)
@@ -391,10 +398,26 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertTrue(res["client_core_test"])
         self.assertTrue(res["client_core_contract"])
 
+    def test_shared_client_helpers(self) -> None:
+        for event in ("push", "pull_request"):
+            paths = load_workflow_paths(event)
+            for name in ("base64", "calendar", "format", "json", "whitespace"):
+                path = f"client/{name}.ts"
+                with self.subTest(event=event, path=path):
+                    self.assertIn(path, paths)
+                    self.assertTrue(workflow_triggers_for(path, paths))
+                with self.subTest(event=event, path=path):
+                    self.assertEqual(plan_paths([path], main=event == "push"), {
+                        k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS
+                    })
+            for path in ("client/format.tsx", "client/x/json.ts", "client/other.ts"):
+                self.assertFalse(workflow_triggers_for(path, paths), path)
+                self.assertEqual(plan_paths([path], main=event == "push"), {k: False for k in ALL_KEYS}, path)
+
     def test_every_workflow_push_path_is_covered(self) -> None:
         """Every path in `.github/workflows/pion-ui.yml` `on.push.paths` must enable at least one job."""
         self.assertTrue(os.path.isfile(WORKFLOW_PATH), f"missing {WORKFLOW_PATH}")
-        workflow_paths = load_workflow_push_paths()
+        workflow_paths = load_workflow_paths()
         self.assertGreaterEqual(len(workflow_paths), 18, f"parsed too few paths: {workflow_paths}")
         for pat in workflow_paths:
             sample = pat.replace("/**", "/sample.pion")
@@ -540,7 +563,7 @@ def _code_of(block: str) -> str:
     return "\n".join(out)
 
 
-PATH_TOKEN = re.compile(r"(?<![\w./-])((?:\.github|scripts|pion|client|cloud|station|bin|shared|rules|web)/[\w./@-]*[\w@-]|\.node-version)")
+PATH_TOKEN = re.compile(r"(?<![\w./-])((?:\.github|scripts|pion|client|cloud|station|bin|shared|web)/[\w./@-]*[\w@-]|\.node-version)")
 
 
 def _toml(d: str):

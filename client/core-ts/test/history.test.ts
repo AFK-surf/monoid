@@ -251,6 +251,16 @@ test("another_chats_letter_given_from_a_slack_thread_is_not_kept_as_said_in_slac
   assert.equal(person.said.length, 1, "a person's words are theirs whatever they begin with");
 });
 
+test("a_telegram_persons_message_is_said_with_their_name_when_given_and_the_agents_post_to_its_chat_is_said_out", () => {
+  // station telegram/surface.ts `userName`: the person named as Telegram calls them; their ts is the message's id in its
+  // chat, no time (station instructions.ts `timeAttr`).
+  const at = "2026-12-08T08:39:41.306Z";
+  const heard = readItem(0, { kind: "user", at, text: '<message via="telegram" connect="mybot" thread="tg_987654321/tg_987654321" from="Alice（猫）｜🕊️ (987654321)" ts="3">\nhello\n</message>' }) as J;
+  assert.deepEqual(heard.said.map((s: J) => [s.out, s.user, s.who, s.to, s.text, s.at]), [[false, "987654321", "Alice（猫）｜🕊️", "tg_987654321/tg_987654321", "hello", Date.parse(at)]]);
+  const post = readItem(1, { kind: "tool_call", at, tool: "mcp__stillfail__chat_post", callId: "c1", text: JSON.stringify({ to: "tg_987654321/tg_987654321", text: "hi", kind: "all_done" }) }) as J;
+  assert.deepEqual(post.said.map((s: J) => [s.out, s.to, s.text]), [[true, "tg_987654321/tg_987654321", "hi"]]);
+});
+
 test("an_agents_letter_reads_as_markdown_a_persons_words_as_they_wrote_them", () => {
   // station instructions.ts: another agent's message is marked `bot`; a person's name may say "bot" and is not one.
   const [said] = parsePrompt('<message via="web" thread="CHAT/1.0" from="Claude Code" bot ts="1.1">\n**根子**：`moves_in`\n</message>\n<message via="web" thread="CHAT/1.0" from="a bot fan (b@x)" ts="1.2">\n**hi**\n</message>');
@@ -1411,4 +1421,31 @@ test("activity_says_when_its_step_began_and_when_the_turn_last_moved_on", () => 
   const none = activity({ timeline: [] }).now;
   assert.equal(none.since, undefined);
   assert.equal(none.lastProgressAt, undefined);
+});
+
+test("one history page keeps the first thread, its session and each message's own link", () => {
+  const threads = [
+    { channel: "C1", threadTs: "1.0", surface: "slack:T1", channelName: "one", sessions: [{ session: "a" }, { session: "b" }] },
+    { channel: "C1", threadTs: "1.0", surface: "group:g", channelName: "duplicate" },
+    { channel: "C1", threadTs: "2.0", surface: "group:g", channelName: "two" },
+    { channel: "oc_room", threadTs: "om_a", surface: "feishu:f", channelName: "room" },
+    { channel: "wxid_a", threadTs: "wxid_a", surface: "weixin:w", channelName: "friend" },
+    { channel: "CHAT", threadTs: "3.0", title: "own" },
+    { channel: "TASK", threadTs: "4.0", surface: "comma:t", links: { web: "https://example.com/task" } },
+    { channel: "D1", threadTs: "5.0", surface: "slack:T1" },
+  ];
+  const addresses = ["C1/1.0", "D1/5.0", "C1/2.0", "C1/1.0", "oc_room/om_a", "wxid_a/wxid_a", "CHAT/3.0", "TASK/4.0", "C1/bad", "C2/9.0"];
+  const text = addresses.map((to, i) => `<message via="slack" thread="${to}" from="Lin (U3)" ts="7.${i}">note</message>`).join("\n");
+  const live = { timeline: [{ kind: "user", text }] };
+  const context = cx(threads, [], []);
+  const first = presentHistory(live, context);
+  const original = JSON.stringify(first);
+  const messages = first.items[0].body.content.messages;
+  assert.deepEqual(messages.map((m: J) => m.place), addresses.map((to, i) => format.place(threads, to, 480, context.workspaces, `7.${i}`)));
+  assert.deepEqual([messages[0].place.name, messages[0].place.session, messages[2].place.name, messages[2].place.session], ["Acme#one", "a", "two", null]);
+  assert.equal(messages[3].place.app, "slack://channel?team=T1&id=C1&message=7.3&thread_ts=1.0");
+  assert.equal(presentHistory(live, context).items[0], first.items[0]);
+  const changed = cx([{ ...threads[0], channelName: "new" }, ...threads.slice(1)], [], []);
+  assert.equal(presentHistory(live, changed).items[0].body.content.messages[0].place.name, "Acme#new");
+  assert.equal(JSON.stringify(first), original);
 });

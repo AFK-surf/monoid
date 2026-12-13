@@ -159,6 +159,8 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/station_parts_project.pion": 5,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
   "packages/store/src/station_link_previews.pion": 1,
+  // (store `put_profile_pace`: deletes legacy non-overview `memory\nprofilePace` row and calls `station_brief_cache_preserved`)
+  "packages/store/src/profile_pace.pion": 1,
   // (an `overview` or `overview-patch` written: `OverviewChanged` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/station_events_sse.pion": 1,
   // (what that write says)

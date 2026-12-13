@@ -78,6 +78,8 @@ pub(crate) struct InputLine {
 #[derive(Default)]
 struct InputQueue {
     waiting: std::collections::VecDeque<Value>,
+    // A writer can outlive a tap. Never coalesce moves across calls.
+    last_call: Option<u64>,
     /// A task writes what waits.
     draining: bool,
 }
@@ -201,19 +203,20 @@ impl InputLine {
         InputLine { halves: Arc::downgrade(halves), queue: Mutex::default() }
     }
 
-    pub(crate) fn halves_alive(&self) -> bool {
-        self.halves.strong_count() > 0
-    }
-
-    pub(crate) fn is_of(&self, halves: &Arc<Halves>) -> bool {
-        std::ptr::eq(self.halves.as_ptr(), Arc::as_ptr(halves))
-    }
-
     /// `input` (checked) to be sent after what waits; a task started to send it where none sends.
-    pub(crate) fn send(self: &Arc<Self>, input: Value, runtime: &tokio::runtime::Handle) {
+    pub(crate) fn send(
+        self: &Arc<Self>,
+        call: u64,
+        input: Value,
+        runtime: &tokio::runtime::Handle,
+    ) {
         {
             let mut q = self.queue.lock().unwrap();
-            if q.waiting.back_mut().is_some_and(|last| merged(last, &input)) {
+            if q.last_call.replace(call) == Some(call)
+                && q.waiting
+                    .back_mut()
+                    .is_some_and(|last| merged(last, &input))
+            {
                 tally("tap.inputs.merged");
             } else {
                 q.waiting.push_back(input);
@@ -480,9 +483,12 @@ impl Inner {
         inline
     }
 
-    fn istream_done(&self, id: u64, halves: &Halves) {
+    fn istream_done(&self, id: u64, halves: &Arc<Halves>) {
+        // Serialize the two completion checks so concurrent read and finish
+        // cannot both miss the other half's store.
+        let mut handles = self.handles.lock().unwrap();
         if halves.ended.load(Ordering::Relaxed) && halves.finished.load(Ordering::Relaxed) {
-            self.drop_handle(id);
+            handles.remove_stream(id, halves);
         }
     }
 
@@ -501,15 +507,15 @@ impl Inner {
                 Ok(())
             }
             Err(e) => {
-                self.reset_stream(id).await;
+                self.reset_stream(id, &halves).await;
                 Err(e)
             }
         }
     }
 
     /// A stream ended at once both ways, and let go (`istream.reset`'s).
-    async fn reset_stream(&self, id: u64) {
-        if let Some(Handle::IStream(halves)) = self.drop_handle(id) {
+    async fn reset_stream(&self, id: u64, halves: &Arc<Halves>) {
+        if self.handles.lock().unwrap().remove_stream(id, halves) {
             halves.reset.send_replace(Some(0));
             if let Some(send) = halves.send.lock().await.as_mut() {
                 let _ = send.reset(0u32.into());
@@ -814,7 +820,10 @@ impl Inner {
             "istream.tap" => {
                 // A remote screen's view (`call` the app's): its frames read here from now on, beginning with `bytes`
                 // (what the core read past the stream's reply); false where nothing says to the app from here.
-                let Handle::IStream(halves) = self.handle(id_of(a)?)? else { return Err("not a stream".into()) };
+                let id = id_of(a)?;
+                let Handle::IStream(halves) = self.handle(id)? else {
+                    return Err("not a stream".into());
+                };
                 let call = a.get("call").and_then(Value::as_u64).ok_or("no call")?;
                 if self.say.lock().unwrap().is_none() {
                     return Ok(Answer::json(json!({ "tapped": false })));
@@ -823,7 +832,7 @@ impl Inner {
                 let cursor = a.get("cursor").and_then(Value::as_bool) == Some(true);
                 let mut tap = ScreenTap::new(call, cursor);
                 tap.take(&bytes.unwrap_or_default(), &**self);
-                *halves.tap.lock().unwrap() = Some(tap);
+                self.install_tap(id, &halves, tap);
                 tally("tap.views");
                 Ok(Answer::json(json!({ "tapped": true, "cursor": cursor })))
             }
@@ -1037,7 +1046,7 @@ impl Inner {
                 };
                 let code = stopped.await;
                 if !halves.has_recv && halves.finished.load(Ordering::Relaxed) {
-                    self.drop_handle(id);
+                    self.handles.lock().unwrap().remove_stream(id, &halves);
                 }
                 let code = code.map_err(err)?;
                 Ok(Answer::json(json!({ "code": code.map(|c| c.into_inner()) })))
@@ -1226,7 +1235,7 @@ impl Inner {
                         };
                         match outcome {
                             FindOutcome::ConnClosed => {
-                                inner.reset_stream(id).await;
+                                inner.reset_stream(id, &halves).await;
                             }
                             // Let go by whoever reset it: its halves stopped here too, with its code. Node, which takes a
                             // connection's streams in order, is told to pass over one it never had, or, where it may
@@ -1254,10 +1263,10 @@ impl Inner {
                             FindOutcome::Done(Found::Carry(read, write)) => inner.pipe(id, halves, read, write).await,
                             FindOutcome::Done(Found::IndexLost) => {
                                 conn.close(0u32.into(), b"stream index lost");
-                                inner.reset_stream(id).await;
+                                inner.reset_stream(id, &halves).await;
                             }
                             FindOutcome::Done(Found::NotGiven(e)) => {
-                                inner.reset_stream(id).await;
+                                inner.reset_stream(id, &halves).await;
                                 crate::log::info(&format!("mesh: a stream not given: {e}"));
                                 tokio::select! {
                                     biased;
@@ -1333,7 +1342,14 @@ mod tests {
     extern "C" fn no_answers(_: *mut std::ffi::c_void, _: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: u8) {}
 
     /// A tapped view on a real iroh connection on this machine, its station's end (what the frames come on).
-    fn tapped(shell: &crate::Shell, call: u64) -> (Arc<Halves>, iroh::endpoint::RecvStream, Vec<Endpoint>) {
+    fn tapped(
+        shell: &crate::Shell,
+        call: u64,
+    ) -> (
+        Arc<Halves>,
+        iroh::endpoint::RecvStream,
+        (Vec<Endpoint>, Connection),
+    ) {
         shell.runtime.block_on(async {
             let alpn = b"stillfail/test".to_vec();
             let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
@@ -1366,8 +1382,7 @@ mod tests {
                 ack_ready: tokio::sync::watch::channel(false).0,
             });
             shell.inner.handles.lock().unwrap().insert(900 + call, crate::Handle::IStream(halves.clone()));
-            std::mem::forget(station);
-            (halves, srecv, vec![a, b])
+            (halves, srecv, (vec![a, b], station))
         })
     }
 
@@ -1385,6 +1400,218 @@ mod tests {
             }
             got
         })
+    }
+
+    #[test]
+    fn retapping_keeps_input_order_and_reusing_a_call_never_redirects_a_writer() {
+        let dir =
+            std::env::temp_dir().join(format!("stillfail-shell-retap-{}", std::process::id()));
+        let shell = crate::Shell::start(dir, no_answers, std::ptr::null_mut()).unwrap();
+        let (first, mut first_recv, _a) = tapped(&shell, 3);
+        let (second, mut second_recv, _b) = tapped(&shell, 4);
+        let tap = |id, call| {
+            shell
+                .runtime
+                .block_on(
+                    shell
+                        .inner
+                        .run("istream.tap", json!({"id":id,"call":call}), None),
+                )
+                .unwrap()
+                .json
+        };
+        let input =
+            |call, bytes: &[u8]| assert_eq!(crate::ffi::screen_input(&shell, call, bytes), 1);
+        let line = |call| shell.inner.handles.lock().unwrap().existing_input(call);
+        assert_eq!(tap(903, 5), json!({"tapped":false}));
+        assert_eq!(crate::ffi::screen_ack(&shell, 5, 1., 0), 0);
+        assert_eq!(crate::ffi::screen_input(&shell, 3, b"{}"), 0);
+        assert!(line(3).is_none());
+        extern "C" fn say(
+            _: *mut std::ffi::c_void,
+            _: *const u8,
+            _: usize,
+            _: *const u8,
+            _: usize,
+        ) {
+        }
+        *shell.inner.say.lock().unwrap() = Some((say, crate::Ctx(std::ptr::null_mut())));
+        let held = shell.runtime.block_on(first.send.lock());
+        let down = br#"{"t":"key","kind":"down","key":"a"}"#;
+        let up = br#"{"t":"key","kind":"up","key":"a"}"#;
+        let move_a = br#"{"t":"pointer","kind":"move","x":0.25,"y":0}"#;
+        let move_b = br#"{"t":"pointer","kind":"move","x":0.5,"y":0}"#;
+        input(3, down);
+        let old = line(3).unwrap();
+        assert_eq!(tap(903, 3), json!({"tapped":true,"cursor":false}));
+        assert!(Arc::ptr_eq(&old, &line(3).unwrap()));
+        input(3, move_a);
+        tap(903, 5);
+        assert!(line(3).is_none() && line(5).is_none());
+        input(5, move_b);
+        tap(903, 3);
+        input(3, up);
+        assert!(Arc::ptr_eq(&old, &line(3).unwrap()));
+        shell.inner.drop_handle(903);
+        tap(904, 3);
+        input(3, up);
+        assert!(!Arc::ptr_eq(&old, &line(3).unwrap()));
+        assert_eq!(
+            read_inputs(&shell, &mut second_recv, 1),
+            [r#"{"t":"key","kind":"up","key":"a","code":"","mods":0}"#]
+        );
+        drop(held);
+        assert_eq!(
+            read_inputs(&shell, &mut first_recv, 4),
+            [
+                r#"{"t":"key","kind":"down","key":"a","code":"","mods":0}"#,
+                r#"{"t":"pointer","kind":"move","x":0.25,"y":0,"buttons":0}"#,
+                r#"{"t":"pointer","kind":"move","x":0.5,"y":0,"buttons":0}"#,
+                r#"{"t":"key","kind":"up","key":"a","code":"","mods":0}"#,
+            ]
+        );
+        shell
+            .runtime
+            .block_on(
+                shell
+                    .inner
+                    .run("istream.reset", json!({"id":904,"code":13}), None),
+            )
+            .unwrap();
+        assert_eq!(*second.reset.borrow(), Some(13));
+        assert!(line(3).is_none());
+        assert_eq!(crate::ffi::screen_input(&shell, 3, down), 0);
+    }
+
+    #[test]
+    fn a_close_during_the_initial_callback_cannot_republish_or_remove_a_replacement() {
+        use std::sync::Barrier;
+
+        extern "C" fn pause(
+            ctx: *mut std::ffi::c_void,
+            _: *const u8,
+            _: usize,
+            _: *const u8,
+            _: usize,
+        ) {
+            // SAFETY: the scoped worker joins before this barrier is dropped.
+            let barrier = unsafe { &*ctx.cast::<Barrier>() };
+            barrier.wait();
+            barrier.wait();
+        }
+        let barrier = Barrier::new(2);
+        let dir =
+            std::env::temp_dir().join(format!("stillfail-shell-replace-{}", std::process::id()));
+        let shell = crate::Shell::start(dir, no_answers, std::ptr::null_mut()).unwrap();
+        let inner = &shell.inner;
+        let (old, _old_recv, _a) = tapped(&shell, 6);
+        let (new, _new_recv, _b) = tapped(&shell, 7);
+        *inner.say.lock().unwrap() = Some((
+            pause,
+            crate::Ctx(std::ptr::from_ref(&barrier).cast_mut().cast()),
+        ));
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let args = json!({"id":906,"call":8,"cursor":true});
+                shell
+                    .runtime
+                    .block_on(inner.run("istream.tap", args, Some(vec![7, 0, 0, 0, 0])))
+                    .unwrap()
+            });
+            barrier.wait();
+            inner.drop_handle(906);
+            let replacement = inner.drop_handle(907).unwrap();
+            inner.handles.lock().unwrap().insert(906, replacement);
+            barrier.wait();
+            assert_eq!(
+                worker.join().unwrap().json,
+                json!({"tapped":true,"cursor":true})
+            );
+        });
+        *inner.say.lock().unwrap() = None;
+        old.ended.store(true, Ordering::Relaxed);
+        old.finished.store(true, Ordering::Relaxed);
+        inner.istream_done(906, &old);
+        shell.runtime.block_on(inner.reset_stream(906, &old));
+        assert!(new.reset.borrow().is_none());
+        let table = inner.handles.lock().unwrap();
+        assert!(table.tapped(6).is_none() && table.tapped(8).is_none());
+        assert!(Arc::ptr_eq(&new, &table.tapped(7).unwrap()));
+        drop(table);
+        // An in-flight read still splits video on its own Arc. The core sees
+        // the pending cursor (if any) and the video header without its payload.
+        let check_read = |h: &Halves, call: u64, cursor: &[u8]| {
+            let mut guard = h.tap.lock().unwrap();
+            let tap = guard.as_mut().unwrap();
+            assert_eq!(tap.call, call);
+            let video = [2, 0, 0, 0, 10, 1, 0, 0, 0, 0, 0, 0, 0, 1, 42];
+            tap.take(&video, &**inner);
+            let mut header = video[..14].to_vec();
+            header[4] = 9;
+            assert_eq!(tap.out, [cursor, &header].concat());
+        };
+        check_read(&old, 8, &[7, 0, 0, 0, 0]);
+        assert_eq!(new.tap.lock().unwrap().as_ref().unwrap().call, 7);
+        shell
+            .runtime
+            .block_on(inner.run("stream.close", json!({"id":906}), None))
+            .unwrap();
+        inner.install_tap(906, &new, ScreenTap::new(9, false));
+        check_read(&new, 9, &[]);
+        let table = inner.handles.lock().unwrap();
+        assert!(table.tapped(7).is_none());
+        assert!(table.tapped(9).is_none());
+    }
+
+    #[test]
+    fn a_stream_registered_during_forget_is_refused_or_released_with_its_connection() {
+        let dir =
+            std::env::temp_dir().join(format!("stillfail-shell-forget-{}", std::process::id()));
+        let shell = crate::Shell::start(dir, no_answers, std::ptr::null_mut()).unwrap();
+        let inner = &shell.inner;
+        let (h, mut recv, (_endpoints, conn)) = tapped(&shell, 10);
+        // A tap with no datagram target still writes exactly the legacy ACK.
+        assert_eq!(crate::ffi::screen_ack(&shell, 10, 42.9, 0), 1);
+        let mut frame = [0u8; 13];
+        shell.runtime.block_on(recv.read_exact(&mut frame)).unwrap();
+        assert_eq!(
+            frame,
+            [
+                crate::screen_dgram::FRAME_ACK,
+                0,
+                0,
+                0,
+                8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                42
+            ]
+        );
+        inner.drop_handle(910);
+        inner.handles.lock().unwrap().insert(0, Handle::Conn(conn));
+        let barrier = std::sync::Barrier::new(2);
+        let kept = std::thread::scope(|scope| {
+            let insert = scope.spawn(|| {
+                barrier.wait();
+                inner.keep_stream_of(0, h.clone())
+            });
+            barrier.wait();
+            shell
+                .runtime
+                .block_on(inner.run("conn.close", json!({"id":0,"forget":true}), None))
+                .unwrap();
+            insert.join().unwrap()
+        });
+        assert_eq!(*h.reset.borrow(), kept.map(|_| 0));
+        assert!(inner.keep_stream_of(0, h).is_none());
+        let table = inner.handles.lock().unwrap();
+        assert!(table.tapped(10).is_none());
+        assert_eq!(table.len(), 0);
     }
 
     #[test]
@@ -1427,7 +1654,13 @@ mod tests {
         assert_eq!(read_inputs(&shell, &mut recv, want.len()), want);
         // a great many at once, from two threads in turn, as fast as they come: each thread's in its order, no move's
         // distance lost
-        let line = shell.inner.inputs.lock().unwrap().get(&7).unwrap().clone();
+        let line = shell
+            .inner
+            .handles
+            .lock()
+            .unwrap()
+            .existing_input(7)
+            .unwrap();
         std::thread::scope(|s| {
             for who in ["a", "b"] {
                 let send = &send;

@@ -555,6 +555,147 @@ pub fn as_shaped(name : String, value : base_codec::Json, tolerant : Bool = fals
   }
 }
 
+/// Does not allocate conformed JSON tree; equivalent to `cj_is_obj(as_shaped(name, value, tolerant=tolerant))`.
+/// Returns: 0 = Fits, 1 = Unknown (open word omitted by enclosing Opt/Vec/Map), 2 = Wrong.
+fn sh_check(v : base_codec::Json, ty : SchTy, tolerant : Bool) -> Int {
+  match ty {
+    SchTy::Opt(inner) => {
+      if v is base_codec::Json::Null { return 0 }
+      let r = sh_check(v, inner, tolerant)
+      if r == 1 || (r == 2 && tolerant) { 0 } else { r }
+    }
+    SchTy::Vec(inner) =>
+    match v {
+      base_codec::Json::Arr(xs) => {
+        for i in 0..<xs.length() {
+          if sh_check(xs[i], inner, tolerant) == 2 && !tolerant { return 2 }
+        }
+        0
+      }
+      _ => 2
+    }
+    SchTy::Tuple(ts) =>
+    match v {
+      base_codec::Json::Arr(xs) => {
+        if xs.length() != ts.length() { return 2 }
+        for i in 0..<ts.length() {
+          let r = sh_check(xs[i], ts[i], tolerant)
+          if r != 0 { return r }
+        }
+        0
+      }
+      _ => 2
+    }
+    SchTy::Map(inner) =>
+    match v {
+      base_codec::Json::Obj(fs) => {
+        for i in 0..<fs.length() {
+          if sh_check(fs[i].1, inner, tolerant) == 2 && !tolerant { return 2 }
+        }
+        0
+      }
+      _ => 2
+    }
+    SchTy::Prim(name) =>
+    match sh_walk_prim(v, name) {
+      Walked::Fits(_) => 0
+      _ => 2
+    }
+    SchTy::Named(name) => sh_check_named(v, name, tolerant)
+  }
+}
+
+fn sh_check_named(v : base_codec::Json, name : String, tolerant : Bool) -> Int {
+  match shape_of(name) {
+    None => 2
+    Some(Shape::Words(values, _, open)) =>
+    match v {
+      base_codec::Json::Str(s) => {
+        for i in 0..<values.length() {
+          if values[i] == s { return 0 }
+        }
+        if open { 1 } else { 2 }
+      }
+      _ => 2
+    }
+    Some(Shape::Tagged(tag, content, variants)) =>
+    match v {
+      base_codec::Json::Obj(_) => {
+        let word = match base_codec::json_get(v, tag) {
+          Some(base_codec::Json::Str(s)) => s
+          _ => return 2
+        }
+        let mut found : Option[SchTy] = None
+        for i in 0..<variants.length() {
+          if variants[i].0 == word { found = Some(variants[i].1) }
+        }
+        let vty = match found {
+          Some(t) => t
+          None => return 2
+        }
+        match base_codec::json_get(v, content) {
+          Some(inner) => sh_check(inner, vty, tolerant)
+          None => 2
+        }
+      }
+      _ => 2
+    }
+    Some(Shape::Struct(fields, all_default)) =>
+    match v {
+      base_codec::Json::Obj(fs) => sh_check_struct(fs, fields, all_default, tolerant)
+      _ => 2
+    }
+  }
+}
+
+fn sh_check_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Int {
+  let nf = fields.length()
+  let seen : Array[Bool] = Array::with_capacity(nf)
+  for _ in 0..<nf { seen.push(false) }
+  let mut guess = 0
+  let mut failed_code = 0
+  let mut failed_name = ""
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    if seen[j] { continue }
+    seen[j] = true
+    let r = sh_check(x, fields[j].ty, tolerant)
+    if r != 0 {
+      let fname = fields[j].name
+      if failed_code == 0 || fname < failed_name {
+        failed_code = r
+        failed_name = fname
+      }
+    }
+  }
+  if failed_code != 0 { return failed_code }
+  if !all_default {
+    for j in 0..<nf {
+      if !seen[j] && !fields[j].dflt && !(fields[j].ty is SchTy::Opt(_)) {
+        return 2
+      }
+    }
+  }
+  0
+}
+
+/// Whether `value` conforms to object shape `name` (exact same boolean as `cj_is_obj(as_shaped(name, value, tolerant))`,
+/// without allocating the conformed JSON tree).
+pub fn conforms_shape(name : String, value : base_codec::Json, tolerant : Bool = false) -> Bool {
+  match shape_of(name) {
+    Some(Shape::Struct(fields, all_default)) =>
+    match value {
+      base_codec::Json::Obj(fs) => sh_check_struct(fs, fields, all_default, tolerant) == 0
+      _ => false
+    }
+    Some(Shape::Tagged(_, _, _)) => sh_check_named(value, name, tolerant) == 0
+    _ => false
+  }
+}
+
 /// The type of field `field` of struct `name` (`present.ts` `fieldOf`).
 pub fn shape_field_of(name : String, field : String) -> Option[SchTy] {
   match shape_of(name) {

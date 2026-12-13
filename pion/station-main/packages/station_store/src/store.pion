@@ -567,6 +567,8 @@ fn delete_session_in_tx(
   delete_session_pins_in_tx(t, key_j)?
   delete_session_bindings_in_tx(t, key_j)?
   delete_tables_for_arg(t, sess_stmts, key_j)?
+  // Unbind surviving led children (never physically DELETE FROM opened_chats) so they become independent.
+  let _ = t.run("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1 AND led IS NOT 0", [key_j])?
   let deleted = match t.run("DELETE FROM sessions WHERE key = ?1", [key_j]) {
     Ok(n) => n > 0
     Err(e) => return Err(e)

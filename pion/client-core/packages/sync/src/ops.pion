@@ -238,6 +238,42 @@ fn p_has(params : base_codec::Json, name : String) -> Bool {
   }
 }
 
+/// The keys `targets` (`session.delete`'s plan: `[{station, keys}]`) gives `station`, in its order (`ops.ts`
+/// `ownSubchats`).
+fn own_subchats(targets : Option[base_codec::Json], station : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match targets {
+    Some(base_codec::Json::Arr(groups)) => {
+      for g in groups {
+        match (base_codec::json_get(g, "station"), base_codec::json_get(g, "keys")) {
+          (Some(base_codec::Json::Str(st)), Some(base_codec::Json::Arr(keys))) if st == station => {
+            let is_later_hop = match base_codec::json_get(g, "hop") {
+              Some(base_codec::Json::Num(n, _)) => n > 0.0
+              _ => false
+            }
+            if is_later_hop { continue }
+            for k in keys {
+              match k {
+                base_codec::Json::Str(s) if s != "" => out.push(k)
+                base_codec::Json::Obj(_) => {
+                  match base_codec::json_get(k, "key") {
+                    Some(base_codec::Json::Str(s)) if s != "" => out.push(k)
+                    _ => ()
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
 fn p_get(params : base_codec::Json, name : String) -> Option[base_codec::Json] {
   base_codec::json_get(params, name)
 }
@@ -478,6 +514,26 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
     })
   }
   if op == "session.delete" {
+    // (with `cascade`, `cc_calls_session_delete.pion` asks every station, the others first: what goes here is its own
+    // station's part alone, the chat with what `targets` says of that station's sub-chats)
+    if p_bool(params, "cascade") {
+      let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+      let key = match op_str(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+      let own = own_subchats(p_get(params, "targets"), station)
+      let body = if p_bool(params, "keptByPreview") {
+        base_codec::json_obj([("root", base_codec::json_str(key)), ("keepRoot", base_codec::json_bool(true)), ("subchats", base_codec::json_arr(own))])
+      } else {
+        base_codec::json_obj([("root", base_codec::json_str(key)), ("subchats", base_codec::json_arr(own))])
+      }
+      return OpResult::Ok(OpRequest::{
+        target: OpTarget::Station(station),
+        method: "POST",
+        path: "/sessions/delete",
+        body: Some(body),
+        fallback: None,
+        effect: OpEffect::Session(p_word(params, "key")),
+      })
+    }
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let key_enc = match p_at(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return OpResult::Ok(OpRequest::{
@@ -487,6 +543,19 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
       body: None,
       fallback: None,
       effect: OpEffect::Session(p_word(params, "key")),
+    })
+  }
+  // (what deleting it would take with it: `cc_calls_session_delete.pion` walks the stations from this first ask)
+  if op == "session.deletePreview" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let key = match op_str(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/sessions/subchats",
+      body: Some(base_codec::json_obj([("keys", base_codec::json_arr([base_codec::json_str(key)]))])),
+      fallback: None,
+      effect: OpEffect::None,
     })
   }
   if op == "session.settings" {
@@ -937,7 +1006,7 @@ pub fn ops_request(op : String, params : base_codec::Json) -> OpResult {
   op.starts_with("machineSessions.") || op.starts_with("profile.") || op.starts_with("skill.") || op.starts_with("login.") {
     return ops_preset_profile_request(op, params)
   }
-  if op.starts_with("connect.") || op.starts_with("feishu.") || op.starts_with("weixin.") || op.starts_with("comma.") || op.starts_with("group.") || op.starts_with("slack.") {
+  if op.starts_with("connect.") || op.starts_with("feishu.") || op.starts_with("weixin.") || op.starts_with("telegram.") || op.starts_with("comma.") || op.starts_with("group.") || op.starts_with("slack.") {
     return ops_connect_request(op, params)
   }
   if op.starts_with("software.") || op.starts_with("drive.") || op.starts_with("machineLogin.") ||

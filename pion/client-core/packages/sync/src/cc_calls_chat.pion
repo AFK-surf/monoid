@@ -104,6 +104,17 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   }
   let attachments = base_codec::json_get(params, "attachments")
   let quotes = base_codec::json_get(params, "quotes")
+  let has_attachments = match attachments {
+    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+    _ => false
+  }
+  let has_quotes = match quotes {
+    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+    _ => false
+  }
+  if !has_attachments && uploads.length() == 0 && !has_quotes && trim_ws_cm(text).length() == 0 {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "station.admin.emptyMessage"))))
+  }
   let client_opt = self.message_client(proto_str(params, "client"))
   // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`, whatever the page says)
   let cc_opt = self.cc_of_send(target_st, th)

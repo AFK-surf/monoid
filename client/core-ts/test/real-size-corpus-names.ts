@@ -19,12 +19,12 @@ export { threadAfter } from "../src/station/thread-after.ts";
 export { LAST_SEEN, chatPeekKey } from "../src/station/link.ts";
 export { topicKey } from "../src/protocol.ts";
 export { workloadWindow } from "../src/views/usage-workload.ts";
-export { ASKED, CAUSES, LONG, WINDOWS, WINDOW_STEP, held, topicOf } from "./real-size-asked.ts";
+export { ASKED, CAUSES, LONG, WINDOWS, WINDOW_GROUPS, WINDOW_STEP, held, topicOf } from "./real-size-asked.ts";
 export {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, CHAT_MESSAGES, JOB, JOB_LOG_LINES, LETTERS_COUNT, MOVES_ASKED, OUTLINED, PEOPLE, STATIONS, UP,
   changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, thingsHeld, liveStepped, messageAdded, more, othersPresetsOf,
   outlinedEdit, outlinedRevision, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
   chatArchived, chatRenamed, DRIVE, driveAdded, SEARCH, subchatSearchOf,
-  devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, netOf, resourcesOf,
+  devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, telegramMoved, netOf, resourcesOf,
   boardDraftsChanged, changelogReleased, othersPresetsChanged, presetRecordsChanged, presetsChanged,
 } from "./real-size.ts";

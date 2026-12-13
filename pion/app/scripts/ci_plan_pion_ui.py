@@ -94,6 +94,12 @@ APP_PLUGIN_PREFIXES = (
     "pion/plugin_sdk/packages/plugin_proto/",
 )
 
+# Modules shared by the TS core and its web callers, outside client/core-ts/src/.
+CORE_SHARED = frozenset({
+    "client/base64.ts", "client/calendar.ts", "client/client-auth.ts", "client/collate.ts", "client/delta-apply.ts",
+    "client/device-topics.ts", "client/format.ts", "client/host-sql.ts", "client/json.ts", "client/whitespace.ts",
+})
+
 CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
@@ -106,7 +112,6 @@ CONTRACT_PREFIXES = (
     "client/core-ts/src/",
     "client/i18n/",
     "shared/",
-    "rules/js/",
 )
 
 CONTRACT_EXACT = frozenset({
@@ -272,7 +277,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False) ->
                 out["client_core_test"] = True
         elif p == "scripts/native.ts":
             out["client_core_contract"] = True
-        elif p.startswith(("client/core-ts/src/", "client/i18n/")):
+        elif p.startswith(("client/core-ts/src/", "client/i18n/")) or p in CORE_SHARED:
             out["client_core_test"] = True
 
         if (
@@ -286,7 +291,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False) ->
         if p == ".node-version":
             out["client_core_test"] = True
             out["client_core_contract"] = True
-        elif p.startswith(CONTRACT_PREFIXES) or p in CONTRACT_EXACT:
+        elif p.startswith(CONTRACT_PREFIXES) or p in CONTRACT_EXACT or p in CORE_SHARED:
             out["client_core_contract"] = True
 
     return out

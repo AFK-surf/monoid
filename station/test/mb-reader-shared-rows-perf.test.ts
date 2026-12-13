@@ -514,16 +514,24 @@ test("shared_rows merges large opened_chats lists with 0-diff parity and millise
   const insertOpened = db.prepare(
     "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, link, state, created_at, opener_title, led) VALUES (?, ?, '', ?, ?, ?, NULL, ?, ?, ?, ?)",
   );
+  const insertChildSession = db.prepare(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?, 'chat', ?, 'claude', 'p', '/w', ?, 1000, 10000, 'w')",
+  );
   db.exec("BEGIN");
   for (let i = 0; i < 1500; i++) {
+    insertChildSession.run(`child-a-${i}`, `child-a-${i}`, `child-a-${i}`);
+    insertChildSession.run(`child-b-${i}`, `child-b-${i}`, `child-b-${i}`);
     insertOpened.run("", `child-a-${i}`, "heavy-a", `k-a-${i}`, `Sub A ${i}`, i % 5 === 0 ? "running" : "all_done", 1000 + i, "Heavy A", 1);
     insertOpened.run("", `child-b-${i}`, "heavy-b", `k-b-${i}`, `Sub B ${i}`, "all_done", 2000 + i, "Heavy B", 1);
   }
   for (let i = 0; i < 500; i++) {
+    insertChildSession.run(`child-arch-${i}`, `child-arch-${i}`, `child-arch-${i}`);
     insertOpened.run("", `child-arch-${i}`, "archived-parent", `k-arch-${i}`, `Archived Sub ${i}`, "all_done", 3000 + i, "Archived", 1);
   }
   // Multi-member merge: verify cross-mkeys order and local/remote child mix (PK (child_station, child)
   // prevents true cross-parent duplicates in SQLite; dedup itself is unit-tested in readops_chats_test.pion).
+  insertChildSession.run("m-child-1", "m-child-1", "m-child-1");
+  insertChildSession.run("m-child-3", "m-child-3", "m-child-3");
   insertOpened.run("", "m-child-1", "multi-1", "km1", "Shared 1", "running", 4001, "Multi", 1);
   insertOpened.run("st-remote", "m-child-2", "multi-1", "km2", "Remote 2", "waiting", 4002, "Multi", 1);
   insertOpened.run("", "m-child-3", "multi-2", "km3", "Shared 3", "all_done", 4003, "Multi", 1);

@@ -356,27 +356,16 @@ fn chat_piece_sought(rs : ChatBodyNow, k : String, row : ChatBodyRow, m : sfbase
 /// The window's first and greatest seq (a local message can have a negative seq), and the first row
 /// at target, falling back to the first notice folding it. Only the chosen row needs its message.
 fn chat_jump_target(rs : ChatBodyNow, target : Double) -> (Option[Double], Option[Double], Option[String]) {
-  let mut first : Option[Double] = None
-  let mut last : Option[Double] = None
-  let mut at : Option[String] = None
-  let mut folded : Option[String] = None
-  for k in rs.keys {
-    guard rs.said_seqs(k) is Some((seq, end)) else { continue }
-    if first is None {
-      first = Some(seq)
-    }
-    let hi = if end > seq { end } else { seq }
-    match last {
-      Some(l) if hi <= l => ()
-      _ => last = Some(hi)
-    }
-    if seq == target && at is None {
-      at = Some(k)
-    } else if folded is None && seq < target && target <= end {
-      folded = Some(k)
+  let index = rs.seq_index()
+  if index.exact.get(target) is Some(pair) {
+    return (index.first, index.greatest, Some(pair.0))
+  }
+  for fold in index.folds {
+    if fold.0 < target && target <= fold.1 {
+      return (index.first, index.greatest, Some(fold.2))
     }
   }
-  (first, last, if at is Some(_) { at } else { folded })
+  (index.first, index.greatest, None)
 }
 
 ///|
@@ -565,7 +554,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     match ext_want {
       Some(ext_key) if ext_key != "" => {
         let sk = "s:" + ext_key
-        if collections::arr_search(rs.keys, sk) is Some(_) {
+        if rs.index_of(sk) is Some(_) {
           sfbase::go_tos.remove(chat)
           sfbase::go_to_elsewhere.remove(chat)
           sfbase::go_to_passages.remove(chat)
@@ -582,7 +571,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           let off = sfbase::kept_place_of(signals::untracked(top) - c - gap, c)
           let in_sight = match jump.sight.untracked() {
             Some((first, last, _)) =>
-            match (collections::arr_search(rs.keys, first), collections::arr_search(rs.keys, sk), collections::arr_search(rs.keys, last)) {
+            match (rs.index_of(first), rs.index_of(sk), rs.index_of(last)) {
               (Some(a), Some(i), Some(b)) => a <= i && i <= b
               _ => false
             }
@@ -731,7 +720,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         // measured as it shows); one out of sight, its place only counted, there at once: `glide`)
         let in_sight = match jump.sight.untracked() {
           Some((first, last, _)) =>
-          match (collections::arr_search(rs.keys, first), collections::arr_search(rs.keys, k), collections::arr_search(rs.keys, last)) {
+          match (rs.index_of(first), rs.index_of(k), rs.index_of(last)) {
             (Some(a), Some(i), Some(b)) => a <= i && i <= b
             _ => false
           }
@@ -809,7 +798,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
       let mut hi = -1.0
       let mut i = ks.length() - 1
       while i >= 0 {
-        match (rows.said_seqs)(ks[i]) {
+        match (rows.seqs.read)(ks[i]) {
           Some((_, end)) => {
             hi = end
             break

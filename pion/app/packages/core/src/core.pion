@@ -161,6 +161,14 @@ pub fn follow_topic(topic : String, params? : collections::OrderedMap[String, co
 }
 
 ///|
+/// Read-only lookup of an existing subscription's integer id (0 when absent).
+pub fn sub_id(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Int {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
+
+  client.sub_id(topic, params=params)
+}
+
+///|
 /// Refresh an existing topic without interrupting its readers.
 pub fn refresh_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
   let params = match params { Some(v) => v, None => collections::ordered_map_new() }

@@ -72,7 +72,7 @@ pub fn chat_title(
     },
   )
   if name != "" {
-    if surface.starts_with("feishu:") || surface.starts_with("group:") || surface.starts_with("weixin:") {
+    if surface.starts_with("feishu:") || surface.starts_with("group:") || surface.starts_with("weixin:") || surface.starts_with("telegram:") {
       return name
     } else {
       return "#" + name

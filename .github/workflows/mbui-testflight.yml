@@ -48,7 +48,7 @@ jobs:
       products: ${{ steps.products.outputs.products }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
       - run: bash scripts/testflight-products-test.sh
@@ -112,7 +112,7 @@ jobs:
     steps:
       - if: runner.environment != 'self-hosted'
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
       - run: bash pion/app/scripts/testflight-guard.sh checkout
@@ -139,20 +139,20 @@ jobs:
           v=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $v ($(xcodebuild -version | head -1))"
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: .ci/hbc
           key: mbui-ios-hbc-${{ github.sha }}
           restore-keys: mbui-ios-hbc-
       - id: hermes
         run: echo "key=$(grep -E '^HERMES_(RN|APPLE_URL|APPLE_SHA256)=' pion/app/scripts/core.sh | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: |
             ~/Library/Caches/stillfail-build
             pion/app/out/core/hermesc
           key: mbui-hermes-apple-${{ steps.hermes.outputs.key }}
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: pion/app/out/ios-assets-*
           key: mbui-ios-icon-${{ hashFiles('pion/app/scripts/mac-icon.swift', 'pion/app/scripts/ios.sh') }}
@@ -161,7 +161,7 @@ jobs:
       - name: The iOS shell's key
         id: native-keys
         run: echo "key=natives-shell-apple-ios-arm64-$(node scripts/native.ts key shell-apple ios-arm64)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: shell
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
@@ -179,7 +179,7 @@ jobs:
             client/hermes-host/listen_api.h pion/app/scripts/core.sh)
           key=$(printf '%s\n' 'ios 17.0' "$cc" '${{ steps.hermes.outputs.key }}' "$sources" | shasum -a 256 | cut -c1-16)
           echo "key=mbui-ios-engine-dual-$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: ios-engine
         with:
           path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a

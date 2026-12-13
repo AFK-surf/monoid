@@ -112,6 +112,7 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["clock", "String"],
     ["how", "String"],
     ["deletable", "bool"],
+    ["hasOpened", opt("bool"), { doc: "Its agents opened chats of their own: deleting it asks the station what of them would go too (`session.deletePreview`) before it asks the person. Absent with none." }],
     ["place", opt("String"), { said: true }],
     ["stationEmoji", opt("String"), { doc: "Its station's emoji, as ChatItem's: only with more stations than it." }],
     ["stationIcon", opt("String"), { doc: "Its station's icon, as ChatItem's: only with more stations than it." }],
