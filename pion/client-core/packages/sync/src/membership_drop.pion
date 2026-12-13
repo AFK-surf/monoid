@@ -68,6 +68,7 @@ pub fn drop_workspace_sql_plan(
   }
   let tables = drop_workspace_station_tables()
   let opt_station_tables : Array[String] = []
+  let opt_seen : Map[String, Bool] = Map::new()
   let mut has_moved = false
   let mut has_profile_pace = false
   for i in 0..<optional_tables.length() {
@@ -79,19 +80,20 @@ pub fn drop_workspace_sql_plan(
     } else if ot == "file_kept" || ot == "md_kept" || ot == "log_use" ||
     ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" || ot == "thread_digest" ||
     ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" {
-      push_unique_str_ma(opt_station_tables, ot)
+      push_unique_str(opt_station_tables, opt_seen, ot)
     }
   }
   let prefix = ws + "/"
   let dedup_stations : Array[String] = []
+  let dedup_seen : Map[String, Bool] = Map::new()
   for i in 0..<stations.length() {
     let s = stations[i]
     if s.contains("/") {
       if s.starts_with(prefix) {
-        push_unique_str_ma(dedup_stations, s)
+        push_unique_str(dedup_stations, dedup_seen, s)
       }
     } else {
-      push_unique_str_ma(dedup_stations, s)
+      push_unique_str(dedup_stations, dedup_seen, s)
     }
   }
   plan.push(("DELETE FROM workspace WHERE id = ?", [base_codec::json_str(ws)]))
@@ -173,13 +175,14 @@ fn forget_stations_in_burst(b : sql::Burst, stations : Array[String], optional_t
 /// Propagates SQLite query errors directly upward (NEVER treats query failure as missing tables!).
 pub fn detect_existing_optional_tables(db : sql::Sql) -> sql::SqlResult[Array[String]] {
   let found : Array[String] = []
+  let found_seen : Map[String, Bool] = Map::new()
   let allowed = drop_workspace_optional_tables()
   match db.all("SELECT name FROM sqlite_master WHERE type = 'table'") {
     sql::SqlResult::Ok(rows) => {
       for i in 0..<rows.length() {
         let name = sql::col_text(rows[i], 0)
         if contains_str_ma(allowed, name) {
-          push_unique_str_ma(found, name)
+          push_unique_str(found, found_seen, name)
         }
       }
       sql::SqlResult::Ok(found)
@@ -288,9 +291,10 @@ pub fn parse_ws_purge_entry(v : base_codec::Json) -> Option[PendingPurgeEntry] {
   match v {
     base_codec::Json::Arr(xs) => {
       let sts : Array[String] = []
+      let sts_seen : Map[String, Bool] = Map::new()
       for j in 0..<xs.length() {
         match xs[j] {
-          base_codec::Json::Str(s) => push_unique_str_ma(sts, s)
+          base_codec::Json::Str(s) => push_unique_str(sts, sts_seen, s)
           _ => ()
         }
       }
@@ -299,9 +303,10 @@ pub fn parse_ws_purge_entry(v : base_codec::Json) -> Option[PendingPurgeEntry] {
     base_codec::Json::Obj(_) => match base_codec::json_get(v, "stations") {
       Some(base_codec::Json::Arr(xs)) => {
         let sts : Array[String] = []
+        let sts_seen : Map[String, Bool] = Map::new()
         for j in 0..<xs.length() {
           match xs[j] {
-            base_codec::Json::Str(s) => push_unique_str_ma(sts, s)
+            base_codec::Json::Str(s) => push_unique_str(sts, sts_seen, s)
             _ => ()
           }
         }

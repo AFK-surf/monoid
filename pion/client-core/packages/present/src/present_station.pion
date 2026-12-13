@@ -514,8 +514,9 @@ pub fn station_profile_summary(shown : base_codec::Json, s : StationInfo, by_id 
     -1 => s.address
     at => s.address.slice(0, at)
   }
-  let states : Array[(String, base_codec::Json)] = []
+  let states = ObjBuilder::new()
   let kinds : Array[String] = []
+  let kind_at : Map[String, Int] = Map::new()
   let troubled : Array[Array[String]] = []
   let fine : Array[Array[String]] = []
   let attention : Array[Int] = []
@@ -534,25 +535,24 @@ pub fn station_profile_summary(shown : base_codec::Json, s : StationInfo, by_id 
       None => continue
     }
     let kind = profile_group(p)
-    let mut at = -1
-    for j in 0..<kinds.length() {
-      if kinds[j] == kind {
-        at = j
+    let at = match kind_at.get(kind) {
+      Some(j) => j
+      None => {
+        let j = kinds.length()
+        kinds.push(kind)
+        kind_at.set(kind, j)
+        troubled.push([])
+        fine.push([])
+        attention.push(0)
+        j
       }
-    }
-    if at < 0 {
-      kinds.push(kind)
-      troubled.push([])
-      fine.push([])
-      attention.push(0)
-      at = kinds.length() - 1
     }
     let serves = profile_serves(p, ws, s.joined)
     let (reachable, away) = ps_availability(s, p, by_id)
     let (state, look) = ps_state_of(reachable && !cj_false(p, "enabled") && serves, away, p, serves, lang)
     match state {
       base_codec::Json::Null => ()
-      _ => base_codec::json_obj_set(states, id, state)
+      _ => states.set(id, state)
     }
     if look {
       attention[at] = attention[at] + 1
@@ -583,7 +583,7 @@ pub fn station_profile_summary(shown : base_codec::Json, s : StationInfo, by_id 
       }
     }
   }
-  (base_codec::json_arr(groups), base_codec::json_obj(states))
+  (base_codec::json_arr(groups), states.build())
 }
 
 /// `stationState`: how a station is in a few words, and whether its agents are at work.
