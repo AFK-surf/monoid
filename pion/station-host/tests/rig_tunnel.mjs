@@ -94,6 +94,15 @@ const cardShown = (card) => {
       out.device = dev;
       out.deviceName = typeof r?.deviceName === "string" ? r.deviceName : "";
     }
+    const targetStation = trimmed(r?.targetStation);
+    if (targetStation !== null) out.station = targetStation;
+    if (typeof r?.outcome?.delivered === "boolean") out.delivered = r.outcome.delivered;
+    if (typeof r?.outcome?.until === "number") out.until = r.outcome.until;
+    const granted = r?.outcome?.timeout;
+    if (typeof granted?.kind === "string" && out.status === "granted") {
+      out.grantedKind = granted.kind;
+      out.grantedSeconds = typeof granted?.seconds === "number" ? granted.seconds : 0;
+    }
     v.rigAsk = out;
   }
   return v;
@@ -3044,7 +3053,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   }
 });
 
-test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole restart revoke+done, offline rig_outbox auto-converge, and back overwrite vs explicit noreplace", async (t) => {
+test("R14: client core cardShown+decider (as written above), GET /rigs+log+settings, whole restart revoke+done, offline rig_outbox auto-converge, and back overwrite vs explicit noreplace", async (t) => {
   assert.ok(binary, "pass compiled station-host binary path as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
   const meshMod = require(meshNative);
@@ -3136,7 +3145,7 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
     };
     adminConn = await connectAdmin();
 
-    // ── 1. Official client/core-ts cardShown + decider + GET /rigs + decide + GET /rigs/:id/log ──
+    // ── 1. The client core's cardShown + decider (projected above) + GET /rigs + decide + GET /rigs/:id/log ──
     const useA = await callMcp(sessA.token, "station_use", { station: "pion-rig", reason: "r14 core-ts card", timeout: { kind: "fixed", seconds: 600 } });
     assert.ok(!useA.isError, useA.content?.[0]?.text);
     const reqA = asked(useA, wholeDir);
