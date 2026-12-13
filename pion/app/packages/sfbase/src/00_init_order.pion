@@ -6511,8 +6511,11 @@ let words_keys : String =
 "web-main.attention.empty\u{1e}" +
 "web-main.attention.emptyAction\u{1e}" +
 "web-main.attention.emptyDone\u{1e}" +
+"web-main.attention.emptyHistory\u{1e}" +
 "web-main.attention.entry\u{1e}" +
 "web-main.attention.filterSpace\u{1e}" +
+"web-main.attention.invite.ignore\u{1e}" +
+"web-main.attention.invite.join\u{1e}" +
 "web-main.attention.label\u{1e}" +
 "web-main.attention.loginLast\u{1e}" +
 "web-main.attention.loginLeft\u{1e}" +
@@ -6532,12 +6535,19 @@ let words_keys : String =
 "web-main.attention.section.done\u{1e}" +
 "web-main.attention.settings\u{1e}" +
 "web-main.attention.skip\u{1e}" +
+"web-main.attention.snooze\u{1e}" +
+"web-main.attention.snooze.1h\u{1e}" +
+"web-main.attention.snooze.3h\u{1e}" +
+"web-main.attention.snooze.tomorrow\u{1e}" +
+"web-main.attention.snoozedHeader\u{1e}" +
 "web-main.attention.space.all\u{1e}" +
 "web-main.attention.space.current\u{1e}" +
 "web-main.attention.space.muted\u{1e}" +
 "web-main.attention.tab.action\u{1e}" +
 "web-main.attention.tab.all\u{1e}" +
 "web-main.attention.tab.done\u{1e}" +
+"web-main.attention.tab.history\u{1e}" +
+"web-main.attention.unsnooze\u{1e}" +
 "web-main.attention.untitled\u{1e}" +
 "web-main.attention.waitOne\u{1e}" +
 "web-main.board.add\u{1e}" +
@@ -11578,8 +11588,11 @@ let en_packed : String =
 "Nothing to do\u{1e}" +
 "Nothing needs you\u{1e}" +
 "No unread messages\u{1e}" +
+"No recent notifications\u{1e}" +
 "To do\u{1e}" +
 "Filter workspace\u{1e}" +
+"Ignore\u{1e}" +
+"Join\u{1e}" +
 "{n} items to do, click to view\u{1f}1 item to do, click to view\u{1e}" +
 "under a minute left\u{1e}" +
 "{minutes} min left\u{1e}" +
@@ -11599,12 +11612,19 @@ let en_packed : String =
 "Done\u{1e}" +
 "Notification settings\u{1e}" +
 "Skip\u{1e}" +
+"Snooze\u{1e}" +
+"In 1 hour\u{1e}" +
+"In 3 hours\u{1e}" +
+"Tomorrow 9:00\u{1e}" +
+"Snoozed {n}\u{1e}" +
 "All workspaces\u{1e}" +
 "This workspace\u{1e}" +
 "{name} (muted)\u{1e}" +
 "To do\u{1e}" +
 "All\u{1e}" +
 "Done\u{1e}" +
+"History\u{1e}" +
+"Restore\u{1e}" +
 "New chat\u{1e}" +
 "Needs you\u{1e}" +
 "Add\u{1e}" +
@@ -16633,8 +16653,11 @@ let ja_packed : String =
 "要対応の項目はありません\u{1e}" +
 "対応が必要な項目はありません\u{1e}" +
 "未読のメッセージはありません\u{1e}" +
+"最近の通知はありません\u{1e}" +
 "要対応\u{1e}" +
 "ワークスペースで絞り込む\u{1e}" +
+"無視\u{1e}" +
+"参加\u{1e}" +
 "{n} 件の要対応（クリックして表示）\u{1e}" +
 "残り 1 分未満\u{1e}" +
 "残り {minutes} 分\u{1e}" +
@@ -16654,12 +16677,19 @@ let ja_packed : String =
 "完了\u{1e}" +
 "通知設定\u{1e}" +
 "スキップ\u{1e}" +
+"スヌーズ\u{1e}" +
+"1時間後\u{1e}" +
+"3時間後\u{1e}" +
+"明朝 9:00\u{1e}" +
+"スヌーズ中 {n}\u{1e}" +
 "すべてのワークスペース\u{1e}" +
 "このワークスペース\u{1e}" +
 "{name}（ミュート中）\u{1e}" +
 "要対応\u{1e}" +
 "すべて\u{1e}" +
 "完了\u{1e}" +
+"履歴\u{1e}" +
+"今すぐ戻す\u{1e}" +
 "新しいチャット\u{1e}" +
 "確認待ち\u{1e}" +
 "追加\u{1e}" +
@@ -21688,8 +21718,11 @@ let ko_packed : String =
 "할 일 없음\u{1e}" +
 "처리할 항목이 없습니다\u{1e}" +
 "읽지 않은 메시지가 없습니다\u{1e}" +
+"최근 알림이 없습니다\u{1e}" +
 "할 일\u{1e}" +
 "워크스페이스 필터\u{1e}" +
+"무시\u{1e}" +
+"참여\u{1e}" +
 "할 일 {n}개, 클릭하여 보기\u{1e}" +
 "1분 미만 남음\u{1e}" +
 "{minutes}분 남음\u{1e}" +
@@ -21709,12 +21742,19 @@ let ko_packed : String =
 "완료됨\u{1e}" +
 "알림 설정\u{1e}" +
 "건너뛰기\u{1e}" +
+"다시 알림\u{1e}" +
+"1시간 후\u{1e}" +
+"3시간 후\u{1e}" +
+"내일 오전 9:00\u{1e}" +
+"보류됨 {n}\u{1e}" +
 "모든 워크스페이스\u{1e}" +
 "현재 워크스페이스\u{1e}" +
 "{name} (음소거됨)\u{1e}" +
 "할 일\u{1e}" +
 "전체\u{1e}" +
 "완료\u{1e}" +
+"기록\u{1e}" +
+"지금 복원\u{1e}" +
 "새 대화\u{1e}" +
 "확인 필요\u{1e}" +
 "추가\u{1e}" +
@@ -26743,8 +26783,11 @@ let zh_packed : String =
 "暂无待处理\u{1e}" +
 "没有待你处理的\u{1e}" +
 "没有未读的消息\u{1e}" +
+"暂无最近通知\u{1e}" +
 "待处理\u{1e}" +
 "筛选空间\u{1e}" +
+"忽略\u{1e}" +
+"加入\u{1e}" +
 "{n} 个待处理，点击查看\u{1e}" +
 "不到 1 分钟\u{1e}" +
 "剩 {minutes} 分钟\u{1e}" +
@@ -26764,12 +26807,19 @@ let zh_packed : String =
 "已完成\u{1e}" +
 "通知设置\u{1e}" +
 "跳过\u{1e}" +
+"稍后提醒\u{1e}" +
+"1 小时后\u{1e}" +
+"3 小时后\u{1e}" +
+"明早 9:00\u{1e}" +
+"已延后 {n}\u{1e}" +
 "全部空间\u{1e}" +
 "当前空间\u{1e}" +
 "{name}（已静音）\u{1e}" +
 "待处理\u{1e}" +
 "全部\u{1e}" +
 "已完成\u{1e}" +
+"记录\u{1e}" +
+"提前恢复\u{1e}" +
 "新对话\u{1e}" +
 "待你处理\u{1e}" +
 "添加\u{1e}" +
@@ -31798,8 +31848,11 @@ let zh_tw_packed : String =
 "尚無待處理\u{1e}" +
 "沒有待你處理的\u{1e}" +
 "沒有未讀的訊息\u{1e}" +
+"暫無最近通知\u{1e}" +
 "待處理\u{1e}" +
 "篩選空間\u{1e}" +
+"忽略\u{1e}" +
+"加入\u{1e}" +
 "{n} 個待處理，點擊查看\u{1e}" +
 "不到 1 分鐘\u{1e}" +
 "剩 {minutes} 分鐘\u{1e}" +
@@ -31819,12 +31872,19 @@ let zh_tw_packed : String =
 "已完成\u{1e}" +
 "通知設定\u{1e}" +
 "跳過\u{1e}" +
+"稍後提醒\u{1e}" +
+"1 小時後\u{1e}" +
+"3 小時後\u{1e}" +
+"明早 9:00\u{1e}" +
+"已延後 {n}\u{1e}" +
 "全部空間\u{1e}" +
 "目前空間\u{1e}" +
 "{name}（已靜音）\u{1e}" +
 "待處理\u{1e}" +
 "全部\u{1e}" +
 "已完成\u{1e}" +
+"紀錄\u{1e}" +
+"提前恢復\u{1e}" +
 "新對話\u{1e}" +
 "待你處理\u{1e}" +
 "新增\u{1e}" +

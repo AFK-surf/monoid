@@ -1566,6 +1566,9 @@ export type ViewsEnv = {
   emailOf: (workspace: string) => string | null;
   /// How its person's agents are asked for progress (views/progress.ts).
   progressOf: (workspace: string) => ProgressChoice & { seq?: number };
+  inboxStateOf?: (workspace: string) => import("../inbox-state.ts").InboxState;
+  inboxCheckMoments?: () => void;
+  billedNoticesOf?: (workspace: string) => J[];
   /// Whether that account is in the beta.
   betaOf: (workspace: string) => boolean;
   /// That account's sub; none where not given.
@@ -1669,6 +1672,9 @@ export function envOf(core: Inner): ViewsEnv {
     store: core.store,
     data: core.data,
     progressOf: (workspace) => core.progress.shown(workspace),
+    inboxStateOf: (workspace) => core.inboxState.shown(workspace),
+    inboxCheckMoments: () => core.inboxState.checkMoments(),
+    billedNoticesOf: (workspace) => arr(get(core.attention?.notices.value(workspace), "items")),
     gitIdentityOf: (workspace) => core.gitIdentity.shown(workspace),
     workspaceSettingsOf: (workspace) => core.workspaceSettings.shown(workspace),
     waits: (topic) => core.stationTopics.waits(topic),
@@ -4276,6 +4282,64 @@ export class Views implements Owner {
   /// Re-checks waiting deadline moments against the wall clock (e.g. after wake/reconnect).
   checkMoments(): void {
     this.#moments.check();
+    this.#core.inboxCheckMoments?.();
+  }
+
+  nowMs(): number {
+    return this.#core.host.nowMs();
+  }
+
+  inboxStateOf(workspace: string) {
+    return this.#core.inboxStateOf?.(workspace);
+  }
+
+  inboxEnabled(): boolean {
+    const p = this.#core.data.shared({ topic: "prefs" });
+    return isObject(p) && isObject(p.experimental) && p.experimental.inbox === true;
+  }
+
+  systemInboxInputs(workspace: string, stations: { address: string; name: string; online?: boolean }[]) {
+    const invs: J[] = [];
+    const joined = new Set<string>();
+    const orderedWs: string[] = [];
+    for (const [, me] of this.#core.data.mes()) {
+      for (const inv of arr(get(me, "invitations"))) invs.push(inv);
+      for (const w of arr(get(me, "workspaces"))) {
+        const wid = str(get(w, "id"));
+        if (wid !== null && !joined.has(wid)) {
+          joined.add(wid);
+          orderedWs.push(wid);
+        }
+      }
+    }
+    const prefs = this.#core.data.shared({ topic: "prefs" });
+    const notifyWs = isObject(prefs) && isObject(prefs.notify) && isObject(prefs.notify.workspaces) ? prefs.notify.workspaces : null;
+    const primaryWs = orderedWs.find((wid) => notifyWs === null || notifyWs[wid] !== false) ?? orderedWs[0] ?? workspace;
+    const lockPrompts = this.ok({ topic: "lockPrompts" });
+    const enrichedStations = stations.map((s) => {
+      const link = this.link(s.address);
+      const linkState = str(link.state) ?? "connecting";
+      const downSince = typeof link.down === "number" && Number.isFinite(link.down) ? link.down : 0;
+      if (s.online === false) {
+        return { ...s, online: false, downSince, troubleReason: downWords(link, s.name) };
+      }
+      if (linkState === "offline" || linkState === "error") {
+        const reason = str(link.message) ?? (linkState === "offline" ? downWords(link, s.name) : linkState);
+        return { ...s, online: false, downSince, troubleReason: reason };
+      }
+      return { ...s, online: true };
+    });
+    return {
+      workspace,
+      now: this.#core.host.nowMs(),
+      isPrimaryWorkspace: workspace === primaryWs,
+      joinedWorkspaces: joined,
+      stations: enrichedStations,
+      alertsOf: (address: string) => this.#core.data.overviewAlerts(address),
+      lockPrompts,
+      invitations: invs,
+      billedNotices: this.#core.billedNoticesOf?.(workspace) ?? [],
+    };
   }
 
   // ── the chat list ──

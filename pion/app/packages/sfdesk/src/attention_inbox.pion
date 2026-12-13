@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -13,12 +14,240 @@ import "ui"
 // archive, 忽略), the list's own page where none is left.
 
 ///|
-/// Whether a row of 待处理 of kind `kind` is in tab `tab` (all | action | done).
+/// Whether a row of 待处理 of kind `kind` is in tab `tab` (all | action | done | history).
 fn attention_in_tab(tab : String, kind : String) -> Bool {
   match tab {
     "action" => kind == "alert" || kind == "wait"
     "done" => kind == "done"
+    "history" => false
     _ => true
+  }
+}
+
+/// Whether `i` is a system-level pending item (not a chat row).
+fn attention_is_system(i : codec::Json) -> Bool {
+  let src = settings::text(Some(i), "source")
+  src != "" && src != "chat"
+}
+
+/// Unified idempotent dismiss/snooze key for `inbox.dismiss` / `inbox.snooze`.
+fn attention_dismiss_key(i : codec::Json) -> String {
+  let v = Some(i)
+  let dk = settings::text(v, "dismissKey")
+  if dk != "" {
+    return dk
+  }
+  let failure = settings::text(v, "failure")
+  if failure != "" {
+    return "fail:" + failure
+  }
+  let st = settings::text(v, "station")
+  let sess = settings::text(v, "session")
+  if sess != "" {
+    "chat:" + st + "/" + sess
+  } else {
+    "chat:" + st + "/thread:" + settings::number(v, "thread").to_int64().to_string()
+  }
+}
+
+/// Three Snooze preset durations from `now_ms`: 1h, 3h, and tomorrow 09:00 in the device's local timezone.
+fn attention_snooze_presets(now_ms : Double) -> Array[(String, Double)] {
+  let one_h = now_ms + 3600000.0
+  let three_h = now_ms + 10800000.0
+  let day_ms = 86400000.0
+  let offset_ms = hostapi::utc_offset_min(now_ms).to_double() * 60000.0
+  let local_now = now_ms + offset_ms
+  let next_day = ((local_now / day_ms).floor() + 1.0) * day_ms + 9.0 * 3600000.0 - offset_ms
+  [
+    (sf::t("web-main.attention.snooze.1h"), one_h),
+    (sf::t("web-main.attention.snooze.3h"), three_h),
+    (sf::t("web-main.attention.snooze.tomorrow"), next_day),
+  ]
+}
+
+/// Snooze item `i` in workspace `ws` until `until_ms` (`<= 0` restores immediately).
+fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, until_ms : Double) -> Unit {
+  let v = Some(i)
+  let dk = attention_dismiss_key(i)
+  let key = attention_key(i)
+  let pairs : Array[(String, codec::Json)] = [
+    ("workspace", codec::Json::String(if ws != "" { ws } else { settings::text(v, "workspace") })),
+    ("key", codec::Json::String(dk)),
+    ("until", codec::Json::Number(if until_ms > 0.0 { until_ms.floor() } else { 0.0 }, Option::None)),
+  ]
+  if until_ms > 0.0 {
+    match settings::field(v, "seq") {
+      Some(codec::Json::Number(seq, _)) => pairs.push(("wakeSeq", codec::Json::Number(seq, Option::None)))
+      _ => ()
+    }
+    attention_hide_in_flight(key)
+  }
+  ui::haptic(.Confirm)
+  sfbase::act(src, sf::t(if until_ms > 0.0 { "web-main.attention.snooze" } else { "web-main.attention.unsnooze" }), "", "inbox.snooze", codec::Json::Object(collections::ordered_map_from_array(pairs)), ok=fn(_) {
+    if until_ms > 0.0 { attention_hide_ok(key) }
+  }, failed=fn() {
+    if until_ms > 0.0 { attention_hide_failed(key) }
+  })
+}
+
+/// Snoozed items across visible spaces for the collapsible `已延后 · N` footer.
+fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String, codec::Json)] {
+  let marks = src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+  let out : Array[(String, String, codec::Json)] = []
+  let only = wide.attention_ws.get()
+  match settings::field(marks, "workspaces") {
+    Some(codec::Json::Object(by)) => {
+      let it = collections::ordered_map_iter_lazy(by)
+      while true {
+        match (it.next)() {
+          Some((ws, mark)) => {
+            if only != "" && ws != only { continue }
+            if only == "" && !attention_heard(Some(mark)) { continue }
+            let name = match settings::text(Some(mark), "workspaceName") { "" => ws, n => n }
+            for item in settings::items(Some(mark), "snoozedItems") {
+              out.push((ws, name, item))
+            }
+          }
+          Option::None => break
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Persistent recent notifications timeline for the 4th tab (`记录`), newest first.
+fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[codec::Json] {
+  let ws_filter = wide.attention_ws.get()
+  let params = if ws_filter != "" {
+    collections::ordered_map_from_array([("workspace", codec::Json::String(ws_filter))])
+  } else {
+    collections::ordered_map_new()
+  }
+  let _ = w
+  let raw = src.topic("notices", params).get().value
+  let items = settings::items(raw, "items")
+  let out : Array[codec::Json] = []
+  let mut idx = items.length() - 1
+  while idx >= 0 {
+    out.push(items[idx])
+    idx -= 1
+  }
+  out
+}
+
+/// Open a system-level pending item (`lock_pair`, `lock_pending`, `vault_ask`, `invite`, `profile`, `connect`, `billed`, `station_trouble`).
+fn attention_open_system(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : codec::Json) -> Unit {
+  let _ = ws
+  let v = Some(i)
+  let source = settings::text(v, "source")
+  let target = settings::field(v, "target")
+  let route = settings::text(target, "route")
+  let st = match settings::text(target, "station") { "" => settings::text(v, "station"), s => s }
+  let tid = settings::text(target, "id")
+  if source == "lock_pair" || source == "lock_pending" || source == "vault_ask" || route == "security" {
+    let lp = src.topic("lockPrompts", collections::ordered_map_new()).get().value
+    if source == "lock_pair" {
+      let mut picked : Option[codec::Json] = Option::None
+      for r in settings::items(lp, "pairing") {
+        if tid == "" || settings::text(Some(r), "device") == tid || settings::text(Some(r), "code") == tid {
+          picked = Some(r)
+          break
+        }
+      }
+      match picked {
+        Some(r) => { settings::pair_sheet(sfbase::settings_core(src, w), r); return }
+        Option::None => ()
+      }
+      open_settings_at(settings::Route::Security)
+    } else if source == "lock_pending" {
+      let mut picked : Option[codec::Json] = Option::None
+      for r in settings::items(lp, "pendingApprovals") {
+        if tid == "" || settings::text(Some(r), "id") == tid || settings::text(Some(r), "device") == tid {
+          picked = Some(r)
+          break
+        }
+      }
+      match picked {
+        Some(r) => { settings::pending_approval_sheet(sfbase::settings_core(src, w), r); return }
+        Option::None => ()
+      }
+      open_settings_at(settings::Route::Security)
+    } else if source == "vault_ask" {
+      let mut picked : Option[codec::Json] = Option::None
+      for r in settings::items(lp, "asks") {
+        let key = settings::text(Some(r), "vault") + ":" + settings::text(Some(r), "device")
+        if tid == "" || key == tid || settings::text(Some(r), "device") == tid {
+          picked = Some(r)
+          break
+        }
+      }
+      match picked {
+        Some(r) => { settings::key_ask_sheet(sfbase::settings_core(src, w), r); return }
+        Option::None => ()
+      }
+      open_settings_at(settings::Route::Vault)
+    } else {
+      open_settings_at(settings::Route::Security)
+    }
+  } else if source == "invite" || route == "invite" {
+    open_settings_at(settings::Route::Workspace)
+  } else if source == "profile" || source == "billed" || route == "profile" {
+    if st != "" && tid != "" {
+      open_settings_at(settings::Route::Profile(st, tid))
+    } else if st != "" {
+      open_settings_at(settings::Route::Profiles(st))
+    } else {
+      open_settings_at(settings::Route::ProfilesOverview)
+    }
+  } else if source == "connect" || route == "connect" {
+    if st != "" && tid != "" {
+      open_settings_at(settings::Route::Connect(st, tid))
+    } else if st != "" {
+      open_settings_at(settings::Route::Connects(st))
+    } else {
+      open_settings_at(settings::Route::StationsOverview)
+    }
+  } else if source == "station_trouble" || route == "station" {
+    if st != "" {
+      open_settings_at(settings::Route::Station(st))
+    } else {
+      sfbase::go_place("stations", kept=true) |> ignore
+    }
+  } else {
+    open_settings_at(settings::Route::Notifications)
+  }
+}
+
+/// Open a recent notification history row from the `记录` tab: jumps to exact `seq` in chat or system settings route.
+fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : codec::Json) -> Unit {
+  let v = Some(notice)
+  if settings::field(v, "target") is Some(_) || settings::text(v, "session") == "" {
+    attention_open_system(src, w, settings::text(v, "workspace"), notice)
+    return
+  }
+  let chat = sfbase::ChatRef::{
+    station: settings::text(v, "station"),
+    session: settings::text(v, "session"),
+    title: settings::text(v, "title"),
+    station_name: settings::text(v, "stationName"),
+  }
+  match settings::field(v, "seq") {
+    Some(codec::Json::Number(seq, _)) if seq > 0.0 => sfbase::go_to(chat, seq)
+    _ => ()
+  }
+  sfbase::history_push()
+  let pages = sfbase::app.nav.pages()
+  if pages.length() > 0 && pages[0] == .Place("attention") {
+    match sfbase::app.nav.top() {
+      .Chat(open) if open.station == chat.station && open.session == chat.session => ()
+      .Chat(_) => sfbase::app.nav.replace(.Chat(chat))
+      _ => sfbase::app.nav.push(.Chat(chat))
+    }
+    show_page()
+  } else {
+    sfbase::open_page(.Chat(chat))
   }
 }
 
@@ -124,13 +353,14 @@ fn attention_selected_key(flat : Array[(String, String, codec::Json)], r : sfbas
 }
 
 ///|
-/// Position of chat `r` in the current urgency-sorted inbox queue: `(index_0, total, ws_name, item)`.
+/// Position of chat `r` in the current urgency-sorted inbox chat queue (excluding system items): `(index_0, total, ws_name, item)`.
 fn attention_queue_pos(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef) -> Option[(Int, Int, String, codec::Json)] {
   let (flat, _) = attention_flat_items(src, w)
-  let total = flat.length()
-  let sel = attention_selected_key(flat, r)
+  let chats = collections::arr_filter(flat, fn(x) { !attention_is_system(x.2) })
+  let total = chats.length()
+  let sel = attention_selected_key(chats, r)
   guard sel != "" else { return Option::None }
-  for k, x in flat {
+  for k, x in chats {
     if attention_key(x.2) == sel {
       return Some((k, total, x.1, x.2))
     }
@@ -252,8 +482,11 @@ fn attention_archive(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit
 }
 
 ///|
-/// Whether a row of 待处理 is of chat `r`.
+/// Whether a row of 待处理 is of chat `r`. System items are never chats.
 fn attention_is(i : codec::Json, r : sfbase::ChatRef) -> Bool {
+  if attention_is_system(i) {
+    return false
+  }
   let c = attention_chat(i)
   c.station == r.station && c.session == r.session
 }
@@ -298,6 +531,9 @@ fn attention_beside_seen(items : Array[(String, codec::Json)]) -> Unit {
 /// A row of 待处理 (`i`, of workspace `ws`) opened beside its list (大屏, 中屏): its chat in the pane, the list kept,
 /// at what waits in it (a card's post: go_to); a chat of another workspace opened here as it is, no switch.
 fn attention_open_beside(i : codec::Json) -> Unit {
+  if attention_is_system(i) {
+    return
+  }
   let v = Some(i)
   let chat = attention_chat(i)
   wide.attention_pick.set(attention_key(i))
@@ -323,7 +559,7 @@ fn attention_open_beside(i : codec::Json) -> Unit {
 /// empty state). Only where it is open beside the list now; nothing otherwise.
 pub fn attention_advance(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef) -> Unit {
   guard attention_open_chat() is Some(open) && open.station == r.station && open.session == r.session else { return }
-  let items = collections::arr_filter(signals::untracked(fn() { attention_view_items(src, w) }), fn(it) { !attention_is(it.1, r) && !attention.gone.contains(attention_key(it.1)) })
+  let items = collections::arr_filter(signals::untracked(fn() { attention_view_items(src, w) }), fn(it) { !attention_is_system(it.1) && !attention_is(it.1, r) && !attention.gone.contains(attention_key(it.1)) })
   let at = match attention_beside.v {
     Some((st, se, _, k)) if st == r.station && se == r.session => k
     _ => 0
@@ -410,7 +646,8 @@ pub fn attention_read_open(src : sfbase::Source, w : sfbase::Workspace) -> Bool 
 /// it took the key.
 pub fn attention_neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Bool {
   guard side_place() == "attention" else { return false }
-  let (flat, _) = signals::untracked(fn() { attention_flat_items(src, w) })
+  let (all_flat, _) = signals::untracked(fn() { attention_flat_items(src, w) })
+  let flat = collections::arr_filter(all_flat, fn(x) { !attention_is_system(x.2) })
   guard flat.length() > 0 else { return true }
   let at = match attention_open_chat() {
     Some(r) => {
@@ -446,6 +683,7 @@ pub fn attention_neighbour(src : sfbase::Source, w : sfbase::Workspace, way : In
 fn attention_land(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
   guard sfbase::app.nav.top() == .Place("attention") else { return }
   for it in signals::untracked(fn() { attention_view_items(src, w) }) {
+    if attention_is_system(it.1) { continue }
     let kind = settings::text(Some(it.1), "kind")
     if kind == "alert" || kind == "wait" {
       attention_open_beside(it.1)

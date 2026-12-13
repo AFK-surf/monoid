@@ -1328,6 +1328,7 @@ export class AccountDb {
   overviewConnects(station: string): J { return this.#docs.overviewConnects(station); }
   overviewSettings(station: string): J { return this.#docs.overviewSettings(station); }
   overviewOrigin(station: string): J { return this.#docs.overviewOrigin(station); }
+  overviewAlerts(station: string): J { return this.#docs.overviewAlerts(station); }
   overviewProfile(station: string, id: string): J { return this.#docs.overviewProfile(station, id); }
   overviewHeld(station: string): boolean { return this.#docs.overviewHeld(station); }
   overviewModelFields(station: string): J { return this.#docs.overviewModelFields(station); }

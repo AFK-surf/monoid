@@ -313,6 +313,9 @@ pub struct ClientCore {
   pub board_drafts_held : Array[views::BoardDraftRecord]
   /// The publication of the person's progress choice in this run (`views/progress.ts` `#seq`), from 1.
   mut progress_seq : Int64
+  /// Single deadline wakeup generation and target timestamp for snoozed inbox items (`cc_inbox_state.pion`).
+  mut inbox_wake_gen : Int64
+  mut inbox_wake_at : Option[Int64]
   /// The files of board drafts going up now, by id: one at a time (`views/board-drafts.ts` `#going`).
   board_going : Map[String, Bool]
   /// Whether this device's push registration was given to the cloud (`attend.ts` `#pushing`): a notice then shows on a
@@ -765,6 +768,8 @@ pub fn ClientCore::new(
     stars_held: [],
     board_drafts_held: [],
     progress_seq: 1L,
+    inbox_wake_gen: 0L,
+    inbox_wake_at: None,
     board_going: Map::new(),
     push_pushing: false,
     push_gen: 0L,

@@ -33,6 +33,7 @@ import { routes as contextSettings } from "./routes/context.ts";
 import { routes as presetRoutes } from "./routes/presets.ts";
 import { routes as presetProjectRoutes } from "./routes/preset-projects.ts";
 import { routes as progressRoutes } from "./routes/progress.ts";
+import { routes as inboxStateRoutes } from "./routes/inbox-state.ts";
 import { routes as workspaceSettingsRoutes } from "./routes/workspace-settings.ts";
 import { routes as starRoutes } from "./routes/stars.ts";
 import { routes as boardRoutes } from "./routes/board.ts";
@@ -769,6 +770,7 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
     ...(agents.hub ? presetRoutes({ presets: agents.hub.presets, reposDir: () => agents.hub.reposDir(), index: agents.hub.repoIndex, clones: agents.hub.clones, changed: () => deps.events?.presetsChanged() }) : []),
     ...(agents.hub ? starRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("stars", { workspace: ws }, `stars\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? progressRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("progress", { workspace: ws }, `progress\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
+    ...(agents.hub ? inboxStateRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("inboxState", { workspace: ws }, `inboxState\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }), now: () => liveClock.currentTimeMillisUnsafe() }) : []),
     ...(agents.hub ? workspaceSettingsRoutes({ kept: agents.hub.store, told: (ws) => deps.events?.tell("workspaceSettings", { workspace: ws }, `workspaceSettings\0${ws}`, { workspace: ws }) }) : []),
     ...(agents.hub
       ? presetProjectRoutes({

@@ -202,6 +202,11 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["detail", opt("String")],
     ["items", vec("StatusItem")],
   ], { doc: "What a chat says of its connection (the `connection` topic; client/core-ts/src/pill.ts), all decided in the core:\n`tone` busy (its link coming back, or something of its workspace waited on a while) | trouble (down) | back (up\nagain, for a moment after a busy or trouble was shown), absent while there is nothing to say; `text` the line,\n`detail` beside it, `items` each thing waited on (on hover)." }),
+  InboxTarget: struct([
+    ["route", "String", { doc: "Target route kind: profile | connect | station | security | invite." }],
+    ["station", opt("String"), { doc: "Target station address (`<workspace>/<stationId>`), if applicable." }],
+    ["id", opt("String"), { doc: "Target item id (profile id, connect id, invitation id, request id), if applicable." }],
+  ], { doc: "Navigation target for a system-level inbox item or notice." }),
   NoticesView: struct([
     ["items", vec("Notice")],
   ], { doc: "What a person hears about while the client runs (the `notices` topic), oldest first.", keepNone: true }),
@@ -211,6 +216,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["station", "String"],
     ["workspace", "String"],
     ["stationId", "String"],
+    ["stationName", opt("String"), { said: true }],
     ["session", "String"],
     ["thread", opt("i64"), { client: opt("I54") }],
     ["seq", opt("i64"), { client: opt("I54"), doc: "The message it is about (its card for `wait`), which a notification opens the chat at." }],
@@ -218,8 +224,9 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["body", "String", { said: true }],
     ["tag", "String"],
     ["url", "String"],
+    ["target", opt("InboxTarget")],
     ["at", "i64", { client: "I54" }],
-  ], { doc: "A chat that wants its person: its agent is blocked on them (`block`), failed (`failed`), finished with something\nnew to read (`done`), or someone else said something (`message`). `tag` names the chat (one notification each),\n`url` opens it." }),
+  ], { doc: "A chat or system event that wants its person: its agent is blocked on them (`block`), failed (`failed`), finished with something\nnew to read (`done`), someone else said something (`message`), or a system notice (`billed`, `connect_error`, `profile_login`, `invite`). `tag` names the source,\n`url` or `target` opens it." }),
   StatusItem: struct([
     ["state", "String"],
     ["text", "String", { said: true }],

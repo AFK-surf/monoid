@@ -12,6 +12,7 @@ fn part_inputs(column : String) -> Array[String] {
     "connects" => ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory", "feishuRegistrations", "weixin", "weixinRegistrations", "comma", "group"]
     "settings" => ["automaticDecisions", "archiving"]
     "origin" => ["mesh"]
+    "alerts" => ["connects", "profiles"]
     "profiles" => ["profiles"]
     "profiled" => ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
     _ => panic("unknown station part")
@@ -70,6 +71,61 @@ fn part_connects(v : base_codec::Json) -> base_codec::Json {
   ])
 }
 
+fn part_alerts(v : base_codec::Json) -> base_codec::Json {
+  let connects : Array[base_codec::Json] = []
+  for c in part_array(part_get(v, "connects")) {
+    if !(c is base_codec::Json::Obj(_)) { continue }
+    if !(part_get(c, "enabled") is base_codec::Json::Bool(true)) { continue }
+    let conn = part_get(c, "connection")
+    if !(conn is base_codec::Json::Obj(_)) { continue }
+    let st = match part_get(conn, "state") {
+      base_codec::Json::Str(s) => s
+      _ => ""
+    }
+    let last_err = part_get(conn, "lastError")
+    let include_c = st == "error" || (st == "reconnecting" && (last_err is base_codec::Json::Str(_)))
+    if !include_c { continue }
+    let err_v = match part_get(conn, "error") {
+      base_codec::Json::Str(s) => base_codec::json_str(s)
+      _ => last_err
+    }
+    connects.push(base_codec::json_obj([
+      ("id", part_get(c, "id")),
+      ("name", part_get(c, "name")),
+      ("kind", part_get(c, "kind")),
+      ("state", part_get(conn, "state")),
+      ("error", err_v),
+    ]))
+  }
+  let profiles : Array[base_codec::Json] = []
+  for p in part_array(part_get(v, "profiles")) {
+    if !(p is base_codec::Json::Obj(_)) { continue }
+    let chk = part_get(p, "check")
+    let st = match part_get(chk, "state") {
+      base_codec::Json::Str(s) => s
+      _ => ""
+    }
+    let chk_reauth = part_get(chk, "reauthAt")
+    let top_reauth = part_get(p, "reauthAt")
+    let has_chk_reauth = chk_reauth is base_codec::Json::Num(_, _)
+    let has_top_reauth = top_reauth is base_codec::Json::Num(_, _)
+    if st != "login" && !has_chk_reauth && !has_top_reauth { continue }
+    let reauth = if has_chk_reauth { chk_reauth } else { top_reauth }
+    profiles.push(base_codec::json_obj([
+      ("id", part_get(p, "id")),
+      ("name", part_get(p, "name")),
+      ("runtime", part_get(p, "runtime")),
+      ("state", part_get(chk, "state")),
+      ("at", part_get(chk, "at")),
+      ("reauthAt", reauth),
+    ]))
+  }
+  base_codec::json_obj([
+    ("connects", base_codec::json_arr(connects)),
+    ("profiles", base_codec::json_arr(profiles)),
+  ])
+}
+
 // JSON null here means SQL NULL. All other results, including an origin string, go in as JSON text.
 fn project_part(column : String, v : base_codec::Json) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
@@ -91,6 +147,7 @@ fn project_part(column : String, v : base_codec::Json) -> base_codec::Json {
       Some(o) => base_codec::json_str(o)
       None => base_codec::Json::Null
     }
+    "alerts" => part_alerts(v)
     "profiles" => {
       // Like json_group_object, emit every matching pair in order. The JSON parser keeps the last duplicate.
       for p in part_array(part_get(v, "profiles")) {

@@ -261,7 +261,7 @@ pub fn bell_lit(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   // all along, not let go of as 待处理 comes to list a chat and asked again as it lists none; sfapp's
   // bell_reads_wbtest. When `inbox` is ON, longJobs lives in the sidebar's foot 运行中 instead of the bell.)
   let chats = attention_any(src)
-  let trouble = bell_trouble(src, w) != ""
+  let trouble = !sfbase::inbox_on(src) && bell_trouble(src, w) != ""
   let jobs = !sfbase::inbox_on(src) && sfbase::long_jobs_lit(src, w)
   chats || trouble || jobs
 }
@@ -333,7 +333,7 @@ pub fn bell_badge(src : sfbase::Source, w : sfbase::Workspace) -> (String, Optio
 /// the stations' trouble, red; wait, a card or need of theirs, amber; done, unread, blue; "" none), let go here left
 /// out. What is left up long is not the bell's (lists_foot_node's 运行中).
 pub fn bell_tone(src : sfbase::Source, w : sfbase::Workspace) -> String {
-  if bell_trouble(src, w) != "" {
+  if !sfbase::inbox_on(src) && bell_trouble(src, w) != "" {
     return "alert"
   }
   let mut urgent = 3
@@ -384,6 +384,10 @@ pub fn bell_tone(src : sfbase::Source, w : sfbase::Workspace) -> String {
 /// failing again is listed anew).
 fn attention_key(i : codec::Json) -> String {
   let v = Some(i)
+  let dk = settings::text(v, "dismissKey")
+  if attention_is_system(i) && dk != "" {
+    return dk
+  }
   if settings::text(v, "failure") != "" {
     return settings::text(v, "failure")
   }
@@ -523,12 +527,28 @@ fn attention_dismiss(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit
   let thread = settings::number(v, "thread")
   let seq = settings::field(v, "seq")
   let failure = settings::text(v, "failure")
+  let ws = settings::text(v, "workspace")
+  if attention_is_system(i) {
+    let dk = attention_dismiss_key(i)
+    let source = settings::text(v, "source")
+    if source == "lock_pair" || source == "lock_pending" || source == "vault_ask" {
+      return Option::None
+    }
+    return Some(fn() {
+      attention_hide_in_flight(key)
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "inbox.dismiss", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("key", codec::Json::String(dk))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
+    })
+  }
   if settings::text(v, "kind") == "alert" && failure != "" {
     Some(fn() {
       attention_hide_in_flight(key)
-      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      m.set(settings::text(v, "workspace"), codec::Json::Array([codec::Json::String(failure)]))
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
+      if sfbase::inbox_on(src) {
+        sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "inbox.dismiss", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("key", codec::Json::String("fail:" + failure))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
+      } else {
+        let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        m.set(ws, codec::Json::Array([codec::Json::String(failure)]))
+        sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
+      }
     })
   } else if settings::text(v, "kind") == "wait" && thread > 0.0 && seq is Some(codec::Json::Number(_, _)) {
     Some(fn() {
@@ -725,12 +745,14 @@ fn attention_acts(src : sfbase::Source, i : codec::Json) -> Array[(String, Strin
 /// (always to a finger, which hovers over nothing) what it offers (attention_acts: shown only while it can be pressed,
 /// never a clear one under the hand), each done then `done`; `lit`: the one open beside the list. A plain card's answers
 /// under its line where `quick`: each's detail its tip (a finger's: under them). Pressed, `go`.
-fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, done? : (codec::Json) -> Unit, tips? : sf::TipLayer, go : () -> Unit) -> Unit {
+fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : Bool, done? : (codec::Json) -> Unit, tips? : sf::TipLayer, go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
   let _ = quick
   let ws_name = match ws_name { Some(v2) => v2, None => fn() { "" } }
   let mobile = match mobile { Some(v2) => v2, None => false }
   let lit = match lit { Some(v2) => v2, None => fn() { false } }
+  let is_snoozed = match snoozed { Some(v2) => v2, None => false }
+  let is_history = match history { Some(v2) => v2, None => false }
   let done = match done { Some(v2) => v2, None => fn(_) { } }
 
   let v = fn() { Some(i()) }
@@ -745,10 +767,24 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     Some(t) => Some(t)
     Option::None => sf::panel_tips_of(row)
   }
-  // Hover quick actions on desktop: `done` -> read + archive; `alert` -> dismiss + archive; `wait` -> none (prevent misclicks).
+  let snooze_open = signals::signal(false, same=fn(a, b) { a == b })
+  // Hover quick actions on desktop (at most 3 icons): Snooze (`wait`) + `done`/`alert` primary + `archive`.
   let hover_acts = fn(it : codec::Json) -> Array[(String, String, String, () -> Unit)] {
+    if is_history {
+      return []
+    }
+    if is_snoozed {
+      return [(sf::t("web-main.attention.unsnooze"), "refresh", sf::t("web-main.attention.unsnooze"), fn() {
+        attention_snooze_item(src, settings::text(Some(it), "workspace"), it, 0.0)
+      })]
+    }
     let kind = settings::text(Some(it), "kind")
     let out : Array[(String, String, String, () -> Unit)] = []
+    if sfbase::inbox_on(src) {
+      out.push((sf::t("web-main.attention.snooze"), "wait", sf::t("web-main.attention.snooze"), fn() {
+        snooze_open.set(!snooze_open.untracked())
+      }))
+    }
     if kind == "done" {
       match attention_read_one(src, it) {
         Some(f) => out.push((sf::t("web-main.attention.read"), "check", sf::t("web-main.attention.read"), f))
@@ -883,6 +919,27 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       col.show(at_once=true, fn() { attention_line(v(), now()) != "" }, fn(u) {
         sf::words_node(u, fn() { attention_line(v(), now()) }, fn() { att_line }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
       }, loc="src/sfdesk/attention.pion@stillfail")
+      // Inline actions for Workspace invitation rows (`加入` / `忽略`).
+      col.show(at_once=true, fn() { !is_history && !is_snoozed && settings::text(v(), "source") == "invite" }, fn(inv_row) {
+        inv_row
+        .row(.Is(true), loc="src/sfdesk/attention.pion@stillfail")
+        .gap(.Is(10.0), loc="src/sfdesk/attention.pion@stillfail")
+        .padding(.Is((0.0, 4.0, 0.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail")
+        |> ignore
+        let inv_act = fn(join : Bool) {
+          let it = signals::untracked(i)
+          let key = attention_key(it)
+          let target = settings::field(Some(it), "target")
+          let inv_id = settings::text(target, "id")
+          let inv_name = settings::text(Some(it), "title")
+          attention_hide_in_flight(key)
+          if inv_id != "" {
+            sfpages::answer_invitation(src, Option::None, inv_id, join, inv_name, fn() { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
+          }
+        }
+        attention_link_node(inv_row, fn() { sf::t("web-main.attention.invite.join") }, fn() { inv_act(true) }, primary=true)
+        attention_link_node(inv_row, fn() { sf::t("web-main.attention.invite.ignore") }, fn() { inv_act(false) })
+      }, loc="src/sfdesk/attention.pion@stillfail")
     }, loc="src/sfdesk/attention.pion@stillfail")
     |> ignore
     // Desktop hover quick actions overlay (strictly mounted via `show`, never `alpha=0`; covers top-right timestamp
@@ -934,12 +991,49 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       }, loc="src/sfdesk/attention.pion@stillfail")
     }
   }, loc="src/sfdesk/attention.pion@stillfail")
+  // Snooze preset menu anchored to the row (opened by desktop hover `wait` clock icon).
+  let snooze_holder = row.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention.pion@stillfail") |> ignore }, loc="src/sfdesk/attention.pion@stillfail").lives_with(card)
+  sf::menu_node(snooze_holder, fn() { snooze_open.get() }, fn(_) { card }, fn() {
+    let it = i()
+    let ws = settings::text(Some(it), "workspace")
+    let out : Array[Option[sf::MenuItem]] = []
+    for preset in attention_snooze_presets((src.now)()) {
+      let (lbl, until) = preset
+      out.push(Some(sf::menu_item_of(lbl, icon="wait", fn() {
+        attention_snooze_item(src, ws, it, until)
+        done(it)
+      })))
+    }
+    out
+  }, "", .End, 4.0, false, false, fn(item) {
+    (item.select)()
+    snooze_open.set(false)
+  }, fn() { snooze_open.set(false) })
   // Context menu (desktop right-click & mobile long-press)
   let menu_holder = row.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention.pion@stillfail") |> ignore }, loc="src/sfdesk/attention.pion@stillfail").lives_with(card)
   sf::menu_node(menu_holder, fn() { menu_open.get() }, fn(_) { card }, fn() {
     let it = i()
+    if is_history {
+      return []
+    }
+    if is_snoozed {
+      return [Some(sf::menu_item_of(sf::t("web-main.attention.unsnooze"), icon="refresh", fn() {
+        attention_snooze_item(src, settings::text(Some(it), "workspace"), it, 0.0)
+      }))]
+    }
     let kind = settings::text(Some(it), "kind")
+    let ws = settings::text(Some(it), "workspace")
     let out : Array[Option[sf::MenuItem]] = []
+    if sfbase::inbox_on(src) {
+      for preset in attention_snooze_presets((src.now)()) {
+        let (lbl, until) = preset
+        out.push(Some(sf::menu_item_of(lbl, icon="wait", fn() {
+          attention_snooze_item(src, ws, it, until)
+          done(it)
+        })))
+      }
+      out.push(None)
+    }
     if kind == "done" {
       match attention_read_one(src, it) {
         Some(f) => out.push(Some(sf::menu_item_of(sf::t("web-main.attention.read"), icon="check", fn() { f(); done(it) })))
@@ -995,11 +1089,19 @@ fn attention_foot_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 
 ///|
 /// Words to press at 待处理's foot in `parent`, quiet, in ink under the hand; read out a link.
-fn attention_link_node(parent : view::View, label : () -> String, press : () -> Unit) -> Unit {
+fn attention_link_node(parent : view::View, label : () -> String, press : () -> Unit, primary : Bool = false) -> Unit {
   parent.box(fn(b) {
     sf::presses_node(b, press)
     b.says(.By(fn() { Some(view::said(.Link, label=label())) }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-    sf::words_node(b, label, fn() { if sf::lit_node(b) { att_link_on } else { att_link } }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+    sf::words_node(b, label, fn() {
+      if primary {
+        ui::text_style(size=.Meta, weight=.Medium, color=.Fg, leading=.L4_75, w=.Cut, wrap=false)
+      } else if sf::lit_node(b) {
+        att_link_on
+      } else {
+        att_link
+      }
+    }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
   }, loc="src/sfdesk/attention.pion@stillfail")
   |> ignore
 }
@@ -1176,7 +1278,20 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
   let plan = signals::computed(fn(_) {
     let (flat, multi_ws) = flat_c.get()
     let tab = wide.attention_tab.get()
-    let tr = if tab != "done" { bell_trouble(src, w) } else { "" }
+    let keys : Array[String] = ["filter"]
+    let by_key : collections::OrderedMap[String, (String, String, codec::Json)] = collections::ordered_map_new()
+    if tab == "history" {
+      for n in attention_history_items(src, w) {
+        let k = "hist/" + settings::text(Some(n), "id")
+        keys.push(k)
+        by_key.set(k, (settings::text(Some(n), "workspace"), "", n))
+      }
+      if keys.length() == 1 {
+        keys.push("empty")
+      }
+      keys.push("spacer")
+      return (keys, by_key, "", multi_ws)
+    }
     let mut has_action = false
     let mut has_done = false
     for x in flat {
@@ -1187,11 +1302,6 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
       }
     }
     let show_sections = tab == "all" && has_action && has_done
-    let keys : Array[String] = ["filter"]
-    let by_key : collections::OrderedMap[String, (String, String, codec::Json)] = collections::ordered_map_new()
-    if tr != "" {
-      keys.push("trouble")
-    }
     let mut emitted_action = false
     let mut emitted_done = false
     for x in flat {
@@ -1209,6 +1319,18 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
       keys.push(k)
       by_key.set(k, (ws_id, ws_name, it))
     }
+    let snoozed = attention_snoozed_items(src, w)
+    if snoozed.length() > 0 {
+      keys.push("sn/head")
+      if wide.attention_snoozed_open.get() {
+        for sx in snoozed {
+          let (ws_id, ws_name, sit) = sx
+          let k = "sn/item/" + ws_id + "\u{1}" + attention_key(sit)
+          keys.push(k)
+          by_key.set(k, (ws_id, ws_name, sit))
+        }
+      }
+    }
     if open_jobs_any(src, w) {
       keys.push("jobs")
     }
@@ -1216,7 +1338,7 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
       keys.push("empty")
     }
     keys.push("spacer")
-    (keys, by_key, tr, multi_ws)
+    (keys, by_key, snoozed.length().to_string(), multi_ws)
   }, loc="src/sfdesk/attention.pion@stillfail")
   sf::page_node(v, fn() { sf::t("android-misc.bar.place.attention") }, fn() { plan.get().0 }, actions?=match bar_actions {
     Some(_) => Option::None
@@ -1239,20 +1361,17 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
     })
   }, fn(b, key) {
     match key {
-      "trouble" => {
-        let last_tr : signals::Ref[String] = signals::ref_new("")
-        let tr_now = fn() {
-          let s = plan.get().2
-          if s != "" {
-            last_tr.v = s
-          }
-          last_tr.v
-        }
-        b.box(fn(wrap) {
-          wrap.padding(.Is((8.0, 0.0, 8.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-          attention_item_node(wrap, src, fn() { codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("alert")), ("title", codec::Json::String(tr_now()))])) }, mobile=true, fn() {
-            sfbase::go_place("stations", kept=true) |> ignore
-          })
+      "sn/head" => {
+        let label = fn() { sf::t("web-main.attention.snoozedHeader", args=[("n", plan.get().2)]) }
+        sf::action_box_node(b, label, fn(_) { wide.attention_snoozed_open.set(!wide.attention_snoozed_open.untracked()) }, fn(hdr) {
+          hdr
+          .row(.Is(true), loc="src/sfdesk/attention.pion@stillfail")
+          .gap(.Is(6.0), loc="src/sfdesk/attention.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail")
+          .padding(.Is((18.0, 12.0, 18.0, 6.0)), loc="src/sfdesk/attention.pion@stillfail")
+          |> ignore
+          sf::icon_node(hdr, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if wide.attention_snoozed_open.get() { "chevron-down" } else { "chevron-right" } }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+          sf::words_node(hdr, label, fn() { att_sec_words }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
         }, loc="src/sfdesk/attention.pion@stillfail")
         |> ignore
       }
@@ -1277,6 +1396,8 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
       }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
       _ => {
+        let is_hist = key.starts_with("hist/")
+        let is_sn = key.starts_with("sn/item/")
         let last : signals::Ref[(String, String, codec::Json)] = signals::ref_new(("", "", codec::Json::Object(collections::ordered_map_new())))
         let item = signals::computed(fn(_) {
           match collections::ordered_map_get_mapkey(plan.get().1, key) {
@@ -1294,18 +1415,45 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
               break
             }
           }
-          found >= 0 && found + 1 < ks.length() && ks[found + 1].starts_with("item/")
+          found >= 0 && found + 1 < ks.length() && (ks[found + 1].starts_with("item/") || ks[found + 1].starts_with("hist/") || ks[found + 1].starts_with("sn/item/"))
         }
         b.box(fn(wrap) {
           wrap.padding(.Is((8.0, 0.0, 8.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-          attention_item_node(wrap, src, fn() { item.get().2 }, ws_name=fn() { if item.get().0 != w.id { item.get().1 } else { "" } }, mobile=true, now_at=minute, fn() {
-            let (ws_id, _, it) = signals::untracked(fn() { item.get() })
-            let tab = wide.attention_tab.untracked()
-            let tab_items = collections::arr_filter(signals::untracked(fn() { attention_items_of(src, w, ws_id) }), fn(x) {
-              attention_in_tab(tab, settings::text(Some(x), "kind"))
+          if is_hist {
+            let mapped = fn() {
+              let n = item.get().2
+              let nv = Some(n)
+              let nk = settings::text(nv, "kind")
+              let mk = if nk == "alert" || nk == "failed" || nk == "connect_error" || nk == "profile_login" { "alert" } else if nk == "wait" || nk == "block" || nk == "billed" || nk == "invite" { "wait" } else { "done" }
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("kind", codec::Json::String(mk)),
+                ("title", codec::Json::String(settings::text(nv, "title"))),
+                ("what", codec::Json::String(settings::text(nv, "body"))),
+                ("at", match settings::field(nv, "at") { Some(a) => a, Option::None => codec::Json::Number(0.0, Option::None) }),
+              ]))
+            }
+            attention_item_node(wrap, src, mapped, mobile=true, now_at=minute, history=true, fn() {
+              attention_open_history(src, w, signals::untracked(fn() { item.get().2 }))
             })
-            attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(tab_items), over=true)
-          })
+          } else if is_sn {
+            attention_item_node(wrap, src, fn() { item.get().2 }, ws_name=fn() { if item.get().0 != w.id { item.get().1 } else { "" } }, mobile=true, now_at=minute, snoozed=true, fn() {
+              let (ws_id, _, it) = signals::untracked(fn() { item.get() })
+              attention_snooze_item(src, ws_id, it, 0.0)
+            })
+          } else {
+            attention_item_node(wrap, src, fn() { item.get().2 }, ws_name=fn() { if item.get().0 != w.id { item.get().1 } else { "" } }, mobile=true, now_at=minute, fn() {
+              let (ws_id, _, it) = signals::untracked(fn() { item.get() })
+              if attention_is_system(it) {
+                attention_open_system(src, w, ws_id, it)
+                return
+              }
+              let tab = wide.attention_tab.untracked()
+              let tab_items = collections::arr_filter(signals::untracked(fn() { attention_items_of(src, w, ws_id) }), fn(x) {
+                attention_in_tab(tab, settings::text(Some(x), "kind"))
+              })
+              attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(tab_items), over=true)
+            })
+          }
           wrap.show(at_once=true, has_next_item, fn(sep) {
             sep
             .height(.Is(Some(0.5)), loc="src/sfdesk/attention.pion@stillfail")

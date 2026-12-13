@@ -81,6 +81,7 @@ test "chat overview: first full event, chat part and legacy reads agree for six 
     if path == "legacy" { db.verified_tables.remove("station_part") }
     for kind in kinds {
       core.notices_clear_account()
+      let _ = core.notices_items(None)
       let parsed = core.overview_parses
       let full = core.overview_cache.overviews_read
       let start = sh.ran.length()

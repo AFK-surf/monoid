@@ -557,9 +557,10 @@ fn ws_invitations_node(b : view::View, src : sfbase::Source, close : () -> Unit)
 ///|
 /// An invitation joined (its workspace the one in view, what showed it closed as that is done: `joined`) or ignored, said and
 /// felt so once done; why not, said so and felt as refused.
-pub fn answer_invitation(src : sfbase::Source, account : Option[codec::Json], id : String, join : Bool, name : String, joined : () -> Unit) -> Unit {
+pub fn answer_invitation(src : sfbase::Source, account : Option[codec::Json], id : String, join : Bool, name : String, joined : () -> Unit, failed : () -> Unit = fn() { }) -> Unit {
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
+    failed()
     return
   }
   new_ws.responding.set((if join { "+" } else { "-" }) + id)
@@ -573,11 +574,13 @@ pub fn answer_invitation(src : sfbase::Source, account : Option[codec::Json], id
           switch_workspace(src, settings::text(Some(v), "id"), closes=joined)
           sfbase::toast_later(sf::t("web-pages.workspace.joined", args=[("name", name)]))
         } else {
+          joined()
           sfbase::toast_later(sf::t("web-pages.workspace.ignored"))
         }
       }
       Err(e) => {
         ui::haptic(.Reject)
+        failed()
         sfbase::toast_later(sf::t(if join { "web-pages.cloud.joinFailed" } else { "web-pages.workspace.ignoreFailed" }, args=[("error", sfbase::error_words(e))]))
       }
     }

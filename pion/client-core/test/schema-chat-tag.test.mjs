@@ -1463,6 +1463,7 @@ test("overview writes tell exactly the projections that changed and retain uncha
       profiled: { mesh: { name: "Desk" } }, software: { updates: [{ id: "station", latest: "2" }] },
       connects: { slackApps: [{ appId: "A" }], weixin: true, telegram: true, comma: true, group: true }, settings: { archiving: { days: 120 } },
       origin: { mesh: { name: "Desk", origin: "https://example.com" } },
+      alerts: { connects: [{ id: "c1", name: "Slack", kind: "slack", enabled: true, connection: { state: "error", error: "invalid_auth" } }] },
     };
     const cols = PART_COLUMNS.map(([name]) => name);
     assert.deepEqual(Object.keys(changes).sort(), [...cols].sort());

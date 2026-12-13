@@ -1150,6 +1150,7 @@ pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec:
   match prefs_m.get("failsGone") { Some(v) => fields.push(("failsGone", v)); None => () }
   match prefs_m.get("openChat") { Some(v) => fields.push(("openChat", v)); None => () }
   match prefs_m.get("lastChat") { Some(v) => fields.push(("lastChat", v)); None => () }
+  match prefs_m.get("experimental") { Some(v) => fields.push(("experimental", v)); None => () }
   let doc = base_codec::json_obj(fields)
   if !db.is_read_only() {
     memo.db_id = db.id

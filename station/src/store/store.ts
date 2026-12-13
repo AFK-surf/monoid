@@ -1644,6 +1644,19 @@ export class Store {
     );
   }
 
+  /// Per-person inbox triage state as kept (api/routes/inbox-state.ts), as JSON; null before any.
+  inboxState(ws: string, sub: string): string | null {
+    const row = this.#one("SELECT json FROM inbox_state WHERE ws = ?1 AND sub = ?2", ws, sub);
+    return row === undefined || row === null ? null : String(row.json);
+  }
+
+  putInboxState(ws: string, sub: string, json: string): void {
+    this.#run(
+      "INSERT INTO inbox_state (ws, sub, json) VALUES (?1, ?2, ?3) ON CONFLICT (ws, sub) DO UPDATE SET json = excluded.json",
+      ws, sub, json,
+    );
+  }
+
   /// Workspace-wide shared settings as kept (api/routes/workspace-settings.ts), as JSON; null before any.
   workspaceSettings(ws: string): string | null {
     const row = this.#one("SELECT json FROM workspace_settings WHERE ws = ?1", ws);

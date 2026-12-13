@@ -347,6 +347,8 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["others", opt("String"), { doc: "While it is the one shown: alert | wait | done, the other workspaces' mark; none when nothing there wants\nanyone." }],
     ["othersLabel", opt("String"), { doc: "That in words: 其他 workspace：1 个出错了 · 2 个有新消息" }],
     ["muted", opt("bool"), { doc: "Turned off on this device's notifications page (`notify` `muted`): nothing of it on the app's badge, the\nbell or attention inbox unless asked for. Absent where it is heard of." }],
+    ["snoozedCount", opt("u32"), { doc: "Number of currently snoozed items in this workspace. Absent when 0." }],
+    ["snoozedItems", opt(vec("MarkItem")), { doc: "Snoozed items in this workspace for the collapsible snoozed section. Absent when empty or in summary mode." }],
   ], { doc: "A workspace's mark: of the chats its person takes part in, how many want them (blocked or failed) and how many\nhave something unread; of all its chats, how many have a decision waiting (`wait`); its `tone` (alert | wait | done, as a\nchat's mark) and in words, none when it is 0 and 0; the chat last\nopen in it." }),
   MarkItem: struct([
     ["kind", "String", { doc: "alert (an agent of a chat they started went wrong) | wait (a card or need waiting for them) | done (unread)" }],
@@ -363,6 +365,10 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["loginEnds", opt("i64"), { client: opt("I54"), doc: "With `login`, under way: when it runs out of time (ms since 1970), for the app to say how long is left as\nit goes. Absent where the station has not told it." }],
     ["options", opt(vec("String")), { said: true, doc: "For `wait`: a plain options card's answers (`decisions.ts` `quickOptions`: an agent's own card of 1 to 4\nshort ones, the recommended last), for the attention list to answer it in its row (`decision.answer {option}`). Absent for any\nother card or need, which is answered in its chat." }],
     ["optionDetails", opt(vec("String")), { said: true, doc: "With `options`, where any of them says more of itself: each one's `detail`, as long as `options` and in its\norder, at most 60 UTF-16 units (`decisions.ts` `quickDetail`), \"\" for one that says none. Absent where none does." }],
+    ["source", opt("String"), { doc: "Item source: absent/\"chat\" for chat items, or system source (lock_pair | lock_pending | vault_ask | invite | profile | connect | billed | station_trouble)." }],
+    ["dismissKey", opt("String"), { doc: "Unified idempotent key for cross-device dismiss and snooze (`inbox.dismiss`, `inbox.snooze`)." }],
+    ["snoozedUntil", opt("i64"), { client: opt("I54"), doc: "When a snoozed item wakes (epoch ms). Present only on items in `snoozedItems`." }],
+    ["target", opt("InboxTarget"), { doc: "Navigation target for system-level items." }],
     ["at", "i64"],
   ], { doc: "A chat in 待处理 (`WorkspaceMark.items`)." }),
   NotifyView: struct([
