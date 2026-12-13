@@ -18,6 +18,7 @@ import "json"
 
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
 extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
+extern "C" fn host_disable_sqlite_memstatus() -> Int
 extern "C" fn host_local_mode() -> Int
 extern "C" fn host_tune_allocator(arena_max : Int) -> Int
 extern "C" fn host_signal_fd() -> Int
@@ -187,6 +188,9 @@ pub fn main(w : World) -> Int {
   match find_main_subcommand(cli_args) {
     Some("run") => {
       let _ = host_tune_allocator(2)
+      // Configure SQLite before it initializes and before the host starts threads.
+      // If SQLite has already initialized, keep its settings and continue.
+      let _ = host_disable_sqlite_memstatus()
       if env_get(w, "STILLFAIL_PION_SESSIONS_HOST") == Some("0") {
         return error(w, "STILLFAIL_PION_SESSIONS_HOST=0 is no longer supported; in-process sessions host is required")
       }
