@@ -20,6 +20,8 @@ that the pure-Pion Android app's Java layer compiles cleanly against `pion/app`'
    `app/src/beta/res`), and runs `javac -source 17 -target 17` for `ts` and `pion`; `dual` stages the very Java,
    rules, manifest and dependencies `ts` does (the app's Hermes side kept whole beside the Pion core), which is held
    to `ts`'s staging byte for byte instead of compiled again.
+5. Compiles and runs the app's plain-JVM unit tests (`pion/app/android/test/*Test.java`, each over the pure-Java app
+   files it names in `JVM_TESTS`, never staged into the APK) with the same JDK (`--unit-only`: these alone).
 """
 from __future__ import annotations
 
@@ -50,6 +52,52 @@ HTTP_RETRIES = 3
 
 class GateError(RuntimeError):
     """Fail-closed gate error with a clear user-facing diagnostic."""
+
+
+# Plain-JVM tests (`android/test/<name>.java`, class `dev.mbui.<name>`) and the app's pure-Java files they run over
+# (`android/app/src/main/java/dev/mbui/`: no Android class in them).
+JVM_TESTS = {
+    "ExitReasonsTest": ("ExitReasons.java",),
+}
+
+
+def find_javac() -> Path:
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        cand = Path(java_home) / "bin/javac"
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand
+    found = shutil.which("javac")
+    if found:
+        return Path(found)
+    raise GateError("javac not found (set JAVA_HOME or install JDK 17+)")
+
+
+def run_jvm_tests(app_dir: Path, javac_bin: Path, work: Path) -> str:
+    """Compile and run each of `JVM_TESTS` on the JDK `javac_bin` is from; their summary."""
+    java_bin = javac_bin.parent / "java"
+    if not (java_bin.is_file() and os.access(java_bin, os.X_OK)):
+        found = shutil.which("java")
+        if not found:
+            raise GateError(f"java not found beside {javac_bin}")
+        java_bin = Path(found)
+    src_dir = app_dir / "android/app/src/main/java/dev/mbui"
+    test_dir = app_dir / "android/test"
+    ran = []
+    for name, files in JVM_TESTS.items():
+        classes = work / f"jvm-test-{name}"
+        if classes.exists():
+            shutil.rmtree(classes)
+        classes.mkdir(parents=True)
+        srcs = [str(src_dir / f) for f in files] + [str(test_dir / f"{name}.java")]
+        run_checked(
+            [str(javac_bin), "-encoding", "UTF-8", "-Werror", "-Xlint:all", "-Xlint:-options", "--release", "17",
+             "-d", str(classes), *srcs],
+            f"javac ({name})",
+        )
+        run_checked([str(java_bin), "-cp", str(classes), f"dev.mbui.{name}"], f"java ({name})")
+        ran.append(name)
+    return ", ".join(ran)
 
 
 def artifact_path(coord: str, ext: str) -> str:
@@ -376,19 +424,7 @@ def find_sdk_tools(sdk_override: Path | None, compile_sdk: str) -> tuple[Path, P
     bts.sort(key=lambda item: item[0])
     aapt2_bin = bts[-1][1]
 
-    javac_bin: Path | None = None
-    java_home = os.environ.get("JAVA_HOME")
-    if java_home:
-        cand = Path(java_home) / "bin/javac"
-        if cand.is_file() and os.access(cand, os.X_OK):
-            javac_bin = cand
-    if javac_bin is None:
-        found = shutil.which("javac")
-        if found:
-            javac_bin = Path(found)
-    if javac_bin is None:
-        raise GateError("javac not found (set JAVA_HOME or install JDK 17+)")
-    return android_jar, aapt2_bin, javac_bin
+    return android_jar, aapt2_bin, find_javac()
 
 
 def finalize_manifest(
@@ -577,6 +613,11 @@ def check_dual_like_ts(ts_dir: Path, ts_cfg: dict, dual_dir: Path, dual_cfg: dic
 def run_gate(args: argparse.Namespace) -> None:
     t0 = time.monotonic()
     app_dir = Path(args.app_dir).resolve()
+    if args.unit_only:
+        with tempfile.TemporaryDirectory(prefix="android-jvm-tests-") as tmp:
+            ran = run_jvm_tests(app_dir, find_javac(), Path(tmp))
+        print(f"OK: Android JVM unit tests passed ({ran}, {time.monotonic() - t0:.1f}s)")
+        return
     stage_script = Path(__file__).resolve().parent / "android-pion.sh"
     if not stage_script.is_file():
         raise GateError(f"android-pion.sh not found: {stage_script}")
@@ -715,6 +756,10 @@ def run_gate(args: argparse.Namespace) -> None:
         run_checked(link_cmd, "aapt2 link")
         t_res = time.monotonic() - t_res0
 
+        t_unit0 = time.monotonic()
+        unit_ran = run_jvm_tests(app_dir, javac_bin, work)
+        t_unit = time.monotonic() - t_unit0
+
         gen_java = sorted(gen_dir.rglob("*.java"))
         mode_times: list[str] = []
         total_srcs = 0
@@ -764,7 +809,8 @@ def run_gate(args: argparse.Namespace) -> None:
         print(
             f"OK: Android Java compile gate passed (variant={args.variant}, {total_srcs} sources, "
             f"{len(resolved_union)} lock deps [{downloaded} downloaded], stage {t_stage:.1f}s, "
-            f"deps {t_dep:.1f}s, aapt2 {t_res:.1f}s, javac {', '.join(mode_times)}, total {elapsed:.1f}s)"
+            f"deps {t_dep:.1f}s, aapt2 {t_res:.1f}s, javac {', '.join(mode_times)}, "
+            f"jvm tests {unit_ran} {t_unit:.1f}s, total {elapsed:.1f}s)"
         )
     finally:
         if work_ctx is not None:
@@ -788,6 +834,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--offline", action="store_true", help="Fail instead of downloading missing deps")
     ap.add_argument("--prune-cache", action="store_true", help="Remove cache entries not in current apk.lock")
     ap.add_argument("--repo-url", action="append", default=[], help="Override Maven repository URL (repeatable)")
+    ap.add_argument("--unit-only", action="store_true", help="Only compile and run the plain-JVM unit tests")
     args = ap.parse_args(argv)
     try:
         run_gate(args)

@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -79,6 +80,13 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         "}\n",
         encoding="utf-8",
     )
+    # (the app's pure-Java files and their plain-JVM tests, as `JVM_TESTS` names them: the real ones)
+    real_android = SCRIPT_DIR.parent / "android"
+    (android_dir / "test").mkdir(parents=True)
+    for name, files in MOD.JVM_TESTS.items():
+        for f in files:
+            shutil.copyfile(real_android / "app/src/main/java/dev/mbui" / f, app_java / f)
+        shutil.copyfile(real_android / "test" / f"{name}.java", android_dir / "test" / f"{name}.java")
     (android_dir / "delta/dev/mbui").mkdir(parents=True)
     (android_dir / "delta/dev/mbui/Delta.java").write_text(
         "package dev.mbui;\npublic class Delta {}\n", encoding="utf-8"
@@ -489,6 +497,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
                                 offline=True,
                                 prune_cache=False,
                                 repo_url=[repo_url],
+                                unit_only=False,
                             )
                         )
                     self.assertIn("androidx.webkit", str(ctx.exception))

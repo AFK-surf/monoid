@@ -320,7 +320,7 @@ fi
 fi
 
 # Real Windows dual-core beta startup smoke test: verify the installed binary reads MBUI_BETA=1 from its own PE
-# RCDATA (`MBUI_ENV`), selects the Pion core, reaches `boot_ready`, and commits healthy `pending=0` after 10 s.
+# RCDATA (`MBUI_ENV`), selects the Pion core, reaches `boot_ready`, and commits healthy `pending=0` after 3 s.
 PION_DATA="$RUNNER_TEMP/setup-pion-smoke"
 rm -rf "$PION_DATA"
 mkdir -p "$PION_DATA"
