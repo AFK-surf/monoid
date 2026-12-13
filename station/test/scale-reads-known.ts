@@ -60,11 +60,8 @@ export const KNOWN_TEN: Record<string, number> = {
   "chatMarks | station | e9f68638db6ffd85 | stepsMax": 24519,
   "archiveLook | station | 5a4596b2c11cecbd | fullscan": 499,
   "archiveLook | station | 948d8e0e2e76ca23 | fullscan": 2,
-  "archiveLook | station | 95712d176a219971 | fullscan": 4999,
   "changed chats | station | 3151ed7eb1245907 | fullscan": 499,
-  "changed chats | station | 88c8dde87fbbccb8 | fullscan": 4999,
   "changed sharedChats | station | 3151ed7eb1245907 | fullscan": 499,
-  "changed sharedChats | station | 88c8dde87fbbccb8 | fullscan": 4999,
   "changed threads | station | 5a92f3ce6b49a27b | fullscan": 4999,
   "chatMarks | station | 00976c5ed791b4d0 | steps": 8013,
   "chatMarks | station | 00976c5ed791b4d0 | stepsMax": 8013,
@@ -95,7 +92,6 @@ export const KNOWN_TEN: Record<string, number> = {
   "chats archived | station | f90ee8e090bb0438 | fullscan": 4999,
   "chats archived | station | fe4b6c3c4472e53d | fullscan": 4999,
   "chats | station | 3151ed7eb1245907 | fullscan": 499,
-  "chats | station | 88c8dde87fbbccb8 | fullscan": 4999,
   "internalCardMessagePage | station | a5616f5e4815ea8e | fullscan": 18,
   "recentChatList | station | 2fda11798f46633f | fullscan": 9,
   "searchChatList | station | * | pages": 2381,
@@ -118,11 +114,8 @@ export const GROWS_RUN: Record<string, number> = {};
 export const FULLSCAN: Record<string, number> = {
   "archiveLook | station | 5a4596b2c11cecbd | fullscan": 149,
   "archiveLook | station | 948d8e0e2e76ca23 | fullscan": 2,
-  "archiveLook | station | 95712d176a219971 | fullscan": 1499,
   "changed chats | station | 3151ed7eb1245907 | fullscan": 149,
-  "changed chats | station | 88c8dde87fbbccb8 | fullscan": 1499,
   "changed sharedChats | station | 3151ed7eb1245907 | fullscan": 149,
-  "changed sharedChats | station | 88c8dde87fbbccb8 | fullscan": 1499,
   "changed threads | station | 5a92f3ce6b49a27b | fullscan": 1499,
   "chatMarks | station | 3151ed7eb1245907 | fullscan": 149,
   "chats archived | station | 040e5703f35418a2 | fullscan": 1499,
@@ -133,7 +126,6 @@ export const FULLSCAN: Record<string, number> = {
   "chats archived | station | f90ee8e090bb0438 | fullscan": 1499,
   "chats archived | station | fe4b6c3c4472e53d | fullscan": 1499,
   "chats | station | 3151ed7eb1245907 | fullscan": 149,
-  "chats | station | 88c8dde87fbbccb8 | fullscan": 1499,
   "internalCardMessagePage | station | a5616f5e4815ea8e | fullscan": 18,
   "recentChatList | station | 2fda11798f46633f | fullscan": 9,
   "searchChatList | station | b04e758181906df5 | fullscan": 1499,
@@ -172,12 +164,8 @@ export const WHY: Record<string, string> = {
     "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "7d84ac30a11bab4c":
     "Reads threads, reads whole (a full scan): threadList by design (a device keeps the list whole). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
-  "88c8dde87fbbccb8":
-    "Reads thread_sessions, sessions whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "948d8e0e2e76ca23":
     "Reads archive_mark_meta whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "95712d176a219971":
-    "Reads sessions whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "9d40629f0f79431b":
     "Its steps a run grow with the station (reads, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "0ba2565fcc2c987c":
