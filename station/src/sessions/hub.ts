@@ -208,7 +208,7 @@ async function placeDownloadedCopy(srcPath: string, destPath: string): Promise<v
   }
 }
 /// How long transcripts' lengths are gathered before they are written (`noteLength`).
-export const LENGTHS_GATHER_MS = 5_000;
+export const LENGTHS_GATHER_MS = 30_000;
 
 const NOTHING_COLD: ColdStorage = { isCold: async () => false, restore: () => {}, pack: () => {} };
 
@@ -3261,8 +3261,8 @@ export class Hub {
   /// Transcripts' lengths not written yet, and whether their write is due (`noteLength`).
   private lengths = new Map<string, number>();
   private lengthsDue = false;
-  /// The sessions whose length was written in this process.
-  private lengthWritten = new Set<string>();
+  /// The last transcript length successfully written per session in this process.
+  private lengthWritten = new Map<string, number>();
 
   /// A transcript's length, written with the others' that come within LENGTHS_GATHER_MS: one statement of its own at each
   /// read was one at every step of every agent at work, on the main thread. Only a session's summary reads it (its
@@ -3271,9 +3271,10 @@ export class Hub {
   /// Written as the hub stops (a handover, a shutdown); one lost in a crash is read again, as the next station follows
   /// its transcript from the start (live.ts `begin`).
   private noteLength(key: string, n: number) {
+    if (this.lengthWritten.get(key) === n && !this.lengths.has(key)) return;
+    const wasPending = this.lengths.has(key);
     this.lengths.set(key, n);
-    if (!this.lengthWritten.has(key)) {
-      this.lengthWritten.add(key);
+    if (!this.lengthWritten.has(key) && !wasPending) {
       this.writeLengths([key]);
       return;
     }
@@ -3294,6 +3295,7 @@ export class Hub {
     if (lengths.size === 0) return;
     try {
       this.store.setTranscriptLengths(lengths, !blocking);
+      for (const [key, n] of lengths) this.lengthWritten.set(key, n);
     } catch (error) {
       if (error instanceof MessageWriteBusy) {
         // Another process holds the SQLite write lock: put back anything not superseded and retry on the next gather
