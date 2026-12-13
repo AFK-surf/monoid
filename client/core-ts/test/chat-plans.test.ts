@@ -591,11 +591,22 @@ test("deferred chat index upgrade keeps old indexes on populated DB until atomic
       assert.doesNotMatch(plan, /chat_ord|SCAN (?:c|chat)\b/, `${label}: must never scan chat_ord or chat\n${plan}`);
     }
 
-    // Rollback inside a swap transaction leaves old chat_session intact.
+    // Rollback inside a swap transaction wrapping real ensureChatLater leaves old chat_session + chat_session_order intact.
     sql.exec("BEGIN IMMEDIATE");
-    sql.exec("DROP INDEX IF EXISTS chat_session");
-    sql.exec("ROLLBACK");
-    assert.ok(sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'").length === 1);
+    try {
+      ensureChatLater(sql, "chat_session");
+      throw new Error("simulated step failure");
+    } catch {
+      sql.exec("ROLLBACK");
+    }
+    const afterRollback = new Set(sql.all("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => String(r[0])));
+    assert.ok(afterRollback.has("chat_session"), "rollback keeps legacy chat_session intact");
+    assert.ok(afterRollback.has("chat_session_order"), "rollback keeps legacy chat_session_order intact");
+    assert.doesNotMatch(
+      String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'")[0]?.[0] ?? ""),
+      /\(station,\s*session,\s*archived,\s*ord,\s*id/,
+      "rolled-back chat_session stays at legacy definition",
+    );
 
     // Atomic swap via ensureChatLater upgrades chat_session and retires chat_session_order + chat_marked.
     for (const name of later) ensureChatLater(sql, name);
@@ -620,8 +631,8 @@ test("deferred chat index upgrade keeps old indexes on populated DB until atomic
     ensureChatColumns(emptySql, derive, undefined, laterEmpty);
     assert.deepEqual(laterEmpty, []);
     const names = new Set(emptySql.all("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => String(r[0])));
-    assert.ok(!names.has("chat_session_order"));
     assert.ok(!names.has("chat_marked"));
+    assert.match(String(emptySql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'")[0]?.[0] ?? ""), /\(station,\s*session,\s*archived,\s*ord,\s*id/);
   } finally {
     emptySql.close();
   }

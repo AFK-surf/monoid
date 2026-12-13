@@ -1040,7 +1040,7 @@ export function ensureChatColumns(
   const sessionSql = snap.indexes.get("chat_session");
   const marksSql = snap.indexes.get("chat_marks");
   const requiredIndexes = ["chat_named_id", "chat_project", "chat_project_active", "chat_mine", "chat_visible", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_station_archive_project", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_active", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_tag_archive"];
-  const legacyIndexes = ["chat_made", "chat_marked", "chat_session_order", "chat_running", "chat_desk"];
+  const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   const unmadeOk = unmadeSql !== undefined && spaced(unmadeSql).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
   const readChatMade = (): string | null => {
@@ -1144,14 +1144,14 @@ export function ensureChatColumns(
     // archive's place on a phone, 2026-11-19. Made again partial and covering)
     const archiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_archive'");
     if (archiveWas.length > 0 && !/\bstation\b/.test(String(archiveWas[0]![0]))) outdated.add("chat_archive");
-    // (`chat_unmade`, a version-independent partial index `WHERE made IS NULL` (P3): 0 index writes on steady-state
-    // chat upserts that alternate `made` between CHAT_MADE and CHAT_MADE_ALT, and never rebuilt on future CHAT_MADE
-    // bumps. Upgrading from the legacy version-bound predicate clears `chat_made` so cold open uses the PK cursor and
-    // keeps the old index on disk until atomic swap in the N-tier index queue when `chat` is non-empty.)
+    // (`chat_unmade`, a version-independent partial index `WHERE made IS NULL` (P3): used solely for derive maintenance,
+    // never for interactive/view reads. Upgrading from the legacy version-bound predicate drops the old index and clears
+    // `chat_made` synchronously once so cold open uses the PK cursor without repeated cursor resets on subsequent opens;
+    // rebuilding the new index still defers to `later` on non-empty tables.)
     const unmadeWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_unmade'");
     const unmadeOld = unmadeWas.length > 0 && !spaced(String(unmadeWas[0]![0])).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
     if (unmadeOld) {
-      outdated.add("chat_unmade");
+      sql.exec("DROP INDEX chat_unmade");
       sql.run("DELETE FROM meta WHERE key = ?", [CHAT_MADE_KEY]);
     }
     sql.exec("DROP INDEX IF EXISTS chat_made");
@@ -1186,14 +1186,13 @@ export function ensureChatColumns(
     for (const [name, table, statement] of chatIndexes()) {
       if (madeIndexes.has(name) && !outdated.has(name)) continue;
       if (later === undefined || isEmpty(table)) {
-        if (outdated.has(name)) sql.exec(`DROP INDEX IF EXISTS ${name}`);
+        if (outdated.has(name)) sql.exec(`DROP INDEX ${name}`);
         sql.exec(statement);
       } else {
         later.push(name);
       }
     }
     if (!later?.includes("chat_marks")) sql.exec("DROP INDEX IF EXISTS chat_marked");
-    if (!later?.includes("chat_session")) sql.exec("DROP INDEX IF EXISTS chat_session_order");
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'").map((r) => [String(r[0]), String(r[1])]));
     let remade = tagTableAltered;
     let countsChanged = !snap.tables.has("chat_counts") || countsOld;

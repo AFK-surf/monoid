@@ -58,6 +58,7 @@ struct FakeDb {
   triggers : Map[String, String]
   // `entry_preview`, `log_bytes` and `log_bytes_done` made, and the triggers counting the logs by name (`transcript_room.pion`).
   mut room_tables : Bool
+  present_indexes : Map[String, Bool]
   room_triggers : Map[String, String]
   mut chat_made : String
 }
@@ -112,6 +113,7 @@ fn FakeDb::new() -> FakeDb {
     chat_unread_idx: false,
     triggers: Map::new(),
     room_tables: false,
+    present_indexes: Map::new(),
     room_triggers: Map::new(),
     chat_made: "",
   }
@@ -470,7 +472,16 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if self.has_said {
       rows.push(base_codec::json_arr([base_codec::json_int(1)]))
     }
-  } else if stmt == "SELECT 1 FROM sqlite_master WHERE name = ?" || stmt == "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session'" || stmt == "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?" || stmt == "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)" {
+  } else if stmt == "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?" || stmt == "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)" {
+    let mut i = 0
+    while i < p.length() {
+      let name = param_str(p, i)
+      if self.present_indexes.contains(name) {
+        rows.push(base_codec::json_arr([base_codec::json_str(name)]))
+      }
+      i = i + 1
+    }
+  } else if stmt == "SELECT 1 FROM sqlite_master WHERE name = ?" || stmt == "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session'" {
     // No legacy FTS5 said_index or pre-existing session triggers in fresh fake DB.
     ()
   } else if stmt == sql_window_end() {

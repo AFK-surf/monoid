@@ -392,7 +392,7 @@ test("zero-gap deferred index upgrade: populated DB keeps old indexes on cold op
       putChat(sql, "c2", { tags: ["blue"], project: "Q" });
       ensureChatColumns(sql, derive);
     }
-    // Plant pre-#12370 chat_session + chat_session_order + outdated chat_listed/chat_group/chat_thread/chat_recent/chat_marks + chat_marked.
+    // Plant pre-#12370 chat_session + chat_session_order + outdated chat_listed/chat_group/chat_thread/chat_recent/chat_archive/chat_tag_archive/chat_marks + chat_marked.
     sql.exec(`
       DROP INDEX IF EXISTS chat_session;
       DROP INDEX IF EXISTS chat_session_order;
@@ -400,6 +400,8 @@ test("zero-gap deferred index upgrade: populated DB keeps old indexes on cold op
       DROP INDEX IF EXISTS chat_group;
       DROP INDEX IF EXISTS chat_thread;
       DROP INDEX IF EXISTS chat_recent;
+      DROP INDEX IF EXISTS chat_archive;
+      DROP INDEX IF EXISTS chat_tag_archive;
       DROP INDEX IF EXISTS chat_marks;
       DROP INDEX IF EXISTS chat_marked;
       CREATE INDEX chat_session ON chat (station, session, archived, id, title, thread, mine, archived_mark);
@@ -408,6 +410,8 @@ test("zero-gap deferred index upgrade: populated DB keeps old indexes on cold op
       CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC) WHERE archived = 0 AND coalesce(led, 0) = 0;
       CREATE INDEX chat_thread ON chat (station, thread) WHERE thread IS NOT NULL;
       CREATE INDEX chat_recent ON chat (archived, last_active DESC, station, ord, id);
+      CREATE INDEX chat_archive ON chat (archived, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1;
+      CREATE INDEX chat_tag_archive ON chat_tag (station, archived, tag, ord, id) WHERE archived = 1;
       CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
       CREATE INDEX chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
     `);
@@ -424,12 +428,12 @@ test("zero-gap deferred index upgrade: populated DB keeps old indexes on cold op
   const pn = seedLegacy("pion", true);
   await pion.open(pn);
 
-  for (const name of ["chat_recent", "chat_group", "chat_listed", "chat_marks", "chat_session", "chat_thread"]) {
+  for (const name of ["chat_recent", "chat_group", "chat_archive", "chat_listed", "chat_marks", "chat_session", "chat_thread", "chat_tag_archive"]) {
     assert.ok(later.includes(name), `TS later must include ${name} (got ${JSON.stringify(later)})`);
   }
   for (const [label, db] of [["ts", ts], ["pion", pn]]) {
     const names = indexNames(db);
-    for (const keep of ["chat_session", "chat_session_order", "chat_listed", "chat_group", "chat_thread", "chat_recent", "chat_marks", "chat_marked"]) {
+    for (const keep of ["chat_session", "chat_session_order", "chat_listed", "chat_group", "chat_thread", "chat_recent", "chat_archive", "chat_tag_archive", "chat_marks", "chat_marked"]) {
       assert.ok(names.has(keep), `${label}: ${keep} must remain on disk during cold open before idle maintenance`);
     }
     // Both sql_chat_named_many and sql_chat_job_many must hit chat_session on the session arm (never chat_ord or SCAN chat).
@@ -475,7 +479,6 @@ test("zero-gap deferred index upgrade: populated DB keeps old indexes on cold op
   const laterEmpty = [];
   ensureChatColumns(tsEmpty, derive, undefined, laterEmpty);
   assert.deepEqual(laterEmpty, [], "TS empty DB cold open defers nothing");
-  assert.ok(!indexNames(tsEmpty).has("chat_session_order"), "TS empty DB drops chat_session_order immediately");
   assert.ok(!indexNames(tsEmpty).has("chat_marked"), "TS empty DB drops chat_marked immediately");
   assert.match(indexSql(tsEmpty, "chat_session"), /\(station,\s*session,\s*archived,\s*ord,\s*id/);
 
@@ -489,6 +492,36 @@ test("zero-gap deferred index upgrade: populated DB keeps old indexes on cold op
 
   tsEmpty.close();
   pnEmpty.close();
+
+  // 6. Legacy chat_unmade predicate is dropped synchronously on first cold open so a second cold open before
+  //    chat_unmade is rebuilt does NOT repeatedly reset the chat.derive cursor (`meta['chat_made']`).
+  for (const [label, isPion] of [["ts", false], ["pion", true]]) {
+    const udb = nodeSql(path.join(dir, `zero-gap-unmade-${label}.db`));
+    migrate(udb);
+    ensureChatColumns(udb, derive);
+    putChat(udb, "c1", { title: "one" });
+    putChat(udb, "c2", { title: "two" });
+    ensureChatColumns(udb, derive);
+    udb.exec(`DROP INDEX IF EXISTS chat_unmade; CREATE INDEX chat_unmade ON chat (made) WHERE made IS NULL OR made != 4;`);
+    if (isPion) {
+      await pion.open(udb);
+    } else {
+      ensureChatColumns(udb, derive, undefined, []);
+    }
+    assert.ok(!indexNames(udb).has("chat_unmade"), `${label}: legacy chat_unmade dropped once on first cold open`);
+    // Simulate a mid-derive cursor written after first cold open, then reopen before chat_unmade is rebuilt.
+    const cursor = '["ws/st",0,"c1"]';
+    udb.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', ?)", [cursor]);
+    if (isPion) {
+      await pion.open(udb);
+    } else {
+      ensureChatColumns(udb, derive, undefined, []);
+    }
+    // Second cold open must NOT have deleted/reset the cursor (it may advance it to '5' on 2-row page, never delete it).
+    const afterVal = String(udb.all("SELECT value FROM meta WHERE key = 'chat_made'")[0]?.[0] ?? "");
+    assert.ok(afterVal === cursor || afterVal === "5", `${label}: second cold open must not reset chat_made cursor (got ${afterVal})`);
+    udb.close();
+  }
 });
 
 // The transcripts' room (`store`'s `transcript_room.pion` against `schema.ts` `ensureLogBytes` and `kept-cache.ts` /

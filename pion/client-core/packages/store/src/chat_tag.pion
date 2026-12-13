@@ -390,7 +390,7 @@ pub fn replace_chat_index_with(
     }
   }
   if has_old {
-    match exec_fn("DROP INDEX IF EXISTS " + name) {
+    match exec_fn("DROP INDEX " + name) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -402,7 +402,7 @@ pub fn replace_chat_index_with(
   if has_redundant {
     match redundant {
       Some(r) =>
-      match exec_fn("DROP INDEX IF EXISTS " + r) {
+      match exec_fn("DROP INDEX " + r) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -846,7 +846,11 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(empty) => !empty
     })
+    // `chat_unmade` is used solely for derive maintenance (no interactive/view reads): drop any legacy predicate and
+    // reset `chat_made` synchronously once so subsequent opens do not repeatedly reset the `chat.derive` cursor;
+    // rebuilding the new `chat_unmade` still defers via `ensure_chat_indexes_later` when `waits` is true.
     if unmade_old {
+      match b.exec("DROP INDEX chat_unmade") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       match b.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_MADE_KEY)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
@@ -858,9 +862,6 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-      }
-      if unmade_old {
-        match b.exec("DROP INDEX chat_unmade") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
       if listed_old {
         match b.exec("DROP INDEX chat_listed") {
@@ -894,7 +895,6 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       }
       let outdated : Map[String, Bool] = Map::new()
       if tag_archive_old { outdated.set("chat_tag_archive", true) }
-      if unmade_old { outdated.set("chat_unmade", true) }
       if listed_old { outdated.set("chat_listed", true) }
       if group_old { outdated.set("chat_group", true) }
       if session_old { outdated.set("chat_session", true) }

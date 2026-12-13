@@ -343,8 +343,10 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       let _ = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
         name == "chat_recent" || name == "chat_client" || name == "chat_marks"
       }, known=Some(known))
+      // Retire legacy `chat_marked` synchronously only when `chat_marks` is already current and not deferred in
+      // `indexes_later` (use bare `DROP INDEX` so `sql_index_definition` keeps active watches intact).
       if !acct.db.indexes_later.contains("chat_marks") && objects.get("chat_marked").is_some() {
-        let _ = acct.db.exec("DROP INDEX IF EXISTS chat_marked")
+        let _ = acct.db.exec("DROP INDEX chat_marked")
       }
     }
     sql::SqlResult::Err(_) => ()
