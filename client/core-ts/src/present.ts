@@ -1376,7 +1376,8 @@ export function profile(p: J): J {
   // What it is, in a word (a page's facts): the machine's own login, custom ACP harness, its provider, else its kind of account.
   o.kindText = o.machine === true ? t("core-views.present.profile.machine") : o.runtime === "acp" ? t("core-views.flow.acp") : (o.providerName ?? accessLabel(str(kind) ?? ""));
   // Who a sign-in goes to and the steps' words for it, as the add-profile pages say them (`signInOf`).
-  const signInAccess = kind === "opencode-go" ? "opencode-go" : get(o.access, "provider") === "kimi-code" ? "kimi-code" : "";
+  const prov = get(o.access, "provider");
+  const signInAccess = kind === "opencode-go" ? "opencode-go" : prov === "kimi-code" || prov === "kimi-code-global" ? String(prov) : "";
   const signIn = signInOf(str(o.runtime) ?? "", signInAccess, serviceId ?? "", str(get(o.access, "plan")) ?? "");
   o.signInProvider = signIn.provider;
   o.signInKind = signIn.kind;
@@ -1474,7 +1475,7 @@ export function signInOf(runtime: string, access = "", service = "", plan = ""):
   // steps' words its own: no code shown, the address the browser ends on pasted back)
   if (plan === ULTRA_PLAN || (plan === "" && ULTRA_RUNTIMES.includes(runtime))) return { provider: "Google", kind: "google-ultra" };
   if (access === "opencode-go") return { provider: "OpenCode", kind: "opencode" };
-  if (access === "kimi-code") return { provider: "Kimi", kind: "kimi" };
+  if (access === "kimi-code" || access === "kimi-code-global") return { provider: "Kimi", kind: "kimi" };
   // (own keys alone: a profile whose runtime or access is `constructor` is no sign-in, never a prototype's)
   const own = <T>(o: Record<string, T>, k: string): T | undefined => (Object.hasOwn(o, k) ? o[k] : undefined);
   const kiro = runtime === "kiro" ? own(KIRO_SIGN_IN, access) : undefined;

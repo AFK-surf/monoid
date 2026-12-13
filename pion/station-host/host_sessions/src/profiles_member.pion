@@ -674,7 +674,7 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       }
       any = true
       let _ = self.submit_quota(id,p,None)
-    } else if kind == "opencode-go" || (kind == "api-provider" && (field(prop(p,"access"),"provider") == "kimi-code" || field(prop(p,"access"),"provider") == "minimax-cn" || field(prop(p,"access"),"provider") == "zai-coding-cn")) {
+    } else if kind == "opencode-go" || (kind == "api-provider" && (field(prop(p,"access"),"provider") == "kimi-code" || field(prop(p,"access"),"provider") == "kimi-code-global" || field(prop(p,"access"),"provider") == "minimax-cn" || field(prop(p,"access"),"provider") == "zai-coding-cn")) {
       any = true
       let _ = self.submit_quota(id,p,None)
     }

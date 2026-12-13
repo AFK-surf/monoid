@@ -120,7 +120,7 @@ fn ProfileLogins::launch_interactive_login_with(
       }
       Err(e) => return said(500, "cannot start Colab sign-in: " + e)
     }
-    Console | Kimi | Copilot => ("starting", None, "", "", 5000L, 0L, true)
+    Console | Kimi | KimiGlobal | Copilot => ("starting", None, "", "", 5000L, 0L, true)
   }
   self.next_run_id += 1L
   let run_id = self.next_run_id
@@ -180,7 +180,7 @@ fn ProfileLogins::launch_interactive_login_with(
   self.interactive.set(id, st)
   match kind {
     Cursor | Colab => ()
-    Console | Kimi | Copilot => {
+    Console | Kimi | KimiGlobal | Copilot => {
       if !self.submit_interactive(LoginDeviceStart(id, run_id, provider, home, cancel)) {
         let _ = self.pending.remove(id)
         let _ = self.interactive.remove(id)
@@ -246,7 +246,7 @@ fn ProfileLogins::on_interactive_polled(
           let next_iv = (st.poll_interval_ms * 12L) / 10L
           st.poll_interval_ms = if next_iv > 5000L { 5000L } else if next_iv < 1000L { 1000L } else { next_iv }
         }
-        Console | Kimi | Copilot => {
+        Console | Kimi | KimiGlobal | Copilot => {
           if slow_down { st.poll_interval_ms = st.poll_interval_ms + 5000L }
         }
         Colab => ()
@@ -313,7 +313,7 @@ fn ProfileLogins::on_interactive_finished(
       st.next_poll_at = 0L
       p.state = "done"
       p.error = None
-      let notify_share = match st.kind { Copilot | Cursor => true; Console | Kimi | Colab => false }
+      let notify_share = match st.kind { Copilot | Cursor => true; Console | Kimi | KimiGlobal | Colab => false }
       let _ = self.interactive.remove(id)
       match settled {
         Created(pid) => {

@@ -186,11 +186,11 @@ fn fm_groups(supported : Option[Array[String]], runtimes : Array[String], consol
     let tiles : Array[base_codec::Json] = []
     for i in 0..<sources.length() {
       let s = sources[i]
-      if s.group != group || fm_is_china_variant(s.id) || s.id == "kimi-code" || s.id == "google-vertex" {
+      if s.group != group || fm_is_china_variant(s.id) || s.id == "kimi-code" || s.id == "kimi-code-global" || s.id == "google-vertex" {
         continue
       }
       let has_key = s.legacy.is_some() || listed(s.id)
-      let has_plan = s.id == "openai" || s.id == "anthropic" || (s.id == "opencode-go" && console) || (s.id == "moonshotai" && listed("kimi-code")) ||
+      let has_plan = s.id == "openai" || s.id == "anthropic" || (s.id == "opencode-go" && console) || (s.id == "moonshotai" && (listed("kimi-code") || listed("kimi-code-global"))) ||
       (s.id == "xai" && ch_has(runtimes, "grok")) || (s.id == "google" && ch_has(runtimes, "agy"))
       let has_colab = s.id == "google" && ch_has(services, "colab")
       let has_vertex = s.id == "google" && listed("google-vertex") && ch_has(runtimes, "agy")
@@ -804,8 +804,36 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
       if id == "codex" && ch_has(runtimes, "mar") { fm_uses_text([id, "mar"], lang) } else { runtime_label(id) }
     }
     if kimi {
-      set("signIn", fm_sign_in_for(Some("claude"), access=Some("kimi-code")))
-      set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", if ch_has(runtimes, "mar") { fm_uses_text(["claude", "mar"], lang) } else { runtime_label("claude") })])))
+      let sup = fm_supported_of(overview)
+      let has_cn = match sup { Some(xs) => ch_has(xs, "kimi-code"); None => false }
+      let has_global = match sup { Some(xs) => ch_has(xs, "kimi-code-global"); None => false }
+      let kimi_regions : Array[base_codec::Json] = if has_cn && has_global {
+        [
+          base_codec::json_obj([("id", s("kimi-code-global")), ("label", s(i18n::tr(lang, "core-views.flow.region.global")))]),
+          base_codec::json_obj([("id", s("kimi-code")), ("label", s(i18n::tr(lang, "core-views.flow.region.china")))]),
+        ]
+      } else {
+        []
+      }
+      let draft_region = fm_str(draft, "region")
+      let kimi_region = if kimi_regions.length() > 0 {
+        if draft_region == "kimi-code" || draft_region == "kimi-code-global" { draft_region } else { "kimi-code-global" }
+      } else if has_global && !has_cn {
+        "kimi-code-global"
+      } else {
+        "kimi-code"
+      }
+      if kimi_regions.length() > 0 {
+        set("regions", base_codec::json_arr(kimi_regions))
+        set("region", s(kimi_region))
+      }
+      set("signIn", fm_sign_in_for(Some("claude"), access=Some(kimi_region)))
+      let kimi_uses : Array[String] = []
+      for r in ["claude", "codex", "mar"] {
+        if ch_has(runtimes, r) { kimi_uses.push(r) }
+      }
+      if kimi_uses.is_empty() { kimi_uses.push("claude") }
+      set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", fm_uses_text(kimi_uses, lang))])))
       return base_codec::json_obj(fields)
     }
     set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", plan_uses(runtime))])))

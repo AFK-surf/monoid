@@ -412,9 +412,9 @@ pub fn codex_scrubbed() -> Array[String] {
   ["OPENAI_API_KEY", "CODEX_HOME"]
 }
 
-pub fn codex_host_args(profile : Profile) -> Array[String] {
+pub fn codex_host_args(profile : Profile, sep~ : String = "/", os~ : String = "linux") -> Array[String] {
   let args : Array[String] = ["app-server"]
-  let overrides = codex_overrides(profile.access_kind, profile.model, profile_via(profile))
+  let overrides = codex_overrides(profile.access_kind, profile.model, profile_via(profile), key_file_path=key_file(profile, sep), os=os)
   for i in 0..<overrides.length() {
     let (k, v) = overrides[i]
     args.push("-c")
@@ -581,7 +581,7 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Codex,
     program: "codex",
-    args: codex_host_args(opts.profile),
+    args: codex_host_args(opts.profile, sep=opts.sep, os=if opts.sep == "\\" { "win32" } else { "linux" }),
     env: env,
     // (the profile's app-server, shared by its sessions, runs in the profile's home as Node's does, codex.ts `Host.start`:
     // each thread's own directory goes in its `thread/start` and `thread/resume`)

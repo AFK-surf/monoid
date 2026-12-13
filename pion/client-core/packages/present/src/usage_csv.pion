@@ -24,7 +24,7 @@ pub fn usage_profile_billing(account : Option[base_codec::Json], station_profile
   if cj_is_obj(access) && (cj_string(access, "kind").is_some() || cj_true(access, "login")) {
     let kind = cj_string(access, "kind").unwrap_or("")
     let prov = cj_string(access, "provider").unwrap_or("")
-    if kind == "subscription" || kind == "opencode-go" || (kind == "api-provider" && prov == "kimi-code") || cj_true(access, "login") {
+    if kind == "subscription" || kind == "opencode-go" || (kind == "api-provider" && (prov == "kimi-code" || prov == "kimi-code-global")) || cj_true(access, "login") {
       return "subscription"
     }
     if kind == "service" {

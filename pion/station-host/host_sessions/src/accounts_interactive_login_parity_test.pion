@@ -457,7 +457,7 @@ test "interactive login (kimi) + renewal concurrency CAS guard + off-actor scan 
   // stale refusal MUST NOT overwrite the newer credentials!
   let race_http = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String) -> Result[(Int, String), String] {
     // Simulate a concurrent sign-in writing newer credentials before our HTTP 401 returns.
-    let _ = write_kimi(home, KimiLogin::{ access: "kt_fresh", refresh: "kr_fresh", expires_at: due_now + 900000L, life_ms: 900000L, device_id: dev_id })
+    let _ = write_kimi(home, KimiLogin::{ access: "kt_fresh", refresh: "kr_fresh", expires_at: due_now + 900000L, life_ms: 900000L, device_id: dev_id, auth_base: None })
     Ok((401, "{\"error\":\"invalid_grant\"}"))
   }
   debug_assert(match renew_kimi_profile_core(home, base, due_now + 600000L, race_http) { Ok(false) => true; _ => false }, "stale 401 yields Ok(false) when newer login exists")
@@ -465,7 +465,7 @@ test "interactive login (kimi) + renewal concurrency CAS guard + off-actor scan 
   debug_assert(preserved.access == "kt_fresh" && preserved.refresh == "kr_fresh", "concurrent fresh login NOT overwritten by stale refusal")
 
   // Restore kr_2, verify transient 503 returns sanitized safe error code (no raw provider text).
-  debug_assert(write_kimi(home, KimiLogin::{ access: "kt_2", refresh: "kr_2", expires_at: due_now + 1000L, life_ms: 900000L, device_id: dev_id }).is_ok(), "restore due kimi")
+  debug_assert(write_kimi(home, KimiLogin::{ access: "kt_2", refresh: "kr_2", expires_at: due_now + 1000L, life_ms: 900000L, device_id: dev_id, auth_base: None }).is_ok(), "restore due kimi")
   il_ctrl(http_fn, base, "{\"t503\":true}")
   let scan_t = run_scan_renew_kimis_with(dir, base, due_now, [], http_fn)
   debug_assert(scan_t.length() == 1 && scan_t[0].1 == "transient" && scan_t[0].2 == "HTTP 503", "off-actor scan strips raw 503 text")

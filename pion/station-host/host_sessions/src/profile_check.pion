@@ -353,7 +353,7 @@ fn check_api_provider_core(
     command_code_override.unwrap_or(base)
   } else if source.id == "openrouter" {
     openrouter_override.unwrap_or(base)
-  } else if source.id == "kimi-code" {
+  } else if source.id == "kimi-code" || source.id == "kimi-code-global" {
     kimi_api_override.unwrap_or(base)
   } else {
     base
@@ -624,8 +624,8 @@ fn check_profile_checked(
       Some(s) => s
       None => return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
     }
-    let key = if is_login && provider_id == "kimi-code" {
-      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, home)
+    let key = if is_login && (provider_id == "kimi-code" || provider_id == "kimi-code-global") {
+      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, home, provider=provider_id)
       if signed_out || k_tok == "" {
         return check_result(w, "login", words.tr("station.profile.kimiSignedOut", []), None, None)
       }

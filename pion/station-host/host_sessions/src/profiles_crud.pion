@@ -476,7 +476,7 @@ fn ProfileDoor::edit_profile_with(
                 let raw_svc = field(next_acc, "service").trim()
                 let resolved_svc = if raw_svc != "" { raw_svc } else if same_kind { field(prev_acc, "service").trim() } else { "" }
                 if resolved_svc != "" { base_codec::json_obj_set(out_acc, "service", base_codec::json_str(resolved_svc)) }
-                let signs_in = kind == "opencode-go" || (kind == "api-provider" && resolved_provider == "kimi-code")
+                let signs_in = kind == "opencode-go" || (kind == "api-provider" && (resolved_provider == "kimi-code" || resolved_provider == "kimi-code-global"))
                 if same_kind && signs_in && given_key == "" && (prop(prev_acc, "login") is Bool(true)) {
                   base_codec::json_obj_set(out_acc, "login", base_codec::json_bool(true))
                 }

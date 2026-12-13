@@ -55,6 +55,7 @@ struct CursorHandshake {
 enum InteractiveLoginKind {
   Console
   Kimi
+  KimiGlobal
   Copilot
   Cursor
   Colab
@@ -412,7 +413,7 @@ fn mint_cursor_key(
 
 fn interactive_error_keys(kind : InteractiveLoginKind) -> (String, String, String) {
   match kind {
-    Kimi => ("station.login.kimiFailed", "station.login.kimiExpired", "station.login.kimiDenied")
+    Kimi | KimiGlobal => ("station.login.kimiFailed", "station.login.kimiExpired", "station.login.kimiDenied")
     Copilot => ("station.login.copilotFailed", "station.login.copilotExpired", "station.login.copilotDenied")
     Console => ("station.login.consoleFailed", "station.login.consoleExpired", "station.login.consoleDenied")
     Cursor => ("station.login.cursorKeyFailed", "station.login.timedOut", "station.login.timedOut")
@@ -425,6 +426,8 @@ fn interactive_kind_of(provider : String, runtime : String) -> Option[Interactiv
     Some(InteractiveLoginKind::Console)
   } else if provider == "kimi" {
     Some(InteractiveLoginKind::Kimi)
+  } else if provider == "kimi-global" {
+    Some(InteractiveLoginKind::KimiGlobal)
   } else if provider == "copilot" || runtime == "copilot" {
     Some(InteractiveLoginKind::Copilot)
   } else if runtime == "cursor" {
@@ -463,12 +466,15 @@ fn run_interactive_device_start(
       let g = start_console_device(console_origin(w), http_fn)?
       Ok((g, ""))
     }
-    Kimi => {
-      let device_id = match read_kimi(home) {
-        Some(prev) if prev.device_id != "" => prev.device_id
+    Kimi | KimiGlobal => {
+      let prev = read_kimi(home)
+      let device_id = match prev {
+        Some(p) if p.device_id != "" => p.device_id
         _ => new_kimi_device_id()?
       }
-      let g = start_kimi_device(kimi_auth_origin(w), device_id, http_fn)?
+      let prov = if kind is KimiGlobal { "kimi-code-global" } else { "kimi-code" }
+      let saved = match prev { Some(p) => p.auth_base; None => None }
+      let g = start_kimi_device(kimi_auth_origin_for(w, prov, saved), device_id, http_fn)?
       Ok((g, device_id))
     }
     Copilot => {
@@ -497,10 +503,11 @@ fn run_interactive_poll(
       Ok(Some(tok)) => InteractivePollOutcome::Approved(tok, "", 0L, None)
       Err(_) => InteractivePollOutcome::Transient
     }
-    Console | Kimi | Copilot => {
+    Console | Kimi | KimiGlobal | Copilot => {
       let ans = match kind {
         Console => console_device_token(console_origin(w), device_code, http_fn)
-        Kimi => kimi_device_token(kimi_auth_origin(w), device_code, device_id, http_fn)
+        Kimi => kimi_device_token(kimi_auth_origin_for(w, "kimi-code", None), device_code, device_id, http_fn)
+        KimiGlobal => kimi_device_token(kimi_auth_origin_for(w, "kimi-code-global", None), device_code, device_id, http_fn)
         Copilot => copilot_device_token(copilot_access_token_url(w), device_code, http_fn)
         Cursor | Colab => Err("unreachable")
       }
@@ -570,7 +577,7 @@ fn run_interactive_finish_and_settle_with(
       }
       (None, None, Some(auth))
     }
-    Kimi | Copilot => (None, None, None)
+    Kimi | KimiGlobal | Copilot => (None, None, None)
   }
   // Phase 2: microsecond in-memory gate check (never held across disk/config I/O).
   // If cancelled or timed out before commit, writes nothing to disk or config.
@@ -617,14 +624,17 @@ fn run_interactive_finish_and_settle_with(
         Ok(LoginSettled::Updated(id))
       }
     }
-    Kimi => {
-      let login = KimiLogin::{ access, refresh, expires_at: now + expires_in_ms, life_ms: expires_in_ms, device_id }
+    Kimi | KimiGlobal => {
+      let is_global = kind is KimiGlobal
+      let prov_id = if is_global { "kimi-code-global" } else { "kimi-code" }
+      let auth_b = if is_global { KIMI_AUTH_GLOBAL } else { KIMI_AUTH_DEFAULT }
+      let login = KimiLogin::{ access, refresh, expires_at: now + expires_in_ms, life_ms: expires_in_ms, device_id, auth_base: Some(auth_b) }
       match write_kimi(home, login) {
         Ok(_) => ()
         Err(e) => return Err(("station.login.homeFailed", e))
       }
       if fresh {
-        let profile_id = unique_profile_id_local(data, "kimi-code")
+        let profile_id = unique_profile_id_local(data, prov_id)
         let dest = data + "/homes/" + profile_id
         if !station_sys::rename(home, dest) {
           return Err(("station.login.homeFailed", "cannot move login home"))
@@ -634,7 +644,7 @@ fn run_interactive_finish_and_settle_with(
           ("name", base_codec::json_str("Kimi Code")),
           ("access", base_codec::json_obj([
             ("kind", base_codec::json_str("api-provider")),
-            ("provider", base_codec::json_str("kimi-code")),
+            ("provider", base_codec::json_str(prov_id)),
             ("login", base_codec::json_bool(true)),
           ])),
           ("home", base_codec::json_str("homes/" + profile_id)),

@@ -69,11 +69,26 @@ test "parity(accounts-kimi): Claude Code profile_env, keyFile, and cleared login
     access_login: true,
   }
   let rts = station_drivers::profile_runtimes(kprof)
-  debug_assert(rts.length() == 2 && rts[0] is Claude && rts[1] is Mar, "Kimi login keeps Claude first and supports MAR")
+  debug_assert(rts.length() == 3 && rts[0] is Claude && rts[1] is Codex && rts[2] is Mar, "Kimi login supports Claude Code, Codex, and MAR")
   let kenv = station_drivers::profile_env(kprof, station_drivers::RuntimeKind::Claude, "/")
   debug_assert(ck_hdr(kenv, "ANTHROPIC_BASE_URL") == "https://api.kimi.com/coding", "kimi claude base URL")
   debug_assert(ck_hdr(kenv, "ANTHROPIC_AUTH_TOKEN") == "" && ck_hdr(kenv, "ANTHROPIC_API_KEY") == "", "no inline token when keyFile used")
-  debug_assert(station_drivers::key_file(kprof, "/") == Some(home + "/kimi-code.token"), "keyFile points to kimi-code.token")
+  let kcodex_env = station_drivers::profile_env(kprof, station_drivers::RuntimeKind::Codex, "/")
+  debug_assert(ck_hdr(kcodex_env, "STILLFAIL_API_KEY") == "", "no static codex key when keyFile used")
+  let kfile = station_drivers::key_file(kprof, "/")
+  debug_assert(kfile == Some(home + "/kimi-code.token"), "keyFile points to kimi-code.token")
+  let kov = station_drivers::codex_overrides(kprof.access_kind, kprof.model, station_drivers::profile_via(kprof), key_file_path=kfile, os="linux")
+  debug_assert(ck_hdr(kov, "model_providers.api.base_url") == "\"https://api.kimi.com/coding/v1\"", "kimi codex responses URL")
+  debug_assert(ck_hdr(kov, "model_providers.api.auth.command") == "\"cat\"", "kimi codex auth command")
+  debug_assert(ck_hdr(kov, "model_providers.api.auth.refresh_interval_ms") == "60000", "kimi codex refresh interval")
+  debug_assert(ck_hdr(kov, "model_providers.api.env_key") == "", "no env_key with command auth")
+
+  // Global Kimi Code profile routes Claude Code & Codex to api.kimi.ai.
+  let gprof = station_drivers::Profile::{ ..kprof, access_provider: Some("kimi-code-global") }
+  let genv = station_drivers::profile_env(gprof, station_drivers::RuntimeKind::Claude, "/")
+  debug_assert(ck_hdr(genv, "ANTHROPIC_BASE_URL") == "https://api.kimi.ai/coding", "kimi global claude base URL")
+  let gov = station_drivers::codex_overrides(gprof.access_kind, gprof.model, station_drivers::profile_via(gprof), key_file_path=station_drivers::key_file(gprof, "/"), os="linux")
+  debug_assert(ck_hdr(gov, "model_providers.api.base_url") == "\"https://api.kimi.ai/coding/v1\"", "kimi global codex responses URL")
 
   let kimi_src = match station_drivers::find_source("kimi-code") { Some(s) => s; None => panic("missing kimi-code source") }
   let no_http = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Err("unexpected") }

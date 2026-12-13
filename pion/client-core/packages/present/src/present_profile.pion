@@ -22,7 +22,8 @@ pub fn profile_group(p : base_codec::Json) -> String {
     return if cj_eq(service, base_codec::json_str("colab")) { "colab" } else { "service" }
   }
   if cj_true(access, "login") {
-    return if cj_string(access, "provider") == Some("kimi-code") { "kimi" } else { "opencode" }
+    let p = cj_string(access, "provider")
+    return if p == Some("kimi-code") || p == Some("kimi-code-global") { "kimi" } else { "opencode" }
   }
   if cj_string(access, "kind") == Some("api-provider") && fm_served(cj_string(access, "provider").unwrap_or("")) {
     return "local"
@@ -632,6 +633,8 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
     "opencode-go"
   } else if cj_string(access, "provider") == Some("kimi-code") {
     "kimi-code"
+  } else if cj_string(access, "provider") == Some("kimi-code-global") {
+    "kimi-code-global"
   } else {
     ""
   }
