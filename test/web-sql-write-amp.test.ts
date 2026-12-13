@@ -5,7 +5,6 @@
 // 3. Updating `session.summary` while a 120 KB `session_detail` row exists stays far below inline rewrite cost.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ensureLetters, ensureLogBytes, ensureLogNumbers, migrate } from "../client/core-ts/src/db/schema.ts";
 import { SqlMeter } from "../web/src/core/sql-meter.ts";
 import { type WasmDb, WasmSql, wasmCapiOf } from "../web/src/core/wasm-sql.ts";
 
@@ -27,10 +26,12 @@ function openBackedWasmSql(): { sql: WasmSql; path: string } {
 test("guarded identical replays on entry, letter, job, and thread dirty 0 physical pages", () => {
   const { sql } = openBackedWasmSql();
   try {
-    migrate(sql);
-    ensureLetters(sql);
-    ensureLogBytes(sql);
-    ensureLogNumbers(sql);
+    sql.exec(`
+      CREATE TABLE entry (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;
+      CREATE TABLE letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;
+      CREATE TABLE job (station TEXT NOT NULL, id TEXT NOT NULL, open INTEGER NOT NULL DEFAULT 1, json TEXT NOT NULL, PRIMARY KEY (station, id));
+      CREATE TABLE thread (station TEXT NOT NULL, id INTEGER NOT NULL, listed INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL, last INTEGER NOT NULL DEFAULT 0, read INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, id)) WITHOUT ROWID;
+    `);
 
     const st = "ws/st-wasm";
     const N = 30;
@@ -94,7 +95,7 @@ test("guarded identical replays on entry, letter, job, and thread dirty 0 physic
 test("batched transaction writes flush dirty pages only on COMMIT, not per statement", () => {
   const { sql } = openBackedWasmSql();
   try {
-    migrate(sql);
+    sql.exec("CREATE TABLE entry (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID");
     const st = "ws/st-tx";
     const N = 50;
 
@@ -145,8 +146,10 @@ test("batched transaction writes flush dirty pages only on COMMIT, not per state
 test("split session_detail keeps session.summary updates below inline overflow rewrite cost", () => {
   const { sql } = openBackedWasmSql();
   try {
-    migrate(sql);
-    sql.exec("CREATE TABLE IF NOT EXISTS session_detail (station TEXT NOT NULL, key TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY (station, key)) WITHOUT ROWID");
+    sql.exec(`
+      CREATE TABLE session (station TEXT NOT NULL, key TEXT NOT NULL, listed INTEGER NOT NULL DEFAULT 0, ord INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL, detail TEXT, PRIMARY KEY (station, key)) WITHOUT ROWID;
+      CREATE TABLE session_detail (station TEXT NOT NULL, key TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY (station, key)) WITHOUT ROWID;
+    `);
 
     const st = "ws/st-sd";
     const bigDetail = JSON.stringify({ key: "s-big", payload: "x".repeat(122880) });
