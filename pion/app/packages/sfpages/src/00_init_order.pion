@@ -4770,12 +4770,14 @@ let me_warn : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.War
 let me_danger : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Danger, w=ui::Len::Full)
 
 // origin: menus.mbt:19:1:30:30
-let menu_doing : MenuDoing = MenuDoing::{
-  open: signals::signal("", same=fn(a, b) { a == b }),
-  copy: signals::signal("", same=fn(a, b) { a == b }),
-  image: signals::signal("", same=fn(a, b) { a == b }),
-  offered: "",
-}
+let menu_doing : ui::WindowSlot[MenuDoing] = ui::WindowSlot::new(fn() {
+  MenuDoing::{
+    open: signals::signal("", same=fn(a, b) { a == b }),
+    copy: signals::signal("", same=fn(a, b) { a == b }),
+    image: signals::signal("", same=fn(a, b) { a == b }),
+    offered: "",
+  }
+})
 
 // origin: menus.mbt:90:5:31:31
 pub let image_copy_px : Int = 4096
@@ -9766,7 +9768,7 @@ let excerpt_resolvers : collections::OrderedMap[Int, () -> Option[(Array[String]
 let excerpt_resolver_seq : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: share_excerpt_card.mbt:87:5:55:62
-pub let context_menu_window : signals::Signal[Option[Int]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+pub let context_menu_window : ui::WindowSlot[Option[Int]] = ui::WindowSlot::new(fn() { Option::None }, same=fn(a, b) { a == b })
 
 // origin: share_excerpt_layout.mbt:64:1:41:41
 let excerpt_single_max_units : Double = 600.0
@@ -18818,6 +18820,7 @@ fn xshare_write_wide() -> ui::Style {
 pub let chat_open_timing : signals::Ref[Option[(ChatOpenTiming) -> Unit]] = signals::ref_new(Option::None)
 
 /// Read-only lookup of the active `chat` subscription id for a chat opening, set by stillfail's reports; none in tests.
+// monoid-process-global: process-wide telemetry callback registered once at app startup
 pub let chat_open_sub_id : signals::Ref[Option[(sfbase::ChatRef) -> Int]] = signals::ref_new(Option::None)
 
 /// How many chats' openings were told in this process (chat_open_timing).
