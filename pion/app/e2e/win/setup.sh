@@ -322,8 +322,8 @@ fi
 fi
 
 # Real Windows startup smoke test of the installed Pion core's app: it starts its core on a data directory of its own
-# (the core's `.core.lock` there, pion_core_dir_owner_lock_acquire), is still running a few seconds after, says no
-# fatal, and writes no `core_mode` (no core switch: one core, the Pion one).
+# (creating `databases/` and `.core.lock`, pion_core_dir_owner_lock_acquire), is still running a few seconds after,
+# says no fatal, and writes no `core_mode` (no core switch: one core, the Pion one).
 PION_DATA="$RUNNER_TEMP/setup-pion-smoke"
 rm -rf "$PION_DATA"
 mkdir -p "$PION_DATA"
@@ -341,22 +341,26 @@ PION_PID=$(
       process.stdout.write(String(p.pid));
     ' "$(w "$SLOT/$EXE.exe")" "$(w "$PION_LOG")"
 )
-pion_lock_rc=1
+pion_db_rc=1
+pion_lock_file=0
 pion_alive=0
 if [ -n "$PION_PID" ] && [ "$PION_PID" -gt 0 ] 2>/dev/null; then
-  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "the Pion core's .core.lock" \
-    --exists "$(w "$PION_DATA/.core.lock")" > /dev/null
-  pion_lock_rc=$?
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "the Pion core's databases directory" \
+    --exists "$(w "$PION_DATA/databases")" > /dev/null
+  pion_db_rc=$?
   # (still running after its core began: what a start that fails at once would not be)
-  [ $pion_lock_rc != 0 ] || sleep 3
+  [ $pion_db_rc != 0 ] || sleep 3
+  [ -f "$PION_DATA/.core.lock" ] && pion_lock_file=1
   if node -e 'try { process.kill(Number(process.argv[1]), 0); process.exit(0); } catch { process.exit(1); }' "$PION_PID"; then
     pion_alive=1
   fi
-  taskkill //F //T //PID "$PION_PID" > /dev/null 2>&1 || true
+  # (MSYS_NO_PATHCONV=1 passes single-slash switches literally to taskkill.exe)
+  taskkill /F /T /PID "$PION_PID" > /dev/null 2>&1 || true
+  powershell.exe -NoProfile -Command "Wait-Process -Id $PION_PID -Timeout 10 -ErrorAction SilentlyContinue" > /dev/null 2>&1 || true
 fi
-echo "pion_smoke: pid=${PION_PID:-none} lock_rc=$pion_lock_rc alive=$pion_alive core_mode=$([ -e "$PION_DATA/core_mode" ] && echo yes || echo no)" >> "$PION_LOG"
+echo "pion_smoke: pid=${PION_PID:-none} db_rc=$pion_db_rc lock_file=$pion_lock_file alive=$pion_alive core_mode=$([ -e "$PION_DATA/core_mode" ] && echo yes || echo no)" >> "$PION_LOG"
 check "real Windows $EXE.exe started its Pion core, ran on with no fatal, and wrote no core_mode" \
-  '[ $pion_lock_rc = 0 ] && [ $pion_alive = 1 ] && [ ! -e "$PION_DATA/core_mode" ] && ! grep -Eiq "fatal|this process runs the Hermes core" "$PION_LOG"'
+  '[ $pion_db_rc = 0 ] && [ $pion_lock_file = 1 ] && [ $pion_alive = 1 ] && [ ! -e "$PION_DATA/core_mode" ] && ! grep -Eiq "fatal|this process runs the Hermes core" "$PION_LOG"'
 rm -rf "$PION_DATA"
 
 cp "$INTO/Uninstall $NAME.exe" "$RUNNER_TEMP/setup-uninstall.exe"
