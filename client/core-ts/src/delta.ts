@@ -1,6 +1,7 @@
 // What changed between two values of a topic, as a few ops, so a long transcript that grew by one message
 // goes out as one `append`. Objects are compared key by key (in the order serde_json keeps them: sorted), an array
-// that only grew is an `append`, one of the same length is compared item by item, anything else is `set` whole.
+// that grew is an `append` (after its last item's ops where that alone changed: `grown`), one of the same length is
+// compared item by item, anything else is `set` whole.
 import { type Op, type Segment } from "../../delta-apply.ts";
 import { compareKeys, equal, isObject } from "./util.ts";
 
@@ -44,13 +45,34 @@ export function diffAt(path: Segment[], old: unknown, next: unknown, ops: Op[]):
       }
       return;
     }
-    if (old.length < next.length && old.every((v, i) => equal(v, next[i]))) {
-      ops.push({ path: [...path], append: next.slice(old.length) });
-      return;
-    }
+    if (old.length < next.length && grown(path, old, next, ops, (at, o, n, sub) => diffAt(at, o, n, sub))) return;
   }
   if (equal(old, next)) return;
   ops.push({ path: [...path], set: next });
+}
+
+/// An array that grew: an `append` of what is new where what it had is the same, else where only its last item changed
+/// (a streamed reply whose last block took its last words and a block came after it), that item's ops at its place and
+/// then the `append`, unless they weigh as much as the array (`largerThan`): not every block again. False otherwise: it
+/// is set whole (an array changed in more places than its end is diffed no further, so what was the same costs its
+/// comparison alone). `item` diffs one item into the ops it is handed, at the path it is handed (collections.ts passes
+/// its own, with the items' spec).
+export function grown<O>(path: Segment[], old: unknown[], next: unknown[], ops: O[], item: (path: Segment[], old: unknown, next: unknown, ops: O[]) => void): boolean {
+  const last = old.length - 1;
+  for (let i = 0; i < last; i++) if (!equal(old[i], next[i])) return false;
+  if (last < 0 || equal(old[last], next[last])) {
+    ops.push({ path: [...path], append: next.slice(old.length) } as O);
+    return true;
+  }
+  if (last === 0) return false;
+  const sub: O[] = [];
+  path.push(last);
+  item(path, old[last], next[last], sub);
+  path.pop();
+  sub.push({ path: [...path], append: next.slice(old.length) } as O);
+  if (largerThan(sub as Op[], next)) return false;
+  ops.push(...sub);
+  return true;
 }
 
 /// Applies ops made by `diff`; an op whose path does not fit the value is skipped. Returns the new value (the root

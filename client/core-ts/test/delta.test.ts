@@ -42,6 +42,39 @@ test("anything_else_is_set_whole", () => {
   assert.deepEqual(roundTrip([1], "x"), [{ path: [], set: "x" }]);
 });
 
+// A streamed reply's blocks: the last one took its last words and a block came after it. That block and the new one
+// go, not every block again; where more than its last item changed, or the ops weigh as much as the array, it goes whole.
+test("a_grown_array_whose_last_item_changed_patches_it_and_appends", () => {
+  const words = (i: number) => `words of block ${i} `.repeat(8);
+  const block = (i: number, text = words(i)) => ["p", [[i * 100, i * 100 + 90]], { text }];
+  const old = { md: [block(0), block(1), block(2), block(3, "half")] };
+  const next = { md: [block(0), block(1), block(2), block(3), block(4, "new")] };
+  assert.deepEqual(roundTrip(old, next), [
+    { path: ["md", 3, 2, "text"], set: words(3) },
+    { path: ["md"], append: [block(4, "new")] },
+  ]);
+  // changed in more places than its end: whole, its items diffed no further
+  const two = { md: [block(0), block(1, "edited"), block(2), block(3), block(4, "new")] };
+  assert.deepEqual(roundTrip(old, two), [{ path: ["md"], set: two.md }]);
+  // nested: a list's last item growing as an item comes after it, inside the last block
+  const list = (items: string[]) => ["list", items.map((t) => ["li", [t.repeat(30)]])];
+  const nested = roundTrip({ md: [block(0), list(["a", "e", "f", "b"])] }, { md: [block(0), list(["a", "e", "f", "bc", "d"])] });
+  assert.deepEqual(nested, [
+    { path: ["md", 1, 1, 3, 1, 0], set: "bc".repeat(30) },
+    { path: ["md", 1, 1], append: [["li", ["d".repeat(30)]]] },
+  ]);
+});
+
+test("a_grown_array_goes_whole_where_nothing_it_had_is_the_same_or_its_ops_weigh_more", () => {
+  assert.deepEqual(roundTrip({ a: [1, 2] }, { a: [3, 4, 5] }), [{ path: ["a"], set: [3, 4, 5] }]);
+  // its one item changed: nothing it had is the same
+  assert.deepEqual(roundTrip({ a: [{ t: "x".repeat(50) }] }, { a: [{ t: "y".repeat(50) }, 1] }), [{ path: ["a"], set: [{ t: "y".repeat(50) }, 1] }]);
+  // one short item of two changed: its op and the append are longer than the array
+  assert.deepEqual(roundTrip({ a: [1, 2] }, { a: [1, 3, 4] }), [{ path: ["a"], set: [1, 3, 4] }]);
+  // an empty array grown is an append, as before
+  assert.deepEqual(roundTrip({ a: [] }, { a: [1] }), [{ path: ["a"], append: [1] }]);
+});
+
 test("ops_parse_back", () => {
   const ops = diff({ a: [1], b: { c: 1 }, d: 0 }, { a: [1, 2], b: { c: 2 } });
   assert.deepEqual(JSON.parse(JSON.stringify(ops)), ops);
