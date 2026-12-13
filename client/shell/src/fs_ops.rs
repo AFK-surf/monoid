@@ -37,12 +37,15 @@ impl TextReader {
         if self.lines {
             // (a part ends at the last line end in its window, else at the first after it, as counter.ts `partsOf`)
             let window = self.held.len().min(TEXT_PART);
+            // (bytes before `scanned` hold no line end, so a line longer than a part is looked through once)
+            let mut scanned = window;
             let cut = match self.held[..window].iter().rposition(|&b| b == b'\n') {
                 Some(i) => i,
                 None => loop {
-                    if let Some(i) = self.held.iter().position(|&b| b == b'\n') {
-                        break i;
+                    if let Some(rel) = self.held[scanned..].iter().position(|&b| b == b'\n') {
+                        break scanned + rel;
                     }
+                    scanned = self.held.len();
                     if self.done {
                         return None;
                     }
@@ -1163,8 +1166,62 @@ pub(crate) fn system_time_to_ms(t: std::time::SystemTime) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::system_time_to_ms;
+    use super::{TEXT_PART, TextReader, system_time_to_ms};
     use std::time::{Duration, UNIX_EPOCH};
+
+    fn lines_of(bytes: Vec<u8>) -> TextReader {
+        TextReader { source: Box::new(std::io::Cursor::new(bytes)), held: Vec::new(), lines: true, done: false }
+    }
+
+    #[test]
+    fn text_lines_end_a_part_at_the_last_line_end_in_its_window() {
+        let mut r = lines_of(b"one\ntwo\nthree\nrest".to_vec());
+        assert_eq!(r.next().as_deref(), Some("one\ntwo\nthree\n"));
+        // (an unended last line is not given, as before)
+        assert_eq!(r.next(), None);
+        assert_eq!(r.next(), None);
+    }
+
+    #[test]
+    fn text_lines_give_a_line_longer_than_two_parts_whole() {
+        let long = 2 * TEXT_PART + 123;
+        let mut bytes = vec![b'x'; long];
+        bytes.extend_from_slice(b"\nshort\n");
+        let mut r = lines_of(bytes);
+        let part = r.next().expect("the long line");
+        assert_eq!(part.len(), long + 1);
+        assert!(part.ends_with("x\n") && part.bytes().filter(|&b| b == b'\n').count() == 1);
+        assert_eq!(r.next().as_deref(), Some("short\n"));
+        assert_eq!(r.next(), None);
+    }
+
+    #[test]
+    fn text_lines_cut_at_a_line_end_on_either_side_of_the_window_edge() {
+        // (the last byte of the window)
+        let mut bytes = vec![b'a'; TEXT_PART - 1];
+        bytes.extend_from_slice(b"\nb\n");
+        let mut r = lines_of(bytes);
+        assert_eq!(r.next().map(|p| p.len()), Some(TEXT_PART));
+        assert_eq!(r.next().as_deref(), Some("b\n"));
+        assert_eq!(r.next(), None);
+        // (the first byte past it)
+        let mut bytes = vec![b'a'; TEXT_PART];
+        bytes.extend_from_slice(b"\nb\n");
+        let mut r = lines_of(bytes);
+        assert_eq!(r.next().map(|p| p.len()), Some(TEXT_PART + 1));
+        assert_eq!(r.next().as_deref(), Some("b\n"));
+        assert_eq!(r.next(), None);
+    }
+
+    #[test]
+    fn text_lines_give_nothing_for_an_unended_line_longer_than_a_part() {
+        let mut bytes = b"head\n".to_vec();
+        bytes.extend(vec![b'y'; 2 * TEXT_PART + 7]);
+        let mut r = lines_of(bytes);
+        assert_eq!(r.next().as_deref(), Some("head\n"));
+        assert_eq!(r.next(), None);
+        assert_eq!(r.next(), None);
+    }
 
     #[test]
     fn system_time_to_ms_matches_node_signed_and_fractional_precision() {
