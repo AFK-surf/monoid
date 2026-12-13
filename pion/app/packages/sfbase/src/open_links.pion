@@ -615,8 +615,8 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
 /// A notification's chat (`station`, `session`, optional `service`, `has_history`, at `at`) opened over the current
 /// page on a phone's stack without clearing the stack or switching `workspace_in_view`:
 /// - Plain chat notifications (`service is None && !has_history`) open in a bottom sheet drawer (`open_notice_sheet`),
-///   unless that chat is already on top of `app.nav` with no notice drawer open (in which case overlays close and it
-///   only jumps to `at`).
+///   unless that chat is already on top of `app.nav` (in which case overlays—including any open notice drawer—close
+///   and it only jumps to `at`).
 /// - Notifications carrying `service` or `has_history` push directly over the current page via `open_over`.
 /// - Cold start with no workspace in view yet on Home returns false so the regular route selects the target workspace.
 fn notice_over_stack(src : Source, station : String, session : String, service : Option[String], has_history : Bool, at : Option[Double]) -> Bool {
@@ -625,9 +625,8 @@ fn notice_over_stack(src : Source, station : String, session : String, service :
     return false
   }
   let r = chat_ref(station, session)
-  let drawer_open = (shell.v.notice_sheet_open)()
   let (same_top, target_r) = match app.nav.top() {
-    .Chat(open) if !drawer_open && open.station == r.station && (open.session == r.session || works_in(src, open, r.session)) => (true, open)
+    .Chat(open) if open.station == r.station && (open.session == r.session || works_in(src, open, r.session)) => (true, open)
     _ => (false, r)
   }
   let mut jumped = false

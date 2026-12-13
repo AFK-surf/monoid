@@ -169,7 +169,7 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "notices" })
   if self.notice_noticed(added, self.notify_listened()) {
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "notify" })
+    self.push_topic_changes("notify")
   }
 }
 
@@ -320,6 +320,6 @@ fn ClientCore::notice_billed(self : ClientCore, station : String, data : base_co
     at: when,
   }
   if self.notice_noticed([n], self.notify_listened()) {
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "notify" })
+    self.push_topic_changes("notify")
   }
 }

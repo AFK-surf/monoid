@@ -526,7 +526,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
             }
             None => ()
           }
-        }, fn() { drawn(serial) }, on_stack)
+        }, fn() { drawn(serial) && (shell.v.notice_sheet_chat)() is None }, on_stack)
       }
       // (a new chat: nothing here, its own nodes over it, below)
       // (a new chat: nothing here, its own nodes over it, below)
