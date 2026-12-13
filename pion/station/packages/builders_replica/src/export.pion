@@ -192,6 +192,42 @@ fn map_has(m : Map[String, Bool], k : String) -> Bool {
   }
 }
 
+/// `rows` written in order by `head`, a `group` of placeholders a row for up to `chunk` rows a statement, then `tail`
+/// (a full chunk and the rest: few statement texts); `rows` emptied after.
+fn insert_rows(
+  db : sql_db::Db,
+  head : String,
+  group : String,
+  tail : String,
+  rows : Array[Array[base_codec::Json]],
+  chunk : Int,
+) -> Result[Unit, String] {
+  let mut at = 0
+  while at < rows.length() {
+    let end = if rows.length() - at < chunk { rows.length() } else { at + chunk }
+    let sb = StringBuilder::new()
+    sb.write_string(head)
+    let params : Array[base_codec::Json] = []
+    for i in at..<end {
+      if i > at {
+        sb.write_string(", ")
+      }
+      sb.write_string(group)
+      for p in rows[i] {
+        params.push(p)
+      }
+    }
+    sb.write_string(tail)
+    match db.run(sb.to_string(), params) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    at = end
+  }
+  rows.clear()
+  Ok(())
+}
+
 fn path_under_any_dir(path : String, dirs : Array[String], sep : String) -> Bool {
   for i in 0..<dirs.length() {
     let d = dirs[i]
@@ -1310,6 +1346,45 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   let digest_order : Map[String, Array[String]] = Map::new()
   let digest_added : Map[String, Array[String]] = Map::new()
   let mut digests_loaded = false
+  // Writes to export.db held to go as one statement a chunk (`insert_rows`): `digests` only while `batch_digests` (the
+  // starting scan and the turns, read through `digest_cache`), `threads` and `entering` of the threads the starting scan
+  // enters. Each is written out before anything reads or deletes rows of its table other than through those caches.
+  let mut batch_digests = false
+  let pending_digests : Array[Array[base_codec::Json]] = []
+  let pending_threads : Array[Array[base_codec::Json]] = []
+  let pending_entering : Array[Array[base_codec::Json]] = []
+  let flush_digests = fn() -> Result[Unit, String] {
+    if pending_digests.length() == 0 {
+      return Ok(())
+    }
+    insert_rows(
+      self.state,
+      "INSERT INTO digests (ws, k, d) VALUES ",
+      "(?, ?, ?)",
+      " ON CONFLICT (ws, k) DO UPDATE SET d = excluded.d",
+      pending_digests,
+      200,
+    )
+  }
+  let flush_threads = fn() -> Result[Unit, String] {
+    if pending_threads.length() == 0 {
+      return Ok(())
+    }
+    insert_rows(self.state, "INSERT OR IGNORE INTO threads (ws, thread) VALUES ", "(?, ?)", "", pending_threads, 200)
+  }
+  let flush_entering = fn() -> Result[Unit, String] {
+    if pending_entering.length() == 0 {
+      return Ok(())
+    }
+    insert_rows(
+      self.state,
+      "INSERT OR IGNORE INTO entering (ws, thread, tbl, after, upto) VALUES ",
+      "(?, ?, ?, 0, ?)",
+      "",
+      pending_entering,
+      100,
+    )
+  }
   let get_digest = fn(ws : String, k : String) -> Result[Option[String], String] {
     if digests_loaded {
       match digest_cache.get(ws) {
@@ -1322,6 +1397,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         None => ()
       }
     }
+    flush_digests()?
     match self.state.all("SELECT d FROM digests WHERE ws = ? AND k = ?", [base_codec::json_str(ws), base_codec::json_str(k)]) {
       Ok(rows) => if rows.length() > 0 { Ok(Some(field_text(rows[0], "d"))) } else { Ok(None) }
       Err(e) => Err(e.message)
@@ -1361,6 +1437,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
   let drop_thread = fn(ws : String, thread : Double) -> Result[Unit, String] {
+    flush_threads()?
+    flush_entering()?
     let tables = ["threads", "entering", "replaying"]
     for i in 0..<tables.length() {
       match self.state.run("DELETE FROM " + tables[i] + " WHERE ws = ? AND thread = ?", [base_codec::json_str(ws), sql_db::double_to_json(thread)]) {
@@ -1372,6 +1450,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Ok(())
   }
   let holders = fn(thread : Double) -> Result[Array[String],String] {
+    flush_threads()?
     let rows = match self.state.all("SELECT ws FROM threads WHERE thread = ?", [sql_db::double_to_json(thread)]) {
       Ok(rs) => rs
       Err(e) => return Err(e.message)
@@ -1384,6 +1463,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Ok(workspaces)
   }
   let drop_digest = fn(ws : String, k : String) -> Result[Unit, String] {
+    flush_digests()?
     match self.state.run("DELETE FROM digests WHERE ws = ? AND k = ?", [base_codec::json_str(ws), base_codec::json_str(k)]) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -1430,6 +1510,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     let w = base_codec::json_str(ws)
     let t = sql_db::double_to_json(thread)
     replaying.set(export_thread_key(ws, thread), true)
+    flush_entering()?
     match self.state.run("INSERT OR IGNORE INTO replaying (ws, thread) VALUES (?, ?)", [w, t]) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -1468,12 +1549,19 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       }
       return Ok(())
     }
-    match self.state.run(
-      "INSERT INTO digests (ws, k, d) VALUES (?, ?, ?) ON CONFLICT (ws, k) DO UPDATE SET d = excluded.d",
-      [base_codec::json_str(ws), base_codec::json_str(k), base_codec::json_str(d)],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e.message)
+    if batch_digests {
+      pending_digests.push([base_codec::json_str(ws), base_codec::json_str(k), base_codec::json_str(d)])
+      if pending_digests.length() >= 200 {
+        flush_digests()?
+      }
+    } else {
+      match self.state.run(
+        "INSERT INTO digests (ws, k, d) VALUES (?, ?, ?) ON CONFLICT (ws, k) DO UPDATE SET d = excluded.d",
+        [base_codec::json_str(ws), base_codec::json_str(k), base_codec::json_str(d)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
     }
     digest_written(ws, k, d)
     // Older digests have no state tag. Adopt an unchanged live row without a write to the copy.
@@ -1691,6 +1779,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     // keep their numbers, so the append cursor alone cannot see the new paths.
     if tss.length() > 0 {
       let prefix = "thread_sessions|[" + js_json::num_text(thread) + ","
+      flush_digests()?
       let previous = match self.state.all("SELECT k FROM digests WHERE ws = ? AND k >= ? AND k < ?",
         [base_codec::json_str(ws),base_codec::json_str(prefix),base_codec::json_str(prefix + utf8_ffff())]) {
         Ok(rows) => rows
@@ -1853,6 +1942,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
   let drain_entering = fn() -> Result[Bool, String] {
+    flush_entering()?
     while true {
       if enough() {
         return Ok(true)
@@ -1962,6 +2052,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Ok(())
   }
   let mut more = false
+  // `meta("turns")` as the starting scan read it (the turns below read it again only without)
+  let mut turns_meta : Option[Double] = None
   let want_transcripts = match jval_get(told, "transcripts") {
     Some(js_json::JValue::Bool(true)) => true
     _ => false
@@ -2070,6 +2162,19 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Err(e) => return Err(e.message)
         }
         let seen : Map[String, Map[String, Bool]] = Map::new()
+        // The threads this scan enters (by `export_thread_key`): their rows go out again whatever their digests say, as a
+        // retirement removed them from the copy. Rows of each table come in the scan below, read once for every thread.
+        let turns_cursor = match self.meta("turns") {
+          Ok(Some(v)) => parse_double_or(v, 0.0)
+          Ok(None) => 0.0
+          Err(e) => return Err(e)
+        }
+        turns_meta = Some(turns_cursor)
+        let entered_in_scan : Map[String, Bool] = Map::new()
+        // (with turns read before: an entered thread's sessions, whose last turns go as a session's own rows would)
+        let entered_sessions : Array[(String, String)] = []
+        let entered_sessions_seen : Map[String, Bool] = Map::new()
+        batch_digests = true
         let sm_tables = small_tables()
         for ti in 0..<sm_tables.length() {
           let table = sm_tables[ti]
@@ -2097,14 +2202,15 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
                   None => ()
                 }
               }
-              let wss = if table == "sessions" || table == "runtime_sessions" || table == "pins" || table == "opened_chats" {
+              let by_session = table == "sessions" || table == "runtime_sessions" || table == "pins" || table == "opened_chats"
+              let tid = if by_session { 0.0 } else { num_of(jval_get(r, if table == "threads" { "id" } else { "thread" })) }
+              let wss = if by_session {
                 match session_ws(table, r) {
                   Ok(w) => w
                   Err(e) => return Err(e)
                 }
               } else {
-                let col = if table == "threads" { "id" } else { "thread" }
-                match ws_of_thread(num_of(jval_get(r, col))) {
+                match ws_of_thread(tid) {
                   Ok(w) => w
                   Err(e) => return Err(e)
                 }
@@ -2121,13 +2227,46 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
                   None => continue
                   Some(_) => ()
                 }
-                if table == "threads" {
-                  match enter(num_of(jval_get(r, "id"))) {
-                    Ok(()) => ()
-                    Err(e) => return Err(e)
+                if table == "threads" && !has_thread(ws, tid)? {
+                  // Entered here as `enter` would, its rows going out as the scan reaches each table.
+                  let tk = export_thread_key(ws, tid)
+                  known_threads.set(tk, true)
+                  entered_in_scan.set(tk, true)
+                  pending_threads.push([base_codec::json_str(ws), sql_db::double_to_json(tid)])
+                  if cursor_entries > 0.0 {
+                    pending_entering.push([
+                      base_codec::json_str(ws),
+                      sql_db::double_to_json(tid),
+                      base_codec::json_str("entries"),
+                      sql_db::double_to_json(cursor_entries),
+                    ])
+                  }
+                  if cursor_letters > 0.0 {
+                    pending_entering.push([
+                      base_codec::json_str(ws),
+                      sql_db::double_to_json(tid),
+                      base_codec::json_str("letters"),
+                      sql_db::double_to_json(cursor_letters),
+                    ])
+                  }
+                  if pending_threads.length() >= 200 {
+                    flush_threads()?
+                    flush_entering()?
                   }
                 }
-                match emit_row_known(ws, table, clean, full_k, false) {
+                let republish = !by_session && map_has(entered_in_scan, export_thread_key(ws, tid))
+                if republish && table == "thread_sessions" && turns_cursor > 0.0 {
+                  match text_of(jval_get(r, "session")) {
+                    Some(key) => {
+                      if session_ws_cache.get(key) is Some(Some(sws)) && sws == ws && !map_has(entered_sessions_seen, ws + "\u{0}" + key) {
+                        entered_sessions_seen.set(ws + "\u{0}" + key, true)
+                        entered_sessions.push((ws, key))
+                      }
+                    }
+                    None => ()
+                  }
+                }
+                match emit_row_known(ws, table, clean, full_k, republish) {
                   Ok(()) => ()
                   Err(e) => return Err(e)
                 }
@@ -2152,6 +2291,22 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             session_ws_complete = true
           }
         }
+        flush_threads()?
+        flush_entering()?
+        flush_digests()?
+        batch_digests = false
+        // An entered thread's sessions' last turns, as `session_own` sends them (later turns come with the turns below).
+        for es in entered_sessions {
+          let (ws, key) = es
+          let turns = match all("SELECT rowid AS _rowid, * FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 2", [base_codec::json_str(key)]) {
+            Ok(rs) => rs
+            Err(e) => return Err(e)
+          }
+          for i in 0..<turns.length() {
+            changed(ws, "turns", turns[i])?
+          }
+        }
+        // A member a thread entered here no longer has is dropped below with the rest unseen, the thread replayed.
         for wi in 0..<out_keys.length() {
           let ws = out_keys[wi]
           let sset = match seen.get(ws) {
@@ -2411,16 +2566,22 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         }
       }
       // Turns & ended turns.
+      batch_digests = digests_loaded
       let turn_keys = ["turns", "ended"]
       for ki in 0..<turn_keys.length() {
         let k = turn_keys[ki]
         let mut at0 = 0.0
         let mut at1 = 0.0
         if k == "turns" {
-          at0 = match self.meta("turns") {
-            Ok(Some(v)) => parse_double_or(v, 0.0)
-            Ok(None) => 0.0
-            Err(e) => return Err(e)
+          at0 = match turns_meta {
+            Some(t) => t
+            None => {
+              match self.meta("turns") {
+                Ok(Some(v)) => parse_double_or(v, 0.0)
+                Ok(None) => 0.0
+                Err(e) => return Err(e)
+              }
+            }
           }
         } else {
           let raw_ended = match self.meta("ended") {
@@ -2506,6 +2667,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Err(e) => return Err(e)
         }
       }
+      flush_digests()?
+      batch_digests = false
       Ok(())
     },
   ) {
@@ -2513,14 +2676,72 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Err(e) => return Err(e)
   }
 
-  // Attachment files (after releasing source DB snapshot).
+  // Attachment files (after releasing source DB snapshot). With more than one, which were sent is asked of `sent` a
+  // chunk of paths a statement (`sent_known`), and those sent now are written together after.
+  let mut said_paths = 0
+  for fi in 0..<files_said.length() {
+    said_paths = said_paths + files_said[fi].1.length()
+  }
+  let sent_ahead = said_paths > 1
+  let sent_known : Map[String, Bool] = Map::new()
+  let pending_sent : Array[Array[base_codec::Json]] = []
+  if sent_ahead {
+    let asked : Map[String, Bool] = Map::new()
+    let by_ws : Map[String, Array[String]] = Map::new()
+    let ws_order : Array[String] = []
+    for fi in 0..<files_said.length() {
+      let (ws, paths) = files_said[fi]
+      for path in paths {
+        let wk = ws + "\u{0}" + path
+        if map_has(asked, wk) {
+          continue
+        }
+        asked.set(wk, true)
+        match by_ws.get(ws) {
+          Some(xs) => xs.push(path)
+          None => {
+            by_ws.set(ws, [path])
+            ws_order.push(ws)
+          }
+        }
+      }
+    }
+    for ws in ws_order {
+      let ps = by_ws.get(ws).unwrap_or([])
+      let mut at = 0
+      while at < ps.length() {
+        let end = if ps.length() - at < 200 { ps.length() } else { at + 200 }
+        let sb = StringBuilder::new()
+        sb.write_string("SELECT path FROM sent WHERE ws = ? AND path IN (")
+        let params : Array[base_codec::Json] = [base_codec::json_str(ws)]
+        for i in at..<end {
+          sb.write_string(if i > at { ", ?" } else { "?" })
+          params.push(base_codec::json_str(ps[i]))
+        }
+        sb.write_string(")")
+        match self.state.all(sb.to_string(), params) {
+          Ok(rs) => {
+            for r in rs {
+              sent_known.set(ws + "\u{0}" + field_text(r, "path"), true)
+            }
+          }
+          Err(e) => return Err(e.message)
+        }
+        at = end
+      }
+    }
+  }
   for fi in 0..<files_said.length() {
     let (ws, paths) = files_said[fi]
     for pi in 0..<paths.length() {
       let path = paths[pi]
-      let already = match self.state.all("SELECT 1 FROM sent WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(path)]) {
-        Ok(rs) => rs.length() > 0
-        Err(e) => return Err(e.message)
+      let already = if sent_ahead {
+        map_has(sent_known, ws + "\u{0}" + path)
+      } else {
+        match self.state.all("SELECT 1 FROM sent WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(path)]) {
+          Ok(rs) => rs.length() > 0
+          Err(e) => return Err(e.message)
+        }
       }
       let again = map_has(resend, ws + "\u{0}" + path)
       if already && !again {
@@ -2539,15 +2760,26 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       }
       match hashed_opt {
         Some((hash, size)) => {
-          match self.state.run("INSERT OR IGNORE INTO sent (ws, path) VALUES (?, ?)", [base_codec::json_str(ws), base_codec::json_str(path)]) {
-            Ok(_) => ()
-            Err(e) => return Err(e.message)
+          if sent_ahead {
+            if !map_has(sent_known, ws + "\u{0}" + path) {
+              sent_known.set(ws + "\u{0}" + path, true)
+              pending_sent.push([base_codec::json_str(ws), base_codec::json_str(path)])
+            }
+          } else {
+            match self.state.run("INSERT OR IGNORE INTO sent (ws, path) VALUES (?, ?)", [base_codec::json_str(ws), base_codec::json_str(path)]) {
+              Ok(_) => ()
+              Err(e) => return Err(e.message)
+            }
           }
           say(ws, jval_obj([("file", jval_str(hash)), ("size", jval_num(size)), ("path", jval_str(path))]))
         }
         None => ()
       }
     }
+  }
+  match insert_rows(self.state, "INSERT OR IGNORE INTO sent (ws, path) VALUES ", "(?, ?)", "", pending_sent, 200) {
+    Ok(()) => ()
+    Err(e) => return Err(e)
   }
 
   // Transcripts (after releasing source DB snapshot).
@@ -3908,6 +4140,8 @@ fn Exporter::export_transcripts(
     let cursor = self.transcript_cursor.get(ws)
     // Paths scanned earlier in this sweep with a row: looked at after the loop, and only where it matters (below).
     let deferred_behind : Array[String] = []
+    // The rows this workspace's scan writes, a statement a hundred, written as it ends (each path once: `paths` is a set).
+    let pending_tf : Array[Array[base_codec::Json]] = []
     for pi in 0..<paths.length() {
       let path = paths[pi]
       // Already scanned earlier in this sweep: kept as active without reading it again until the next sweep, if it is
@@ -4068,25 +4302,24 @@ fn Exporter::export_transcripts(
         Some(r) => base_codec::json_str(r)
         None => base_codec::json_null()
       }
-      let old_chunks = match self.row_chunks(ws, path) {
-        Ok(cs) => cs
-        Err(e) => return Err(e)
+      // (a path with no row as the workspace was read names no chunk)
+      let old_chunks : Array[String] = if existing_by_path.contains(path) {
+        match self.row_chunks(ws, path) {
+          Ok(cs) => cs
+          Err(e) => return Err(e)
+        }
+      } else {
+        []
       }
-      match self.state.run(
-        "INSERT OR REPLACE INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [
-          base_codec::json_str(ws),
-          base_codec::json_str(path),
-          room_param,
-          sql_db::double_to_json(size),
-          sql_db::double_to_json(mtime_ms),
-          base_codec::json_int(m),
-          base_codec::json_str(chunks_json),
-        ],
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
-      }
+      pending_tf.push([
+        base_codec::json_str(ws),
+        base_codec::json_str(path),
+        room_param,
+        sql_db::double_to_json(size),
+        sql_db::double_to_json(mtime_ms),
+        base_codec::json_int(m),
+        base_codec::json_str(chunks_json),
+      ])
       self.row_chunks_now(ws, old_chunks, chunks)
       let _ = self.tf_cache.remove(ws)
       let _ = self.manifest_cache.remove(ws)
@@ -4104,6 +4337,18 @@ fn Exporter::export_transcripts(
       say(ws, jval_obj(tr_fields))
       done_files = done_files + 1
       done_bytes = done_bytes + offset
+    }
+    match
+    insert_rows(
+      self.state,
+      "INSERT OR REPLACE INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES ",
+      "(?, ?, ?, ?, ?, ?, ?)",
+      "",
+      pending_tf,
+      100,
+    ) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
     }
     // A row's path behind the cursor counts as seen while it is a file. A pass cut short in this workspace deletes only
     // pruned brain caches, so it looks at those alone.
@@ -4477,6 +4722,10 @@ fn Exporter::chunk_refs(self : Exporter) -> Result[ChunkRefs, String] {
 
 /// The chunks the row of `ws`'s `path` names now (none without one).
 fn Exporter::row_chunks(self : Exporter, ws : String, path : String) -> Result[Array[String], String] {
+  // (only `row_chunks_now` takes them, which without refs read does nothing)
+  if self.refs is None {
+    return Ok([])
+  }
   match self.state.all("SELECT chunks_json FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(path)]) {
     Ok(rows) => Ok(if rows.length() > 0 { chunks_of_json(field_text(rows[0], "chunks_json")) } else { [] })
     Err(e) => Err(e.message)
