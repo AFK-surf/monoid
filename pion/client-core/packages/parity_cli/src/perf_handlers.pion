@@ -8,7 +8,45 @@ import "sql"
 import "store"
 
 /// `perf.openChat`: `{station, thread, now, rows?, flush?}` → the first view's entries, Markdown trees found and not.
+/// `perf.cacheWritesSoon`: `{workspace, station, thread, letterCount, keepCount, flush?}` → letters & thumbs batched in one soon tx.
 fn handle_perf_op(op : String, args : base_codec::Json, world : World) -> Option[String] {
+  if op == "perf.cacheWritesSoon" {
+    let rt = effect::Runtime::new()
+    let sh = make_real_sqlite_shell(rt, world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    }
+    let ws = j_s(args, "workspace")
+    let station = j_s(args, "station")
+    let th = j_i(args, "thread")
+    let letter_count = j_i(args, "letterCount")
+    let keep_count = j_i(args, "keepCount")
+    let core = sync::ClientCore::new(ws, station, rt, db, make_noop_transport(), fn() -> Unit {})
+    let ls : Array[base_codec::Json] = []
+    for n in 1..=letter_count {
+      ls.push(base_codec::json_obj([
+        ("n", base_codec::json_int(n)),
+        ("from", base_codec::json_str("peer")),
+        ("text", base_codec::json_str("letter " + n.to_string())),
+        ("at", base_codec::json_int(1000 + n)),
+      ]))
+    }
+    core.letters_told(station, base_codec::json_obj([("id", base_codec::json_int(th)), ("letters", base_codec::json_arr(ls))]))
+    for i in 0..<keep_count {
+      core.keep_file(station, "c-0", "perf-thumb-" + i.to_string() + ".png", "thumb", "image/png", "YWJjZA==")
+    }
+    if j_b(args, "flush") {
+      match core.db.flush_soon() {
+        sql::SqlResult::Err(e) => return Some(err_resp("flush_soon: " + e.to_string()))
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    return Some(ok_resp(base_codec::json_obj([
+      ("letters", base_codec::json_int(letter_count)),
+      ("kept", base_codec::json_int(keep_count)),
+    ])))
+  }
   if op != "perf.openChat" {
     return None
   }

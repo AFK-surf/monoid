@@ -401,7 +401,9 @@ fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base
   if items.length() == 0 {
     return
   }
-  match store::log_put(self.db, "letter", st, th, items) {
+  match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::log_put(self.db, "letter", st, th, items)
+  }) {
     sql::SqlResult::Ok(_) => self.page_thread_changed(st, th)
     sql::SqlResult::Err(_) => ()
   }
@@ -413,32 +415,38 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => return
   }
-  self.letters_put(st, id, data)
-  // (how many it has and how far its log goes, in its summary; read again where that cannot be said)
-  let held = match self.page_summary(st, id) {
-    Some((s, _)) => s
-    None => return
-  }
   let letters = present::cj_arr(data, "letters")
-  if self.station_events(st) is Some(ev) {
-    let last = j_int(held, "lettersLast")
-    for row in letters {
-      let n = j_int(row, "n")
-      if n > 0 && n <= last { ev.revisions.moved(id) }
-    }
+  if letters.length() == 0 {
+    return
   }
-  match thread_after_letters(held, letters) {
-    Some(next) => if !present::cj_eq(next, held) {
-      match store::put_thread_json(self.db, st, id, base_codec::json_stringify(next)) {
-        sql::SqlResult::Ok(_) => self.page_thread_changed(st, id)
-        sql::SqlResult::Err(_) => ()
+  let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    self.letters_put(st, id, data)
+    // (how many it has and how far its log goes, in its summary; read again where that cannot be said)
+    let held = match self.page_summary(st, id) {
+      Some((s, _)) => s
+      None => return sql::SqlResult::Ok(())
+    }
+    if self.station_events(st) is Some(ev) {
+      let last = j_int(held, "lettersLast")
+      for row in letters {
+        let n = j_int(row, "n")
+        if n > 0 && n <= last { ev.revisions.moved(id) }
       }
     }
-    None => match self.station_events(st) {
-      Some(ev) => ev.dirty_threads.set(id, true)
-      None => ()
+    match thread_after_letters(held, letters) {
+      Some(next) => if !present::cj_eq(next, held) {
+        match store::put_thread_json(self.db, st, id, base_codec::json_stringify(next)) {
+          sql::SqlResult::Ok(_) => self.page_thread_changed(st, id)
+          sql::SqlResult::Err(_) => ()
+        }
+      }
+      None => match self.station_events(st) {
+        Some(ev) => ev.dirty_threads.set(id, true)
+        None => ()
+      }
     }
-  }
+    sql::SqlResult::Ok(())
+  })
 }
 
 /// A thread's summary after letters told of it (`thread-after.ts` `threadAfterLetters`): how many it has and how far

@@ -1319,3 +1319,32 @@ test "soon + Burst: auto-rollback clearing outer tx during Burst::rollback clear
     panic("unexpected auto-rollback statements: " + asked.join(" | "))
   }
 }
+
+test "soon: direct db.run and db.exec inside in_soon_tx never flush prematurely" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "direct_in_soon"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = unwrap_sql(db.in_soon_tx(schedule, fn(_b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(db.exec("CREATE TABLE IF NOT EXISTS t (k INT)"))
+    let _ = unwrap_sql(db.run("INSERT INTO t (k) VALUES (?)", params=[base_codec::json_int(1)]))
+    let _ = unwrap_sql(db.run("INSERT INTO t (k) VALUES (?)", params=[base_codec::json_int(2)]))
+    if !unwrap_sql(db.in_transaction()) || !db.soon_open {
+      panic("direct db.run/db.exec inside in_soon_tx must stay inside soon tx")
+    }
+    SqlResult::Ok(())
+  }))
+  if !unwrap_sql(db.in_transaction()) || !db.soon_open {
+    panic("soon tx must remain open after in_soon_tx returns")
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  let stmts = stand.statements()
+  if !sql_strs_eq(stmts, [
+    "BEGIN IMMEDIATE",
+    "CREATE TABLE IF NOT EXISTS t (k INT)",
+    "INSERT INTO t (k) VALUES (?)",
+    "INSERT INTO t (k) VALUES (?)",
+    "COMMIT",
+  ]) {
+    panic("unexpected direct_in_soon statements: " + stmts.join(" | "))
+  }
+}
