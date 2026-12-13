@@ -128,6 +128,14 @@ pub fn Reader::db_now(self : Reader) -> Result[sql_db::Db, readops_core::ReadErr
     None => {
       match sql_db::Db::attach(self.db_path, wait_ms=5000) {
         Ok(d) => {
+          // (a page cache and temporary b-trees for reads, within their budget: `sql_db::READ_CONN_PRAGMAS`)
+          match d.exec(sql_db::READ_CONN_PRAGMAS) {
+            Ok(_) => ()
+            Err(e) => {
+              d.close()
+              return Err(readops_core::ReadError::Sql(e))
+            }
+          }
           self.reading = Some(d)
           Ok(d)
         }

@@ -40,8 +40,10 @@ pub fn thread_people(
   }
 }
 
-/// Each thread's last letter and entry and the letters its state counts, of a JSON array of ids, at once.
-pub let THREAD_COUNTS_OF_SQL : String = "SELECT j.value AS zq_thread,\n  (SELECT MAX(l.n) FROM letters l WHERE l.thread = j.value) AS letters_last,\n  (SELECT MAX(e.n) FROM entries e WHERE e.thread = j.value) AS entries_last,\n  (SELECT s.letters FROM thread_state s WHERE s.thread = j.value) AS state_letters\n  FROM json_each(?1) j"
+/// Each thread's last letter and entry and the letters its state counts, of a JSON array of ids, at once. Its last entry
+/// is `thread_state.last_n`, which the entries' insert trigger keeps at their most; only a thread with no state row (a
+/// delete of its entries drops the row, schema.ts `thread_state_drop`) reads `MAX(e.n)` from its entries.
+pub let THREAD_COUNTS_OF_SQL : String = "SELECT j.value AS zq_thread,\n  (SELECT MAX(l.n) FROM letters l WHERE l.thread = j.value) AS letters_last,\n  COALESCE(s.last_n, (SELECT MAX(e.n) FROM entries e WHERE e.thread = j.value)) AS entries_last,\n  s.letters AS state_letters\n  FROM json_each(?1) j LEFT JOIN thread_state s ON s.thread = j.value"
 
 /// The sessions in each thread a JSON array names, each thread's as `thread_list` reads them (by when they joined).
 pub let THREAD_MEMBERS_OF_SQL : String = "SELECT ts.* FROM json_each(?1) j CROSS JOIN thread_sessions ts ON ts.thread = j.value\n  ORDER BY j.key, ts.joined_at, ts.rowid"

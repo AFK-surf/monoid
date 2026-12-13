@@ -120,6 +120,10 @@ pub fn push_new(out : Array[String], seen : Map[String, Bool], s : String) -> Un
   }
 }
 
+/// The threads the sessions a JSON array names take part in, each once: one statement however many there are (a list of
+/// `?` made one per count, each a statement of its own in the connection's cache).
+pub let THREADS_OF_SESSIONS_SQL : String = "SELECT DISTINCT thread FROM thread_sessions WHERE session IN (SELECT value FROM json_each(?1))"
+
 /// `store.ts` `threadsOfSessions`: the threads sessions take part in, each once.
 pub fn threads_of_sessions(
   db : sql_db::Db,
@@ -128,16 +132,11 @@ pub fn threads_of_sessions(
   if keys.length() == 0 {
     return Ok([])
   }
-  let marks : Array[String] = []
-  let params : Array[base_codec::Json] = []
+  let named : Array[base_codec::Json] = []
   for i in 0..<keys.length() {
-    marks.push("?")
-    params.push(base_codec::json_str(keys[i]))
+    named.push(base_codec::json_str(keys[i]))
   }
-  let rows = match db.all(
-    "SELECT DISTINCT thread FROM thread_sessions WHERE session IN (" + host_shim::join_strings(marks, ", ") + ")",
-    params,
-  ) {
+  let rows = match db.all(THREADS_OF_SESSIONS_SQL, [readops_core::ids_json(named)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
