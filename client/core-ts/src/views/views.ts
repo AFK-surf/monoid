@@ -157,7 +157,7 @@ export const GROUP_PREVIEW_ROWS = 0;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "workspaceWays", "projects", "project", "tags", "hub"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatGpus", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -2738,6 +2738,11 @@ export class Views implements Owner {
         break;
       case "chatJobs":
         return [{ topic: "chat", station, thread: view.thread ?? null, session: view.session ?? null, ...(view.compact === true ? { compact: true } : {}) }];
+      case "chatGpus":
+        scope = ofAddress(station);
+        perStation = (s) => [{ topic: "link", station: s }, { topic: "overview", station: s }];
+        topics.push({ topic: "chatRows", station });
+        break;
       // (one account: of the workspace's profiles, which follow its stations)
       case "profile":
         return [{ topic: "profilesWhole", scope: view.scope }];
@@ -3405,6 +3410,72 @@ export class Views implements Owner {
     return out;
   }
 
+  /// Active and warm-kept Google Colab pool GPUs serving a chat (`chatGpus` topic), aggregated across all readable
+  /// stations in the chat's workspace (supporting both same-station and cross-station Colab sandboxes).
+  #chatGpus(station: string, thread: number | null, session: string | null): Value {
+    const targetStation = this.stationNow(station);
+    const ws = ofAddress(targetStation);
+    const targetSessions = new Set<string>();
+    if (session !== null && session !== "" && !session.startsWith(PENDING_PREFIX)) {
+      targetSessions.add(session);
+    }
+    const parent = this.#parentRow(station, thread, session);
+    if (isObject(parent)) {
+      const pid = str(get(parent, "id"));
+      if (pid !== null && pid !== "") targetSessions.add(pid);
+      const psess = str(get(parent, "session"));
+      if (psess !== null && psess !== "") targetSessions.add(psess);
+      for (const a of arr(get(parent, "agents"))) {
+        const k = str(get(a, "key"));
+        if (k !== null && k !== "") targetSessions.add(k);
+      }
+    }
+    if (ws === "" || targetSessions.size === 0) {
+      return { ok: asShaped("ChatGpusView", present.presentChatGpus([])) };
+    }
+    const listed = this.stations(ws);
+    const stations = listed !== undefined && listed.length > 0
+      ? listed.map((s) => ({ address: s.address, name: s.name || s.id }))
+      : [{ address: targetStation, name: this.stationName(targetStation) }];
+    const entries: present.ChatGpuInput[] = [];
+    for (const s of stations) {
+      const ovVal = this.value({ topic: "overview", station: s.address });
+      const ov = (ovVal !== undefined && "ok" in ovVal ? ovVal.ok : undefined) ?? this.#core.data.overviewProfiled(s.address);
+      const profiles = arr(get(ov, "profiles"));
+      if (profiles.length === 0) continue;
+      const hostNow = this.stationNow(s.address);
+      for (const p of profiles) {
+        if (!isObject(p)) continue;
+        const quota = get(p, "quota");
+        const machines = arr(get(quota, "machines"));
+        if (machines.length === 0) continue;
+        const checkedAt = get(quota, "checkedAt");
+        const profileId = str(get(p, "id")) ?? "";
+        const account = str(get(p, "email")) || str(get(p, "name")) || profileId;
+        for (const m of machines) {
+          if (!isObject(m)) continue;
+          const c = get(get(m, "pool"), "chat");
+          const mSess = str(get(c, "session"));
+          if (mSess === null || mSess === "" || !targetSessions.has(mSess)) continue;
+          const mStationId = get(c, "station");
+          if (mStationId !== undefined && (typeof mStationId !== "string" || mStationId === "" || mStationId.includes("/"))) continue;
+          const rawChatAddr = typeof mStationId === "string" ? `${ws}/${mStationId}` : s.address;
+          if (this.stationNow(rawChatAddr) !== targetStation) continue;
+          entries.push({
+            station: s.address,
+            stationName: s.name,
+            profile: profileId,
+            account,
+            isCrossStation: hostNow !== targetStation,
+            machine: m as Record<string, unknown>,
+            checkedAt,
+          });
+        }
+      }
+    }
+    return { ok: asShaped("ChatGpusView", present.presentChatGpus(entries)) };
+  }
+
   /// A profile as an account's page shows it (`profileDetail`): each Colab machine a chat's task holds names that chat
   /// (`chat`: its station's address, its key and its title), as its station told it, which it tells a viewer of that
   /// chat's workspace alone (`pool.chat`, the chat's station by its id where it is not `address`, its own), and only
@@ -3973,6 +4044,8 @@ export class Views implements Owner {
         this.#againIn(next);
         return { ok: value };
       }
+      case "chatGpus":
+        return this.#chatGpus(view.station as string, u64(view.thread), str(view.session));
       case "imageNear": {
         const chat = this.value({ topic: "chat", station: view.station, thread: view.thread ?? null, session: view.session ?? null });
         if (chat === undefined || !("ok" in chat)) return chat;

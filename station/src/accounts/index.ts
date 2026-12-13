@@ -29,6 +29,7 @@ import type { Clock } from "effect";
 import { acpEnvValid, acpSpec } from "../agents/generic-acp-profile.ts";
 import type { AcpProbe } from "../agents/generic-acp.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { type FSWatcher, watch } from "node:fs";
 import { access as accessFile, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -39,7 +40,7 @@ import { cleanEndpoint, endpoints, find, groupOf, LEGACY, SOURCES } from "../age
 import { type Viewer, managesStation } from "../mesh/credential.ts";
 import { pidAlive } from "../ops/group.ts";
 import { sees } from "../store/rows.ts";
-import { COLAB_SERVICE_ID, type ColabHeld, colabPool, colabPoolHeld, colabQuotaSeen } from "./colab.ts";
+import { COLAB_SERVICE_ID, type ColabPoolEntry, colabPool, colabPoolActive, colabQuotaWithPool } from "./colab.ts";
 import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
@@ -491,9 +492,14 @@ export class Accounts {
   readonly machine: MachineLogins | null;
   private checks = new Map<string, ProfileCheck>();
   private quotas = new Map<string, ProfileQuota>();
-  /// Each Google Colab profile's machines a chat's task holds now, as the pool said it when the overview was last made
-  /// (`colabHeldSoon`): told each viewer of that chat's workspace alone (`profilesView`), never kept with its quota.
-  #colabHeld = new Map<string, ReadonlyMap<string, ColabHeld>>();
+  /// Each Google Colab profile's active/warm pool VMs, as the pool said it when last read (`colabHeldSoon`):
+  /// told each viewer of that chat's workspace alone (`profilesView`), never kept with its quota.
+  #colabActive = new Map<string, ReadonlyMap<string, ColabPoolEntry>>();
+  #colabPoolSig = "";
+  #colabActiveIds = new Map<string, string>();
+  #colabWatch: FSWatcher | null = null;
+  #colabCoalesce: (() => void) | null = null;
+  #colabSyncChain: Promise<void> = Promise.resolve();
   private quotaBusy = new Map<string, Promise<void>>();
   /// The checks devices asked that are under way, by what was asked (`askedCheck`).
   private checksAsked = new Map<string, Promise<ProfileCheck>>();
@@ -707,11 +713,23 @@ export class Accounts {
       // paid by use.
       else for (const id of this.borrowFailed) this.recheckBorrowedOne(id);
     });
+    this.watchColabPool();
+    this.background.spawn(() => this.syncColabPool(true).catch(() => undefined));
   }
 
   async close() {
     this.closed = true;
     this.#paceAbort.abort();
+    if (this.#colabCoalesce !== null) {
+      this.#colabCoalesce();
+      this.#colabCoalesce = null;
+    }
+    if (this.#colabWatch !== null) {
+      try {
+        this.#colabWatch.close();
+      } catch {}
+      this.#colabWatch = null;
+    }
     try {
       await this.logins.close();
       await this.background.close();
@@ -4197,16 +4215,90 @@ export class Accounts {
   private quotaSeen(id: string, viewer: Viewer | undefined): ProfileQuota | null {
     const quota = this.quotas.get(id) ?? null;
     if (quota === null || viewer === undefined) return quota;
-    return colabQuotaSeen(quota, this.#colabHeld.get(id), (ws) => sees(viewer, ws));
+    return colabQuotaWithPool(quota, this.#colabActive.get(id), (ws) => sees(viewer, ws));
   }
 
-  /// Which chats' tasks hold the machines of each Google Colab profile whose allowance lists one this station's pool
-  /// started, read of the pool off the thread: what the overview waits for before it is made, as it does the homes.
+  /// Active and warm-kept pool VMs of every Google Colab profile on this station, read off the thread:
+  /// what the overview waits for before it is made, as it does the homes.
   async colabHeldSoon(): Promise<void> {
     const data = this.deps.data;
-    const pooled = this.profiles().filter((p) => p.service === COLAB_SERVICE_ID && this.quotas.get(p.id)?.machines?.some((m) => m.pool !== undefined) === true);
-    const read = await Promise.all(pooled.map(async (p) => [p.id, await colabPoolHeld(colabPool(data), p.id, pidAlive).catch(() => new Map<string, ColabHeld>())] as const));
-    this.#colabHeld = new Map(read.filter(([, held]) => held.size > 0));
+    const colabProfiles = this.profiles().filter((p) => p.service === COLAB_SERVICE_ID);
+    const read = await Promise.all(
+      colabProfiles.map(async (p) => [p.id, await colabPoolActive(colabPool(data), p.id, pidAlive).catch(() => new Map<string, ColabPoolEntry>())] as const),
+    );
+    this.#colabActive = new Map(read.filter(([, active]) => active.size > 0));
+  }
+
+  private colabSnapshot(): { sig: string; ids: Map<string, string> } {
+    const ids = new Map<string, string>();
+    const sigLines: string[] = [];
+    const profileIds = [...this.#colabActive.keys()].sort();
+    for (const pid of profileIds) {
+      const entries = this.#colabActive.get(pid);
+      if (!entries || entries.size === 0) continue;
+      const eps = [...entries.keys()].sort();
+      ids.set(pid, eps.join(","));
+      for (const ep of eps) {
+        const e = entries.get(ep)!;
+        sigLines.push(`${pid}|${ep}|${e.chat}|${e.ws}|${e.gpu ?? ""}`);
+      }
+    }
+    return { sig: sigLines.join("\n"), ids };
+  }
+
+  private watchColabPool(): void {
+    if (this.closed || this.#colabWatch !== null) return;
+    try {
+      const watcher = watch(colabPool(this.deps.data), () => this.colabPoolChanged());
+      watcher.unref();
+      watcher.on("error", () => {
+        if (this.#colabWatch === watcher) this.#colabWatch = null;
+        try {
+          watcher.close();
+        } catch {}
+      });
+      this.#colabWatch = watcher;
+    } catch {
+      // Directory does not exist yet; lazily attached once a Colab job creates it.
+    }
+  }
+
+  /// Called when the Colab pool directory changes, a Colab sandbox job starts/exits, or `reapColab` runs.
+  colabPoolChanged(): void {
+    if (this.closed) return;
+    this.watchColabPool();
+    if (this.#colabCoalesce !== null) return;
+    // timer: burst debounce
+    this.#colabCoalesce = this.background.after(150, () => {
+      this.#colabCoalesce = null;
+      if (this.closed) return;
+      this.background.spawn(() => this.syncColabPool(false).catch(() => undefined));
+    });
+  }
+
+  private syncColabPool(seedOnly: boolean): Promise<void> {
+    const next = this.#colabSyncChain.catch(() => undefined).then(async () => {
+      if (this.closed) return;
+      await this.colabHeldSoon();
+      if (this.closed) return;
+      const { sig, ids } = this.colabSnapshot();
+      const prevSig = this.#colabPoolSig;
+      const prevIds = this.#colabActiveIds;
+      this.#colabPoolSig = sig;
+      this.#colabActiveIds = ids;
+      if (seedOnly) return;
+      if (sig !== prevSig) this.changed();
+      if (this.quotaFn !== null) {
+        const affected = new Set<string>([...prevIds.keys(), ...ids.keys()]);
+        for (const pid of affected) {
+          if ((prevIds.get(pid) ?? "") !== (ids.get(pid) ?? "")) {
+            this.background.spawn(() => this.refreshQuota(pid).catch(() => undefined));
+          }
+        }
+      }
+    });
+    this.#colabSyncChain = next;
+    return next;
   }
 
   /// The homes of the profiles not read yet (or since what they are read for changed), read off the thread: what the

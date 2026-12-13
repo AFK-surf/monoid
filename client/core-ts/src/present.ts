@@ -324,6 +324,116 @@ function presentMachine(m: Record<string, unknown>, checkedAt: unknown): Record<
   };
 }
 
+const COLAB_GPU_SHORT: Record<string, string> = {
+  T4: "T4",
+  L4: "L4",
+  G4: "RTX PRO 6000",
+  A100: "A100",
+  H100: "H100",
+};
+
+/// Short hardware label for the chat composer capsule (`RTX PRO 6000`, `L4`, `T4`, `v5e-1 TPU`, `CPU`).
+export function colabGpuShort(gpu: string | null): string {
+  if (gpu === null || gpu === "") return t("core-views.present.machine.cpu");
+  if (Object.prototype.hasOwnProperty.call(COLAB_GPU_SHORT, gpu)) return COLAB_GPU_SHORT[gpu]!;
+  const tpu = /^V(\d+)E(\d+)$/.exec(gpu);
+  if (tpu !== null) return t("core-views.present.machine.tpu", { tpu: `v${tpu[1]}e-${tpu[2]}` });
+  return t("core-views.present.machine.gpu", { gpu });
+}
+
+export type ChatGpuInput = {
+  station: string;
+  stationName: string;
+  profile: string;
+  account: string;
+  isCrossStation: boolean;
+  machine: Record<string, unknown>;
+  checkedAt: unknown;
+};
+
+/// Formats active/warm Google Colab pool GPUs serving a chat into a `ChatGpusView` payload.
+export function presentChatGpus(entries: readonly ChatGpuInput[]): Record<string, unknown> {
+  const prepared = entries.map((e) => {
+    const m = e.machine;
+    const gpu = str(m.gpu) ?? null;
+    const pool = isObject(m.pool) ? m.pool : null;
+    const startedAt = pool !== null && finite(pool.startedAt) && pool.startedAt > 0 ? pool.startedAt : null;
+    const rate = finite(m.rateHourly) && m.rateHourly > 0 ? m.rateHourly : null;
+    const presented = presentMachine(m, e.checkedAt);
+    const title = typeof presented.title === "string" ? presented.title : "";
+    const machineNote = typeof presented.note === "string" ? presented.note : "";
+    const machineUsage = typeof presented.usage === "string" ? presented.usage : "";
+    const shortTitle = colabGpuShort(gpu);
+    const note = [
+      e.account,
+      ...(e.isCrossStation && e.stationName !== "" ? [e.stationName] : []),
+      ...(machineNote !== "" ? [machineNote] : []),
+    ].filter(Boolean).join(" · ");
+    const ran = startedAt !== null && finite(e.checkedAt) && e.checkedAt > startedAt ? e.checkedAt - startedAt : null;
+    const minutes = ran === null ? 0 : Math.round(ran / 60_000);
+    const usage = machineUsage !== ""
+      ? machineUsage
+      : startedAt !== null
+        ? t("core-views.present.machine.ranUnderMinute")
+        : "";
+    const compactDuration = ran !== null
+      ? (minutes < 1 ? t("core-views.present.machine.ranUnderMinute") : minutesWords(minutes))
+      : startedAt !== null
+        ? t("core-views.present.machine.ranUnderMinute")
+        : "";
+    const rateText = rate !== null ? t("core-views.present.machine.rate", { cu: rate.toFixed(2) }) : "";
+    const infoEnd = [compactDuration, rateText].filter(Boolean).join(" · ");
+    const id = str(m.id) ?? "";
+    return {
+      sortStarted: startedAt ?? Number.POSITIVE_INFINITY,
+      rate,
+      item: {
+        id,
+        station: e.station,
+        stationName: e.stationName,
+        profile: e.profile,
+        account: e.account,
+        title,
+        shortTitle,
+        note,
+        usage,
+        infoEnd,
+      },
+    };
+  });
+  prepared.sort((a, b) => {
+    if (a.sortStarted !== b.sortStarted) return a.sortStarted - b.sortStarted;
+    if (a.item.station !== b.item.station) return a.item.station < b.item.station ? -1 : 1;
+    if (a.item.profile !== b.item.profile) return a.item.profile < b.item.profile ? -1 : 1;
+    if (a.item.id !== b.item.id) return a.item.id < b.item.id ? -1 : 1;
+    return 0;
+  });
+  const items = prepared.map((p) => p.item);
+  if (items.length === 0) {
+    return { items: [], capsuleTitle: "", infoTitle: "", infoEnd: "" };
+  }
+  if (items.length === 1) {
+    return {
+      items,
+      capsuleTitle: items[0]!.shortTitle,
+      infoTitle: items[0]!.title,
+      infoEnd: items[0]!.infoEnd,
+    };
+  }
+  const countText = t("core-views.present.machine.count", { n: items.length });
+  const allHaveRate = prepared.every((p) => p.rate !== null);
+  const totalRate = allHaveRate ? prepared.reduce((acc, p) => acc + p.rate!, 0) : 0;
+  const infoEnd = allHaveRate
+    ? `${countText} · ${t("core-views.present.machine.rate", { cu: totalRate.toFixed(2) })}`
+    : countText;
+  return {
+    items,
+    capsuleTitle: String(items.length),
+    infoTitle: "Colab GPU",
+    infoEnd,
+  };
+}
+
 /// Every time in a value, in words beside it: an object with some gets `time: { <field>: stamp }`; a quota's windows
 /// are put as they are drawn. A new value where anything is put; a part with nothing put is the part as it was.
 /// An object is copied only as something is first put in it, its keys looked up in sets: walking a station's 150 KB

@@ -76,7 +76,7 @@ fn policy_base_of(name : String) -> PolicyBase {
     return pb_view_kept(8)
   }
   if name == "project" || name == "station" || name == "profile" || name == "profileDetail" || name == "connect" || name == "agentCard" ||
-  name == "chatJobs" {
+  name == "chatJobs" || name == "chatGpus" {
     return pb_view_kept(16)
   }
   if name == "chatRow" {

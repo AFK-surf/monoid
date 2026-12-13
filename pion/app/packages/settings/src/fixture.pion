@@ -1298,7 +1298,7 @@ pub fn fixture_page(mode : String) -> String {
       fx_api_credits.v = true
     }
     "settings-profile-codex-pro" => fx_api_credits.v = true
-    "settings-profiles-colab" | "settings-profile-colab" => fx_colab_profiles.v = true
+    "settings-profiles-colab" | "settings-profile-colab" | "chat-colab-gpu" | "chat-colab-gpu-sheet" | "chat-colab-gpu-pop" | "chat-colab-gpu-info" | "chat-colab-gpu-info-pop" | "chat-colab-gpu-multi" | "chat-colab-gpu-multi-sheet" | "chat-colab-gpu-multi-pop" | "chat-colab-gpu-multi-info" | "chat-colab-gpu-multi-info-pop" | "chat-colab-gpu-crowded" => fx_colab_profiles.v = true
     "settings-profile-acp" | "settings-new-profile-acp" => fx_acp_profile.v = true
     "settings-profile-colab-chat" => {
       fx_colab_profiles.v = true

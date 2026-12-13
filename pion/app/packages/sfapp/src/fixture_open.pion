@@ -105,7 +105,8 @@ pub fn open_fixture(mode : String) -> Unit {
     }
     // the wide frame's (wide_panel.mbt): the chat's "…" open, its services' popover, what is opened beside it
     // the wide frame's (wide_panel.mbt): the chat's "…" open, its services' popover, what is opened beside it
-    "chat-letters-pop" | "chat-opener-pop" | "chat-opened-pop" => sfdesk::open_info_pop()
+    "chat-letters-pop" | "chat-opener-pop" | "chat-opened-pop" | "chat-colab-gpu-info-pop" | "chat-colab-gpu-multi-info-pop" => sfdesk::open_info_pop()
+    "chat-colab-gpu-pop" | "chat-colab-gpu-multi-pop" => sfdesk::open_gpus_pop()
     "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-watch" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
     sfdesk::open_subchats_pop()
     "chat-jobs-pop" => {
@@ -156,8 +157,9 @@ pub fn open_fixture(mode : String) -> Unit {
 fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   match mode {
-    "chat-info" | "chat-info-bare" | "chat-letters-info" | "chat-info-pulls" | "chat-opener-info" | "chat-opened-info" =>
+    "chat-info" | "chat-info-bare" | "chat-letters-info" | "chat-info-pulls" | "chat-opener-info" | "chat-opened-info" | "chat-colab-gpu-info" | "chat-colab-gpu-multi-info" =>
     open_info(src, r)
+    "chat-colab-gpu-sheet" | "chat-colab-gpu-multi-sheet" => open_colab_gpus(src, r)
     // what is done with it, from its "…": the menu a row of the list has, the page's own among it
     // what is done with it, from its "…": the menu a row of the list has, the page's own among it
     // its bar's "…" pressed on a phone (chat_bar_node's), its project and tags offered

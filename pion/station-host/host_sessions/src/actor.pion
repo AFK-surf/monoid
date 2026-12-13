@@ -981,6 +981,26 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
               }
+              Some(ColabQuotaRefresh(ids_csv)) => {
+                let want : Map[String, Bool] = Map::new()
+                for part in ids_csv.split(",") { if part != "" { want.set(part, true) } }
+                if want.length() > 0 {
+                  let cfg = config_now(w, data)
+                  match prop(cfg, "profiles") {
+                    Arr(ps) => {
+                      for p in ps {
+                        let pid = field(p, "id")
+                        if !want.contains(pid) { continue }
+                        let svc = { let x = field(prop(p, "access"), "service").trim(); if x != "" { x } else { field(p, "service").trim() } }
+                        if svc == COLAB_SERVICE_ID {
+                          let _ = profiles.submit_quota(pid, p, None)
+                        }
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+              }
               Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
               Some(JobUpkeepDone) => upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
               Some(RemoteUpkeep(task)) => remoting.remote_upkeep(task)

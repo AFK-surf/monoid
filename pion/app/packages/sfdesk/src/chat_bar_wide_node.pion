@@ -152,6 +152,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
     let ws = sfbase::chat_workspace(src, r)
     if ws.id != "" { sfbase::station_rows(src, ws.id) |> ignore }
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get() |> ignore
+    src.topic("chatGpus", sfbase::chat_gpus_params(r)).get() |> ignore
   }, fn(_) { () })
   // (what opens under it, as the bar is made: chat_pops_node)
   chat_pops_node(b, src, r, view, stint)
@@ -1211,8 +1212,11 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       Option::None => ""
     }
   }
+  let gpus_held = sfbase::topic_value_held(src, "chatGpus", sfbase::chat_gpus_params(r))
+  let gpus = signals::computed(fn(_) { sfbase::parse_chat_gpus(gpus_held.get()) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+  let has_gpus = fn() { gpus.get().items.length() > 0 }
   let own = fn() { !sf::native_on() }
-  let has_right = fn() { (own() && (has_services() || driven())) || has_subchats() }
+  let has_right = fn() { (own() && (has_services() || driven())) || has_subchats() || has_gpus() }
   o
   .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -1221,6 +1225,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   .gap(.Is(6.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .padding(.Is((2.0, 0.0, 2.0, 6.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
+  o.reacts(at_start=false, has_gpus, fn(on) { if !on { own_.gpus_open.set(false) } }) |> ignore
   // Left group: frequent Station + Agent controls grouped by station under a single `each` (no idle show/pick slots)
   o.each(at_once=true, fn() {
     let all = agents()
@@ -1281,11 +1286,18 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     right.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     let show_services = fn() { own() && has_services() }
     let show_driven = fn() { own() && driven() }
-    // (the segments by their places: services 0, the driven screen 1, sub-chats 2; a line gone while one beside it is
+    // (the segments by their places: services 0, the driven screen 1, sub-chats 2, Colab GPUs 3; a line gone while one beside it is
     // lit)
     let segs = sf::Segments::new()
     let seg_sep = fn(before : () -> Int, after : Int) {
       fn(sep : view::View) { sf::segment_rule_node(sep, segs, fn() { (before(), after) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore }
+    }
+    let seg_round = fn(btn : view::View) {
+      if sf::comma_look_now() {
+        sf::concentric_radius_node(btn, fn() { 999.0 }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      } else {
+        btn.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      }
     }
     right.box(fn(pill) {
       wide_glass_capsule(pill)
@@ -1300,8 +1312,9 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .gap(.Is(5.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .padding(.By(fn() { (10.0, 0.0, if show_driven() || has_subchats() { 8.0 } else { 10.0 }, 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .padding(.By(fn() { (10.0, 0.0, if show_driven() || has_subchats() || has_gpus() { 8.0 } else { 10.0 }, 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           |> ignore
+          seg_round(btn)
           segs.made(0, btn)
           sf::hover_ground_node(btn, extra=fn() { own_.jobs_open.get() })
           let hot = fn() { sf::lit_node(btn) || own_.jobs_open.get() }
@@ -1336,8 +1349,9 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .gap(.Is(5.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .padding(.By(fn() { (if show_services() { 8.0 } else { 10.0 }, 0.0, if has_subchats() { 8.0 } else { 10.0 }, 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .padding(.By(fn() { (if show_services() { 8.0 } else { 10.0 }, 0.0, if has_subchats() || has_gpus() { 8.0 } else { 10.0 }, 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           |> ignore
+          seg_round(btn)
           segs.made(1, btn)
           sf::hover_ground_node(btn)
           let hot = fn() { sf::lit_node(btn) }
@@ -1367,8 +1381,9 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .gap(.Is(5.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .padding(.By(fn() { (if show_services() || show_driven() { 8.0 } else { 10.0 }, 0.0, 10.0, 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .padding(.By(fn() { (if show_services() || show_driven() { 8.0 } else { 10.0 }, 0.0, if has_gpus() { 8.0 } else { 10.0 }, 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           |> ignore
+          seg_round(btn)
           segs.made(2, btn)
           sf::hover_ground_node(btn, extra=fn() { own_.subchats_open.get() })
           let hot = fn() { sf::lit_node(btn) || own_.subchats_open.get() }
@@ -1385,6 +1400,43 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           sf::tip_node(tips, btn, label) |> ignore
         }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         chat_subchats_pop_node(b, src, r, view, Some(button))
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      // Active Google Colab GPUs segment
+      pill.show(has_gpus, at_once=true, fn(b) {
+        b.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        b.show(fn() { show_services() || show_driven() || has_subchats() }, at_once=true, seg_sep(fn() { if has_subchats() { 2 } else if show_driven() { 1 } else { 0 } }, 3), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        let label = fn() { sf::t("web-pages.chat.colabGpu") }
+        let gpu_text = fn() {
+          let g = gpus.get()
+          if g.capsule_title != "" { g.capsule_title } else { g.items.length().to_string() }
+        }
+        let button = sf::action_box_node(b, label, fn(_) { toggle_gpus_pop() }, fn(btn) {
+          btn
+          .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .gap(.Is(5.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .padding(.By(fn() { (if show_services() || show_driven() || has_subchats() { 8.0 } else { 10.0 }, 0.0, 10.0, 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          seg_round(btn)
+          segs.made(3, btn)
+          sf::hover_ground_node(btn, extra=fn() { own_.gpus_open.get() })
+          let hot = fn() { sf::lit_node(btn) || own_.gpus_open.get() }
+          sf::icon_node(btn, "cpu", 14.0, .By(fn() { if hot() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+          sf::words_node(btn, gpu_text, fn() {
+            if hot() {
+              wide_subchats_count_hot
+            } else {
+              wide_subchats_count
+            }
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          sf::state_dot_node(btn, fn() { "live" }, size=6.0, breathes=true, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          sf::tip_node(tips, btn, label) |> ignore
+        }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        chat_gpus_pop_node(b, src, r, Some(button), has_gpus)
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore

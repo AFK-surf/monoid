@@ -1020,7 +1020,7 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
       }
     }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats") &&
+      (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatGpus" || t.name == "chatSubchats") &&
       topic_text(t, "station") == st &&
       topic_text(t, "session") == want_sess
     })
