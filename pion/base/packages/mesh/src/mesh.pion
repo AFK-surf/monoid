@@ -256,6 +256,9 @@ pub struct Mesh {
   relay_timeouts : Map[String, Int]
   mut network_generation : Int
   pinned : Map[String, Pinned]
+  // each pinned key's public half in hex, by its seed in hex (`relay_token.pion` `ed25519_public_key_hex`), let go of
+  // with `pinned`
+  pinned_pub_hex : Map[String, String]
   // the relays of each fence a station was dialled in (`fence`), by the fence
   fences : Map[String, Array[String]]
   mut dialing : Int
@@ -452,6 +455,7 @@ pub fn Mesh::make_k(
                     relay_timeouts: Map::new(),
                     network_generation: 0,
                     pinned: Map::new(),
+                    pinned_pub_hex: Map::new(),
                     fences: Map::new(),
                     dialing: 0,
                     way_dials: Map::new(),
@@ -1387,6 +1391,7 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.dead_relays.clear()
   self.relay_timeouts.clear()
   self.pinned.clear()
+  self.pinned_pub_hex.clear()
   self.ways_of.clear()
   self.retiring.clear()
   let taken = self.incomings

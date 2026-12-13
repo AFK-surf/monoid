@@ -182,6 +182,7 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
   }
   let relay_only = !at_address && fence.is_none()
   // (the relay token handed on to it as it is bound; one come meanwhile given it once it is: `relay_token.pion`)
+  let handed_token = if at_address { "" } else { self.relay_token_now() }
   let handed = if at_address { "" } else { self.relay_token_for(key) }
   effect::uninterruptible_k(
     fn(uk : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
@@ -194,7 +195,9 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
           effect::Exit::Succeeded(endpoint) =>
           if ours {
             one.endpoint = Some(endpoint)
-            if !at_address {
+            // (signed again only where the token moved meanwhile: the same token over the same key and context signs
+            // the same, Ed25519 being deterministic, and a key turned over makes this bind no longer `ours`)
+            if !at_address && self.relay_token_now() != handed_token {
               let now = self.relay_token_for(key)
               if now != handed {
                 self.give_pinned_relay_token(way, endpoint, now)
