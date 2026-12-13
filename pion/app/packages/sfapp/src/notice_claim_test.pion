@@ -107,16 +107,18 @@ fn notice_delayed_parse(outcome : String, pinned : Bool, close_shell : Bool) -> 
       if pinned && (ui::window_visible_of(0) || ws_seen(t, src, 0) != main) { panic("service restored the first window") }
     }
     "front-refused" => {
-      if opened.length() != 1 || opened[0] <= 0 || opened[0] == receiver || fronts != [opened[0]] {
-        panic("expected a new chat window and a single attempt to bring it forward")
+      if opened.length() != 1 || opened[0] <= 0 || opened[0] == receiver || !fronts.contains(opened[0]) {
+        panic("expected a new chat window and an attempt to bring it forward")
       }
-      if !accepted.is_empty() || ui::window_visible_of(0) || ws_seen(t, src, 0) != main {
-        panic("front refusal should not disturb the hidden first window")
+      if accepted != [0] || !ui::window_visible_of(0) {
+        panic("expected only the first window after refusal, attempted " + collections::arr_map(fronts, fn(id) { id.to_string() }).join(",") + ", accepted " + collections::arr_map(accepted, fn(id) { id.to_string() }).join(","))
       }
-      if sfbase::window_showing(.Chat(r)) != Some(opened[0]) {
-        panic("front refusal should keep the live new chat window open")
-      }
-      if !cw_finds(t, opened[0], "好的，我来处理。") { panic("the new chat window did not show the message") }
+      let shown = ws_seen(t, src, 0)
+      if shown.0 != "ws1" || collections::arr_last(shown.1) != Some(.Chat(r)) { panic("lost the chat on fallback") }
+      if fronts != [opened[0], 0] { panic("retried the refused window before falling back") }
+      let remaining = t.windows_beside()
+      if remaining.length() != 1 || remaining[0].0 != receiver || sfbase::window_showing(.Chat(r)) is Some(_) { panic("the refused window still holds the chat") }
+      if !cw_finds(t, 0, "好的，我来处理。") { panic("the first window did not show the message") }
       if sfbase::workspace_window_of("ws2") != Some(receiver) || ws_seen(t, src, receiver) != other { panic("disturbed the receiving workspace") }
     }
     "refuse" | "declined" => {
@@ -171,7 +173,7 @@ test "desktop notice window claim: refusal opens the chat in the first window" {
   notice_delayed_parse("refuse", false, false)
 }
 
-test "desktop notice window claim: if the new chat cannot come forward, it stays open instead of closing" {
+test "desktop notice window claim: if the new chat cannot come forward, the hidden first window opens it" {
   notice_delayed_parse("front-refused", true, false)
 }
 

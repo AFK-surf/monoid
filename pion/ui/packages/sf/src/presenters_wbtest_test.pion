@@ -1925,3 +1925,68 @@ test "Small sheet_node: docked solid_panel bleeds 1pt border past viewport edges
     panic("floating solid_panel audit faults: " + t2.audit().join("; "))
   }
 }
+
+fn count_panel_live_glass(t : ui::Tester) -> Int {
+  let (inst, n, _) = t.presented()
+  let mut count = 0
+  let mut i = 0
+  while i < n {
+    let b = i * ui::inst_size
+    let kind = inst[b + 5].to_double()
+    if kind == 5.0 || kind == 6.0 {
+      let w = inst[b + 2].to_double()
+      let h = inst[b + 3].to_double()
+      if w >= 100.0 && h >= 100.0 {
+        count += 1
+      }
+    }
+    i += 1
+  }
+  count
+}
+
+///|
+test "Large desktop panel_nodes: tall >= 0.75 keeps liquid glass for centered panel and popover unless solid_panel=true" {
+  // 1) Centered panel with tall=0.9 defaults to liquid glass (not solid)
+  let t1 = presenting_tester(desk, fn(_) {
+    panel_nodes("桌面居中大面板", from=.Unanchored, tall=0.9, fn(v, _) {
+      words_node(v, fn() { "桌面居中正文" }, fn() { paragraph }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+    })
+  })
+  open_it(t1)
+  if count_panel_live_glass(t1) == 0 {
+    panic("expected desktop centered panel with tall=0.9 to retain live liquid glass by default")
+  }
+
+  // 2) Anchored popover with tall=0.9 defaults to liquid glass (not solid)
+  let t2 = presenting_tester(desk, fn(from) {
+    panel_nodes("桌面锚定大面板", from=from, tall=0.9, fn(v, _) {
+      words_node(v, fn() { "桌面锚定正文" }, fn() { paragraph }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+    })
+  })
+  open_it(t2)
+  if count_panel_live_glass(t2) == 0 {
+    panic("expected desktop anchored popover with tall=0.9 to retain live liquid glass by default")
+  }
+
+  // 3) Explicit solid_panel=true still switches desktop centered panel and popover to solid surface
+  let t3 = presenting_tester(desk, fn(_) {
+    panel_nodes("桌面居中实底", from=.Unanchored, tall=0.9, solid_panel=true, fn(v, _) {
+      words_node(v, fn() { "桌面实底正文" }, fn() { paragraph }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+    })
+  })
+  open_it(t3)
+  if count_panel_live_glass(t3) != 0 {
+    panic("expected explicit solid_panel=true on desktop centered panel to use solid surface without live glass")
+  }
+
+  let t4 = presenting_tester(desk, fn(from) {
+    panel_nodes("桌面锚定实底", from=from, tall=0.9, solid_panel=true, fn(v, _) {
+      words_node(v, fn() { "桌面锚定实底正文" }, fn() { paragraph }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+    })
+  })
+  open_it(t4)
+  if count_panel_live_glass(t4) != 0 {
+    panic("expected explicit solid_panel=true on desktop anchored popover to use solid surface without live glass")
+  }
+}

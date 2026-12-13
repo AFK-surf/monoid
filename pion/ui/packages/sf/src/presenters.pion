@@ -188,6 +188,7 @@ struct PanelOf {
   match_panel : Int
   scrolls_under : Bool
   solid_panel : Bool
+  solid_sheet : Bool
   on_back : Option[() -> Unit]
   nodes : PanelNodes
 }
@@ -785,9 +786,10 @@ pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (
 /// picture (the card to share's looks).
 /// `popover`: opt in to opening as an anchored popover on Small when triggered in the upper half of the window
 /// (non-stage, non-form, non-steps, non-growing, anchored); default `false` opens as a bottom sheet on Small.
-/// `solid_panel` hides the content underneath the panel, including when it opens as a sheet. Defaults to `tall >= 0.75`
-/// so large content bottom sheets use an opaque solid surface rather than full-viewport live liquid glass; callers that
-/// explicitly need a translucent glass sheet may pass `solid_panel=false`.
+/// `solid_panel` hides the content underneath the panel, including when it opens as a sheet. When omitted, only
+/// small-screen bottom sheets (`sheet_node`) with `tall >= 0.75` default to an opaque solid surface (pass
+/// `solid_panel=false` to retain liquid glass); desktop centered panels and anchored popovers stay liquid glass by
+/// default unless `solid_panel=true` is passed explicitly.
 /// `scrolls_under`: beside what opened it, a wheel that nothing in it moves goes on to the page under it, which scrolls
 /// while the panel stays where it stands (a reading aid beside what is read); a press outside still closes it.
 /// `head_end`: on a sheet, what stands at the end of its title's line (a quiet action of the whole panel's, as a panel
@@ -821,7 +823,9 @@ pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from
   let top_share = match top_share { Some(v) => v, None => 0.0 }
   let stage = match stage { Some(v) => v, None => false }
   let scrolls_under = match scrolls_under { Some(v) => v, None => false }
-  let solid_panel = match solid_panel { Some(v) => v, None => tall >= 0.75 }
+  let solid_panel_explicit = solid_panel
+  let solid_panel = solid_panel_explicit.unwrap_or(false)
+  let solid_sheet = match solid_panel_explicit { Some(v) => v, None => tall >= 0.75 }
 
   present(Shows::Panel(PanelOf::{
     title: title,
@@ -849,6 +853,7 @@ pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from
     match_panel: match_panel,
     scrolls_under: scrolls_under,
     solid_panel: solid_panel,
+    solid_sheet: solid_sheet,
     on_back: back,
     nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end },
   }), from, gone=gone)
@@ -887,6 +892,7 @@ pub fn stage_panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit
     match_panel: 0,
     scrolls_under: false,
     solid_panel: false,
+    solid_sheet: false,
     on_back: Option::None,
     nodes: PanelNodes::{ body: body, foot: foot, hugs: false, hugs_centred: false, hugs_wide: false, steps: false, sheet_heads: false, bare: false, heads: false, top: 0.0, most: Option::None, flush: false, head_end: Option::None },
   }), .Unanchored)
