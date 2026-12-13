@@ -1340,10 +1340,18 @@ pub fn shared_rows(
     None => {
       if archived {
         None
+      } else if sessions.length() == 0 {
+        Some([])
       } else {
+        // The live sessions are `sessions` above (SHOWN_SESSIONS_SQL: every row with no archived_at), so their
+        // threads are read by those keys through thread_sessions_session, never thread_sessions whole.
+        let live : Array[base_codec::Json] = []
+        for i in 0..<sessions.length() {
+          live.push(readops_core::field(sessions[i], "key"))
+        }
         let rows = match db.all(
-          "SELECT DISTINCT thread FROM thread_sessions WHERE session IN (SELECT session FROM thread_sessions WHERE thread IN (\n       SELECT ts.thread FROM thread_sessions ts JOIN sessions x ON x.key = ts.session WHERE x.archived_at IS NULL))",
-          [],
+          "SELECT DISTINCT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session IN (SELECT session FROM thread_sessions WHERE thread IN (\n       SELECT ts.thread FROM thread_sessions ts INDEXED BY thread_sessions_session WHERE ts.session IN (SELECT value FROM json_each(?1))))",
+          [readops_core::ids_json(live)],
         ) {
           Ok(rs) => rs
           Err(e) => return Err(readops_core::map_sql_err(e))

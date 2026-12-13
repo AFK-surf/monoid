@@ -1529,6 +1529,14 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
   }
   ldb.close()
 
+  match rcb_batch_boundaries(db, client, temp_dir) {
+    Ok(n) => passed = passed + n
+    Err(m) => {
+      db.close()
+      return Err(m)
+    }
+  }
+
   db.close()
   Ok(passed)
 }

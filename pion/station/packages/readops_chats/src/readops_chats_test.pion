@@ -253,3 +253,33 @@ test "shared merge_opened_children deduplicates once per input preserving first-
   assert(base_codec::json_eq(readops_core::json_val_or_null(big_merged[0], "session"), base_codec::json_str("chat:c-0")))
   assert(base_codec::json_eq(readops_core::json_val_or_null(big_merged[999], "session"), base_codec::json_str("chat:c-999")))
 }
+
+fn rc_row(key : String, conv : String, ws : String, at : Int) -> Map[String, base_codec::Json] {
+  let r : Map[String, base_codec::Json] = Map::new()
+  r.set("key", base_codec::json_str(key))
+  r.set("conv", if conv == "" { base_codec::json_null() } else { base_codec::json_str(conv) })
+  r.set("ws", base_codec::json_str(ws))
+  r.set("last_active_at", base_codec::json_int(at))
+  r.set("shown_at", base_codec::json_null())
+  r
+}
+
+test "recent_conversations_of reads the live sessions in their keys' byte order" {
+  // Given newest first (as the live sessions are read), a conversation's workspace is still its first key's in
+  // SQLite's BINARY order ("a" before "b", "Z" before "a"): "grp" belongs to w1, where "z" is newer.
+  let live = [
+    rc_row("z", "", "w1", 20),
+    rc_row("b", "grp", "w2", 10),
+    rc_row("a", "grp", "w1", 5),
+  ]
+  let one = recent_conversations_of(live, None, 1)
+  assert(one.contains("z"))
+  assert(!one.contains("grp"))
+  let two = recent_conversations_of(live, None, 2)
+  assert(two.contains("z") && two.contains("grp"))
+  assert(recent_conversations_of(live, None, 0).keys().length() == 0)
+  // A key past ASCII sorts after every ASCII one, so "a"'s workspace stands over "é"'s.
+  let wide = [rc_row("é", "grp2", "w9", 30), rc_row("a", "grp2", "w8", 1), rc_row("y", "", "w8", 2)]
+  let r = recent_conversations_of(wide, None, 1)
+  assert(r.contains("grp2") && !r.contains("y"))
+}
