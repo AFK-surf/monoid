@@ -723,6 +723,11 @@ test("legacy HTTP+SSE managed MCP server handshake, tool calls, header refresh, 
   await run(root, "mcp-sse", root);
 });
 
+test("ManagedMcp real-World reconcile/view/reload guards static servers and catalog against unreadable or corrupt config.json", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "mcp-config-guard", root);
+});
+
 test("update_config serializes concurrent durable edits, runs on_fail on error, and refuses corrupt config.json", async (t) => {
   const root = await sandbox(t);
   await run(root, "config-durable", root);
