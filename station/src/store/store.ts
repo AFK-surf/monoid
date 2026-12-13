@@ -77,8 +77,8 @@ import { installSessionCounts, sessionCountsReady, SESSION_COUNT_TOTAL, SESSION_
 import { installPostBlocks, PostBlocksUnavailable, POST_BLOCK_SIZE, type PostPosition } from "./post-blocks.ts";
 import { checkWidgetSources, installWidgetSources, widgetSourceBeforeAddNeedsRepair, WIDGET_SOURCE, WIDGET_SOURCE_MISSING, WIDGET_SOURCE_ORIGINAL,
   WIDGET_SOURCE_UNUSUAL, WidgetSourcesUnavailable } from "./widget-sources.ts";
-import { indexedCcThreads, installCcIndex } from "./cc-thread-index.ts";
-import { indexedSessionChat, installSessionChatIndex, SESSION_CHAT_SMALL, SESSION_CHAT_VERSION, SessionChatUnavailable } from "./session-chat-index.ts";
+import { indexedCcThreads } from "./cc-thread-index.ts";
+import { indexedSessionChat, installCcAndSessionChatIndexes, SESSION_CHAT_SMALL, SESSION_CHAT_VERSION, SessionChatUnavailable } from "./session-chat-index.ts";
 import { installLatestThreadIndex, LATEST_THREAD_ATTEMPT, LATEST_THREADS_INDEXED, LATEST_THREAD_VERSION } from "./latest-thread-index.ts";
 import { cardPostsReady, installCardPosts } from "./card-post-index.ts";
 import { ANSWER_AFTER, ANSWER_AT, ANSWER_BETWEEN, ASKED_DURING_NO_PROPOSAL, ASKED_LATEST, ASKED_LATEST_NO_PROPOSAL, CARDED_OR_PROPOSAL_AT, CONVERSATION_CARD_BEFORE, CONVERSATION_CARD_LATEST, SYSTEM_CARD_AT, SYSTEM_CARD_KEPT, SYSTEM_CARD_WAITING, systemCardSql } from "./card-kinds.ts";
@@ -1032,8 +1032,7 @@ export class Store {
       installSaidState(db);
       installArchiveLast(db);
       installWidgetSources(db);
-      installCcIndex(db);
-      installSessionChatIndex(db);
+      installCcAndSessionChatIndexes(db);
       installLatestThreadIndex(db);
       installCardPosts(db);
       renameOwnChats(db, (t) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) !== undefined);
@@ -2419,9 +2418,16 @@ export class Store {
 
   /// Whether a chat's share with one of `workspaces` (null: any) lapsed (unused too long), so is not on.
   chatShareLapsed(session: string, workspaces: string[] | null): boolean {
+    return this.chatShareLapsedIdleMs(session, workspaces) !== null;
+  }
+
+  /// The `idleMs` of a lapsed share target for `workspaces` (null: any), or null if none lapsed.
+  chatShareLapsedIdleMs(session: string, workspaces: string[] | null): number | null {
     const r = this.#one("SELECT * FROM chat_shares WHERE session = ?", session);
+    if (r === undefined) return null;
     const now = this.now();
-    return r !== undefined && toChatShare(r).to.some((t) => (workspaces === null || workspaces.includes(t.workspace)) && !shareLive(t, now));
+    const hit = toChatShare(r).to.find((t) => (workspaces === null || workspaces.includes(t.workspace)) && !shareLive(t, now));
+    return hit === undefined ? null : hit.idleMs;
   }
 
   /// The workspaces some chat's share with lapsed: their stations are still answered why they read it no more.
@@ -2445,8 +2451,13 @@ export class Store {
     if (!r) return;
     const now = this.now();
     const share = toChatShare(r);
-    if (!share.to.some((t) => workspaces.includes(t.workspace) && shareLive(t, now) && now - t.used >= USED_NOTE_MS)) return;
-    const to = share.to.map((t) => (workspaces.includes(t.workspace) && shareLive(t, now) ? { ...t, used: now } : t));
+    if (!share.to.some((t) => workspaces.includes(t.workspace) && t.idleMs !== 0 && shareLive(t, now) && now - t.used >= USED_NOTE_MS)) return;
+    const to = share.to.map((t) => {
+      const used = workspaces.includes(t.workspace) && t.idleMs !== 0 && shareLive(t, now) ? now : t.used;
+      return t.idleMs === XSHARE_IDLE_MS
+        ? { workspace: t.workspace, name: t.name, used }
+        : { workspace: t.workspace, name: t.name, used, idleMs: t.idleMs };
+    });
     this.#run("UPDATE chat_shares SET shared = ? WHERE session = ?", JSON.stringify(to), session);
   }
 
@@ -2459,10 +2470,10 @@ export class Store {
     let next: number | null = indexed?.next ?? null;
     this.#with((changes) => {
       for (const r of indexed?.rows ?? this.#all("SELECT * FROM chat_shares")) {
-        const ends = toChatShare(r).to.map((t) => t.used + XSHARE_IDLE_MS);
+        const share = toChatShare(r);
+        const ends = share.to.filter((t) => t.idleMs !== 0).map((t) => t.used + t.idleMs);
         if (ends.some((end) => end > since && end <= now)) {
           for (const t of this.sessionThreads(r.session)) changes.push({ type: "thread", id: t.thread.id, entries: [] });
-          const share = toChatShare(r);
           const live = share.to.filter((t) => shareLive(t, now)).map((t) => ({ workspace: t.workspace, name: t.name }));
           changes.push({ type: "session", key: r.session }, { type: "chatMark", thread: null, session: r.session, share: { to: live, write: share.write } });
         }
@@ -2495,14 +2506,14 @@ export class Store {
 
   /// Shares a chat with other workspaces (`to`), or (none) no longer, each from now; its chat's views change.
   /// `thread`: the one chat it gives (Store.shareThread), kept with it; null keeps what was kept.
-  setChatShare(session: string, to: { workspace: string; name: string }[], write: boolean, by: string, thread: number | null = null): void {
+  setChatShare(session: string, to: { workspace: string; name: string }[], write: boolean, by: string, thread: number | null = null, idleMs: number = XSHARE_IDLE_MS): void {
     this.#with((changes) => {
       if (to.length === 0) this.#run("DELETE FROM chat_shares WHERE session = ?", session);
       else {
         const now = this.now();
         this.#run(
           "INSERT INTO chat_shares (session, shared, write, by, at, thread) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (session) DO UPDATE SET shared = ?2, write = ?3, by = ?4, at = ?5, thread = COALESCE(?6, thread)",
-          session, JSON.stringify(to.map((t) => ({ workspace: t.workspace, name: t.name, used: now }))), write ? 1 : 0, by, now, thread,
+          session, JSON.stringify(to.map((t) => (idleMs === XSHARE_IDLE_MS ? { workspace: t.workspace, name: t.name, used: now } : { workspace: t.workspace, name: t.name, used: now, idleMs }))), write ? 1 : 0, by, now, thread,
         );
       }
       for (const t of this.sessionThreads(session)) changes.push({ type: "thread", id: t.thread.id, entries: [] });
@@ -4162,7 +4173,9 @@ export class Store {
   /// `before` runs under the write lock; `inserted` runs there after the new entry has its number. Either may throw
   /// to roll back, and must only do bounded, synchronous work. If another writer has the lock, MessageWriteBusy says
   /// nothing was written and the caller may retry later.
-  insertMessage(m: NewMessage, before?: () => void, inserted?: (n: number) => void): [number, boolean] {
+  /// `files`: unfetched platform files of the message, recorded in the same transaction and told after it is committed
+  /// (a message kept without them could never get them: its redelivery is the same message).
+  insertMessage(m: NewMessage, before?: () => void, inserted?: (n: number) => void, files?: readonly DeferredFileRow[]): [number, boolean] {
     return this.#with((changes) => {
       const existing = this.messageNumberAt(m.thread, m.ts);
       if (existing !== null) return [existing, false];
@@ -4189,8 +4202,9 @@ export class Store {
         before,
         before !== undefined,
         undefined,
-        inserted,
+        files !== undefined && files.length > 0 ? (n) => { inserted?.(n); this.#recordDeferredFilesIn(m.thread, n, files); } : inserted,
       );
+      if (files !== undefined && files.length > 0) changes.push({ type: "thread", id: m.thread, entries: [] });
       return [entry.n, true];
     });
   }
@@ -4269,21 +4283,26 @@ export class Store {
   recordDeferredFiles(thread: number, n: number, files: readonly DeferredFileRow[]): void {
     if (files.length === 0) return;
     this.#with((changes) => {
-      const existing = this.#one("SELECT COALESCE(MAX(ord), -1) AS max_ord FROM deferred_files WHERE thread = ? AND n = ?", thread, n);
-      let ord = Number(existing?.max_ord ?? -1) + 1;
-      for (const f of files) {
-        const fid = deferredFileId(f);
-        const uploadName = safeUploadName(fid, f.name);
-        const thumbUrl = typeof f.thumbUrl === "string" && f.thumbUrl !== "" ? f.thumbUrl : null;
-        const width = typeof f.width === "number" && Number.isFinite(f.width) && f.width > 0 ? Math.trunc(f.width) : null;
-        const height = typeof f.height === "number" && Number.isFinite(f.height) && f.height > 0 ? Math.trunc(f.height) : null;
-        this.#run(
-          "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord, thumb_url, width, height, upload_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          thread, n, fid, f.name, f.size, f.url, ord++, thumbUrl, width, height, uploadName,
-        );
-      }
+      this.#recordDeferredFilesIn(thread, n, files);
       changes.push({ type: "thread", id: thread, entries: [] });
     });
+  }
+
+  /// The rows of `recordDeferredFiles`, written where the caller's transaction is; what they change is told by the caller.
+  #recordDeferredFilesIn(thread: number, n: number, files: readonly DeferredFileRow[]): void {
+    const existing = this.#one("SELECT COALESCE(MAX(ord), -1) AS max_ord FROM deferred_files WHERE thread = ? AND n = ?", thread, n);
+    let ord = Number(existing?.max_ord ?? -1) + 1;
+    for (const f of files) {
+      const fid = deferredFileId(f);
+      const uploadName = safeUploadName(fid, f.name);
+      const thumbUrl = typeof f.thumbUrl === "string" && f.thumbUrl !== "" ? f.thumbUrl : null;
+      const width = typeof f.width === "number" && Number.isFinite(f.width) && f.width > 0 ? Math.trunc(f.width) : null;
+      const height = typeof f.height === "number" && Number.isFinite(f.height) && f.height > 0 ? Math.trunc(f.height) : null;
+      this.#run(
+        "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord, thumb_url, width, height, upload_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        thread, n, fid, f.name, f.size, f.url, ord++, thumbUrl, width, height, uploadName,
+      );
+    }
   }
 
   /// Unfetched platform files for the given message numbers in `thread`, in original order (indexed & bounded).

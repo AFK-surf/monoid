@@ -260,7 +260,7 @@ class PlanPionUiTest(unittest.TestCase):
             # (and the contract job: its stateful parity runs the TypeScript core whole beside the Pion core)
             expected = {k: (k in ("client_core_test", "client_core_contract")) for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
-        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/test/views-rig.ts", "station/test/fixtures/vault-vectors.json", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "rules/js/rules.js"):
+        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/test/views-rig.ts", "station/test/fixtures/vault-vectors.json", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "client/core-ts/src/rules-frozen.js"):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             self.assertTrue(plan_paths([p])["client_core_contract"], msg=p)
 
@@ -540,7 +540,7 @@ def _code_of(block: str) -> str:
     return "\n".join(out)
 
 
-PATH_TOKEN = re.compile(r"(?<![\w./-])((?:\.github|scripts|pion|client|cloud|station|bin|shared|rules|web)/[\w./@-]*[\w@-]|\.node-version)")
+PATH_TOKEN = re.compile(r"(?<![\w./-])((?:\.github|scripts|pion|client|cloud|station|bin|shared|web)/[\w./@-]*[\w@-]|\.node-version)")
 
 
 def _toml(d: str):

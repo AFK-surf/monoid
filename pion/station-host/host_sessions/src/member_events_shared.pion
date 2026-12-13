@@ -398,11 +398,10 @@ fn MemberEvents::fail_shared(self : MemberEvents) -> Unit {
   for token in self.clients.keys() {
     let _ = self.clients[token].ask.more("", true)
   }
-  self.clients.clear()
   for token in self.local_clients.keys() {
     self.local_clients[token].out.stop()
   }
-  self.local_clients.clear()
+  self.clear_streams()
   self.listened = 0L
 }
 

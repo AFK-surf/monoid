@@ -90,6 +90,7 @@ pub struct ClientCore {
   // (cc_call_doing.pion)
   doing_calls : Map[Int64, CallDoing]
   coalesced_asks : Map[String, CoalescedAsk]
+  coalesced_calls : Map[Int64, CoalescedSlots]
   hub_connects : HubConnectState
   // The orders the `projects` and `tags` topics' first pages were made in (`views/projects.ts` `pageSnapshots`).
   pub project_pages : views::ProjectPages
@@ -214,6 +215,8 @@ pub struct ClientCore {
   station_contacts : Map[String, StationContact]
   software_batches : Map[String, SoftwareBatch]
   profile_pace : Map[String, PaceHeld]
+  pace_slots : ReadSlots
+  pace_write_due : Array[(String, Int64)]
   profiles_overview : present::ProfilesOverviewMemo
   profile_rows_memo : Map[String, ProfileRowsKept]
   profiles_overview_rows_memo : Map[String, ProfileRowsKept]
@@ -598,6 +601,7 @@ pub fn ClientCore::new(
     doing: DoingTracker::new(),
     doing_calls: Map::new(),
     coalesced_asks: Map::new(),
+    coalesced_calls: Map::new(),
     hub_connects: HubConnectState::new(),
     project_pages: views::ProjectPages::new(),
     composers,
@@ -676,6 +680,8 @@ pub fn ClientCore::new(
     station_contacts: Map::new(),
     software_batches: Map::new(),
     profile_pace: Map::new(),
+    pace_slots: ReadSlots::new(MAX_CONCURRENT_PACE),
+    pace_write_due: [],
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),

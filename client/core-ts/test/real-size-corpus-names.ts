@@ -25,6 +25,6 @@ export {
   changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, thingsHeld, liveStepped, messageAdded, more, othersPresetsOf,
   outlinedEdit, outlinedRevision, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
   chatArchived, chatRenamed, DRIVE, driveAdded, SEARCH, subchatSearchOf,
-  devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, netOf, resourcesOf,
+  devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, telegramMoved, netOf, resourcesOf,
   boardDraftsChanged, changelogReleased, othersPresetsChanged, presetRecordsChanged, presetsChanged,
 } from "./real-size.ts";

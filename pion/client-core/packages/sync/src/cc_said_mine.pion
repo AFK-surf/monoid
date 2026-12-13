@@ -223,7 +223,7 @@ fn ClientCore::said_suffix(self : ClientCore, st : String, th : Int, top : Int, 
   if top <= 0 { return GapSuffix::Found(1, None) }
   if high < 0 || (top > high && of > high) { return GapSuffix::Missing }
   match self.entry_span_cached(st, th) {
-    Some(Some((lo, hi, count))) if hi == high && lo >= 0 && hi - lo == count - 1 => {
+    Some(Some((lo, hi, count))) if count > 0 && hi == high && lo >= 0 && hi - lo == count - 1 => {
       let low = if lo == 0 { 1 } else { lo }
       if top < low || (top > high && low > 1) { return GapSuffix::Missing }
       return GapSuffix::Found(low, None)

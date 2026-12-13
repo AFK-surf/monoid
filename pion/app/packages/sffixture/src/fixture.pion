@@ -2448,6 +2448,8 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
     // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
     ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
+  } else if mode == "triage-place" {
+    ({ let pairs : Array[(String, Bool)] = [("inbox", true)]; collections::ordered_map_from_array(pairs) })
   } else {
     collections::ordered_map_new()
   }
@@ -2649,6 +2651,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
     // the workspace changing on its own: a person and a station come at 2 s, one of each goes at 3.6 s
     fix_later(2000.0, fn() { settings::fixture_motion(1) })
     fix_later(3600.0, fn() { settings::fixture_motion(2) })
+  }
+  if f.mode == "settings-new-connect-telegram-pair-paired" {
+    // the code used soon after the step is drawn: the station lets it go and says who paired
+    fix_later(500.0, fn() { settings::fixture_telegram_paired() })
   }
   // A move from the row can land before a single progress update reaches the phone.
   if f.mode == "home-move-held" {

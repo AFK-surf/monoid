@@ -615,14 +615,16 @@ function originOf(connect: J, origin: J): { originKind: string; originText: stri
   const feishu = text("surface")?.startsWith("feishu:") === true || format.isFeishuChat(text("channel") ?? "");
   // A WeChat chat's: its conversation by name, no #.
   const weixin = text("surface")?.startsWith("weixin:") === true || format.isWeixinChat(text("channel") ?? "");
+  // A Telegram chat's: its conversation by name, no #.
+  const telegram = text("surface")?.startsWith("telegram:") === true || format.isTelegramChat(text("channel") ?? "");
   // A Comma Task's: Comma and the Group, no place (a Task is not in a channel).
   const comma = text("surface")?.startsWith("comma:") === true;
   // A group connect's: its conversation by name (a group's, a private chat's other member's), no #.
   const group = text("surface")?.startsWith("group:") === true;
   const place = comma || (text("channel") === null && channelName === null) ? null : format.placeName(text("surface") ?? "slack", text("channel") ?? "", channelName ?? "");
   const out: { originKind: string; originText: string; originThread?: number } = {
-    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : weixin ? "weixin" : "slack",
-    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : weixin ? t("core-views.weixin") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
+    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : weixin ? "weixin" : telegram ? "telegram" : "slack",
+    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : weixin ? t("core-views.weixin") : telegram ? t("core-views.telegram") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
   };
   const originThread = get(o, "thread");
   if (typeof originThread === "number") out.originThread = originThread;
@@ -1445,11 +1447,13 @@ export type VaultAskOf = { request: string; save: boolean; browse?: boolean; cro
 
 const EMPTY_CHATS_LINKED: ReturnType<typeof chatsLinked> = Object.freeze([]) as unknown as ReturnType<typeof chatsLinked>;
 
-/// The request card `card` names and says what it asks (`vaultAsk`); null for any other.
+/// The request card `card` names and says what it asks (`vaultAsk`); null for any other or one already decided.
 function vaultAskOf(card: J): VaultAskOf | null {
   const request = typeof get(card, "vault") === "string" ? (card.vault as string) : null;
   const ask = get(card, "vaultAsk");
   if (request === null || request === "" || !isObject(ask)) return null;
+  const status = get(ask, "status");
+  if (typeof status === "string" && status !== "") return null;
   const crossWs = str(get(get(ask, "cross"), "workspace"));
   // (a request to rename an item is answered as one to keep: written into the vault, by a device set up)
   return {
@@ -2203,33 +2207,17 @@ export class Views implements Owner {
     if (vaultSlots.length === 0 && pwSlots.length === 0) return null;
     const out = messages.slice();
     if (vaultSlots.length > 0) {
-      this.#vaultSeen.read();
-      this.#vaultSeen.read(ws);
-      let readOthers = false;
-      let readCross: Set<string> | undefined;
-      const asks: VaultAskOf[] = [];
+      const local = this.local;
+      const localSlots: { s: (typeof vaultSlots)[number]; done: NonNullable<ReturnType<typeof local.vaultOutcome>> }[] = [];
+      const pendingSlots: (typeof vaultSlots)[number][] = [];
       for (const s of vaultSlots) {
-        asks.push(s.ask);
-        if (s.ask.browse) {
-          if (!readOthers) {
-            readOthers = true;
-            for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);
-          }
-        } else if (s.ask.crossWs !== undefined) {
-          if (readCross === undefined) readCross = new Set();
-          if (!readCross.has(s.ask.crossWs)) {
-            readCross.add(s.ask.crossWs);
-            this.#vaultSeen.read(s.ask.crossWs);
-          }
-        }
+        const done = local.vaultOutcome(s.ask.request);
+        if (done !== undefined) localSlots.push({ s, done });
+        else pendingSlots.push(s);
       }
-      const answers = this.#core.vaultAnswers?.(ws, asks);
-      for (let i = 0; i < vaultSlots.length; i++) {
-        const s = vaultSlots[i]!;
-        const ans = answers?.[i];
-        const done = this.local.vaultOutcome(s.ask.request);
+      for (const { s, done } of localSlots) {
         const kept = this.#vaultCardKept.get(s.card);
-        if (kept !== undefined && kept.ws === ws && kept.answer === ans && kept.outcome === done) {
+        if (kept !== undefined && kept.ws === ws && kept.answer === undefined && kept.outcome === done) {
           if (kept.inMsg === s.msg) {
             out[s.idx] = kept.outMsg;
           } else {
@@ -2240,8 +2228,8 @@ export class Views implements Owner {
           }
           continue;
         }
-        const shown: J = { ...s.card.vaultAsk, ...(ans ?? {}) };
-        if (done !== undefined && shown.status === undefined) {
+        const shown: J = { ...s.card.vaultAsk };
+        if (shown.status === undefined) {
           shown.status = done.status;
           if (done.scope !== undefined) shown.scope = done.scope;
           if (done.timeout !== undefined) { shown.approvedTimeoutKind = done.timeout.kind; shown.approvedTimeoutSeconds = done.timeout.seconds; }
@@ -2249,8 +2237,52 @@ export class Views implements Owner {
         }
         const nextCard: J = { ...s.card, vaultAsk: shown };
         const nextMsg: J = { ...s.msg, card: nextCard };
-        this.#vaultCardKept.set(s.card, { ws, answer: ans, outcome: done, outCard: nextCard, inMsg: s.msg, outMsg: nextMsg });
+        this.#vaultCardKept.set(s.card, { ws, answer: undefined, outcome: done, outCard: nextCard, inMsg: s.msg, outMsg: nextMsg });
         out[s.idx] = nextMsg;
+      }
+      if (pendingSlots.length > 0) {
+        this.#vaultSeen.read();
+        this.#vaultSeen.read(ws);
+        let readOthers = false;
+        let readCross: Set<string> | undefined;
+        const asks: VaultAskOf[] = [];
+        for (const s of pendingSlots) {
+          asks.push(s.ask);
+          if (s.ask.browse) {
+            if (!readOthers) {
+              readOthers = true;
+              for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);
+            }
+          } else if (s.ask.crossWs !== undefined) {
+            if (readCross === undefined) readCross = new Set();
+            if (!readCross.has(s.ask.crossWs)) {
+              readCross.add(s.ask.crossWs);
+              this.#vaultSeen.read(s.ask.crossWs);
+            }
+          }
+        }
+        const answers = this.#core.vaultAnswers?.(ws, asks);
+        for (let i = 0; i < pendingSlots.length; i++) {
+          const s = pendingSlots[i]!;
+          const ans = answers?.[i];
+          const kept = this.#vaultCardKept.get(s.card);
+          if (kept !== undefined && kept.ws === ws && kept.answer === ans && kept.outcome === undefined) {
+            if (kept.inMsg === s.msg) {
+              out[s.idx] = kept.outMsg;
+            } else {
+              const nextMsg: J = { ...s.msg, card: kept.outCard };
+              kept.inMsg = s.msg;
+              kept.outMsg = nextMsg;
+              out[s.idx] = nextMsg;
+            }
+            continue;
+          }
+          const shown: J = { ...s.card.vaultAsk, ...(ans ?? {}) };
+          const nextCard: J = { ...s.card, vaultAsk: shown };
+          const nextMsg: J = { ...s.msg, card: nextCard };
+          this.#vaultCardKept.set(s.card, { ws, answer: ans, outcome: undefined, outCard: nextCard, inMsg: s.msg, outMsg: nextMsg });
+          out[s.idx] = nextMsg;
+        }
       }
     }
     for (const s of pwSlots) {
@@ -5552,7 +5584,7 @@ export class Views implements Owner {
     if (c !== undefined && isObject(raw.origin)) {
       const o = raw.origin as J;
       const kind = str(get(c, "kind"));
-      const surface = kind === "feishu" ? `feishu:${id}` : kind === "weixin" ? `weixin:${id}` : kind === "comma" ? `comma:${id}` : kind === "group" ? `group:${id}` : "slack";
+      const surface = kind === "feishu" ? `feishu:${id}` : kind === "weixin" ? `weixin:${id}` : kind === "telegram" ? `telegram:${id}` : kind === "comma" ? `comma:${id}` : kind === "group" ? `group:${id}` : "slack";
       const where = this.#whereIn(station, [{ connect: c }], surface, str(o.channel) ?? "", str(o.channelName) ?? "", str(o.threadTs) ?? "", connects, get(o, "links"));
       if (where.slackUrl !== null) out.slackUrl = where.slackUrl;
       if (where.slackApp !== null) out.slackApp = where.slackApp;
@@ -8747,10 +8779,11 @@ export class Views implements Owner {
     const strOf = (v: J, k: string) => str(get(v, k)) ?? "";
     const feishu = surface.startsWith("feishu:") || format.isFeishuChat(channel);
     const weixin = surface.startsWith("weixin:") || format.isWeixinChat(channel);
+    const telegram = surface.startsWith("telegram:") || format.isTelegramChat(channel);
     const group = surface.startsWith("group:");
     // (a Comma Task is in no channel, and opens in no Slack: originOf's rule)
     const comma = surface.startsWith("comma:");
-    const slack = !isOwnSurface(surface) && !feishu && !weixin && !group && !comma;
+    const slack = !isOwnSurface(surface) && !feishu && !weixin && !telegram && !group && !comma;
     const place = comma ? null : format.placeName(surface, channel, channelName);
     // A Feishu chat opens in Feishu (Lark's own app for its connect's).
     const feishuConnect = (connects ?? arr(get(this.#chatOverview(station), "connects"))).find((c) => `feishu:${strOf(c, "id")}` === surface);

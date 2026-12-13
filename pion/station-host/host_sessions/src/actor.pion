@@ -204,6 +204,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let pausing : Map[String,Channel[Bool]] = Map::new()
     let slack_answered = SlackAnswered::new()
     let slack_shown = SlackCardsShown::new()
+    let telegram_shown = TelegramCardsShown::new()
     let upkeep_gate = JobUpkeepGate::new()
     let mut serving = false
     scope(w,fn(s : Scope) -> Unit {
@@ -486,7 +487,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         if serving { fire_due_waiting(w,s,engine,db,owner,owner.mono_ms()) }
         // (Slack cards that stopped waiting since the last look, changed where they show: card-ends.ts)
-        slack_shown.look(w, db, data, connect_pool, slack_answered)
+        slack_shown.look(w, db, data, connect_pool, slack_answered, transport_seq=remoting.transport_changes_seq.load().to_int64(), now_ms=owner.mono_ms())
+        // (Telegram's likewise, and the "typing" of a turn under way goes by `group_notify_live`)
+        telegram_shown.look(db, data, connect_pool, waits)
         let now_tick = owner.wall_ms(w)
         let now_mono = owner.mono_ms()
         lengths.tick(db, now_mono, w=Some(w))
@@ -598,6 +601,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
         wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
+        // timer: one-shot trailing data_version check after coalesced wakeups
+        let slack_dv_ms = slack_shown.delay(owner.mono_ms())
+        if slack_dv_ms >= 0L && (wait_ms < 0L || slack_dv_ms < wait_ms) { wait_ms = slack_dv_ms }
         match moves {
           Some(m) => {
             let (delay,due) = m.shown.progress_delay(clock_monotonic_us() / 1000L)
@@ -651,6 +657,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             // Every enqueued note has a wake. Let peers and the other lanes
             // run between expensive reconnects, even if new notes keep coming.
             let members = MeshTurn::new(clock_monotonic_us())
+            let mut members_drained = false
             while members.next(clock_monotonic_us()) {
               let ask = match remoting.members_in.try_take() {
                 Some(Asked(a)) => a
@@ -697,7 +704,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   remoting.events.tell_told_to(name, data, to_json, key)
                   continue
                 }
-                _ => break
+                _ => { members_drained = true; break }
               }
               if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) {
                 remoting.open_member_events(ask,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
@@ -735,6 +742,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               })
               actor_read_done(owner.data, db, read_mark)
+            }
+            if mesh_turn_needs_rewake(members_drained, remoting.members_in.len()) {
+              sth_push_sys(MESH_WAKE, ptr_null(), 0L)
             }
           }
           Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()
@@ -931,6 +941,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
               Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
+                let _ = remoting.transport_changes_seq.fetch_add(1)
                 apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
                 match done_opt {
                   Some((done, rep)) => { let _ = done.send(rep) }
@@ -1225,6 +1236,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               }
               Some(Renewed(profile,why)) => owner.borrow.renewed(profile,why)
+              Some(ProfilesConfigChanged) => retire_withdrawn_profiles_from_disk(w, db, owner)
               Some(WarmClosed(key,stamp,retry_left)) => handle_warm_closed(owner,key,stamp,retry_left)
               Some(ModelServerEvent(ev)) => handle_model_server_event(w,s,engine,db,owner,ev,publish)
               // (taken as the turn's `Ended`, its slot let go with it: `followed_taken`)

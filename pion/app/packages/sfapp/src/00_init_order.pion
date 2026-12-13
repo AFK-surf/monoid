@@ -121,6 +121,7 @@ pub let first_page_ready_timing : signals::Ref[Option[(Double, Double) -> Unit]]
 // Phone bottom-sheet notification chat drawer state (reset in app.pion:reset).
 let notice_drawer_serial : signals::Ref[Int] = signals::ref_new(0)
 let notice_drawer_open : signals::Ref[Option[(Int, signals::Signal[Option[sfbase::ChatRef]])]] = signals::ref_new(Option::None)
+let side_sheet_open : signals::Ref[Int] = signals::ref_new(0)
 
 /// Whether the first page was shown as `first_page_ms` ran out before what it shows was answered, and waits to tell
 /// when it is (first_page_ready_timing).

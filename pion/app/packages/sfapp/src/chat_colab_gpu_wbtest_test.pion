@@ -1,3 +1,4 @@
+import "signals"
 import "collections"
 import "settings"
 import "sf"
@@ -26,12 +27,10 @@ fn colab_tap_sem(t : ui::Tester, label : String) -> Unit {
 }
 
 test "colab_gpu: zero GPUs keeps capsule and chat info hidden" {
-  let t0 = colab_phone("chat")
+  let t_phone = colab_phone("chat")
   if sf::t("web-pages.chat.colabGpu") != "Colab GPU" {
     panic("expected web-pages.chat.colabGpu to resolve to Colab GPU, got: " + sf::t("web-pages.chat.colabGpu"))
   }
-  let _ = t0
-  let t_phone = colab_phone("chat")
   if t_phone.find("RTX PRO 6000") is Some(_) {
     panic("expected no GPU label on default chat")
   }
@@ -83,13 +82,13 @@ test "colab_gpu: phone crowded collapses GPU capsule to count while preserving l
 
 test "colab_gpu: phone info row navigates to profile for 1 GPU and opens sheet for multi-GPU" {
   let t1 = colab_phone("chat-colab-gpu-info")
-  if !(t1.find(sf::t("web-pages.chat.colabGpu")) is Some(_)) {
-    panic("expected chat-info to show Google Colab GPU row")
+  if !(t1.find("NVIDIA RTX PRO 6000 Blackwell") is Some(_)) {
+    panic("expected chat-info to show single GPU hardware title")
   }
-  if !(t1.find("RTX PRO 6000 · 12.35 CU/h") is Some(_)) {
+  if !(t1.find("1 小时 20 分 · 12.35 CU/h") is Some(_)) {
     panic("expected chat-info end text for 1 GPU")
   }
-  colab_tap_sem(t1, sf::t("web-pages.chat.colabGpu"))
+  colab_tap_sem(t1, "NVIDIA RTX PRO 6000 Blackwell")
   if !(sfbase::app.nav.top() is .Setting(settings::Route::Profile("ws1/st1", "colab"))) {
     panic("expected 1-GPU info row tap to open Colab profile")
   }
@@ -132,5 +131,86 @@ test "colab_gpu: desktop crowded keeps GPU name, opens popover, and navigates to
   }
   if !(sfbase::app.nav.top() is .Setting(settings::Route::Profile("ws1/st1", "colab"))) {
     panic("expected clicking desktop GPU row to open Colab profile route")
+  }
+}
+
+///|
+test "colab_gpu: desktop popover closes on ⌘F and never ghost-reopens after GPUs drop to zero and return" {
+  let show_gpu = signals::signal(true)
+  let empty_json = codec::Json::Object(collections::ordered_map_from_array([
+    ("items", codec::Json::Array([])),
+    ("capsuleTitle", codec::Json::String("")),
+    ("infoTitle", codec::Json::String("")),
+    ("infoEnd", codec::Json::String("")),
+  ]))
+  let calls : Array[Made] = []
+  let t = wide_bar_at(calls, mode="chat-colab-gpu-crowded", w=1280.0, h=800.0, over=fn(name, tp) {
+    if name == "chatGpus" && !show_gpu.get() {
+      sfbase::Topic::{ ..tp, value: Some(empty_json) }
+    } else {
+      tp
+    }
+  })
+  colab_tap_sem(t, sf::t("web-pages.chat.colabGpu"))
+  if !sfdesk::gpus_pop_open() {
+    panic("expected GPU popover open before ⌘F")
+  }
+  let chat_ref = match sfbase::app.nav.top() {
+    .Chat(c) => c
+    _ => panic("expected chat route")
+  }
+  sfdesk::chat_find_open(chat_ref)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::gpus_pop_open() {
+    panic("expected ⌘F (chat_find_open) to close GPU popover")
+  }
+
+  // Re-open GPU popover, drop chatGpus to 0, then bring it back: must stay closed (no ghost reopen)
+  colab_tap_sem(t, sf::t("web-pages.chat.colabGpu"))
+  if !sfdesk::gpus_pop_open() {
+    panic("expected GPU popover open before GPUs stop")
+  }
+  show_gpu.set(false)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::gpus_pop_open() {
+    panic("expected GPU popover to close when GPUs drop to zero")
+  }
+  show_gpu.set(true)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::gpus_pop_open() {
+    panic("expected GPU popover NOT to ghost-reopen when new GPU starts")
+  }
+}
+
+///|
+test "colab_gpu: mobile GPU sheet closes cleanly if all GPUs stop while open" {
+  new_run()
+  let show_gpu = signals::signal(true)
+  let empty_json = codec::Json::Object(collections::ordered_map_from_array([
+    ("items", codec::Json::Array([])),
+    ("capsuleTitle", codec::Json::String("")),
+    ("infoTitle", codec::Json::String("")),
+    ("infoEnd", codec::Json::String("")),
+  ]))
+  let base = sffixture::fixture("chat-colab-gpu-multi")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = base.topic(name, params).get().snapshot()
+    if name == "chatGpus" && !show_gpu.get() {
+      sfbase::Topic::{ ..tp, value: Some(empty_json) }
+    } else {
+      tp
+    }
+  } }
+  open_fixture_over("chat-colab-gpu-multi", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_colab_gpu_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  colab_tap_sem(t, sf::t("web-pages.chat.colabGpu"))
+  if !(t.find("NVIDIA RTX PRO 6000 Blackwell") is Some(_)) {
+    panic("expected mobile GPU sheet open with RTX PRO 6000")
+  }
+  show_gpu.set(false)
+  t.run_for(ui::move_most_ms)
+  if t.find("NVIDIA RTX PRO 6000 Blackwell") is Some(_) {
+    panic("expected mobile GPU sheet to close when all GPUs stop")
   }
 }

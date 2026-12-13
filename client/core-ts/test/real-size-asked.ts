@@ -13,7 +13,7 @@ import { deepFreeze, isObject } from "../src/util.ts";
 import {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, PEOPLE, CHAT_MESSAGES, DRIVE, LETTERS_COUNT, JOB, JOB_LOG_LINES, OPENS, OTHER_WORKSPACE, OUTLINED, PEEKS, PLAIN_WORKSPACE, SEARCH, UP, VAULT_ITEM, cardCame, changelogFeed, changelogReleased,
   chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, thingsHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
-  netOf, outlinedEdit, outlinedLog, outlinedRevision, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
+  netOf, outlinedEdit, outlinedLog, outlinedRevision, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, telegramMoved, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
   usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf, withInlineReport,
 } from "./real-size.ts";
 import { workloadWindow } from "../src/views/usage-workload.ts";
@@ -654,6 +654,9 @@ export const CAUSES: Record<string, Cause> = {
   login: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "login")) },
   archiving: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "archiving")) },
   off: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "off")) },
+  // Willow's Telegram connect: the code used by a second person (its users). A new code for it reaches no topic asked
+  // here: only the wizard's `connectFlow` (a form's, in NOT_MEASURED) carries the overview's pairing.
+  telegramPaired: { run: ({ t, base }) => t.set(overview("ws/willow"), telegramMoved(base)) },
   // A preset of Maple's changed on another device (its `presets` event, read again).
   preset: { run: ({ t, base }) => t.set({ topic: "presets", station }, presetsChanged(base, t.host.nowMs())) },
   // One of the person's presets changed on another device of theirs, carried here as a station told it

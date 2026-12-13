@@ -283,6 +283,7 @@ pub struct Viewer {
   pub mut copied : Int
   pub mut head_w : Double
   pub serial : Int
+  pub stack : Int
   pub mut in_tree : Bool
   pub mut tree_layers : Int
   pub tree_back : signals::Signal[Bool]
@@ -1006,6 +1007,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
       viewers_opened.v = viewers_opened.v + 1
       viewers_opened.v
     },
+    stack: sf::claim_layer_stack(),
     in_tree: false,
     tree_layers: 0,
     tree_back: signals::signal(false),

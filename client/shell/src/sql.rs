@@ -159,6 +159,32 @@ fn cache_misses(conn: &rusqlite::Connection) -> u64 {
     cur.max(0) as u64
 }
 
+/// Runs every statement in `sql` to completion, draining all `SQLITE_ROW`s.
+/// `rusqlite::Connection::execute_batch` steps each statement only once, leaving multi-row pragmas
+/// such as `PRAGMA incremental_vacuum(N)` stopped after a single page.
+fn exec_all(conn: &rusqlite::Connection, sql: &str) -> rusqlite::Result<()> {
+    let c_sql = std::ffi::CString::new(sql)?;
+    let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
+    // SAFETY: the handle is the open connection's, used on this thread under its lock; `c_sql` is
+    // NUL-terminated for the call; any `errmsg` SQLite allocates is freed below.
+    let rc = unsafe { rusqlite::ffi::sqlite3_exec(conn.handle(), c_sql.as_ptr(), None, std::ptr::null_mut(), &mut errmsg) };
+    let msg = if errmsg.is_null() {
+        None
+    } else {
+        // SAFETY: `errmsg` is a NUL-terminated string allocated by SQLite via `sqlite3_malloc`.
+        let s = unsafe { std::ffi::CStr::from_ptr(errmsg) }.to_string_lossy().into_owned();
+        unsafe { rusqlite::ffi::sqlite3_free(errmsg.cast()) };
+        Some(s)
+    };
+    if rc == rusqlite::ffi::SQLITE_OK {
+        return Ok(());
+    }
+    // SAFETY: the handle is still open and holds the extended error code of `sqlite3_exec`.
+    let ext = unsafe { rusqlite::ffi::sqlite3_extended_errcode(conn.handle()) };
+    let code = if ext != rusqlite::ffi::SQLITE_OK { ext } else { rc };
+    Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), msg))
+}
+
 fn interrupted(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::OperationInterrupted)
 }
@@ -485,7 +511,7 @@ impl Inner {
     fn unmetered(conn: &rusqlite::Connection, op: &str, sql: &str, a: &Value) -> Result<Value, SqlFail> {
         match op {
             "sql.exec" => {
-                conn.execute_batch(sql)?;
+                exec_all(conn, sql)?;
                 Ok(Value::Null)
             }
             "sql.run" => Ok(json!(conn.prepare_cached(sql)?.execute(rusqlite::params_from_iter(sql_params(a)))?)),
@@ -563,7 +589,7 @@ impl Inner {
         let mut cost = Cost::default();
         let ran: Result<Value, rusqlite::Error> = (|| match op {
             "sql.exec" => {
-                conn.execute_batch(sql)?;
+                exec_all(conn, sql)?;
                 Ok(Value::Null)
             }
             "sql.run" => {
@@ -615,7 +641,7 @@ impl Inner {
         }
         cost.us = us;
         if op == "sql.exec" || ran.is_err() {
-            // execute_batch's statements are SQLite's own to finalize: their steps as the progress handler saw them
+            // exec_all's statements are SQLite's own to finalize: their steps as the progress handler saw them
             cost.steps = cost.steps.max(gate.as_ref().map(|g| g.steps()).unwrap_or(0));
         }
         let by = match &ran {

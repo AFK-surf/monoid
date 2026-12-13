@@ -52,6 +52,9 @@ export const groupSurface = (connect: string): string => `group:${connect}`;
 /// Where a personal WeChat (ClawBot / iLink) connect's threads live: the connect's own.
 export const weixinSurface = (connect: string): string => `weixin:${connect}`;
 
+/// Where a Telegram bot connect's threads live: the connect's own.
+export const telegramSurface = (connect: string): string => `telegram:${connect}`;
+
 export type SessionScope = "thread" | "all";
 
 /// Who looks, as far as the station's workspaces go: their workspace, and whether it is the
@@ -665,30 +668,76 @@ export function toOpened(r: Json): Opened {
 /// How long a chat stays shared with a workspace whose agents neither read it nor write to it:
 /// after that a person must share it again.
 export const XSHARE_IDLE_MS = 6 * 60 * 60_000;
+export const XSHARE_IDLE_MIN_MS = 60_000;
+export const XSHARE_IDLE_MAX_MS = 31_536_000_000;
+/// Sentinel `chat_share_targets.used` value for `idleMs === 0` (permanent / no expiry).
+/// Satisfies `NO_EXPIRY_USED + XSHARE_IDLE_MS <= Number.MAX_SAFE_INTEGER`.
+export const NO_EXPIRY_USED = 9_000_000_000_000_000;
+
+/// Validate and normalize an optional `idleMs` share duration parameter.
+/// Omitted / `null` / `undefined` -> `XSHARE_IDLE_MS`; `0` -> permanent; else integer in `[60_000, 31_536_000_000]`.
+export function parseXshareIdleMs(v: unknown): number {
+  if (v === undefined || v === null) return XSHARE_IDLE_MS;
+  if (typeof v !== "number" || !Number.isFinite(v) || !Number.isInteger(v)) {
+    throw new Error(`idleMs must be 0 (never expires) or an integer between ${XSHARE_IDLE_MIN_MS} and ${XSHARE_IDLE_MAX_MS}`);
+  }
+  if (v === 0) return 0;
+  if (v < XSHARE_IDLE_MIN_MS || v > XSHARE_IDLE_MAX_MS) {
+    throw new Error(`idleMs must be 0 (never expires) or an integer between ${XSHARE_IDLE_MIN_MS} and ${XSHARE_IDLE_MAX_MS}`);
+  }
+  return v;
+}
 
 /// Why a chat once shared with an agent's workspace is not now.
 export const LAPSED = "that chat's share with your workspace lapsed, unused for 6 hours: a person of its workspace must share it again (by @-mentioning it in a message to you, or in its chat info)";
 
+export function lapsedMessage(idleMs: number = XSHARE_IDLE_MS): string {
+  if (idleMs === XSHARE_IDLE_MS) return LAPSED;
+  let dur: string;
+  if (idleMs % 86_400_000 === 0) {
+    const d = idleMs / 86_400_000;
+    dur = `${d} ${d === 1 ? "day" : "days"}`;
+  } else if (idleMs % 3_600_000 === 0) {
+    const h = idleMs / 3_600_000;
+    dur = `${h} ${h === 1 ? "hour" : "hours"}`;
+  } else if (idleMs % 60_000 === 0) {
+    const m = idleMs / 60_000;
+    dur = `${m} ${m === 1 ? "minute" : "minutes"}`;
+  } else {
+    const s = Math.max(1, Math.round(idleMs / 1000));
+    dur = `${s} ${s === 1 ? "second" : "seconds"}`;
+  }
+  return `that chat's share with your workspace lapsed, unused for ${dur}: a person of its workspace must share it again (by @-mentioning it in a message to you, or in its chat info)`;
+}
+
 /// A chat shared with other workspaces (chat_shares): each workspace with when its agents last read
-/// it or wrote to it, or it was shared with them (`used`).
+/// it or wrote to it, or it was shared with them (`used`), and its idle expiry (`idleMs`, 0 = never).
 /// `thread`: the one chat it gives (chat_shares.thread; null: shared before it was kept, which gives none).
-export type ChatShare = { to: { workspace: string; name: string; used: number }[]; write: boolean; by: string; at: number; thread: number | null };
+export type ChatShare = { to: { workspace: string; name: string; used: number; idleMs: number }[]; write: boolean; by: string; at: number; thread: number | null };
 
 /// A chat_shares row as stored: every workspace it names, those whose share lapsed too (one kept from before `used`
-/// was used when it was shared).
+/// was used when it was shared; one without `idleMs` defaults to `XSHARE_IDLE_MS`).
 export function toChatShare(r: Json): ChatShare {
   let to: Json = [];
   try {
     to = JSON.parse(r.shared);
   } catch {}
   const list = Array.isArray(to)
-    ? to.filter((t: Json) => typeof t?.workspace === "string").map((t: Json) => ({ workspace: t.workspace as string, name: String(t.name ?? t.workspace), used: typeof t.used === "number" ? t.used : r.at }))
+    ? to.filter((t: Json) => typeof t?.workspace === "string").map((t: Json) => ({
+      workspace: t.workspace as string,
+      name: String(t.name ?? t.workspace),
+      used: typeof t.used === "number" ? t.used : r.at,
+      idleMs: typeof t.idleMs === "number" && Number.isSafeInteger(t.idleMs) && t.idleMs >= 0 ? t.idleMs : XSHARE_IDLE_MS,
+    }))
     : [];
   return { to: list, write: r.write === 1, by: r.by, at: r.at, thread: typeof r.thread === "number" ? r.thread : null };
 }
 
-/// Whether a workspace's share is still on at `now`: used within XSHARE_IDLE_MS.
-export const shareLive = (t: { used: number }, now: number) => now - t.used < XSHARE_IDLE_MS;
+/// Whether a workspace's share is still on at `now`: permanent (`idleMs === 0`) or used within `idleMs`.
+export const shareLive = (t: { used: number; idleMs?: number }, now: number) => {
+  const idle = t.idleMs ?? XSHARE_IDLE_MS;
+  return idle === 0 || now - t.used < idle;
+};
 
 /// A share as it is at `now`: the workspaces it is still on for; null when none.
 export function liveShare(share: ChatShare, now: number): ChatShare | null {

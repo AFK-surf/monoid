@@ -54,7 +54,6 @@ on:
       - "client/core-ts/pnpm-lock.yaml"
       - "client/i18n/**"
       - "shared/**"
-      - "rules/js/**"
       - ".github/workflows/pion-ui.yml"
       - ".github/win-warm.py"
       - ".github/test_win_warm.py"
@@ -112,7 +111,6 @@ on:
       - "client/core-ts/pnpm-lock.yaml"
       - "client/i18n/**"
       - "shared/**"
-      - "rules/js/**"
       - ".github/workflows/pion-ui.yml"
       - ".github/win-warm.py"
       - ".github/test_win_warm.py"
@@ -1299,6 +1297,7 @@ jobs:
             --include-file-substr daily_paths \
             --include-file-substr home_wbtest \
             --include-file-substr chat_bar_node_wbtest \
+            --include-file chat_colab_gpu_wbtest_test.pion \
             --include-file-substr panel_live \
             --include-file-substr image_corners_chat \
             --include-file-substr preview_close_corners \
@@ -1479,6 +1478,7 @@ jobs:
             --include-file-substr menu_node_wbtest \
             --include-file-substr daily_paths \
             --include-file-substr chat_bar_node_wbtest \
+            --include-file chat_colab_gpu_wbtest_test.pion \
             --include-file-substr panel_live \
             --include-file-substr image_corners_chat \
             --include-file-substr preview_close_corners \
@@ -3708,7 +3708,6 @@ jobs:
             client/core-ts/no-default-font
             client/i18n
             shared
-            rules/js
             web/public/avatars
             scripts
             # (the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against)

@@ -5,6 +5,7 @@ import { type Request, type Answer, error, json, segment, Refused, codedRefusal,
 import type { Route } from "../admin.ts";
 import type { Store } from "../../store/store.ts";
 import type { ChatShares, Target } from "../../xshare/index.ts";
+import { parseXshareIdleMs } from "../../store/rows.ts";
 
 
 
@@ -71,8 +72,9 @@ export const routes = ({ xshare, store }: { xshare?: ChatShares; store?: Store }
             return { xshare: await writing(() => x.add(key, { workspace: str(t.workspace), name: str(t.name), stations: t.stations }, viewer.email, home.id)) };
           }
           if (!Array.isArray(i.to)) throw new Refused(400, "to: [{workspace, name, stations: [{id, name}]}]");
+          const idleMs = parseXshareIdleMs(i.idleMs);
           const to: Target[] = i.to.map((t: any) => ({ workspace: str(t?.workspace), name: str(t?.name), stations: t?.stations }));
-          return { xshare: await writing(() => x.share(key, to, i.write === true, viewer.email, home.id)) };
+          return { xshare: await writing(() => x.share(key, to, i.write === true, viewer.email, home.id, idleMs)) };
         }),
     },
     {

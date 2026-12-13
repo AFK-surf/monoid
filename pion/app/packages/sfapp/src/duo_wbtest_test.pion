@@ -2334,3 +2334,38 @@ test "the raised waiting ring follows its agent capsule while the composer opens
   }
   t.dispose()
 }
+
+///|
+/// The workspace list's pins (常驻侧边条 / 取消常驻侧边条) shown, opened as the system's heading opens it.
+fn duo_ws_pins(t : ui::Tester) -> Int {
+  t.post(hostapi::system_channel, "{\"nav\":\"workspace-switch\"}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sf::presenting()) { panic("abort: fail at duo_wbtest: the workspace list not open: " + t.semantics_dump()) }
+  collections::arr_filter(t.semantics(), fn(s) {
+    !s.hidden && s.role == view::Role::Button && (s.label == sf::t("web-main.rail.pinWorkspace") || s.label == sf::t("web-main.rail.unpinWorkspace"))
+  }).length()
+}
+
+///|
+test "an iPhone Duo, upright and on its side: the workspace list keeps none on a rail it has not, no row's pin" {
+  for size in [(669.0, 951.0, 0.0), (951.0, 669.0, 84.0)] {
+    let t = native_chat(size.0, size.1, true, side=size.2)
+    if !(sf::native_on()) { panic("abort: fail at duo_wbtest: not the Duo's frame at \{dmath::format_double_shortest(size.0)}") }
+    let pins = duo_ws_pins(t)
+    if pins != 0 { panic("abort: fail at duo_wbtest: \{pins} pins in the workspace list at \{dmath::format_double_shortest(size.0)}×\{dmath::format_double_shortest(size.1)}: " + t.semantics_dump()) }
+    if !(t.corner_faults() == []) { panic("abort: fail at duo_wbtest: corner faults at \{dmath::format_double_shortest(size.0)}") }
+    t.dispose()
+  }
+  // (an iPad as wide, no bars of the system's: its rail, and a finger's pin on every row as before)
+  let t = native_chat(951.0, 669.0, false)
+  let switcher = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  t.tap(switcher.0 + switcher.2 / 2.0, switcher.1 + switcher.3 / 2.0)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let pins = collections::arr_filter(t.semantics(), fn(s) {
+    !s.hidden && s.role == view::Role::Button && (s.label == sf::t("web-main.rail.pinWorkspace") || s.label == sf::t("web-main.rail.unpinWorkspace"))
+  }).length()
+  if pins == 0 { panic("abort: fail at duo_wbtest: no pins in an iPad's workspace list: " + t.semantics_dump()) }
+  t.dispose()
+}

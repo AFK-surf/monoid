@@ -971,3 +971,11 @@ int32_t host_set_env(const char *name, const char *value, int32_t set) {
   return _putenv_s(name, (set && value) ? value : "") == 0 ? 0 : -1;
 }
 #endif
+
+extern int sqlite3_config(int, ...);
+enum { SQLITE_CONFIG_MEMSTATUS = 9 };
+
+// SQLite takes a global lock to count allocations across connections.
+int32_t host_disable_sqlite_memstatus(void) {
+  return sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0);
+}

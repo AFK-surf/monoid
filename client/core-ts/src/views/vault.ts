@@ -99,7 +99,7 @@ import {
   SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, readWords, recoveryNextKey, recoveryPair, recoverySignPair, recoveryWsTag, saveContext, rulesCrypto, sealWith, sign, signPersonRecoveryGenesis, signPersonRecoveryPub, signPersonSucceed, signedOk, toWords, trySealWith, usableBoxKey,
 } from "../vault/crypto.ts";
 // @ts-ignore: the MoonBit build's JS, untyped
-import * as rules from "../../../../rules/js/rules.js";
+import * as rules from "../rules-frozen.js";
 import { type Checked, type Device as LockDevice, type ExtraDevice, checkLock } from "../vault/lock-check.ts";
 import * as oauth from "../vault/oauth.ts";
 import { ofAddress } from "../workspace.ts";

@@ -4306,18 +4306,16 @@ test("a deleted profile's sessions go on on another, and stop when no other can 
   const key = sessionKey("cl", "C1", m.threadTs);
   r.edit(withProfile("cc2", "another", ["opus"]));
   r.hub.store.setSessionProfile(key, "cc", true);
-  // Deleted while a turn runs on it: that turn goes on, the next runs on the other one, kept to it no longer.
+  // Deleted while a turn runs on it: that turn is aborted immediately and resumed on the replacement, unpinned.
   const running = r.claude.last();
   r.edit((raw) => (raw.profiles = raw.profiles.filter((p: any) => p.id !== "cc")));
   await r.hub.profileGone("cc");
+  await settle();
+  assert.equal(running.aborts, 1, "the running turn is aborted immediately");
+  running.end({ kind: "aborted" });
+  await settle();
+  assert.ok(running.disposed, "its process ended after abort");
   assert.deepEqual([r.session(key).profile, r.session(key).profilePinned], ["cc2", false]);
-  assert.ok(!running.disposed && running.aborts === 0, "the running turn is not cut off");
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "done", kind: "final" });
-  running.complete();
-  await settle();
-  await r.accept({ ...say("<@UBOT> once more"), threadTs: m.threadTs });
-  await settle();
-  assert.ok(running.disposed, "its process ended before the next turn");
   const moved = r.claude.last();
   assert.equal(moved.options.profile.id, "cc2");
   // The last one that runs it deleted too: its turn is stopped and its process does not start another.
@@ -4347,8 +4345,8 @@ test("a held post during profile handover waits for the new run, even when resen
     const turn = r.hub.actors.get(key)!.currentTurnId();
     assert.ok(turn);
     r.edit(withProfile("cc2", "another", ["opus"]));
-    r.edit((raw) => { raw.profiles = raw.profiles.filter((p: any) => p.id !== "cc"); });
-    await r.hub.profileGone("cc");
+    r.hub.store.setSessionProfile(key, "cc2", false);
+    await r.hub.actors.get(key)!.changed();
     await settle();
     assert.equal(r.session(key).profile, "cc2");
     assert.equal(r.hub.actors.get(key)!.currentTurnId(), turn);
@@ -4512,10 +4510,16 @@ test("a disabled profile cannot run a new or pinned session, and its existing se
     await r.accept(m);
     await settle();
     const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
     r.edit(withProfile("cc2", "another", ["opus"]));
     r.hub.store.setSessionProfile(key, "cc", true);
     r.edit((raw) => { raw.profiles.find((p: any) => p.id === "cc").enabled = false; });
     await r.hub.profileGone("cc");
+    await settle();
+    assert.equal(old.aborts, 1);
+    old.end({ kind: "aborted" });
+    await settle();
+    assert.ok(old.disposed);
     assert.deepEqual([r.session(key).profile, r.session(key).profilePinned], ["cc2", false]);
     assert.ok(!r.hub.profilesIn(null).some((p) => p.id === "cc"));
     assert.throws(() => r.hub.accounts.change(key, { profile: "cc" }), /停用/);
@@ -4524,6 +4528,83 @@ test("a disabled profile cannot run a new or pinned session, and its existing se
     assert.equal(r.session(next).profile, "cc2");
     r.edit((raw) => { delete raw.profiles.find((p: any) => p.id === "cc").enabled; });
     assert.ok(r.hub.profilesIn(null).some((p) => p.id === "cc"), "enabled again without deleting its settings");
+  } finally { await r.close(); }
+});
+
+test("unified profilesChanged retires local disabled, paused, and withheld waiting sessions and calls driver retireProfile only when unavailable everywhere", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock, workspaces: ["home", "joined"] });
+  try {
+    const retiredHosts: string[] = [];
+    (r.claude as any).retireProfile = async (id: string) => { retiredHosts.push(id); };
+    r.hub.profilesChanged();
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const waitProc = r.claude.last();
+    await r.call(key, "chat_state", { kind: "waiting", seconds: 60, for: "checks" });
+    waitProc.complete();
+    await settle();
+    assert.ok(!waitProc.disposed);
+
+    // Withhold cc from home only (still allowed in joined): retires home's waiting process, preserves waiting, does NOT kill shared host.
+    r.edit((raw) => {
+      raw.profiles[0].withheld = ["home"];
+      raw.profiles.push({ id: "cc2", runtime: "claude", home: "homes/cc2" });
+    });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(waitProc.disposed, "withheld waiting process retired immediately");
+    assert.equal(r.store.lastTurn(key)?.declared, "waiting", "waiting state preserved");
+    assert.deepEqual(retiredHosts, [], "shared driver host not retired while still allowed in joined workspace");
+
+    // Disable cc everywhere: shared driver host IS retired.
+    r.edit((raw) => { raw.profiles[0].enabled = false; });
+    r.hub.profilesChanged();
+    await settle();
+    assert.deepEqual(retiredHosts, ["cc"], "driver retireProfile called when disabled everywhere");
+  } finally { await r.close(); }
+});
+
+test("profileGone waits for an in-flight retirement started by profilesChanged even after processProfile clears", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.hub.profilesChanged();
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const proc = r.claude.last();
+    await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+    proc.complete();
+    await settle();
+    assert.ok(!proc.disposed);
+
+    let releaseDispose!: () => void;
+    let disposeStarted!: () => void;
+    const disposeEntered = new Promise<void>((res) => { disposeStarted = res; });
+    const disposeGate = new Promise<void>((res) => { releaseDispose = res; });
+    const origDispose = proc.dispose.bind(proc);
+    proc.dispose = async () => {
+      disposeStarted();
+      await disposeGate;
+      await origDispose();
+    };
+
+    r.edit((raw) => { raw.profiles = []; });
+    r.hub.profilesChanged();
+    await disposeEntered;
+
+    let goneResolved = false;
+    const goneP = r.hub.profileGone("cc").then(() => { goneResolved = true; });
+    await new Promise((res) => setTimeout(res, 30));
+    assert.equal(goneResolved, false, "profileGone must not resolve while profilesChanged retirement dispose is still in flight");
+
+    releaseDispose();
+    await goneP;
+    assert.equal(goneResolved, true);
+    assert.ok(proc.disposed);
   } finally { await r.close(); }
 });
 

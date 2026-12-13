@@ -409,6 +409,10 @@ export interface AgentDriver {
   /// The machine short of memory: what it keeps running with no turn on it and no session opening on it (Codex's
   /// app-servers) ended now, its sessions closed to open again with their next turn; how many processes were.
   evictIdle?(): Promise<number>;
+  /// A profile is no longer available on this station (deleted, disabled, or withdrawn): retire any shared host
+  /// process holding its credentials (end immediately if idle, else drain so no new turn joins and it ends once
+  /// residual turns finish).
+  retireProfile?(profileId: string): Promise<void>;
 }
 
 /// A random UUID (v4), as runtimes take for session ids.

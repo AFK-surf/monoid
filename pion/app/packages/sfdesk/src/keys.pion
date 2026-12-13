@@ -96,14 +96,29 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   for action in ["web.address", "web.reload", "web.find", "web.close"] {
     v.on_action(action, fn(_) { if action == "web.close" { web_close(src) } else { sfpages::web_act(action) } }) |> ignore
   }
-  // ⌥↑ / ⌥↓ the chat before or after, in the list beside
+  // ⌥↑ / ⌥↓ the chat before or after, in the list beside (待处理's: its row before or after, attention_neighbour)
   for way in [-1, 1] {
     act(if way < 0 { "chat.prev" } else { "chat.next" }, fn(w) {
       guard framed() else { return false }
-      neighbour(src, w, way)
+      if !attention_neighbour(src, w, way) {
+        neighbour(src, w, way)
+      }
       true
     })
   }
+  // ⌘⇧A 待处理: opened (its first beside it), or where it is open, back to the chat before it (when `inbox` is ON)
+  act("attention.open", fn(_) {
+    guard sfbase::inbox_on(src) else { return false }
+    let pages = sfbase::app.nav.pages()
+    if pages.length() > 0 && pages[0] == .Place("attention") {
+      ui::go_back() |> ignore
+    } else {
+      attention_open_place()
+    }
+    true
+  })
+  // ⌘⇧M beside 待处理: the chat open read (its failure, its card let go), on to the next (when `inbox` is ON)
+  act("attention.read", fn(w) { sfbase::inbox_on(src) && attention_read_open(src, w) })
   // ⌃1 … ⌃9 on a Mac (Alt elsewhere): the workspace at that place at the rail's foot, as the web's keys (keymap.ts
   // workspaceIndexOf), where the rail shows them
   for k in 0..<9 {
@@ -156,10 +171,10 @@ fn frame_escape(blur : () -> Unit) -> Bool {
     ()
   } else if open(wide.keys_open) {
     wide.keys_open.set(false)
-  } else if sfbase::tab_full.untracked() is Some(_) {
-    sfbase::tab_full_close()
   } else if open(wide.attention_open) {
     attention_set(false)
+  } else if sfbase::tab_full.untracked() is Some(_) {
+    sfbase::tab_full_close()
   } else if sfpages::rename_escape(blur) {
     ()
   } else {

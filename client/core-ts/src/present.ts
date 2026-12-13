@@ -1140,12 +1140,14 @@ export function maker(m: string | null | undefined, said?: J): J {
 
 /// The platforms a station's overview offers a connect on (`overview`): Slack's always; Feishu's where it says
 /// `feishuRegistrations` (a station from before the Feishu connect says none), WeChat's where it says `weixin` or
-/// `weixinRegistrations`, Comma's where it says `comma`, the group's where it says `group`.
+/// `weixinRegistrations`, Telegram's where it says `telegram`, Comma's where it says `comma`, the group's where it says
+/// `group`.
 export function connectPlatforms(overview: J): string[] {
   return [
     "slack",
     ...(Array.isArray(get(overview, "feishuRegistrations")) ? ["feishu"] : []),
     ...(get(overview, "weixin") === true || Array.isArray(get(overview, "weixinRegistrations")) ? ["weixin"] : []),
+    ...(get(overview, "telegram") === true ? ["telegram"] : []),
     ...(get(overview, "comma") === true ? ["comma"] : []),
     ...(get(overview, "group") === true ? ["group"] : []),
   ];
@@ -1202,11 +1204,13 @@ export function connect(c: J): J {
           : t("web-pages.connect.feishu.name")
         : kind === "weixin"
           ? t("web-pages.connect.weixin.name")
-          : kind === "comma"
-            ? (commaHost ?? commaName ?? "Comma")
-            : kind === "group"
-              ? t("web-pages.connect.group.name")
-              : "Slack"),
+          : kind === "telegram"
+            ? t("web-pages.connect.telegram.name")
+            : kind === "comma"
+              ? (commaHost ?? commaName ?? "Comma")
+              : kind === "group"
+                ? t("web-pages.connect.group.name")
+                : "Slack"),
     runtimeText: format.runtimeLabel(runtime),
     runText: `${format.runtimeLabel(runtime)} · ${label}`,
     modelName: bm ? model.name(bm) : null,
@@ -1220,8 +1224,8 @@ export function connect(c: J): J {
 /// and what waiting for an @ does there, on and off; a Feishu connect's in its groups' words, with its thread mode.
 export function modeWords(kind: string | null): J {
   const feishu = kind === "feishu";
-  // (a group or WeChat connect's in its conversations' words)
-  const own = feishu || kind === "group" || kind === "weixin" ? kind : null;
+  // (a group, WeChat or Telegram connect's in its conversations' words)
+  const own = feishu || kind === "group" || kind === "weixin" || kind === "telegram" ? kind : null;
   const way = (m: string) => ({
     label: t(own !== null ? `web-main.mode.${own}.${m}.label` : `web-main.mode.${m}.label`),
     description: t(own !== null ? `web-main.mode.${own}.${m}.description` : `web-main.mode.${m}.description`),
@@ -1238,9 +1242,9 @@ export function modeChanges(c: J, running: number): J[] {
   const mode = str(get(c, "mode")) ?? "multi-session";
   const mention = get(c, "requireMention") !== false;
   const threads = mode === "multi-session" && get(get(c, "feishu"), "threads") === true;
-  // a Feishu connect's groups in place of Slack's threads and channels
+  // a Feishu connect's groups, a Telegram connect's private chats, groups and topics, in place of Slack's threads and channels
   const say = (key: string, o?: Record<string, unknown>) =>
-    t(kind === "feishu" && ["toSingle", "toMulti", "threadsRestart", "mentionOnly", "noMention"].some((k) => key.endsWith(`.${k}`)) ? `${key}.feishu` : key, o);
+    t((kind === "feishu" || kind === "telegram") && ["toSingle", "toMulti", "threadsRestart", "mentionOnly", "noMention"].some((k) => key.endsWith(`.${k}`)) ? `${key}.${kind}` : key, o);
   const effects = (next: string, nextMention: boolean, nextThreads: boolean): string[] => {
     const out: string[] = [];
     if (mode === "multi-session" && next === "multi-session") {

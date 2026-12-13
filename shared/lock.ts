@@ -221,10 +221,10 @@ export function endpointProof(ws: string, base: string, endpoint: string, proof:
   }
 }
 
-// The rules themselves (who may sign what, what each entry does) are rules/'s, in MoonBit: what they
+// The rules themselves (who may sign what, what each entry does) come from pion/rules. What they
 // hold for each state is theirs, given back to them for the next entry; the state here is a copy to read.
 /// Whether `sig` (hex) is `key`'s over `tag`, a NUL and the 32 bytes of `digest` (hex): a form a device's signer signs
-/// under a tag of its own (a moved workspace's `bind`, rules/src/lock/roster.mbt `bind_tag`).
+/// under a tag of its own (a moved workspace's `bind`, pion/rules/packages/lock/src/roster.pion `bind_tag`).
 export function taggedSigValid(key: string, sig: string, tag: string, digest: string): boolean {
   try {
     return /^[0-9a-f]{64}$/.test(digest) && /^ed25519:[0-9a-f]{64}$/.test(key) && signatureOk(key, Buffer.from(sig, "hex"), Buffer.concat([Buffer.from(`${tag}\0`), Buffer.from(digest, "hex")]));
@@ -243,9 +243,28 @@ type Told = Omit<LockState, "members" | "devices" | "signKeys" | "passkeys" | "s
   members: Pairs<Member>; devices: Pairs<Device>; signKeys: Pairs<string[]>; extraDevices?: ExtraDevice[]; passkeys: Pairs<Passkey>; signed: string[]; stations: Pairs<Station>; gateways: string[]; persons: Pairs<string>;
 };
 
+/// A rule explicitly rejected an entry. A runtime failure says nothing about its validity.
+export class LockRuleError extends Error {}
+
+/// Only for a state owned by a synchronous fold. Stations keep their states for later queries.
+export function releaseLock(state: LockState): void {
+  const handle = held.get(state);
+  if (handle === undefined) return;
+  held.delete(state);
+  rules.releaseLockHandle(handle);
+}
+
 function taken(out: { state: Told; rules: unknown } | { error: string }): LockState {
-  if ("error" in out) throw new Error(out.error);
-  const t = out.state;
+  if ("error" in out) throw new LockRuleError(out.error);
+  try {
+    return snapshot(out.state, out.rules);
+  } catch (error) {
+    rules.releaseLockHandle(out.rules);
+    throw error;
+  }
+}
+
+function snapshot(t: Told, handle: unknown): LockState {
   const members = new Map<string, Member>(), devices = new Map<string, Device>();
   const emails = new Map<string, Member[]>(), byPerson = new Map<string, string[]>();
   for (const [sub, member] of t.members) {
@@ -275,7 +294,7 @@ function taken(out: { state: Told; rules: unknown } | { error: string }): LockSt
     passkeys: new Map(t.passkeys),
     signed: new Set(t.signed), stations: new Map(t.stations), gateways: new Set(t.gateways), persons: new Map(t.persons),
   };
-  held.set(s, out.rules);
+  held.set(s, handle);
   people.set(s, { emails, devices: byPerson });
   return s;
 }
@@ -384,7 +403,7 @@ export function admit(s: LockState, who: { sub: string; endpoint: string; base?:
   return { device: matched, role: out.role };
 }
 
-/// A person's own lock as its chain says it (rules/src/lock/person.mbt).
+/// A person's own lock as its chain says it (pion/rules/packages/lock/src/person.pion).
 export type PersonDevice = { key: string; id: string; label: string; sign_key?: string; sign_keys?: string[] };
 export type PersonSucceed = { root: string; at: number };
 export type Person = {
@@ -441,7 +460,7 @@ export function activePersonKeys(entries: unknown[] | null | undefined, sub: str
   }
 }
 
-/// Why an entry given is off a log's active chain, as the rules say it (rules/src/lock/chain.mbt `Off`; `at` its place
+/// Why an entry given is off a log's active chain, as the rules say it (pion/rules/packages/lock/src/chain.pion `Off`; `at` its place
 /// among those given): refused by the log's rules after its parent (`refusal` why); no parent among those that follow;
 /// beaten at its parent by the child chosen (`winner` its hash, by `step`); below a child not chosen (`under` its hash);
 /// the same entry again with another signature.
@@ -463,13 +482,13 @@ function chainOf(out: any): Chain {
 }
 
 /// The workspace lock's active chain among `entries` from its genesis of hash `root`, by the fork choice with votes by
-/// role (rules/src/lock/chain.mbt `lock_chain`), entries taken before (`now` null, as lock.json's are folded). Throws
+/// role (pion/rules/packages/lock/src/chain.pion `lock_chain`), entries taken before (`now` null, as lock.json's are folded). Throws
 /// why there is none.
 export function lockChain(entries: Entry[], root: string): Chain {
   return chainOf(rules.lock_chain_js(entries, root, "roles", null, crypto));
 }
 
-/// A person log's active chain among `entries` from its genesis of hash `root` (rules/src/lock/chain.mbt
+/// A person log's active chain among `entries` from its genesis of hash `root` (pion/rules/packages/lock/src/chain.pion
 /// `person_chain`), by the same rules as `personFold`. Throws why there is none.
 export function personChain(entries: unknown[], root: string): Chain {
   return chainOf(rules.person_chain_js(entries, root, crypto));
@@ -483,7 +502,7 @@ export function admitPerson(s: LockState, who: { sub: string; endpoint: string; 
   return out;
 }
 
-/// A workspace said in its people's own logs (rules/src/lock/state4.mbt), once its chain moved there: `on` (the root's
+/// A workspace said in its people's own logs (pion/rules/packages/lock/src/state4.pion), once its chain moved there: `on` (the root's
 /// newest of `open` and `off` in force is an `open`), `off`, `not on` (neither in force here yet), `no root` (the root's
 /// log not among those given); `state` in the shape of a folded chain's, so that `admit` and `admitPerson` take it.
 /// `genesis`, `head` and `seq` are the root log's: no place in a workspace chain. `chains`: each person log's active
@@ -494,18 +513,25 @@ export function state4(ws: string, root: string, chains: unknown[][], bodies: un
 }
 
 /// `state4` of a workspace whose chain moved (`chain`, its active chain, the `moved` last), rooted in the log its `moved`
-/// names, with what the chain as it moved still says of those it named (rules/src/lock/state4.mbt `state4_moved`, the
+/// names, with what the chain as it moved still says of those it named (pion/rules/packages/lock/src/state4.pion `state4_moved`, the
 /// model's D6, 2026-11-14): its settings where the root's log says neither `open` nor `off`, its members until a
 /// removal names the `moved` entry's hash, their devices their logs have not said (each `by` "chain"). A chain that
 /// does not fold or did not move: `no root`. A member it bound to no log is bound by their own `bind`
-/// (rules/src/lock/roster.mbt `binds_of`).
-/// `rootIn`: whether the root's person is bound by `~root` (rules/src/lock/state4.mbt `root_in`).
+/// (pion/rules/packages/lock/src/roster.pion `binds_of`).
+/// `rootIn`: whether the root's person is bound by `~root` (pion/rules/packages/lock/src/state4.pion `root_in`).
 export function state4Moved(ws: string, chain: Entry[], chains: unknown[][], bodies: unknown[], now: number): { on: "on" | "off" | "not on" | "no root"; state: LockState; rootIn: boolean } {
-  const out = rules.state4_carried_js(ws, carriedOf(chain), chains, bodies, now, crypto);
+  let out: any;
+  try {
+    out = rules.state4_carried_js(ws, carriedOf(chain), chains, bodies, now, crypto);
+  } catch (err) {
+    if (!isExpiredHandleError(err)) throw err;
+    carriedKept.delete(chain);
+    out = rules.state4_carried_js(ws, carriedOf(chain), chains, bodies, now, crypto);
+  }
   return { on: out.on, state: taken(out), rootIn: out.root_in === true };
 }
 
-/// A chain that did not move (`s`, its fold) read with its members' own logs (rules/src/lock/linear.mbt
+/// A chain that did not move (`s`, its fold) read with its members' own logs (pion/rules/packages/lock/src/linear.pion
 /// `resolve_linear_persons`): each member bound by a `person` entry has the app devices their log (`chains`, each log's
 /// active chain, genesis first) says, the chain's copies of them dropped, and the web pages it approves at `now` (this
 /// keeper's clock, unix seconds) beside the chain's own web pages of theirs, which stay by their entries; one whose log
@@ -521,9 +547,20 @@ export function linearState(s: LockState, entries: Entry[], chains: unknown[][],
 /// `roster4` of a workspace whose chain moved, as `state4Moved` reads it: and `carried_keys`, the keys of the app
 /// devices the chain as it moved still says, each `{key, sub}`.
 export function roster4Moved(ws: string, chain: Entry[], chains: unknown[][], bodies: unknown[], without: string[] = []): ReturnType<typeof roster4> & { carried_keys: { key: string; sub: string }[] } {
-  const out = rules.roster_carried_js(ws, carriedOf(chain), chains, bodies, without, crypto);
+  let out: any;
+  try {
+    out = rules.roster_carried_js(ws, carriedOf(chain), chains, bodies, without, crypto);
+  } catch (err) {
+    if (!isExpiredHandleError(err)) throw err;
+    carriedKept.delete(chain);
+    out = rules.roster_carried_js(ws, carriedOf(chain), chains, bodies, without, crypto);
+  }
   if ("error" in out) throw new Error(out.error);
   return out;
+}
+
+function isExpiredHandleError(err: unknown): boolean {
+  return err instanceof Error && err.message.includes("Invalid or expired Pion rules handle");
 }
 
 /// `chain` read as it moved, once (rules `carried_js`): kept by its array while that is the same chain, its length and
@@ -539,7 +576,7 @@ function carriedOf(chain: readonly Entry[]): unknown {
   return handle;
 }
 
-/// Workspace `ws`'s list as the rules work it out of the same (rules/src/lock/roster.mbt): what is in force (`in_force`,
+/// Workspace `ws`'s list as the rules work it out of the same (pion/rules/packages/lock/src/roster.pion): what is in force (`in_force`,
 /// each `{entry, body}` hash), the entries of its tag whose body is not kept (`lacking`), and the rest `roster_js` says.
 /// `without`: bodies' hashes whose statements are left out of those in force once that is decided (whom a removal took
 /// out: the list as it would be without it).
@@ -559,7 +596,7 @@ export function bodyHash(body: unknown): string | null {
 }
 
 /// Why a keeper of workspace `ws` does not take `body`, or null: `commits` every `ws` entry it keeps that commits to the
-/// body's hash, each with its log from the genesis to that entry (rules/src/lock/body.mbt `body_refusal`).
+/// body's hash, each with its log from the genesis to that entry (pion/rules/packages/lock/src/body.pion `body_refusal`).
 export function bodyRefusal(ws: string, body: unknown, commits: { genesis: string; chain: Entry[] }[]): string | null {
   return rules.body_refusal_js(ws, body, commits, crypto);
 }

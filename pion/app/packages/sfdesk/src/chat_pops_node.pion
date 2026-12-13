@@ -101,11 +101,11 @@ fn chat_subchats_pop_node(host : view::View, src : sfbase::Source, r : sfbase::C
 
 ///|
 /// The chat's active Google Colab GPUs popover presented from its composer capsule pill (`own`, side Top).
-fn chat_gpus_pop_node(host : view::View, src : sfbase::Source, r : sfbase::ChatRef, own : Option[view::View]) -> Unit {
+fn chat_gpus_pop_node(host : view::View, src : sfbase::Source, r : sfbase::ChatRef, own : Option[view::View], has_gpus : () -> Bool) -> Unit {
   let own_ = own_here()
   let pops_ = pops_here()
-  chat_pop_node(host, own_.gpus_open, own, gpus_pop_w, fn() { pops_.gpus }, fn(s) { pops_.gpus = s }, side=if own is Some(_) { view::Side::Top } else { .Bottom }, fn(v) {
-    let gpus = fn() { sfbase::chat_gpus_now(src, r) }
+  chat_pop_node(host, own_.gpus_open, own, gpus_pop_w, fn() { pops_.gpus }, fn(s) { pops_.gpus = s }, side=if own is Some(_) { view::Side::Top } else { .Bottom }, still=has_gpus, fn(v) {
+    let gpus = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfdesk/chat_pops_node.pion@stillfail")
     v.box(fn(head) {
       sf::style_node(head, fn() { colab_gpus_head() }, loc="src/sfdesk/chat_pops_node.pion@stillfail")
       sf::words_node(head, fn() { sf::t("web-pages.chat.colabGpu") }, fn() { colab_gpus_head_title }, loc="src/sfdesk/chat_pops_node.pion@stillfail") |> ignore
@@ -118,8 +118,8 @@ fn chat_gpus_pop_node(host : view::View, src : sfbase::Source, r : sfbase::ChatR
     v.box(fn(list) {
       sf::style_node(list, fn() { jobs_list() }, loc="src/sfdesk/chat_pops_node.pion@stillfail")
       let key_of = fn(g : sfbase::ChatGpu) { g.station + "\u{1}" + g.profile + "\u{1}" + g.id }
-      let by_key = list.keyed_by(fn() { gpus().items }, key_of)
-      list.each(fn() { collections::arr_map(gpus().items, key_of) }, fn(k) { k }, fn(row, said) {
+      let by_key = list.keyed_by(fn() { gpus.get().items }, key_of)
+      list.each(fn() { collections::arr_map(gpus.get().items, key_of) }, fn(k) { k }, fn(row, said) {
         let key = said.untracked()
         let item = fn() { by_key.get(key) }
         let title = fn() {
@@ -207,7 +207,8 @@ fn subchats_pop_room(host : view::View, own : Option[view::View]) -> Double {
 /// One of the bar's popovers presented from `host` as `open` comes to say so: a panel of nodes `w` wide holding `body`,
 /// beside `own` (the bar's button) on `side` (`Bottom` for top-bar buttons, `Top` for composer-bar pills), its end at
 /// the button's, or the system's bars' mark (bar_anchor_node's); none of it where there is nothing to stand beside.
-fn chat_pop_node(host : view::View, open : signals::Signal[Bool], own : Option[view::View], w : Double, was : () -> Int, keep : (Int) -> Unit, body : (view::View) -> Unit, side? : view::Side) -> Unit {
+fn chat_pop_node(host : view::View, open : signals::Signal[Bool], own : Option[view::View], w : Double, was : () -> Int, keep : (Int) -> Unit, body : (view::View) -> Unit, side? : view::Side, still? : () -> Bool) -> Unit {
+  let still = match still { Some(f) => f, None => fn() { true } }
   let pops_ = pops_here()
   let side = match side { Some(x) => x, None => .Bottom }
 
@@ -237,8 +238,14 @@ fn chat_pop_node(host : view::View, open : signals::Signal[Bool], own : Option[v
     gone.v = true
     if mine.v != 0 && sf::presented_open_of(mine.v) {
       sf::close_presented_of(mine.v)
-      // (still open as it says: presented again where the one made in its place stands)
-      pops_.left.set(pops_.left.untracked() + 1)
+      if still() {
+        // (still open as it says: presented again where the one made in its place stands)
+        pops_.left.set(pops_.left.untracked() + 1)
+      } else {
+        open.set(false)
+      }
+    } else if !still() {
+      open.set(false)
     }
   })
   |> ignore

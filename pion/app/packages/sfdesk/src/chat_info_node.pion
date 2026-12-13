@@ -51,10 +51,10 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   let things = signals::computed(fn(_) { (sfpages::chat_holds_said(src, r, chat()), sf::native_on()) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   let jobs_summary = fn() { src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value }
   let bg_count = fn() { sfbase::chat_jobs_background_count(jobs_summary()) }
-  let gpus_val = fn() { sfbase::chat_gpus_now(src, r) }
-  let has_gpus = fn() { gpus_val().items.length() > 0 }
+  let gpus_val = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+  let has_gpus = fn() { gpus_val.get().items.length() > 0 }
   v.show(fn() { things.get().0.any() || bg_count() > 0 || has_gpus() }, fn(g) {
-    info_things_node(g, src, r, fn() { things.get() }, bg_count, gpus_val, done)
+    info_things_node(g, src, r, fn() { things.get() }, bg_count, fn() { gpus_val.get() }, done)
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
 }
 
@@ -349,7 +349,7 @@ fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, h
         done()
         if items.length() == 1 {
           sfbase::open_page(.Setting(settings::Route::Profile(items[0].station, items[0].profile)))
-        } else {
+        } else if items.length() > 1 {
           open_gpus_pop()
         }
       })

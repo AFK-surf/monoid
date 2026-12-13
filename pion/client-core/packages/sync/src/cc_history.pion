@@ -579,7 +579,7 @@ fn ClientCore::history_entries_read(self : ClientCore, st : String, id : Int, wi
         None => store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0 }
         Some((lo, hi, cnt)) => store::EntryFillSummary::{ id, last, cnt, min_n: lo, max_n: hi }
       }
-      if sum.max_n <= store::HISTORY_COUNTED_MOST || (sum.min_n >= 1 && sum.cnt == sum.max_n - sum.min_n + 1) {
+      if sum.cnt < 0 || sum.max_n <= store::HISTORY_COUNTED_MOST || (sum.min_n >= 1 && sum.cnt == sum.max_n - sum.min_n + 1) {
         return self.history_entries_read_summary(st, sum, self.history_link(st).hole_probes, window)
       }
     }
@@ -589,8 +589,8 @@ fn ClientCore::history_entries_read(self : ClientCore, st : String, id : Int, wi
   match store::history_entries_batch(self.db, st, [id]) {
     sql::SqlResult::Ok(sums) if sums.length() > 0 => {
       let s = sums[0]
-      if s.cnt >= 0 && self.db.table_generation("entry") == entry_gen {
-        self.entry_span_put(st, id, entry_gen, if s.cnt > 0 { Some((s.min_n, s.max_n, s.cnt)) } else { None })
+      if self.db.table_generation("entry") == entry_gen {
+        self.entry_span_put(st, id, entry_gen, if s.cnt == 0 { None } else { Some((s.min_n, s.max_n, s.cnt)) })
       }
       // (a long thread whose first window is held unbroken: the rest of it looked through as its rest is, a window a
       // turn: `history_idle_on`)

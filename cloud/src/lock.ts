@@ -3,8 +3,8 @@
 // stations' own rules (station/src/cloud/lock.ts `genesis`/`apply`), as one it kept that they refuse leaves every
 // entry after it refused too. The stations trust nothing the cloud says of it all the same. The hashing is the
 // stations' own (their lock.ts).
-export { apply, canonical, fold, genesis, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockResetReceipt, type LockState } from "../../shared/lock.ts";
-import { apply, asEntry as stationAsEntry, entryHash as stationEntryHash, genesis, signer, type Entry, type LockState } from "../../shared/lock.ts";
+export { apply, canonical, fold, genesis, LockRuleError, releaseLock, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockResetReceipt, type LockState } from "../../shared/lock.ts";
+import { apply, asEntry as stationAsEntry, entryHash as stationEntryHash, genesis, LockRuleError, releaseLock, signer, type Entry, type LockState } from "../../shared/lock.ts";
 export type LockEntry = { v: 1; ws: string; seq: number; prev: string | null; at: number; kind: string; body: unknown; sig: unknown };
 
 /** An entry's hash (hex): of everything but its signature, as the stations hash it. */
@@ -65,22 +65,33 @@ export function extendLock(kept: LockEntry[], incoming: LockEntry[], now: number
   let states: KeptStates | undefined;
   if (adding.length > 0) {
     let state: LockState | null = null;
-    if (!restart) for (const e of kept) state = state === null ? genesis(e as Entry) : apply(state, e as Entry, null);
-    const before = state;
-    for (const { e } of adding) {
-      // A new entry signed with a device or passkey someone else put in under the signer's name: a station would fold
-      // it and let it change nothing (one from before keeps a chain whole); none is kept from now on.
-      if (state !== null && signer(state, (e as Entry).sig, now)?.own === false) refuse(409, "lock_refused");
-      try {
-        state = state === null ? genesis(e as Entry) : apply(state, e as Entry, now);
-      } catch {
-        refuse(409, "lock_refused");
+    try {
+      if (!restart) for (const e of kept) state = advanceLock(state, e as Entry, null);
+      const before = state === null ? null : { stations: state.stations };
+      for (const { e } of adding) {
+        // A station may replay a historical entry signed by a key someone else put in. Never add a new one.
+        if (state !== null && signer(state, (e as Entry).sig, now)?.own === false) refuse(409, "lock_refused");
+        state = advanceLock(state, e as Entry, now);
       }
+      states = { before, after: { stations: state!.stations } };
+    } catch (error) {
+      if (error instanceof LockRuleError) refuse(409, "lock_refused");
+      throw error;
+    } finally {
+      if (state !== null) releaseLock(state);
     }
-    states = { before, after: state! };
   }
   return { restart, adding, states };
 }
 
-/** The rules' state of the chain kept before a write (null: none, or a restart) and after it, as they folded it. */
-export type KeptStates = { before: LockState | null; after: LockState };
+/** The caller owns the returned state and releases the last one even if the next entry fails. */
+export function advanceLock(state: LockState | null, entry: Entry, now: number | null): LockState {
+  if (state === null) return genesis(entry);
+  const next = apply(state, entry, now);
+  releaseLock(state);
+  return next;
+}
+
+/** Only the station maps escape a cloud fold. Neither needs a Wasm handle. */
+export type LockStations = Pick<LockState, "stations">;
+export type KeptStates = { before: LockStations | null; after: LockStations };

@@ -225,17 +225,16 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
   // End at the list's first row. The last line or link ends at smoothstep(5/6) = 25/27 opacity.
   // The breadcrumb and the expanded title have the same padding below them, so either can be last.
   let lower_row_pad = 8.0
-  let fade_stretch = 1.2
   let collapsed_h = fn(s : view::View) { bar_foot_at(s.window_w()) + list_room }
   // (and the room of 待处理 gone through under it while this chat is the one gone through: review_bar_node's, veiled as
   // the bar's own)
   let extra_h = fn(s : view::View) { state.open_way.shown(s) * state.row2_h.get() + state.crumb_h.get() + review_room(serial, stint) }
   sf::top_ground_fade_node(g, fn(s) { collapsed_h(s) + extra_h(s) }, fn(s) {
-    if state.crumb_h.get() > 0.0 { return fade_stretch * (list_room + lower_row_pad) }
+    if state.crumb_h.get() > 0.0 { return sf::title_fade_length(lower_row_pad, list_room) }
     let below = sf::dmax(0.0, (bar_h - sf::node_sp(s, chat_title_line)) / 2.0)
     let open = state.open_way.shown(s)
-    fade_stretch * (list_room + below + (lower_row_pad - below) * open)
-  }, smooth=true, loc="src/sfapp/chat_bar_node.pion@stillfail")
+    sf::title_fade_length(below + (lower_row_pad - below) * open, list_room)
+  }, loc="src/sfapp/chat_bar_node.pion@stillfail")
   g.reacts(can_toggle, fn(ok) {
     if !ok && state.manual_expanded.get() {
       state.manual_expanded.set(false)
@@ -996,8 +995,8 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   }
   let has_subchats = fn() { led_subchats().length() > 0 }
   let gpus_held = sfbase::topic_value_held(src, "chatGpus", sfbase::chat_gpus_params(r))
-  let gpus = fn() { sfbase::parse_chat_gpus(gpus_held.get()) }
-  let has_gpus = fn() { gpus().items.length() > 0 }
+  let gpus = signals::computed(fn(_) { sfbase::parse_chat_gpus(gpus_held.get()) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+  let has_gpus = fn() { gpus.get().items.length() > 0 }
   let has_right = fn() { has_jobs() || driven() || has_subchats() || has_gpus() }
   let station_key = fn() {
     match station_now() {
@@ -1215,7 +1214,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         gpu_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         gpu_slot.show(fn() { has_jobs() || driven() || has_subchats() }, at_once=true, seg_sep(fn() { if has_subchats() { 2 } else if driven() { 1 } else { 0 } }, 3), loc="src/sfapp/chat_bar_node.pion@stillfail")
         let gpu_label = fn() {
-          let g = gpus()
+          let g = gpus.get()
           let solo = !has_jobs() && !driven() && !has_subchats() && g.items.length() == 1
           if solo && g.capsule_title != "" {
             g.capsule_title

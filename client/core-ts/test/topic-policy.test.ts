@@ -64,6 +64,7 @@ const EXPECTED_HOME_LASTING = ["changelog", "chats", "longJobs"];
 const EXPECTED_VIEWS_KEPT: Record<string, number> = {
   agentCard: 16,
   agentRates: 4,
+  chatGpus: 16,
   chatJobs: 16,
   chatOutline: 8,
   chatRow: 32,

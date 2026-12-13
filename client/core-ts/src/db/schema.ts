@@ -545,6 +545,7 @@ export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
       'platforms', json('["slack"' ||
         CASE json_type(${j}, '$.feishuRegistrations') WHEN 'array' THEN ',"feishu"' ELSE '' END ||
         CASE WHEN json_type(${j}, '$.weixin') = 'true' OR json_type(${j}, '$.weixinRegistrations') = 'array' THEN ',"weixin"' ELSE '' END ||
+        CASE json_type(${j}, '$.telegram') WHEN 'true' THEN ',"telegram"' ELSE '' END ||
         CASE json_type(${j}, '$.comma') WHEN 'true' THEN ',"comma"' ELSE '' END ||
         CASE json_type(${j}, '$.group') WHEN 'true' THEN ',"group"' ELSE '' END || ']'))
     ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'platforms', json('["slack"]')) END`;
@@ -1459,6 +1460,16 @@ export function ensureUsageBlocks(sql: Sql, snapshot: SchemaSnapshot): void {
   );
 }
 
+/// Dedicated compact profile pace snapshot table, created during open when absent (snapshot fast-path runs zero DDL on
+/// steady-state cold opens). Mirrors `pion/client-core/packages/store/src/profile_pace.pion` `sql_ensure_profile_pace`.
+export function ensureProfilePace(sql: Sql, snapshot?: SchemaSnapshot): void {
+  if (snapshot && snapshot.tables.has("profile_pace") && snapshot.triggers.has("profile_pace_drop")) return;
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
+    "CREATE TRIGGER IF NOT EXISTS profile_pace_drop AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM profile_pace WHERE address = old.address; END;",
+  );
+}
+
 export function ensureSharedSidecar(sql: Sql, snapshot?: SchemaSnapshot): void {
   ensureSyncTag(sql, snapshot);
   const snap = snapshot ?? readSchemaSnapshot(sql);
@@ -2114,6 +2125,10 @@ export function versionOf(sql: Sql): number {
   return typeof v === "number" ? v : 0;
 }
 
+/// `pending`'s rows not listed yet (`local.ts` `pendingRows` skips `listed: true`), by station: what `json_type` says
+/// `true` is JSON's true alone, as `listed === true` reads it; a row that is not JSON is in it.
+export const PENDING_UNLISTED = "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')";
+
 /// Brings the database to VERSION, each migration in a transaction of its own. A database past it is left as it is:
 /// false then (it is read only).
 export function migrate(sql: Sql): boolean {
@@ -2128,6 +2143,11 @@ export function migrate(sql: Sql): boolean {
   }
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
     sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
+  }
+  // The new chats not listed yet alone: those listed stay, one for every chat asked for here, and the Pion core's list
+  // reads only these (`chat_list.pion` `list_pending_for_stations`).
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_unlisted'").length === 0) {
+    sql.exec(PENDING_UNLISTED);
   }
   // A full (kind, address) index also changes the plan for stationsWithUsage. Only memory windows need it.
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'station_memory_kind_address'").length === 0) {
