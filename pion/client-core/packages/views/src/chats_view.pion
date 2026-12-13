@@ -757,20 +757,23 @@ pub fn project_chats(
   let tag_gen = if filter.tag.is_some() { db.table_generation("chat_tag") } else { -1L }
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
-  if list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) {
+  if list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
+  (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(paging, db, station_addrs) {
     match (changed_keys, list.body) {
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
+        list.open_take(paging)
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
         return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
       }
       (Some(ks), Some(body)) if ks.length() > 0 && outbox_empty && !list.had_outbox && !list.has_pending && !list.has_changing && list.all_keys_told(ks, station_addrs) => {
         if gen >= 0L && list.window.is_some() { list.window_gen = gen }
         list.clear_told()
+        list.open_take(paging)
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
         return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
       }
       (None, Some(_)) if outbox_empty => match list.body_again(db, station_addrs, marks, row_openers, prepare_body, out_unknown_runtimes) {
-        Some(body) => return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
+        Some(body) => { list.open_take(paging); return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length())) }
         None => ()
       }
       _ => ()
@@ -911,7 +914,7 @@ pub fn project_chats(
       }
       None => {
         let fetched : Array[(store::ChatWindowRow, Bool)] = []
-        match read_grouped_window_rows(db, wq, store_filter, totals, pg, window_limit, station_addrs, fetched) {
+        match read_grouped_window_rows(db, wq, store_filter, totals, pg, window_limit, fetched) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
             let saved : Array[store::ChatWindowRow] = []
@@ -934,6 +937,8 @@ pub fn project_chats(
       }
     }
   }
+  // (the chat open, kept alive in its group: read apart from the window, `ListReads::open_cand`)
+  match paging { Some(pg) => match list.open_cand(db, wq, store_filter, pg, station_addrs, cands) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => list.open_extra = false }
   match store::query_chat_overlaid(db, store::ChatWindowQuery::{
     stations: station_addrs,
     mine: mine_only,
@@ -1439,30 +1444,12 @@ pub fn project_chats(
   let view_fields : Array[(String, base_codec::Json)] = [
     ("days", base_codec::json_arr(if filter.group_by_project { [] } else { days_json })),
   ]
-  list.emitted_groups.clear()
-  list.expanded_groups.clear()
-  list.open_chat_station = ""
-  list.open_chat_thread = None
-  list.open_chat_session = None
-  match paging {
-    Some(pg) => {
-      list.open_chat_station = pg.open_station
-      list.open_chat_thread = pg.open_thread
-      list.open_chat_session = pg.open_session
-      for rk in pg.rows.keys() {
-        if pg.rows.get(rk).unwrap_or(0) > 0 { list.expanded_groups.set(rk, true) }
-      }
-      let (groups, rest) = project_groups_paged(day_rows, totals, lang, pg, window_limit)
-      for g in groups {
-        let gk = j_str(g, "key")
-        if gk.length() > 0 { list.emitted_groups.set(gk, true) }
-      }
+  match list.groups_made(day_rows, totals, lang, paging, filter.group_by_project, window_limit) {
+    (Some(groups), rest) => {
       view_fields.push(("groups", base_codec::json_arr(groups)))
-      more = rest
+      match rest { Some(n) => more = n; None => () }
     }
-    None => if filter.group_by_project {
-      view_fields.push(("groups", base_codec::json_arr(project_groups_of(day_rows, totals, lang))))
-    }
+    _ => ()
   }
   if more > 0 {
     view_fields.push(("more", base_codec::json_int(more)))
