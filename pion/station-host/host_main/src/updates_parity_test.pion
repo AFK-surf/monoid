@@ -27,6 +27,8 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     kinds: ["station"],
     checked_at: None,
     last_check: None,
+    unread: false,
+    read_retry: 0L,
     checking: false,
     again: false,
     waiters: [],
