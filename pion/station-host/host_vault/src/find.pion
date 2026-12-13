@@ -6,6 +6,10 @@ import "station_rules_bridge"
 import "station_vault"
 import "vault"
 
+// An owner's plain items in id order, a page and the rest after it (`vault_plain_by_ws_owner_lc`).
+let PLAIN_FIND_HEAD_SQL : String = "SELECT id, body FROM vault_plain WHERE ws=?1 AND owner<>'' AND LOWER(owner)=?2 ORDER BY id LIMIT ?3"
+let PLAIN_FIND_REST_SQL : String = "SELECT id, body FROM vault_plain WHERE ws=?1 AND owner<>'' AND LOWER(owner)=?2 AND id>?3 ORDER BY id"
+
 let LISTING_PREFIX : Int = 32
 
 struct FoundListing {
@@ -87,7 +91,7 @@ fn find_plain_matches(db : sql_db::Db, ws : String, owner : String, wanted : Str
   with_find_snapshot(db, "vault_find_listing", fn(s : sql_db::Db) -> Result[LocalFind, GrantError] {
     let by_name : Array[FoundListing] = []
     let prefix = match s.all(
-      "SELECT id, body FROM vault_plain WHERE ws=?1 AND owner<>'' AND LOWER(owner)=?2 ORDER BY id LIMIT ?3",
+      PLAIN_FIND_HEAD_SQL,
       [text(ws), text(owner_lc), base_codec::json_int(LISTING_PREFIX)],
     ) {
       Ok(rs) => rs
@@ -106,7 +110,7 @@ fn find_plain_matches(db : sql_db::Db, ws : String, owner : String, wanted : Str
       return Ok(ByName(by_name))
     }
     let rest = match s.all(
-      "SELECT id, body FROM vault_plain WHERE ws=?1 AND owner<>'' AND LOWER(owner)=?2 AND id>?3 ORDER BY id",
+      PLAIN_FIND_REST_SQL,
       [text(ws), text(owner_lc), text(last_id)],
     ) {
       Ok(rs) => rs

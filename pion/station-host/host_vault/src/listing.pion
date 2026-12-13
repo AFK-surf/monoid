@@ -5,6 +5,9 @@ import "sql_db"
 import "station_store"
 import "station_vault"
 
+// An owner's plain items' listings in id order (`vault_plain_by_ws_owner_lc`).
+let PLAIN_LISTINGS_SQL : String = "SELECT id,json_extract(body,'$.listing') AS listing FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id"
+
 let PLATFORM_STARTER_UNKNOWN : String = "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here yet: nothing was asked of them. Try again in a moment, or pass person (their email) once they have written in this chat from the still.fail app."
 
 fn is_platform_starter(owner : String) -> Bool {
@@ -78,7 +81,7 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
   // SQL projects individual listing fields. Neither secret fields nor the
   // full stored item can enter the result, including future item formats.
   let items : Array[base_codec::Json] = []
-  let rows = match db.all("SELECT id,json_extract(body,'$.listing') AS listing FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id",[text(caller.workspace),text(owner)]) {
+  let rows = match db.all(PLAIN_LISTINGS_SQL,[text(caller.workspace),text(owner)]) {
     Ok(rows) => rows; Err(_) => return Err(Storage)
   }
   for row in rows {

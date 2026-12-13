@@ -102,7 +102,7 @@ test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny,
   // 4) Negative background AskHost token occupying `in_flight_host` releases slot on empty HostSaid without clobbering `ok` quota.
   let neg_token = -7L
   door.tokens.borrowed.in_flight_host.set(neg_token, "host-a")
-  door.tokens.borrowed.lanes.set("host-a", HostAskLane::{ running: 1, waiting: [] })
+  door.tokens.borrowed.lanes.set("host-a", HostAskLane::{ running: 1, urgent: [], waiting: station_common::FifoQueue::new() })
   let res_hs = door.apply_host_said_core(db, neg_token, "cc-tok", false, "", "", false, "", now + 2000L)
   debug_assert(res_hs.is_ok(), "apply_host_said_core ok for empty background HostSaid")
   debug_assert(!door.tokens.borrowed.in_flight_host.contains(neg_token), "negative AskHost token released from in_flight_host")

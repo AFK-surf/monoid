@@ -82,8 +82,11 @@ struct SharedEventsState {
   mut reading : Bool
   mut seq : Int64
   mut pending_whole : Bool
+  // What changed since the last read, in order, each once (`pending_session_set`, `pending_thread_set`).
   pending_sessions : Array[String]
+  pending_session_set : Map[String, Bool]
   pending_threads : Array[Int64]
+  pending_thread_set : Map[Int64, Bool]
   pending_opens : Array[host_mesh::MemberAsk]
   pending_local_opens : Array[PendingLocalOpen]
   mut pool : Option[WaitPool]
@@ -102,7 +105,9 @@ fn SharedEventsState::new() -> SharedEventsState {
     seq: 0L,
     pending_whole: false,
     pending_sessions: [],
+    pending_session_set: Map::new(),
     pending_threads: [],
+    pending_thread_set: Map::new(),
     pending_opens: [],
     pending_local_opens: [],
     pool: None,
@@ -229,7 +234,9 @@ fn encode_handed_shared(shared_told : Map[String, String], until : Int64) -> bas
 fn MemberEvents::clear_shared_pending(self : MemberEvents) -> Unit {
   self.shared.pending_whole = false
   self.shared.pending_sessions.clear()
+  self.shared.pending_session_set.clear()
   self.shared.pending_threads.clear()
+  self.shared.pending_thread_set.clear()
 }
 
 fn MemberEvents::shared_has_pending(self : MemberEvents) -> Bool {
@@ -249,12 +256,14 @@ fn MemberEvents::queue_shared_dirty(self : MemberEvents, sessions : Array[String
     self.shared.pending_whole = true
   }
   for s in sessions {
-    if !self.shared.pending_sessions.contains(s) {
+    if !self.shared.pending_session_set.contains(s) {
+      self.shared.pending_session_set.set(s, true)
       self.shared.pending_sessions.push(s)
     }
   }
   for t in threads {
-    if !self.shared.pending_threads.contains(t) {
+    if !self.shared.pending_thread_set.contains(t) {
+      self.shared.pending_thread_set.set(t, true)
       self.shared.pending_threads.push(t)
     }
   }
@@ -556,11 +565,12 @@ fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::
     }
   }
   let gone : Array[String] = []
+  let gone_set : Map[String, Bool] = Map::new()
   match base_codec::json_get(read_json, "scope") {
     Some(base_codec::Json::Arr(ids)) => {
       for item in ids {
         match item {
-          base_codec::Json::Str(id) if !now_map.contains(id) && told.contains(id) && !gone.contains(id) => gone.push(id)
+          base_codec::Json::Str(id) if !now_map.contains(id) && told.contains(id) && !gone_set.contains(id) => { gone_set.set(id, true); gone.push(id) }
           _ => ()
         }
       }
@@ -651,9 +661,13 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
   let str = fn(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j, k).unwrap_or(base_codec::json_null()) }
   let sees = fn(k : String, v : base_codec::Json) -> base_codec::Json { base_codec::json_obj([("sees", base_codec::json_obj([(k, v)]))]) }
   let sessions : Array[String] = []
-  // (the sessions whose summaries are told: changed, not removed)
+  let session_set : Map[String, Bool] = Map::new()
+  // (the sessions whose summaries are told: changed, not removed; a key counts at its place in `told` alone, so one
+  // removed and changed again is told where it changed last)
   let told : Array[String] = []
+  let told_at : Map[String, Int] = Map::new()
   let threads : Array[Int64] = []
+  let thread_set : Map[Int64, Bool] = Map::new()
   let mut whole = false
   for c in rows {
     match base_codec::json_get(c, "type") {
@@ -667,12 +681,8 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
           if let Some(sp) = self.status_procs {
             sp.note_session(k)
           }
-          if !sessions.contains(k) {
-            sessions.push(k)
-          }
-          if !told.contains(k) {
-            told.push(k)
-          }
+          if !session_set.contains(k) { session_set.set(k, true); sessions.push(k) }
+          if !told_at.contains(k) { told_at.set(k, told.length()); told.push(k) }
           // (its state, which the overview counts, may have changed: events.ts `sessionState`)
           self.overview_soon()
         }
@@ -692,10 +702,8 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
           if let Some(sp) = self.status_procs {
             sp.note_session_removed(k)
           }
-          if !sessions.contains(k) {
-            sessions.push(k)
-          }
-          sessions_drop(told, k)
+          if !session_set.contains(k) { session_set.set(k, true); sessions.push(k) }
+          let _ = told_at.remove(k)
           self.session_removed(k)
           self.overview_soon()
         }
@@ -705,9 +713,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
         match base_codec::json_get(c, "id") {
           Some(base_codec::Json::Num(n, _)) => {
             let tid = n.to_int64()
-            if !threads.contains(tid) {
-              threads.push(tid)
-            }
+            if !thread_set.contains(tid) { thread_set.set(tid, true); threads.push(tid) }
           }
           _ => ()
         }
@@ -766,7 +772,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
       _ => ()
     }
   }
-  self.tell_sessions(told)
+  self.tell_sessions(keys_at_places(told, told_at))
   if (whole || sessions.length() > 0 || threads.length() > 0) && (self.shared.told.is_some() || self.shared.reading) {
     self.queue_shared_dirty(sessions, threads, whole)
   }

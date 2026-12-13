@@ -4,6 +4,7 @@ import "builders_vault"
 import "host_runtime"
 import "net"
 import "sql_db"
+import "station_common"
 import "station_store"
 import "station_vault"
 
@@ -202,23 +203,27 @@ fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, 
 
 struct VaultReader {
   waiting : Map[String, Array[Read]]
-  pending_ws : Array[String]
+  // What waits to be prepared, in order, each once (`pending_set`).
+  pending_ws : station_common::FifoQueue[String]
+  pending_set : Map[String, Bool]
   mut active_ws : String
 }
 
 fn VaultReader::new() -> VaultReader {
-  VaultReader::{ waiting: Map::new(), pending_ws: [], active_ws: "" }
+  VaultReader::{ waiting: Map::new(), pending_ws: station_common::FifoQueue::new(), pending_set: Map::new(), active_ws: "" }
+}
+
+/// Queue `ws` to be prepared unless it is already queued.
+fn VaultReader::queue_ws(self : VaultReader, ws : String) -> Unit {
+  if self.pending_set.contains(ws) { return }
+  self.pending_set.set(ws, true)
+  self.pending_ws.push(ws)
 }
 
 fn VaultReader::next_to_prepare(self : VaultReader) -> Option[String] {
-  if self.active_ws != "" || self.pending_ws.length() == 0 {
-    return None
-  }
-  let next_ws = self.pending_ws[0]
-  let rest : Array[String] = []
-  for i in 1..<self.pending_ws.length() { rest.push(self.pending_ws[i]) }
-  self.pending_ws.clear()
-  for x in rest { self.pending_ws.push(x) }
+  if self.active_ws != "" { return None }
+  let next_ws = match self.pending_ws.pop() { Some(ws) => ws; None => return None }
+  let _ = self.pending_set.remove(next_ws)
   self.active_ws = next_ws
   Some(next_ws)
 }
@@ -251,8 +256,8 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
           Some(jobs) => jobs.push(job)
           None => self.waiting.set(key, [job])
         }
-        if key != self.active_ws && !self.pending_ws.contains(key) {
-          self.pending_ws.push(key)
+        if key != self.active_ws {
+          self.queue_ws(key)
         }
         return self.next_to_prepare()
       }
@@ -273,8 +278,8 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
         Some(jobs) => jobs.push(job)
         None => self.waiting.set(ws, [job])
       }
-      if ws != self.active_ws && !self.pending_ws.contains(ws) {
-        self.pending_ws.push(ws)
+      if ws != self.active_ws {
+        self.queue_ws(ws)
       }
       self.next_to_prepare()
     }
@@ -284,8 +289,8 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
         Some(jobs) => jobs.push(job)
         None => self.waiting.set(key, [job])
       }
-      if key != self.active_ws && !self.pending_ws.contains(key) {
-        self.pending_ws.push(key)
+      if key != self.active_ws {
+        self.queue_ws(key)
       }
       self.next_to_prepare()
     }
@@ -332,9 +337,7 @@ fn VaultReader::on_prepare_done(self : VaultReader, db : sql_db::Db, done : Prep
           }
           None => ()
         }
-        if !self.pending_ws.contains(done.ws) {
-          self.pending_ws.push(done.ws)
-        }
+        self.queue_ws(done.ws)
       }
       return self.next_to_prepare()
     }
@@ -373,6 +376,7 @@ fn VaultReader::drain_stopped(self : VaultReader) -> Unit {
   }
   self.waiting.clear()
   self.pending_ws.clear()
+  self.pending_set.clear()
   self.active_ws = ""
 }
 

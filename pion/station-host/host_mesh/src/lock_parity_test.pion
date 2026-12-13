@@ -4,6 +4,7 @@ import "form"
 import "lock"
 import "station_cloud"
 import "station_rules_bridge"
+import "station_common"
 
 // Adversarial and regression unit tests for R2 lock & mesh parity fixes:
 // P1-1 (unpinned peer put/offer refusal), P1-2 (atomic moved pin failure injection),
@@ -399,7 +400,7 @@ test "P1-5: offline peer sync arms exponential backoff retry and catches up on r
     mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(50), id: st_a }),
-    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
@@ -484,7 +485,7 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
     mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(100), id: st_a }),
-    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
@@ -576,7 +577,7 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
     mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(bstore, station_cloud::StationKey::{ seed: lp_seed(150), id: burst_st }),
-    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
@@ -664,7 +665,7 @@ test "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_he
     mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(180), id: st_a }),
-    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),

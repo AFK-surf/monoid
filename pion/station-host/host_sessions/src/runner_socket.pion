@@ -3,6 +3,7 @@ import "host_runtime"
 import "net"
 import "pieces"
 import "proc"
+import "station_common"
 
 extern "C" fn host_runner_connect(path : Ptr, pid : Int) -> Int
 extern "C" fn host_runner_write(fd : Int, line : Ptr, length : Int64) -> Int
@@ -16,7 +17,7 @@ struct RunnerSocket {
   fd : Int
   reactor : host_runtime::Reactor[Int]
   parts : pieces::Pieces
-  queue : Array[AgentOutput]
+  queue : station_common::FifoQueue[AgentOutput]
   // Where its stdout stood as it was first handed on (-1: none yet), and how much of it was taken in since, whole lines
   // alone: what is acknowledged, so a process taking the runner up after this one reads on from a line's start and
   // nothing handed on and not taken in yet is lost (runner.ts `data`, which acknowledges a line once it is done).
@@ -102,7 +103,7 @@ fn runner_link(w : World, socket : String, pid : Int, stop : host_runtime::Cance
   if fd < 0 { return Err("cannot connect to agent runner") }
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,fd); return Err(e) } }
-  let link = RunnerSocket::{pid:pid,exit_handle:host_runner_exit_handle(fd),fd:fd,reactor:reactor,parts:pieces::Pieces::new(),queue:[],out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L}
+  let link = RunnerSocket::{pid:pid,exit_handle:host_runner_exit_handle(fd),fd:fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L}
   if !reactor.add(w,fd,1,net::EV_READ) || link.send(RunnerCommand::{op:"attach",signal:None,group:None}.to_json()+"\n").is_err() { let _ = link.close(w); return Err("cannot attach to agent runner") }
   Ok(link)
 }
@@ -139,7 +140,7 @@ fn RunnerSocket::frame(self : RunnerSocket, raw : Bytes) -> Result[Unit,String] 
 }
 
 fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,String] {
-  while self.queue.length() == 0 {
+  while self.queue.is_empty() {
     for ev in self.reactor.wait(w,50)? {
       match ev {
         Cancelled => return Err("agent stopped")
@@ -155,10 +156,7 @@ fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,Stri
       }
     }
   }
-  let first=self.queue[0]
-  for i in 1..<self.queue.length() { self.queue[i-1]=self.queue[i] }
-  let _=self.queue.pop()
-  Ok(first)
+  match self.queue.pop() { Some(first) => Ok(first); None => Ok(Idle) }
 }
 
 // Let go of the runner, its agent left running (the station stops: the next process takes it up).

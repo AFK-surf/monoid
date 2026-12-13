@@ -79,7 +79,7 @@ fn Plane::member_duplex_open(
     in_inflight: 0,
     in_reading: false,
     in_eof: client_fin,
-    out_queue: [],
+    out_queue: station_common::FifoQueue::new(),
     out_queued: 0,
     out_writing: false,
     out_finishing: false,
@@ -297,7 +297,7 @@ fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64
     in_inflight: 0,
     in_reading: false,
     in_eof: false,
-    out_queue: [],
+    out_queue: station_common::FifoQueue::new(),
     out_queued: 0,
     out_writing: false,
     out_finishing: false,
@@ -343,16 +343,15 @@ fn Plane::duplex_finish(self : Plane, token : Int64) -> Unit {
 fn Plane::duplex_write_next(self : Plane, token : Int64) -> Unit {
   let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
   if d.closed || d.out_writing { return }
-  if d.out_queue.length() > 0 {
-    let next = d.out_queue[0]
-    let rest : Array[Bytes] = []
-    for i in 1..<d.out_queue.length() { rest.push(d.out_queue[i]) }
-    d.out_queue = rest
-    d.out_queued -= next.length()
-    if d.out_queued < 0 { d.out_queued = 0 }
-    d.out_writing = true
-    self.member_issue(d.conn, MemberStep::DuplexWrite(token), mesh_door::direct_istream_write(d.sid, next))
-    return
+  match d.out_queue.pop() {
+    Some(next) => {
+      d.out_queued -= next.length()
+      if d.out_queued < 0 { d.out_queued = 0 }
+      d.out_writing = true
+      self.member_issue(d.conn, MemberStep::DuplexWrite(token), mesh_door::direct_istream_write(d.sid, next))
+      return
+    }
+    None => ()
   }
   if d.out_finishing && !d.out_finished {
     d.out_writing = true
@@ -500,7 +499,7 @@ fn Plane::peer_device_duplex_open(
     in_inflight: 0,
     in_reading: false,
     in_eof: client_fin,
-    out_queue: [],
+    out_queue: station_common::FifoQueue::new(),
     out_queued: 0,
     out_writing: false,
     out_finishing: false,

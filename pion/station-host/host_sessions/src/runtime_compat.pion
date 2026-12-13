@@ -32,13 +32,13 @@ struct CachedFrame {
 
 struct SseFrameCache {
   entries : Map[String, CachedFrame]
-  order : Array[String]
+  order : station_common::FifoQueue[String]
   mut total_bytes : Int
   mut parses : Int
 }
 
 let SSE_FRAME_CACHE : Mutex[SseFrameCache] = Mutex::new(
-  SseFrameCache::{ entries: Map::new(), order: [], total_bytes: 0, parses: 0 },
+  SseFrameCache::{ entries: Map::new(), order: station_common::FifoQueue::new(), total_bytes: 0, parses: 0 },
 )
 
 fn client_profile_services(headers : base_codec::Json) -> Bool {
@@ -716,12 +716,7 @@ fn sse_frame_once(compat : RuntimeCompat, frame_text : String) -> String {
   cache.order.push(cache_key)
   cache.total_bytes += entry_bytes
   while cache.entries.length() > FRAMES_KEPT || (cache.total_bytes > FRAME_BYTES_KEPT && cache.entries.length() > 1) {
-    if cache.order.length() == 0 { break }
-    let oldest = cache.order[0]
-    let next_order : Array[String] = []
-    for i in 1..<cache.order.length() { next_order.push(cache.order[i]) }
-    cache.order.clear()
-    for k in next_order { cache.order.push(k) }
+    let oldest = match cache.order.pop() { Some(k) => k; None => break }
     match cache.entries.get(oldest) {
       Some(ev) => cache.total_bytes -= ev.bytes
       None => ()

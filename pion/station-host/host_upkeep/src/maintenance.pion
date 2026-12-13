@@ -64,8 +64,7 @@ pub struct ArchiveCadence {
   in_use_cache : station_store::InUseSessionPathsCache
   mut last_in_use_gen : Int64
   pack_control : ColdPackControl
-  not_carried : Map[String, Bool]
-  not_carried_order : Array[String]
+  not_carried : station_common::BoundedFifoMap[Bool]
 }
 
 pub fn ArchiveCadence::new(started : Int64, pack_control : Option[ColdPackControl] = None) -> ArchiveCadence {
@@ -80,8 +79,7 @@ pub fn ArchiveCadence::new(started : Int64, pack_control : Option[ColdPackContro
     in_use_cache: station_store::InUseSessionPathsCache::new(),
     last_in_use_gen: -1L,
     pack_control: match pack_control { Some(c) => c; None => ColdPackControl::new() },
-    not_carried: Map::new(),
-    not_carried_order: [],
+    not_carried: station_common::BoundedFifoMap::new(NOT_CARRIED_MOST),
   }
 }
 
@@ -104,8 +102,7 @@ pub fn ArchiveCadence::from_cursor(
     in_use_cache: station_store::InUseSessionPathsCache::new(),
     last_in_use_gen: -1L,
     pack_control: match pack_control { Some(c) => c; None => ColdPackControl::new() },
-    not_carried: Map::new(),
-    not_carried_order: [],
+    not_carried: station_common::BoundedFifoMap::new(NOT_CARRIED_MOST),
   }
 }
 
@@ -490,7 +487,7 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
             for hf in hist_files {
               if hf.contains(r.id) && hf.ends_with(".jsonl") {
                 packed_left += 1
-                match pack_left_session(t, db, data, r.key, r.id, now_ms, self.not_carried, self.not_carried_order, hf) {
+                match pack_left_session(t, db, data, r.key, r.id, now_ms, self.not_carried, hf) {
                   Ok(_) => ()
                   Err(e) => left_err = Some(e)
                 }
