@@ -316,7 +316,7 @@ fn rail_workspace_of(place : String) -> Option[String] {
 /// Workspace `ws` kept on the rail on this device or taken off it (sfbase's pin_workspace_told), as it is now.
 fn rail_pin_item(src : sfbase::Source, ws : String) -> sf::MenuItem {
   let on = signals::untracked(fn() { sfbase::workspace_pinned(src, ws) })
-  sf::menu_item_of(sf::t(if on { "web-main.rail.unpinWorkspace" } else { "web-main.rail.pinWorkspace" }), fn() { sfbase::pin_workspace_told(src, ws, !on, fn(_) { }) }, icon="pin")
+  sf::menu_item_of(sf::t(if on { "web-main.rail.unpinWorkspace" } else { "web-main.rail.pinWorkspace" }), fn() { sfbase::pin_workspace_told(src, ws, !on, fn(_) { }) }, icon=if on { "pin-off" } else { "pin" })
 }
 
 ///|
