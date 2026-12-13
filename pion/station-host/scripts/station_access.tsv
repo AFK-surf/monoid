@@ -1,12 +1,10 @@
 # kind	file	function	operation	lifetime or purpose	count
 config	host_connects/src/chrome_process.pion	chrome_browser_setting	config.json	path	1
 config	host_connects/src/chrome_process.pion	chrome_browser_setting	read:station_sys::read_file_under_nofollow_capped	path	1
-config	host_connects/src/comma_proto_io.pion	find_live_comma_cfg_strict	read_connects_config_path_strict	path	1
 config	host_connects/src/connect_config.pion	find_connect_cfg_in_data	read_connects_config_path	path	1
 config	host_connects/src/connect_config.pion	read_connects_config	read_connects_config_path	path	1
 config	host_connects/src/connect_config.pion	read_connects_config_path	read_connects_config_path_strict	path	1
 config	host_connects/src/connect_slack_bot.pion	find_slack_connect_cfg	read_connects_config_path	path	1
-config	host_connects/src/group_worker.pion	find_live_group_cfg_strict	read_connects_config_path_strict	path	1
 config	host_connects/src/live_connects.pion	start_live_connects	read_connects_config_path_strict	path	3
 config	host_connects/src/slack_liveness.pion	SlackUpgradeTracker::run_for_config	config.json	path	1
 config	host_connects/src/slack_liveness.pion	slack_station_workspace	cloud.json	path	1
@@ -47,6 +45,7 @@ config	host_main/src/main.pion	validate_run_startup_json	cloud.json	path	1
 config	host_main/src/main.pion	validate_run_startup_json	cloud_path	path	3
 config	host_main/src/main.pion	validate_run_startup_json	config.json	path	1
 config	host_main/src/preview.pion	preview_is_zh	config.json	path	1
+config	host_main/src/preview.pion	preview_is_zh	read:fs_read	path	1
 config	host_main/src/replica.pion	service_loop	cloud.json	path	1
 config	host_main/src/replica.pion	service_loop	read:state_file	path	1
 config	host_main/src/rig.pion	rig_fetch_release_feed	cloud.json	path	1

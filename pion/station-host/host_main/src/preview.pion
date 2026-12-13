@@ -109,16 +109,23 @@ fn rewrite_preview_location(loc : String, port : Int) -> String {
 }
 
 fn preview_is_zh(w : World, data : String, accept_lang : String) -> Bool {
-  match host_native::station_text(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(cfg) => match station_common::json_str_field(cfg, "language") {
-        Some(l) if station_common::ascii_lower(l).starts_with("zh") => return true
-        Some(l) if l != "" => return false
+  match host_native::config_snapshot(data) {
+    Ok(s) => {
+      if s.language != "" {
+        return station_common::ascii_lower(s.language).starts_with("zh")
+      }
+    }
+    Err(_) => match fs_read(w, data + "/config.json") {
+      Ok(text) => match base_codec::json_parse(text) {
+        Ok(cfg) => match station_common::json_str_field(cfg, "language") {
+          Some(l) if station_common::ascii_lower(l).starts_with("zh") => return true
+          Some(l) if l != "" => return false
+          _ => ()
+        }
         _ => ()
       }
-      _ => ()
+      Err(_) => ()
     }
-    Err(_) => ()
   }
   station_common::ascii_lower(accept_lang).starts_with("zh")
 }

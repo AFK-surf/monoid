@@ -62,26 +62,31 @@ pub fn apply_step(view : LiveView, event : base_codec::Json, now : Double, held 
   if kind == "phase" {
     let phase = hw_s(event, "phase")
     let replace = phase == "requesting" || phase == "working"
-    let kept : Array[base_codec::Json] = []
+    let mut drop_any = false
     for step in view.steps {
-      if !lv_ended_model_step(step) && !(replace && lv_main_model_step(step)) {
-        kept.push(step)
-      }
-    }
-    view.steps = kept
-    view.phase = base_codec::json_obj([("phase", hw_at(event, "phase")), ("since", base_codec::json_num(lv_round(now)))])
-  } else if kind == "start" {
-    let mut started : Option[Double] = None
-    for s in view.steps {
-      if lv_same_id(s, id) {
-        started = hw_num(s, "startedAt")
+      if lv_ended_model_step(step) || (replace && lv_main_model_step(step)) {
+        drop_any = true
         break
       }
     }
+    if drop_any {
+      let kept : Array[base_codec::Json] = []
+      for step in view.steps {
+        if !lv_ended_model_step(step) && !(replace && lv_main_model_step(step)) {
+          kept.push(step)
+        }
+      }
+      view.steps = kept
+    }
+    view.phase = base_codec::json_obj([("phase", hw_at(event, "phase")), ("since", base_codec::json_num(lv_round(now)))])
+  } else if kind == "start" {
     let subagent = hw_is(event, "subagent", true)
+    let mut started : Option[Double] = None
     let kept : Array[base_codec::Json] = []
     for s in view.steps {
-      if !lv_same_id(s, id) && (subagent || (!lv_ended_model_step(s) && !lv_main_model_step(s))) {
+      if lv_same_id(s, id) {
+        if started is None { started = hw_num(s, "startedAt") }
+      } else if subagent || (!lv_ended_model_step(s) && !lv_main_model_step(s)) {
         kept.push(s)
       }
     }
@@ -106,19 +111,28 @@ pub fn apply_step(view : LiveView, event : base_codec::Json, now : Double, held 
     kept.push(base_codec::json_obj(fields))
     view.steps = kept
   } else if kind == "end" {
-    let out : Array[base_codec::Json] = []
-    for s in view.steps {
-      match s {
-        base_codec::Json::Obj(_) =>
-        if lv_same_id(s, id) {
-          out.push(cj_with(cj_with(s, "ended", base_codec::json_bool(true)), "held", base_codec::json_int(held)))
-        } else {
-          out.push(s)
+    let mut match_idx = -1
+    for i in 0..<view.steps.length() {
+      match view.steps[i] {
+        base_codec::Json::Obj(_) if lv_same_id(view.steps[i], id) => {
+          match_idx = i
+          break
         }
-        _ => out.push(s)
+        _ => ()
       }
     }
-    view.steps = out
+    if match_idx >= 0 {
+      let out = view.steps.copy()
+      for i in match_idx..<out.length() {
+        match out[i] {
+          base_codec::Json::Obj(_) if lv_same_id(out[i], id) => {
+            out[i] = cj_with(cj_with(out[i], "ended", base_codec::json_bool(true)), "held", base_codec::json_int(held))
+          }
+          _ => ()
+        }
+      }
+      view.steps = out
+    }
   }
 }
 

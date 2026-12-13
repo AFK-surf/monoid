@@ -191,13 +191,32 @@ export function applyStep(view: LiveView, event: unknown, now: number, held = 0)
   if (kind === "phase") {
     const phase = get(event, "phase") ?? null;
     const replace = phase === "requesting" || phase === "working";
-    view.steps = view.steps.filter((step) => !endedModelStep(step) && !(replace && isMainModelStep(step)));
+    let dropAny = false;
+    for (const step of view.steps) {
+      if (endedModelStep(step) || (replace && isMainModelStep(step))) {
+        dropAny = true;
+        break;
+      }
+    }
+    if (dropAny) {
+      view.steps = view.steps.filter((step) => !endedModelStep(step) && !(replace && isMainModelStep(step)));
+    }
     view.phase = { phase, since: Math.round(now) };
   } else if (kind === "start") {
-    const before = view.steps.find((s) => equal(get(s, "id"), id));
-    const startedAt = get(before, "startedAt");
     const subagent = get(event, "subagent") === true;
-    view.steps = view.steps.filter((step) => !equal(get(step, "id"), id) && (subagent || (!endedModelStep(step) && !isMainModelStep(step))));
+    let startedAt: unknown;
+    let foundPrev = false;
+    const kept: unknown[] = [];
+    for (const step of view.steps) {
+      if (equal(get(step, "id"), id)) {
+        if (!foundPrev) {
+          startedAt = get(step, "startedAt");
+          foundPrev = true;
+        }
+      } else if (subagent || (!endedModelStep(step) && !isMainModelStep(step))) {
+        kept.push(step);
+      }
+    }
     const input = get(event, "input");
     const step: Record<string, unknown> = { id, step: get(event, "step") ?? null, input: typeof input === "string" ? input : "", startedAt: typeof startedAt === "number" ? startedAt : Math.round(now) };
     const tool = get(event, "tool");
@@ -205,10 +224,26 @@ export function applyStep(view: LiveView, event: unknown, now: number, held = 0)
     if (subagent) step.subagent = true;
     const parent = get(event, "parent");
     if (typeof parent === "string" && parent !== "") step.parent = parent;
-    view.steps.push(step);
+    kept.push(step);
+    view.steps = kept;
   } else if (kind === "end") {
     // On new steps: the ones there are in the live topic's value as it was made (shared).
-    view.steps = view.steps.map((s) => (equal(get(s, "id"), id) && isObject(s) ? { ...s, ended: true, held } : s));
+    let matchIdx = -1;
+    for (let i = 0; i < view.steps.length; i++) {
+      const s = view.steps[i];
+      if (isObject(s) && equal(get(s, "id"), id)) {
+        matchIdx = i;
+        break;
+      }
+    }
+    if (matchIdx >= 0) {
+      const out = view.steps.slice();
+      for (let i = matchIdx; i < out.length; i++) {
+        const s = out[i];
+        if (isObject(s) && equal(get(s, "id"), id)) out[i] = { ...s, ended: true, held };
+      }
+      view.steps = out;
+    }
   }
 }
 
