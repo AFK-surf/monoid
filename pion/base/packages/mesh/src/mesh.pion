@@ -862,7 +862,7 @@ fn Mesh::dialled(
           // straight addresses unanswered, `mesh.ts` `frozenOrWoken`)
           let frozen_or_woken = frozen || self.woke.gen != opening.wake_gen
           if !connected && !frozen_or_woken {
-            self.stuck = true
+            self.mark_stuck(self.endpoint, opening.wake_gen)
           }
           if !frozen_or_woken {
             self.note_dial(place, true)
