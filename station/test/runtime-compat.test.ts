@@ -6,7 +6,7 @@ import { Admin } from "../src/api/admin.ts";
 import { runtimeCompatible, clientRuntimes } from "../src/api/runtime-compat.ts";
 import { json, type Request } from "../src/api/request.ts";
 import { RUNTIME_KINDS } from "../src/agents/runtime.ts";
-import { SHAPES } from "../../client/core-ts/src/shapes/schema.ts";
+import { SHAPES } from "../../shared/shapes/schema.ts";
 import { conform } from "../../client/core-ts/src/conform.ts";
 import { changedOf, digest } from "./reference/digest.ts";
 const viewer = { sub: "u", email: "u@x", name: "", role: "owner", workspace: "w", device: "d" };

@@ -21,7 +21,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SHAPES } from "../../../../client/core-ts/src/shapes/schema.ts";
+import { SHAPES } from "../../../../shared/shapes/schema.ts";
 import {
   SCHEMA,
   SCHEMA_VERSION,

@@ -1,5 +1,5 @@
-import { modelSpeed, type ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
-import { PROGRESS_DEFAULT, type ProgressChoice, progressOf } from "../../../client/core-ts/src/progress-prefs.ts";
+import { modelSpeed, type ModelSpeed } from "../../../shared/model-speed.ts";
+import { PROGRESS_DEFAULT, type ProgressChoice, progressOf } from "../../../shared/progress-prefs.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
 // All durable station state, in one SQLite file (the Rust station's store.rs ported: the same file, schema, SQL and rules, so
 // the Rust station and this one open each other's data). One read-write connection, used synchronously; every method is

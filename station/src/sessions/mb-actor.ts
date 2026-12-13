@@ -6,7 +6,7 @@
 // functions). What the hub reads of an actor at once (where it stands, its queue run out) is what the program last
 // told of it (`mirror`). Its time is the hub's clock: said with every line (`now`), its waits that clock's (`after`,
 // told `due`), so a test's TestClock moves them as the rest.
-import { MINUTES_LEAST } from "../../../client/core-ts/src/progress-prefs.ts";
+import { MINUTES_LEAST } from "../../../shared/progress-prefs.ts";
 import { Clock, Effect, Fiber } from "effect";
 import { log } from "../ops/log.ts";
 import { Said, stationLang } from "../ops/i18n.ts";

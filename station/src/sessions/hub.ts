@@ -51,7 +51,7 @@ import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../
 import { tr, stationLang } from "../ops/i18n.ts";
 import { type Coded, code, coded, failedCode, type NoticeCode, render } from "../ops/notice-code.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
-import * as titles from "../../../client/core-ts/src/titles.ts";
+import * as titles from "../../../shared/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
 import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, telegramSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";

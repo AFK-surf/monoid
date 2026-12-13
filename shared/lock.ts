@@ -3,7 +3,7 @@
 // connect, with what role, which stations are peers, which gateways and grant keys count, all come from here. Pure:
 // what is kept and when it is told is cloud/state.ts's.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import * as form from "../client/core-ts/src/lock-form.ts";
+import * as form from "./lock-form.ts";
 import {
   MLDSA87_ALG,
   MLDSA87_KEY_PREFIX,

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { deviceRefusal } from "../../client/core-ts/src/rig-form.ts";
+import { deviceRefusal } from "../../shared/rig-form.ts";
 import { AirPlayPairingManager } from "../src/devices/airplay/pairing.ts";
 import { AirPlayError, type AirPlayAdapter } from "../src/devices/airplay/types.ts";
 import { AndroidTvPairingManager, commitDeviceRebind } from "../src/devices/android-tv/pairing.ts";
