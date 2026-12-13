@@ -616,6 +616,8 @@ test("the evaluator reads GitHub's rules: case-blind ==, implied success() over 
 // --- the Pion builders' git credentials, and the waits and budgets cut by run time -----------------------------------
 const mainNatives = readFileSync(new URL("../.github/workflows/main-natives-linux.yml", import.meta.url), "utf8");
 const stationMain = readFileSync(new URL("../.github/workflows/pion-station-main.yml", import.meta.url), "utf8");
+const stable = readFileSync(new URL("../.github/workflows/stable.yml", import.meta.url), "utf8");
+const pionStation = readFileSync(new URL("../.github/workflows/pion-station.yml", import.meta.url), "utf8");
 const PION_TOKEN_ENV = "PION_TOKEN: ${{ secrets.PION_TOKEN }}";
 // Each step of a block running `native.ts ensure`, its own lines (a step starts at `      - `).
 const ensureSteps = (block: string) => block.split(/^(?=      - )/m).filter((s) => /node scripts\/native\.ts ensure/.test(s));
@@ -631,6 +633,9 @@ test("natives: every job that may build pion-reader, station-pion, cli or pion-h
     "main-natives-linux.yml": [mainNatives, [
       "publish", "publish-readers", "publish-mac", "publish-mac-reader", "publish-mac-station-pion",
     ]],
+    // (stable builds with the release's native.ts: the token reaches the builders once the release has this one)
+    "stable.yml": [stable, ["station-natives-linux", "station-natives-mac"]],
+    "pion-station.yml": [pionStation, ["gate-natives"]],
   };
   // What builds none of them: Rust alone, or only fetches what a natives job published.
   const others = new Set([
@@ -642,6 +647,8 @@ test("natives: every job that may build pion-reader, station-pion, cli or pion-h
     "natives-build": "hosted-build-steps", "natives-linux-readers": "hosted-reader-steps",
     "natives-win-reader": "hosted-reader-steps", "natives-win-reader-main": "hosted-reader-steps",
     "natives-harness": "hosted-reader-steps",
+    "station-natives-linux-arm64": "station-natives-linux-steps", "station-natives-win": "station-natives-linux-steps",
+    "station-natives-win-arm64": "station-natives-linux-steps",
   };
   for (const [file, [text, jobs]] of Object.entries(builders)) {
     for (const job of jobs) {
@@ -666,6 +673,7 @@ test("natives: every job that may build pion-reader, station-pion, cli or pion-h
   }
   assert.match(jobBlock(pipeline, "natives-build-linux"), /^    steps: &hosted-build-steps$/m);
   assert.match(jobBlock(pipeline, "natives-readers-linux"), /^    steps: &hosted-reader-steps$/m);
+  assert.match(jobBlock(stable, "station-natives-linux"), /^    steps: &station-natives-linux-steps$/m);
 });
 
 test("beta-station: wait-natives waits out a cold publisher: 12 minutes, its deadline 695 s, still failing fast", () => {
@@ -727,9 +735,9 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   }
   assert.match(sessions, /archive-rs:linux-x64/);
   assert.match(sessions, /echo "ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)" >> "\$GITHUB_ENV"/);
-  // The Node suites never see the git credentials the Pion builds are given.
+  // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.
   for (const m of sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/\S+\.mjs/g)) {
     const before = sessions.slice(Math.max(0, m.index! - 200), m.index!);
-    assert.match(before, /env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+bash scripts\/with-timeout\.sh "\$deadline" $/);
+    assert.match(before, /env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+bash scripts\/with-timeout\.sh "\$deadline" $/);
   }
 });

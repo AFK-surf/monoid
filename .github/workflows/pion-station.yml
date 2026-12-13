@@ -865,6 +865,7 @@ jobs:
       - name: Build missing Linux gate natives
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PARTS: ${{ matrix.parts }}
         run: |
           set -euo pipefail

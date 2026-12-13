@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   defaults, inputsByGit, inputsIn, inputsOf, key, missingWanted, pair, partNames, pathspec, PION_GIT_EXTRAHEADER_KEY,
-  pionGitAuthEnv, targetsOf, tree,
+  pionGitAuthEnv, rustEnv, targetsOf, tree,
 } from "../scripts/native.ts";
 
 // What plan's natives step (pipeline.yml) leans on: native.ts reads the checkout's keys off one git listing as git
@@ -1931,4 +1931,20 @@ test("pionGitAuthEnv: given to the Pion builders' build scripts alone, never to 
     "pion/station/scripts/build.sh",
   ]);
   assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 5, "the definition and the four Pion builders' calls");
+});
+
+test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the process has", () => {
+  const had = Object.hasOwn(process.env, "PION_TOKEN");
+  const before = process.env.PION_TOKEN;
+  try {
+    process.env.PION_TOKEN = "ghs_secret";
+    const env = rustEnv({ CARGO_TARGET_DIR: "/tmp/t" });
+    assert.equal("PION_TOKEN" in env, false);
+    assert.equal(env.CARGO_TARGET_DIR, "/tmp/t");
+    assert.equal(env.CARGO_INCREMENTAL, "0");
+    assert.equal(process.env.PION_TOKEN, "ghs_secret", "the process keeps its own");
+  } finally {
+    if (had) process.env.PION_TOKEN = before;
+    else delete process.env.PION_TOKEN;
+  }
 });

@@ -587,13 +587,14 @@ jobs:
             upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-linux-x64"
             bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
             at "host_upkeep contract built"
-            # Both suites share the executable and use separate temporary roots; neither is given the git credentials.
+            # Both suites share the executable and use separate temporary roots; neither is given the git credentials
+            # nor PION_TOKEN.
             (
-              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
                 bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
             ) & p_integration=$!
             (
-              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
                 bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/replica_heap_bounded.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep-extra] /'
             ) & p_heap=$!
             rc_up=0

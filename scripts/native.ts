@@ -1849,10 +1849,13 @@ function run(cmd: string, args: string[], options: SpawnSyncOptions = {}) {
   if (done.error) throw done.error;
   if (done.status !== 0) throw new Error(`${cmd} ${args.join(" ")}: exit ${done.status ?? done.signal}`);
 }
-function rustEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+// Cargo and every build.rs it runs get the environment without PION_TOKEN: the Pion builders' credential
+// (pionGitAuthEnv) is theirs alone, even where one `ensure` builds Rust and Pion parts side by side.
+export function rustEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const home = homedir();
+  const { PION_TOKEN: _pionToken, ...baseEnv } = process.env;
   return {
-    ...process.env,
+    ...baseEnv,
     PATH: [join(home, ".cargo/bin"), "/opt/homebrew/bin", process.env.PATH].join(delimiter),
     RUSTUP_TOOLCHAIN: TOOLCHAIN,
     CARGO_INCREMENTAL: "0",
