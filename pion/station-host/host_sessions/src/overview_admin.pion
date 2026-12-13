@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "builders_requested"
 import "host_connects"
@@ -7,7 +8,6 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
-import "station_sys"
 
 extern "C" fn host_disk_space(path : Ptr, out_free : Ptr, out_total : Ptr) -> Int
 
@@ -30,7 +30,7 @@ fn disk_space_json(data : String) -> base_codec::Json {
 }
 
 fn read_cloud_doc(w : World, data : String) -> base_codec::Json {
-  match fs_read(w, data + "/mesh/cloud.json") {
+  match host_native::station_text(w, data + "/mesh/cloud.json") {
     Ok(text) => match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
     Err(_) => base_codec::json_obj([])
   }

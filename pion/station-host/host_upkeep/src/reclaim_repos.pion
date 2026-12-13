@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "host_runtime"
@@ -338,7 +339,7 @@ fn read_json_object_strict(w : World, path : String) -> StrictJson {
   let st = stat(path)
   if st.kind == 0 { return StrictJson::Missing }
   if st.kind < 0 { return StrictJson::Bad }
-  match fs_read(w, path) {
+  match host_native::station_text(w, path) {
     Err(_) => StrictJson::Bad
     Ok(text) => match base_codec::json_parse(text) {
       Ok(Obj(fs)) => StrictJson::Valid(base_codec::json_obj(fs))

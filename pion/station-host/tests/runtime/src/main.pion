@@ -3,6 +3,7 @@ import "net"
 import "os"
 
 fn contract(w : World) -> Result[Unit,String] {
+  worker_pool_contract(w)
   let poll = net::poller_new(w)?
   let token = host_runtime::CancelToken::new()
   let early = host_runtime::subscribe(token)

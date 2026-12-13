@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "host_mesh"
@@ -87,8 +88,8 @@ pub struct Words {
 }
 
 pub fn config_lang(w : World, data : String) -> Words {
-  let lang = match read_json(w,data + "/config.json") { Ok(cfg) => station_ops::lang_of(Some(jstr(cfg,"language"))); Err(_) => station_ops::lang_of(None) }
-  let product = match read_json(w,data + "/mesh/cloud.json") { Ok(c) if jstr(c,"origin") != "" => station_ops::product_of(jstr(c,"origin")); _ => station_ops::stillfail_product() }
+  let lang = match host_native::config_snapshot(data) { Ok(cfg) => station_ops::lang_of(Some(cfg.language)); Err(_) => station_ops::lang_of(None) }
+  let product = match host_native::cloud_snapshot(data) { Ok(c) if c.origin != "" => station_ops::product_of(c.origin); _ => station_ops::stillfail_product() }
   Words::{lang:lang,product:product}
 }
 

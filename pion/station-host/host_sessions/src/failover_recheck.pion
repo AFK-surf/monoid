@@ -1,3 +1,4 @@
+import "host_native"
 // Production auth-failure recheck state machine & restricted-quota protection (`station/src/accounts/index.ts` `recheckProfile` & `:2750`).
 // Kept out of `actor.pion` / `failover.pion` / `profiles_member.pion` to keep those files from growing.
 
@@ -5,7 +6,6 @@ import "base_codec"
 import "sql_db"
 import "station_drivers"
 import "station_sessions"
-import "station_sys"
 
 struct SuspendedAuthTurn {
   key : String
@@ -123,8 +123,8 @@ fn recheck_profile_state(
 fn profile_from_config(w_opt : Option[World], data : String, id : String) -> Option[base_codec::Json] {
   match w_opt {
     Some(w) => config_profile(w, data, id)
-    None => match station_sys::read_file_strict(data + "/config.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+    None => match host_native::config_snapshot(data) {
+      Ok(raw) => match base_codec::json_parse(raw.raw) {
         Ok(cfg) => match prop(cfg, "profiles") {
           Arr(xs) => {
             for p in xs {
@@ -233,8 +233,8 @@ fn wire_failover_profile_hooks(
       // and stop (never enqueue a follow-up CheckAny whose background `ok` could overwrite the just-revoked status).
       let (_, stored_q) = status_of(db, id)
       let before_at = if borrowed { json_checked_at_ms(stored_q) } else { 0L }
-      let cloud_opt = match station_sys::read_file_strict(profiles.data + "/mesh/cloud.json") {
-        Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) => Some(c); Err(_) => None }
+      let cloud_opt = match host_native::cloud_snapshot(profiles.data) {
+        Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => Some(c); Err(_) => None }
         Err(_) => None
       }
       let _ = profiles.revoke_login(db, id, reason, true, before_at, prof_opt, cloud_opt, words, now_ms)

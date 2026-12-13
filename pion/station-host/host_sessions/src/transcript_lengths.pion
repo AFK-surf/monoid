@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "builders_core"
 import "host_mesh"
@@ -371,7 +372,7 @@ fn actor_trace_and_lengths_wait_ms(wait_ms : Int64, traces : host_mesh::Traces, 
 }
 
 fn telemetry_traces_cfg(w : World, data : String) -> Option[base_codec::Json] {
-  match base_codec::json_parse(fs_read(w, data + "/config.json").unwrap_or("")) {
+  match base_codec::json_parse(host_native::station_text(w, data + "/config.json").unwrap_or("")) {
     Ok(doc) => match base_codec::json_get(doc, "telemetry") {
       Some(t) => base_codec::json_get(t, "traces")
       None => None

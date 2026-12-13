@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "station_ops"
@@ -12,8 +13,8 @@ pub let DISK_LOW_REFUSAL : String = "disk is low; not accepting copies"
 
 // Whether this station takes copies of others (`config.json` `backup.acceptOthers`, true unless said false).
 fn accepts_others(data : String) -> Bool {
-  let j = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let j = match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
   station_replica::read_backup_config(j).accept_others

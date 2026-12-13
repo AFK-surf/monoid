@@ -729,6 +729,14 @@ if part ts; then
     step "sqlite_ffi: the table lock stays off the lookups" python3 scripts/sqlite-table-lock.py
     step "sqlite_ffi: the table lock check's own test" python3 scripts/sqlite-table-lock.py --self-test
   fi
+  if touches '^pion/station-host/|^pion/station-main/packages/station_cloud/src/state\.pion$|^scripts/check\.sh$'; then
+    case "$mode" in
+      commit) access_base=$against ;;
+      push|full) access_base=${range%%..*} ;;
+      all) access_base=$(git merge-base origin/main HEAD 2>/dev/null || true) ;;
+    esac
+    step "station-host: approved configuration reads and worker entry points" python3 pion/station-host/scripts/station_access.py --base "$access_base"
+  fi
   # Every route the members' read lane answers is in its equivalence run (host_connects/tests read_lane_routes_gen.pion).
   if touches '^pion/station-host/(host_sessions/src/|scripts/|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
     step "station-host: the read lane's routes generated anew" python3 pion/station-host/scripts/read_lane_routes.py --check
