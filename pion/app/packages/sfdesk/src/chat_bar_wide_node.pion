@@ -207,12 +207,11 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
       .moves_window(.By(fn() { ui::window_inset() }))
       |> ignore
       // Keep the title’s centered line on the page color, including its leading at the current text scale.
-      let past = fn() { if ui::glass_edge_solid() { 16.0 } else { wide_bar_past } }
-      wide_bar_scrim_node(bar, fn(_) { high() + past() }, fn(v) {
+      wide_bar_scrim_node(bar, fn(_) { high() + wide_bar_past }, fn(v) {
         let th = ui::tree_theme()
         let (_, line) = th.text_size(.Title)
         let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
-        past() + sf::dmax(0.0, (sf::wide_bar_h - title_h) / 2.0)
+        sf::title_fade_length((sf::wide_bar_h - title_h) / 2.0, wide_bar_past)
       }, ends.ground)
       // (the title's words, chat_bar_title_in into its row, where the column's words start: chat_row_side of the width
       // it is laid out at, moved across as the column is on its way (sfbase's column_laid); none before the bar's start
@@ -455,7 +454,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
 
 ///|
 /// How far the chat's top fade reaches below the bar.
-let wide_bar_past : Double = 44.0
+let wide_bar_past : Double = 16.0
 
 ///|
 /// A crumb's inset from its hover ground to its words (and the `›` after it, as far again from the title).

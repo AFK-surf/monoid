@@ -1634,7 +1634,7 @@ fn wide_bar_edge(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
   let mut found : Option[(Double, Double, Double, Double)] = Option::None
   for a in t.drawn_instances() {
     let (x, y, w, h) = (a[0], a[1], a[2], a[3])
-    if a[5] == 0.0 && a[55] > 0.0 &&
+    if a[5] == 0.0 && a[55] < 0.0 &&
     y < 40.0 &&
     w >= 300.0 &&
     h >= sf::wide_bar_h + 16.0 - 0.01 &&
@@ -1800,6 +1800,10 @@ test "大屏, 中屏: under the bar a soft scroll edge, as tall as it and 16 mor
         match wide_bar_edge(t) {
           Some((ex, ey, ew, eh)) => {
 
+            let bar_h = sf::wide_bar_h + (if sfdesk::wide.tape.get() { sf::tape_bar_over() } else { sf::window_keys_bar_over_now() })
+            if (eh - (bar_h + 16.0)).abs() >= 0.01 {
+              panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1859: \{msg}: expected edge height \{dmath::format_double_shortest(bar_h + 16.0)}, got \{dmath::format_double_shortest(eh)}")
+            }
             // (no ground of the bar's own over it: the edge is its ground)
             let grounds = collections::arr_filter(t
               .drawn_rects(), fn(r) {
@@ -1813,8 +1817,10 @@ test "大屏, 中屏: under the bar a soft scroll edge, as tall as it and 16 mor
                   (a[0] - ex).abs() < 0.5 && (a[1] - ey).abs() < 0.5 && (a[2] - ew).abs() < 0.5 && (a[3] - eh).abs() < 0.5
                 })
                 if collections::arr_iter(bands).any(fn(a) { a[5] == 5.0 || a[5] == 6.0 }) ||
-                !collections::arr_iter(bands).any(fn(a) { a[5] == 0.0 && title_band_alpha(a, y + h) >= 0.9 }) {
-                  panic("wide chat title has no opaque ground over the messages")
+                !collections::arr_iter(bands).any(fn(a) {
+                  a[5] == 0.0 && a[55] < 0.0 && title_band_alpha(a, y + h) >= 0.9 && title_band_alpha(a, ey + eh) == 0.0
+                }) {
+                  panic("wide chat title has no smooth opaque ground over the messages")
                 }
 
                 let audit = collections::arr_filter(t.audit(), fn(f) { f.contains("chat_bar_wide_node") || f.contains("find_bar_node") })
@@ -1883,7 +1889,7 @@ test "大屏侧栏底部状态带: no ground fade or capture when the status row
   if t.rect_of("Maple 离线") is Some(_) { panic("test requires the status row to be absent") }
   for a in t.drawn_instances() {
     if a[0] < 100.0 && a[1] > 200.0 && a[2] > 150.0 && a[1] + a[3] >= 319.0 &&
-    ((a[5] == 0.0 && a[53] == 14.0) || (a[5] == 5.0 && a[22] == -1.0)) {
+    ((a[5] == 0.0 && a[53] != 0.0) || (a[5] == 5.0 && a[22] == -1.0)) {
       panic("the hidden sidebar foot drew a fade or captured a backdrop")
     }
   }
@@ -1902,7 +1908,7 @@ test "大屏侧栏底部状态带: 空白处拦截点击，不穿透到下方聊
   if collections::arr_iter(instances).any(fn(a) { in_foot(a) && (a[5] == 5.0 || a[5] == 6.0) }) {
     panic("the sidebar foot sampled its backdrop")
   }
-  let scrims = collections::arr_filter(instances, fn(a) { in_foot(a) && a[5] == 0.0 && a[53] == 14.0 })
+  let scrims = collections::arr_filter(instances, fn(a) { in_foot(a) && a[5] == 0.0 && a[53] == -14.0 })
   if scrims.length() != 1 { panic("expected one 14 pt sidebar ground fade, got \{scrims.length()}") }
   let f = scrims[0]
   // Tap the blank bottom-padding strip of the foot band (strictly below both controls, inside foot scrim body where fades_ramp >= 0.2)

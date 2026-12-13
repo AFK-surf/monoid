@@ -105,7 +105,7 @@ fn sidebar_drawn_in(file_part : String) -> Array[view::Drawn] {
 test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges, tracks open<->floating clip without drawn_off drift, and clears rail badge rings" {
   let t = wide_tester([], mode="chat", window_corner=16.0, window_inset=true)
   let side_scrims = fn() {
-    collections::arr_filter(t.drawn_instances(), fn(a) { a[0] < 180.0 && a[2] > 100.0 && a[1] < 45.0 && a[3] < 200.0 && a[5] == 0.0 && a[55] > 0.0 && a[55] <= 14.0 })
+    collections::arr_filter(t.drawn_instances(), fn(a) { a[0] < 180.0 && a[2] > 100.0 && a[1] < 45.0 && a[3] < 200.0 && a[5] == 0.0 && a[55] < 0.0 && -a[55] <= 14.0 })
   }
   let drawer_glass = fn() {
     collections::arr_filter(sidebar_drawn_in("sfdesk/frame.pion"), fn(d) { d.glass is Some(_) && d.h > 400.0 })
@@ -234,7 +234,7 @@ test "a sidebar with running jobs removes its foot ground throughout the glass d
   let t = wide_tester([], mode="home-foot", window_corner=16.0, window_inset=true)
   let has_ground = fn() {
     collections::arr_iter(t.drawn_instances()).any(fn(a) {
-      a[5] == 0.0 && a[11] > 0.0 && a[53] == 14.0 && a[0] < 250.0 && a[1] > 300.0 && a[2] > 100.0
+      a[5] == 0.0 && a[11] > 0.0 && a[53] == -14.0 && a[0] < 250.0 && a[1] > 300.0 && a[2] > 100.0
     })
   }
   if !has_ground() { panic("docked status strip did not draw its fade") }

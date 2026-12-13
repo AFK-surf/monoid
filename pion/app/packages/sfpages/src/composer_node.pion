@@ -713,7 +713,7 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
       .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
       .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
       .offset(.By(fn() { (0.0, if soft { lift_backdrop_top(band) } else { backdrop_top(band) }) }), loc="src/sfpages/composer_node.pion@stillfail")
-      .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+      .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), smooth=true, loc="src/sfpages/composer_node.pion@stillfail")
       .points(.Is(false))
       |> ignore
       band.box(fn(fill) {
