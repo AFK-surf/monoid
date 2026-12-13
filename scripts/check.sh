@@ -668,6 +668,10 @@ if part ts; then
     # shellcheck disable=SC2086
     step "core words: no Chinese literal in client/core-ts/src beyond the list that only falls" node scripts/i18n-words.ts --target core $words_args
   fi
+  if touches '^shared/|^scripts/i18n-words\.ts$|^scripts/shared-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "shared words: no Chinese literal in shared beyond the list that only falls" node scripts/i18n-words.ts --target shared $words_args
+  fi
   if touches '^web/src/|^scripts/i18n-words\.ts$|^scripts/web-words\.allow$'; then
     prep root deps .
     # shellcheck disable=SC2086
