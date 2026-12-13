@@ -151,6 +151,8 @@ fn ppm_known(memo : Option[ProfilePartsMemo], ws : String) -> String {
   sb.to_string()
 }
 
+let SQL_UPSERT_PROFILE_ROW : String = "INSERT OR REPLACE INTO profile_row(address,key,rows,profiled) SELECT address,?,?,? FROM station_part_profiles WHERE address=? AND profiled_rev=?"
+
 fn kept_stations_for_profiles(
   db : sql::Sql, ws : String, lang : String, served : (String) -> Bool,
   decorate : (base_codec::Json) -> base_codec::Json, allowed : Option[(String) -> Bool],
@@ -200,6 +202,8 @@ fn kept_stations_for_profiles(
   }
   let overviews : Array[store::StationDocRow] = []
   let seen : Map[String, Bool] = Map::new()
+  let pending_digests : Array[(String, String, base_codec::Json, Array[base_codec::Json])] = []
+  let pending_inserts : Array[(String, String, String, base_codec::Json)] = []
   for r in rows {
     let address = sql::col_text(r,0)
     let rows_key = if memo.is_some() { ppm_rows_key(r[5], sql::col_opt_text(r,6)) } else { None }
@@ -246,27 +250,20 @@ fn kept_stations_for_profiles(
         match memo { Some(m) => m.parsed += 1; None => () }
         match base_codec::json_parse(text) {
           base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
-            let effective_key = match rows_key {
-              Some(k) => Some(k)
+            match rows_key {
+              Some(k) => match memo {
+                Some(m) => m.rows.set(address, (k, items))
+                None => ()
+              }
               None => match (memo, r[5]) {
                 (Some(_), base_codec::Json::Num(_, _)) if !db.is_read_only() => {
                   let digest = crypto::sha256_hex(text.to_bytes())
-                  match db.run(
-                    "UPDATE profile_row SET profiled = ? WHERE address = ? AND key = ? AND (profiled IS NULL OR profiled = '') AND EXISTS (SELECT 1 FROM station_part_profiles WHERE address = ? AND profiled_rev = ?)",
-                    params=[base_codec::json_str(digest), base_codec::json_str(address), base_codec::json_str(key), base_codec::json_str(address), r[5]],
-                  ) {
-                    sql::SqlResult::Ok(n) if n > 0 => ppm_rows_key(r[5], Some(digest))
-                    _ => None
-                  }
+                  pending_digests.push((address, digest, r[5], items))
                 }
-                _ => None
+                _ => ()
               }
             }
-            match (memo, effective_key) {
-              (Some(m), Some(k)) => m.rows.set(address, (k, items))
-              _ => ()
-            }
-            prepared.set(address,items)
+            prepared.set(address, items)
             continue
           }
           _ => ()
@@ -276,8 +273,58 @@ fn kept_stations_for_profiles(
     }
     let profs = j_arr(parse_json_or_null(sql::col_text(r,4)), "profiles")
     if profs.length() == 0 { continue }
-    let (items, _) = keep_prepared_profiles(db,address,profs,lang,key,r[5],served,decorate)
+    let items = prepare_profile_items(db.id, address, profs, lang, key, served, decorate, None)
+    if !db.is_read_only() {
+      let rows_json = base_codec::json_stringify(base_codec::json_arr(items))
+      let digest = crypto::sha256_hex(rows_json.to_bytes())
+      pending_inserts.push((address, rows_json, digest, r[5]))
+    }
     prepared.set(address, items)
+  }
+  if !db.is_read_only() && (pending_digests.length() > 0 || pending_inserts.length() > 0) {
+    let committed_digests : Array[(String, String, Array[base_codec::Json])] = []
+    let run_writes = fn(run : (String, Array[base_codec::Json]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
+      for i in 0..<pending_digests.length() {
+        let (address, digest, rev, items) = pending_digests[i]
+        match run(
+          "UPDATE profile_row SET profiled = ? WHERE address = ? AND key = ? AND (profiled IS NULL OR profiled = '') AND EXISTS (SELECT 1 FROM station_part_profiles WHERE address = ? AND profiled_rev = ?)",
+          [base_codec::json_str(digest), base_codec::json_str(address), base_codec::json_str(key), base_codec::json_str(address), rev],
+        ) {
+          sql::SqlResult::Ok(n) if n > 0 => match ppm_rows_key(rev, Some(digest)) {
+            Some(k) => committed_digests.push((address, k, items))
+            None => ()
+          }
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      for i in 0..<pending_inserts.length() {
+        let (address, rows_json, digest, rev) = pending_inserts[i]
+        match run(
+          SQL_UPSERT_PROFILE_ROW,
+          [base_codec::json_str(key), base_codec::json_str(rows_json), base_codec::json_str(digest), base_codec::json_str(address), rev],
+        ) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      sql::SqlResult::Ok(())
+    }
+    let flushed = match db.in_transaction() {
+      sql::SqlResult::Ok(true) => run_writes(fn(s, p) { db.run(s, params=p) })
+      _ => sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        run_writes(fn(s, p) { b.run(s, params=p) })
+      })
+    }
+    match (flushed, memo) {
+      (sql::SqlResult::Ok(_), Some(m)) => {
+        for i in 0..<committed_digests.length() {
+          let (address, k, items) = committed_digests[i]
+          m.rows.set(address, (k, items))
+        }
+      }
+      _ => ()
+    }
   }
   // (a station gone, or no longer read, let go of)
   match memo {
@@ -375,19 +422,24 @@ pub fn rewrite_kept_profiles_parsed(
   }
 }
 
-fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,key : String,revision : base_codec::Json,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json,previous : Option[PreparedProfiles] = None) -> (Array[base_codec::Json], sql::SqlResult[Int]) {
+fn prepare_profile_items(db_id : Int, address : String, profs : Array[base_codec::Json], lang : String, key : String, served : (String) -> Bool, decorate : (base_codec::Json) -> base_codec::Json, previous : Option[PreparedProfiles]) -> Array[base_codec::Json] {
   let items : Array[base_codec::Json] = []
   for i in 0..<profs.length() {
     let p = profs[i]
     match previous {
-      Some(old) if old.db_id == db.id && old.address == address && old.key == key && i < old.profiles.length() && physical_equal(old.profiles[i], p) => items.push(old.items[i])
+      Some(old) if old.db_id == db_id && old.address == address && old.key == key && i < old.profiles.length() && physical_equal(old.profiles[i], p) => items.push(old.items[i])
       _ => items.push(prepare_profile(address, decorate(p), lang, served))
     }
   }
+  items
+}
+
+fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,key : String,revision : base_codec::Json,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json,previous : Option[PreparedProfiles] = None) -> (Array[base_codec::Json], sql::SqlResult[Int]) {
+  let items = prepare_profile_items(db.id, address, profs, lang, key, served, decorate, previous)
   if db.is_read_only() { return (items, sql::SqlResult::Ok(0)) }
   let rows_json = base_codec::json_stringify(base_codec::json_arr(items))
   let digest = crypto::sha256_hex(rows_json.to_bytes())
-  let result = db.run("INSERT OR REPLACE INTO profile_row(address,key,rows,profiled) SELECT address,?,?,? FROM station_part_profiles WHERE address=? AND profiled_rev=?",
+  let result = db.run(SQL_UPSERT_PROFILE_ROW,
     params=[base_codec::json_str(key),base_codec::json_str(rows_json),base_codec::json_str(digest),base_codec::json_str(address),revision])
   (items, result)
 }

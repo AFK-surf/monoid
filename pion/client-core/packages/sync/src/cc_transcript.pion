@@ -620,7 +620,14 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
         k(Err(e))
       }
       StationGot::NotAnswered(why) => {
-        let e = terr("offline", why)
+        let msg = if why == "bad_station_response" {
+          i18n::tr(self.lang, "station.core.invalidReply")
+        } else if why == IDLE_TIMEOUT {
+          i18n::tr(self.lang, "core-logic.mesh.timed_out")
+        } else {
+          why
+        }
+        let e = terr("offline", msg)
         if !filter {
           self.transcript_failed(st, key, e, nothing)
         }

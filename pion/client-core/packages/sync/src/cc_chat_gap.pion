@@ -107,6 +107,9 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
     cur.after_in_flight = None
     cur.after_cancel = None
     if self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+      if self.station_read_open(st) && !self.station_down(st) {
+        self.schedule_chat_open_retry(st, th, my_slot_id)
+      }
       return
     }
     match got {
@@ -177,6 +180,10 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
       Some(cur) => {
         cur.after_in_flight = None
         cur.after_cancel = None
+        cur.pending_after = true
+        if !self.station_down(st) && self.station_read_open(st) {
+          self.schedule_chat_open_retry(st, th, my_slot_id)
+        }
       }
       None => ()
     }
@@ -188,7 +195,14 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
   }))
   if !sent {
     match slot.after_in_flight {
-      Some((_, rg)) if rg == my_req => slot.after_in_flight = None
+      Some((_, rg)) if rg == my_req => {
+        slot.after_in_flight = None
+        slot.after_cancel = None
+        slot.pending_after = true
+        if !self.station_down(st) && self.station_read_open(st) {
+          self.schedule_chat_open_retry(st, th, my_slot_id)
+        }
+      }
       _ => ()
     }
   }

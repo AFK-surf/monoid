@@ -1450,6 +1450,11 @@ fn ClientCore::schedule_chat_open_range(
       Some(cur) => {
         cur.range_in_flight = None
         cur.range_cancel = None
+        if self.station_down(st) {
+          self.refresh_open_chat_subs(st, th)
+        } else if self.station_read_open(st) {
+          self.schedule_chat_open_retry(st, th, my_slot_id)
+        }
       }
       None => ()
     }
@@ -1461,7 +1466,13 @@ fn ClientCore::schedule_chat_open_range(
   }))
   if !sent {
     match slot.range_in_flight {
-      Some((_, _, rg)) if rg == my_req => slot.range_in_flight = None
+      Some((_, _, rg)) if rg == my_req => {
+        slot.range_in_flight = None
+        slot.range_cancel = None
+        if !self.station_down(st) && self.station_read_open(st) {
+          self.schedule_chat_open_retry(st, th, my_slot_id)
+        }
+      }
       _ => ()
     }
   }
