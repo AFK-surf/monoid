@@ -322,7 +322,7 @@ sim("daily traffic follows live scope order through a drop during counting, redi
   assert.deepEqual(mesh.today("missing"), [0, 0]);
   assert.equal(order.length, 0);
   assert.deepEqual(mesh.today(peer), [111, 222]);
-  assert.deepEqual(order, ["first", "dropped", "bare"], "final count only, skipped by the live iterator");
+  assert.deepEqual(order, ["first", "dropped", "bare"], "counted once as it dropped, then skipped");
 
   const again = await run(mesh.link(other, grants));
   assert.notEqual(again, second);
@@ -340,4 +340,41 @@ sim("daily traffic follows live scope order through a drop during counting, redi
   order.length = 0;
   mesh.today(other);
   assert.deepEqual(order, ["first", "bare"]);
+});
+
+sim("a count reads the station's links as they stood: one dropped, redialled or added by a callback waits for the next", async ({ mesh, addr, station, host, run, runner }) => {
+  const peer = station.id();
+  const other = `nested/scope/${peer}`;
+  const added = `added/${peer}`;
+  const first = await run(mesh.link(addr, grants));
+  const second = await run(mesh.link(other, grants));
+  const bare = await run(mesh.link(peer, grants));
+  mesh.today(addr);
+  host.advance(86_400_000);
+  const order: string[] = [];
+  let once = true;
+  first.uncounted = () => {
+    order.push("first");
+    if (once) {
+      once = false;
+      // Empty the rest of the station and fill it again, the dials begun but not ended.
+      mesh.dropLink(other);
+      mesh.dropLink(peer);
+      runner.fork(mesh.link(added, grants));
+      runner.fork(mesh.link(peer, grants));
+    }
+    return [1, 2];
+  };
+  second.uncounted = () => { order.push("dropped"); return [10, 20]; };
+  bare.uncounted = () => { order.push("bare"); return [100, 200]; };
+  assert.deepEqual(mesh.today(peer), [111, 222]);
+  assert.deepEqual(order, ["first", "dropped", "bare"], "each gone link counted once as it went, none read after");
+  const fresh = await run(mesh.link(added, grants));
+  const again = await run(mesh.link(peer, grants));
+  assert.notEqual(again, bare);
+  fresh.uncounted = () => { order.push("added"); return [0, 0]; };
+  again.uncounted = () => { order.push("again"); return [0, 0]; };
+  order.length = 0;
+  mesh.today(peer);
+  assert.deepEqual(order, ["first", "added", "again"], "the next count reads them in their new order");
 });

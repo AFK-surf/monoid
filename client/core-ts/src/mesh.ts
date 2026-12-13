@@ -328,6 +328,8 @@ export function endpointId(address: string): string {
   return at >= 0 ? address.slice(at + 1) : address;
 }
 
+const NO_ADDRS: readonly string[] = [];
+
 /// The ways to a station as last measured.
 export type Measured = { measuring: boolean; relays: [string, number | null][]; moved: string | null };
 
@@ -1277,7 +1279,8 @@ export class Mesh {
   /// put on.
   #relayToken: RelayToken | null = null;
   readonly #links = new Map<string, Opening>();
-  readonly #byStation = new Map<string, { addresses: Set<string>; readers: number }>();
+  /// Each station's addresses in `#links`, in the order they were set: one alone as itself, a Set only while it has more.
+  readonly #byStation = new Map<string, string | Set<string>>();
   readonly #reclaim = new Map<string, ReclaimState>();
   readonly #released = new WeakSet<Link>();
   readonly #dialEpoch = new WeakMap<Link, Deferred.Deferred<void>>();
@@ -1563,41 +1566,37 @@ export class Mesh {
   }
 
   #setOpening(addr: string, opening: Opening): void {
+    const size = this.#links.size;
     this.#links.set(addr, opening);
+    if (this.#links.size === size) return;
     const id = endpointId(addr);
-    const group = this.#byStation.get(id);
-    if (group) group.addresses.add(addr);
-    else this.#byStation.set(id, { addresses: new Set([addr]), readers: 0 });
+    const at = this.#byStation.get(id);
+    if (at === undefined) this.#byStation.set(id, addr);
+    else if (typeof at === "string") this.#byStation.set(id, new Set([at, addr]));
+    else at.add(addr);
   }
 
   #removeOpening(addr: string): void {
     if (!this.#links.delete(addr)) return;
     const id = endpointId(addr);
-    const group = this.#byStation.get(id)!;
-    group.addresses.delete(addr);
-    if (!group.readers && !group.addresses.size) this.#byStation.delete(id);
+    const at = this.#byStation.get(id);
+    if (typeof at === "string") this.#byStation.delete(id);
+    else if (at !== undefined) {
+      at.delete(addr);
+      if (at.size === 1) this.#byStation.set(id, at.values().next().value!);
+    }
   }
 
   #clearOpenings(): void {
     this.#links.clear();
-    for (const [id, group] of this.#byStation) {
-      if (group.readers) group.addresses.clear();
-      else this.#byStation.delete(id);
-    }
+    this.#byStation.clear();
   }
 
-  // Like iterating #links, a synchronous callback may change later entries or even
-  // empty and refill this station. Keep its live iterator attached until the last reader leaves.
-  *#stationLinks(id: string): Generator<[string, Opening]> {
-    const group = this.#byStation.get(id);
-    if (!group) return;
-    group.readers++;
-    try {
-      for (const addr of group.addresses) yield [addr, this.#links.get(addr)!];
-    } finally {
-      group.readers--;
-      if (!group.readers && !group.addresses.size) this.#byStation.delete(id);
-    }
+  /// The station's addresses as they stand, a copy where it has several: a synchronous callback may change its links
+  /// while a caller walks them, so each caller reads every opening from `#links` as it reaches it and skips one gone.
+  #stationAddrs(id: string): readonly string[] {
+    const at = this.#byStation.get(id);
+    return at === undefined ? NO_ADDRS : typeof at === "string" ? [at] : [...at];
   }
 
   #openLinks(): [string, Link][] {
@@ -1635,7 +1634,10 @@ export class Mesh {
     if (ways !== undefined) for (const w of ways) snapped.add(w.link);
     if (includeSiblings) {
       const id = endpointId(addr);
-      for (const [, o] of this.#stationLinks(id)) if (o.result && "ok" in o.result) snapped.add(o.result.ok);
+      for (const a of this.#stationAddrs(id)) {
+        const o = this.#links.get(a);
+        if (o?.result && "ok" in o.result) snapped.add(o.result.ok);
+      }
     }
     for (const l of snapped) l.beginSnap();
     try {
@@ -1677,7 +1679,10 @@ export class Mesh {
   /// What the station's links carried on this device today, both ways (in every workspace it is reached in).
   today(addr: string): [number, number] {
     const id = endpointId(addr);
-    for (const [a, o] of this.#stationLinks(id)) if (o.result && "ok" in o.result) this.#count(a, o.result.ok);
+    for (const a of this.#stationAddrs(id)) {
+      const o = this.#links.get(a);
+      if (o?.result && "ok" in o.result) this.#count(a, o.result.ok);
+    }
     const d = this.#days[id];
     return d && d.day === this.#localDay() ? [d.rx, d.tx] : [0, 0];
   }
@@ -2631,7 +2636,9 @@ export class Mesh {
     const check = this.#env.idle;
     if (typeof check !== "function") return false;
     let any = false;
-    for (const [a, o] of this.#stationLinks(id)) {
+    for (const a of this.#stationAddrs(id)) {
+      const o = this.#links.get(a);
+      if (o === undefined) continue;
       if (o.result === null) return false;
       if ("ok" in o.result && o.result.ok.usable()) {
         any = true;
@@ -2683,7 +2690,7 @@ export class Mesh {
   }
 
   #hasStationLinks(id: string): boolean {
-    return (this.#byStation.get(id)?.addresses.size ?? 0) > 0;
+    return this.#byStation.has(id);
   }
 
   #activeStationIds(): Set<string> {
@@ -2703,7 +2710,9 @@ export class Mesh {
   /// it has an empty `off` list (nothing turned off: official relays, custom relays, `direct`, `lan`, `tailnet`, `ours`).
   #stationEligibleForHot(id: string): boolean {
     let hasOpen = false;
-    for (const [a, o] of this.#stationLinks(id)) {
+    for (const a of this.#stationAddrs(id)) {
+      const o = this.#links.get(a);
+      if (o === undefined) continue;
       if ((this.#off.get(a)?.length ?? 0) > 0 || !this.#mainOn(a)) return false;
       if (o.result === null) return false;
       if ("ok" in o.result && o.result.ok.usable()) {
@@ -2728,7 +2737,9 @@ export class Mesh {
     };
     for (const r of this.relays) add(r);
     for (const e of this.entries) add(e);
-    for (const [a, o] of this.#stationLinks(id)) {
+    for (const a of this.#stationAddrs(id)) {
+      const o = this.#links.get(a);
+      if (o === undefined) continue;
       for (const r of this.#theirs.get(a) ?? []) add(r);
       if (o.result && "ok" in o.result && o.result.ok.pinned === null && o.result.ok.usable()) {
         for (const p of o.result.ok.conn.paths()) if (p.relay !== null) add(p.relay);
@@ -3052,7 +3063,9 @@ export class Mesh {
     const now = this.now();
     if (now - (this.#relaxedAt.get(id) ?? -Infinity) < HOT_SETTLE_MS) return;
     const mainLinks: [string, Link][] = [];
-    for (const [a, o] of this.#stationLinks(id)) {
+    for (const a of this.#stationAddrs(id)) {
+      const o = this.#links.get(a);
+      if (o === undefined) continue;
       if (o.result === null || (this.#off.get(a)?.length ?? 0) > 0 || !this.#mainOn(a)) return;
       if (!("ok" in o.result) || !o.result.ok.usable()) continue;
       const l = o.result.ok;
@@ -4259,7 +4272,10 @@ export class Mesh {
   #besideOf(addr: string): string {
     const id = endpointId(addr);
     const out: string[] = [];
-    for (const [a, o] of this.#stationLinks(id)) if (a !== addr && o.result && "ok" in o.result && o.result.ok.closed() === null) out.push(`${a.slice(0, a.length - id.length - 1)}: ${o.result.ok.paths()}`);
+    for (const a of this.#stationAddrs(id)) {
+      const o = this.#links.get(a);
+      if (a !== addr && o?.result && "ok" in o.result && o.result.ok.closed() === null) out.push(`${a.slice(0, a.length - id.length - 1)}: ${o.result.ok.paths()}`);
+    }
     return out.join(" | ");
   }
 

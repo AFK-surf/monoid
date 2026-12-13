@@ -221,7 +221,7 @@ pub fn Mesh::refresh_idle(self : Mesh, address : Option[String] = None) -> Unit 
     return
   }
   let keys = match address {
-    Some(a) => self.link_keys(self.by_address, a)
+    Some(a) => self.address_keys(a)
     None => self.links.keys()
   }
   for i in 0..<keys.length() {
@@ -263,7 +263,7 @@ fn Mesh::logical_relay(self : Mesh, url : String) -> String {
 }
 
 fn Mesh::has_station_links(self : Mesh, id : String) -> Bool {
-  self.by_peer.groups.contains(id)
+  self.by_peer.contains(id)
 }
 
 fn Mesh::active_station_ids(self : Mesh) -> Array[String] {
