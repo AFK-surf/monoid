@@ -3,7 +3,7 @@ import "base_codec"
 import "sql"
 
 fn part_fields(cold : Bool) -> Array[String] {
-  if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin"] }
+  if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts"] }
 }
 
 fn part_of(column : String, j : String) -> String {
@@ -83,6 +83,40 @@ fn part_of(column : String, j : String) -> String {
     "CASE WHEN json_type(" + j + ", '$.mesh.origin') = 'text' AND coalesce(" + j + " ->> '$.mesh.state', '') <> 'removed'\n" +
     "    THEN " + j + " -> '$.mesh.origin'\n" +
     "    END"
+    "alerts" =>
+    "CASE WHEN json_type(" + j + ") = 'object'\n" +
+    "    THEN json_object(\n" +
+    "      'connects', CASE WHEN json_type(" + j + ", '$.connects') = 'array'\n" +
+    "        THEN json((SELECT json_group_array(json_object(\n" +
+    "            'id', c.value -> '$.id',\n" +
+    "            'name', c.value -> '$.name',\n" +
+    "            'kind', c.value -> '$.kind',\n" +
+    "            'state', c.value -> '$.connection.state',\n" +
+    "            'error', CASE json_type(c.value, '$.connection.error') WHEN 'text' THEN c.value -> '$.connection.error' ELSE c.value -> '$.connection.lastError' END)\n" +
+    "          ORDER BY c.key)\n" +
+    "          FROM json_each(" + j + ", '$.connects') AS c\n" +
+    "          WHERE c.type = 'object'\n" +
+    "            AND json_type(c.value, '$.enabled') = 'true'\n" +
+    "            AND json_type(c.value, '$.connection') = 'object'\n" +
+    "            AND ((c.value ->> '$.connection.state') = 'error'\n" +
+    "              OR ((c.value ->> '$.connection.state') = 'reconnecting' AND json_type(c.value, '$.connection.lastError') = 'text'))))\n" +
+    "        ELSE json_array() END,\n" +
+    "      'profiles', CASE WHEN json_type(" + j + ", '$.profiles') = 'array'\n" +
+    "        THEN json((SELECT json_group_array(json_object(\n" +
+    "            'id', p.value -> '$.id',\n" +
+    "            'name', p.value -> '$.name',\n" +
+    "            'runtime', p.value -> '$.runtime',\n" +
+    "            'state', p.value -> '$.check.state',\n" +
+    "            'at', p.value -> '$.check.at',\n" +
+    "            'reauthAt', CASE WHEN json_type(p.value, '$.check.reauthAt') IN ('integer', 'real') THEN p.value -> '$.check.reauthAt' ELSE p.value -> '$.reauthAt' END)\n" +
+    "          ORDER BY p.key)\n" +
+    "          FROM json_each(" + j + ", '$.profiles') AS p\n" +
+    "          WHERE p.type = 'object'\n" +
+    "            AND ((p.value ->> '$.check.state') = 'login'\n" +
+    "              OR json_type(p.value, '$.check.reauthAt') IN ('integer', 'real')\n" +
+    "              OR json_type(p.value, '$.reauthAt') IN ('integer', 'real'))))\n" +
+    "        ELSE json_array() END)\n" +
+    "    ELSE json_object('connects', json_array(), 'profiles', json_array()) END"
     _ => "NULL"
   }
 }

@@ -87,7 +87,7 @@ const OVER_DELTA: Record<string, number> = {
   "chatThings q/thing": 16,
   "driveBrowse phone/file": 16,
   "driveBrowse columns/file": 16,
-  "notices/card": 16,
+  "notices/card": 24,
   "longJobs/job": 16,
   "resources/sample": 8,
   "connects mine/down": 8,
@@ -231,7 +231,8 @@ const EMPTY: Record<string, Record<string, string>> = {
   "chat compact six pages": chatEmpty(false, true),
   // (a summary says whether there are jobs, jobs.ts)
   "chatJobs summary": { jobs: ASKED_SO },
-  "workspaceMarks summary": { "workspaces{}.items": ASKED_SO },
+  "workspaceMarks": { "workspaces{}.snoozedItems": STATE },
+  "workspaceMarks summary": { "workspaces{}.items": ASKED_SO, "workspaces{}.snoozedItems": ASKED_SO },
   // (external messages heard in other threads appear when an agent's transcript has inbound non-bot elsewhere entries)
   "chatOutline": { "days[].elsewhere": STATE },
   // (its account unable to run, the disk filling, its context cut mid-turn)

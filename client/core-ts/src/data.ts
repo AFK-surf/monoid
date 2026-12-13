@@ -2567,6 +2567,10 @@ export class Data {
     if (table === "boardDrafts") return [this.#ofWorkspace(key) ?? null, [key, "boardDrafts"]];
     // How its person's agents are asked for progress, as the device carries it (views/progress.ts): in the workspace's, by its id.
     if (table === "progressPrefs") return [this.#ofWorkspace(key) ?? null, [key, "progressPrefs"]];
+    // Per-person inbox triage state (dismissed + snoozed), carried across stations (views/inbox-state.ts).
+    if (table === "inboxState") return [this.#ofWorkspace(key) ?? null, [key, "inboxState"]];
+    // Persistent recent notices ring buffer (50 items per workspace, notices.ts).
+    if (table === "noticesHistory") return [this.#ofWorkspace(key) ?? null, [key, "noticesHistory"]];
     // Its person's Git commit identity (user.name / user.email) as the device carries it across their stations (views/git-identity.ts): in the workspace's, by its id.
     if (table === "gitIdentityPrefs") return [this.#ofWorkspace(key) ?? null, [key, "gitIdentityPrefs"]];
     // Workspace-wide settings as its stations keep them (views/workspace-settings.ts): in the workspace's, by its id.
@@ -3893,6 +3897,13 @@ export class Data {
   overviewOrigin(station: string): unknown {
     this.#readQuery({ topic: "$overview-origin", station });
     return this.of(station)?.overviewOrigin(station);
+  }
+
+  /// Lightweight summary of station-level connect/profile alerts (`station_part.alerts`), read by `workspaceMarks`
+  /// without touching `station_part_profiles` or full overviews.
+  overviewAlerts(station: string): unknown {
+    this.#readQuery({ topic: "$overview-alerts", station });
+    return this.of(station)?.overviewAlerts(station);
   }
 
   /// What a chat's page reads of a station's overview (account.ts overviewChat, schema.ts OVERVIEW_CHAT), kept beside

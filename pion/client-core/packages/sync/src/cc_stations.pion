@@ -870,6 +870,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.pause_station_contacts()
   self.chat_move_reads.clear()
   self.flush_profile_pace_writes()
+  self.flush_notices_saves()
   self.profile_pace_reads.clear()
   self.pace_slots.clear()
   self.etag_cache.clear()

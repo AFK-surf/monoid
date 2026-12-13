@@ -618,6 +618,42 @@ export const overviewOriginOf = (j: string) => `CASE WHEN json_type(${j}, '$.mes
     THEN ${j} -> '$.mesh.origin'
     END`;
 
+/// Lightweight summary of station-level system alerts (errored connects + login-expired or reauth-expiring profiles)
+/// kept in `station_part.alerts` so `workspaceMarks` never reads `station_part_profiles` or full overviews on cold open.
+export const overviewAlertsOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
+    THEN json_object(
+      'connects', CASE WHEN json_type(${j}, '$.connects') = 'array'
+        THEN json((SELECT json_group_array(json_object(
+            'id', c.value -> '$.id',
+            'name', c.value -> '$.name',
+            'kind', c.value -> '$.kind',
+            'state', c.value -> '$.connection.state',
+            'error', CASE json_type(c.value, '$.connection.error') WHEN 'text' THEN c.value -> '$.connection.error' ELSE c.value -> '$.connection.lastError' END)
+          ORDER BY c.key)
+          FROM json_each(${j}, '$.connects') AS c
+          WHERE c.type = 'object'
+            AND json_type(c.value, '$.enabled') = 'true'
+            AND json_type(c.value, '$.connection') = 'object'
+            AND ((c.value ->> '$.connection.state') = 'error'
+              OR ((c.value ->> '$.connection.state') = 'reconnecting' AND json_type(c.value, '$.connection.lastError') = 'text'))))
+        ELSE json_array() END,
+      'profiles', CASE WHEN json_type(${j}, '$.profiles') = 'array'
+        THEN json((SELECT json_group_array(json_object(
+            'id', p.value -> '$.id',
+            'name', p.value -> '$.name',
+            'runtime', p.value -> '$.runtime',
+            'state', p.value -> '$.check.state',
+            'at', p.value -> '$.check.at',
+            'reauthAt', CASE WHEN json_type(p.value, '$.check.reauthAt') IN ('integer', 'real') THEN p.value -> '$.check.reauthAt' ELSE p.value -> '$.reauthAt' END)
+          ORDER BY p.key)
+          FROM json_each(${j}, '$.profiles') AS p
+          WHERE p.type = 'object'
+            AND ((p.value ->> '$.check.state') = 'login'
+              OR json_type(p.value, '$.check.reauthAt') IN ('integer', 'real')
+              OR json_type(p.value, '$.reauthAt') IN ('integer', 'real'))))
+        ELSE json_array() END)
+    ELSE json_object('connects', json_array(), 'profiles', json_array()) END`;
+
 /// Small, frequently changing columns of an overview's part kept in `station_part`.
 export const HOT_PART_COLUMNS: [string, (j: string) => string][] = [
   ["part", overviewPartOf],
@@ -628,6 +664,7 @@ export const HOT_PART_COLUMNS: [string, (j: string) => string][] = [
   ["connects", overviewConnectsOf],
   ["settings", overviewSettingsOf],
   ["origin", overviewOriginOf],
+  ["alerts", overviewAlertsOf],
 ];
 /// Large, cold profile columns kept apart in `station_part_profiles` so high-frequency `part`/`row`/`chat` updates
 /// never rewrite 100–200 KB of unchanged profile overflow pages.
@@ -636,7 +673,7 @@ export const PROFILE_PART_COLUMNS: [string, (j: string) => string][] = [
   ["profiled", overviewProfiledOf],
 ];
 /// Each column of an overview's part (`station_part` and `station_part_profiles`) and how SQLite makes it of the overview's JSON.
-export const PART_COLUMNS: [string, (j: string) => string][] = [["part", overviewPartOf], ["row", overviewRowOf], ["chat", overviewChatOf], ["formerly", overviewFormerlyOf], ["profiles", overviewProfilesOf], ["profiled", overviewProfiledOf], ["software", overviewSoftwareOf], ["connects", overviewConnectsOf], ["settings", overviewSettingsOf], ["origin", overviewOriginOf]];
+export const PART_COLUMNS: [string, (j: string) => string][] = [["part", overviewPartOf], ["row", overviewRowOf], ["chat", overviewChatOf], ["formerly", overviewFormerlyOf], ["profiles", overviewProfilesOf], ["profiled", overviewProfiledOf], ["software", overviewSoftwareOf], ["connects", overviewConnectsOf], ["settings", overviewSettingsOf], ["origin", overviewOriginOf], ["alerts", overviewAlertsOf]];
 export const PROFILE_PART_SET = new Set(PROFILE_PART_COLUMNS.map(([c]) => c));
 export const partTableOf = (column: string): "station_part" | "station_part_profiles" => (PROFILE_PART_SET.has(column) ? "station_part_profiles" : "station_part");
 /// The revision of a column of the part (`<column>_rev`), beside it: raised by the triggers as its text changes, so that
