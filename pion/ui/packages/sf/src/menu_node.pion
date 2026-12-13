@@ -1042,7 +1042,8 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
             _ => at
           }
           m.over(.Is(true), loc="src/controls/menu_node.pion@ui").opened_by(view::Opener::ByNode(anchor_row.id())) |> ignore
-          let sub_items = fn() {
+          // (its row's submenu made once as what it reads changes, not again for each of its rows that reads it)
+          let sub_now = signals::computed_ref(fn(_) {
             match collections::arr_get(cur_items(), idx) {
               Some(Some(it)) =>
               match it.submenu {
@@ -1051,7 +1052,8 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
               }
               _ => []
             }
-          }
+          }, loc="src/controls/menu_node.pion@ui")
+          let sub_items = fn() { sub_now.get() }
           let host_id = match panel.v {
             Some(pv) if pv.alive() => Some(pv.id())
             _ => Option::None
@@ -1121,13 +1123,14 @@ fn menu_mark_leads(item : MenuItem, extra : MenuExtra, check_end? : Bool) -> Boo
 }
 
 ///|
-/// Leading consecutive plain `quick` actions rendered as a horizontal tile bar (requires at least 2 so a single
+/// Leading consecutive plain `quick` actions (none with a mark: a tile draws an icon alone) rendered as a horizontal
+/// tile bar (requires at least 2 so a single
 /// item such as an offline chat's Archive stays a normal menu row).
 pub fn menu_quick_count(items : Array[Option[MenuItem]]) -> Int {
   let mut n = 0
   for x in items {
     match x {
-      Some(it) if it.quick && !it.heading && !it.further && it.submenu is None && it.chosen is None && !it.checkbox => n += 1
+      Some(it) if it.quick && it.mark is Option::None && !it.heading && !it.further && it.submenu is None && it.chosen is None && !it.checkbox => n += 1
       _ => break
     }
   }

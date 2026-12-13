@@ -28,7 +28,13 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem) -> Arr
     return [Some(sf::menu_item_of(sf::t("web-pages.stations.move.none"), fn() { }, disabled=true))]
   }
   let ws = settings::workspace_of(item.station)
-  let marks = sfbase::station_marks(src, ws)
+  // (the workspace's stations' marks by address, once for all its targets: the first of an address the one)
+  let marks : collections::OrderedMap[String, (String, String)] = collections::ordered_map_new()
+  for s in sfbase::station_marks(src, ws) {
+    if !collections::ordered_map_contains_mapkey(marks, s.address) {
+      marks.set(s.address, (s.emoji, s.icon))
+    }
+  }
   collections::arr_map(targets, fn(x) {
     let id = settings::text(Some(x), "station")
     let name = settings::text(Some(x), "name")
@@ -36,7 +42,10 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem) -> Arr
     let free = settings::text(Some(x), "free")
     let disabled = why != ""
     let at = ws + "/" + id
-    let (emoji, icon) = sfbase::station_mark_in(marks, at)
+    let (emoji, icon) = match collections::ordered_map_get_mapkey(marks, at) {
+      Some(m) => m
+      Option::None => ("", "")
+    }
     let label = if disabled {
       name + " (" + why + ")"
     } else if free != "" {
