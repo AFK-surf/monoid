@@ -77,7 +77,11 @@ test "chat overview: first full event, chat part and legacy reads agree for six 
   let expected : Map[String, String] = Map::new()
   let read = "SELECT chat IS NOT NULL, chat FROM station_part WHERE address = ?1"
   for path in ["warm", "part", "legacy"] {
-    if path == "part" { core.events.rd.kept = None }
+    if path == "part" {
+      core.events.rd.kept = None
+      // (a write to the part outside this core's writer: its kept part is asked again once, then held)
+      let _ = pcb_ok(db.run("UPDATE station_part SET chat = chat WHERE address = ?", params=[base_codec::json_str(DL_ST)]))
+    }
     if path == "legacy" { db.verified_tables.remove("station_part") }
     for kind in kinds {
       core.notices_clear_account()
@@ -89,7 +93,7 @@ test "chat overview: first full event, chat part and legacy reads agree for six 
       let end = sh.ran.length()
       let label = path + " " + kind
       pcs_must(spki_count_station_doc_reads(sh.ran, start) == (if path == "legacy" { 1 } else { 0 }), label + " full reads")
-      pcs_must(pcs_asked(sh, start, end, read) == (if path == "part" { 1 } else { 0 }), label + " part reads")
+      pcs_must(pcs_asked(sh, start, end, read) == (if path == "part" && kind == kinds[0] { 1 } else { 0 }), label + " part reads")
       for i in start..<end { pcs_must(!sh.ran[i].contains("FROM station AS st WHERE st.address = ?1 AND st.kind"), label + " no SQL projection from full document") }
       if path == "warm" {
         pcs_must(core.overview_parses == parsed && core.overview_cache.overviews_read == full, label + " no parse")

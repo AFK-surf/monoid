@@ -414,11 +414,48 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   }
   // An absent origin is a complete projection when this writer has set its revision.
   let ready_column = if column == "origin" { "origin_rev" } else { column }
+  // A kept part is held per handle under this station's overview row and part row generations (any write that may
+  // move it, by this core, an older core's triggers, a raw statement or a rollback, moves one of them); a missing
+  // part, its overview fallback or a failed read is never held, so each is asked again.
   let kept = "SELECT " + ready_column + " IS NOT NULL, " + column + extract + " FROM " + parts_table(cold) + " WHERE address = ?1"
+  let held = if !db.is_read_only() && row_cache_trusted(db) {
+    let ov_gen = station_overview_row_gen_sync(db, station)
+    let part_gen = station_part_row_gen_sync(db, station, cold)
+    let cache_key = match profile {
+      Some(id) => station + "\u{1}" + column + "\u{1}" + id
+      None => station + "\u{1}" + column
+    }
+    let stamp = ov_gen.to_string() + "\u{0}"
+    match db.row_caches.get(station_part_val_cache(cold)) {
+      Some((_, map)) =>
+      match map.get(cache_key) {
+        Some((Some(g), v)) if g == part_gen && v.starts_with(stamp) => {
+          let encoded = v.slice(stamp.length(), v.length())
+          if encoded.starts_with("1") { return sql::SqlResult::Ok((Some(encoded.slice(1, encoded.length())), true)) }
+          return sql::SqlResult::Ok((None, true))
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    Some((cache_key, part_gen, stamp))
+  } else {
+    None
+  }
   match db.all(kept, params=params) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 && sql::col_int(rows[0], 0) == 1 => {
-      if column == "origin" { return sql::SqlResult::Ok((sql::col_opt_text(rows[0], 1), true)) }
-      return sql::SqlResult::Ok((Some(sql::col_text(rows[0], 1)), true))
+      let text = if column == "origin" { sql::col_opt_text(rows[0], 1) } else { Some(sql::col_text(rows[0], 1)) }
+      match held {
+        Some((cache_key, part_gen, stamp)) => {
+          let encoded = match text {
+            Some(t) => "1" + t
+            None => "0"
+          }
+          station_part_val_put(db, cold, cache_key, (Some(part_gen), stamp + encoded))
+        }
+        None => ()
+      }
+      return sql::SqlResult::Ok((text, true))
     }
     _ => ()
   }
@@ -427,6 +464,22 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
     sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::SqlResult::Ok((Some(sql::col_text(rows[0], 0)), false))
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok((None, false))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn station_part_val_cache(cold : Bool) -> String {
+  if cold { "station_part_cold_val" } else { "station_part_hot_val" }
+}
+
+fn station_part_val_put(db : sql::Sql, cold : Bool, key : String, value : (Option[Int64], String)) -> Unit {
+  let name = station_part_val_cache(cold)
+  match db.row_caches.get(name) {
+    Some((_, map)) => row_cache_bounded_set(map, key, value)
+    None => {
+      let map : Map[String, (Option[Int64], String)] = Map::new()
+      map.set(key, value)
+      db.row_caches.set(name, (0L, map))
+    }
   }
 }
 
@@ -815,6 +868,70 @@ pub fn station_overview_row_preserved(db : sql::Sql, before_gen : Int64) -> Unit
   match db.row_caches.get("station_overview_row_gen") {
     Some((cached_gen, map)) if cached_gen == before_gen => {
       db.row_caches.set("station_overview_row_gen", (db.table_generation("station"), map))
+    }
+    _ => ()
+  }
+}
+
+fn station_part_row_gen_key(cold : Bool) -> String {
+  if cold { "station_part_profiles_row_gen" } else { "station_part_row_gen" }
+}
+
+/// Logical per-station generation of `address`'s `station_part` (or, `cold`, `station_part_profiles`) row on `db`.
+/// Preserved across `write_parts` of other stations and its writes that change no row, so N-station SSE traffic keeps
+/// each station's part reads and revisions, and fails closed (rebuilds map at `cur_gen`) on any untracked write to the
+/// table, rollback, DDL, or read-only toggle.
+pub fn station_part_row_gen_sync(db : sql::Sql, address : String, cold : Bool) -> Int64 {
+  let cur_gen = db.table_generation(parts_table(cold))
+  if db.is_read_only() {
+    return cur_gen
+  }
+  let key = station_part_row_gen_key(cold)
+  match db.row_caches.get(key) {
+    Some((cached_gen, map)) if cached_gen == cur_gen => {
+      match map.get(address) {
+        Some((Some(row_gen), _)) => return row_gen
+        _ => {
+          map.set(address, (Some(cur_gen), ""))
+          return cur_gen
+        }
+      }
+    }
+    _ => ()
+  }
+  let map : Map[String, (Option[Int64], String)] = Map::new()
+  map.set(address, (Some(cur_gen), ""))
+  db.row_caches.set(key, (cur_gen, map))
+  cur_gen
+}
+
+/// Advance the `station_part_row_gen_sync` guard after `write_parts` changed `address`'s row, invalidating only
+/// `address` while keeping every other station's generation.
+pub fn station_part_row_written(db : sql::Sql, address : String, cold : Bool, before_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  let key = station_part_row_gen_key(cold)
+  match db.row_caches.get(key) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      let cur_gen = db.table_generation(parts_table(cold))
+      map.set(address, (Some(cur_gen), ""))
+      db.row_caches.set(key, (cur_gen, map))
+    }
+    _ => ()
+  }
+}
+
+/// Advance the `station_part_row_gen_sync` guard after a `write_parts` statement that changed no row, preserving
+/// every station's generation.
+pub fn station_part_row_preserved(db : sql::Sql, cold : Bool, before_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  let key = station_part_row_gen_key(cold)
+  match db.row_caches.get(key) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      db.row_caches.set(key, (db.table_generation(parts_table(cold)), map))
     }
     _ => ()
   }
