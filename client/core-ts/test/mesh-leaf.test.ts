@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Deferred, Effect, Fiber, Queue } from "effect";
 import { CoreError } from "../src/error.ts";
-import { ATTACH_TIMEOUT_MS, LeafLinks } from "../src/station/mesh-leaf.ts";
+import { ATTACH_TIMEOUT_MS, FOLLOW_INIT_TIMEOUT_MS, LeafLinks } from "../src/station/mesh-leaf.ts";
 import type { IrohEndpoint, IrohLeafAttachment, IrohMeshDescriptor, IrohMeshScope } from "../src/iroh.ts";
 import type { Link, Reply } from "../src/mesh.ts";
 import { formatPrepareTrace, type PrepareTrace } from "../src/record.ts";
@@ -1490,15 +1490,15 @@ test("hung initial /events config yields ownership to waiting replacement link i
     await runner.run(Deferred.await(events2Entered));
 
     // A prepare arriving 500ms later waits in wait-handover while link2 is hung; once link2's initial config times out
-    // at ATTACH_TIMEOUT_MS, link2 must yield ownership to link3 without calling meshRemove or wedging the workspace.
+    // at FOLLOW_INIT_TIMEOUT_MS, link2 must yield ownership to link3 without calling meshRemove or wedging the workspace.
     await time.pass(500);
     const t1:PrepareTrace={now:()=>time.now()-started,stage:"enter",doneMs:-1};
     const p1=runner.fork(manager.prepare(`workspace/${target}`,endpoint,t1));
-    await time.pass(ATTACH_TIMEOUT_MS - 500);
+    await time.pass(FOLLOW_INIT_TIMEOUT_MS - 500);
 
-    // On unmodified code link2 never yields, so reading3 stays empty and p1 times out 500ms later with "leaf ingress timed out".
+    // Where link2 never yields, reading3 stays empty and p1 times out within its budget with "leaf ingress timed out".
     if(await runner.run(Queue.size(reading3))===0){
-      await time.pass(500);
+      await time.pass(ATTACH_TIMEOUT_MS);
       await runner.run(Fiber.join(p1));
     }
     await runner.run(Queue.take(reading3));
@@ -1720,5 +1720,85 @@ test("initial /events body timeout cancels reply stream and subsequent config pu
   } finally {
     await runner.run(Fiber.interrupt(fStalled));
     if(fRepl)await runner.run(Fiber.interrupt(fRepl));
+  }
+});
+
+test("a dial at the very moment the ingress retires crosses one or two stalled successors and attaches on the healthy one within one attach budget",async()=>{
+  // Each stalled successor holds the slot for FOLLOW_INIT_TIMEOUT_MS before yielding; that bound must leave a dial
+  // started as the old ingress goes (t=0) enough of ATTACH_TIMEOUT_MS for the healthy standby's first config and POST.
+  for(const stalledCount of [1,2]){
+    const time=new SimTime();
+    const runner=new Runner(time.clock);
+    const healthyId="26".repeat(32);
+    const stalledIds=["24".repeat(32),"25".repeat(32)].slice(0,stalledCount);
+    const healthyIssuer={binding:binding(0x26,true),address:{id:healthyId,addrs:[]}};
+    const stalledIssuers=stalledIds.map((id,i)=>({binding:binding(0x24+i,true),address:{id,addrs:[]}}));
+    const config:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,...stalledIssuers,healthyIssuer,destination]};
+    const events1=await runner.run(Queue.unbounded<Uint8Array|null>()), reading1=await runner.run(Queue.unbounded<void>());
+    const eventsH=await runner.run(Queue.unbounded<Uint8Array|null>()), readingH=await runner.run(Queue.unbounded<void>());
+    let removed=0, signedOnHealthy=0, stalledOpens=0;
+    const endpoint={
+      meshConfigure:()=>Effect.succeed(leaf),
+      meshRemove:()=>Effect.sync(()=>{removed++;}),
+      meshUseLeaf:()=>Effect.void,
+      meshDetachLeaf:()=>Effect.void,
+    } as unknown as IrohEndpoint;
+    const signReply=(iss:typeof issuer.binding,idByte:number)=>Effect.gen(function*(){
+      const attachment={scope:bytes(19),policy:bytes(0),issuer:iss,leaf:leaf.binding,target:bytes(21),id:bytes(idByte),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+      const response=yield* Queue.unbounded<Uint8Array|null>();
+      Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+      return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+    });
+    const link1={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+      if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading1,undefined);return Queue.take(events1);})},cancel:()=>{}} as unknown as Reply;
+      return yield* signReply(issuer.binding,1);
+    })} as unknown as Link;
+    // Endpoint bytes match each id (0x24 -> "24"). Stalled successors stay open but their initial GET /events never answers (a station itself stopping).
+    const stalledLinks=stalledIds.map((id)=>({answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>id},request:(h:{method:string})=>Effect.gen(function*(){
+      if(h.method==="GET"){stalledOpens++;return yield* Effect.never;}
+      return yield* Effect.fail(new CoreError("mesh","unexpected POST on stalled successor"));
+    })}) as unknown as Link);
+    const healthy={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>healthyId},request:(h:{method:string})=>Effect.gen(function*(){
+      if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(readingH,undefined);return Queue.take(eventsH);})},cancel:()=>{}} as unknown as Reply;
+      signedOnHealthy++;
+      return yield* signReply(healthyIssuer.binding,40+signedOnHealthy);
+    })} as unknown as Link;
+
+    const manager=new LeafLinks();
+    const f1=runner.fork(manager.linked(`workspace/${ingress}`,link1,endpoint));
+    const fs=stalledLinks.map((l,i)=>runner.fork(manager.linked(`workspace/${stalledIds[i]}`,l,endpoint)));
+    const fh=runner.fork(manager.linked(`workspace/${healthyId}`,healthy,endpoint));
+    try {
+      await runner.run(Queue.take(reading1));
+      Queue.offerUnsafe(events1,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+      await runner.run(Queue.take(reading1));
+      assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+
+      // t=0: the ingress retires and a dial in its lane starts at once, while the first successor takes the slot and stalls.
+      await runner.run(Fiber.interrupt(f1));
+      const started=time.now();
+      const trace:PrepareTrace={now:()=>time.now()-started,stage:"enter",doneMs:-1};
+      const p=runner.fork(manager.prepare(`workspace/${target}`,endpoint,trace));
+      await time.pass(0);
+      assert.equal(stalledOpens,1,"the first stalled successor took the slot");
+
+      // Each stalled successor yields after FOLLOW_INIT_TIMEOUT_MS; then the healthy standby opens its stream.
+      await time.pass(stalledCount*FOLLOW_INIT_TIMEOUT_MS);
+      if(await runner.run(Queue.size(readingH))>0){
+        await runner.run(Queue.take(readingH));
+        await time.pass(100);
+        Queue.offerUnsafe(eventsH,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+        await runner.run(Queue.take(readingH));
+      }
+      assert.equal(await runner.run(Fiber.join(p)),scope,`a t=0 dial behind ${stalledCount} stalled successor(s) attaches on the healthy standby (stage ${trace.stage})`);
+      assert.ok(time.now()-started<ATTACH_TIMEOUT_MS,`attached within one attach budget (${time.now()-started}ms)`);
+      assert.equal(stalledOpens,stalledCount,"every stalled successor had its turn and yielded");
+      assert.equal(signedOnHealthy,1,"the attachment was signed by the healthy standby");
+      assert.equal(removed,0,"handover across stalled successors keeps the live scope runtime");
+    } finally {
+      await runner.run(Fiber.interrupt(f1));
+      for(const f of fs)await runner.run(Fiber.interrupt(f));
+      await runner.run(Fiber.interrupt(fh));
+    }
   }
 });

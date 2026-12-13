@@ -14,7 +14,9 @@ import "shell"
 
 pub let LEAF_LIMIT : Int = 1048576
 pub let ATTACH_TIMEOUT_MS : Int = 2500
-pub let FOLLOW_INIT_TIMEOUT_MS : Int = 2500
+/// The first `GET /events` runs on an already open, authenticated link and is answered from memory, so it is bounded
+/// well below `ATTACH_TIMEOUT_MS`: a dial can wait out one or two stalled successors and still get the next one's config and POST.
+pub let FOLLOW_INIT_TIMEOUT_MS : Int = 800
 pub let MAX_FOLLOW_INIT_FAILURES : Int = 2
 /// How long a failed policy stream waits before it is opened again on the same link (`Schedule.spaced("2 seconds")`).
 pub let LEAF_RETRY_MS : Int = 2000
