@@ -112,10 +112,11 @@ fn keep_unreported_codex(owner : TurnOwner, pending : Map[String, Bool], left : 
       let (key, turn, remote) = entry
       let r = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => continue }
       if left.contains(key) || r.opening || r.profile != codex_account_profile(k) { continue }
-      if owner.stopping.get(key) == Some(turn) || owner.switching.get(key) == Some(turn) { continue }
+      if owner.switching.get(key) == Some(turn) { continue }
       match owner.clearing.get(key) { Some((t, _)) if t == turn => continue; _ => () }
+      let stopping_turn = owner.stopping.get(key) == Some(turn)
       left.set(key, true)
-      told.set(key, CODEX_LEFT_ON + account.id + "\t" + remote)
+      told.set(key, (if stopping_turn { CODEX_LEFT_PENDING } else { CODEX_LEFT_ON }) + account.id + "\t" + remote)
     }
   }
 }
