@@ -801,6 +801,7 @@ test("the sessions to read again, asked by key, are sought by key and come in th
   const asked = [];
   const told = new Proxy(sql, { get: (t, k) => (k === "all" ? (q, p) => (asked.push(q), t.all(q, p)) : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
   const ts = new SessionsThreadsStore({ sql: told }, {});
+  ts.openDetail(true);
   const st = "w/a";
   const turn = { kind: "chat", outcome: "done", startedAt: 1, endedAt: 2 };
   seedRows(sql, () => {
