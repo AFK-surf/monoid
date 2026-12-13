@@ -72,7 +72,23 @@ test("the reader makes chats' notices as the worker does", { skip: binary === nu
   const file = say(talk, "person", "s@x", "  ", 3001, { attachments: [{ name: "a.png", path: "/a.png", size: 1 }] });
   const wrong = say(talk, "station", "station", "⚠️ The model failed  \n\nwhat it said", 3002);
   const plain = say(talk, "station", "station", "just a note", 3003);
-  const entry = (n: number, kind: string, authorKind: string, author: string, text: string | null, at: number) => ({ n, kind, authorKind, author, text, at });
+  const entry = (n: number, kind: string, authorKind: string, author: string, text: string | null, at: number, noticeCode?: unknown) => ({ n, kind, authorKind, author, text, at, ...(noticeCode === undefined ? {} : { noticeCode }) });
+  // The station's ⚠️ with its code, as the store keeps one (`failed`, `restAt`, a value over a push's 280 units, a list over its 20, a nested code),
+  // and with ones a push does not take or that are over its bytes: each says what a push keeps of it, or none.
+  const wrongText = "⚠️ The model failed  \n\nwhat it said";
+  const codes: unknown[] = [
+    { key: "station.notice.failedWhy", args: { why: "x".repeat(300) }, failed: true, restAt: 12 },
+    { key: "station.notice.failedWhy", args: { why: { list: Array.from({ length: 25 }, (_, i) => `item ${i}`) } }, failed: true },
+    { key: "station.notice.cannotStartWhy", args: { why: { key: "station.failure.auth" } }, failed: true },
+    { key: "station.context.busy", failed: true },
+    { key: "station.notice.failedWhy", args: { why: "a".repeat(278) + "😀tail" } },
+    { key: "station.notice.profileLogin", args: { profile: "账".repeat(279), runtime: "运".repeat(279), station: "站".repeat(279) } },
+    { key: "station.notice.failedWhy", args: {} },
+    { key: "station.notice.failedWhy", args: { why: "x" }, failed: false },
+    { key: 3 },
+    "station.notice.failedWhy",
+    [],
+  ];
   const readers = (mb: string | null) => {
     const r = readersOf(data, mb);
     r.names.set("p@x", "Pat");
@@ -93,6 +109,7 @@ test("the reader makes chats' notices as the worker does", { skip: binary === nu
       }
       const entries = [entry(person, "message", "person", "r@x", "a word", 3000), entry(file, "message", "person", "s@x", "  ", 3001),
         entry(wrong, "message", "station", "station", "⚠️ The model failed  \n\nwhat it said", 3002), entry(plain, "message", "station", "station", "just a note", 3003)];
+      for (const noticeCode of codes) out.push(await read(r, "saidNotices", { thread: talk, entries: [...entries.slice(0, 2), entry(wrong, "message", "station", "station", wrongText, 3002, noticeCode)], since: 0, lang }, lang));
       for (const [thread, list, since] of [[talk, entries, 0], [talk, entries.slice(0, 1), 0], [talk, entries.slice(2), 0], [card, entries.slice(0, 1), 0], [talk, entries, 5000], [hidden, entries, 0], [quiet, [], 0], [9999, entries, 0]] as const)
         out.push(await read(r, "saidNotices", { thread, entries: list, since, lang }, lang));
     }
@@ -102,7 +119,7 @@ test("the reader makes chats' notices as the worker does", { skip: binary === nu
     const first = await all(program);
     assert.deepEqual(first, await all(worker));
     const said = JSON.stringify(first);
-    for (const sign of ["\"kind\":\"done\"", "\"kind\":\"block\"", "\"text\":\"a key\"", "\"kind\":\"message\"", "\"kind\":\"failed\"", "\"text\":\"The model failed\"", "\"title\":\"Done chat\"",
+    for (const sign of ["\"kind\":\"done\"", "\"kind\":\"block\"", "\"text\":\"a key\"", "\"kind\":\"message\"", "\"kind\":\"failed\"", "\"text\":\"The model failed\"", "\"title\":\"Done chat\"", "\"text\":\"The model failed\",\"noticeCode\":{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"" + "x".repeat(279) + "…\"}},\"at\"",
       "una@x", "\"to\":[\"m@x\"]", "\"to\":[\"q@x\"]", "x".repeat(400) + "\""])
       assert.ok(said.includes(sign), sign);
   } finally {

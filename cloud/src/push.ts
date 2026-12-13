@@ -11,6 +11,7 @@ import type { Env } from "./env";
 import { apnsKeys, apnsPushAny } from "./apns";
 import { fcmPushAny, serviceAccounts } from "./fcm";
 import { langOf, requestLang, type Lang } from "./i18n.ts";
+import { pushCode, type PushCode } from "./noticeCode";
 import { line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
 import { cloudLogToTelemetry, stationSender } from "./tracing";
 import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type PushFailure, type Vapid } from "./webpush";
@@ -95,6 +96,8 @@ interface Notice {
   title: string;
   by?: string;
   text: string;
+  /** The station's own words in this notice as it sent them (a code, noticeCode.ts), not yet checked: said in each device's language by `pushCode` only where a device shows the words; only used within this request, never kept. */
+  rawNoticeCode?: unknown;
   at: number;
   /** The message it is about (its number in the chat), which a notification opens the chat at; older stations give none. */
   seq?: number;
@@ -112,7 +115,7 @@ function notice(value: unknown): Notice | null {
   if (typeof n.text !== "string" || (n.title !== undefined && typeof n.title !== "string") || (n.by !== undefined && n.by !== null && typeof n.by !== "string")) return null;
   const at = typeof n.at === "number" && Number.isFinite(n.at) ? Math.floor(n.at) : clock.now();
   const seq = typeof n.seq === "number" && Number.isSafeInteger(n.seq) && n.seq >= 0 ? n.seq : undefined;
-  return { to, ...(audience ? { audience } : {}), kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, at, seq };
+  return { to, ...(audience ? { audience } : {}), kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, ...(n.noticeCode === undefined ? {} : { rawNoticeCode: n.noticeCode }), at, seq };
 }
 
 /** POST /v1/stations/notify `{ notices, workspace? }`: a station's notices, pushed to the members they name → `{ sent }`. */
@@ -149,6 +152,14 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
   for (const n of notices) {
     const base = `${targets.workspace}/${station}`;
     // In each device's language, saying what was said only where it shows that.
+    // The station's code, checked once and only if a device shows the notice's words (a code that is not valid is none: the
+    // notice goes as one without). A device with its preview off never has it read, and no other kind says one.
+    let code: { value: PushCode | null } | undefined;
+    const codeFor = (shows: Shows | null): PushCode | undefined => {
+      if ((shows && !shows.preview) || (n.kind !== "block" && n.kind !== "failed") || n.rawNoticeCode === undefined) return undefined;
+      code ??= { value: pushCode(n.rawNoticeCode) };
+      return code.value ?? undefined;
+    };
     const opensProfiles = n.kind === "billed" || (n.audience === "managers" && n.session.startsWith("profile:"));
     const payload = (lang: Lang, shows: Shows | null): Record<string, string> =>
       opensProfiles
@@ -156,7 +167,7 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
             type: "notice",
             kind: n.kind,
             title: line(n.title),
-            body: noticeBodyFor(shows, n.kind, n.text, n.by, lang),
+            body: noticeBodyFor(shows, n.kind, n.text, n.by, lang, undefined, codeFor(shows)),
             tag: `${base}/${n.session || "billed"}`,
             url: `/w/${targets.workspace}/s/${station}/profiles`,
             workspace: targets.workspace,
@@ -167,7 +178,7 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
             type: "notice",
             kind: n.kind,
             title: line(n.title),
-            body: noticeBodyFor(shows, n.kind, n.text, n.by, lang),
+            body: noticeBodyFor(shows, n.kind, n.text, n.by, lang, undefined, codeFor(shows)),
             tag: `${base}/${n.session}`,
             url: `/o/${base}/${encodeURIComponent(n.session)}${n.seq === undefined ? "" : `?message=${n.seq}`}`,
             workspace: targets.workspace,

@@ -6,6 +6,7 @@
 // sent is dropped; an older cloud (404) has no pushes.
 import { Clock, Effect, Exit, FiberSet, Scope } from "effect";
 import { stationLang, tr } from "../ops/i18n.ts";
+import { code, forPush } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import type { Readers } from "../read/pool.ts";
 import type { Notice } from "../read/notices.ts";
@@ -150,7 +151,11 @@ export class Notifier {
     if (ends === null) return n;
     const minutes = Math.ceil((ends - this.now()) / 60_000);
     if (minutes <= 0) return n;
-    return { ...n, text: tr(stationLang(), "station.notice.loginWithin", { text: n.text, minutes: String(minutes) }) };
+    const said = { text: n.text, minutes: String(minutes) };
+    // (`noticeCode` after `text`, before `at`: the order a notice is written in)
+    const { at, ...head } = n;
+    const noticeCode = forPush(code("station.notice.loginWithin", said));
+    return { ...head, text: tr(stationLang(), "station.notice.loginWithin", said), ...(noticeCode ? { noticeCode } : {}), at };
   }
 
   /// Enqueues a manager-only push notice when sessions automatically fall back to a pay-as-you-go profile.
@@ -180,6 +185,8 @@ export class Notifier {
   /// (those the station is in), each not told of it within PROFILE_LOGIN_COOLDOWN_MS (`cooldown`). How many were.
   notifyProfileLogin(info: ProfileLoginNotice, cooldown: ProfileLoginCooldown): number {
     const notices: Notice[] = [];
+    const said = { profile: info.profile, runtime: info.runtimeTitle, station: info.stationName };
+    const noticeCode = forPush(code(info.restricted ? "station.notice.profileRestricted" : "station.notice.profileLogin", said));
     for (const ws of new Set(info.workspaces)) {
       if (this.cloud.membership(ws) === null || !cooldown.take(ws, info.profileId, info.at)) continue;
       notices.push({
@@ -191,7 +198,8 @@ export class Notifier {
         seq: null,
         title: info.stationName,
         by: info.runtimeTitle,
-        text: tr(stationLang(), info.restricted ? "station.notice.profileRestricted" : "station.notice.profileLogin", { profile: info.profile, runtime: info.runtimeTitle, station: info.stationName }),
+        text: tr(stationLang(), info.restricted ? "station.notice.profileRestricted" : "station.notice.profileLogin", said),
+        ...(noticeCode ? { noticeCode } : {}),
         at: info.at,
         ws,
       });

@@ -49,6 +49,8 @@ test("FB-44: a profile's login over is pushed to the managers of each workspace 
     title: "Host A",
     by: "Claude Code",
     text: tr("zh", "station.notice.profileLogin", { profile: "Claude A", runtime: "Claude Code", station: "Host A" }),
+    // (the same words as a code, for each device to say in its language)
+    noticeCode: { key: "station.notice.profileLogin", args: { profile: "Claude A", runtime: "Claude Code", station: "Host A" } },
     at: t0,
   });
   assert.ok(posted.some((p) => p.ws === "ws-joined"));

@@ -339,6 +339,19 @@ test "ProfileLoginCooldown and plan_profile_login_notices parity with station/te
     "notice wire shape mismatch: " + base_codec::json_stringify(n0),
   )
 
+  // The same words as a code, for each device to say in its language: beside `text`, before `at`.
+  let wire0 = base_codec::json_stringify(n0)
+  debug_assert(
+    wire0.contains("\"text\":\"账号 Claude A（Claude Code · Host A）登录已失效，请重新登录\",\"noticeCode\":{\"key\":\"station.notice.profileLogin\",\"args\":{\"profile\":\"Claude A\",\"runtime\":\"Claude Code\",\"station\":\"Host A\"}},\"at\":"),
+    "profileLogin code: " + wire0,
+  )
+  let (b_restricted, _) = plan_profile_login_notices_with_rollback(cloud, mk(t0, ["ws-home"], true), words_zh, ProfileLoginCooldown::new())
+  debug_assert(b_restricted.length() == 1, "restricted notified")
+  debug_assert(
+    base_codec::json_stringify(prop(b_restricted[0].1, "noticeCode")) == "{\"key\":\"station.notice.profileRestricted\",\"args\":{\"profile\":\"Claude A\",\"runtime\":\"Claude Code\",\"station\":\"Host A\"}}",
+    "profileRestricted code: " + base_codec::json_stringify(b_restricted[0].1),
+  )
+
   // 2. Cooled down within 4 hours.
   let (b2, _) = plan_profile_login_notices_with_rollback(cloud, mk(t0 + 60000L, ["ws-home", "ws-joined"], false), words_zh, cooldown)
   debug_assert(b2.length() == 0, "cooled down within 4h")

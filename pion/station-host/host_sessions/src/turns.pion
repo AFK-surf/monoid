@@ -846,7 +846,7 @@ fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, a
     Ok(())
   })?
   match (owner, wrote.length() > 0) {
-    (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at)
+    (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at, notice=notice)
     _ => ()
   }
   Ok(())

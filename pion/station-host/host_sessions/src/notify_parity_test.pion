@@ -338,6 +338,16 @@ test "parity(notify): login card deadline suffix applies only to live local logi
   debug_assert(field(cloud_notifier_apply_login_deadline(db, mk(3L), now, words, dl), "text") == "要你登录 gh", "options card unchanged")
   debug_assert(field(cloud_notifier_apply_login_deadline(db, mk(4L), now, words, dl), "text") == "要你登录 gh", "ended login unchanged")
   debug_assert(field(cloud_notifier_apply_login_deadline(db, mk(5L), now, words, dl), "text") == "要你登录 gh（1 分钟内完成登录）", "L2 -> 1 min")
+  // The countdown is a code too (Node `timed`): beside `text`, before `at`; where the text is unchanged, none.
+  let timed = cloud_notifier_apply_login_deadline(db, mk(1L), now, words, dl)
+  debug_assert(
+    base_codec::json_stringify(prop(timed, "noticeCode")) == "{\"key\":\"station.notice.loginWithin\",\"args\":{\"text\":\"要你登录 gh\",\"minutes\":\"15\"}}",
+    "login code: " + base_codec::json_stringify(prop(timed, "noticeCode")),
+  )
+  let wire = base_codec::json_stringify(timed)
+  debug_assert(wire.contains("\"text\":\"要你登录 gh（15 分钟内完成登录）\",\"noticeCode\":{"), "noticeCode follows text: " + wire)
+  debug_assert(!base_codec::json_stringify(cloud_notifier_apply_login_deadline(db, mk(2L), now, words, dl)).contains("noticeCode"), "remote station login has no code")
+  debug_assert(!base_codec::json_stringify(cloud_notifier_apply_login_deadline(db, mk(3L), now, words, dl)).contains("noticeCode"), "options card has no code")
   db.close()
 }
 
@@ -517,7 +527,9 @@ test "parity(notify): real slack surface emits zero pushes while station chat em
   //    non-`⚠️` station notice (seq 3) is ignored.
   debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,1,'20.2','message','person','kai@example.com','看一下线上报警',?1)", [sql_db::int64_to_json(t0)]).is_ok(), "insert chat person msg")
   cloud_notify_said_entries(None, db, dir, owner, 2L, [cloud_notify_person_entry_json(1L, "kai@example.com", "看一下线上报警", t0)], t0)
-  debug_assert(turn_notice_at(db, "chat:c2", "t-warn", "⚠️ 无法启动 agent：超时", t0 + 10L, owner=Some(owner), data=dir).is_ok(), "warn notice")
+  // (its code as a turn's ⚠️ keeps it, with `failed` and `restAt`, which a push does not carry)
+  let kept = station_store::EntryNotice::coded(station_ops::notice_code("station.notice.failedWhy", args=[("why", base_codec::json_str("超时"))], failed=true, rest_at=9))
+  debug_assert(turn_notice_at(db, "chat:c2", "t-warn", "⚠️ 无法启动 agent：超时", t0 + 10L, notice=Some(kept), owner=Some(owner), data=dir).is_ok(), "warn notice")
   debug_assert(turn_notice_at(db, "chat:c2", "t-warn", "已停止当前任务", t0 + 20L, owner=Some(owner), data=dir).is_ok(), "non-warn notice")
 
   // 4) Billed fallback remains gated to `stillfail` plane (suppressed on Comma).
@@ -536,7 +548,14 @@ test "parity(notify): real slack surface emits zero pushes while station chat em
     let seq = match prop(n, "seq") { Num(v, _) => v.to_int(); _ => -1 }
     let to_first = match prop(n, "to") { Arr(xs) if xs.length() == 1 => match xs[0] { Str(s) => s; _ => "" }; _ => "" }
     if kind == "message" && field(n, "text") == "看一下线上报警" && seq == 1 && to_first == "lin@example.com" { msg_ok = true }
-    if kind == "failed" && field(n, "text") == "无法启动 agent：超时" && seq == 2 && to_first == "lin@example.com" { warn_ok = true }
+    if kind == "failed" && field(n, "text") == "无法启动 agent：超时" && seq == 2 && to_first == "lin@example.com" {
+      warn_ok = true
+      let one = base_codec::json_stringify(n)
+      debug_assert(
+        one.contains("\"text\":\"无法启动 agent：超时\",\"noticeCode\":{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"超时\"}},\"at\""),
+        "the ⚠️ goes with its trimmed code beside its text: " + one,
+      )
+    }
     if kind == "billed" { billed_found = true }
   }
   debug_assert(msg_ok, "chat person message pushed with exact recipient lin@example.com and seq=1")
@@ -554,7 +573,7 @@ test "parity(notify): real slack surface emits zero pushes while station chat em
     batches[0].0,
     batches[0].1,
     fn(path : String) -> Result[base_codec::Json, String] { failover_disk_json(None, path) },
-    fn(path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
+    fn(_c : base_codec::Json, path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
       captured.push((path, tag, base_codec::json_stringify(body)))
       Ok(())
     },
@@ -563,6 +582,7 @@ test "parity(notify): real slack surface emits zero pushes while station chat em
   debug_assert(captured.length() == 1, "captured exactly 1 Comma notify wire POST")
   debug_assert(captured[0].0 == "/v1/comma/stations/notify", "Comma wire path captured: " + captured[0].0)
   debug_assert(captured[0].1 == "comma-station-notify-v1", "Comma signing tag captured: " + captured[0].1)
+  debug_assert(!captured[0].2.contains("noticeCode"), "Comma is sent no noticeCode, as always: " + captured[0].2)
   debug_assert(captured[0].2.contains("\"notices\"") && captured[0].2.contains("看一下线上报警") && captured[0].2.contains("无法启动 agent：超时") && !captured[0].2.contains("\"workspace\""), "Comma wire payload carries exact notices without home workspace")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

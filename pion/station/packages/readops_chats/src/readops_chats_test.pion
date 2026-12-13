@@ -253,3 +253,144 @@ test "shared merge_opened_children deduplicates once per input preserving first-
   assert(base_codec::json_eq(readops_core::json_val_or_null(big_merged[0], "session"), base_codec::json_str("chat:c-0")))
   assert(base_codec::json_eq(readops_core::json_val_or_null(big_merged[999], "session"), base_codec::json_str("chat:c-999")))
 }
+
+// ── A push's code: the vectors Node `forPush` is held to (station/test/notice-for-push-golden.json) ──
+
+extern "C" fn fopen(path : Ptr, mode : Ptr) -> Ptr
+extern "C" fn fgetc(f : Ptr) -> Int
+extern "C" fn fclose(f : Ptr) -> Int
+
+fn try_read_file_libc(path : String) -> Option[String] {
+  let mode = "rb"
+  let f = fopen(path.as_cstr(), mode.as_cstr())
+  let _ = path.length()
+  let _ = mode.length()
+  if ptr_is_null(f) {
+    return None
+  }
+  let sb = StringBuilder::new()
+  while true {
+    let ch = fgetc(f)
+    if ch < 0 {
+      break
+    }
+    sb.write_byte((ch & 0xFF) as Byte)
+  }
+  let _ = fclose(f)
+  Some(sb.to_string())
+}
+
+fn read_push_golden() -> String {
+  let name = "station/test/notice-for-push-golden.json"
+  let candidates = [name, "../../" + name, "../../../" + name, "../../../../" + name, "../../../../../" + name]
+  for i in 0..<candidates.length() {
+    match try_read_file_libc(candidates[i]) {
+      Some(s) => return s
+      None => ()
+    }
+  }
+  panic("could not locate " + name)
+}
+
+fn push_of(text : String) -> Option[String] {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => match notice_for_push(j) {
+      Some(out) => Some(base_codec::json_stringify(out))
+      None => None
+    }
+    base_codec::JsonParseResult::Err(e) => panic("bad json " + e)
+  }
+}
+
+test "notice_for_push gives the bytes of every golden vector" {
+  let root = match base_codec::json_parse(read_push_golden()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid golden json: " + e)
+  }
+  let cases = match readops_core::json_val_or_null(root, "cases") {
+    base_codec::Json::Arr(items) => items
+    _ => panic("golden fixture missing cases")
+  }
+  assert(cases.length() >= 40)
+  let mut told = 0
+  let mut none = 0
+  for i in 0..<cases.length() {
+    let c = cases[i]
+    let name = readops_core::js_text(readops_core::json_val_or_null(c, "name"))
+    let input = readops_core::json_val_or_null(c, "input")
+    let got = match notice_for_push(input) {
+      Some(out) => Some(base_codec::json_stringify(out))
+      None => None
+    }
+    match (got, readops_core::json_val_or_null(c, "output")) {
+      (Some(g), base_codec::Json::Str(w)) => {
+        if g != w {
+          panic(name + ": got " + g + ", want " + w)
+        }
+        told = told + 1
+      }
+      (None, base_codec::Json::Null) => none = none + 1
+      (Some(g), _) => panic(name + ": got " + g + ", want none")
+      (None, _) => panic(name + ": got none")
+    }
+  }
+  assert(told >= 20 && none >= 20)
+}
+
+fn push_shown(text : String) -> String {
+  match push_of(text) {
+    Some(s) => s
+    None => "none"
+  }
+}
+
+test "notice_for_push gives the bytes of every golden raw JSON text, as parsed" {
+  let root = match base_codec::json_parse(read_push_golden()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid golden json: " + e)
+  }
+  let cases = match readops_core::json_val_or_null(root, "rawCases") {
+    base_codec::Json::Arr(items) => items
+    _ => panic("golden fixture missing rawCases")
+  }
+  assert(cases.length() >= 15)
+  for i in 0..<cases.length() {
+    let c = cases[i]
+    let name = readops_core::js_text(readops_core::json_val_or_null(c, "name"))
+    let raw = readops_core::js_text(readops_core::json_val_or_null(c, "raw"))
+    let got = push_shown(raw)
+    let want = match readops_core::json_val_or_null(c, "output") {
+      base_codec::Json::Str(w) => w
+      _ => "none"
+    }
+    if got != want {
+      panic(name + ": got " + got + ", want " + want)
+    }
+  }
+}
+
+test "notice_for_push takes only what a push carries, in the order a push writes it" {
+  // (a name given twice: `Json::Obj` built by hand keeps both, as a parse that kept both would give them)
+  let twice = base_codec::json_obj([
+    ("key", base_codec::json_str("station.notice.failedWhy")),
+    ("args", base_codec::json_obj([("why", base_codec::json_str("a")), ("why", base_codec::json_str("b"))])),
+  ])
+  assert(notice_for_push(twice) is None)
+  let keys = base_codec::json_obj([("key", base_codec::json_str("station.a.b")), ("key", base_codec::json_str("station.c.d"))])
+  assert(notice_for_push(keys) is None)
+  // (a member given twice by hand: failed, restAt)
+  let args_a = base_codec::json_obj([("why", base_codec::json_str("a"))])
+  let key_f = ("key", base_codec::json_str("station.notice.failedWhy"))
+  assert(notice_for_push(base_codec::json_obj([key_f, ("args", args_a), ("failed", base_codec::json_bool(true)), ("failed", base_codec::json_bool(true))])) is None)
+  assert(notice_for_push(base_codec::json_obj([key_f, ("args", args_a), ("restAt", base_codec::json_int(1)), ("restAt", base_codec::json_int(2))])) is None)
+  let want = "{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"a\"}}"
+  let got1 = push_shown("{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"a\"},\"failed\":true,\"restAt\":5}")
+  if got1 != want {
+    panic("failed and restAt: " + got1)
+  }
+  let got2 = push_shown("{\"args\":{\"why\":\"a\"},\"key\":\"station.notice.failedWhy\"}")
+  if got2 != want {
+    panic("members in another order: " + got2)
+  }
+  assert(push_shown("{\"key\":\"station.context.busy\",\"failed\":false}") == "none")
+}

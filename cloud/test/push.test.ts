@@ -4,6 +4,8 @@ import test from "node:test";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
 import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
+import { setCloud } from "../src/i18n.ts";
+import { codeWords, pushCode } from "../src/noticeCode.ts";
 import { line, noticeBody, noticeBodyFor, shown, showsOf } from "../src/noticeText.ts";
 import { encrypt, fromB64url, senderKeys, toB64url, vapidAuthorization } from "../src/webpush.ts";
 
@@ -701,6 +703,214 @@ test("a safe-mode newcomer's request to be let in reaches the workspace's owners
     assert.equal(late.notified, 0);
     assert.equal(late.cooled, undefined, "nothing told, not a wait");
     assert.deepEqual(await (await alice("POST", `/v1/workspaces/${id}/lock/requests/${"12".repeat(32)}/ready`)).json(), { sent: 0, noted: false });
+  } finally {
+    await h.close();
+  }
+});
+
+// ── a station's own words as a code (noticeCode.ts) ───────────────────────
+
+const failedWhy = (why: unknown) => ({ key: "station.notice.failedWhy", args: { why } });
+
+test("a failed notice's code is said in each device's language, its first paragraph only", () => {
+  const code = pushCode(failedWhy("upstream 500"))!;
+  assert.ok(code);
+  assert.equal(noticeBody("failed", "本轮出错：upstream 500", undefined, "zh", undefined, code), "出错 · 本轮出错：upstream 500");
+  assert.equal(noticeBody("failed", "x", undefined, "zh-TW", undefined, code), "發生錯誤 · 本輪出錯：upstream 500");
+  assert.equal(noticeBody("failed", "x", undefined, "en", undefined, code), "Failed · This turn failed: upstream 500");
+  assert.equal(noticeBody("failed", "x", undefined, "ja", undefined, code), "エラー · このターンでエラーが発生しました：upstream 500");
+  assert.equal(noticeBody("failed", "x", undefined, "ko", undefined, code), "오류 · 이번 턴에 오류가 발생했습니다: upstream 500");
+  // (the part after the first blank line, what the station quotes, is not pushed)
+  const quoted = pushCode(failedWhy("first\n\nsecond"))!;
+  assert.equal(noticeBody("failed", "x", undefined, "en", undefined, quoted), "Failed · This turn failed: first");
+  // A code is a notice's words only where it is `block` or `failed`.
+  assert.equal(noticeBody("done", "修好了", "Claude", "en", undefined, code), "Claude: 修好了");
+  assert.equal(noticeBody("billed", "OpenRouter", "Claude Code", "en", undefined, code), "Claude Code subscriptions ran out; fell back to pay-as-you-go (OpenRouter)");
+});
+
+test("codes nest, join lists as the language does, and a top-level station.context key is let in", () => {
+  const nested = pushCode({ key: "station.notice.cannotStartWhy", args: { why: { key: "station.failure.auth" } } })!;
+  assert.equal(noticeBody("failed", "x", undefined, "en", undefined, nested), "Failed · Couldn't start the agent: Account authentication failed");
+  assert.notEqual(noticeBody("failed", "x", undefined, "zh", undefined, nested), noticeBody("failed", "x", undefined, "en", undefined, nested));
+  const busy = pushCode({ key: "station.context.busy", failed: true, restAt: 12 })!;
+  assert.deepEqual(busy, { key: "station.context.busy" }, "failed and restAt are checked and not kept");
+  assert.equal(noticeBody("failed", "x", undefined, "en", undefined, busy), "Failed · A task is running; stop it and try again");
+  // (a list's words are joined with the language's own separator)
+  assert.equal(codeWords({ key: "station.notice.failedWhy", args: { why: { list: ["a", "b", "c"] } } }, "en"), "This turn failed: a, b, c");
+  assert.equal(codeWords({ key: "station.notice.failedWhy", args: { why: { list: ["a", "b", "c"] } } }, "zh"), "本轮出错：a、b、c");
+});
+
+test("the login countdown and an account's sign-out are said in the device's language", () => {
+  const login = pushCode({ key: "station.notice.loginWithin", args: { text: "需要你登录 gh", minutes: "14" } })!;
+  assert.equal(noticeBody("block", "需要你登录 gh（14 分钟内）", "Claude", "en", undefined, login), "Needs you · 需要你登录 gh (log in within 14 min)");
+  for (const key of ["station.notice.profileLogin", "station.notice.profileRestricted"]) {
+    const code = pushCode({ key, args: { profile: "work", runtime: "Claude Code", station: "willow" } })!;
+    assert.ok(code, key);
+    const en = noticeBody("failed", "x", undefined, "en", undefined, code);
+    assert.match(en, /^Failed · Account work \(Claude Code · willow\)/);
+    assert.notEqual(noticeBody("failed", "x", undefined, "zh", undefined, code), en);
+  }
+});
+
+test("a code that is not valid is the same as none, byte for byte; a refusal's key is not said", () => {
+  const long = "x".repeat(4001);
+  const deep = (n: number): unknown => (n === 0 ? { key: "station.failure.auth" } : { key: "station.notice.failedWhy", args: { why: deep(n - 1) } });
+  const bad: Record<string, unknown> = {
+    refused: { key: "station.refused.readOnly" },
+    nestedRefused: failedWhy({ key: "station.refused.readOnly" }),
+    notInTable: { key: "station.notice.noSuchThing", args: { why: "x" } },
+    notNoticeKey: { key: "station.list.separator" },
+    notAKey: { key: "cloud.notice.failed" },
+    missingArgs: { key: "station.notice.failedWhy" },
+    extraArgs: { key: "station.notice.failedWhy", args: { why: "x", more: "y" } },
+    wrongName: { key: "station.notice.failedWhy", args: { reason: "x" } },
+    emptyArgs: { key: "station.notice.failedWhy", args: {} },
+    tooDeep: deep(4),
+    longString: failedWhy(long),
+    longList: failedWhy({ list: Array.from({ length: 101 }, () => "a") }),
+    badListItem: failedWhy({ list: ["a", 1] }),
+    listExtra: failedWhy({ list: ["a"], other: "b" }),
+    extraTop: { ...failedWhy("x"), more: true },
+    extraNested: failedWhy({ key: "station.failure.auth", failed: true }),
+    failedFalse: { ...failedWhy("x"), failed: false },
+    restAtString: { ...failedWhy("x"), restAt: "3" },
+    restAtNaN: { ...failedWhy("x"), restAt: Number.NaN },
+    restAtInfinity: { ...failedWhy("x"), restAt: Number.POSITIVE_INFINITY },
+    argNaN: { key: "station.notice.loginWithin", args: { text: "a", minutes: Number.NaN } },
+    argInfinity: { key: "station.notice.loginWithin", args: { text: "a", minutes: Number.NEGATIVE_INFINITY } },
+    badValue: failedWhy(null),
+    arrayValue: failedWhy(["x"]),
+    nullCode: null,
+    arrayCode: [failedWhy("x")],
+    stringCode: "station.notice.failedWhy",
+    tooBig: failedWhy({ list: Array.from({ length: 100 }, () => "y".repeat(100)) }),
+  };
+  for (const [name, value] of Object.entries(bad)) {
+    assert.equal(pushCode(value), null, name);
+    for (const kind of ["failed", "block"]) assert.equal(noticeBodyFor(null, kind, "原文", undefined, "en", undefined, pushCode(value) ?? undefined), noticeBodyFor(null, kind, "原文", undefined, "en"), `${name} ${kind}`);
+  }
+  assert.ok(pushCode(deep(3)), "three nested codes inside the first are four deep, the most");
+  assert.ok(pushCode(failedWhy("x".repeat(4000))), "4000 units is let in");
+  assert.ok(pushCode(failedWhy({ list: Array.from({ length: 100 }, () => "a") })), "a hundred items is let in");
+  assert.equal(pushCode(undefined), null);
+  assert.equal(codeWords({ key: "station.notice.failedWhy", args: { why: "a" } }, "en"), "This turn failed: a");
+});
+
+test("a device with its preview off is told what happened, and its code is never read", () => {
+  const trap = new Proxy({}, { get: () => assert.fail("the code was read"), has: () => assert.fail("the code was read"), ownKeys: () => assert.fail("the code was read") }) as never;
+  const shows = showsOf({ kinds: { failed: true, wait: true }, preview: false });
+  assert.equal(noticeBodyFor(shows, "failed", "x", undefined, "en", undefined, trap), "Something went wrong");
+  assert.equal(noticeBodyFor(shows, "block", "x", undefined, "en", undefined, trap), "Waiting for you");
+});
+
+test("a code's values are said as plain words, in one line of at most 140, and never filled in twice", () => {
+  const plain = pushCode(failedWhy("see [the log](https://x.dev/a) and https://x.dev/b\nline two {why} {profile}"))!;
+  assert.equal(noticeBody("failed", "x", undefined, "en", undefined, plain), "Failed · This turn failed: see the log and [link] line two {why} {profile}");
+  const wide = pushCode(failedWhy("あ".repeat(300)))!;
+  const body = noticeBody("failed", "x", undefined, "en", undefined, wide);
+  assert.equal(Array.from(body).length, 140);
+  assert.ok(body.endsWith("…"));
+  // (a value holding another name's `{…}` is not filled in again)
+  const two = { key: "station.notice.loginWithin", args: { text: "{minutes}", minutes: "14" } } as const;
+  assert.equal(codeWords(two, "en"), "{minutes} (log in within 14 min)");
+});
+
+test("the product's name stands in the words of a code as in the cloud's own", () => {
+  const code = pushCode(failedWhy({ key: "station.helper.window.title" }))!;
+  assert.ok(code);
+  try {
+    setCloud("https://monoid.build");
+    assert.equal(codeWords(code, "en"), "This turn failed: Let monoid see and control this Mac");
+  } finally {
+    setCloud(undefined);
+  }
+  assert.equal(codeWords(code, "en"), "This turn failed: Let still.fail see and control this Mac");
+});
+
+test("a notice's code is said in each device's language, and one that is not valid goes as the text", async () => {
+  const vapid = await vapidKeys();
+  const services = pushServices();
+  const h = await harness({ vapid, push: services.answer });
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const [aliceUa, bobUa] = [await browser(), await browser()];
+    const [aliceEp, bobEp] = ["https://push.example/alice-zh", "https://push.example/bob-en"];
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint: aliceEp, keys: { p256dh: aliceUa.p256dh, auth: aliceUa.auth }, kinds: { failed: true, wait: true }, preview: true, lang: "zh" })).status, 204);
+    assert.equal((await register(h, bobTokens, "POST", { kind: "web", endpoint: bobEp, keys: { p256dh: bobUa.p256dh, auth: bobUa.auth }, kinds: { failed: true, wait: true }, preview: true, lang: "en" })).status, 204);
+    const both = ["alice@example.test", "bob@example.test"];
+    const failed = (session: string, extra: Record<string, unknown>) => notice(both, { kind: "failed", session, by: undefined, text: "本轮出错：upstream 500", ...extra });
+    const sent = [
+      failed("s-ok", { noticeCode: failedWhy("upstream 500") }),
+      failed("s-none", {}),
+      failed("s-refused", { noticeCode: { key: "station.refused.readOnly" } }),
+      failed("s-extra", { noticeCode: { ...failedWhy("upstream 500"), more: 1 } }),
+      failed("s-null", { noticeCode: null }),
+      failed("s-array", { noticeCode: [failedWhy("x")] }),
+      failed("s-long", { noticeCode: failedWhy("x".repeat(5000)) }),
+      notice(both, { kind: "block", session: "s-block", by: undefined, text: "需要你登录 gh（14 分钟内）", noticeCode: { key: "station.notice.loginWithin", args: { text: "需要你登录 gh", minutes: "14" } } }),
+    ];
+    assert.deepEqual(await (await notify(h, station, sent)).json(), { sent: 16 });
+    const bodyOf = async (endpoint: string, ua: Awaited<ReturnType<typeof browser>>, session: string) => {
+      for (const push of services.to(endpoint)) {
+        const payload = JSON.parse(await decrypt(push.body, ua));
+        if (payload.session === session) return payload.body as string;
+      }
+      return assert.fail(`no push of ${session}`);
+    };
+    assert.equal(await bodyOf(aliceEp, aliceUa, "s-ok"), "出错 · 本轮出错：upstream 500");
+    assert.equal(await bodyOf(bobEp, bobUa, "s-ok"), "Failed · This turn failed: upstream 500");
+    assert.equal(await bodyOf(bobEp, bobUa, "s-block"), "Needs you · 需要你登录 gh (log in within 14 min)");
+    assert.equal(await bodyOf(aliceEp, aliceUa, "s-block"), "需要你处理 · 需要你登录 gh（14 分钟内完成登录）", "the same words in Chinese");
+    for (const session of ["s-none", "s-refused", "s-extra", "s-null", "s-array", "s-long"]) {
+      assert.equal(await bodyOf(bobEp, bobUa, session), "Failed · 本轮出错：upstream 500", session);
+      assert.equal(await bodyOf(aliceEp, aliceUa, session), "出错 · 本轮出错：upstream 500", session);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("words that change with a number take their one as the clients say it: the said n, trimmed, is 1", () => {
+  const works = (n: unknown) => pushCode(failedWhy({ key: "station.profile.works", args: { n } }))!;
+  const said = (n: unknown) => codeWords(works(n), "en");
+  assert.equal(said(1), "This turn failed: Works, 1 model");
+  assert.equal(said("1"), "This turn failed: Works, 1 model");
+  assert.equal(said(" 1 "), "This turn failed: Works, 1 model");
+  assert.equal(said({ list: ["1"] }), "This turn failed: Works, 1 model", "a one-item list says 1");
+  assert.equal(said(2), "This turn failed: Works, 2 models");
+  assert.equal(said("2"), "This turn failed: Works, 2 models");
+  assert.equal(said("01"), "This turn failed: Works, 01 models", "not 1 as said");
+  assert.equal(said("1.0"), "This turn failed: Works, 1.0 models");
+  assert.equal(said({ list: ["1", "2"] }), "This turn failed: Works, 1, 2 models");
+  assert.equal(said(0), "This turn failed: Works, 0 models");
+  // (a number value is said as itself)
+  assert.equal(codeWords(pushCode({ key: "station.notice.loginWithin", args: { text: "gh", minutes: 14 } })!, "en"), "gh (log in within 14 min)");
+});
+
+test("a managers' profile notice with a code, and a device with its preview off, is said in each device's language", async () => {
+  const vapid = await vapidKeys();
+  const services = pushServices();
+  const h = await harness({ vapid, push: services.answer });
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    const [zhUa, enUa, hiddenUa] = [await browser(), await browser(), await browser()];
+    const eps = ["https://push.example/m-zh", "https://push.example/m-en", "https://push.example/m-hidden"];
+    const reg = (ep: string, ua: typeof zhUa, extra: Record<string, unknown>) => register(h, aliceTokens, "POST", { kind: "web", endpoint: ep, keys: { p256dh: ua.p256dh, auth: ua.auth }, kinds: { failed: true, wait: true }, ...extra });
+    assert.equal((await reg(eps[0]!, zhUa, { preview: true, lang: "zh" })).status, 204);
+    assert.equal((await reg(eps[1]!, enUa, { preview: true, lang: "en" })).status, 204);
+    const profile = (restricted: boolean) => ({ to: [], audience: "managers", kind: "failed", session: `profile:sh-${restricted ? 2 : 1}`, thread: 0, title: "willow", by: "Claude Code", text: "账号登录已失效", at: 1790000000001, noticeCode: { key: restricted ? "station.notice.profileRestricted" : "station.notice.profileLogin", args: { profile: "work", runtime: "Claude Code", station: "willow" } } });
+    assert.deepEqual(await (await notify(h, station, [profile(false), profile(true)])).json(), { sent: 4 });
+    const bodies = async (ep: string, ua: typeof zhUa) => (await Promise.all(services.to(ep).map(async (p) => JSON.parse(await decrypt(p.body, ua))))).map((m) => m.body as string);
+    assert.deepEqual((await bodies(eps[1]!, enUa)).sort(), ["Failed · Account work (Claude Code · willow) is restricted by the provider; verify it or remove it from sharing", "Failed · Account work (Claude Code · willow) signed out; please sign in again"]);
+    const zh = await bodies(eps[0]!, zhUa);
+    assert.equal(zh.length, 2);
+    assert.ok(zh.every((b) => b.startsWith("出错 · 账号 work")), zh.join("|"));
+    // Every device with its preview off is told what happened only, whatever the code (it is checked only where a device shows the words: push.ts `codeFor`).
+    assert.equal((await register(h, aliceTokens, "DELETE", { endpoint: eps[0] })).status, 204);
+    assert.equal((await register(h, aliceTokens, "DELETE", { endpoint: eps[1] })).status, 204);
+    assert.equal((await reg(eps[2]!, hiddenUa, { preview: false, lang: "en" })).status, 204);
+    assert.deepEqual(await (await notify(h, station, [profile(false), { ...notice(["alice@example.test"]), kind: "done", noticeCode: failedWhy("x") }])).json(), { sent: 2 });
+    assert.ok((await bodies(eps[2]!, hiddenUa)).includes("Something went wrong"), "told what happened only");
   } finally {
     await h.close();
   }

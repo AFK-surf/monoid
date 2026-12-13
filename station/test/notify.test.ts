@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { Notifier } from "../src/cloud/notify.ts";
+import { Notifier, ProfileLoginCooldown } from "../src/cloud/notify.ts";
+import { code } from "../src/ops/notice-code.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { ops } from "./reference/ops.ts";
 import { blockedAsk, openStore } from "./reference/store.ts";
@@ -244,6 +245,11 @@ test("what a login's card asks says how long is left to log in; another card's, 
     [4, "要你登录 gh"],
     [5, "要你登录 gh（1 分钟内完成登录）"],
   ]);
+  // The countdown is a code too, for each device to say in its language: beside `text`, before `at`; no other notice has one.
+  const one = posted.find((n) => n.thread === 1)!;
+  assert.deepEqual(one.noticeCode, { key: "station.notice.loginWithin", args: { text: "要你登录 gh", minutes: "15" } });
+  assert.deepEqual(Object.keys(one), ["to", "kind", "session", "thread", "seq", "title", "by", "text", "noticeCode", "at"]);
+  assert.deepEqual(posted.filter((n) => "noticeCode" in n).map((n) => n.thread).sort(), [1, 5]);
   notifier.close();
 });
 
@@ -307,5 +313,69 @@ test("billed-fallback notices cool down per workspace and runtime for 4 hours an
   });
   assert.equal("ws" in homeBatch.notices[0], false, "internal ws routing field stripped on wire");
   assert.equal(joinedBatch.notices[0].title, "willow-joined");
+  notifier.close();
+});
+
+test("a chat's ⚠️ goes with its code, trimmed for a push, beside its text; one with none goes as it did", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"));
+  const store = Store.open(join(dir, "stillfail.db"), join(dir, "archive"));
+  const reader = openStore(dir);
+  const readers: any = { read: async (op: string, a: any) => JSON.stringify(ops[op]!(reader, a)) };
+  const cloud: any = Object.assign(Object.create(Cloud.prototype), {
+    state: { origin: "http://x", station: "s", workspace: "ws", workspace_name: "ws", name: "s", peers: [], revocations: [], joined: [] },
+    lock: null,
+  });
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  const notifier = new Notifier(store, readers, cloud, null as any, { clock });
+  const posted: any[] = [];
+  notifier.post = async (n) => void posted.push(...n);
+  store.insertSession({ key: "k", connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: "t", createdAt: 1, lastActiveAt: 1, createdBy: "ada@x.com" } as any);
+  const chat = store.openThread("ember", "CHAT", "1.1", null, "ada@x.com");
+  store.joinThread(chat.id, "k", "ember");
+  const settle = () => new Promise((r) => setImmediate(r));
+  const gather = async (until: number) => {
+    for (let i = 0; i < 100 && posted.length < until; i++) {
+      await Effect.runPromise(clock.adjust("1 second"));
+      for (let j = 0; j < 5; j++) await settle();
+    }
+  };
+  // The code a chat keeps: `failed`, `restAt` and a long value; a push keeps neither member and cuts the value.
+  const why = "错".repeat(300);
+  const kept = { ...code("station.notice.failedWhy", { why }), failed: true as const, restAt: 7 };
+  store.insertMessage({ ...newMessage(chat.id, "1.2", "station", "station", "⚠️ 本轮出错：x\n\n原文"), notice: kept } as any);
+  await gather(1);
+  assert.equal(posted.length, 1);
+  const failed = posted[0];
+  assert.equal(failed.kind, "failed");
+  assert.equal(failed.text, "本轮出错：x");
+  assert.deepEqual(failed.noticeCode, { key: "station.notice.failedWhy", args: { why: "错".repeat(279) + "…" } });
+  assert.deepEqual(Object.keys(failed), ["to", "kind", "session", "thread", "seq", "title", "by", "text", "noticeCode", "at"]);
+  // A ⚠️ of no code (from before codes, or whose code was not valid): as before, no `noticeCode`, not even a null.
+  store.insertMessage(newMessage(chat.id, "1.3", "station", "station", "⚠️ 没能启动"));
+  await gather(2);
+  assert.equal(posted.length, 2);
+  assert.deepEqual(Object.keys(posted[1]), ["to", "kind", "session", "thread", "seq", "title", "by", "text", "at"]);
+  assert.equal(posted[1].text, "没能启动");
+  notifier.close();
+});
+
+test("a profile's login over is told with its code, in the order its text gives; restricted or not", () => {
+  const cloud: any = Object.assign(Object.create(Cloud.prototype), {
+    state: { origin: "http://x", station: "s", workspace: "ws", workspace_name: "ws", name: "s", peers: [], revocations: [], joined: [] },
+    lock: null,
+  });
+  const notifier = new Notifier({ subscribe: () => () => {}, sessionWs: () => null } as any, { read: async () => "[]" } as any, cloud, null as any, {});
+  const queued: any[] = [];
+  (notifier as any).queue = (n: any[]) => void queued.push(...n);
+  const info = { workspaces: ["ws"], profileId: "p1", profile: "work", runtimeTitle: "Claude Code", stationName: "willow", at: 5 };
+  assert.equal(notifier.notifyProfileLogin(info, new ProfileLoginCooldown()), 1);
+  assert.equal(notifier.notifyProfileLogin({ ...info, profileId: "p2", restricted: true }, new ProfileLoginCooldown()), 1);
+  assert.deepEqual(queued.map((n) => n.noticeCode), [
+    { key: "station.notice.profileLogin", args: { profile: "work", runtime: "Claude Code", station: "willow" } },
+    { key: "station.notice.profileRestricted", args: { profile: "work", runtime: "Claude Code", station: "willow" } },
+  ]);
+  assert.deepEqual(Object.keys(queued[0]), ["to", "audience", "kind", "session", "thread", "seq", "title", "by", "text", "noticeCode", "at", "ws"]);
   notifier.close();
 });

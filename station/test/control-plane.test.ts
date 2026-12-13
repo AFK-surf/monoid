@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { Effect, Fiber, Layer, Stream, SubscriptionRef } from "effect";
 import { enroll } from "../src/cli.ts";
 import { loadKey } from "../src/cloud/key.ts";
-import { makeControlPlane } from "../src/cloud/plane.ts";
+import { NOTIFY_MAX_BYTES, makeControlPlane, packNotifyBatches } from "../src/cloud/plane.ts";
 import { ROSTER_GRACE_MS, applyState, failureText, lapse } from "../src/cloud/presence.ts";
 import { COMMA, STILLFAIL, providerOf, telemetryOrigin } from "../src/cloud/provider.ts";
 import { Cloud } from "../src/cloud/state.ts";
@@ -109,6 +109,11 @@ test("still.fail cloud: enrollment, presence, notices, traces and releases as th
   const notified = fake.asked.find((a) => a.path === "/v1/stations/notify")!;
   assert.deepEqual(notified.verified, ["stillfail-station-notify-v1"]);
   assert.deepEqual(JSON.parse(notified.body.toString()), { notices: [{ email: "a@x", title: "t", body: "b" }] });
+  // A notice's own words as a code (`noticeCode`) go to still.fail cloud, which says them in each device's language.
+  const coded = { to: ["a@x"], kind: "failed", text: "t", noticeCode: { key: "station.notice.failedWhy", args: { why: "x" } }, at: 1 };
+  await Effect.runPromise(plane.notify([coded as any]));
+  const sent = fake.asked.filter((a) => a.path === "/v1/stations/notify");
+  assert.equal(sent.at(-1)!.body.toString(), JSON.stringify({ notices: [coded] }));
 
   await Effect.runPromise(plane.traces([{ name: "span" }]));
   const traced = fake.asked.find((a) => a.path === "/v1/telemetry/traces")!;
@@ -144,6 +149,11 @@ test("Comma: enrollment, presence with gateways, notices, no traces, releases un
   const notified = fake.asked.find((a) => a.path === "/v1/comma/stations/notify")!;
   assert.deepEqual(notified.verified, ["comma-station-notify-v1"]);
   assert.equal(notified.headers["x-ember-station"], undefined);
+  // Comma's validator is not ours to read: a notice goes to it as it always did, without a `noticeCode`, byte for byte.
+  const coded = { to: ["a@x"], kind: "failed", text: "t", noticeCode: { key: "station.notice.failedWhy", args: { why: "x" } }, at: 1 };
+  await Effect.runPromise(plane.notify([coded as any, { to: ["b@x"], kind: "done", text: "u", at: 2 } as any]));
+  const sent = fake.asked.filter((a) => a.path === "/v1/comma/stations/notify");
+  assert.equal(sent.at(-1)!.body.toString(), JSON.stringify({ notices: [{ to: ["a@x"], kind: "failed", text: "t", at: 1 }, { to: ["b@x"], kind: "done", text: "u", at: 2 }] }));
 
   const before = fake.asked.length;
   await Effect.runPromise(plane.traces([{ name: "span" }]));
@@ -347,4 +357,107 @@ test("ControlPlane.notify splits >20 recipients per notice and >50 notices per P
   const start4 = fake.asked.length;
   await Effect.runPromise(plane.notify([]));
   assert.equal(fake.asked.slice(start4).filter((a) => a.path === "/v1/stations/notify").length, 0);
+});
+
+const coded = (session: string, why: string, text = "x") => ({ to: ["a@example.com"], kind: "failed", session, thread: 1, seq: 2, title: "t", by: "", text, noticeCode: { key: "station.notice.failedWhy", args: { why } }, at: 5 });
+
+test("still.fail's notices go in posts of at most 256 KiB; a notice alone over has its code dropped; Comma's go by count", async (t) => {
+  const { fake, plane } = await enrolled(t, "stillfail");
+  // 50 notices that are 12 KiB each with their codes: 600 KiB, more than one body (but under one without the codes).
+  const fat = "x".repeat(3000);
+  const many = Array.from({ length: 50 }, (_, i) => coded(`s${i}`, "你".repeat(1000), fat));
+  assert.ok(Buffer.byteLength(JSON.stringify({ notices: many })) > NOTIFY_MAX_BYTES);
+  assert.ok(Buffer.byteLength(JSON.stringify({ notices: many.map(({ noticeCode: _, ...rest }) => rest) })) < NOTIFY_MAX_BYTES, "under 256 KiB without codes");
+  const start = fake.asked.length;
+  await Effect.runPromise(plane.notify(many));
+  const posts = fake.asked.slice(start).filter((a) => a.path === "/v1/stations/notify");
+  assert.ok(posts.length > 1, `several posts: ${posts.length}`);
+  let total = 0;
+  for (const p of posts) {
+    assert.ok(p.body.length <= NOTIFY_MAX_BYTES, String(p.body.length));
+    const body = JSON.parse(p.body.toString());
+    assert.ok(body.notices.length <= 50);
+    assert.ok(body.notices.every((n: any) => n.noticeCode !== undefined), "the codes kept where they fit");
+    total += body.notices.length;
+  }
+  assert.equal(total, 50);
+  // A notice that alone is over 256 KiB with its code is sent without it, its text as always.
+  const batches = packNotifyBatches([coded("big", "y".repeat(270_000), "text")]);
+  assert.equal(batches.length, 1);
+  assert.equal("noticeCode" in batches[0]![0]!, false);
+  assert.equal(batches[0]![0]!.text, "text");
+  assert.deepEqual(packNotifyBatches([]), []);
+  // The bytes are those of the body, a workspace's too.
+  for (const b of packNotifyBatches(many, "01J00000000000000000000001")) assert.ok(Buffer.byteLength(JSON.stringify({ notices: b, workspace: "01J00000000000000000000001" })) <= NOTIFY_MAX_BYTES);
+});
+
+test("Comma's notices go by count alone, each without its code", async (t) => {
+  const { fake, plane } = await enrolled(t, "comma");
+  const many = Array.from({ length: 50 }, (_, i) => coded(`s${i}`, "你".repeat(1000), "x".repeat(3000)));
+  const start = fake.asked.length;
+  await Effect.runPromise(plane.notify(many));
+  const posts = fake.asked.slice(start).filter((a) => a.path === "/v1/comma/stations/notify");
+  assert.equal(posts.length, 1, "by count: 50 in one post, however large");
+  const body = JSON.parse(posts[0]!.body.toString());
+  assert.equal(body.notices.length, 50);
+  assert.ok(body.notices.every((n: any) => !("noticeCode" in n)));
+});
+
+test("a station enrolled in another control plane between two posts has the rest of its notices not sent there", async (t) => {
+  const { fake, plane, state } = await enrolled(t, "stillfail");
+  const real = state.request;
+  let posts = 0;
+  state.request = async (url, init) => {
+    const r = await real(url, init);
+    // After the first post, cloud.json says Comma.
+    if (String(url).endsWith("/v1/stations/notify") && ++posts === 1) state.state = { ...state.state!, provider: "comma" } as any;
+    return r;
+  };
+  const many = Array.from({ length: 51 }, (_, i) => coded(`s${i}`, "z"));
+  const start = fake.asked.length;
+  await assert.rejects(Effect.runPromise(plane.notify(many)), /enrollment changed during notify/);
+  const sent = fake.asked.slice(start).filter((a) => a.path.endsWith("/notify"));
+  assert.equal(sent.length, 1, "only the first batch");
+  assert.equal(sent[0]!.path, "/v1/stations/notify");
+  assert.equal(JSON.parse(sent[0]!.body.toString()).notices.length, 50);
+  // Not enrolled at all: the error as before.
+  state.state = null;
+  await assert.rejects(Effect.runPromise(plane.notify([coded("s", "z")])), /this station is not in/);
+});
+
+test("the rest of a station's notices is not sent once its workspace changed or it was removed between two posts; none where it already was", async (t) => {
+  const { fake, plane, state } = await enrolled(t, "stillfail");
+  const real = state.request;
+  let change: (() => void) | null = null;
+  let posts = 0;
+  state.request = async (url, init) => {
+    const r = await real(url, init);
+    if (String(url).endsWith("/v1/stations/notify") && ++posts === 1) change?.();
+    return r;
+  };
+  const many = Array.from({ length: 51 }, (_, i) => coded(`s${i}`, "z"));
+  const sent = () => fake.asked.filter((a) => a.path === "/v1/stations/notify").length;
+  const was = { ...state.state! };
+  // (a) only its workspace changes after the first post: the second is not sent.
+  change = () => { state.state = { ...was, workspace: "01J00000000000000000000009" } as any; };
+  let before = sent();
+  await assert.rejects(Effect.runPromise(plane.notify(many)), /enrollment changed during notify/);
+  assert.equal(sent() - before, 1);
+  // (b) removed after the first post.
+  state.state = { ...was } as any;
+  posts = 0;
+  change = () => { state.state = { ...was, removed_at: 5 } as any; };
+  before = sent();
+  await assert.rejects(Effect.runPromise(plane.notify(many)), /enrollment changed during notify/);
+  assert.equal(sent() - before, 1);
+  // (c) removed before: none sent. A home notice's body still has no `workspace`.
+  state.state = { ...was, removed_at: 5 } as any;
+  posts = 0;
+  change = null;
+  before = sent();
+  await assert.rejects(Effect.runPromise(plane.notify(many)), /removed from its workspace/);
+  assert.equal(sent() - before, 0);
+  state.state = { ...was } as any;
+  await Effect.runPromise(plane.notify([coded("home", "z")]));
+  assert.equal("workspace" in JSON.parse(fake.asked.filter((a) => a.path === "/v1/stations/notify").at(-1)!.body.toString()), false);
 });

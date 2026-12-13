@@ -82,6 +82,39 @@ export function splitNotifyBatches(notices: Notice[]): Notice[][] {
   return batches;
 }
 
+/// The most bytes of a post's body cloud takes (`cloud/src/push.ts` `MAX_BYTES`).
+export const NOTIFY_MAX_BYTES = 256 * 1024;
+
+/// `splitNotifyBatches` for a control plane that takes `noticeCode`s, which make a notice larger: each batch also holds a
+/// body (`{ notices, workspace? }`) of at most `NOTIFY_MAX_BYTES` UTF-8 bytes. A notice that alone is over takes its
+/// `noticeCode` off (its text said as it always was); one still over goes alone.
+export function packNotifyBatches(notices: Notice[], workspace?: string): Notice[][] {
+  const wire = (n: Notice) => Buffer.byteLength(JSON.stringify(n), "utf8");
+  const frame = Buffer.byteLength(JSON.stringify(workspace === undefined ? { notices: [] } : { notices: [], workspace }), "utf8");
+  const batches: Notice[][] = [];
+  let batch: Notice[] = [];
+  let bytes = frame;
+  for (const one of splitNotifyBatches(notices).flat()) {
+    let n = one;
+    let size = wire(n);
+    if (frame + size > NOTIFY_MAX_BYTES && n.noticeCode !== undefined) {
+      const { noticeCode: _, ...rest } = n;
+      n = rest;
+      size = wire(n);
+    }
+    const added = size + (batch.length === 0 ? 0 : 1);
+    if (batch.length > 0 && (batch.length >= NOTIFY_MAX_NOTICES || bytes + added > NOTIFY_MAX_BYTES)) {
+      batches.push(batch);
+      batch = [];
+      bytes = frame;
+    }
+    bytes += size + (batch.length === 0 ? 0 : 1);
+    batch.push(n);
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
 function parseRetryAfterMs(header: string | null): number | undefined {
   if (header === null) return undefined;
   const trimmed = header.trim();
@@ -143,12 +176,20 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
     notify: (notices, workspace) =>
       Effect.tryPromise({
         try: async () => {
-          const batches = splitNotifyBatches(notices);
-          if (batches.length === 0) return;
+          if (notices.length === 0) return;
+          // The control plane and enrollment the first post goes to are those of every post after it: a station enrolled
+          // elsewhere between two of them (another provider takes no `noticeCode`) never has the rest sent there.
+          const initial = state.state;
           const plane = spec();
+          if (initial === null) throw new Error(`this station is not in ${plane.name}`);
+          if (initial.removed_at != null) throw new Error("this station was removed from its workspace");
+          const { origin, station, workspace: home } = initial;
+          const batches = plane.noticeCodes ? packNotifyBatches(notices, workspace) : splitNotifyBatches(notices.map(({ noticeCode: _, ...rest }) => rest));
           const transport = plane.provider === "stillfail" ? state.request : fetch;
           // Signed over "<tag>:<origin>:<station>:<ts>:<sha256 of the body, hex>".
           for (const batch of batches) {
+            const cur = state.state;
+            if (cur === null || cur.removed_at != null || (provider ?? state.provider()) !== plane.provider || cur.origin !== origin || cur.station !== station || cur.workspace !== home) throw new Error("enrollment changed during notify");
             await signedPost(state, key, plane.notifyPath, plane.notifyTag, workspace === undefined ? { notices: batch } : { notices: batch, workspace }, plane.name, transport);
           }
         },

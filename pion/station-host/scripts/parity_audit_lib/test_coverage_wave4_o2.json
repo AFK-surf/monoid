@@ -200,6 +200,17 @@
       "notes": "Promoted to ported_new: 80/800 503 bounded probe, 65-entry tail, 64-bit edit key, old entries_target 64/65, 64/65 dirty keys, unbuilt-view 503, dual-connection snapshot, and live concurrent turnNotices legacy-edits handover/cancel isolation verified."
     },
     {
+      "ts_file": "station/test/notice-for-push.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station/packages/readops_chats/src/readops_chats_test.pion", "test": "notice_for_push gives the bytes of every golden vector"},
+        {"file": "pion/station/packages/readops_chats/src/readops_chats_test.pion", "test": "notice_for_push takes only what a push carries, in the order a push writes it"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Both stations cut a push's noticeCode with one rule: the Pion reader's notice_for_push (shared by the reader, cloud_notify.pion and profile_login_notify.pion) and Node's forPush read station/test/notice-for-push-golden.json and give its exact bytes."
+    },
+    {
       "ts_file": "station/test/notify.test.ts",
       "status": "ported_new",
       "pion_tests": [
@@ -210,7 +221,9 @@
         {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): login card deadline suffix applies only to live local login cards"},
         {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): billed-fallback notices cool down per workspace and runtime for 4h and strip internal ws"},
         {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): TurnOwner production hooks wire turn_ended, said_entries, and failover billed_fallback into 1s take_due_batches"},
-        {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): real slack surface emits zero pushes while station chat emits person + ⚠️ warnings and Comma control-plane routing"}
+        {"file": "pion/station-host/host_sessions/src/notify_parity_test.pion", "test": "parity(notify): real slack surface emits zero pushes while station chat emits person + ⚠️ warnings and Comma control-plane routing"},
+        {"file": "pion/station-host/host_sessions/src/profile_recheck_feedback_test.pion", "test": "ProfileLoginCooldown and plan_profile_login_notices parity with station/test/fb44-profile-login-notice.test.ts"},
+        {"file": "pion/station-host/host_sessions/src/cloud_notify_batch_test.pion", "test": "post_cloud_notify_batch_with sends noticeCode to still.fail cloud and strips it for Comma"}
       ],
       "bugs_fixed": ["pion/station-host/host_sessions/src/{cloud_notify,profile_login_notify,actor,delivery,failover,profiles_member,profile_jobs}.pion: wired TurnOwner.failover.cloud_notifier (1s batching + actor wait_ms + off-actor WaitPool turn_notices/said_notices + data/shell safe acquire/release + opened_chats.led skip + Logins::deadline_of + 4h BilledCooldown + stillfail plane guard) to signed_cloud_post.", "pion/station-host/host_sessions/src/{cloud_notify,turns,connects_live,actor,failover,failover_recheck,handover_file,pending_turns,nudge,adopt_turn}.pion: routed post_cloud_notify_batch via cloud_notify_spec_for (supporting both stillfail /v1/stations/notify and Comma /v1/comma/stations/notify while keeping billed-fallback stillfail-only), wired connects_live inbound messages and turn_notice_at ⚠️ station warnings into cloud_notify_said_entries (where said_notices pushes only for station-owned chat surfaces and emits zero pushes for external slack:<team> surfaces)."],
       "missing_assertions": [],

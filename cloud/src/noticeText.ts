@@ -2,6 +2,7 @@
 // Workers.
 import { plainText } from "../../client/core-ts/src/plain.ts";
 import { tr, type Lang } from "./i18n.ts";
+import { codeWords, type PushCode } from "./noticeCode.ts";
 
 /** How long a text of a notification may be, in characters, the ellipsis included. */
 const MAX_TEXT = 140;
@@ -13,10 +14,15 @@ export function line(text: string): string {
 }
 
 /** A notification's text, by its kind ( table), in the language of the device it goes to: what was said as plain
- * words, Markdown's marks out, as a chat's row shows it (client/core-ts/src/plain.ts). */
-export function noticeBody(kind: string, said: string, by?: string, lang: Lang = "zh", words?: string): string {
+ * words, Markdown's marks out, as a chat's row shows it (client/core-ts/src/plain.ts). A `block` or `failed` notice's `code`
+ * (a valid one, noticeCode.ts) is said in `lang` instead of `said`; a `failed` one's first paragraph, as the station's `text` is. */
+export function noticeBody(kind: string, said: string, by?: string, lang: Lang = "zh", words?: string, code?: PushCode): string {
   // (a newcomer's device to let in, or someone there to let it in: `said` the person's name, in the words given)
   if (kind === "approve" && words) return line(tr(lang, words, { name: said }));
+  if (code && (kind === "block" || kind === "failed")) {
+    const rendered = codeWords(code, lang);
+    said = kind === "failed" ? (rendered.split("\n\n")[0] ?? "").trim() : rendered;
+  }
   const text = plainText(said, { link: tr(lang, "cloud.notice.plain.link"), image: tr(lang, "cloud.notice.plain.image"), file: tr(lang, "cloud.notice.plain.file") });
   if (kind === "block") return line(tr(lang, "cloud.notice.block", { text }));
   if (kind === "failed") return line(tr(lang, "cloud.notice.failed", { text }));
@@ -57,8 +63,9 @@ export function shown(shows: Shows | null, kind: string, workspace = ""): boolea
 }
 
 /** A notification's text for a device: what was said (noticeBody), or with its preview off only what happened. */
-export function noticeBodyFor(shows: Shows | null, kind: string, text: string, by?: string, lang: Lang = "zh", words?: string): string {
-  if (!shows || shows.preview) return noticeBody(kind, text, by, lang, words);
+export function noticeBodyFor(shows: Shows | null, kind: string, text: string, by?: string, lang: Lang = "zh", words?: string, code?: PushCode): string {
+  // (with its preview off a device is told what happened only: `code` is not read)
+  if (!shows || shows.preview) return noticeBody(kind, text, by, lang, words, code);
   const what = kind === "block" || kind === "wait" || kind === "approve" ? "wait" : kind === "failed" || kind === "message" || kind === "billed" ? kind : "done";
   return tr(lang, `cloud.notice.hidden.${what}`);
 }

@@ -33,7 +33,7 @@ test "post_cloud_notify_batch_with splits >20 recipients and >50 notices into bo
     None,
     [test_cloud_notice("s1", 7, 45)],
     read_sf,
-    fn(path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
+    fn(_c : base_codec::Json, path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
       posts1.push((path, tag, body))
       Ok(())
     },
@@ -67,7 +67,7 @@ test "post_cloud_notify_batch_with splits >20 recipients and >50 notices into bo
     Some("ws-joined"),
     many,
     read_sf,
-    fn(_path : String, _tag : String, body : base_codec::Json) -> Result[Unit, String] {
+    fn(_c : base_codec::Json, _path : String, _tag : String, body : base_codec::Json) -> Result[Unit, String] {
       posts2.push(body)
       Ok(())
     },
@@ -106,7 +106,7 @@ test "post_cloud_notify_batch_with splits >20 recipients and >50 notices into bo
     None,
     [mgr],
     read_sf,
-    fn(_p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] { posts3.push(body); Ok(()) },
+    fn(_c : base_codec::Json, _p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] { posts3.push(body); Ok(()) },
   )
   debug_assert(res3.is_ok() && posts3.length() == 1, "manager-only notice sent once")
   let posts4 : Array[base_codec::Json] = []
@@ -115,7 +115,161 @@ test "post_cloud_notify_batch_with splits >20 recipients and >50 notices into bo
     None,
     [],
     read_sf,
-    fn(_p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] { posts4.push(body); Ok(()) },
+    fn(_c : base_codec::Json, _p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] { posts4.push(body); Ok(()) },
   )
   debug_assert(res4.is_ok() && posts4.length() == 0, "empty notices sends 0 POSTs")
+}
+
+test "post_cloud_notify_batch_with sends noticeCode to still.fail cloud and strips it for Comma" {
+  let coded = match base_codec::json_parse("{\"to\":[\"a@example.com\"],\"kind\":\"failed\",\"session\":\"s\",\"thread\":1,\"seq\":2,\"title\":\"t\",\"by\":\"\",\"text\":\"x\",\"noticeCode\":{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"y\"}},\"at\":5}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let plain = test_cloud_notice("s1", 7, 1)
+  let sf = match base_codec::json_parse("{\"provider\":\"stillfail\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}") { Ok(j) => j; Err(e) => panic(e) }
+  let comma = match base_codec::json_parse("{\"provider\":\"comma\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}") { Ok(j) => j; Err(e) => panic(e) }
+  let sent_sf : Array[String] = []
+  let r1 = post_cloud_notify_batch_with("/unused", None, [coded, plain], fn(_ : String) -> Result[base_codec::Json, String] { Ok(sf) }, fn(_c : base_codec::Json, _p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] {
+    sent_sf.push(base_codec::json_stringify(body))
+    Ok(())
+  })
+  debug_assert(r1.is_ok() && sent_sf.length() == 1, "one still.fail POST")
+  debug_assert(sent_sf[0].contains("\"text\":\"x\",\"noticeCode\":{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"y\"}},\"at\":5"), "still.fail is sent the code: " + sent_sf[0])
+  let sent_comma : Array[String] = []
+  let r2 = post_cloud_notify_batch_with("/unused", None, [coded, plain], fn(_ : String) -> Result[base_codec::Json, String] { Ok(comma) }, fn(_c : base_codec::Json, _p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] {
+    sent_comma.push(base_codec::json_stringify(body))
+    Ok(())
+  })
+  debug_assert(r2.is_ok() && sent_comma.length() == 1, "one Comma POST")
+  debug_assert(!sent_comma[0].contains("noticeCode"), "Comma is sent no code: " + sent_comma[0])
+  debug_assert(sent_comma[0].contains("\"text\":\"x\",\"at\":5"), "the rest of the notice as it was: " + sent_comma[0])
+}
+
+fn rep(unit : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(unit) }
+  sb.to_string()
+}
+
+fn big_coded_notice(session : String, why : String) -> base_codec::Json {
+  let c = base_codec::json_obj([("key", base_codec::json_str("station.notice.failedWhy")), ("args", base_codec::json_obj([("why", base_codec::json_str(why))]))])
+  base_codec::json_obj([
+    ("to", base_codec::json_arr([base_codec::json_str("a@example.com")])),
+    ("kind", base_codec::json_str("failed")),
+    ("session", base_codec::json_str(session)),
+    ("thread", base_codec::json_int(1)),
+    ("seq", base_codec::json_int(2)),
+    ("title", base_codec::json_str("t")),
+    ("by", base_codec::json_str("")),
+    ("text", base_codec::json_str("x")),
+    ("noticeCode", c),
+    ("at", base_codec::json_int(5)),
+  ])
+}
+
+fn parse_or_die(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) }
+}
+
+test "post_cloud_notify_batch_with keeps every still.fail body within 256 KiB, dropping the code of a notice alone over, and Comma's as it was" {
+  let sf = parse_or_die("{\"provider\":\"stillfail\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}")
+  let comma = parse_or_die("{\"provider\":\"comma\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}")
+  // 50 notices of 12 KiB each (6 KiB of text: 2 KiB per field) are 600 KiB: more than one body.
+  let fat = rep("x", 6000)
+  let many : Array[base_codec::Json] = []
+  for i in 0..<50 {
+    many.push(base_codec::json_obj([("to", base_codec::json_arr([base_codec::json_str("a@example.com")])), ("kind", base_codec::json_str("failed")), ("session", base_codec::json_str("s" + i.to_string())), ("text", base_codec::json_str(fat)), ("noticeCode", base_codec::json_obj([("key", base_codec::json_str("station.notice.failedWhy")), ("args", base_codec::json_obj([("why", base_codec::json_str(fat))]))]))]))
+  }
+  let bodies : Array[String] = []
+  let r1 = post_cloud_notify_batch_with("/unused", None, many, fn(_ : String) -> Result[base_codec::Json, String] { Ok(sf) }, fn(_c : base_codec::Json, _p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] {
+    bodies.push(base_codec::json_stringify(body))
+    Ok(())
+  })
+  debug_assert(r1.is_ok() && bodies.length() > 1, "split by bytes into several posts: " + bodies.length().to_string())
+  let mut total = 0
+  for b in bodies {
+    debug_assert(b.to_bytes().length() <= 262144, "a body within 256 KiB: " + b.to_bytes().length().to_string())
+    total = total + (match base_codec::json_get(parse_or_die(b), "notices") { Some(base_codec::Json::Arr(xs)) => xs.length(); _ => 0 })
+  }
+  debug_assert(total == 50, "no notice lost: " + total.to_string())
+  // A notice alone over 256 KiB with its code: sent without the optional code (text said as always).
+  let huge = rep("y", 270000)
+  let alone : Array[String] = []
+  let r2 = post_cloud_notify_batch_with("/unused", None, [big_coded_notice("s", huge)], fn(_ : String) -> Result[base_codec::Json, String] { Ok(sf) }, fn(_c : base_codec::Json, _p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] {
+    alone.push(base_codec::json_stringify(body))
+    Ok(())
+  })
+  debug_assert(r2.is_ok() && alone.length() == 1, "one post")
+  debug_assert(!alone[0].contains("noticeCode") && alone[0].contains("\"text\":\"x\""), "sent without its code, its text as always")
+  // Comma: by count alone, no code, as always.
+  let comma_posts : Array[String] = []
+  let r3 = post_cloud_notify_batch_with("/unused", None, many, fn(_ : String) -> Result[base_codec::Json, String] { Ok(comma) }, fn(_c : base_codec::Json, _p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] {
+    comma_posts.push(base_codec::json_stringify(body))
+    Ok(())
+  })
+  debug_assert(r3.is_ok() && comma_posts.length() == 1 && !comma_posts[0].contains("noticeCode"), "Comma: one post of the 50, no code")
+}
+
+test "post_cloud_notify_batch_with reads cloud.json once, errs where it cannot, and stops where the plane changed between batches" {
+  let sf = parse_or_die("{\"provider\":\"stillfail\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}")
+  let comma = parse_or_die("{\"provider\":\"comma\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}")
+  let posts : Array[String] = []
+  let send = fn(_c : base_codec::Json, _p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] {
+    posts.push(base_codec::json_stringify(body))
+    Ok(())
+  }
+  // (a) unreadable: the error, nothing sent, no default plane.
+  let r1 = post_cloud_notify_batch_with("/unused", None, [test_cloud_notice("s1", 1, 1)], fn(_ : String) -> Result[base_codec::Json, String] { Err("read failed") }, send)
+  debug_assert(r1 == Err("read failed") && posts.length() == 0, "unreadable cloud.json: Err and no POST")
+  // (b) still.fail for the first batch, Comma for the second: the second is never sent.
+  let reads = [0]
+  let many : Array[base_codec::Json] = []
+  for i in 0..<51 { many.push(big_coded_notice("s" + i.to_string(), "z")) }
+  let r2 = post_cloud_notify_batch_with("/unused", None, many, fn(_ : String) -> Result[base_codec::Json, String] {
+    reads[0] = reads[0] + 1
+    if reads[0] == 1 { Ok(sf) } else { Ok(comma) }
+  }, send)
+  debug_assert(r2 == Err("enrollment changed during notify"), "stopped: " + (match r2 { Err(e) => e; Ok(_) => "ok" }))
+  debug_assert(posts.length() == 1, "only the first batch was sent")
+  debug_assert(posts[0].contains("noticeCode"), "the first, to still.fail, carried codes")
+  // (c) the second read failing stops it too.
+  let reads2 = [0]
+  let posts_before = posts.length()
+  let r3 = post_cloud_notify_batch_with("/unused", None, many, fn(_ : String) -> Result[base_codec::Json, String] {
+    reads2[0] = reads2[0] + 1
+    if reads2[0] == 1 { Ok(sf) } else { Err("gone") }
+  }, send)
+  debug_assert(r3 == Err("enrollment changed during notify") && posts.length() == posts_before + 1, "a failed re-read stops after the first batch")
+}
+
+test "post_cloud_notify_batch_with stops where the workspace changed or the station was removed, and sends none removed before" {
+  let base = "\"provider\":\"stillfail\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"name\":\"willow\",\"joined\":[]"
+  let sf = parse_or_die("{" + base + ",\"workspace\":\"ws-home\"}")
+  let moved = parse_or_die("{" + base + ",\"workspace\":\"ws-other\"}")
+  let removed = parse_or_die("{" + base + ",\"workspace\":\"ws-home\",\"removed_at\":5}")
+  let many : Array[base_codec::Json] = []
+  for i in 0..<51 { many.push(big_coded_notice("s" + i.to_string(), "z")) }
+  let posts : Array[String] = []
+  let send = fn(_c : base_codec::Json, _p : String, _t : String, body : base_codec::Json) -> Result[Unit, String] {
+    posts.push(base_codec::json_stringify(body))
+    Ok(())
+  }
+  // (a) the workspace changes after the first batch
+  let n1 = [0]
+  let r1 = post_cloud_notify_batch_with("/unused", None, many, fn(_ : String) -> Result[base_codec::Json, String] {
+    n1[0] = n1[0] + 1
+    if n1[0] == 1 { Ok(sf) } else { Ok(moved) }
+  }, send)
+  debug_assert(r1 == Err("enrollment changed during notify") && posts.length() == 1, "workspace changed: one POST")
+  debug_assert(!posts[0].contains("\"workspace\""), "a home batch has no workspace")
+  // (b) removed after the first batch
+  let n2 = [0]
+  let r2 = post_cloud_notify_batch_with("/unused", None, many, fn(_ : String) -> Result[base_codec::Json, String] {
+    n2[0] = n2[0] + 1
+    if n2[0] == 1 { Ok(sf) } else { Ok(removed) }
+  }, send)
+  debug_assert(r2 == Err("enrollment changed during notify") && posts.length() == 2, "removed: one more POST only")
+  // (c) removed before the first
+  let r3 = post_cloud_notify_batch_with("/unused", None, many, fn(_ : String) -> Result[base_codec::Json, String] { Ok(removed) }, send)
+  debug_assert(r3 == Err("this station was removed from its workspace") && posts.length() == 2, "removed before: none sent")
 }

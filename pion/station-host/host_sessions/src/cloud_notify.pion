@@ -83,6 +83,19 @@ fn cloud_notifier_is_removed(cloud : base_codec::Json) -> Bool {
   !matches_null(prop(cloud, "removed_at"))
 }
 
+/// `notice` with its pushed `noticeCode` beside its `text` (before `at`, the order Node writes a notice in); `notice` as it was
+/// where there is none (never a null).
+fn cloud_notice_with_code(notice : base_codec::Json, code : Option[base_codec::Json]) -> base_codec::Json {
+  let c = match code { Some(c) => c; None => return notice }
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in json_fields(notice) {
+    if kv.0 == "noticeCode" { continue }
+    out.push(kv)
+    if kv.0 == "text" { out.push(("noticeCode", c)) }
+  }
+  base_codec::json_obj(out)
+}
+
 /// Applies `station.notice.loginWithin` suffix to `block` notices whose thread has a pending local
 /// login card with a live deadline (`station/src/cloud/notify.ts` `timed`).
 fn cloud_notifier_apply_login_deadline(
@@ -114,7 +127,11 @@ fn cloud_notifier_apply_login_deadline(
   let minutes = (rem + 59999L) / 60000L
   let text = field(notice, "text")
   let updated = words.tr("station.notice.loginWithin", [("text", text), ("minutes", minutes.to_string())])
-  with_key(notice, "text", base_codec::json_str(updated))
+  // (the same words as a code, for each device to say in its language)
+  let code = readops_chats::notice_for_push(
+    station_ops::notice_code("station.notice.loginWithin", args=[("text", base_codec::json_str(text)), ("minutes", base_codec::json_str(minutes.to_string()))]),
+  )
+  cloud_notice_with_code(with_key(notice, "text", base_codec::json_str(updated)), code)
 }
 
 fn CloudNotifier::enqueue(self : CloudNotifier, notices : Array[base_codec::Json], now_ms : Int64) -> Unit {
@@ -530,16 +547,33 @@ fn cloud_notify_station_warning(
   n : Int64,
   text : String,
   at : Int64,
+  notice : Option[station_store::EntryNotice] = None,
 ) -> Unit {
   if !text.starts_with("⚠️") { return }
-  let entry = base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str("message")),
     ("n", sql_db::int64_to_json(n)),
     ("authorKind", base_codec::json_str("station")),
     ("author", base_codec::json_str("station")),
     ("text", base_codec::json_str(text)),
-    ("at", sql_db::int64_to_json(at)),
-  ])
+  ]
+  // The entry's code as the store keeps it beside its text (`notice_kept`), an object with a string `key` as the reader takes one
+  // (`station/src/store/rows.ts` `withNoticeCode`): the reader says what a push keeps of it.
+  match notice {
+    Some(e) => match e.notice {
+      Some(c) => match station_store::notice_kept(text, c) {
+        Some(kept) => match base_codec::json_parse(kept) {
+          base_codec::JsonParseResult::Ok(j) => fields.push(("noticeCode", j))
+          base_codec::JsonParseResult::Err(_) => ()
+        }
+        None => ()
+      }
+      None => ()
+    }
+    None => ()
+  }
+  fields.push(("at", sql_db::int64_to_json(at)))
+  let entry = base_codec::json_obj(fields)
   let eff_data = if data != "" { data } else { owner.data }
   cloud_notify_said_entries(w_opt, db, eff_data, owner, thread_id, [entry], at)
 }
@@ -647,35 +681,96 @@ fn split_cloud_notify_batches(notices : Array[base_codec::Json]) -> Array[Array[
   batches
 }
 
-/// Core wire sender shared by production `post_cloud_notify_batch` and tests: resolves the active control-plane
-/// spec from `mesh/cloud.json`, splits into <=20 recipients/notice and <=50 notices/request batches,
-/// builds `{ notices, workspace? }`, and invokes `send_signed(path, tag, body)`.
+/// The most bytes of a post's body cloud takes (`cloud/src/push.ts` `MAX_BYTES`; Node `NOTIFY_MAX_BYTES`).
+let NOTIFY_MAX_BYTES : Int = 262144
+
+fn notify_json_bytes(j : base_codec::Json) -> Int { base_codec::json_stringify(j).to_bytes().length() }
+
+/// `split_cloud_notify_batches` for a control plane that takes `noticeCode`s, which make a notice larger: each batch also holds a
+/// body (`{ notices, workspace? }`) of at most `NOTIFY_MAX_BYTES` UTF-8 bytes. A notice that alone is over takes its
+/// `noticeCode` off; one still over goes alone (Node `packNotifyBatches`).
+fn pack_cloud_notify_batches(notices : Array[base_codec::Json], ws_opt : Option[String]) -> Array[Array[base_codec::Json]] {
+  let frame_fields : Array[(String, base_codec::Json)] = [("notices", base_codec::json_arr([]))]
+  match ws_opt {
+    Some(ws) => frame_fields.push(("workspace", base_codec::json_str(ws)))
+    None => ()
+  }
+  let frame = notify_json_bytes(base_codec::json_obj(frame_fields))
+  let batches : Array[Array[base_codec::Json]] = []
+  let mut batch : Array[base_codec::Json] = []
+  let mut bytes = frame
+  for group in split_cloud_notify_batches(notices) {
+    for one in group {
+      let mut n = one
+      let mut size = notify_json_bytes(n)
+      if frame + size > NOTIFY_MAX_BYTES && !matches_null(prop(n, "noticeCode")) {
+        n = without_key(n, "noticeCode")
+        size = notify_json_bytes(n)
+      }
+      let comma = if batch.length() == 0 { 0 } else { 1 }
+      if batch.length() > 0 && (batch.length() >= NOTIFY_MAX_BATCH || bytes + size + comma > NOTIFY_MAX_BYTES) {
+        batches.push(batch)
+        batch = []
+        bytes = frame
+      }
+      bytes = bytes + size + (if batch.length() == 0 { 0 } else { 1 })
+      batch.push(n)
+    }
+  }
+  if batch.length() > 0 { batches.push(batch) }
+  batches
+}
+
+/// Core wire sender shared by production `post_cloud_notify_batch` and tests: reads `mesh/cloud.json` once (unreadable: the
+/// error, never a default plane), splits into <=20 recipients/notice, <=50 notices and (for a plane taking `noticeCode`s)
+/// <=256 KiB request batches, builds `{ notices, workspace? }`, and invokes `send_signed(cloud, path, tag, body)` with the cloud
+/// the batch goes by. Each batch after the first reads it anew and is not sent unless its provider, origin and station are the
+/// first's (Node `plane.notify`): a station enrolled elsewhere in between has nothing more sent to the new plane.
 fn post_cloud_notify_batch_with(
   data : String,
   ws_opt : Option[String],
   notices : Array[base_codec::Json],
   read_cloud : (String) -> Result[base_codec::Json, String],
-  send_signed : (String, String, base_codec::Json) -> Result[Unit, String],
+  send_signed : (base_codec::Json, String, String, base_codec::Json) -> Result[Unit, String],
 ) -> Result[Unit, String] {
-  let batches = split_cloud_notify_batches(notices)
-  if batches.length() == 0 { return Ok(()) }
-  let spec = match read_cloud(data + "/mesh/cloud.json") {
-    Ok(cloud) => cloud_notify_spec_for(cloud)
-    Err(_) => station_cloud::stillfail_spec()
+  if notices.length() == 0 { return Ok(()) }
+  let initial = read_cloud(data + "/mesh/cloud.json")?
+  if !matches_null(prop(initial, "removed_at")) { return Err("this station was removed from its workspace") }
+  let spec = cloud_notify_spec_for(initial)
+  let batches = if spec.notice_codes {
+    pack_cloud_notify_batches(notices, ws_opt)
+  } else {
+    let stripped : Array[base_codec::Json] = []
+    for n in notices { stripped.push(without_key(n, "noticeCode")) }
+    split_cloud_notify_batches(stripped)
   }
+  let mut first = true
   for batch in batches {
+    let cloud = if first {
+      first = false
+      initial
+    } else {
+      let cur = match read_cloud(data + "/mesh/cloud.json") {
+        Ok(c) => c
+        Err(_) => return Err("enrollment changed during notify")
+      }
+      if cloud_notify_spec_for(cur).notify_path != spec.notify_path || field(cur, "origin") != field(initial, "origin") || field(cur, "station") != field(initial, "station") || field(cur, "workspace") != field(initial, "workspace") || !matches_null(prop(cur, "removed_at")) {
+        return Err("enrollment changed during notify")
+      }
+      cur
+    }
     let fields : Array[(String, base_codec::Json)] = [("notices", base_codec::json_arr(batch))]
     match ws_opt {
       Some(ws) => fields.push(("workspace", base_codec::json_str(ws)))
       None => ()
     }
-    send_signed(spec.notify_path, spec.notify_tag, base_codec::json_obj(fields))?
+    send_signed(cloud, spec.notify_path, spec.notify_tag, base_codec::json_obj(fields))?
   }
   Ok(())
 }
 
 /// Production wire sender: signs and POSTs a workspace batch to the active control plane's notify
-/// endpoint (`/v1/stations/notify` on stillfail, `/v1/comma/stations/notify` on Comma) via `signed_cloud_post`.
+/// endpoint (`/v1/stations/notify` on stillfail, `/v1/comma/stations/notify` on Comma) via `signed_cloud_post_with_cloud`.
 fn post_cloud_notify_batch(
   w : World,
   stop : host_runtime::CancelToken,
@@ -688,8 +783,8 @@ fn post_cloud_notify_batch(
     ws_opt,
     notices,
     fn(path : String) -> Result[base_codec::Json, String] { failover_disk_json(Some(w), path) },
-    fn(path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
-      let _ = signed_cloud_post(w, stop, data, path, tag, body)?
+    fn(cloud : base_codec::Json, path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
+      let _ = signed_cloud_post_with_cloud(w, stop, data, cloud, path, tag, body)?
       Ok(())
     },
   )

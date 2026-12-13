@@ -65,6 +65,12 @@ fn feedback_report(session : Map[String,base_codec::Json], args : base_codec::Js
 // A signed POST to the station's cloud (cloud/signed.ts `signedPost`): its answer's JSON, or why not.
 fn signed_cloud_post(w : World, stop : host_runtime::CancelToken, data : String, path : String, tag : String, value : base_codec::Json) -> Result[base_codec::Json,String] {
   let cloud = match disk_json(w,data + "/mesh/cloud.json") { Ok(c) => c; Err(_) => return Err("this station is not in still.fail cloud") }
+  signed_cloud_post_with_cloud(w,stop,data,cloud,path,tag,value)
+}
+
+// `signed_cloud_post` over a cloud.json already read: a caller sending several posts that must all go where the first did
+// (the notifier's batches) signs and posts each by the one snapshot it checked, never by a second read of the file.
+fn signed_cloud_post_with_cloud(w : World, stop : host_runtime::CancelToken, data : String, cloud : base_codec::Json, path : String, tag : String, value : base_codec::Json) -> Result[base_codec::Json,String] {
   if !matches_null(prop(cloud,"removed_at")) { return Err("this station was removed from its workspace") }
   let origin = field(cloud,"origin")
   let station = field(cloud,"station")
