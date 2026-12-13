@@ -265,7 +265,7 @@ set -- "$@" "$TERM_OBJ" "$GVT_LIB"
 # What the native code takes of the system, one linker argument a line: the `[link]`, `[link.$OS]` and
 # `[link.$TARGET]` (pionc's target: `amd64_win` or `arm64_win` for Windows' objects of one machine) of the host package
 # and of every package it depends on, in that order, each once (relative objects and search paths are their package's).
-SYS_ARGS="$("$PY" - "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" << 'PY' | tr -d '\r'
+cat << 'PY' > "$WORK/link-sys-args.py"
 import json, os, re, sys
 
 fetch, root, os_name, target, weak = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5].split()
@@ -341,7 +341,8 @@ def visit(d):
             dirs = [x for x in by_name.get(want, []) if x != os.path.realpath(d)]
             sm = re.search(r'\bsubdir\s*=\s*"([^"]*)"', v)
             if sm:
-                dirs = [x for x in dirs if x.endswith(os.sep + sm.group(1).strip('/'))] or dirs
+                sub = os.path.normpath(sm.group(1).strip('/'))
+                dirs = [x for x in dirs if x.endswith(os.sep + sub)] or dirs
             if dirs:
                 visit(dirs[0])
                 continue
@@ -384,7 +385,7 @@ for d, sec, link in links:
 for a in out:
     print(a)
 PY
-)"
+SYS_ARGS="$("$PY" "$WORK/link-sys-args.py" "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" | tr -d '\r')"
 [ -n "$SYS_ARGS" ] || {
   echo "link-stillfail.sh: no system libraries for $PLATFORM: none of [link], [link.$OS] or [link.$TARGET] of $HOST_PKG or the packages it depends on names any (pionc fetch pion/app said: $FETCH)" >&2
   exit 1
