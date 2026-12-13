@@ -174,7 +174,9 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   usage: { profiles: 312, stations: 552 },
   "usage all": { profiles: 432, stations: 904 },
   fleet: { profiles: 448, stations: 952 },
-  "switch 大屏 to 新对话/waited": { profiles: 152 },
+  // (a station's overview is read whole beside the part sent, so the Telegram connect the fixture gained on Willow,
+  // real-size.ts, crossed 152.0 KB to 152.1 KB with profiles × 3 while what is sent stayed the same, 2026-12-13)
+  "switch 大屏 to 新对话/waited": { profiles: 160 },
   "place profiles/waited": { profiles: 80, stations: 96 },
   "place profiles/idle": { profiles: 80, stations: 96 },
   "place usage/waited": { profiles: 312, stations: 552 },

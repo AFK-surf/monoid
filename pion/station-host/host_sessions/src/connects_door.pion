@@ -105,7 +105,7 @@ fn connects_route_of(method : String, path : String) -> Bool {
   if n == 0 { return false }
   match parts[0] {
     "threads" => (n == 3 || n == 4) && parts[2] == "relay"
-    "slack" | "feishu" | "weixin" | "comma" | "group" => true
+    "slack" | "feishu" | "weixin" | "telegram" | "comma" | "group" => true
     "connects" => n == 1 || n == 3 || n == 2 && (method == "PUT" || method == "DELETE") || n == 4 && parts[2] == "hub"
     "me" => n >= 2 && parts[1] == "slack"
     _ => false
@@ -198,14 +198,19 @@ fn connects_returns_overview(method : String, parts : Array[String]) -> Bool {
     ("POST", 2) => (parts[0] == "slack" && parts[1] == "config-tokens")
     || (parts[0] == "feishu" && (parts[1] == "connects" || parts[1] == "registrations"))
     || (parts[0] == "weixin" && (parts[1] == "connects" || parts[1] == "registrations"))
+    || (parts[0] == "telegram" && parts[1] == "connects")
     || (parts[0] == "comma" && parts[1] == "connects")
     || (parts[0] == "group" && parts[1] == "connects")
     ("POST", 3) => parts[0] == "connects" && parts[2] == "move"
-    ("POST", 4) => parts[0] == "weixin" && parts[1] == "registrations" && parts[3] == "verify"
+    ("POST", 4) => (parts[0] == "weixin" && parts[1] == "registrations" && parts[3] == "verify")
+    || (parts[0] == "telegram" && parts[1] == "connects" && parts[3] == "pairings")
     ("DELETE", 3) => (parts[0] == "slack" && (parts[1] == "apps" || parts[1] == "config-tokens"))
     || (parts[0] == "feishu" && parts[1] == "registrations")
     || (parts[0] == "weixin" && parts[1] == "registrations")
-    ("PUT", 4) => parts[0] == "feishu" && parts[1] == "connects" && parts[3] == "secret"
+    ("DELETE", 4) => parts[0] == "telegram" && parts[1] == "connects" && parts[3] == "pairings"
+    ("DELETE", 5) => parts[0] == "telegram" && parts[1] == "connects" && parts[3] == "users"
+    ("PUT", 4) => (parts[0] == "feishu" && parts[1] == "connects" && parts[3] == "secret")
+    || (parts[0] == "telegram" && parts[1] == "connects" && parts[3] == "token")
     _ => false
   }
 }
@@ -590,6 +595,7 @@ fn connect_print(kind : String, own : base_codec::Json) -> String {
     "comma" => field(own,"token")
     "group" => field(own,"key")
     "weixin" => field(own,"token")
+    "telegram" => field(own,"botId")
     _ => field(own,"botToken")
   }
   if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }
