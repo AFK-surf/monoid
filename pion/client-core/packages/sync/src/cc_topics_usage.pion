@@ -58,12 +58,36 @@ fn cctu_parse_or_null(raw : String) -> base_codec::Json {
   }
 }
 
-fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trust_gen : Bool) -> UsageDocCached {
+fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trust_gen : Bool, offline : Bool = false) -> UsageDocCached {
   if can_trust_gen {
     match self.usage_memo.get_doc(st) {
       Some(hit) => return usage_doc_ensure_index(hit)
       None => ()
     }
+  }
+  match self.daily_control(st) {
+    Some(index) if present::cj_is_obj(index) => {
+      match self.daily_details(st, index, offline) {
+        Some(doc) => {
+          self.usage_memo.next_rev += 1L
+          let entry = usage_doc_cached_make(None, doc, self.usage_memo.next_rev)
+          if can_trust_gen && j_bool(index, "complete") { self.usage_memo.put_doc(st, entry) }
+          return entry
+        }
+        // Offline before the first generation came whole: what the whole read kept stands (`usage-days.ts` `usageDetails`).
+        // Never memoized: the same station online waits for its blocks.
+        None if offline => match store::get_station_doc(self.db, st, kind="usage") {
+          sql::SqlResult::Ok(Some(row)) => {
+            self.usage_memo.next_rev += 1L
+            return usage_doc_cached_make(None, cctu_parse_or_null(row.json), self.usage_memo.next_rev)
+          }
+          _ => return usage_doc_cached_make(None, daily_details_pending(), 0L)
+        }
+        None => return usage_doc_cached_make(None, daily_details_pending(), 0L)
+      }
+    }
+    None => return usage_doc_cached_make(None, daily_details_pending(), 0L)
+    _ => ()
   }
   match store::get_station_doc(self.db, st, kind="usage") {
     sql::SqlResult::Ok(Some(row)) => {
@@ -210,10 +234,23 @@ fn ClientCore::collect_usage_sources(
           }
           _ => ()
         }
+        match store::usage_summaries(self.db, db_fetch_addrs) {
+          sql::SqlResult::Ok(summaries) => {
+            for st in summaries.keys() {
+              let summary = cctu_parse_or_null(summaries.get(st).unwrap_or(""))
+              let rollup = present::cj_at(summary, "rollup")
+              let hit = if j_int(summary, "tz") == roff && present::is_usage_rollup(rollup) && present::rollup_covers_today(rollup, rday) {
+                self.memo_daily_summary(st, rollup, roff)
+              } else { self.station_usage_doc_cached(st, can_trust_gen) }
+              mem_hits.set(st, hit)
+            }
+          }
+          _ => ()
+        }
         if self.can_backfill_usage_rollup(rkey) {
           let check_local_addrs : Array[String] = []
           for a in db_fetch_addrs {
-            if !batch_rollups.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
+            if !mem_hits.contains(a) && !batch_rollups.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
               check_local_addrs.push(a)
             }
           }
@@ -246,7 +283,7 @@ fn ClientCore::collect_usage_sources(
         None => {
           let cached = match (rollup_day, rollup_key_opt) {
             (Some((rday, roff)), Some(rkey)) => self.station_usage_rollup_from_batch(b.address, rday, roff, rkey, can_trust_gen, mem_hits, batch_rollups, has_local_usage, pending_rollups)
-            _ => self.station_usage_doc_cached(b.address, can_trust_gen)
+            _ => self.station_usage_doc_cached(b.address, can_trust_gen, offline=!on)
           }
           note_max(cached.index)
           let vs = match cached.read {
@@ -695,6 +732,13 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
   let (sources, _, _, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok)
+  for src in sources {
+    match src.value {
+      present::UsageRead::Said(v) if j_bool(v, "detailsPreparing") && self.daily_control(src.address).unwrap_or(base_codec::Json::Null) is base_codec::Json::Obj(_) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unavailable", message: i18n::tr(self.lang, "core-views.usage.note.reading") }))
+      _ => ()
+    }
+  }
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now

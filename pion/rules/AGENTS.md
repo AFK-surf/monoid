@@ -1,6 +1,7 @@
 # Working on pion/rules (for agents)
 
 - Pure Pion port of `rules/` (workspace lock, personal lock, fork choice, roster/state4, D6/D7/bind/rootOut, and vault rules), with zero MoonBit or `World` dependencies, compiling to both Native and `wasm32`.
+- `packages/usage_summary` shares the pure usage rollup between Station and Client Core. Pass calendar functions in from the caller.
 - `pion/rules/packages/pair` is a port of `client/core-ts/src/pair.ts` (CPace on ristretto255, its own `AGENTS.md`), not of `rules/`. It is the one package here that depends on `AFK-surf/pion-packages` `crypto` (pinned in `pion.lock`).
 - `rules/AGENTS.md` and `rules/src/*/*.mbt` are the single source of truth for all signing formats, hash tags (`stillfail-lock/1 sig`, `stillfail-vault*/1`, `stillfail-lock-bind/1`), fork-choice tie-breakers, and D6/D7 semantics. Never diverge from them.
 - `js/rules-wasm.mjs` instantiates `js/rules.wasm` lazily on first call so module loading never invokes `Math.random` or `crypto.getRandomValues` (Cloudflare Worker compatibility).

@@ -1445,6 +1445,16 @@ export function ensureSyncTag(sql: Sql, snapshot?: SchemaSnapshot): void {
   );
 }
 
+// Keep the body out of the primary key index. A legacy writer must retire the daily answer, even after a downgrade.
+export function ensureUsageBlocks(sql: Sql, snapshot: SchemaSnapshot): void {
+  if (snapshot.tables.has("usage_block") && snapshot.triggers.has("usage_index_drop") && snapshot.indexes.has("station_usage_days_kind_address")) return;
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS usage_block (address TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, scope, digest));" +
+    "CREATE TRIGGER IF NOT EXISTS usage_index_drop AFTER DELETE ON station WHEN old.kind = 'usage_index' BEGIN DELETE FROM usage_block WHERE address = old.address; END;" +
+    "CREATE INDEX IF NOT EXISTS station_usage_days_kind_address ON station (kind, address) WHERE kind IN ('usage_index', 'usage_summary');",
+  );
+}
+
 export function ensureSharedSidecar(sql: Sql, snapshot?: SchemaSnapshot): void {
   ensureSyncTag(sql, snapshot);
   const snap = snapshot ?? readSchemaSnapshot(sql);

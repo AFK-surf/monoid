@@ -841,6 +841,7 @@ export const REPLAY_END = "stillfail-replay-end";
 export const FOLLOWS = "stillfail-follows";
 /// A running-session snapshot includes each current output rate, and a quiet rate is cleared.
 export const LIVE_RATES = "stillfail-live-rates";
+export const USAGE_DAYS = "stillfail-usage-days";
 /// A stream's answer when it was asked `running=1&spare=1` and is told `live` events only for the open sessions it named.
 export const SPARED = "stillfail-spared";
 
@@ -1683,7 +1684,7 @@ export class Events {
     };
     return {
       status: 200,
-      headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no", ...(head !== null ? { [RESUMED]: "1", [HEAD]: head, [REPLAY_END]: "1" } : {}), ...(follows ? { [FOLLOWS]: "running", ...(this.deps.heldNow !== undefined ? { [LIVE_RATES]: "1" } : {}), ...(spared !== null ? { [SPARED]: "1" } : {}) } : {}) },
+      headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no", [USAGE_DAYS]: "1", ...(head !== null ? { [RESUMED]: "1", [HEAD]: head, [REPLAY_END]: "1" } : {}), ...(follows ? { [FOLLOWS]: "running", ...(this.deps.heldNow !== undefined ? { [LIVE_RATES]: "1" } : {}), ...(spared !== null ? { [SPARED]: "1" } : {}) } : {}) },
       body,
     };
   }

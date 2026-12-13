@@ -237,8 +237,24 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
   const tmp = mkdtempSync(join(tmpdir(), "native-base-keys-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const baseScript = keying(tmp, "native-base.ts", show.stdout);
+  // (the reader serves the usage summary pion/rules' usage_summary computes: where the merge base does not key it by that
+  // package, its key is the base's inputs with that package added, every other input and its recipe the base's)
+  const SUMMARY = [
+    "pion/rules/packages/usage_summary",
+    ":(exclude,glob)pion/rules/packages/usage_summary/**/*_test.pion",
+    ":(exclude,glob)pion/rules/packages/usage_summary/**/AGENTS.md",
+    ":(exclude,glob)pion/rules/packages/usage_summary/**/CLAUDE.md",
+    ":(exclude,glob)pion/rules/packages/usage_summary/**/README.md",
+  ].map((line) => `  ${JSON.stringify(line)},\n`).join("");
+  let readerScript = baseScript;
+  if (!show.stdout.includes('"pion/rules/packages/usage_summary"')) {
+    const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(show.stdout)?.[0];
+    assert.ok(list?.includes('  "pion/station/packages",\n'), "the merge base's PION_READER_INPUTS lists pion/station/packages");
+    readerScript = keying(tmp, "native-base-reader.ts", show.stdout.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY)));
+  }
   for (const [part, target] of KEYED) {
-    assert.equal(key(part, target as never), keyBy(baseScript, part, target), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
+    const script = part === "pion-reader" ? readerScript : baseScript;
+    assert.equal(key(part, target as never), keyBy(script, part, target), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
   }
 });
 

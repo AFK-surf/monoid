@@ -16,6 +16,10 @@ let USAGE_MEMO_CAP : Int = 64
 
 struct StationUsageSyncSlot {
   mut current : Bool
+  mut block_read : Option[RequestHandle]
+  mut blocks : Bool
+  mut mismatch : Bool
+  mut daily : Bool
   /// `0`: undefined (never dirtied since whole read), `-1`: null (requires whole read), `> 0`: earliest changed ms.
   mut from_state : Int64
   mut force_whole : Bool
@@ -206,6 +210,10 @@ fn ClientCore::usage_slot(self : ClientCore, st : String) -> StationUsageSyncSlo
     None => {
       let slot = StationUsageSyncSlot::{
         current: false,
+        block_read: None,
+        blocks: false,
+        mismatch: false,
+        daily: false,
         from_state: 0L,
         force_whole: false,
         want_remote_runs: false,
@@ -226,6 +234,7 @@ fn ClientCore::usage_slot(self : ClientCore, st : String) -> StationUsageSyncSlo
 
 fn StationUsageSyncSlot::revoke(self : StationUsageSyncSlot) -> Unit {
   self.inflight_req_id = 0L
+  self.yield_block()
   self.inflight_link_id = (0L, 0L)
   self.inflight_remote_runs = false
   self.current = false
@@ -691,6 +700,10 @@ fn ClientCore::usage_topic_hidden(self : ClientCore, topic : protocol::Topic) ->
   let tkey = protocol::topic_key(topic)
   if !self.topic_held_now(tkey) {
     if topic.name == "fleet" { self.rows_memo.forget_fleet() }
+    for st in self.station_usage.slots.keys() {
+      let slot = self.usage_slot(st)
+      if slot.blocks && !self.usage_in_use_for_station(st) { slot.revoke() }
+    }
     self.usage_memo.view_cache.remove(ws + "\u{0}" + tkey)
   }
   // Keep `usage_memo.docs`, `rollups`, and `summary_cache` warm across tab switches (bounded LRU of 64 stations;
@@ -1087,7 +1100,11 @@ pub fn ClientCore::usage_auth_refreshed(self : ClientCore, st : String) -> Unit 
 /// Called when a station's SSE stream opens (`station_stream_opened`).
 pub fn ClientCore::usage_stream_opened(self : ClientCore, st : String, resumed : Bool) -> Unit {
   let slot = self.usage_slot(st)
-  if !resumed {
+  let daily = self.daily_asked(st)
+  if !resumed || daily || slot.daily {
+    if !daily && slot.daily { slot.force_whole = true }
+    slot.daily = daily
+    slot.blocks = false
     slot.current = false
     slot.from_state = -1L
   }
@@ -1148,10 +1165,15 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
     // The old request may have consumed an earlier day than the events that followed it.
     slot.from_state = -1L
   }
+  // (its stream opening says how it reads: `usage_stream_opened` reads it then)
+  if self.daily_unsaid(st) {
+    return
+  }
   // One of `MAX_CONCURRENT_USAGE` places, or wait a turn (`read_slots.pion`), what it is to read left as it is.
   if !self.station_usage.places.take(st) {
     return
   }
+  let blocks = slot.current && slot.blocks
   let pending = if slot.pending_from > 0L { Some(slot.pending_from) } else { None }
   let changed = slot.from_state
   // (an event that said no day changed reads whole, as `sync.ts` `#usageChanged`'s `forceWhole`, and so does one pending
@@ -1236,7 +1258,8 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
 
   // 1. Only the days since what is held (`sync.ts` `#usage`'s first branch): a live event's earliest changed day, or the
   // day what is held was last confirmed (`cc_station_usage_part.pion`).
-  if !force_whole {
+  let daily = self.daily_asked(st)
+  if daily || !force_whole {
     let ask = UsagePartAsk::{
       st: st,
       req_id: req_id,
@@ -1250,6 +1273,12 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
       may_send: may_send,
       on_drop: on_drop_cb,
       followup: maybe_followup,
+    }
+    if daily {
+      let path = "/usage?from=" + from_ms.to_string() + "&tz=" + offset.to_string() +
+      "&history=1&historyFrom=" + hist_from.to_string() + "&historyTo=" + hist_to.to_string() + rr_param + "&daily=index"
+      self.fetch_daily(ask, path, blocks, force_whole)
+      return
     }
     if self.fetch_station_usage_part(ask, changed, pending, now, rr_param, want_rr, prefetched_tag, get_meta) {
       return

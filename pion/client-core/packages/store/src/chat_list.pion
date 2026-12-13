@@ -1139,16 +1139,9 @@ pub fn upsert_station_doc_with_tag(
     _ => [(kind, json, confirmed)]
   }
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    for row in rows {
-      match b.run(sql_station_doc_put(), params=[
-        base_codec::json_str(address),
-        base_codec::json_str(row.0),
-        base_codec::json_str(row.1),
-        opt_i64_param(row.2),
-      ]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
+    match write_station_docs(b, address, rows, if kind == "usage" { usage_day_kinds() } else { [] }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
     }
     if db.verified_tables.contains("sync_tag") {
       match tag {
@@ -1180,13 +1173,15 @@ pub fn upsert_station_doc_with_tag(
 pub fn delete_station_doc_with_tag(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Unit] {
   let before_gen = db.table_generation("station")
   // (what was said of a usage's whole read goes with it, `docs.ts` `dropStationDoc`)
-  let kinds = if kind == "usage" { [kind, "usage_meta"] } else { [kind] }
+  let kinds = [kind]
+  if kind == "usage" {
+    kinds.push("usage_meta")
+    for k in usage_day_kinds() { kinds.push(k) }
+  }
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    for k in kinds {
-      match b.run(sql_station_doc_delete(), params=[base_codec::json_str(address), base_codec::json_str(k)]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
+    match write_station_docs(b, address, [], kinds) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
     }
     if db.verified_tables.contains("sync_tag") {
       b.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", params=[
@@ -1432,4 +1427,40 @@ pub fn get_chat_unread(db : sql::Sql, station : String, archived : Int, id : Str
     sql::SqlResult::Ok(rows) =>
     sql::SqlResult::Ok(if rows.length() > 0 { match sql::col_opt_int64(rows[0], 0) { Some(n) => Some(n.to_int()); None => None } } else { None })
   }
+}
+
+fn usage_day_kinds() -> Array[String] {
+  ["usage_index", "usage_summary", "usage_head0", "usage_head1"]
+}
+
+// Both representations publish their station rows in the same transaction as their metadata.
+// Updating an index in place avoids deleting its immutable blocks with recursive triggers enabled.
+fn write_station_docs(
+  b : sql::Burst,
+  address : String,
+  rows : Array[(String, String, Option[Int64])],
+  kinds : Array[String],
+) -> sql::SqlResult[Int] {
+  for row in rows {
+    let put = sql_station_doc_put()
+    let stmt = if row.0 == "usage_index" {
+      put + " ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = excluded.confirmed"
+    } else { put }
+    match b.run(stmt, params=[
+      base_codec::json_str(address),
+      base_codec::json_str(row.0),
+      base_codec::json_str(row.1),
+      opt_i64_param(row.2),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  for k in kinds {
+    match b.run(sql_station_doc_delete(), params=[base_codec::json_str(address), base_codec::json_str(k)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(0)
 }
