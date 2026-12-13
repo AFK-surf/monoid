@@ -1973,6 +1973,25 @@ fn ServeRunner::read_path(
           None => ()
         }
       }
+      if posted.is_none() {
+        let canonical = readops_core::canonical_s1a_path(path)
+        let clean_route = readops_core::canonical_s1a_path(route)
+        if canonical.length() > 0 && clean_route != "/events" {
+          let inm = match req_headers {
+            base_codec::Json::Obj(_) => header_ci(req_headers, "if-none-match")
+            _ => None
+          }
+          let req_lang = match req_headers {
+            base_codec::Json::Obj(_) => readops_core::normalize_s1a_lang(header_ci(req_headers, "stillfail-lang"))
+            _ => readops_core::normalize_s1a_lang(Some(lang))
+          }
+          let tag = readops_core::s1a_get_etag(who.viewer, canonical, req_lang, text)
+          if readops_core::if_none_match_hit(inm, tag) {
+            return Ok(Done::Tagged(304, tag, ""))
+          }
+          return Ok(Done::Tagged(200, tag, text))
+        }
+      }
       Ok(Done::Text(200, text))
     }
     // (a refusal whose words a pending read gives, coded or not, is Node's to answer: `Done::Give`)

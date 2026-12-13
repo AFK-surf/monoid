@@ -17,6 +17,14 @@ enum StationGot {
   NotAnswered(String)
 }
 
+/// Tracks one station's background reconnect read batch under `reconnect_bg_slots`.
+struct ReconnectBgScope {
+  st : String
+  token : Int64
+  mut pending : Int
+  mut released : Bool
+}
+
 /// The transport of station `st` as mounted here (by its canonical address, else as named).
 fn ClientCore::station_transport_of(self : ClientCore, st : String) -> Option[StationTransport] {
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
@@ -161,8 +169,33 @@ fn ClientCore::station_read_k(
     None => return false
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let canon_st = self.membership.canonicalize(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
+  let use_etag_cache = held.is_none() && if_none_match.is_none()
+  let etag_key = etag_cache_key(canon_st, gen.to_int64(), path)
+  let cached_etag = if use_etag_cache { self.etag_cache.peek(etag_key) } else { None }
+  let bg_scope : Option[ReconnectBgScope] = match self.active_reconnect_bg {
+    Some(bg) => {
+      if bg.st == st || bg.st == canon_st {
+        bg.pending += 1
+        Some(bg)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+  let bg_done_box : Array[Bool] = [false]
+  let finish_bg = fn() -> Unit {
+    if !bg_done_box[0] {
+      bg_done_box[0] = true
+      match bg_scope {
+        Some(bg) => self.reconnect_bg_step_done(bg)
+        None => ()
+      }
+    }
+  }
   // (waited on until it is answered: what is brought after everything else yields to it)
   let method = if held.is_some() { "POST" } else { "GET" }
   let payload = match held { Some(body) => body; None => Bytes::new(0) }
@@ -174,13 +207,22 @@ fn ClientCore::station_read_k(
   }
   if wake { base_headers.push((WAKE_HEADER, "1")) }
   if dial { base_headers.push((P2P_DIAL_HEADER, "1")) }
-  match if_none_match { Some(tag) => base_headers.push(("if-none-match", tag)); None => () }
+  match if_none_match {
+    Some(tag) => base_headers.push(("if-none-match", tag))
+    None => {
+      match cached_etag {
+        Some(entry) => base_headers.push(("if-none-match", entry.etag))
+        None => ()
+      }
+    }
+  }
   let headers = self.trace_call_headers(base_headers)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went asks nothing, `on_drop` told)
     if !may() {
       self.status_end(waiting, 0L)
       on_drop()
+      finish_bg()
       fk(effect::Exit::Succeeded(()))
       return
     }
@@ -193,39 +235,64 @@ fn ClientCore::station_read_k(
       if stands {
         match station_http_outcome(ex) {
           effect::Exit::Succeeded(reply) => {
-            match on_etag {
-              Some(cb) => {
-                let mut found : Option[String] = None
-                for h in reply.headers {
-                  if present::mn_lower(h.0) == "etag" && h.1.length() > 0 {
-                    found = Some(h.1)
-                    break
-                  }
+            let resp_etag = etag_header_of(reply.headers)
+            if reply.status == 304 && use_etag_cache {
+              match cached_etag {
+                Some(entry) => {
+                  let _ = self.etag_cache.touch(etag_key)
+                  let eff_tag = match resp_etag { Some(t) => t; None => entry.etag }
+                  match on_etag { Some(cb) => cb(Some(eff_tag)); None => () }
+                  match on_headers { Some(cb) => cb(reply.headers); None => () }
+                  match on_raw { Some(take) => take(entry.raw); None => () }
+                  k(StationGot::Answered(200, entry.json))
                 }
-                cb(found)
+                None => {
+                  match on_etag { Some(cb) => cb(resp_etag); None => () }
+                  match on_headers { Some(cb) => cb(reply.headers); None => () }
+                  k(StationGot::Answered(304, base_codec::json_null()))
+                }
               }
-              None => ()
-            }
-            match on_headers { Some(cb) => cb(reply.headers); None => () }
-            if reply.status == 304 {
-              k(StationGot::Answered(304, base_codec::json_null()))
             } else {
-              let raw = bytes_to_str(reply.body)
-              match base_codec::json_parse(raw) {
-                base_codec::JsonParseResult::Ok(body) => {
-                  match on_raw { Some(take) => take(raw); None => () }
-                  k(StationGot::Answered(reply.status, body))
-                }
-                base_codec::JsonParseResult::Err(_) =>
-                if reply.status >= 200 && reply.status < 300 && require_json {
-                  k(StationGot::NotAnswered("bad_response"))
-                } else {
-                  let body = if raw.length() == 0 || (reply.status >= 200 && reply.status < 300) {
-                    base_codec::json_obj([])
-                  } else {
-                    base_codec::json_obj([("error", base_codec::json_str(raw))])
+              match on_etag { Some(cb) => cb(resp_etag); None => () }
+              match on_headers { Some(cb) => cb(reply.headers); None => () }
+              if reply.status == 304 {
+                k(StationGot::Answered(304, base_codec::json_null()))
+              } else {
+                let raw = bytes_to_str(reply.body)
+                match base_codec::json_parse(raw) {
+                  base_codec::JsonParseResult::Ok(body) => {
+                    if use_etag_cache {
+                      if reply.status >= 200 && reply.status < 300 {
+                        match resp_etag {
+                          Some(tag) => {
+                            let _ = self.etag_cache.put(etag_key, EtagCacheEntry::{ etag: tag, raw: raw, json: body, bytes: reply.body.length() })
+                          }
+                          None => {
+                            let _ = self.etag_cache.delete(etag_key)
+                          }
+                        }
+                      } else if reply.status >= 400 && reply.status < 500 {
+                        let _ = self.etag_cache.delete(etag_key)
+                      }
+                    }
+                    match on_raw { Some(take) => take(raw); None => () }
+                    k(StationGot::Answered(reply.status, body))
                   }
-                  k(StationGot::Answered(reply.status, body))
+                  base_codec::JsonParseResult::Err(_) => {
+                    if use_etag_cache && reply.status >= 400 && reply.status < 500 {
+                      let _ = self.etag_cache.delete(etag_key)
+                    }
+                    if reply.status >= 200 && reply.status < 300 && require_json {
+                      k(StationGot::NotAnswered("bad_response"))
+                    } else {
+                      let body = if raw.length() == 0 || (reply.status >= 200 && reply.status < 300) {
+                        base_codec::json_obj([])
+                      } else {
+                        base_codec::json_obj([("error", base_codec::json_str(raw))])
+                      }
+                      k(StationGot::Answered(reply.status, body))
+                    }
+                  }
                 }
               }
             }
@@ -242,6 +309,7 @@ fn ClientCore::station_read_k(
       } else {
         on_drop()
       }
+      finish_bg()
       fk(effect::Exit::Succeeded(()))
     }
     if bounded {
@@ -380,10 +448,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     // (read each time its card shows it: `linkPreviewShown`, `filePeekShown`, `messagePeekShown`)
     self.card_shown(topic)
   } else if topic.name == "slackApp" {
-    // (none kept: read now, as after an authorization boundary)
+    // (read whenever shown: kept value displays immediately while conditional GET refreshes)
     let st = topic_text(topic, "station")
     let connect = topic_text(topic, "connect")
-    if st.length() > 0 && self.slack_app_kept(st, connect).is_none() {
+    if st.length() > 0 && connect.length() > 0 {
       self.slack_app_read(st, connect)
     }
   } else if topic.name == "resources" || topic.name == "stationResources" {
@@ -461,10 +529,8 @@ fn ClientCore::station_stream_opened(
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
   // (a stream come back resumed reads only what `sync.ts` `#goesOn` reads: what its events kept current is not read
-  // again; drive transfers, rigs and devices, and Slack apps are read as a stream opens afresh, `snapshot`)
-  if !resumed { self.drive_transfers_stream_opened(st) }
+  // again; screens/terminals/logins/rigs/devices/slackApp stay shown-only)
   self.drive_watch_station_back(st)
-  self.projects_info_station_back(st)
   // (its screens and terminals only where something shows them, else owed till something does: `#readOrOwe`)
   self.station_memory_read_or_owe("screens", st)
   // (its terminals once a run: a stream come back is told the list it missed, `#goesOn`)
@@ -474,13 +540,139 @@ fn ClientCore::station_stream_opened(
   // (its logins likewise, once read on its link; its rigs and devices only while its workspace's are shown)
   self.machine_logins_stream_opened(st)
   if !resumed { self.rigs_devices_stream_opened(st) }
-  self.plugins_stream_opened(st)
-  self.station_choices_opened(st)
-  // (each Slack connect's app, behind everything else: `#slackConnects`)
-  if !resumed { self.slack_apps_again(st) }
+  // (only currently subscribed `slackApp` topics on `st`)
+  if !resumed { self.slack_apps_shown_again(st) }
   // (its use followed again where shown, and what moves to another read again where shown: `#linkChange`)
   self.resources_tune()
   self.moves_again(st)
+  // (foreground & shown-only stream reads NEVER wait on `reconnect_bg_slots`)
+  self.usage_stream_opened(st, resumed)
+  self.workloads_stream_opened(st, resumed)
+  self.jobs_stream_opened(st, resumed)
+  // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
+  self.job_logs_opened(st)
+  // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
+  self.transcript_stream_opened(st)
+  self.retry_open_chats_on_stream_open(st)
+  // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`;
+  // skipped when resumed with `stillfail-resumed: 1`)
+  if resumed {
+    self.history_stream_resumed(st, restored=restored)
+  } else {
+    self.history_stream_opened(st)
+  }
+  // (background reconnect fan-out capped at `MAX_CONCURRENT_RECONNECT_BG = 3` across stations)
+  self.start_reconnect_bg(st, resumed)
+}
+
+fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool) -> Unit {
+  if !self.reconnect_bg_slots.take(st) {
+    let next_resumed = match self.reconnect_bg_queued.get(st) {
+      Some(prev) => prev && resumed
+      None => resumed
+    }
+    self.reconnect_bg_queued.set(st, next_resumed)
+    return
+  }
+  self.reconnect_bg_queued.remove(st)
+  self.reconnect_bg_seq += 1L
+  let bg = ReconnectBgScope::{ st: st, token: self.reconnect_bg_seq, pending: 1, released: false }
+  self.reconnect_bg_scopes.set(st, bg)
+  let prev_active = self.active_reconnect_bg
+  self.active_reconnect_bg = Some(bg)
+  self.run_reconnect_bg_block(st, resumed)
+  self.active_reconnect_bg = prev_active
+  self.reconnect_bg_step_done(bg)
+}
+
+fn ClientCore::reconnect_bg_step_done(self : ClientCore, bg : ReconnectBgScope) -> Unit {
+  if bg.released {
+    return
+  }
+  bg.pending -= 1
+  if bg.pending > 0 {
+    return
+  }
+  bg.released = true
+  match self.reconnect_bg_scopes.get(bg.st) {
+    Some(cur) if cur.token == bg.token => {
+      self.reconnect_bg_scopes.remove(bg.st)
+      self.reconnect_bg_slots.release(bg.st)
+      self.reconnect_bg_pump()
+    }
+    _ => ()
+  }
+}
+
+fn ClientCore::reconnect_bg_pump(self : ClientCore) -> Unit {
+  let mut turn = self.reconnect_bg_slots.turns()
+  while turn.length() > 0 {
+    for st in turn {
+      let resumed = self.reconnect_bg_queued.get(st).unwrap_or(false)
+      self.reconnect_bg_queued.remove(st)
+      if self.station_read_open(st) && self.station_transport_of(st).is_some() {
+        self.start_reconnect_bg(st, resumed)
+      }
+      self.reconnect_bg_slots.settle(st)
+    }
+    turn = self.reconnect_bg_slots.turns()
+  }
+}
+
+fn ClientCore::reconnect_bg_forget(self : ClientCore, st : String) -> Unit {
+  match self.reconnect_bg_scopes.get(st) {
+    Some(bg) => {
+      bg.released = true
+      self.reconnect_bg_scopes.remove(st)
+    }
+    None => ()
+  }
+  self.reconnect_bg_queued.remove(st)
+  self.reconnect_bg_slots.forget(st)
+  self.reconnect_bg_pump()
+}
+
+fn ClientCore::reconnect_bg_forget_workspace(self : ClientCore, ws : String) -> Unit {
+  let prefix = ws + "/"
+  let gone : Array[String] = []
+  for st in self.reconnect_bg_scopes.keys() {
+    if st.starts_with(prefix) { gone.push(st) }
+  }
+  for st in gone {
+    match self.reconnect_bg_scopes.get(st) {
+      Some(bg) => bg.released = true
+      None => ()
+    }
+    self.reconnect_bg_scopes.remove(st)
+  }
+  let qgone : Array[String] = []
+  for st in self.reconnect_bg_queued.keys() {
+    if st.starts_with(prefix) { qgone.push(st) }
+  }
+  for st in qgone {
+    self.reconnect_bg_queued.remove(st)
+  }
+  self.reconnect_bg_slots.forget_where(fn(st : String) -> Bool { st.starts_with(prefix) })
+  self.reconnect_bg_pump()
+}
+
+fn ClientCore::reconnect_bg_clear(self : ClientCore) -> Unit {
+  for st in self.reconnect_bg_scopes.keys() {
+    match self.reconnect_bg_scopes.get(st) {
+      Some(bg) => bg.released = true
+      None => ()
+    }
+  }
+  self.reconnect_bg_scopes.clear()
+  self.reconnect_bg_queued.clear()
+  self.reconnect_bg_slots.clear()
+}
+
+fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : Bool) -> Unit {
+  if !resumed { self.drive_transfers_stream_opened(st) }
+  self.projects_info_station_back(st)
+  self.plugins_stream_opened(st)
+  self.station_choices_opened(st)
   // (the person's progress choice and drafts of 待派发 carried to it; a stream come back resumed is told again what it
   // missed, so only what it is owed: `progress.ts` / `board-drafts.ts` `install`'s `read` and `resumed`)
   if !resumed || self.progress_owed_to(st) {
@@ -558,21 +750,6 @@ fn ClientCore::station_stream_opened(
     }
   }
   self.memberships_station_back(st)
-  self.usage_stream_opened(st, resumed)
-  self.workloads_stream_opened(st, resumed)
-  self.jobs_stream_opened(st, resumed)
-  // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
-  self.job_logs_opened(st)
-  // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
-  self.transcript_stream_opened(st)
-  self.retry_open_chats_on_stream_open(st)
-  // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`;
-  // skipped when resumed with `stillfail-resumed: 1`)
-  if resumed {
-    self.history_stream_resumed(st, restored=restored)
-  } else {
-    self.history_stream_opened(st)
-  }
   // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
   if self.adb_owner_at(st).is_some() {
     self.adb_read_grants_k(st, fn() -> Unit { () })

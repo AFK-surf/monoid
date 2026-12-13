@@ -46,7 +46,7 @@ import * as revisions from "./attachment-revisions.ts";
 import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
-import { MAX_CONCURRENT_PACE, MAX_CONCURRENT_USAGE, MAX_CONCURRENT_WORKLOAD, ReadSlots } from "./read-slots.ts";
+import { MAX_CONCURRENT_PACE, MAX_CONCURRENT_RECONNECT_BG, MAX_CONCURRENT_USAGE, MAX_CONCURRENT_WORKLOAD, ReadSlots } from "./read-slots.ts";
 import { decodePaceCompact, encodePaceCompact, mergePace, paceBounds, pacePrefixSha, type MergePaceResult, type PaceTailReq } from "./pace-codec.ts";
 import { blockName, confirmIndex, indexAsk, missingBlocks, takeBlocks, takeIndex, usageIndex } from "../db/usage-days.ts";
 import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, trimHeldUsage, usageDelta, usageHistoryRange, usageMetaComplete, usageSameHistoryPrefix, usageSamePricesPrefix, withPart } from "./usage-part.ts";
@@ -273,6 +273,10 @@ export class StationsSync {
   readonly workloadSlots = new ReadSlots(MAX_CONCURRENT_WORKLOAD);
   /// `/profiles/pace` reads out at once across stations (by address), the rest waiting their turn.
   readonly paceSlots = new ReadSlots(MAX_CONCURRENT_PACE);
+  /// Per-station background reconnect fan-out permits (`also` parts in `snapshot`), capped across stations.
+  readonly reconnectBgSlots = new ReadSlots(MAX_CONCURRENT_RECONNECT_BG);
+  readonly #reconnectBgToken = new Map<string, number>();
+  #reconnectBgSeq = 0;
   /// The windows waiting a workload place, by topic key.
   #workloadsQueued = 0;
   readonly #workloadWaiting = new Map<string, Topic>();
@@ -431,6 +435,7 @@ export class StationsSync {
   constructor(core: Inner, wire: StationWire) {
     this.#core = core;
     this.requests = new Requests(core, wire);
+    this.requests.etagScope = (station) => `${core.store.authGen.globalGen}:${core.store.authGen.workspaceAuthGen(ofAddress(station))}`;
     this.#fresh = new FreshWatch({
       onApp: (s) => this.#emitAppFresh(s),
       onStation: (s) => this.#emitStationFresh(s),
@@ -467,6 +472,10 @@ export class StationsSync {
         this.channels.forget(address);
         this.paceSlots.forget(address);
         this.#pacePump();
+        this.requests.etagCache.deleteWhere((k) => k.startsWith(`${address}\n`));
+        this.reconnectBgSlots.forget(address);
+        this.#reconnectBgToken.delete(address);
+        this.#reconnectBgPump();
       },
       links: (workspace) => this.linksWorkspace(workspace),
       later: (workspace) => this.#later(workspace),
@@ -912,8 +921,12 @@ export class StationsSync {
     this.#readOrOwe(address, "screens", ctx);
     this.#readOrOwe(address, "terminals", ctx);
     this.#readOrOwe(address, "machineLogins", ctx);
-    for (const id of this.#slackConnects(address)) this.#enqueue(address, `slackApp/${id}`, Priority.background, this.#read(address, { topic: "slackApp", station: address, connect: id }, `/connects/${encode(id)}/slack-app`, undefined, ctx, 0, undefined, true));
-    for (const [i, part] of this.also.entries()) this.#enqueue(address, `also/${i}`, Priority.background, part.read(address));
+    for (const t of this.#core.store.liveTopics()) {
+      if (t.topic === "slackApp" && t.station === address && typeof t.connect === "string" && t.connect !== "") {
+        this.#enqueue(address, `slackApp/${t.connect}`, Priority.background, this.#read(address, t, `/connects/${encode(t.connect)}/slack-app`, undefined, ctx, 0, undefined, true));
+      }
+    }
+    this.#startReconnectBg(address, link);
     // All read (what the events keep current: the lists' reads say where they could not be), where the device is.
     const kept = Effect.sync(() => {
       const keep = link?.cursor.read() ?? null;
@@ -2364,6 +2377,45 @@ export class StationsSync {
   /// Asks for a task and waits on it (a write's after-effects, a call a person waits on).
   ask(address: string, what: string, work: Effect.Effect<void, CoreError>): Effect.Effect<void, CoreError> {
     return this.#core.scheduler.ask(address, `${address} ${what}`, Priority.asked, work);
+  }
+
+  #startReconnectBg(address: string, link: Link | undefined): void {
+    if (this.also.length === 0) return;
+    if (!this.reconnectBgSlots.take(address)) return;
+    const token = ++this.#reconnectBgSeq;
+    this.#reconnectBgToken.set(address, token);
+    const ds = this.also.map((part, i) => this.#enqueue(address, `also/${i}`, Priority.background, part.read(address)));
+    const wait = Effect.ensuring(
+      Effect.ignore(Effect.all(ds.map((d) => Deferred.await(d)), { mode: "result" })),
+      Effect.sync(() => {
+        if (this.#reconnectBgToken.get(address) === token) {
+          this.#reconnectBgToken.delete(address);
+          this.reconnectBgSlots.release(address);
+          this.#reconnectBgPump();
+        }
+      }),
+    );
+    if (link !== undefined) this.#core.runner.fork(wait, link.scoped);
+    else this.#core.runner.fork(wait);
+  }
+
+  #reconnectBgPump(): void {
+    const canRun = (address: string) => !this.#links.has(address) || this.reachable(address);
+    for (let turn = this.reconnectBgSlots.turns(canRun); turn.length > 0; turn = this.reconnectBgSlots.turns(canRun)) {
+      for (const address of turn) {
+        const link = this.#links.get(address);
+        if (link !== undefined && this.reachable(address) && this.also.length > 0) {
+          this.#startReconnectBg(address, link);
+        }
+        this.reconnectBgSlots.settle(address);
+      }
+    }
+  }
+
+  slackAppShown(address: string, connect: string): void {
+    if (connect === "") return;
+    const topic: Topic = { topic: "slackApp", station: address, connect };
+    this.#enqueue(address, `slackApp/${connect}`, Priority.shown, this.#read(address, topic, `/connects/${encode(connect)}/slack-app`, undefined, null, 0, undefined, true));
   }
 
   #slackConnects(address: string): string[] {
@@ -5638,6 +5690,8 @@ export class StationsSync {
   /// Clears cached protected memory (`presets`, `jobLog`, `screens`, `terminals`) and optimistic `#openingTabs`
   /// for stations matching `ws` (or all stations when `ws === null`).
   clearProtectedMemory(ws: string | null): void {
+    if (ws === null) this.requests.etagCache.clear();
+    else this.requests.etagCache.deleteWhere((k) => k.startsWith(`${ws}/`));
     const protectedPrefixes = [PRESETS, LOG_KEY, "screens", "terminals"] as const;
     // Best-effort persisted cleanup for writable DBs (ephemeral keys never read/write keeper; screens/terminals require current-gen confirmation).
     this.#core.data.clearStationMemory(ws, protectedPrefixes);
@@ -6063,6 +6117,9 @@ export class StationsSync {
   close(): void {
     this.#cancelFreshDeadline();
     this.#chatPeekVersion.clear();
+    this.requests.etagCache.clear();
+    this.reconnectBgSlots.forgetWhere(() => true);
+    this.#reconnectBgToken.clear();
     this.relays.close();
     this.#links.close();
   }

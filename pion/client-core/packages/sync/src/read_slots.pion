@@ -9,6 +9,8 @@ pub let MAX_CONCURRENT_USAGE : Int = 3
 pub let MAX_CONCURRENT_WORKLOAD : Int = 3
 /// At most this many `/profiles/pace` reads out at once (`read-slots.ts` `MAX_CONCURRENT_PACE`).
 pub let MAX_CONCURRENT_PACE : Int = 3
+/// At most this many stations running background reconnect reads at once (`read-slots.ts` `MAX_CONCURRENT_RECONNECT_BG`).
+pub let MAX_CONCURRENT_RECONNECT_BG : Int = 3
 
 pub struct ReadSlots {
   most : Int

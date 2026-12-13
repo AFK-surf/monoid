@@ -54,6 +54,7 @@ fn ClientCore::wire_station_hooks(
   let reads = self.chat_page_reads
   let db = self.db
   let history = self.history
+  sync.set_etag_cache(self.etag_cache)
   events.on_entry_numbers = fn(before, after, numbers) -> Unit {
     if db.is_read_only() { return }
     history.entry_suffix_committed(db.id, station, before, after, numbers)
