@@ -390,6 +390,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   self.mirror_sync_soon_losses()
   let cursor_was = self.cursor.copy()
   let deferred_heard : Array[Option[String]] = [None]
+  let staged = HeardStaged::new(self.db)
   // (rows told before a station's are listed are where it starts from, as none is told then: `chats.ts` `putChat`)
   let unlisted : Array[Bool] = [false]
   self.rows_told_clear()
@@ -574,7 +575,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     if !missed_flag[0] && !shared_not_saved {
       match self.cursor.to_keep() {
         Some(id) if !b.is_open() && self.heard_commit_timer.is_some() => deferred_heard[0] = Some(id)
-        Some(id) => match store::heard_put_in_burst(b, self.workspace, self.heard_address(), id) {
+        Some(id) => match self.heard_keep_in_burst(b, staged, id) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -589,7 +590,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     }
     burst_wrote[0] = b.is_open()
     sql::SqlResult::Ok(applied)
-  })
+  }, released=Some(self.heard_released(staged)))
   // Only an empty burst can defer its position. A failed write must take
   // the same rollback path before any in-memory changes are published.
   let saved = match (res, deferred_heard[0]) {

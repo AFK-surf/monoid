@@ -129,9 +129,12 @@ fn StationEvents::note_sse_burst_written(self : StationEvents, wrote : Bool) -> 
   }
 }
 
+/// `released`: run once a deferred burst's savepoint is released and before its batch may be committed at once
+/// (`should_flush_soon`), so what it holds for that batch's commit goes in it.
 fn StationEvents::mirror_in_tx[T](
   self : StationEvents,
   f : (sql::Burst) -> sql::SqlResult[T],
+  released : Option[() -> sql::SqlResult[Unit]] = None,
 ) -> sql::SqlResult[T] {
   self.mirror_sync_soon_losses()
   let burst = sql::Burst::new(self.db)
@@ -142,6 +145,13 @@ fn StationEvents::mirror_in_tx[T](
       match burst.in_soon_tx(timer, f, deadline_ms=deadline) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => {
+          match released {
+            Some(cb) => match cb() {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            None => ()
+          }
           if burst.committed() > 0 {
             self.mirror.soon_commits = self.db.soon_commit_count()
             self.mirror.soon_losses = self.db.soon_rollback_count()
@@ -159,6 +169,38 @@ fn StationEvents::mirror_in_tx[T](
           sql::SqlResult::Ok(v)
         }
       }
+    }
+  }
+}
+
+/// Where the device is, as a deferred burst moved it: written into the account's batch with the burst's writes, but
+/// held for that batch's commit (`store::heard_stage_in_soon`) once the burst's savepoint is released, never written
+/// by each burst. A burst nested in another's savepoint writes it in that one.
+struct HeardStaged {
+  nested : Bool
+  mut id : Option[String]
+}
+
+fn HeardStaged::new(db : sql::Sql) -> HeardStaged {
+  HeardStaged::{ nested: db.in_savepoint(), id: None }
+}
+
+/// The position a burst writes down with what its events changed: held (`staged`) where it can be, else written in
+/// the burst.
+fn StationEvents::heard_keep_in_burst(self : StationEvents, b : sql::Burst, staged : HeardStaged, id : String) -> sql::SqlResult[Unit] {
+  if self.mirror.commit_timer.is_some() && !staged.nested && b.is_open() && self.db.has_soon_open() && store::heard_can_hold_after_burst(self.db) {
+    staged.id = Some(id)
+    return sql::SqlResult::Ok(())
+  }
+  store::heard_put_in_burst(b, self.workspace, self.heard_address(), id)
+}
+
+/// What `mirror_in_tx` runs once the burst's savepoint is released: the position it held, held for the batch.
+fn StationEvents::heard_released(self : StationEvents, staged : HeardStaged) -> () -> sql::SqlResult[Unit] {
+  fn() -> sql::SqlResult[Unit] {
+    match staged.id {
+      Some(id) => store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id)
+      None => sql::SqlResult::Ok(())
     }
   }
 }
