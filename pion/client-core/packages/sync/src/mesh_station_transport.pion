@@ -627,7 +627,8 @@ fn MeshStationTransport::events_dial_k(
 ) -> Unit {
   self.connect_k(fn(result : effect::Exit[mesh::Link]) -> Unit {
     match result {
-      effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.retry_at.is_some() => self.events_link_k(k, traceparent, trace, said=said)
+      // (a catch-up retry still due is waited out by the stream before it opens again, `wait_ordinary_lock_k`: never
+      // within this opening, whose span and `STREAM_IDLE_MS` it would outlast)
       effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.different_lock_at is Some(name) => {
         let origin = match self.config.get_lock_carry {
           Some(carry) => (carry()).cloud_origin
