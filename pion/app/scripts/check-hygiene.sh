@@ -309,4 +309,7 @@ if errors:
     sys.exit(1)
 PY
 
-echo "OK: check-hygiene.sh passed all 7 static hygiene gates"
+python3 "$ROOT/pion/app/scripts/check-window-globals.py" --self-test
+python3 "$ROOT/pion/app/scripts/check-window-globals.py" "$ROOT"
+
+echo "OK: check-hygiene.sh passed all 8 static hygiene gates"

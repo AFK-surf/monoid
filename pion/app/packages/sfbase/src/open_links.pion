@@ -206,7 +206,7 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
     if from_chat { display_call(src, "link.parse", params, parsed) } else { (src.call)("link.parse", params, parsed) }
   }
   // Bind the reply to the first shell's lifetime without showing it.
-  if claimed { in_shell(0, parse) } else { parse() }
+  if claimed { ui::as_window(0, fn() { in_shell(0, parse) }) } else { parse() }
 }
 
 fn mark_notice_immediate_stay() -> Unit {
@@ -247,10 +247,16 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       let made = signals::ref_new(false)
       ui::as_window(current_shell(), fn() { made.v = chat_window_open(src, r, notice=true) })
       // The host needs an explicit front request even for a new window during MB_OUTSIDE_NOTICE.
-      if made.v {
-        if chat_window_front_at(r, at) { return true }
-        // Give the reader back before the regular route opens it in its workspace.
-        window_hand_back(.Chat(r)) |> ignore
+      // If the OS foreground lock or first-frame cloaking makes window_front return false while
+      // the freshly created window is still alive, keep it open and apply `at` rather than tearing
+      // it down via window_hand_back.
+      if made.v && window_showing(.Chat(r)) is Some(wid) {
+        let _ = ui::window_front_here(wid)
+        match at {
+          Some(seq) => go_to(r, seq, keep_place=false)
+          Option::None => ()
+        }
+        return true
       }
     } else if open_new && !workspace_is_revoked(t.workspace) {
       // Another account may still own the chat. The ordinary link route would replace the current stack.

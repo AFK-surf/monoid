@@ -259,6 +259,8 @@ pub fn reader_let_go(key : String) -> Unit {
 /// Every text read let go of (the app begun again).
 fn readings_reset() -> Unit {
   readings.clear()
+  panels_told.set(0)
+  panels_told.dispose()
   layout_open_pending.v = Option::None
   layout_open.set(Option::None)
   layout_open.dispose()
