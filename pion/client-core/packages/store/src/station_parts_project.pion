@@ -275,7 +275,14 @@ fn write_parts(
     ") ON CONFLICT (address) DO UPDATE SET " + sets.join(", ") + " WHERE " + where_changed
     if cold { "INSERT INTO station_part_profiles " + tail } else { "INSERT INTO station_part " + tail }
   }
-  b.run(stmt, params=args)
+  let before_gen = b.db.table_generation(parts_table(cold))
+  let r = b.run(stmt, params=args)
+  match r {
+    sql::SqlResult::Ok(0) => station_part_row_preserved(b.db, cold, before_gen)
+    sql::SqlResult::Ok(_) => station_part_row_written(b.db, station, cold, before_gen)
+    sql::SqlResult::Err(_) => ()
+  }
+  r
 }
 
 /// Only this writer changes made. The triggers still project every write by an older core.

@@ -939,8 +939,8 @@ fn StationEvents::write_overview(
   }
   // (written directly, the projections' triggers stand aside: where neither projection was written, they are as before)
   let direct = b.db.verified_tables.contains("station_part_made") && value is base_codec::Json::Obj(_)
-  let sp_gen_before = b.db.table_generation("station_part")
-  let spp_gen_before = b.db.table_generation("station_part_profiles")
+  let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
+  let spp_gen_before = store::station_part_row_gen_sync(b.db, self.station, true)
   match store::upsert_overview_with_parts(b, self.station, value, base_codec::json_stringify(value), before, edited, prior_fields, sql_station_overview_upsert()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => {
@@ -969,7 +969,7 @@ fn StationEvents::write_overview(
           _ => None
         }
       }
-      let (after, chats_after) = if direct && b.db.table_generation("station_part") == sp_gen_before && b.db.table_generation("station_part_profiles") == spp_gen_before {
+      let (after, chats_after) = if direct && store::station_part_row_gen_sync(b.db, self.station, false) == sp_gen_before && store::station_part_row_gen_sync(b.db, self.station, true) == spp_gen_before {
         (before, chats_before)
       } else {
         store::station_part_revisions(b, self.station)

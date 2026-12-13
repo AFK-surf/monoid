@@ -62,7 +62,7 @@ const SCALING_METRICS = ["rows", "bytes", "chatJsonRows", "rankedSearchRows"];
 // Notice: ZERO causes grow in `chatJsonRows` or `rankedSearchRows` under `shown ×3`!
 const OVER_SHOWN = {
   message: ["rows", "bytes"],
-  minute: ["rows", "bytes"],
+  minute: ["rows"],
   agent: ["rows", "bytes"],
   edit: ["rows", "bytes"],
   said: ["rows", "bytes"],
@@ -83,6 +83,9 @@ const OVER_SHOWN = {
 // Explicit only-falls ratchet allowlist for `held ×3` (`s11 -> s13`), mirroring TS `OVER_CHATS`.
 // Notice: NO cause grows in `chatJsonRows` / `rankedSearchRows` under `held ×3` (a search reads what finds each chat
 // kept beside it, `chat_find`, even across a lock auth boundary).
+// The last ten were hidden while each step asked its station's kept parts again (`store::station_part_source`), more
+// often at `s11` than at `s13`: held now, every count falls at both scales, and what is left is the project counts'
+// rows (`SELECT c.project, count(*)`, one a project: `s13` holds more projects).
 const OVER_HELD = {
   quota: ["rows", "bytes"],
   minute: ["rows", "bytes"],
@@ -100,6 +103,16 @@ const OVER_HELD = {
   archiving: ["rows", "bytes"],
   off: ["rows", "bytes"],
   rates: ["rows", "bytes"],
+  message: ["rows"],
+  step: ["bytes"],
+  thing: ["rows"],
+  letter: ["bytes"],
+  job: ["bytes"],
+  screen: ["bytes"],
+  item: ["bytes"],
+  attachmentRevision: ["bytes"],
+  "message six pages": ["bytes"],
+  "minute six pages": ["bytes"],
 };
 
 function holdScalingRatchet(name, over, base, other, causes, fail) {
