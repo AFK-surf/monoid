@@ -374,21 +374,6 @@ fn list_threads(
   let letters_last_by_thread : Map[String, Double] = Map::new()
   let kept_letters_by_thread : Map[String, Double] = Map::new()
   if use_bulk {
-    let chat_unread_args : Array[base_codec::Json] = []
-    let other_unread_args : Array[base_codec::Json] = []
-    if !legacy {
-      for i in 0..<rows.length() {
-        let row = rows[i]
-        let id_s = visible_ids[i]
-        let read_s = base_codec::json_str(readops_core::id_key(row.read_n))
-        let pair = base_codec::json_arr([id_s, read_s])
-        if row.is_chat {
-          chat_unread_args.push(pair)
-        } else {
-          other_unread_args.push(pair)
-        }
-      }
-    }
     match db.each_row(
       "SELECT j.value AS thread, (SELECT MAX(n) FROM entries WHERE thread = CAST(j.value AS INTEGER)) AS n FROM json_each(?1) j",
       [visible_ids_param],
@@ -410,6 +395,41 @@ fn list_threads(
       Err(e) => return Err(e)
     }
     if !legacy {
+      let chat_unread_args : Array[base_codec::Json] = []
+      let other_unread_args : Array[base_codec::Json] = []
+      for i in 0..<rows.length() {
+        let row = rows[i]
+        let read_num = readops_core::num(row.read_n)
+        let skip_by_last_entry = match last_entry_by_thread.get(row.id_key_str) {
+          None => true
+          Some(max_n) => readops_core::num(max_n) <= read_num
+        }
+        let skip_by_last_said = match last_said_by_thread {
+          Some(said_map) => {
+            match said_map.get(row.id_key_str) {
+              Some(msg) => {
+                match readops_core::json_val(msg, "n") {
+                  Some(base_codec::Json::Num(said_n, _)) => said_n <= read_num
+                  _ => false
+                }
+              }
+              None => false
+            }
+          }
+          None => false
+        }
+        if skip_by_last_entry || skip_by_last_said {
+          continue
+        }
+        let id_s = visible_ids[i]
+        let read_s = base_codec::json_str(readops_core::id_key(row.read_n))
+        let pair = base_codec::json_arr([id_s, read_s])
+        if row.is_chat {
+          chat_unread_args.push(pair)
+        } else {
+          other_unread_args.push(pair)
+        }
+      }
       let u_map : Map[String, base_codec::Json] = Map::new()
       let unread_batch_sql = "SELECT json_extract(j.value, '$[0]') AS thread, (SELECT COUNT(*) FROM entries e WHERE e.thread = CAST(json_extract(j.value, '$[0]') AS INTEGER) AND e.n > CAST(json_extract(j.value, '$[1]') AS INTEGER) AND e.kind = 'message' AND e.letter IS NULL AND NOT (e.author_kind = 'person' AND e.author IN (SELECT value FROM json_each(?2)))) AS c FROM json_each(?1) j"
       if chat_unread_args.length() > 0 {

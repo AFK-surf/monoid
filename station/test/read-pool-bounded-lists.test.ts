@@ -1,9 +1,11 @@
-// List/reconnect sync reads (`sessions`, `threads`) are classified as `bounded` so they borrow the reserved `moved`
-// reader slot during slow `bulk` aggregates without preempting `interactive` reads; slow `changed` ops
+// List/reconnect sync reads (`sessions`, `threads`) are classified as `bounded` while slow `changed` ops
 // (`chats`/`sessions`/`threads`) and `policyChecks` stay `bulk` so they cannot starve `interactive` reads;
-// `background: true` stays `bulk`; and concurrent `threads` reads coalesce strictly per real `Viewer` scope.
+// default 3-slot `Readers` strictly reserves the 3rd slot for `interactive` reads even when slow `bulk`
+// (`recentConnectPeople`) and slow `bounded` (`threads`) occupy the first two slots; `background: true` stays `bulk`;
+// concurrent `threads` reads coalesce strictly per real `Viewer` scope; and `waitWarm` waits for `moved.slots[0]`
+// ready or fails open.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -25,9 +27,18 @@ function makeViewer(overrides: Partial<Viewer> = {}): Viewer {
   };
 }
 
-function movedHarness(t: TestContext, size?: number) {
+function writeIdleStub(dir: string): string {
+  const stub = join(dir, "stub-reader.cjs");
+  writeFileSync(stub, "#!/usr/bin/env node\nprocess.stdin.resume();\n", "utf8");
+  chmodSync(stub, 0o755);
+  return stub;
+}
+
+function movedHarness(t: TestContext, size?: number, slowOps: ReadonlySet<string> = new Set(["usageWorkload", "outflowChats", "outflowUsage"])) {
   const dir = mkdtempSync(join(tmpdir(), "read-pool-bounded-lists-"));
+  const stub = writeIdleStub(dir);
   const readers = size === undefined ? new Readers(dir) : new Readers(dir, size);
+  readers.mbReader = stub;
   t.after(() => {
     readers.close();
     rmSync(dir, { recursive: true, force: true });
@@ -43,7 +54,7 @@ function movedHarness(t: TestContext, size?: number) {
     return () => { entry.cancelled = true; };
   });
   t.mock.method(MbReader.prototype, "postMessage", function (this: MbReader, ask: Ask) {
-    const cost = ask.op === "usageWorkload" || ask.op === "outflowChats" || ask.op === "outflowUsage" ? 5000 : 1;
+    const cost = slowOps.has(ask.op) ? 5000 : 1;
     starts.push({ ask, at: now });
     const viewer = (ask.args as { viewer?: Viewer } | undefined)?.viewer;
     running.push({
@@ -77,7 +88,7 @@ function movedHarness(t: TestContext, size?: number) {
       }
     }
   }
-  return { readers, starts, running, drain };
+  return { readers, starts, running, timers, drain };
 }
 
 test("sessions and threads are bounded, while changed(chats/sessions/threads) and policyChecks stay bulk", async (t) => {
@@ -231,7 +242,7 @@ test("threads coalescing fails safe to uncoalesced reads on unknown keys or inva
   assert.equal(threadStarts.length, 4, "unknown keys in args or viewer must bypass coalescing (fail-safe)");
 });
 
-test("default Readers(dir) without STILLFAIL_READERS keeps reserved interactive slot during slow bulk", async (t) => {
+test("default Readers(dir) without STILLFAIL_READERS reserves 3rd slot strictly for interactive during slow bulk + slow bounded", async (t) => {
   const prev = process.env.STILLFAIL_READERS;
   delete process.env.STILLFAIL_READERS;
   t.after(() => {
@@ -239,18 +250,115 @@ test("default Readers(dir) without STILLFAIL_READERS keeps reserved interactive 
     else process.env.STILLFAIL_READERS = prev;
   });
 
-  const { readers, starts, drain } = movedHarness(t);
+  const { readers, starts, drain } = movedHarness(
+    t,
+    undefined,
+    new Set(["recentConnectPeople", "threads", "sessions"]),
+  );
   const viewer = makeViewer();
 
-  const slowBulk = readers.read("outflowUsage", { viewer }, "en");
+  // Slot A: slow bulk (5000ms). Slot B: slow bounded `threads` (5000ms) — reproduces the real st-3f3288 combination.
+  const slowBulk = readers.read("recentConnectPeople", { viewer }, "en");
+  const slowBounded = readers.read("threads", { viewer, session: null }, "en");
+  // Additional bounded and bulk reads must NOT take the 3rd interactive-reserved slot.
+  const queuedBounded = readers.read("sessions", { viewer }, "en");
+  const queuedBulk = readers.read("changed", { op: "threads", args: { viewer } }, "en");
+  // Interactive reads arriving while both bulk + bounded are running take slot C immediately (0ms).
+  const interactiveJob = readers.read("job", { id: "j-1" }, "en");
+  const interactiveMarks = readers.read("chatMarks", { viewer }, "en");
   const interactiveShared = readers.read("sharedOf", { viewer, thread: 1 }, "en");
-  const interactiveThread = readers.read("thread", { viewer, id: 1 }, "en");
 
   drain();
-  await Promise.all([slowBulk, interactiveShared, interactiveThread]);
+  await Promise.all([
+    slowBulk,
+    slowBounded,
+    queuedBounded,
+    queuedBulk,
+    interactiveJob,
+    interactiveMarks,
+    interactiveShared,
+  ]);
 
+  const jobStart = starts.find((s) => s.ask.op === "job")!;
+  const marksStart = starts.find((s) => s.ask.op === "chatMarks")!;
   const sharedStart = starts.find((s) => s.ask.op === "sharedOf")!;
-  const threadStart = starts.find((s) => s.ask.op === "thread")!;
-  assert.ok(sharedStart.at < 5000, `interactive sharedOf must use reserved slot during slow bulk (started at ${sharedStart.at}ms)`);
-  assert.ok(threadStart.at < 5000, `interactive thread must use reserved slot during slow bulk (started at ${threadStart.at}ms)`);
+  const queuedSessionsStart = starts.find((s) => s.ask.op === "sessions")!;
+  const queuedChangedThreadsStart = starts.find((s) => s.ask.op === "changed" && (s.ask.args as { op?: string })?.op === "threads")!;
+
+  assert.equal(jobStart.at, 0, `first interactive read must take reserved 3rd slot at 0ms (started at ${jobStart.at}ms)`);
+  assert.ok(marksStart.at < 50, `interactive chatMarks must start immediately on 3rd slot (started at ${marksStart.at}ms)`);
+  assert.ok(sharedStart.at < 50, `interactive sharedOf must start immediately on 3rd slot (started at ${sharedStart.at}ms)`);
+  assert.ok(queuedSessionsStart.at >= 5000, `queued bounded sessions must not steal 3rd interactive slot (started at ${queuedSessionsStart.at}ms)`);
+  assert.ok(queuedChangedThreadsStart.at >= 5000, `queued bulk changed(threads) must not steal 3rd interactive slot (started at ${queuedChangedThreadsStart.at}ms)`);
+});
+
+test("waitWarm resolves on slots[0] ready and cleans up timer, and fails open on timeout or exit", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "read-pool-wait-warm-"));
+  const stub = writeIdleStub(dir);
+  const readers = new Readers(dir);
+  readers.mbReader = stub;
+  const readersExit = new Readers(dir);
+  readersExit.mbReader = stub;
+  let exitWorker: MbReader | null = null;
+  t.after(async () => {
+    readers.close();
+    readersExit.close();
+    if (exitWorker !== null) await exitWorker.terminate();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  let now = 0;
+  const timers: { at: number; fn: () => void; cancelled: boolean }[] = [];
+  t.mock.method(wall, "now", () => now);
+  t.mock.method(wall, "after", (ms: number, fn: () => void) => {
+    const entry = { at: now + ms, fn, cancelled: false };
+    timers.push(entry);
+    return () => { entry.cancelled = true; };
+  });
+
+  // Case 1: timeout fail-open when ready never arrives.
+  readers.warm();
+  let timedOut = false;
+  const pTimeout = readers.waitWarm(2000).then(() => { timedOut = true; });
+  await Promise.resolve();
+  assert.equal(timedOut, false, "waitWarm waits while slots[0] is not ready");
+  assert.equal(timers.filter((tm) => !tm.cancelled).length, 1, "one deadline timer armed");
+  now = 2000;
+  timers[0]!.fn();
+  await pTimeout;
+  assert.equal(timedOut, true, "waitWarm resolves fail-open on timeout");
+  assert.equal(timers.filter((tm) => !tm.cancelled).length, 0, "deadline timer cleaned up on timeout");
+
+  // Case 2: resolves immediately when slots[0] emits ready and cancels deadline timer.
+  let becameReady = false;
+  const pReady = readers.waitWarm(2000).then(() => { becameReady = true; });
+  await Promise.resolve();
+  assert.equal(becameReady, false, "waitWarm waits before ready message");
+  assert.equal(timers.filter((tm) => !tm.cancelled).length, 1, "one deadline timer armed");
+  const movedSlots = (readers as unknown as { moved: { slots: { worker: MbReader }[] } }).moved.slots;
+  assert.equal(movedSlots.length, 1, "warm started slots[0]");
+  movedSlots[0]!.worker.emit("message", { ready: { loadedMs: 1, openedMs: 1, slowUs: 200_000 } });
+  await pReady;
+  assert.equal(becameReady, true, "waitWarm resolves immediately when slots[0] emits ready");
+  assert.equal(timers.filter((tm) => !tm.cancelled).length, 0, "deadline timer cancelled on ready (no leak)");
+
+  // Case 3: already ready resolves immediately without arming any timer.
+  const beforeTimers = timers.length;
+  await readers.waitWarm(2000);
+  assert.equal(timers.length, beforeTimers, "already-ready waitWarm arms no timer");
+
+  // Case 4: early worker exit resolves waitWarm fail-open immediately and cancels deadline timer.
+  readersExit.warm();
+  let exitedEarly = false;
+  const pExit = readersExit.waitWarm(2000).then(() => { exitedEarly = true; });
+  await Promise.resolve();
+  assert.equal(exitedEarly, false, "waitWarm waits before worker exit");
+  assert.equal(timers.filter((tm) => !tm.cancelled).length, 1, "one deadline timer armed before exit");
+  const exitSlots = (readersExit as unknown as { moved: { slots: { worker: MbReader }[] } }).moved.slots;
+  assert.equal(exitSlots.length, 1, "warm started slots[0] for exit case");
+  exitWorker = exitSlots[0]!.worker;
+  exitWorker.emit("exit", 1);
+  await pExit;
+  assert.equal(exitedEarly, true, "waitWarm resolves fail-open immediately when slots[0] exits");
+  assert.equal(timers.filter((tm) => !tm.cancelled).length, 0, "deadline timer cancelled on exit (no leak)");
 });
