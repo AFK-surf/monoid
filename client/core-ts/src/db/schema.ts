@@ -2115,6 +2115,10 @@ export function versionOf(sql: Sql): number {
   return typeof v === "number" ? v : 0;
 }
 
+/// `pending`'s rows not listed yet (`local.ts` `pendingRows` skips `listed: true`), by station: what `json_type` says
+/// `true` is JSON's true alone, as `listed === true` reads it; a row that is not JSON is in it.
+export const PENDING_UNLISTED = "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')";
+
 /// Brings the database to VERSION, each migration in a transaction of its own. A database past it is left as it is:
 /// false then (it is read only).
 export function migrate(sql: Sql): boolean {
@@ -2129,6 +2133,11 @@ export function migrate(sql: Sql): boolean {
   }
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
     sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
+  }
+  // The new chats not listed yet alone: those listed stay, one for every chat asked for here, and the Pion core's list
+  // reads only these (`chat_list.pion` `list_pending_for_stations`).
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_unlisted'").length === 0) {
+    sql.exec(PENDING_UNLISTED);
   }
   // A full (kind, address) index also changes the plan for stationsWithUsage. Only memory windows need it.
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'station_memory_kind_address'").length === 0) {

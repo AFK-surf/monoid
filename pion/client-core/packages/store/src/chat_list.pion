@@ -121,6 +121,12 @@ pub fn sql_pending_by_station() -> String {
   "SELECT key, station, json FROM pending WHERE station = ? ORDER BY key"
 }
 
+/// The rows not listed yet, all stations' (`pending_unlisted`, schema.pion `sql_ensure_pending_unlisted`): what it reads
+/// is what is waiting to be listed, whatever was asked for here before. (`station >= ''`: its index sought, not scanned.)
+pub fn sql_pending_unlisted() -> String {
+  "SELECT key, station, json FROM pending WHERE station >= '' AND NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true') ORDER BY station, key"
+}
+
 pub fn sql_pending_all() -> String {
   "SELECT key, station, json FROM pending ORDER BY station, key"
 }
@@ -608,8 +614,23 @@ pub fn list_pending_for_station(db : sql::Sql, station : String) -> sql::SqlResu
   read_pending_rows(db.all(sql_pending_by_station(), params=[base_codec::json_str(station)]))
 }
 
+/// The stations' rows a list shows (none `listed: true`, `chats_pending.pion` `pending_unshown`): by `pending_unlisted`
+/// where this open made it, so the list reads what waits to be listed alone, however many chats were asked for here
+/// and however many stations; else (a database opened read-only, a stand-in) every row of the stations, as before.
 pub fn list_pending_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[PendingRow]] {
-  read_pending_rows(db.all(sql_pending_by_stations(), params=[json_array_param(stations)]))
+  if !db.verified_tables.contains("pending_unlisted") {
+    return read_pending_rows(db.all(sql_pending_by_stations(), params=[json_array_param(stations)]))
+  }
+  let asked : Map[String, Bool] = Map::new()
+  for st in stations { asked.set(st, true) }
+  match read_pending_rows(db.all(sql_pending_unlisted())) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[PendingRow] = []
+      for r in rows { if asked.contains(r.station) { out.push(r) } }
+      sql::SqlResult::Ok(out)
+    }
+  }
 }
 
 fn read_pending_rows(result : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[PendingRow]] {

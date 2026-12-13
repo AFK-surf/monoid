@@ -795,7 +795,13 @@ pub fn project_chats(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => rows
   }
+  // (only what the list shows of them: one listed, or an empty `chat.create` not sent, is no row, so it keeps no read
+  // of the list from being taken again as it was, `has_pending`)
+  let mut pending_shown = 0
   for row in pending {
+    let pj = parse_json_or_null(row.json)
+    if pending_unshown(pj, pending_made_of(pj)) { continue }
+    pending_shown += 1
     let at = pending_by_station.get(row.station).unwrap_or([])
     at.push(row)
     pending_by_station.set(row.station, at)
@@ -864,7 +870,7 @@ pub fn project_chats(
     sql::SqlResult::Ok(n) => n
   }
   let cands : Array[(store::ChatWindowRow, Bool)] = []
-  if !outbox_empty || pending.length() > 0 || changing_by_station.length() > 0 { list.refill = None }
+  if !outbox_empty || pending_shown > 0 || changing_by_station.length() > 0 { list.refill = None }
   match list.window_rows(db, wq, store_filter, total) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => {
@@ -1422,7 +1428,7 @@ pub fn project_chats(
   list.moves = moves
   list.group_by_project = filter.group_by_project
   list.had_outbox = !outbox_empty
-  list.has_pending = pending.length() > 0
+  list.has_pending = pending_shown > 0
   list.has_changing = changing_by_station.length() > 0
   list.unknown_runtimes = unknown
   for runtime in unknown { out_unknown_runtimes.push(runtime) }
