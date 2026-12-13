@@ -668,6 +668,7 @@ fn put_thread_in_burst(
   station : String,
   view : base_codec::Json,
   listed_override : Option[Int],
+  member_batch : Option[ThreadMemberBatch] = None,
 ) -> sql::SqlResult[Unit] {
   let id = match j_opt_u64(view, "id") {
     Some(v) => v.to_int()
@@ -699,7 +700,7 @@ fn put_thread_in_burst(
   let first_member = if members.length() > 0 { Some(members[0]) } else { None }
   let rest = j_without_keys(view, ["last", "read", "unread"])
   let raw_json = base_codec::json_stringify(rest)
-  match b.run(sql_thread_upsert(), params=[
+  match store::thread_run(b, station, id, "row", sql_thread_upsert(), params=[
     base_codec::json_str(station),
     base_codec::json_int(id),
     base_codec::json_int(is_listed),
@@ -715,6 +716,13 @@ fn put_thread_in_burst(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  match member_batch {
+    Some(batch) => batch.add(b, station, id, members)
+    None => put_thread_members(b, station, id, members)
+  }
+}
+
+fn put_thread_members(b : sql::Burst, station : String, id : Int, members : Array[String]) -> sql::SqlResult[Unit] {
   match b.run("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
     base_codec::json_str(station),
     base_codec::json_int(id),
@@ -863,6 +871,7 @@ fn set_read_in_burst(
   station : String,
   thread : Int,
   n : Int,
+  record_absent : Bool = false,
 ) -> sql::SqlResult[Option[(Int, Int)]] {
   let mut result_pos : Option[(Int, Int)] = None
   match b.all("SELECT read, last FROM thread WHERE station = ? AND id = ?", params=[
@@ -884,7 +893,7 @@ fn set_read_in_burst(
             Some(l) => n.to_int64() >= l
           }
           if covers_last {
-            match b.run("UPDATE thread SET read = ?, unread = 0 WHERE station = ? AND id = ?", params=[
+            match store::thread_run(b, station, thread, "water", "UPDATE thread SET read = ?, unread = 0 WHERE station = ? AND id = ?", params=[
               base_codec::json_int(n),
               base_codec::json_str(station),
               base_codec::json_int(thread),
@@ -894,7 +903,7 @@ fn set_read_in_burst(
             }
             result_pos = Some((n, 0))
           } else {
-            match b.run("UPDATE thread SET read = ? WHERE station = ? AND id = ?", params=[
+            match store::thread_run(b, station, thread, "water", "UPDATE thread SET read = ? WHERE station = ? AND id = ?", params=[
               base_codec::json_int(n),
               base_codec::json_str(station),
               base_codec::json_int(thread),
@@ -905,6 +914,8 @@ fn set_read_in_burst(
             result_pos = Some((n, -1))
           }
         }
+      } else if record_absent {
+        store::thread_missing_read(b.db, station, thread, n)
       }
     }
   }

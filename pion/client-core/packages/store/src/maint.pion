@@ -322,7 +322,7 @@ pub fn maint_chat_index(db : sql::Sql, b : Option[sql::Budget], name : String) -
     db.indexes_later.remove(name)
     return MaintStepped::More(false)
   }
-  let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { d.exec(stmt) }), fn(_ : Unit) -> Bool { false })
+  let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { d.exec_index(stmt) }), fn(_ : Unit) -> Bool { false })
   match s {
     MaintStepped::More(_) => chat_index_built(db, name)
     _ => ()
@@ -347,11 +347,11 @@ pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) ->
 fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   for l in log_numbers() {
     if l.0 == name {
-      return db.exec(l.1)
+      return db.exec_index(l.1)
     }
   }
   if name == "entry_edit" {
-    let res = db.exec(sql_entry_edit_index())
+    let res = db.exec_index(sql_entry_edit_index())
     match res { sql::SqlResult::Ok(_) => db.indexes_later.remove("entry_edit"); _ => () }
     return res
   }
@@ -363,28 +363,28 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
     match was {
       Some(ddl) if sql_entry_person_current(ddl) => return sql::SqlResult::Ok(())
       Some(_) =>
-      match db.exec("DROP INDEX entry_person") {
+      match db.exec_index("DROP INDEX entry_person") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
       None => ()
     }
-    return db.exec(sql_entry_person_index())
+    return db.exec_index(sql_entry_person_index())
   }
   if name == "said_station_at" {
-    return db.exec(sql_said_station_at_index())
+    return db.exec_index(sql_said_station_at_index())
   }
   if name == "said_at" {
-    return db.exec(sql_said_at_index())
+    return db.exec_index(sql_said_at_index())
   }
   if name == "slack_said_at" {
-    return db.exec(SLACK_SAID_AT_DDL)
+    return db.exec_index(SLACK_SAID_AT_DDL)
   }
   if name == THREAD_UNREAD_NAME {
-    return db.exec(THREAD_UNREAD)
+    return db.exec_index(THREAD_UNREAD)
   }
   if name == "slack_said_user" {
-    return db.exec(SLACK_SAID_USER_DDL)
+    return db.exec_index(SLACK_SAID_USER_DDL)
   }
   sql::SqlResult::Ok(())
 }

@@ -599,6 +599,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   match saved {
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
+      store::thread_reads_failed(self.db, self.station)
       self.partial_reads.clear()
       self.told_reads.clear()
       self.clear_overview_baselines()
