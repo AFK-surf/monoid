@@ -432,7 +432,7 @@ fn build_station_mark_slice(
               i18n::tr(lang, "core-views.marks.loginAny")
             }
           }
-          None => row.what
+          None => row.what_of(lang)
         }
         let at_ms = row.at
         // Canonical `MarkItem` field order matching `shapes_gen.pion` (`MarkItem`):
