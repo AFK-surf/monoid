@@ -1843,14 +1843,15 @@ pub fn row_lead_mark_node(parent : view::View, name : String, color? : () -> Int
 /// knob springs to its side (@motion.knob_spring) and its track's colour with it, from where it is at that moment, the knob
 /// drawn longer as fast as it goes (@motion.velocity_capsule), a capsule at rest;
 /// held by a finger or a mouse, the knob grows into a lens. The press takes the room around it, up and down.
-/// Its size is its look's (switch_size's), the same for every switch. While `disabled()`, at half (@kit.switch's look's), taking no press nor the focus.
+/// Its size is its look's (switch_size's), the same for every switch, unless `size` says another (small_switch: one
+/// beside a list's heading, as high as its words). While `disabled()`, at half (@kit.switch's look's), taking no press nor the focus.
 /// What the keys' focus and a screen reader find is one node, its room: a switch by its name, on or off.
 
-pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled? : () -> Bool, controlled? : Bool, loc~ : String = "") -> Unit {
+pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled? : () -> Bool, controlled? : Bool, size? : (Double, Double), loc~ : String = "") -> Unit {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let controlled = match controlled { Some(v) => v, None => false }
 
-  let (sw_w, sw_h) = switch_size(look_node(parent))
+  let (sw_w, sw_h) = match size { Some(v) => v, None => switch_size(look_node(parent)) }
   parent.box(made_for=loc, fn(at) {
     let out = fn() { dmax(0.0, (theme().items.least - sw_w) / 2.0) }
     at

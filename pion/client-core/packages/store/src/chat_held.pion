@@ -156,6 +156,61 @@ pub fn log_range(db : sql::Sql, table : String, station : String, thread : Int, 
   }
 }
 
+/// Pass 1 of a chat's things read cold (`logThings`, `#thingsMade`): of entries `1..to`, only those that may say
+/// something besides words or change what another says (a web address, files, an edit), in order; the rest (a long
+/// chat's plain words) never leave SQLite nor are parsed. A superset: what is drawn is filtered again once merged.
+pub fn entry_things_rows(db : sql::Sql, station : String, thread : Int, to : Int, low : Int = 1) -> sql::SqlResult[Array[(Int, String)]] {
+  let idx = if db.verified_tables.contains(ENTRY_THINGS_SEEN) { " INDEXED BY entry_things" } else { "" }
+  let q = if db.verified_tables.contains(ENTRY_THING_READY) { ENTRY_THING_ROWS } else { "SELECT n, json FROM entry" + idx + " WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? AND (" + ENTRY_THING_PRED + ") ORDER BY n" }
+  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(low), base_codec::json_int(to)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[(Int, String)] = []
+      for r in rows {
+        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Pass 2 of a chat's things read cold (`logAt`): the entries numbered `ns` held (the messages edits of pass 1 change
+/// that pass 1 did not bring), in order, by the table's key.
+pub fn entry_rows_at(db : sql::Sql, station : String, thread : Int, ns : Array[Int]) -> sql::SqlResult[Array[(Int, String)]] {
+  if ns.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let ids : Array[base_codec::Json] = []
+  for n in ns {
+    ids.push(base_codec::json_int(n))
+  }
+  let params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))]
+  match db.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n", params=params) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[(Int, String)] = []
+      for r in rows {
+        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Count the held entries once. Both endpoints are primary-key lookups in
+/// the same snapshot. Zero is a valid key, so only the count proves emptiness.
+pub fn entry_coverage(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[(Int, Int, Int)] {
+  let q = "SELECT count(*), (SELECT min(n) FROM entry WHERE station = ?1 AND thread = ?2), (SELECT max(n) FROM entry WHERE station = ?1 AND thread = ?2) FROM entry WHERE station = ?1 AND thread = ?2 HAVING count(*) > 0"
+  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 || sql::col_int(rows[0], 0) == 0 {
+      sql::SqlResult::Ok((0, 0, 0))
+    } else {
+      sql::SqlResult::Ok((sql::col_int(rows[0], 0), sql::col_int(rows[0], 1), sql::col_int(rows[0], 2)))
+    }
+  }
+}
+
 /// How many of a log's items are held and the last (`logSpan`'s `count`, `max`): `(0, 0)` for none.
 pub fn log_span(db : sql::Sql, table : String, station : String, thread : Int) -> sql::SqlResult[(Int, Int)] {
   let q = if table == "letter" {
@@ -210,15 +265,15 @@ pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, it
 
 /// People's `(seq, at, author)` metadata in chat `thread` up to entry `up_to`, read solely from covering index
 /// `entry_person` (`peopleOutline`, zero `entry` table reads, zero `JSON.parse`, zero edits).
-pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int) -> sql::SqlResult[Array[(Int, Option[Double], String)]] {
+pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int, low : Int = 1) -> sql::SqlResult[Array[(Int, Option[Double], String)]] {
   if up_to <= 0 {
     return sql::SqlResult::Ok([])
   }
-  let q = "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n"
-  let q_params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(up_to)]
+  let q = "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n"
+  let q_params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(up_to), base_codec::json_int(low)]
   let first = match db.all(q, params=q_params) {
     sql::SqlResult::Err(e) if e.message.contains("no such index") =>
-    db.all("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", params=q_params)
+    db.all("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", params=q_params)
     other => other
   }
   match first {
@@ -303,7 +358,8 @@ pub fn people_entries_of(db : sql::Sql, station : String, thread : Int, up_to : 
   if person_seqs.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let edit_q = "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e INDEXED BY entry_edit WHERE e.station = ?2 AND e.thread = ?3 AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?4"
+  let edit_idx = if db.indexes_later.contains("entry_edit") { "" } else { " INDEXED BY entry_edit" }
+  let edit_q = "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e" + edit_idx + " WHERE e.station = ?2 AND e.thread = ?3 AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?4"
   let seen_edit : Map[Int, Bool] = Map::new()
   let mut k = 0
   while k < person_seqs.length() {
@@ -707,7 +763,10 @@ pub fn find_said_in_threads(
 
 /// A thread's summary written anew as it is (its other columns as they were).
 pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : String) -> sql::SqlResult[Int] {
-  db.run("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(json), base_codec::json_str(station), base_codec::json_int(thread)])
+  let before = db.table_generation("thread")
+  let result = db.run("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(json), base_codec::json_str(station), base_codec::json_int(thread)])
+  thread_written(db, station, thread, "row", before, result)
+  result
 }
 
 /// The number of a held message whose timestamp a quote names (`logs.ts` `messageAt`).

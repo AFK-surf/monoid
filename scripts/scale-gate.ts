@@ -6,13 +6,14 @@
 // A journey whose output does not grow with the data (`g`, its output's ratio, at most `G_EDGE`) runs no statement more
 // often, none taking more steps a run than `SLACK` more and `STEP_FREE`, nor at its most, and none it did not run at the
 // smaller size. One whose output grows is held to each unit of output: its statements, steps, full-scan steps and
-// automatic indexes for each, and each statement's steps a run to `g` times. A statement that scans a table whole or
-// builds an automatic index while a person waits is named in the rig's `FULLSCAN` with why. Counts, never times: the
-// same on any machine, the same each run.
+// automatic indexes for each, each statement's steps a run to `g` times, and none it did not run at the smaller size.
+// A statement that scans a table whole or builds an automatic index while a person waits is named in the rig's
+// `FULLSCAN` with why. Counts, never times: the same on any machine, the same each run.
 //
 // What the rigs keep beside it: `KNOWN` (a defect found and not yet mended: what it is, who mends it) and `GROWS` (a
 // growth the product means: which), keyed by `keyOf`, each holding the most of its measure at the larger size; both
-// only fall (`held`).
+// only fall (`held`). The daily run at ten times holds each rig to its `KNOWN_TEN` alone: everything ten times finds, at
+// its most there.
 
 /// A statement's sums in one journey: calls, VM steps, full-scan steps, sorts, automatic indexes, the most steps of one.
 export type Sums = [calls: number, steps: number, fullscan: number, sorts: number, autoindex: number, stepsMax: number];
@@ -70,7 +71,10 @@ export function judge(journey: string, knob: string, small: Run, big: Run): Viol
   unit(1, STEP_FREE, "perOutSteps");
   for (const [fp, b] of Object.entries(big.sql)) {
     const a = small.sql[fp];
-    if (a === undefined) continue;
+    if (a === undefined) {
+      v(fp, "new", 0, b[1], 0);
+      continue;
+    }
     const per = (x: Sums) => Math.round(x[1] / Math.max(1, x[0]));
     const m = Math.ceil(per(a) * g * (1 + SLACK)) + STEP_FREE;
     if (per(b) > m) v(fp, "stepsPerG", per(a), per(b), m);
@@ -120,12 +124,17 @@ export function said(v: Violation, text: (fp: string) => string | undefined): st
   return `${v.journey} [${v.knob} × N] ${v.fp ?? "(whole journey)"} ${v.kind}: ${v.small} → ${v.big} (at most ${v.most}; output × ${v.g.toFixed(2)}; the journey ${v.journeySteps} steps at N${v.share === null ? "" : `, this statement ${(v.share * 100).toFixed(0)}% of them`})${sql}\n    likely: ${likely(v)}`;
 }
 
-/// The faults of `found` against the rig's tables (each key's most at the larger size) and `why` (what each statement a
-/// table names is, by fingerprint, `*` for a whole journey's): one not in any table, one over what its entry says, an
-/// entry nothing fails any more (taken out) or that names a journey not measured, a statement named with no why.
-/// `keysOnly`: the daily run at ten times, its tables kept at three: a violation not named by any fails, what each
-/// names is not held to its number, and an entry nothing fails there is not taken out.
-export function held(found: Violation[], tables: Record<string, Record<string, number>>, why: Record<string, string>, measured: ReadonlySet<string>, text: (fp: string) => string | undefined, keysOnly = false): string[] {
+/// What a why must say: what the statement is, and after `Mender:` who mends it (never `none` alone).
+export const MENDER = /\bMender:\s*(?!none\b)\S+/;
+
+/// The faults of `found` against the rig's tables for the size it measured (`tables`: each key's most at that size) and
+/// `why` (what each statement a table names is, by fingerprint, `*` for a whole journey's): one not in any table, one
+/// over what its entry says, an entry nothing fails any more (taken out) or that names a journey not measured, a
+/// statement named with no why. `others`: the tables kept for the other size (at three times `KNOWN_TEN`, at ten the
+/// three times' tables), held to nothing found here but that each names a journey measured and a statement with a why:
+/// a size is held to its own tables alone, never to the other's. A why of a statement a table in `mended` names says
+/// who mends it (`MENDER`), whichever size is measured.
+export function held(found: Violation[], tables: Record<string, Record<string, number>>, why: Record<string, string>, measured: ReadonlySet<string>, text: (fp: string) => string | undefined, others: Record<string, Record<string, number>> = {}, mended: ReadonlySet<string> = TEN): string[] {
   const faults: string[] = [];
   const seen = new Set<string>();
   for (const v of found) {
@@ -133,20 +142,29 @@ export function held(found: Violation[], tables: Record<string, Record<string, n
     seen.add(k);
     const where = Object.entries(tables).find(([, t]) => t[k] !== undefined);
     if (where === undefined) faults.push(said(v, text));
-    else if (!keysOnly && v.big > where[1][k]!) faults.push(`${said(v, text)}\n    more than ${where[0]} says (${where[1][k]})`);
+    else if (v.big > where[1][k]!) faults.push(`${said(v, text)}\n    more than ${where[0]} says (${where[1][k]})`);
   }
-  for (const [name, t] of Object.entries(tables)) {
-    for (const k of Object.keys(t)) {
-      const [journey, , fp] = k.split(" | ");
-      if (!measured.has(journey!)) faults.push(`${name}: ${k}: its journey is measured nowhere`);
-      else if (!keysOnly && !seen.has(k)) faults.push(`${name}: ${k}: no longer over: take it out`);
-      if (why[fp!] === undefined) faults.push(`${name}: ${k}: says no why of ${fp}`);
+  const worded = (fp: string) => typeof why[fp] === "string" && why[fp]!.trim().length > 0;
+  const entries = (ts: Record<string, Record<string, number>>, takeOut: boolean) => {
+    for (const [name, t] of Object.entries(ts)) {
+      for (const k of Object.keys(t)) {
+        const [journey, , fp] = k.split(" | ");
+        if (!measured.has(journey!)) faults.push(`${name}: ${k}: its journey is measured nowhere`);
+        else if (takeOut && !seen.has(k)) faults.push(`${name}: ${k}: no longer over: take it out`);
+        if (!worded(fp!)) faults.push(`${name}: ${k}: says no why of ${fp}`);
+        else if (mended.has(name) && !MENDER.test(why[fp!]!)) faults.push(`${name}: ${k}: the why of ${fp} names no mender ("Mender: <who>")`);
+      }
     }
-  }
-  const named = new Set(Object.values(tables).flatMap((t) => Object.keys(t).map((k) => k.split(" | ")[2]!)));
-  for (const fp of Object.keys(why)) if (!named.has(fp)) faults.push(`a why of ${fp}, which no table names: take it out`);
+  };
+  entries(tables, true);
+  entries(others, false);
+  const fps = new Set([...Object.values(tables), ...Object.values(others)].flatMap((t) => Object.keys(t).map((k) => k.split(" | ")[2]!)));
+  for (const fp of Object.keys(why)) if (!fps.has(fp)) faults.push(`a why of ${fp}, which no table names: take it out`);
   return faults;
 }
+
+/// The tables whose statements' whys must say who mends them: those kept at ten times.
+export const TEN: ReadonlySet<string> = new Set(["KNOWN_TEN"]);
 
 /// The tables as they would be written of `found` (a rig's print): each violation at what it measured.
 export function wouldBe(found: Violation[]): Record<string, number> {
@@ -158,7 +176,7 @@ export function wouldBe(found: Violation[]): Record<string, number> {
 /// Whether the tables still hold what they must: each of `tables` less its first entry, judged again on the same
 /// counts, fails on that entry's violation (the rig's own proof that what it lists would fail it, whatever is mended
 /// later). True where every table is empty.
-export function dropOneFails(found: Violation[], tables: Record<string, Record<string, number>>, why: Record<string, string>, measured: ReadonlySet<string>): boolean {
+export function dropOneFails(found: Violation[], tables: Record<string, Record<string, number>>, why: Record<string, string>, measured: ReadonlySet<string>, others: Record<string, Record<string, number>> = {}): boolean {
   for (const [name, t] of Object.entries(tables)) {
     const first = Object.keys(t)[0];
     if (first === undefined) continue;
@@ -166,7 +184,7 @@ export function dropOneFails(found: Violation[], tables: Record<string, Record<s
     const v = found.find((x) => keyOf(x) === first);
     if (v === undefined) return false;
     const line = said(v, () => undefined).split("\n")[0]!;
-    if (!held(found, less, why, measured, () => undefined).some((f) => f.split("\n")[0] === line)) return false;
+    if (!held(found, less, why, measured, () => undefined, others).some((f) => f.split("\n")[0] === line)) return false;
   }
   return true;
 }

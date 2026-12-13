@@ -368,3 +368,58 @@ test("a telling superseded in flight, then refused: the newer says both tellings
 test("a telling of any chat superseded in flight, then refused: the newer says any chat too", async () => {
   assert.equal((await supersededInFlight(undefined)).threads, undefined);
 });
+
+test("MOVED_MOST applies to one station at a time, including on retry", async () => {
+  const here = new FakeStation(), a = new FakeStation(), b = new FakeStation(), idle = new FakeStation();
+  const peers = new Map([["a", a], ["b", b], ["idle", idle]]);
+  const all = [here, a, b, idle];
+  for (const s of all) for (let t = 1; t <= 80; t++) s.truth.set(t, chat(t, "working"));
+  const keys = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+  const clear = () => { for (const s of all) s.asked.length = 0; };
+  const asks = () => all.map((s) => s.asked.map(({ op, args }) =>
+    op === "outflowUsage" ? "usage" : args.threads === undefined ? "whole" : args.threads.length + args.sessions.length));
+  const live = rig(here, peers), whole = rig(here, peers);
+  try {
+    await live.start();
+    await whole.start();
+    clear();
+    for (let i = 0; i < 1000; i++) live.changed({ station: "a", threads: [1] });
+    live.changed({ station: "b", threads: [] });
+    await live.settle();
+    assert.deepEqual(asks(), [[], [1], [], []]);
+    clear();
+    a.truth.delete(1);
+    b.truth.set(2, chat(2, "need_human"));
+    live.changed({ station: "b", threads: keys(33) });
+    live.changed({ station: "a", threads: keys(32) });
+    await live.settle();
+    assert.deepEqual(asks(), [[], [32], [33], []]);
+    clear();
+    a.truth.set(81, chat(81, "working"));
+    b.truth.delete(3);
+    live.changed({ station: "a", threads: keys(64) });
+    live.changed({ station: "a", sessions: ["s"] });
+    live.changed({ station: "b", threads: [3] });
+    live.changed({ station: "idle", threads: [], usage: true });
+    await live.settle();
+    assert.deepEqual(asks(), [[], ["whole"], [1], ["usage"]]);
+    clear();
+    b.down = true;
+    b.truth.delete(4);
+    live.changed({ station: "a", threads: keys(64) });
+    live.changed({ station: "b", threads: [4], usage: true });
+    await live.settle();
+    assert.deepEqual(a.asked.map((q) => q.args.threads), [keys(64)]);
+    assert.ok(tasksOf(live.stats.tasks).has("4@b"));
+    b.down = false;
+    clear();
+    live.stats.rebuildIfUnread();
+    await live.stats.settled();
+    assert.deepEqual(asks(), [[], [], ["usage", 1], []]);
+    // Stats keeps historical chats, so compare two indexes built from the same initial snapshot.
+    whole.stats.build();
+    await whole.stats.settled();
+    assert.deepEqual(tasksOf(live.stats.tasks), tasksOf(whole.stats.tasks));
+    assert.deepEqual(tasksOf(live.stats.stats), tasksOf(whole.stats.stats));
+  } finally { live.stats.close(); whole.stats.close(); }
+});

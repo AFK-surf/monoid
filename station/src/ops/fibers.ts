@@ -3,7 +3,14 @@
 // piece of background work a fiber in a scope of its own, all interrupted when it closes (写法).
 // Outside `wall` below, the station reads no Date.now and arms no Node timer: a test moves its time, and nothing of the
 // station's own escapes it. (A deadline on a fetch, AbortSignal.timeout, is the network's time, as `wall` is.)
-import { Clock, Duration, Effect, Exit, Fiber, FiberSet, Scope, Stream } from "effect";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FiberSet from "effect/FiberSet";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import { log } from "./log.ts";
 
 /// The live Clock, for a part given none: Effect's, except that a wait on it does not keep the process up by itself
@@ -117,6 +124,8 @@ export function within<A>(clock: Clock.Clock, ms: number, what: Promise<A>, why:
 /// beside or a wait for something that does.
 export const wall = {
   now: (): number => Date.now(),
+  /// Milliseconds on the machine's monotonic clock (no wall clock step moves it): a deadline's, counted from a start.
+  mono: (): number => performance.now(),
   sleep: (ms: number): Promise<void> => new Promise((resolve) => void wall.after(ms, resolve)),
   /// `f` once, `ms` from now; the returned function calls it off.
   after(ms: number, f: () => void): () => void {

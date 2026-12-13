@@ -19,8 +19,10 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["comma", opt("bool"), { doc: "The station has the Comma connect: Comma is offered as a platform. Absent from one without it." }],
     ["group", opt("bool"), { doc: "The station has the group connect: Group is offered as a platform. Absent from one without it." }],
     ["weixin", opt("bool"), { doc: "The station has the WeChat connect: WeChat is offered as a platform. Absent from one without it." }],
+    ["telegram", opt("bool"), { doc: "The station has the Telegram connect: Telegram is offered as a platform. Absent from one without it." }],
     ["feishuRegistrations", opt(vec("FeishuRegistration")), { doc: "The Feishu bots the viewer is making by scanning. Absent from a station without the Feishu\nconnect, which is then not offered." }],
     ["weixinRegistrations", opt(vec("WeixinRegistration")), { doc: "The WeChat bindings the viewer is scanning. Absent from a station without the WeChat connect." }],
+    ["telegramPairings", opt(vec("TelegramPairing")), { doc: "The pairing codes the viewer made for Telegram bots. Absent from a station without the Telegram connect." }],
     ["disk", opt("DiskRoom")],
     ["logins", vec("PendingLogin")],
     ["machineLogins", vec("MachineLogin"), { default: true, doc: "This machine's own logins (none from a station older than them)." }],
@@ -30,6 +32,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     // (not `apiProviders`, the providers a key can be added for: the core's own forms read it, no client; a third of
     // each station the `stations` list sent, 2026-11-08)
     ["claudeTokenSignIn", opt("bool"), { doc: "A Claude subscription can be signed in with a token pasted from `claude setup-token`. Absent from a station older\nthan it: not offered." }],
+    ["canManageAcp", opt("bool"), { doc: "Whether the viewer is a home workspace owner/admin and may register or edit custom ACP harnesses." }],
     ["profileDisabledModels", opt("bool"), { doc: "A profile can enable or disable individual models (`profile.put` `disabledModels`). Absent from a station older\nthan it: checkboxes stay read-only with an update note." }],
     ["profileWithheld", opt("bool"), { doc: "An owned profile can be disabled per workspace (`profile.put` `withheld`), including the station's home workspace. Absent from a station older than it." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them)." }],
@@ -62,6 +65,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
+    ["canManageAcp", opt("bool"), { doc: "As Overview's." }],
     ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
     ["profileWithheld", opt("bool"), { doc: "As Overview's." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "As Overview's." }],
@@ -117,6 +121,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["acceptOthers", "bool", { doc: "Whether this station accepts backups from other stations in the workspace." }],
     ["uploadMbps", opt("f64"), { doc: "The most its backup uploads take of the uplink, in megabits a second (0: no limit). Absent from stations before it." }],
     ["evictArchivedAfterDays", opt("f64"), { doc: "Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive." }],
+    ["canCompact", opt("bool"), { doc: "Whether this viewer can request early cleanup of deleted cloud backup content in this workspace." }],
+    ["s3Version", opt("String"), { doc: "Snapshot version of the station's S3 backup targets, sent back as expectedS3Version on S3 updates. Absent from older stations." }],
     ["peers", vec("CopyPeerChoice"), { doc: "Other stations in the workspace available as backup targets." }],
     ["s3", vec("CopyS3Target"), { doc: "Configured external R2/S3 backup targets and their sync status." }],
     ["settingsSummary", "String", { doc: "Concise one-line summary of this station's current backup configuration." }],
@@ -812,6 +818,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["status", "String", { doc: "disabled | connecting | ready | reconnecting | failed | stopped" }],
     ["toolCount", "u32"],
     ["tools", vec("String"), { default: true }],
+    ["toolsTruncated", "bool", { default: true, doc: "Whether the server's tool list was truncated at the per-server limit (false from older stations)." }],
     ["error", opt("String"), { said: true }],
   ], { doc: "A station-managed third-party MCP server as shown in the station's settings (secrets masked)." }),
   AgentEnvDraft: struct([

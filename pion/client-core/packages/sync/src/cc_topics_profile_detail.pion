@@ -28,11 +28,11 @@ let PD_CONNECTS : Int = 8
 let PD_PLACES : Int = 50
 
 /// A profile's lists `profileDetail` cuts where it would say more than `PD_BYTES_MOST`, and to how many.
-let PD_CUT_LISTS : Array[String] = ["models", "named", "disabledModels", "usedBy", "workspaces", "withheld"]
+let PD_CUT_LISTS : Array[String] = ["usedBy", "workspaces", "withheld"]
 let PD_CUT_TO : Int = 24
 
 /// The longest text (in bytes) `profileDetail` says where it is still more than `PD_BYTES_MOST` once its lists are cut,
-/// and the shortest it cuts to where it is more even so (8 connects' and a station's few fields then fit).
+/// and the shortest it cuts to where it is more even so (the remaining fields then fit).
 let PD_TEXT_MOST : Int = 256
 let PD_TEXT_LEAST : Int = 32
 
@@ -103,11 +103,21 @@ fn ClientCore::pd_locate(self : ClientCore, topic : protocol::Topic) -> Result[(
 
 /// A kept profile as its station's page shows it: its models being saved and what is being put of it shown over it,
 /// decorated (`present.ts` `profile`).
-fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String) -> Option[base_codec::Json] {
-  match store::pc_profile_raw(self.db, address, pid) {
-    sql::SqlResult::Ok(Some(raw)) => Some(present::present_profile(self.profile_shown(address, pc_parse(raw)), self.lang))
-    _ => None
+fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String, live_models : Bool = false) -> Option[base_codec::Json] {
+  let mut profile = match store::pc_profile_raw(self.db, address, pid) {
+    sql::SqlResult::Ok(Some(raw)) => pc_parse(raw)
+    _ => return None
   }
+  // The overview transaction can commit a model edit a turn before the account index catches up.
+  if live_models && self.can_read_station_key(address, "chats:" + address) {
+    match store::station_profile_models_part(self.db, address, pid) {
+      Some(raw) => if pc_parse(raw) is base_codec::Json::Obj(fields) {
+        for field in fields { profile = present::cj_with(profile, field.0, field.1) }
+      }
+      None => ()
+    }
+  }
+  Some(present::present_profile(self.profile_shown(address, profile), self.lang))
 }
 
 /// `views.ts` `#machinesChats`: a profile as an account's page shows it: each Colab machine a chat's task holds names that
@@ -434,7 +444,7 @@ fn pd_with_cut(v : base_codec::Json, what : String) -> base_codec::Json {
 
 /// `profileDetail` cut to `PD_BYTES_MOST` bytes of UTF-8 where it is more: its account's members' page shortened (its
 /// cursor then the place of the last it keeps, so the page after goes on from there: `places`, each item's), then the
-/// profile's lists, then any text longer than `PD_TEXT_MOST`, then the profile itself, each said in `cut`.
+/// profile's lists, then any text longer than `PD_TEXT_MOST`, then optional detail fields, each said in `cut`. The profile identity always stays.
 fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json {
   if pd_bytes(v) <= PD_BYTES_MOST {
     return v
@@ -482,16 +492,39 @@ fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json 
   if pd_bytes(out) <= PD_BYTES_MOST {
     return out
   }
-  // (what is left still more: every long text cut short, then the profile left for its station's part to say)
+  if !(present::cj_at(out, "acp") is base_codec::Json::Null) {
+    out = pd_with_cut(present::cj_without(out, "acp"), "acp")
+    if pd_bytes(out) <= PD_BYTES_MOST {
+      return out
+    }
+  }
+  // Shorten long text before dropping optional detail. The profile must still be present.
   out = pd_with_cut(pd_texts_cut(out, PD_TEXT_MOST), "text")
   if pd_bytes(out) <= PD_BYTES_MOST {
     return out
   }
-  out = pd_with_cut(present::cj_with(out, "profile", base_codec::Json::Null), "profile")
-  if pd_bytes(out) <= PD_BYTES_MOST {
-    return out
+  out = pd_texts_cut(out, PD_TEXT_LEAST)
+  for field_name in ["quota", "env", "usedBy", "decisionModels", "workspaces", "withheld", "login"] {
+    if pd_bytes(out) <= PD_BYTES_MOST { return out }
+    let profile = present::cj_at(out, "profile")
+    match present::cj_get(profile, field_name) {
+      None => ()
+      Some(v) => {
+        let next = if v is base_codec::Json::Arr(_) {
+          present::cj_with(profile, field_name, base_codec::json_arr([]))
+        } else {
+          present::cj_without(profile, field_name)
+        }
+        out = pd_with_cut(present::cj_with(out, "profile", next), field_name)
+      }
+    }
   }
-  pd_with_cut(pd_texts_cut(out, PD_TEXT_LEAST), "text")
+  if pd_bytes(out) > PD_BYTES_MOST {
+    let station = present::cj_at(out, "station")
+    let overview = present::cj_with(present::cj_at(station, "overview"), "connects", base_codec::json_arr([]))
+    out = pd_with_cut(present::cj_with(out, "station", present::cj_with(station, "overview", overview)), "connects")
+  }
+  out
 }
 
 /// The `profileDetail` topic.
@@ -534,7 +567,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
     Some(x) => x
     None => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
   }
-  let p = match self.pd_profile(address, pid) {
+  let p = match self.pd_profile(address, pid, live_models=(state == "stale")) {
     Some(x) => x
     None => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
   }
@@ -548,8 +581,21 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   let fs : Array[(String, base_codec::Json)] = [
     ("key", match key { Some(k) => base_codec::json_str(k); None => base_codec::Json::Null }),
     ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"), ultra)),
-    ("profile", self.pd_machines_chats(p, address)),
+    ("profile", {
+      let profile = self.pd_machines_chats(p, address)
+      let count = base_codec::json_int(present::cj_arr(profile, "available").length())
+      let saving = base_codec::json_bool(present::cj_at(profile, "modelsSaving") is base_codec::Json::Arr(_))
+      let named = match present::cj_text(profile, "model") {
+        Some(m) => present::cj_with(profile, "modelName", present::cj_at(present::cj_at(profile, "names"), m))
+        None => profile
+      }
+      present::cj_with(present::cj_with(named, "availableCount", count), "modelsSavingNow", saving)
+    }),
   ]
+  match present::cj_get(p, "acp") {
+    Some(a) if present::cj_is_obj(a) => fs.push(("acp", a))
+    _ => ()
+  }
   // (a subscription whose plan includes API credits: what its page offers to claim, and where)
   match present::api_credits(p, self.lang) {
     Some(c) => fs.push(("apiCredits", c))

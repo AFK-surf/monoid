@@ -423,6 +423,7 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
     "comma" => jstr(own,"token")
     "group" => jstr(own,"key")
     "weixin" => jstr(own,"token")
+    "telegram" => jstr(own,"botId")
     _ => jstr(own,"botToken")
   }
   if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }

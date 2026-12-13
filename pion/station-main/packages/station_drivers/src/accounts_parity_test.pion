@@ -154,7 +154,7 @@ test "accounts parity: the Google AI Ultra plan's table decides which runtime ha
   // Pi's entry: the one wired up, a Pi subscription naming no plan read as the plan's.
   let pi = match ultra_plan_of("pi", "subscription", "") { Some(h) => h; None => panic("pi has the plan") }
   debug_assert(ultra_login_command(pi, "/h") == "PI_CODING_AGENT_DIR=/h/pi pi auth login google-ai-ultra", "Pi's login command")
-  debug_assert(pi.models[0] == "gemini-4-hydrogen" && pi.min_version == "1.9.0" && pi.sign_in_files == ["pi/auth.json"] && ultra_scrubbed("PI_CODING_AGENT_SESSION_DIR"), "Pi's entry")
+  debug_assert(pi.models[0] == "gemini-4-hydrogen" && pi.min_version == "1.9.0" && pi.sign_in_files == ["pi/auth.json", "pi/account.json"] && ultra_scrubbed("PI_CODING_AGENT_SESSION_DIR"), "Pi's entry")
 }
 
 fn pair_val(pairs : Array[(String, String)], key : String) -> Option[String] {
@@ -239,7 +239,7 @@ test "accounts-config parity: provider runtime matrix, access_env, codex_overrid
       access_key: "k",
     }
     let rts = profile_runtimes(prof)
-    debug_assert(rts.length() == 4, gw.0 + " supports 4 runtimes")
+    debug_assert(rts.length() == 5 && rts[4] is Mar, gw.0 + " supports 5 runtimes")
     debug_assert(dsh_route(prof).is_some() && pi_route(prof).is_some(), gw.0 + " has dsh & pi routes")
   }
 
@@ -270,6 +270,8 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   debug_assert(check_cfg_err("{\"maxConcurrentTurns\":1}") == "accepted", "legacy maxConcurrentTurns accepted")
   debug_assert(check_cfg_err("{\"admin\":{\"access\":{\"teamDomain\":\"afk\",\"aud\":\"a\"}},\"connects\":[],\"future\":{\"x\":1}}") == "accepted", "cloudflare access and unknown top-level keys pass")
   debug_assert(check_cfg_err("{}") == "accepted", "empty config accepted")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"VF_Local.1\",\"home\":\"homes/VF_Local.1\",\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"harness\"}}]}") == "accepted", "ACP accepts a path-safe profile ID")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"..\",\"home\":\"h\",\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"harness\"}}]}") == "invalid ACP profile id \"..\"", "ACP refuses a parent-directory ID")
 
   // Refusal messages matching station/src/accounts/check.ts (TS lines 55-74).
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"A\",\"home\":\"h\"}]}") == "profile id \"A\": use lowercase letters, digits and dashes", "bad profile id")
@@ -322,7 +324,7 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   )
   let ds_p = Profile::{ ..Profile::default("p", None, "homes/p"), access_kind: AccessKind::ApiProvider, access_provider: Some("deepseek"), access_key: "k" }
   let ds_rts = profile_runtimes(ds_p)
-  debug_assert(ds_rts.length() == 2 && runtime_kind_eq(ds_rts[0], RuntimeKind::Dsh) && runtime_kind_eq(ds_rts[1], RuntimeKind::Pi), "deepseek runs dsh and pi only")
+  debug_assert(ds_rts.length() == 3 && ds_rts[2] is Mar && runtime_kind_eq(ds_rts[0], RuntimeKind::Dsh) && runtime_kind_eq(ds_rts[1], RuntimeKind::Pi), "deepseek runs dsh, pi and mar")
 
   // Machine-login name stripping (TS lines 170-178).
   debug_assert(strip_machine_profile_name("b@x.com（本机）", true) == "b@x.com", "strips （本机） suffix")

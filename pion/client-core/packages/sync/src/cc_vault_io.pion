@@ -81,6 +81,16 @@ fn vault_local_fallback(status : Int, code : String) -> Bool {
   status == 0 || status >= 500 || status == 408 || status == 429 || status == 404 || code == "vault_needs_lock" || code == "vault_handover"
 }
 
+/// A station's definite refusal of what this device signed, by its rules or lock (`ruleRefused`), by its code: said
+/// again however often it is sent, never one that failed on the way, a station busy or one from before, nor a receipt
+/// of another certificate (`vault_box_unconfirmed`: it took one, held here to bring again).
+fn vault_rule_refused(code : String) -> Bool {
+  match code {
+    "vault_invalid" | "lock_unconfirmed" | "vault_not_device" | "vault_not_admin" => true
+    _ => false
+  }
+}
+
 /// Whether a targeted `mine` item write failure means the requesting station could not take it right now
 /// (`mineUntaken`): connectivity, hub/mesh/sleep/timeout, handover, lock pending, 5xx/408/429, or no-status transport
 /// error, as opposed to a deterministic refusal (`vault_invalid`, `vault_conflict`, `vault_unknown`, `auth_stale`,

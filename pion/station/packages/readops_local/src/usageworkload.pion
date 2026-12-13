@@ -13,6 +13,7 @@ let JOB_ENDED_TIME_PENDING_MSG : String = "job ended time lookup pending"
 pub let JOB_ENDED_BY_TIME_FROM_SQL : String = " FROM job_ended_by_time e CROSS JOIN jobs j ON j.id = e.id"
 pub let JOB_ENDED_BY_TIME_WHERE_SQL : String = " WHERE e.ended_at > ?1 AND j.started_at < ?2"
 pub let JOB_WORKLOAD_ENDED_FROM_SQL : String = " FROM job_workload_ended w"
+pub let TURN_WORKLOAD_ENDED_FROM_SQL : String = " FROM turn_workload_ended w"
 
 struct Span64 {
   start_ms : Int64
@@ -302,14 +303,42 @@ pub fn usage_workload(
   let session_slots : Array[Array[Span64]] = []
 
   if eff_as_of > from_ms {
+    let has_tw_meta = match db.has_schema("table", "turn_workload_meta") {
+      Ok(b) => b
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    let has_tw_ended = match db.has_schema("table", "turn_workload_ended") {
+      Ok(b) => b
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    let mut tw_ready = false
+    if has_tw_meta && has_tw_ended {
+      match db.each_row("SELECT version, complete FROM turn_workload_meta WHERE id = 1", [], fn(cur) {
+        match (cur.opt_i64(0), cur.opt_i64(1)) {
+          (Some(ver), Some(comp)) if ver == 1L && comp == 1L => tw_ready = true
+          _ => ()
+        }
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
+    }
     let turns_ws_sql = wl_sess_ws_sql(3, viewer_ws_opt, allow_null_ws)
     let turns_params : Array[base_codec::Json] = match viewer_ws_opt {
       Some(w) => [sql_db::int64_to_json(from_ms), sql_db::int64_to_json(eff_as_of), base_codec::json_str(w)]
       None => [sql_db::int64_to_json(from_ms), sql_db::int64_to_json(eff_as_of)]
     }
+    let ended_turns_sql = if tw_ready {
+      "SELECT s.rowid, w.started_at, w.ended_at" +
+      TURN_WORKLOAD_ENDED_FROM_SQL +
+      " JOIN sessions s ON s.key = w.session_key WHERE w.ended_at > ?1 AND w.started_at < ?2 AND " +
+      turns_ws_sql
+    } else {
+      "SELECT s.rowid, t.started_at, t.ended_at FROM turns t INDEXED BY turns_ended JOIN sessions s ON s.key = t.session_key WHERE t.ended_at > ?1 AND t.started_at < ?2 AND t.id IS NOT NULL AND COALESCE(t.kind, '') != 'title' AND t.ended_at > t.started_at AND " +
+      turns_ws_sql
+    }
     match db.each_row(
-      "SELECT s.rowid, t.started_at, t.ended_at FROM turns t INDEXED BY turns_ended JOIN sessions s ON s.key = t.session_key WHERE t.ended_at > ?1 AND t.started_at < ?2 AND COALESCE(t.kind, '') != 'title' AND t.ended_at > t.started_at AND " +
-      turns_ws_sql,
+      ended_turns_sql,
       turns_params,
       fn(cur : sql_db::RowCursor) -> Unit {
         let s0 = cur.raw_i64(1)

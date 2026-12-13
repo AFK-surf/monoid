@@ -2138,12 +2138,14 @@ let menu_confirm_w : Double = 296.0
 let menu_none : MenuItem = MenuItem::{
   label: "",
   icon: "",
+  mark: Option::None,
   danger: false,
   disabled: true,
   chosen: Option::None,
   checkbox: false,
   heading: false,
   further: false,
+  quick: false,
   select: fn() { },
   submenu: Option::None,
 }
@@ -3482,16 +3484,16 @@ let chooser_gap : Double = 6.0
 let menu_check_w : Double = 14.0
 
 // origin: parts.mbt:248:1:43:43
-let menu_open : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+let menu_open : ui::WindowSlot[String] = ui::WindowSlot::new(fn() { "" }, same=fn(a, b) { a == b })
 
 // origin: parts.mbt:254:1:45:45
-let menu_open_by : signals::Keyed[String] = signals::keyed()
+let menu_open_by : ui::WindowSlot[signals::Keyed[String]] = ui::WindowSlot::new(fn() { signals::keyed() })
 
 // origin: parts.mbt:258:1:44:56
-let menu_open_at : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
+let menu_open_at : ui::WindowSlot[(Double, Double)] = ui::WindowSlot::new(fn() { (0.0, 0.0) })
 
 // origin: parts.mbt:264:1:43:43
-let menu_going : signals::Keyed[String] = signals::keyed()
+let menu_going : ui::WindowSlot[signals::Keyed[String]] = ui::WindowSlot::new(fn() { signals::keyed() })
 
 // origin: parts.mbt:352:5:27:27
 pub let menu_w : Double = 180.0
@@ -4181,6 +4183,11 @@ let player_list_sheet : Double = 0.62
 // origin: player_parts.mbt:668:1:36:36
 let player_pill_spinner : Double = 12.0
 
+///|
+/// How far what it waits on stands off its pill's edges over and under it, and a phone's title off its pill's
+/// (player_wait_pill_node, phone_top_bar_h).
+let player_pill_pad_y : Double = 4.0
+
 // origin: player_parts.mbt:672:1:36:36
 let phone_controls_most : Double = 720.0
 
@@ -4327,6 +4334,9 @@ let presented_now : signals::Ref[Array[Presented]] = signals::ref_new([])
 
 // origin: presenters.mbt:352:1:34:46
 let presented_count : signals::Ref[Int] = signals::ref_new(0)
+
+// kept across runs: put back by presenters_reset
+let opaque_layer_stacks : ui::WindowSlot[Array[Int]] = ui::WindowSlot::new(fn() { [] }, same=fn(a, b) { a == b })
 
 // origin: presenters.mbt:357:1:33:45
 let presented_last : signals::Ref[Int] = signals::ref_new(0)
@@ -4515,7 +4525,13 @@ let quote_prose_runs_look : view::RunsLook = view::RunsLook::{ ..view::runs_plai
 let readings : collections::OrderedMap[String, Reading] = collections::ordered_map_new()
 
 // origin: reader.mbt:304:1:46:53
-let layout_open : signals::Signal[Option[String]] = signals::signal(Option::None)
+let layout_open : ui::WindowSlot[Option[String]] = ui::WindowSlot::new(fn() { None })
+
+// kept across runs: put back by readings_reset (viewer_reset), as a run begins (run_begin)
+let layout_stack : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
+
+// kept across runs: put back by readings_reset (viewer_reset), as a run begins (run_begin)
+let layout_open_pending : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
 // origin: reader.mbt:310:1:42:42
 let panels_told : signals::Signal[Int] = signals::signal(0)
@@ -7063,6 +7079,9 @@ pub let switch_w : Double = 50.0
 // origin: tokens.mbt:2621:5:29:29
 pub let switch_h : Double = 22.0
 
+// A small switch (switch_node's `size`), beside a list's heading's words: 32 by 18.
+pub let small_switch : (Double, Double) = (32.0, 18.0)
+
 // origin: tokens.mbt:1084:1:26:26
 let narrow_rows : Rows = Rows::{
   pick: narrow_control_h,
@@ -8105,6 +8124,9 @@ let dialog_corner_ladder : Array[Double] = [dialog_r, dialog_card_corner, dialog
 
 // origin: tokens.mbt:252:1:43:43
 let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
+
+// Comma's own corner ladder (decreasing run appended to theme_corner_ladder: card 16 -> float 12 -> control 8 -> row 6).
+let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
 
 // origin: tokens.mbt:2752:5:36:36
 // origin-probes: mbt_div_probe=2753:42,2753:79,2754:61

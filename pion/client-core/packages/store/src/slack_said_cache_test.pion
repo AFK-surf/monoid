@@ -117,11 +117,20 @@ fn SlackCacheMock::answer(self : SlackCacheMock, op : String, args : base_codec:
     self.has_at_idx = true
     return shell::AskResult::Ok(base_codec::json_null())
   }
-  if op == "sql.exec" && stmt == SLACK_WHO_DDL {
+  if op == "sql.exec" && (stmt == SLACK_WHO_DDL || stmt == SLACK_WHO_TABLE_DDL) {
     if self.fail_ddl {
       return shell::AskResult::Err(shell::ShellError::{ message: "disk full" })
     }
     self.has_who = true
+    if stmt == SLACK_WHO_DDL {
+      self.has_user_idx = true
+    }
+    return shell::AskResult::Ok(base_codec::json_null())
+  }
+  if op == "sql.exec" && stmt == SLACK_SAID_USER_DDL {
+    if self.fail_ddl {
+      return shell::AskResult::Err(shell::ShellError::{ message: "disk full" })
+    }
     self.has_user_idx = true
     return shell::AskResult::Ok(base_codec::json_null())
   }

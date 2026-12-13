@@ -123,16 +123,20 @@ fn test_member_read_lane_e2e(w : World, base : String) -> Result[Unit, String] {
       let (st_own, b_own) = ask("GET", "/threads/2/entries", "")?
       if st_own != 200 || !b_own.contains("mine then read") { return Err("read your own write: " + st_own.to_string() + " " + b_own) }
 
-      // 2. One send, one wake: two timelines' ends told back to the actor (`TimelineEnd`); an unrelated ask after them
-      //    is answered only once the actor took both.
+      // 2. One send, one wake: two timelines' ends told back to the actor (`TimelineEnd`); without any extra ask to
+      //    wake the actor, the two `wake()`s alone deliver both ends.
       // (counted as the actor takes each, not by the rows it writes: a store another writer holds puts those off)
       let ends_before = lane.timeline_ends_taken()
       let (st_t1, _) = ask("GET", "/sessions/s1/timeline", "")?
       let (st_t2, _) = ask("GET", "/sessions/s2/timeline", "")?
       if st_t1 != 200 || st_t2 != 200 { return Err("timelines: " + st_t1.to_string() + " " + st_t2.to_string()) }
-      let (_, _) = ask("PUT", "/threads/2/keep", "{}")?
+      let ends_deadline = clock_monotonic_us() + 5000000L
+      while lane.timeline_ends_taken() - ends_before < 2 && clock_monotonic_us() < ends_deadline {
+        sleep_ms(w, 10)
+      }
       let taken = lane.timeline_ends_taken() - ends_before
-      if taken != 2 { return Err("both timelines' ends taken by the actor before the next ask, got " + taken.to_string()) }
+      if taken != 2 { return Err("both timelines' ends taken by the actor without another ask, got " + taken.to_string()) }
+      let (_, _) = ask("PUT", "/threads/2/keep", "{}")?
       let chk = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
 
       // (the names the actor keeps of who spoke, which it hands every read: the asker's, as it took them in)

@@ -90,6 +90,7 @@ test("admin API key works on PUBLIC_ORIGIN across all admin endpoints, enforces 
     assert.equal(meRes.status, 200);
     assert.deepEqual(await meRes.json(), {
       email: "alice@example.test",
+      pages: true,
       key: { id: made.id, name: "Automation", prefix: made.prefix, scopes: ["*"] },
     });
 

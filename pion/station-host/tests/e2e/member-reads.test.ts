@@ -116,11 +116,16 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     const n = (rows.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'once'").get(thread) as { c: number }).c;
     rows.close();
     assert.equal(n, 1, "written once");
-    const kept = readJson(join(a.data, "run", "kept-sends.json")).keptSends;
-    const homeSend = kept.find((send: { key: string }) => send.key === "k1");
-    assert.ok(homeSend);
-    assert.equal(homeSend.workspace, "w1", "the kept send preserves the home JWT workspace as Node does");
-    assert.equal(Buffer.from(homeSend.body, "base64").toString("utf8"), first.text);
+    // (its answer kept in the store with it, in its transaction: no file is written while the station runs, only as it
+    // hands over, in Node's shape: below)
+    const receipts = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const homeSend = receipts.prepare("SELECT viewer, workspace, thread, status, headers, body FROM kept_sends WHERE key = 'k1'").all() as { viewer: string; workspace: string; thread: number; status: number; headers: string; body: string }[];
+    receipts.close();
+    assert.equal(homeSend.length, 1, "one row");
+    assert.equal(homeSend[0]!.workspace, "w1", "the kept send preserves the home JWT workspace as Node does");
+    assert.deepEqual([homeSend[0]!.thread, homeSend[0]!.status, JSON.parse(homeSend[0]!.headers)["content-type"]], [thread, 200, "application/json"]);
+    assert.equal(homeSend[0]!.body, first.text, "the answer given");
+    assert.equal(readJson(join(a.data, "run", "kept-sends.json")), null, "no file written while running");
     // Two of a keyed write at once: the second waits for the first's answer, and is given it.
     const [x, y] = await Promise.all([1, 2].map(() => ask(home, "POST", `/threads/${thread}/messages`, { "idempotency-key": "k2" }, { text: "twice at once" })));
     assert.equal(x.status, 200, x.text);
@@ -290,12 +295,88 @@ test("a message kept with no workspace is answered again to a joined workspace's
       assert.equal(old.status, 200, old.text);
       assert.notEqual(old.text, JSON.stringify({ n: 99 }), "eleven minutes old: written anew");
       assert.equal(rows(made.home), 1, "written");
+      assert.equal(readJson(join(a.data, "run", "kept-sends.json")), null, "the file taken up into the store, then removed");
     } finally {
       await station.stop();
     }
+    // Stopped (handed over): its kept messages written once for the next process in Node's shape, the one taken up with
+    // no workspace still with none.
+    const handed = readJson(join(a.data, "run", "kept-sends.json")).keptSends as { key: string; workspace?: string; thread: number; body: string; headers: Record<string, string> }[];
+    const kj = handed.find((x) => x.key === "kj");
+    assert.ok(kj, JSON.stringify(handed));
+    assert.equal(kj.workspace, undefined, "with no workspace, as it came");
+    assert.deepEqual([kj.thread, Buffer.from(kj.body, "base64").toString("utf8")], [made.joined, JSON.stringify({ n: 1 })]);
+    assert.ok(handed.some((x) => x.key === "ko" && x.workspace === "w1"), "the one written anew, under its workspace");
   } finally {
     await homeEp.close();
     await joinedEp.close();
+  }
+});
+
+// A keyed message's answer kept in the store in its own transaction (host_mesh member_once_store.pion): one whose
+// answer fails to be kept is not written either, and once it is, the station killed (no handover, no file) and started
+// again answers the retry as it was, one row, nothing written again.
+test("a keyed message is kept with its answer: a failed keep writes nothing, a kill keeps it for the next process", { skip, timeout: 90000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const env = { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: "http://127.0.0.1:9" };
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const door = async (station: Awaited<ReturnType<typeof launch>>) => {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    return (await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id()))).conn;
+  };
+  const count = (sql: string, ...args: (string | number)[]) => {
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const n = (db.prepare(sql).get(...args) as { c: number }).c;
+    db.close();
+    return n;
+  };
+  try {
+    const first = await launch(a.data, a.app, env);
+    let thread = 0;
+    let sent = "";
+    try {
+      const conn = await door(first);
+      thread = (await ask(conn, "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Kept chat" })).json.thread.id;
+      // (the store refusing the answer: the message rolled back with it, nothing kept, the key free)
+      const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+      db.exec("CREATE TRIGGER fail_kept BEFORE INSERT ON kept_sends BEGIN SELECT RAISE(ABORT, 'injected'); END");
+      db.close();
+      const failed = await ask(conn, "POST", `/threads/${thread}/messages`, { "idempotency-key": "kk" }, { text: "kept once" });
+      assert.ok(failed.status >= 500, failed.text);
+      assert.equal(count("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'kept once'", thread), 0, "not written");
+      assert.equal(count("SELECT COUNT(*) AS c FROM kept_sends"), 0, "nothing kept");
+      const undo = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+      undo.exec("DROP TRIGGER fail_kept");
+      undo.close();
+      const ok = await ask(conn, "POST", `/threads/${thread}/messages`, { "idempotency-key": "kk" }, { text: "kept once" });
+      assert.equal(ok.status, 200, ok.text);
+      sent = ok.text;
+      assert.equal(count("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'kept once'", thread), 1, "written once");
+    } finally {
+      // (killed: nothing handed over, no file written)
+      await first.kill();
+    }
+    assert.equal(readJson(join(a.data, "run", "kept-sends.json")), null, "no file");
+    const second = await launch(a.data, a.app, env);
+    try {
+      const conn = await door(second);
+      const again = await ask(conn, "POST", `/threads/${thread}/messages`, { "idempotency-key": "kk" }, { text: "kept once" });
+      assert.equal(again.status, 200, again.text);
+      assert.equal(again.text, sent, "the first answer, from the store");
+      assert.equal(count("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'kept once'", thread), 1, "not written again");
+      assert.equal(count("SELECT COUNT(*) AS c FROM kept_sends WHERE key = 'kk'"), 1, "one row");
+    } finally {
+      await second.stop();
+    }
+  } finally {
+    await ep.close();
   }
 });
 

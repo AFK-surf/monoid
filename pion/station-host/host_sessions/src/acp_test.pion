@@ -183,10 +183,12 @@ test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset
   }
   let p_ho = AcpProcess::{
     io: empty_io,
-    parts: pieces::Pieces::new(),
+    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     kept: KeptTranscript::new("/tmp", "agy"),
     state: AgyState::unwatched(),
     session: "s1",
+    generic_id: "",
+    generic_caps: base_codec::json_null(),
     models: base_codec::json_null(),
     default_model: "",
     tools: "unix:///tmp/mcp.sock",
@@ -328,7 +330,14 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
 
   // 2. Steered message read after need_human clears turns.declared so a subsequent stall/auth failure is NOT swallowed.
   r2_seed_turn(db, "s-decl", "t2", "ag", "message", 3000L)
-  owner.active.set("s-decl", r2_make_run("ag", "t2", ["ag"]))
+  let steered = r2_make_run("ag", "t2", ["ag"])
+  debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,101,'3.000001','message','person','lin@example.com','follow-up',3001); INSERT INTO deliveries(thread,n,session) VALUES(1,101,'s-decl')").is_ok())
+  let mark = InputMark::{ thread: base_codec::json_int(1), n: base_codec::json_int(101), letter: false }
+  steered.pending = Some(PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "t2" })
+  steered.mark_unread_deliveries([mark])
+  owner.active.set("s-decl", steered)
+  debug_assert(handle_turn_written(db, owner, "s-decl", "t2", 3100L) is Ok(false))
+  debug_assert(steered.pending.is_none() && steered.has_unread_in(1L))
   let _ = db.run("UPDATE turns SET declared='need_human' WHERE id='t2'", [])
   let _ = handle_turn_read(db, owner, "s-decl", "t2")
   let r2_mid = match db.first("SELECT declared FROM turns WHERE id='t2'", []) { Ok(Some(r)) => r; _ => panic("missing t2") }

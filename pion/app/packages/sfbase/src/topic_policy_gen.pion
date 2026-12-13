@@ -41,7 +41,7 @@ fn topic_policy_param_str(params : codec::Json, key : String) -> Option[String] 
 }
 
 ///|
-/// Whether topic `name` is one of the 128 protocol topics in `client/core-ts/src/protocol.ts`.
+/// Whether topic `name` is one of the protocol topics in `client/core-ts/src/protocol.ts`.
 // mbt-attr: #warnings("-unused_value")
 // verified by sfbase/topic_policy_wbtest.mbt
 fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
@@ -92,6 +92,7 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "profiles" => true
     "profile" => true
     "profileDetail" => true
+    "profileModels" => true
     "profilePlaces" => true
     "profilesOverview" => true
     "modelCache" => true

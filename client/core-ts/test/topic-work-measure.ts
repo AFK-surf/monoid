@@ -6,7 +6,9 @@
 // those rows, the bytes of text bound to those that write, by statement as well; and, printed only, the core's `work`
 // counters (work.ts).
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
+import type { SqlBudget } from "../src/host-of.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
+import { countBuckets, type Buckets } from "./chat-counts-scale.ts";
 import { SqlMeter } from "../src/hosts/sql-meter.ts";
 import { WasmSql, wasmCapiOf, type WasmDb } from "../src/hosts/wasm-sql.ts";
 import { Effect } from "effect";
@@ -26,7 +28,7 @@ type J = any;
 export type Statement = { sql: string; runs: number; rows: number; bytes: number; written: number };
 /// What answering or a change took: statements run, rows read, bytes of text read, bytes of text written; bytes sent (as
 /// topic-bytes weighs them); the statements that read most; each `work` counter that moved.
-export type Measured = { statements: number; rows: number; read: number; written: number; sent: number; top: Statement[]; work: Record<string, number>; error?: string; kern?: Record<string, number[]> };
+export type Measured = { statements: number; rows: number; read: number; written: number; sent: number; top: Statement[]; work: Record<string, number>; error?: string; buckets?: Buckets; kern?: Record<string, number[]> };
 export type Interaction = { name: string; waited: Measured; idle: Measured; unanswered: string[] };
 /// What a change cost (by its cause's name, `<cause> six pages` done with the chat's six pages loaded): `alone`, on a core
 /// started anew on the device, nothing of the app's asked (the write's own cost); `held`, on a rig holding every way the
@@ -38,6 +40,7 @@ export type Found = { size: Size; asked: { name: string; cold: Measured; warm: M
 
 const count = { statements: 0, rows: 0, read: 0, written: 0 };
 let measuring = false;
+let seeding = false;
 let by = new Map<string, Statement>();
 const utf8 = (s: string) => Buffer.byteLength(s, "utf8");
 const statementOf = (sql: string): Statement => {
@@ -93,6 +96,7 @@ const wrote = (s: Statement, sql: string, params: unknown[]) => {
 
 // (each account's database in SQLite's WASM build (TOPIC_WORK_SQL=node: node:sqlite, as before, for a comparison), every statement measured by the kernel's meter
 // (`METER`), counted here as NodeSql's are above)
+const buckets: Buckets = {};
 export const METER = new SqlMeter();
 const WASM = process.env.TOPIC_WORK_SQL !== "node";
 if (WASM) {
@@ -108,7 +112,22 @@ if (WASM) {
       let m = dbs.get(this);
       if (!m) dbs.set(this, (m = new Map()));
       let sql = m.get(name);
-      if (!sql) m.set(name, (sql = new WasmSql(new sqlite3.oo1.DB(":memory:") as unknown as WasmDb, capi, METER)));
+      if (!sql) {
+        const raw = new sqlite3.oo1.DB(":memory:");
+        sql = new WasmSql(raw as unknown as WasmDb, capi, METER);
+        const all = sql.all.bind(sql);
+        sql.all = (statement, params = []) => {
+          const rows = all(statement, params);
+          if (measuring) countBuckets(buckets, statement, params[0], (s, ids) => raw.selectValue(s, [ids]));
+          return rows;
+        };
+        // While building the fixture, use the VM step budget alone. A wall-clock interruption rolls back
+        // the index write and clears the Slack caches, so CPU load changes what the first update reads.
+        const step = sql.step.bind(sql);
+        sql.step = <T>(budget: SqlBudget, fn: () => T) =>
+          step(seeding && budget.steps !== undefined ? { steps: budget.steps } : budget, fn);
+        m.set(name, sql);
+      }
       return Effect.succeed(sql);
     });
   };
@@ -187,8 +206,8 @@ const kernBetween = (a: number, b: number): Record<string, number[]> => {
 };
 
 /// The counters as they stand: the totals, each statement's (since the last `mark`), the core's `work`.
-type Snap = { count: typeof count; by: Statement[]; work: Work; kern: number };
-const snap = (): Snap => ({ count: { ...count }, by: [...by.values()].map((s) => ({ ...s })), work: { ...work }, kern: kern() });
+type Snap = { count: typeof count; by: Statement[]; work: Work; kern: number; buckets: Buckets };
+const snap = (): Snap => ({ count: { ...count }, by: [...by.values()].map((s) => ({ ...s })), work: { ...work }, buckets: { ...buckets }, kern: kern() });
 /// Where measuring begins: each statement's counted afresh from here.
 const mark = (): Snap => {
   measuring = true;
@@ -203,7 +222,7 @@ const between = (from: Snap, to: Snap, sent: number, error?: string): Measured =
   const top = [...to.by].sort((a, b) => b.bytes - a.bytes || b.runs - a.runs).slice(0, TOP).map((s) => ({ ...s, sql: s.sql.replace(/\s+/g, " ").trim().slice(0, 120) }));
   return {
     statements: to.count.statements - from.count.statements, rows: to.count.rows - from.count.rows, read: to.count.read - from.count.read, written: to.count.written - from.count.written,
-    sent, top, work: moved, ...(error !== undefined ? { error } : {}), ...(WASM ? { kern: kernBetween(from.kern, to.kern) } : {}),
+    sent, top, work: moved, ...(error !== undefined ? { error } : {}), ...(WASM ? { kern: kernBetween(from.kern, to.kern), buckets: to.buckets } : {}),
   };
 };
 
@@ -240,9 +259,23 @@ const bytes = (m: unknown) => enc.encode(JSON.stringify(m)).length;
 
 // ── a device with the workspace on it, and a core started anew on it ──
 
+/// Finish indexing the fixture before closing its database or measuring the first change. At ten times the
+/// usual size, the chat search index can still have rows to process after the last subscription gets its answer.
+async function ready(long: boolean) {
+  seeding = true;
+  try {
+    const h = await held(long);
+    await Effect.runPromise(h.t.data.maintained);
+    await rest(h);
+    return h;
+  } finally {
+    seeding = false;
+  }
+}
+
 /// The host whose database holds the workspace (real-size-asked.ts `held`: the chat with its last page, or its six).
 async function device(long: boolean): Promise<FakeHost> {
-  const h = await held(long);
+  const h = await ready(long);
   h.t.store.runner.shutdown();
   return h.t.host;
 }
@@ -456,7 +489,7 @@ async function changesAll(): Promise<Changed[]> {
     for (const [cause, c] of causes) alone.set(name(cause), await change(a, c));
     a.t.store.runner.shutdown();
     measuring = false;
-    const h = await held(long);
+    const h = await ready(long);
     for (const [cause, c] of causes) out.push({ name: name(cause), alone: alone.get(name(cause))!, held: await change(h, c) });
     h.t.store.runner.shutdown();
   }

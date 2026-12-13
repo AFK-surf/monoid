@@ -24,3 +24,29 @@ test "the workspace's plugin tools are listed on merged /mcp and their own mount
   // (its mount's key leaves a plugin tool's longest name within Claude's 64)
   debug_assert(("mcp__" + station_drivers::CLAUDE_PLUGINS_MOUNT + "__").length() + host_plugins::MAX_TOOL_NAME <= 64, "fits")
 }
+
+test "Claude Code and Pi mount the session's servers and plugins apart from stillfail, no other runtime" {
+  debug_assert(mounts_apart("claude") && mounts_apart("pi"), "claude and pi")
+  for r in ["codex", "cursor", "agy", "acp", "dsh", ""] {
+    debug_assert(!mounts_apart(r), r)
+  }
+}
+
+test "a CMFT session's own server's tools are known under Pi's mount names too" {
+  let long = "customer-feedback-triage-and-routing-service-v2"
+  let shown = station_tools::pi_mount_name(station_tools::mount_display_name(long))
+  debug_assert(is_session_server_tool("mcp__sf_cft__reply", ["cft"]), "short")
+  debug_assert(is_session_server_tool("mcp__sfx_my_cft_2a244787__reply", ["my-cft"]), "with -")
+  debug_assert(is_session_server_tool("mcp__" + shown + "__summarize", [long]), "long, its display shortened")
+  debug_assert(is_session_server_tool("mcp__" + station_tools::pi_mount_name(long) + "__summarize", [long]), "long")
+  debug_assert(is_session_server_tool("mcp__" + shown + "__xxxxxxxx_0123abcd", [long]), "a tool name Pi cut: its mount whole")
+  debug_assert(!is_session_server_tool("mcp__sf_plugins__echo", ["plugins"]), "the workspace's plugins are no session server's")
+  debug_assert(!is_session_server_tool("mcp__sf_other__reply", ["cft"]), "another")
+  debug_assert(is_session_server_tool("mcp__sf-cft__reply", ["cft"]), "Claude's as before")
+  debug_assert(is_session_server_tool("mcp__stillfail__sf_cft__reply", ["sf_cft"]), "merged as before")
+  // (a Pi mount's segment alone: a server named sf_cft or sf_plugins is not another's mount)
+  debug_assert(!is_session_server_tool("mcp__sf_cft__reply", ["sf_cft"]), "sf_cft is not cft's mount")
+  debug_assert(is_session_server_tool("mcp__sf_sf_cft__reply", ["sf_cft"]), "sf_cft's own mount")
+  debug_assert(!is_session_server_tool("mcp__sf_plugins__echo", ["sf_plugins"]), "sf_plugins is not the plugins' mount")
+  debug_assert(!is_session_server_tool("mcp__sf_cft", ["cft"]), "no tool after the mount")
+}

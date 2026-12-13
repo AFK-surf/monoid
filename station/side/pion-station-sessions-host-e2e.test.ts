@@ -478,14 +478,27 @@ after(async () => {
     ).catch(() => {});
   }
   if (childExits.length > 0) {
-    await Promise.race([Promise.allSettled(childExits), new Promise<void>((r) => setTimeout(r, 3_000))]);
+    let t: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(childExits),
+        new Promise<void>((r) => { t = setTimeout(r, 3_000); t.unref?.(); }),
+      ]);
+    } finally {
+      if (t !== undefined) clearTimeout(t);
+    }
   }
   const toClose = endpoints.splice(0);
   if (toClose.length > 0) {
-    await Promise.race([
-      Promise.allSettled(toClose.map((ep) => ep.close())),
-      new Promise<void>((r) => setTimeout(r, 2000)),
-    ]);
+    let t: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(toClose.map((ep) => ep.close())),
+        new Promise<void>((r) => { t = setTimeout(r, 2000); t.unref?.(); }),
+      ]);
+    } finally {
+      if (t !== undefined) clearTimeout(t);
+    }
   }
   for (const d of dirs.splice(0)) {
     rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 30 });

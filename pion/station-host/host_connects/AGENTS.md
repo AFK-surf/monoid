@@ -13,6 +13,10 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Fatal auth errors (`invalid_auth`, `token_revoked`, `account_inactive`,
   `not_authed`, Feishu auth codes) stop reconnect immediately (`StoppedAuth`)
   and fire the stop-reconnect callback rather than looping.
+- Telegram's bot token is in the URL path of every call, so no log line, error or status text carries a URL or the token
+  (`telegram_api.pion` scrubs it). Calls go only to `api.telegram.org` (`STILLFAIL_TELEGRAM_API_URL` moves it for tests, and only to a loopback address: `127.0.0.1`, `localhost` or `[::1]`, no userinfo; any other value is ignored).
+  A 409 (another reader, or a webhook) or a 401 is a fatal auth stop with no retry (`AuthFailed`), and an offset is kept
+  only after its update was durably taken, in the file Node's station writes byte for byte (`telegram_state.pion`). A card a button answered and one that ended another way share one answered set (`telegram_answered.pion`), so neither changes or accepts the other's.
 - Slack download requests only attach the bot Bearer token to verified HTTPS
   Slack hosts (`slack.com`, `*.slack.com`, `*.slack-edge.com`) or the exact
   configured base origin.
@@ -27,7 +31,8 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   which a handover between the engines takes up as it is.
 - The browser actor owns browser startup and CDP operations independently of the connects registry. On cancellation it refuses queued requests before joining its processes.
 - Profile sign-ins open a separate Chrome context. Only the opening workspace can list or view its page. The
-  page saves its cookies and passkeys to the profile home before its context is disposed.
+  page saves its cookies and passkeys to the profile home before its context is disposed. Pool sign-in contexts stay
+  off member screens and use a request guard from the first navigation until the context closes.
 - Chrome opens at most one station-owned process. On launcher handover it leaves the live browser running. The next host checks the process, its private profile and DevTools identity, then reconciles inherited contexts and vault grants before exposing them. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
 - Farview honors the station's `browser.farview`, `engine` and `sessions`, and stores the chat's choice in Node's
   `browser/farview/<chat>/engine`. The pinned release is checked before extraction and published by rename. The host

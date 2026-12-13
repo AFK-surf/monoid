@@ -629,6 +629,13 @@ export function recoverySignPair(entropy: Uint8Array): { pub: string; seed: Uint
   return { pub: `ed25519:${hex(ed25519.getPublicKey(seed))}`, seed };
 }
 
+/// Signs `recovery_pub` on `person:<sub>` (`seq === 0`, genesis) binding `(sub, deviceKey, pub)` to the 24-word private key.
+export function signPersonRecoveryGenesis(seed: Uint8Array, sub: string, deviceKey: string, pub?: string): string {
+  const rpub = pub ?? `ed25519:${hex(ed25519.getPublicKey(seed))}`;
+  const digest = sha256(utf8(canonical({ v: 1, sub, device: deviceKey, pub: rpub })));
+  return hex(ed25519.sign(concat(utf8("stillfail-person-recovery-genesis/1\0"), digest), seed));
+}
+
 /// Signs `recovery_pub` on `person:<sub>` (`seq >= 1`) binding `(sub, wsTag, genesis, pub)` to the 24-word private key.
 export function signPersonRecoveryPub(seed: Uint8Array, sub: string, wsTag: string, genesis: string): string {
   const pub = `ed25519:${hex(ed25519.getPublicKey(seed))}`;

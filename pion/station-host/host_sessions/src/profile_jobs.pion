@@ -210,6 +210,10 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       if !as_check && restricted == "" {
         match config_profile(w,self.data,id) {
           Some(p) if !is_borrowed(p) => {
+            if is_local_claude_setup_token(w, self.data, p) {
+              self.told(HostSaid(self.ask,id,as_check,"","",recheck))
+              return
+            }
             self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,p)),ticket,login_gen))
             return
           }

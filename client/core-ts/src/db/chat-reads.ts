@@ -16,7 +16,9 @@
 //
 // Rows a read finds come back as (station, archived, id) first, then its own columns; the records of those it shows
 // are taken from the database's cache by those keys, their JSON read only where none is held (account.ts #byKey).
-import type { SqlValue } from "../host.ts";
+import { listCounts, projectCounts } from "./chat-counts.ts";
+import type { SqlRow, SqlValue } from "../host.ts";
+import { type ChatFound, foundOf } from "./collection.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -83,6 +85,10 @@ export type ChatRead<P> = {
   /// Whether what it finds are rows whose records are read with them (its first three columns: station, archived, id).
   readonly records: boolean;
   readonly sql: string;
+  readonly visible?: ReturnType<typeof visiblePlan>;
+  /// Use these statements after the rebuild. The original statement also supplies the invalidation key.
+  readonly counted?: (p: P, stations: string[]) => [string, SqlValue[]];
+  readonly emptyCount?: boolean;
   readonly params: (p: P) => SqlValue[];
   /// The keys an answer depends on.
   readonly keys: (p: P) => ReadKey[];
@@ -122,7 +128,7 @@ const inOrder = (stations: readonly string[]): string => `\u0001${stations.join(
 const COLS = `c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
         CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
         CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
-        json_type(c.json, '$.archived.alone') IS 'true', c.ord`;
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord, json_type(c.json, '$.opened[0]') IS NOT NULL`;
 /// Rows read apart (`station␁thread`, `station␁session`) as one string bound once, each `␁station␂key␁`: '' for none,
 /// so that a read with none apart works out nothing of them for each row.
 const keyed = (apart: readonly string[]): string => (apart.length === 0 ? "" : `\u0001${apart.map((a) => a.replace("\u0001", "\u0002")).join("\u0001")}\u0001`);
@@ -167,6 +173,59 @@ export function chatKeys(station: string, archived: boolean, id: string, record:
 /// What puts a row in the window and the counts but the station and `archived` (its keys): whose it is, hidden, led,
 /// watched, and the keys it is read apart by (`apart`, overlaid here).
 const shown = (c: ChatKeys) => [c.mine, c.hidden, c.led, c.watched, c.thread, c.session];
+
+// These statements are parts of window and windowMine. The complete read still owns their keys and invalidation.
+// Limit the raw prefix before filtering, so even an entire unselected workspace cannot extend the walk.
+function visiblePlan(mine: boolean) {
+  // With exact counts, the input to this sort is already bounded by the window.
+  const whole = `SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible
+    WHERE c.station=k.value AND archived=0 AND coalesce(led,0)=0 AND coalesce(hidden,0)=0${mine ? " AND (mine=1)=1" : ""}
+    ORDER BY c.pinned_at DESC,c.last_active DESC,k.key,c.ord,c.id LIMIT ?2`;
+  const prefix = `SELECT station, archived, id, pinned_at, last_active, ord FROM (
+      SELECT station, archived, id, pinned_at, last_active, ord, hidden, led
+      FROM chat INDEXED BY ${mine ? "chat_mine" : "chat_recent"}
+      WHERE archived = 0${mine ? " AND mine = 1 AND coalesce(led, 0) = 0" : ""}
+      ORDER BY pinned_at DESC, last_active DESC LIMIT ?2)
+    WHERE coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0`;
+  // mine is NOT NULL. Its equality to 1 splits every value (even an older writer's 2) into exactly one stream.
+  const visible = `SELECT station, archived, id, pinned_at, last_active, ord FROM chat INDEXED BY chat_visible
+    WHERE station = ?1 AND archived = 0 AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0`;
+  const station = visible + `
+      AND (?2 = '' OR thread IS NULL OR instr(?2, char(1) || station || char(2) || thread || char(1)) = 0)
+      AND (?3 = '' OR session IS NULL OR instr(?3, char(1) || station || char(2) || session || char(1)) = 0)
+      AND (mine = 1) = `;
+  const page = (mine ? "" : station + "0 UNION ALL ") + station + "1 ORDER BY pinned_at DESC, last_active DESC, ord, id LIMIT ?4 OFFSET ?5";
+  const at = visible + " AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = ";
+  const tied = (mine ? "" : at + "0 UNION ALL ") + at + "1 ORDER BY ord, id LIMIT ?4";
+  const hit = `EXISTS (SELECT 1 FROM chat INDEXED BY chat_visible WHERE station = k.value AND archived = 0
+    AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = `;
+  const hits = "SELECT k.value FROM json_each(?1) k WHERE " + (mine ? "" : hit + "0) OR ") + hit + "1) ORDER BY k.key";
+  return { whole, prefix, page, tied, hits, limitedHits: hits + " LIMIT ?4" };
+}
+
+function counted(kind: "list" | "project" | "hidden" | "watched" | "unread" | "groups" | "groupsUnread") {
+  const groups = kind === "groups" || kind === "groupsUnread";
+  const unread = kind === "unread" || kind === "groupsUnread";
+  const plain = listCounts(false, groups, unread);
+  return (p: StationWindow & Partial<StationWindowProject>, stations: string[]): [string, SqlValue[]] => {
+    const { threads, sessions } = p;
+    const args: SqlValue[] = [JSON.stringify(stations), p.mine ? 1 : 0, kind === "hidden" ? 1 : p.hidden,
+      kind === "watched" || p.watching ? 1 : 0, kind === "list" ? 0 : kind === "project" && !p.projectMode ? -1 : p.projectMode ?? 0, p.project ?? "", unread ? 1 : 0];
+    if (!threads.length && !sessions.length) return [plain, args];
+    return [plain, [...args, JSON.stringify(threads), JSON.stringify(sessions)]];
+  };
+}
+
+const projectsSql = projectCounts(false);
+
+// The two covering indexes also hold mine. Only the jobs projection reads it.
+function namedPairsSql(mine: boolean): string {
+  const columns = (key: string) => `SELECT c.station, c.archived, c.id, ${mine ? key : "json_extract(k.value, '$[1]')"} AS req_id, c.ord, c.title, ${mine ? "c.mine" : "c.thread, c.archived_mark"}`;
+  return `${columns("c.id")}
+        FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]')
+      UNION ALL ${columns("c.session")}
+        FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]')${mine ? " AND c.id <> c.session" : ""}`;
+}
 
 export const CHAT_READS = {
   /// A listed chat by its id.
@@ -239,10 +298,7 @@ export const CHAT_READS = {
     name: "$chat-named-many", bound: "one", records: true,
     // (each pair's rows found through `chat_named_id` and `chat_session`, as `named` finds one's: of the indexes alone)
     // (CROSS JOIN: the pairs walked, each looked up in `chat`, never the other way)
-    sql: `SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark
-        FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]')
-      UNION ALL SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark
-        FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]')`,
+    sql: namedPairsSql(false),
     params: (p: NamedMany) => {
       const allowed = new Set(p.stations);
       return [JSON.stringify(p.pairs.filter(([station]) => allowed.has(station)))];
@@ -293,6 +349,7 @@ export const CHAT_READS = {
   /// zone's clock went back across midnight (a day-saving change at 24:00) between two rows, both within that hour; the
   /// list sorts what this gives by its own rule.
   window: {
+    visible: visiblePlan(false),
     name: "$chat-window", bound: "first", records: true,
     sql: `SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord
       FROM chat AS c INDEXED BY chat_recent
@@ -311,6 +368,7 @@ export const CHAT_READS = {
   /// `chat_mine` so multi-user workspaces never scan non-mine or `led = 1` rows and non-mine updates never invalidate
   /// `mine = true` lists.
   windowMine: {
+    visible: visiblePlan(true),
     name: "$chat-window-mine", bound: "first", records: true,
     sql: `SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord
       FROM chat AS c INDEXED BY chat_mine
@@ -364,6 +422,7 @@ export const CHAT_READS = {
   /// many: of `chat_listed` alone. A station's alone, read and kept by itself (Data #chatRows), so that one chat of one
   /// station starting or ending its work reads that station's count again, not every station's of the list.
   counts: {
+    counted: counted("list"), emptyCount: true,
     name: "$chat-counts", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_listed
@@ -380,6 +439,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<StationWindow>,
   /// Per-station counts filtered to watched chats (`watched = 1`), covering partial index `chat_watched`.
   countsWatched: {
+    counted: counted("watched"), emptyCount: true,
     name: "$chat-counts-watched", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_watched
@@ -394,6 +454,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station counts filtered to hidden chats (`hidden = 1`), covering partial index `chat_hidden`.
   countsHidden: {
+    counted: counted("hidden"), emptyCount: true,
     name: "$chat-counts-hidden", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_hidden
@@ -455,6 +516,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<ListWindowTag>,
   /// Per-station counts filtered by project or unclassified (`projectMode`: 1 = IS NULL OR '', 2 = exact `project`), covering `chat_group`.
   countsProject: {
+    counted: counted("project"), emptyCount: true,
     name: "$chat-counts-project", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_group
@@ -483,12 +545,13 @@ export const CHAT_READS = {
   } satisfies ChatRead<StationWindowTag>,
   /// Per-station project summary (`GROUP BY project`) using `chat_group` covering index alone (no `led = 1`, no temp B-tree).
   projectSummary: {
+    counted: (_p: { station: string }, stations: string[]): [string, SqlValue[]] => [projectsSql, [JSON.stringify(stations)]],
     name: "$chat-project-summary", bound: "count", records: false,
     sql: `SELECT c.project, count(*), sum(c.state IS 'run'), max(c.last_active),
         sum(c.tone IS 'alert'),
         sum(c.asks = 1),
         sum(c.tone IS 'done'),
-        sum(c.waiting = 1)
+        sum(coalesce(c.waiting = 1, 0))
       FROM chat AS c INDEXED BY chat_group
       WHERE c.station = ?1 AND c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0
       GROUP BY c.project`,
@@ -513,6 +576,7 @@ export const CHAT_READS = {
   /// in JS) under the active list filter, excluding overlaid rows, using `chat_group` partial covering index alone (no
   /// `led = 1`, no temp B-tree). Excludes `max(last_active)` so streaming `lastActive` ticks run 0 `groupSummary` SQL.
   groupSummary: {
+    counted: counted("groups"),
     name: "$chat-group-summary", bound: "count", records: false,
     sql: `SELECT
         c.project,
@@ -618,6 +682,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<ListWindowTag>,
   /// Per-station counts filtered to unread (`unread = 1`, and optional project/unclassified), covering `chat_listed`.
   countsUnread: {
+    counted: counted("unread"), emptyCount: true,
     name: "$chat-counts-unread", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_listed
@@ -648,6 +713,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<StationWindowTag>,
   /// Per-station full-scope project-group header summary when filtered to unread (`unread = 1`), covering `chat_group` (no `led = 1`, no temp B-tree).
   groupSummaryUnread: {
+    counted: counted("groupsUnread"),
     name: "$chat-group-summary-unread", bound: "count", records: false,
     sql: `SELECT
         c.project,
@@ -725,7 +791,7 @@ export const CHAT_READS = {
   archived: {
     name: "$chat-archived", bound: "first", records: false,
     sql: `SELECT c.station, c.archived, c.id, w.at, c.session, c.thread, c.title,
-        CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END, json_type(c.json, '$.archived.alone') IS 'true', c.ord
+        CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END, json_type(c.json, '$.archived.alone') IS 'true', c.ord, json_type(c.json, '$.opened[0]') IS NOT NULL
       FROM (SELECT c.rowid AS r, coalesce(c.archived_at, 0) AS at, instr(?1, char(1) || c.station || char(1)) AS pos, c.ord AS ord, c.id AS id
         FROM chat AS c INDEXED BY chat_archive
         WHERE c.archived = 1 AND c.archived_mark = 1 AND instr(?1, char(1) || c.station || char(1)) > 0
@@ -767,7 +833,7 @@ export const CHAT_READS = {
     sql: `SELECT c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
         CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
         CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
-        json_type(c.json, '$.archived.alone') IS 'true', c.ord
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord, json_type(c.json, '$.opened[0]') IS NOT NULL
       FROM chat AS c INDEXED BY chat_station_archive
       WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1
         AND (?2 = '' OR c.thread IS NULL OR instr(?2, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
@@ -779,7 +845,7 @@ export const CHAT_READS = {
     params: (p: StationArchivedSearch) => [p.station, keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.p1, p.p2, p.p3, p.limit],
     keys: (p: StationArchivedSearch): ReadKey[] => [[p.station]],
     of: station(true),
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true] : null),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, Array.isArray(c.record?.opened) && c.record.opened.length > 0] : null),
   } satisfies ChatRead<StationArchivedSearch>,
   /// Per-station archived rows matched remotely by `stationSearch` message hits, fetched by primary key `(station, archived, id)`.
   /// Includes `c.project` and raw `$.tags` so filtered archive searches can enforce active project/tag constraints.
@@ -789,7 +855,7 @@ export const CHAT_READS = {
         CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
         CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
         json_type(c.json, '$.archived.alone') IS 'true', c.ord,
-        c.project, CASE json_type(c.json, '$.tags') WHEN 'array' THEN json_extract(c.json, '$.tags') END
+        c.project, CASE json_type(c.json, '$.tags') WHEN 'array' THEN json_extract(c.json, '$.tags') END, json_type(c.json, '$.opened[0]') IS NOT NULL
       FROM json_each(?2) AS k
       CROSS JOIN chat AS c
       WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1
@@ -798,7 +864,7 @@ export const CHAT_READS = {
     params: (p: StationArchivedByIds) => [p.station, JSON.stringify(p.ids), keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationArchivedByIds): ReadKey[] => p.ids.map((id) => [p.station, id] as ReadKey),
     of: (c: ChatKeys): ReadKey[] => (c.archived ? [[c.station, c.id]] : []),
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project, Array.isArray(c.record?.tags) ? c.record.tags : null] : null),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, Array.isArray(c.record?.opened) && c.record.opened.length > 0, c.project, Array.isArray(c.record?.tags) ? c.record.tags : null] : null),
   } satisfies ChatRead<StationArchivedByIds>,
   /// Per-station archived rows matched remotely by `stationSearch` thread hits, fetched via `chat_thread`.
   /// Includes `c.project` and raw `$.tags` so filtered archive searches can enforce active project/tag constraints.
@@ -808,7 +874,7 @@ export const CHAT_READS = {
         CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
         CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
         json_type(c.json, '$.archived.alone') IS 'true', c.ord,
-        c.project, CASE json_type(c.json, '$.tags') WHEN 'array' THEN json_extract(c.json, '$.tags') END
+        c.project, CASE json_type(c.json, '$.tags') WHEN 'array' THEN json_extract(c.json, '$.tags') END, json_type(c.json, '$.opened[0]') IS NOT NULL
       FROM json_each(?2) AS k
       CROSS JOIN chat AS c
       WHERE c.station = ?1 AND c.thread = k.value AND +c.archived = 1 AND c.archived_mark = 1
@@ -817,7 +883,7 @@ export const CHAT_READS = {
     params: (p: StationArchivedByThreads) => [p.station, JSON.stringify(p.threadIds), keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationArchivedByThreads): ReadKey[] => p.threadIds.map((th) => [p.station, th] as ReadKey),
     of: (c: ChatKeys): ReadKey[] => (c.archived && c.thread !== null ? [[c.station, c.thread]] : []),
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project, Array.isArray(c.record?.tags) ? c.record.tags : null] : null),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, Array.isArray(c.record?.opened) && c.record.opened.length > 0, c.project, Array.isArray(c.record?.tags) ? c.record.tags : null] : null),
   } satisfies ChatRead<StationArchivedByThreads>,
   /// Per-station archive of one project (`project`: "" the unclassified, as the list's filter: null or "" alike),
   /// walking `chat_station_archive_project` in archive order (no temp B-tree): its newest `limit` alone where no words
@@ -839,7 +905,7 @@ export const CHAT_READS = {
     keys: (p: StationArchivedFiltered): ReadKey[] => [[p.station, p.project ?? ""]],
     of: (c: ChatKeys): ReadKey[] => (c.archived ? [[c.station, c.project ?? ""]] : []),
     // (whether it is in it, what it shows of it, and what SQL prefilter reads of it)
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project] : null),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, Array.isArray(c.record?.opened) && c.record.opened.length > 0, c.project] : null),
   } satisfies ChatRead<StationArchivedFiltered>,
   /// Per-station archive of one tag (and of one project too where `project` is given), walking `chat_tag_archive` in
   /// archive order (no temp B-tree, no scan of untagged archived rows) and fetching only the matching `limit` rows from
@@ -862,7 +928,7 @@ export const CHAT_READS = {
     keys: (p: StationArchivedFiltered): ReadKey[] => [[p.station, p.tag ?? ""]],
     of: (c: ChatKeys): ReadKey[] => (c.archived ? c.tags.map((tag) => [c.station, tag] as ReadKey) : []),
     // (whether it is in it, what it shows of it, and what SQL prefilter reads of it)
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project, c.tags] : null),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, Array.isArray(c.record?.opened) && c.record.opened.length > 0, c.project, c.tags] : null),
   } satisfies ChatRead<StationArchivedFiltered>,
   /// How many of a station's archived chats are of one project (`project`: "" the unclassified), those read apart left
   /// out as `stationArchivedProject` leaves them: of `chat_station_archive_project` alone.
@@ -925,6 +991,24 @@ export const CHAT_READS = {
     by: (c) => (c.archivedMark && c.tags.length > 0 ? [...new Set(c.tags)].sort() : null),
   } satisfies ChatRead<{ station: string }>,
 } as const;
+
+// The same keys and revisions as the single reads. Only the binding and row layout change.
+export const JOB_CHAT_READS = {
+  named: {
+    ...CHAT_READS.named,
+    params: CHAT_READS.namedMany.params,
+    keys: CHAT_READS.namedMany.keys,
+    sql: namedPairsSql(true),
+  },
+  agent: {
+    ...CHAT_READS.agent,
+    params: CHAT_READS.namedMany.params,
+    keys: CHAT_READS.namedMany.keys,
+    records: false,
+    // IN (0, 0) still selects only live chats and keeps SQLite on the covering chat_named_id index.
+    sql: "SELECT a.station, a.session, c.id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c WHERE a.station = json_extract(k.value, '$[0]') AND a.session = json_extract(k.value, '$[1]') AND a.archived = 0 AND c.station = a.station AND c.archived IN (0, 0) AND c.id = a.id",
+  },
+} satisfies Record<"named" | "agent", ChatRead<NamedMany>>;
 
 export type ListWindow = Stations & {
   mine: boolean;
@@ -1018,19 +1102,24 @@ export function matchesChatWindow(c: ChatKeys | undefined, e: ChatWindowMatchSpe
   return true;
 }
 
+function compareTime(a: readonly SqlValue[], b: readonly SqlValue[]): number {
+  const pa = typeof a[0] === "number";
+  const pb = typeof b[0] === "number";
+  if (pa !== pb) return pa ? -1 : 1;
+  if (pa && a[0] !== b[0]) return (b[0] as number) - (a[0] as number);
+  const la = typeof a[1] === "number" ? a[1] : 0;
+  const lb = typeof b[1] === "number" ? b[1] : 0;
+  return lb - la;
+}
+
 /// Exact JS equivalent of the `ORDER BY c.pinned_at DESC, c.last_active DESC, station_place, c.ord, c.id` in `CHAT_READS.window*`.
 export function chatWindowRowCompare(
   a: { readonly station: string; readonly id: string; readonly cols: readonly SqlValue[] },
   b: { readonly station: string; readonly id: string; readonly cols: readonly SqlValue[] },
   place: ReadonlyMap<string, number>,
 ): number {
-  const pa = typeof a.cols[0] === "number";
-  const pb = typeof b.cols[0] === "number";
-  if (pa !== pb) return pa ? -1 : 1;
-  if (pa && a.cols[0] !== b.cols[0]) return (b.cols[0] as number) - (a.cols[0] as number);
-  const la = typeof a.cols[1] === "number" ? a.cols[1] : 0;
-  const lb = typeof b.cols[1] === "number" ? b.cols[1] : 0;
-  if (la !== lb) return lb - la;
+  const time = compareTime(a.cols, b.cols);
+  if (time !== 0) return time;
   const sa = place.get(a.station) ?? -1;
   const sb = place.get(b.station) ?? -1;
   if (sa !== sb) return sa - sb;
@@ -1038,6 +1127,116 @@ export function chatWindowRowCompare(
   const ob = typeof b.cols[2] === "number" ? b.cols[2] : 0;
   if (oa !== ob) return oa - ob;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/// The default and mine windows. Limit work to a prefix and a merge of indexed station streams. Skip only
+/// stations the very same count found empty. Even those remain in the live window's keys and match set.
+export function visibleWindow(
+  plan: ReturnType<typeof visiblePlan>,
+  filter: ChatWindowFilter,
+  stations: readonly string[],
+  counts: ReadonlyMap<string, { n: number }> | undefined,
+  prefixReady: boolean,
+  query: (sql: string, params: SqlValue[]) => SqlRow[],
+): ChatFound[] {
+  const read = (sql: string, params: SqlValue[]) => foundOf(query(sql, params));
+  const { limit } = filter;
+  const place = new Map<string, number>();
+  let total = 0;
+  for (const station of stations) {
+    const n = counts?.get(station)?.n;
+    if (n === 0 || place.has(station)) continue;
+    place.set(station, place.size);
+    total += n ?? Infinity;
+  }
+  if (place.size === 0 || limit <= 0) return [];
+  const threads = keyed(filter.threads);
+  const sessions = keyed(filter.sessions);
+  const compare = (a: ChatFound, b: ChatFound) => chatWindowRowCompare(a, b, place);
+  const plain = place.size > 1 && !threads && !sessions;
+  if (plain && total <= limit) return read(plan.whole, [JSON.stringify([...place.keys()]), limit]);
+  if (plain && prefixReady) {
+    let selected = [...place.keys()];
+    const rows = read(plan.prefix, [inOrder(selected), limit + 1]);
+    if (rows.length === total) return rows.sort(compare).slice(0, limit);
+    if (rows.length === limit + 1) {
+      // The outer SELECT has no order. Only the oldest time group can continue past the raw prefix.
+      let last = rows[0]!;
+      let ties = 1;
+      for (let i = 1; i < rows.length; i++) {
+        const row = rows[i]!;
+        const time = compareTime(row.cols, last.cols);
+        if (time > 0) {
+          last = row;
+          ties = 1;
+        } else if (time === 0) ties++;
+      }
+      if (ties === 1) return rows.sort(compare).slice(0, limit);
+      const out = rows.filter((r) => compareTime(r.cols, last.cols) < 0).sort(compare);
+      const pin = last.cols[0] ?? null, active = last.cols[1]!;
+      let probed = false;
+      for (let i = 0; i < selected.length;) {
+        const group = read(plan.tied, [selected[i++]!, pin, active, limit - out.length]);
+        for (const row of group) out.push(row);
+        if (out.length === limit) return out;
+        // Only after a miss, skip the remaining stations without this key in one round trip.
+        // Each hit supplies at least one row. Never fetch more station names than open slots.
+        if (!probed && !group.length && selected.length - i > 1) {
+          const slots = limit - out.length;
+          const params: SqlValue[] = [JSON.stringify(selected.slice(i)), pin, active];
+          const cap = selected.length - i > slots;
+          if (cap) params.push(slots);
+          selected = query(cap ? plan.limitedHits : plan.hits, params).map((r) => String(r[0]));
+          i = 0;
+          probed = true;
+        }
+      }
+    }
+  }
+
+  // One head per station. An even split needs one page each. Only exhausting a page buys another, at most
+  // as many rows as this station already contributed. O(limit + stations) rows cross the host boundary.
+  // Reaching those rows may also walk excluded overlays again at each doubled offset.
+  const first = Math.min(limit, Math.floor(limit / place.size) + 1);
+  const page = (station: string, offset: number) => {
+    const size = Math.min(offset || first, limit - offset);
+    const rows = read(plan.page, [station, threads, sessions, size, offset]);
+    const end = offset + rows.length;
+    const more = rows.length === size && end < Math.min(limit, counts?.get(station)?.n ?? limit);
+    return { rows, at: 0, next: more ? end : 0 };
+  };
+  const heap: ReturnType<typeof page>[] = [];
+  for (const station of place.keys()) {
+    const p = page(station, 0);
+    if (p.rows.length) heap.push(p);
+  }
+  const head = (i: number) => heap[i]!.rows[heap[i]!.at]!;
+  const down = (i: number) => {
+    for (let j = 2 * i + 1; j < heap.length; j = 2 * i + 1) {
+      if (j + 1 < heap.length && compare(head(j + 1), head(j)) < 0) j++;
+      if (compare(head(i), head(j)) <= 0) break;
+      [heap[i], heap[j]] = [heap[j]!, heap[i]!];
+      i = j;
+    }
+  };
+  for (let i = Math.floor(heap.length / 2) - 1; i >= 0; i--) down(i);
+  const out: ChatFound[] = [];
+  while (heap.length > 0) {
+    const row = head(0);
+    out.push(row);
+    if (out.length === limit) break;
+    let p = heap[0]!;
+    if (++p.at === p.rows.length) {
+      if (p.next) p = page(row.station, p.next);
+      if (p.at < p.rows.length) heap[0] = p;
+      else {
+        const last = heap.pop()!;
+        if (heap.length) heap[0] = last;
+      }
+    }
+    down(0);
+  }
+  return out;
 }
 
 /// Exact JS equivalent of the `WHERE` predicate in `CHAT_READS.groupLatest` (minus station membership).

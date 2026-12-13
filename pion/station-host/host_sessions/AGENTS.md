@@ -14,6 +14,9 @@
   synced or enforced, so what places chats and picks accounts with none in force stays as it was.
 - A schedule signal only orders (`PreferNoSchedule`): it never refuses a candidate, and with no policy in force the
   account pick reads none.
+- Prefer another healthy subscription for the same model when a new chat would take the last free slot on a busy
+  account. For a chat with context, including a local import, wait on its account when only concurrency blocks it.
+  Only an explicit choice may switch it, since this starts a new model session even though chat history stays available.
 - An account's circuit (`circuit_breaker.pion`) is one with its `spent` mark: whatever takes an account out of use for a
   while opens it, and nothing keeps a second count of the same failures. It changes only as it is asked or told, at the
   actor's clock, never by a timer of its own, and fails open: a probe that is not under way, or is for too long, holds
@@ -68,3 +71,9 @@
   stopping, never as read.
 - `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
   holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
+- A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (delivery.pion
+  `message`, host_mesh `member_once_store.pion`): a keep that fails rolls the message back. The actor reads the table
+  before any member is served (`OnceBook::recover`) and takes no message's key while it cannot; Node's
+  `<data>/run/kept-sends.json` is written once as it hands over, before handover.json, never as a message is kept: a file
+  written later would be taken up again by the next process after it removed the first.
+- A Telegram connect's `users` are written only on the sessions actor (`telegram_redeem`, `telegram_unbind`), never by the worker, which asks a pairing through `telegram-pair` and sends the reply itself: the actor never calls the Bot API. Codes are compared in constant time and live in `telegram-state.json` (Node's bytes), and a plain edit never changes a connect's bot, token or users (`telegram_entry`).

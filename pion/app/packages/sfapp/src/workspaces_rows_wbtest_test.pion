@@ -838,3 +838,72 @@ test "the workspaces, thirteen on desktop mouse: popover hits 70% height cap and
     panic("desktop 13-workspace popover audit failed: " + t.audit().join("; "))
   }
 }
+
+///|
+test "desktop mouse workspace popover: uniform row height and gap, check icon at far right in primary text ink" {
+  new_run()
+  let invited = signals::signal(false, same=fn(a, b) { a == b })
+  let left : signals::Signal[Array[String]] = signals::signal([])
+  let t = ws_list_over(ws_told([], invited, left), platform=0, wide=true)
+  t.run_for(ui::move_most_ms)
+  let p = collections::opt_unwrap(ws_panel(t))
+  let row_rect = fn(label : String) -> (Double, Double, Double, Double) {
+    collections::opt_unwrap(t.query(.Button, label=label, within=p)).rect
+  }
+  let r_ws1 = row_rect("星火工作室")
+  let r_ws2 = row_rect("个人")
+  let r_new = row_rect("新建 workspace")
+  let r_inv = row_rect("用邀请链接加入")
+  let r_add = row_rect("登录其他账号")
+  let expected_h = if sf::comma_look_now() { 32.0 } else { sf::menu_row_min }
+  for pair in [("星火工作室", r_ws1), ("个人", r_ws2), ("新建 workspace", r_new), ("用邀请链接加入", r_inv), ("登录其他账号", r_add)] {
+    let (name, rect) = pair
+    if (rect.3 - expected_h).abs() > 0.5 {
+      panic("desktop popover row \{name} height=\{dmath::format_double_shortest(rect.3)} expected \{dmath::format_double_shortest(expected_h)}")
+    }
+  }
+  let gap_ws = r_ws2.1 - (r_ws1.1 + r_ws1.3)
+  let gap_act1 = r_inv.1 - (r_new.1 + r_new.3)
+  let gap_act2 = r_add.1 - (r_inv.1 + r_inv.3)
+  for pair in [("ws", gap_ws), ("act1", gap_act1), ("act2", gap_act2)] {
+    if (pair.1 - 2.0).abs() > 0.5 {
+      panic("desktop popover gap \{pair.0}=\{dmath::format_double_shortest(pair.1)} expected 2.0")
+    }
+  }
+  // Resting unchecked workspace row with unread count ("个人" -> "2"): no invisible pin slot pushing it left.
+  match collections::arr_iter(t.words()).find_first(fn(w) {
+    w.0 == "2" && w.1 >= r_ws2.0 && w.1 <= r_ws2.0 + r_ws2.2 && w.2 >= r_ws2.1 && w.2 <= r_ws2.1 + r_ws2.3 && w.5 > 0.0
+  }) {
+    Some(count_w) => {
+      let badge_right_margin = r_ws2.0 + r_ws2.2 - (count_w.1 + count_w.3)
+      if badge_right_margin > sf::corner_inset + 3.0 {
+        panic("resting workspace unread badge is too far from right edge: badge_right_margin=\{dmath::format_double_shortest(badge_right_margin)}")
+      }
+    }
+    Option::None => panic("expected unread count '2' on resting 个人 workspace row")
+  }
+  // Hover the selected workspace so its pin button appears; check icon must remain to the right of the pin,
+  // flush with the row's right inner edge, and drawn in primary text ink (not accent blue/orange).
+  t.move_to(r_ws1.0 + r_ws1.2 / 2.0, r_ws1.1 + r_ws1.3 / 2.0)
+  t.run_for(sf::dur_ms)
+  let pin = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.rail.pinWorkspace"), within=p)).rect
+  let right_shapes = collections::arr_filter(t.drawn_shapes(), fn(s) {
+    let cy = s.1 + s.3 / 2.0
+    s.0 >= pin.0 + pin.2 && s.0 + s.2 <= r_ws1.0 + r_ws1.2 + 0.5 && cy >= r_ws1.1 && cy <= r_ws1.1 + r_ws1.3 && (s.5 & 0xFFL) > 0L
+  })
+  if right_shapes.is_empty() {
+    panic("expected check icon shape to the right of pin button (pin_right=\{dmath::format_double_shortest(pin.0 + pin.2)}, row_right=\{dmath::format_double_shortest(r_ws1.0 + r_ws1.2)})")
+  }
+  let check_shape = right_shapes[right_shapes.length() - 1]
+  let right_margin = r_ws1.0 + r_ws1.2 - (check_shape.0 + check_shape.2)
+  if right_margin > sf::corner_inset + 3.0 {
+    panic("check icon is too far from right edge: right_margin=\{dmath::format_double_shortest(right_margin)}")
+  }
+  let text_ink = sf::theme().p.text
+  if check_shape.5 != text_ink {
+    panic("check icon must use primary text ink \{text_ink}, got \{check_shape.5}")
+  }
+  if t.audit() != [] {
+    panic("desktop mouse workspace popover audit failed: " + t.audit().join("; "))
+  }
+}

@@ -49,11 +49,13 @@ fn within_of[T](e : shell::ShellError) -> Within[T] {
 }
 
 /// What a rollback the shell did behind a statement drops: every derived read.
-fn Sql::rolled_back(self : Sql) -> Unit {
+fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
   self.generation += 1L
   self.any_table_gen += 1L
   self.occupied = None
   self.row_caches.clear()
+  self.list_caches.clear()
+  if preempted_step { self.end_preempted_step() } else { self.watches.clear() }
 }
 
 /// One read under budget `b` (inside a transaction of the caller's too: SQLite never rolls a transaction back for an
@@ -65,19 +67,9 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
     ("params", base_codec::json_arr(params)),
     ("budget", b.json()),
   ])
-  match self.shell.ask("sql.all", args) {
-    shell::AskResult::Err(e) => within_of(e)
-    shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
-      let out : Array[Array[base_codec::Json]] = []
-      for r in rows {
-        match r {
-          base_codec::Json::Arr(cols) => out.push(cols)
-          _ => out.push([])
-        }
-      }
-      Within::Done(out)
-    }
-    shell::AskResult::Ok(ans) => Within::Failed(shell::ShellError::{ message: "sql.all answered no rows: " + base_codec::json_stringify(ans) })
+  match self.read_rows(args) {
+    SqlResult::Err(e) => within_of(e)
+    SqlResult::Ok(rows) => Within::Done(rows)
   }
 }
 
@@ -127,8 +119,10 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
     shell::AskResult::Err(e) => return within_of(e)
     shell::AskResult::Ok(_) => ()
   }
+  // Like BEGIN IMMEDIATE, opening a step writes no table. Its statements name their
+  // own targets, and rolled_back below still invalidates every table on failure.
   self.generation += 1L
-  self.any_table_gen += 1L
+  self.begin_watched_step()
   let body = f(self)
   let commit = match body { SqlResult::Ok(_) => true; SqlResult::Err(_) => false }
   match self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(commit))])) {
@@ -139,7 +133,7 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
     shell::AskResult::Ok(ans) =>
     match base_codec::json_get(ans, "preempted") {
       Some(p) => {
-        self.rolled_back()
+        self.rolled_back(preempted_step=true)
         Within::Out(p)
       }
       None =>
@@ -164,7 +158,7 @@ pub fn meter(sh : shell::Shell, take : Bool = false) -> SqlResult[base_codec::Js
 }
 
 /// The statements asked of a shell (`exec`, `run`, `all`, budgeted or not), the writes among them.
-pub let STATEMENT_OPS : Array[String] = ["sql.exec", "sql.run", "sql.all"]
+pub let STATEMENT_OPS : Array[String] = ["sql.exec", "sql.run", "sql.all", "sql.all.bin"]
 pub let WRITE_OPS : Array[String] = ["sql.exec", "sql.run"]
 
 /// The statements asked of `sh` so far, how many and their µs, the writes apart (`shell::AskTally`, only ever growing).

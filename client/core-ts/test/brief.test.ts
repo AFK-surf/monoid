@@ -65,6 +65,9 @@ test("the_card_says_what_it_did_cost_and_used", () => {
   assert.deepEqual(compacted.context, { percent: 95, text: "190K / 200K", level: "red", compacted: "当前会话已压缩 3 次" });
   assert.equal(card({ ...agent, session: { compactions: 1 } }, live).context.compacted, "当前会话已压缩 1 次");
   assert.equal(card({ ...agent, session: { compactions: 0 } }, live).context.compacted, undefined);
+  // Unpriced calls: a short dash when none are priced (so the tile never truncates); ≥$... when some are.
+  assert.equal(card(agent, { usage: { ...live.usage, modelCalls: 3, cost: 0, unpricedCalls: 3 } }).cost, "—");
+  assert.equal(card(agent, { usage: { ...live.usage, modelCalls: 3, cost: 1, unpricedCalls: 1 } }).cost, "≥$1.00");
   // Before its first turn and its usage is read: nothing.
   const none = card({ turns: [], attention: [], jobs: [] }, null);
   assert.deepEqual([none.work, none.cost, none.cache, none.context, none.jobs, none.latest, none.attention], [null, undefined, undefined, undefined, null, [], []]);

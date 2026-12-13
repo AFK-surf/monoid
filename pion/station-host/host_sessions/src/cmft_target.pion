@@ -180,6 +180,7 @@ fn cmft_infer_runtime(db : sql_db::Db, cfg : base_codec::Json, data : String, ac
   for a in accounts {
     if a.runtimes.length() == 0 { continue }
     let first = a.runtimes[0]
+    if first == "acp" { continue }
     if cmft_serves(db, cfg, data, a, first, Some(model)) { return first }
   }
   preferred
@@ -187,6 +188,16 @@ fn cmft_infer_runtime(db : sql_db::Db, cfg : base_codec::Json, data : String, ac
 
 fn cmft_pick_with(db : sql_db::Db, cfg : base_codec::Json, data : String, accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], choose : (String, Option[String], Array[String]) -> String) -> Result[CmftPick, String] {
   let bound_ids = bound.unwrap_or([])
+  if runtime == "acp" {
+    if bound_ids.length() == 1 {
+      for account in accounts {
+        if account.id == bound_ids[0] && cmft_serves(db,cfg,data,account,runtime,model) {
+          return Ok(CmftPick::{runtime:runtime,profile:account.id,model:model,pinned:true,profiles:Some(bound_ids)})
+        }
+      }
+    }
+    return Err("The ACP connect must bind one enabled profile that serves its model in the home workspace")
+  }
   let pick_from = fn(rt : String, pool : Array[CmftAccount], m : Option[String]) -> CmftPick {
     let fits : Array[String] = []
     for a in pool { if bound_ids.contains(a.id) { fits.push(a.id) } }
@@ -208,6 +219,7 @@ fn cmft_pick_with(db : sql_db::Db, cfg : base_codec::Json, data : String, accoun
   for a in accounts {
     if a.runtimes.length() == 0 { continue }
     let rt = a.runtimes[0]
+    if rt == "acp" { continue }
     let fits : Array[CmftAccount] = []
     for c in accounts { if c.runtimes.contains(rt) { fits.push(c) } }
     return Ok(pick_from(rt, fits, None))
@@ -217,9 +229,9 @@ fn cmft_pick_with(db : sql_db::Db, cfg : base_codec::Json, data : String, accoun
 
 /// `pickRuntimeAndProfile`: the target's runtime on an account that runs its model, else one that runs the runtime
 /// (its model dropped), else the first account's first runtime; among the accounts it binds where it binds any.
-fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]]) -> Result[CmftPick, String] {
+fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], new_chat~ : Bool = true) -> Result[CmftPick, String] {
   cmft_pick_with(db, cfg, owner.data, accounts, runtime, model, bound, fn(rt : String, m : Option[String], listed : Array[String]) -> String {
-    match select_profile(w, db, owner, rt, m, ws, listed, [], false) { Ok(p) => p.id; Err(_) => listed[0] }
+    match select_profile(w, db, owner, rt, m, ws, listed, [], false, new_chat~) { Ok(p) => p.id; Err(_) => listed[0] }
   })
 }
 
@@ -229,7 +241,7 @@ fn cmft_fallback_efforts(runtime : String) -> Array[String] {
     "codex" => ["minimal", "low", "medium", "high", "xhigh"]
     "dsh" => ["low", "medium", "high", "max"]
     "grok" => ["low", "medium", "high", "xhigh"]
-    "cursor" | "hermes" | "agy" | "kiro" | "fx" => []
+    "cursor" | "hermes" | "agy" | "kiro" | "fx" | "mar" => []
     _ => ["low", "medium", "high", "xhigh", "max"]
   }
 }

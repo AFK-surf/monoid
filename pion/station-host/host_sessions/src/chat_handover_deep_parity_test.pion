@@ -35,6 +35,7 @@ fn ch_test_move_handle() -> MoveHandle {
     once: host_mesh::OnceBook::new(),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
 }
 
@@ -275,7 +276,7 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
   let mut long_key = ""
   for _ in 0..<305 { long_key = long_key + "a" }
   let req_long = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.back\",\"told\":\"" + long_key + "\"}", plane)
-  h.peer_back(words, req_long)
+  h.peer_back("", plane, words, req_long)
   match take_reply() {
     Err(e) => debug_assert(e.contains("too long"), "overlong told key error: " + e)
     Ok(_) => panic("overlong told key must be rejected")
@@ -284,7 +285,7 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
   // 2. Running step answers {under: true, told: ...} immediately without grabbing a second turn.
   h.set(step_at("st-peer", "back:chats:c1"), base_codec::json_obj([("state", base_codec::json_str("running"))]))
   let req_run = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.back\",\"told\":\"back:chats:c1\"}", plane)
-  h.peer_back(words, req_run)
+  h.peer_back("", plane, words, req_run)
   match take_reply() {
     Ok(ans) => {
       let j = ans.json()
@@ -296,7 +297,7 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
   // 3. Ended step answers cached error verbatim.
   h.set(step_at("st-peer", "back:chats:c2"), base_codec::json_obj([("state", base_codec::json_str("ended")), ("error", base_codec::json_str("refused there"))]))
   let req_end = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.back\",\"told\":\"back:chats:c2\"}", plane)
-  h.peer_back(words, req_end)
+  h.peer_back("", plane, words, req_end)
   match take_reply() {
     Err(e) => debug_assert(e == "refused there", "ended cached error must match verbatim: " + e)
     Ok(_) => panic("ended error step must return cached Err")

@@ -149,11 +149,8 @@ fn new_bar_of(b : view::View, src : sfbase::Source, w : sfbase::Workspace, ends 
 fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends : ChatBarEnds, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let view = fn() { sfbase::chat_view_now(src, r) }
   b.reacts(fn() {
-    match sfbase::workspace_in_view(src).0 {
-      // (held while the bar is, read by what shows a station's mark: its rows taken, never made into marks here)
-      Some(w) => sfbase::station_rows(src, w.id) |> ignore
-      Option::None => ()
-    }
+    let ws = sfbase::chat_workspace(src, r)
+    if ws.id != "" { sfbase::station_rows(src, ws.id) |> ignore }
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get() |> ignore
   }, fn(_) { () })
   // (what opens under it, as the bar is made: chat_pops_node)
@@ -209,10 +206,19 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
       .presses(.Is(true))
       .moves_window(.By(fn() { ui::window_inset() }))
       |> ignore
-      // (whole down to past the bar's title row's words, then faded out over `wide_bar_fade` to as far past the bar, so
-      // no words under it show through the title and the chat under it is never cut off at a line; where a scroll
-      // edge is drawn solid (no blur: less see-through asked for), whole under the bar and faded out over its 16 past)
-      wide_bar_scrim_node(bar, fn(_) { if ui::glass_edge_solid() { high() + 16.0 } else { high() + wide_bar_past } }, fn(_) { if ui::glass_edge_solid() { 16.0 } else { wide_bar_fade } }, ends.ground)
+      // Keep the title’s centered line (and self-drawn window controls on Windows/Linux) on the page color.
+      wide_bar_scrim_node(bar, fn(_) { high() + wide_bar_past }, fn(v) {
+        let th = ui::tree_theme()
+        let (_, line) = th.text_size(.Title)
+        let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
+        let title_below = sf::dmax(0.0, (sf::wide_bar_h - title_h) / 2.0)
+        let below = if ui::window_keys_own_now() {
+          sf::dmin(title_below, sf::window_keys_bar_below())
+        } else {
+          title_below
+        }
+        sf::title_fade_length(below, wide_bar_past)
+      }, ends.ground)
       // (the title's words, chat_bar_title_in into its row, where the column's words start: chat_row_side of the width
       // it is laid out at, moved across as the column is on its way (sfbase's column_laid); none before the bar's start
       // room)
@@ -287,7 +293,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
 /// what lies under its fade there is pressed as it is seen; the bar itself takes the presses within it (none reach the
 /// chat under it), its empty part still dragging the window.
 fn wide_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, fade_h : (view::View) -> Double, ground : (view::View) -> Int64) -> Unit {
-  sf::top_scroll_edge_by_node(parent, base_h, fade_h, ground, from_top=true, shield=false, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+  sf::top_ground_fade_node(parent, base_h, fade_h, ground=ground, from_top=true, shield=false, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
 }
 
 ///|
@@ -310,6 +316,32 @@ fn wide_bar_title_row(inner : view::View, src : sfbase::Source, r : sfbase::Chat
     .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
     wide_bar_breadcrumb(row, view, across, tips)
+    row.show(at_once=true, fn() { sfbase::inbox_on(src) && side_place() == "attention" }, fn(ws_slot) {
+      let ws_crumb = fn() {
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) =>
+          match attention_queue_pos(src, w, r) {
+            Some((_, _, name, _)) => {
+              let cw = sfbase::chat_workspace(src, r)
+              if cw.id != "" && cw.id != w.id { name } else { "" }
+            }
+            Option::None => ""
+          }
+          Option::None => ""
+        }
+      }
+      ws_slot.show(at_once=true, fn() { ws_crumb() != "" }, fn(bc) {
+        bc
+        .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .gap(.Is(4.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .offset(.By(fn() { (0.0, wide_crumb_drop(bc)) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+        sf::words_node(bc, ws_crumb, fn() { wide_crumb_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        sf::icon_node(bc, "chevron-right", 13.0, .By(fn() { ui::tree_theme().color(.Subtle) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     wide_bar_title(row, src, r, view, across, tips)
     let people = fn() {
       match view() {
@@ -453,12 +485,8 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
 }
 
 ///|
-/// How far the bar's soft scroll edge reaches past the bar, and how much of its foot it fades out over (from its top
-/// 13pt down: under the title's words it hides near all of what scrolls under it).
-let wide_bar_past : Double = 44.0
-
-///|
-let wide_bar_fade : Double = 76.0
+/// How far the chat's top fade reaches below the bar.
+let wide_bar_past : Double = 16.0
 
 ///|
 /// A crumb's inset from its hover ground to its words (and the `›` after it, as far again from the title).
@@ -587,19 +615,11 @@ fn wide_glass_capsule(b : view::View) -> Unit {
 
 ///|
 /// Compact station offline / updating status inline inside a composer-top station capsule on Medium/Large screens.
-fn wide_station_status_node(parent : view::View, is_offline : () -> Bool, is_updating : () -> Bool, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(v) => v, None => fn() { "" } }
-
-  parent.show(fn() { moving() != "" || is_updating() || is_offline() }, at_once=true, fn(st) {
+fn wide_station_status_node(parent : view::View, is_offline : () -> Bool, is_updating : () -> Bool) -> Unit {
+  parent.show(fn() { is_updating() || is_offline() }, at_once=true, fn(st) {
     st.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-    // (its chat going to another station: that, turning, before what its station is (the chat is on it till then))
-    st.pick(at_once=true, fn() { if moving() != "" { 2 } else if is_updating() { 1 } else { 0 } }, fn(x, what) {
-      if what == 2 {
-        x.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-        sf::updating_mark_node(x, 12.0, fn() { sf::theme().p.muted }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-        sf::words_node(x, fn() { sf::t("web-main.chat.movingTo", args=[("station", moving())]) }, fn() { wide_station_status_muted }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-        |> ignore
-      } else if what == 1 {
+    st.pick(at_once=true, fn() { if is_updating() { 1 } else { 0 } }, fn(x, what) {
+      if what == 1 {
         x.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         sf::updating_mark_node(x, 12.0, fn() { sf::theme().p.muted }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         sf::words_node(x, fn() { sf::t("web-main.stationUpdate.updating") }, fn() { wide_station_status_muted }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -623,9 +643,7 @@ fn wide_station_status_node(parent : view::View, is_offline : () -> Bool, is_upd
 ///|
 /// The machine the chat runs on above the composer while it has no agent to share a capsule with:
 /// single-layer 30pt liquid glass capsule with the station's mark and its via dot (@sfpages.station_via_mark_node) and name.
-fn wide_station_tag(m : view::View, address : String, s : sfbase::Station, via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, tips : sf::TipLayer, stint : () -> Int, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(v) => v, None => fn() { "" } }
-
+fn wide_station_tag(m : view::View, address : String, s : sfbase::Station, via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   m.box(fn(k) {
     let hot = fn() { sf::lit_within_node(k) }
     wide_glass_capsule(k)
@@ -649,7 +667,7 @@ fn wide_station_tag(m : view::View, address : String, s : sfbase::Station, via :
       |> ignore
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
-    wide_station_status_node(k, is_offline, is_updating, moving=moving)
+    wide_station_status_node(k, is_offline, is_updating)
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
 }
@@ -683,9 +701,7 @@ fn wide_people(parent : view::View, src : sfbase::Source, people : Array[sfbase:
 /// side-panel agent highlights its own segment without framing the whole capsule). On touch a single-agent capsule
 /// stays one whole button (tap for history, hold for agent + station cards); a multi-agent capsule makes each agent
 /// segment its own button (tap for history, hold for agent + station cards).
-fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, tips : sf::TipLayer, stint : () -> Int, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(x) => x, None => fn() { "" } }
-
+fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let n = group.agents.length()
   guard n > 0 else { return }
   if sf::tile_whole() && n == 1 {
@@ -714,7 +730,7 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
         }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         |> ignore
         if signals::untracked(station_now) is Some(_) {
-          settings::station_peek_part_node(c, r.station, stint, offline_note=offline_note)
+          settings::station_peek_part_node(c, group.station, stint, offline_note=offline_note)
         }
       }, tile=true, padded=false, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { t.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
       t.show(at_once=true, fn() { station_now() is Some(_) }, fn(p) {
@@ -730,7 +746,7 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
           .gap(.Is(6.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           |> ignore
-          wide_station_inline(sp, station_now, via, is_offline, is_updating, stint, moving=moving)
+          wide_station_inline(sp, station_now, via, is_offline, is_updating, stint)
         }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         |> ignore
         // (within the one button: gone while it is lit)
@@ -778,15 +794,15 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
         sp.says(.By(fn() { collections::opt_map(station_now(), fn(s) { view::said(.Group, label=s.name) }) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         segs.made(0, sp)
         if touch_multi {
-          wide_station_inline(sp, station_now, via, is_offline, is_updating, stint, moving=moving)
+          wide_station_inline(sp, station_now, via, is_offline, is_updating, stint)
         } else {
           let hot = fn() { sf::lit_within_node(sp) }
           sf::hover_ground_node(sp, lit=Some(hot))
           // (a click or Enter holds the card the pointer brought, never a second panel over it: one card, held till a
           // press outside or Escape; a finger's tap, which brings no card, opens the station's own)
           let station_hand : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
-          station_hand.v = Some(sf::hover_card_node(tips, sp, fn(c) { settings::station_peek_card_node(c, r.station, stint, offline_note=offline_note) }, tile=true, padded=false, side=view::Side::Top, press=fn() { if station_hand.v is Some(h) { (h.hold)() } }, tapped=fn() { settings::open_station_peek(r.station, from=.Node(sp), offline_note=offline_note) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
-          wide_station_inline(sp, station_now, via, is_offline, is_updating, stint, moving=moving)
+          station_hand.v = Some(sf::hover_card_node(tips, sp, fn(c) { settings::station_peek_card_node(c, group.station, stint, offline_note=offline_note) }, tile=true, padded=false, side=view::Side::Top, press=fn() { if station_hand.v is Some(h) { (h.hold)() } }, tapped=fn() { settings::open_station_peek(group.station, from=.Node(sp), offline_note=offline_note) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
+          wide_station_inline(sp, station_now, via, is_offline, is_updating, stint)
         }
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
@@ -846,7 +862,7 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
               }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
               |> ignore
               if signals::untracked(station_now) is Some(_) {
-                settings::station_peek_part_node(c, r.station, stint, offline_note=offline_note)
+                settings::station_peek_part_node(c, group.station, stint, offline_note=offline_note)
               }
             } else {
               held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card)
@@ -893,9 +909,7 @@ fn wide_agent_inline(parent : view::View, a : sfbase::Agent, badge : () -> Strin
 ///|
 /// Station half inside the first agent's liquid glass capsule: station mark (15pt) with its via dot on its corner, or
 /// the dot alone before the name for a station with no mark (@sfpages.station_via_mark_node), + station name.
-fn wide_station_inline(p : view::View, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, stint : () -> Int, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(v) => v, None => fn() { "" } }
-
+fn wide_station_inline(p : view::View, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, stint : () -> Int) -> Unit {
   sfpages::station_via_mark_node(p, fn() { collections::opt_map(station_now(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(station_now(), fn(s) { s.icon }).unwrap_or("") }, via, fn() { sf::theme().p.text }, stint)
   sf::words_node(p, fn() { collections::opt_map(station_now(), fn(s) { s.name }).unwrap_or("") }, fn() { chat_station_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -904,7 +918,7 @@ fn wide_station_inline(p : view::View, station_now : () -> Option[sfbase::Statio
   .allow_ellipsis(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .fit_whole(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
-  wide_station_status_node(p, is_offline, is_updating, moving=moving)
+  wide_station_status_node(p, is_offline, is_updating)
 }
 
 ///|
@@ -912,35 +926,105 @@ fn wide_station_inline(p : view::View, station_now : () -> Option[sfbase::Statio
 /// nothing is left in it, its services and jobs (a dot while one died lately or a service restarts), its station's
 /// screens, 对话信息, "…", the side panel's switch while the panel is closed and an agent is in it.
 fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], _ends : ChatBarEnds, tips : sf::TipLayer, stint : () -> Int) -> Unit {
+  let standalone = e.lent(sfbase::standalone_chat_lent)
   let own_ = own_here()
   let own = fn() { view() is Some(_) && !sf::native_on() }
   e.show(own, at_once=true, fn(slot) {
     slot.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(6.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-    let scope_ = fn() {
-      match sfbase::workspace_in_view(src).0 {
-        Some(w) => w.id
-        Option::None => ""
-      }
-    }
+    let scope_ = fn() { sfbase::chat_workspace(src, r) }
     let chat = fn() { sfbase::chat_head_json(src, r) }
     // nothing left in it (the core's `archivable`): standalone 36×36 liquid glass circle so dynamic show/hide
     // outside a transition never steps the width of the persistent action pill
     slot.show(fn() {
       match view() {
-        Some(v) => v.archivable && !v.archived
+        Some(v) => v.archivable && !v.archived && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session)
         Option::None => false
       }
     }, along_row=true, fn(b) {
       sf::bar_pill_group_node(b, height=36.0, pad=2.0, gap=0.0, adaptive=true, fn(p) {
         sf::icon_button_node(p, "archive", fn() { sf::t("web-pages.chat.archive") }, fn() {
-          match (signals::untracked(view), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
-            (Some(v), Some(w)) => archive_asked(src, w, r, v, signals::untracked(chat))
-            _ => ()
+          if signals::untracked(view) is Some(v) {
+            archive_asked(src, signals::untracked(scope_), r, v, signals::untracked(chat))
           }
         }, tips=tips, shortcut="chat.archive", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         |> ignore
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    // Linear-style attention triage workbench pill (only mounted while side_place == "attention": zero overhead on normal chats)
+    slot.show(at_once=true, fn() { sfbase::inbox_on(src) && side_place() == "attention" }, fn(triage) {
+      let qpos = fn() {
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) => attention_queue_pos(src, w, r)
+          Option::None => Option::None
+        }
+      }
+      triage.show(at_once=true, fn() { qpos() is Some(_) }, fn(holder) {
+        sf::bar_pill_group_node(holder, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(p) {
+          p.box(fn(cnt) {
+            cnt
+            .padding(.Is((8.0, 0.0, 4.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            |> ignore
+            sf::words_node(cnt, fn() {
+              match qpos() {
+                Some((idx, total, _, _)) => (idx + 1).to_string() + " / " + total.to_string()
+                Option::None => ""
+              }
+            }, fn() { att_time_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          sf::icon_button_node(p, "chevron-up", fn() { sf::t("web-main.attention.prev") }, fn() {
+            if sfbase::workspace_in_view(src).0 is Some(w) {
+              attention_neighbour(src, w, -1) |> ignore
+            }
+          }, tips=tips, disabled=fn() {
+            match qpos() {
+              Some((idx, _, _, _)) => idx <= 0
+              Option::None => true
+            }
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          sf::icon_button_node(p, "chevron-down", fn() { sf::t("web-main.attention.next") }, fn() {
+            if sfbase::workspace_in_view(src).0 is Some(w) {
+              attention_neighbour(src, w, 1) |> ignore
+            }
+          }, tips=tips, disabled=fn() {
+            match qpos() {
+              Some((idx, total, _, _)) => idx + 1 >= total
+              Option::None => true
+            }
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          let row_kind = fn() {
+            match qpos() {
+              Some((_, _, _, it)) => {
+                let k = settings::text(Some(it), "kind")
+                if k == "done" && attention_read_one(src, it) is Some(_) {
+                  "done"
+                } else if k == "alert" && attention_dismiss(src, it) is Some(_) {
+                  "alert"
+                } else {
+                  ""
+                }
+              }
+              Option::None => ""
+            }
+          }
+          p.show(at_once=true, fn() { row_kind() == "done" || row_kind() == "alert" }, fn(act) {
+            sf::icon_button_node(act, "check", fn() {
+              if row_kind() == "alert" { sf::t("web-main.attention.dismissAlert") } else { sf::t("web-main.attention.read") }
+            }, fn() {
+              if sfbase::workspace_in_view(src).0 is Some(w) {
+                attention_read_open(src, w) |> ignore
+              }
+            }, icon_now=fn() { if row_kind() == "alert" { "close" } else { "check" } }, tips=tips, shortcut="attention.read", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     // grouped action pill: idle remote screens, info, more (active jobs, driven screen, and led subchats live in wide_composer_bar_node)
     sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(k) {
@@ -960,12 +1044,13 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         }, tips=tips, shortcut="chat.screen", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         me.v = Some(button)
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-      // the chat in a window of its own (在新窗口打开: sfbase's window_chat.pion) where windows open in this run, and in
-      // that window, back to the first (移回主窗口): which, as the bar is made in the window it is drawn in (its page
-      // alone, sfbase's lone_page, each window's own)
-      let here_wid = ui::current_window_id()
-      let in_window = if here_wid > 0 { sfbase::window_here_page(here_wid) is Some(.Chat(_)) } else { sfbase::lone_page.v is Some(.Chat(_)) }
-      if !in_window && sfbase::web_tab_opens() {
+      // The chat may arrive while another window is current. Its frame owns these buttons.
+      if standalone is Some(wid) && wid > 0 && ui::window_level_supported() {
+        sf::icon_button_node(k, "pin", fn() { sf::t(if sfbase::chat_window_floating() { "web-pages.chatWindow.unpin" } else { "web-pages.chatWindow.pin" }) }, fn() {
+          sfbase::chat_window_set_floating(wid, !signals::untracked(sfbase::chat_window_floating))
+        }, tips=tips, on=sfbase::chat_window_floating, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+      } else if standalone is None && sfbase::web_tab_opens() {
         // (a browser's: a tab of its own, as its row's menu and the rail's have it, never a window of the page's)
         let pub_sess = sfbase::chat_public_session(src, r)
         if sfbase::chat_path(r.station, pub_sess) != "" {
@@ -974,7 +1059,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
           }, tips=tips)
           |> ignore
         }
-      } else if !in_window && sfbase::chat_window_opens(r) {
+      } else if standalone is None && sfbase::chat_window_opens_from_first(r) {
         // (kept while its window shows it, pressed bringing that window to the front: the pill never steps its width)
         sf::icon_button_node(k, "external", fn() { sf::t("web-pages.chatWindow.open") }, fn() {
           sfbase::chat_window_open(src, r) |> ignore
@@ -994,7 +1079,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         me.v = Some(sf::icon_button_node(b, "more", fn() { sf::t("common.more") }, fn() {
           let extra = sfpages::chat_extra_items(src, r, signals::untracked(chat))
           match me.v {
-            Some(at) => sfpages::open_chat_menu(src, signals::untracked(scope_), r, extra, from=.Node(at), along=.End)
+            Some(at) => sfpages::open_chat_menu(src, signals::untracked(scope_).id, r, extra, from=.Node(at), along=.End)
             Option::None => ()
           }
         }, tips=tips, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
@@ -1003,7 +1088,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       // in a chat's window of its own, last at the toolbar's end: 移回主窗口 (window-dock), where the window's buttons are
       // the system's (a Mac's); where they are the app's (Windows, Linux) it is among them (sf's window_keys_node's
       // `dock`, sfapp's lone_dock), never twice
-      if in_window {
+      if standalone is Some(_) {
         k.show(fn() { !ui::window_keys_own_now() }, along_row=true, fn(b) {
           sf::icon_button_node(b, "window-dock", fn() { sf::t("web-pages.window.backToMain") }, fn() {
             sfbase::chat_window_take_back(src, r) |> ignore
@@ -1015,10 +1100,8 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     |> ignore
     // the side panel's switch while it is closed: standalone 36×36 liquid glass circle matching macOS 26 Tahoe sidebar toggle
     // (not in a chat's window of its own: the side panel is the first window's, none of the window's)
-    let alone_wid = ui::current_window_id()
-    let alone = if alone_wid > 0 { sfbase::window_here_page(alone_wid) is Some(.Chat(_)) } else { sfbase::lone_page.v is Some(.Chat(_)) }
     let panel_closed_with_switch = fn() {
-      !alone &&
+      standalone is None &&
       match view() {
         Some(v) => side_of(v, r).0.length() == 0 && v.agents.length() > 0
         Option::None => false
@@ -1060,7 +1143,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
 fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let own_ = own_here()
   let view = fn() { sfbase::chat_view_now(src, r) }
-  let station_held = sfbase::station_mark_held(src, r.station)
+  let station_held = sfbase::chat_station_held(src, r)
   let station = fn() { station_held.get() }
   let station_key = fn() {
     match station() {
@@ -1084,13 +1167,6 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     match view() {
       Some(v) => v.updating
       Option::None => false
-    }
-  }
-  // (going to another station: where, "" none)
-  let moving = fn() {
-    match view() {
-      Option::Some(pos) if (match pos.moving { Some((to, _)) => true, _ => false }) => match pos.moving { Some((to, _)) => to, _ => panic("unreachable") }
-      _ => ""
     }
   }
   let offline_note = fn() {
@@ -1149,7 +1225,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   o.each(at_once=true, fn() {
     let all = agents()
     if all.length() > 0 {
-      collections::arr_map(sfpages::group_agents_by_station(all, r.station), fn(g) { (Some(g), "") })
+      collections::arr_map(sfpages::group_agents_by_station(all, collections::opt_map(station(), fn(s) { s.address }).unwrap_or(r.station)), fn(g) { (Some(g), "") })
     } else {
       let sk = station_key()
       if view() is Some(_) && station() is Some(_) {
@@ -1173,7 +1249,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     match group_opt {
       None =>
       match signals::untracked(station) {
-        Some(s) => wide_station_tag(k, r.station, s, via_now, is_offline, is_updating, offline_note, tips, stint, moving=moving)
+        Some(s) => wide_station_tag(k, s.address, s, via_now, is_offline, is_updating, offline_note, tips, stint)
         Option::None => ()
       }
       Some(group) => {
@@ -1194,7 +1270,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             agents().length() > 1 && front == key
           }
         }
-        wide_station_group_tile(k, src, r, group, badge_of, marked_of, station, via_now, is_offline, is_updating, offline_note, tips, stint, moving=moving)
+        wide_station_group_tile(k, src, r, group, badge_of, marked_of, station, via_now, is_offline, is_updating, offline_note, tips, stint)
       }
     }
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")

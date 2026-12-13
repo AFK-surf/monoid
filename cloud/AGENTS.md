@@ -17,6 +17,7 @@
   first. The stations say theirs on their presence sockets (`ways.put`), the newest record kept (`#waysPut`). A
   station's chats, sessions, runtime accounts and usage are the station's; the cloud never holds them nor passes a
   request on to a station (the root AGENTS.md, No way into a station from outside).
+- The API Worker supplies the compiled rules module at startup. Keep Wasm instantiation and RNG calls out of module evaluation.
 - Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
   (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed
   only when it changed), the static web, admin, preview, status and site. Their
@@ -51,6 +52,7 @@
   sockets, and stations/clients mint short-lived `monoid-hub+jwt` tokens via `POST /v1/stations/hub/token` and
   `POST /v1/hub/token`.
   Hub pods send operational counters to `POST /v1/hub/load` and serverless wake requests to `POST /v1/hub/wake`.
+  Hub's last wake attempt reads the sandbox once more (3 s, within Hub's 15 s) to say why, never the token or target.
   Both routes authenticate Hub pods with zero static secrets: Hub signs short-lived, request-bound ML-DSA-87 JWTs
   (`monoid-hub-service+jwt`, bound to `aud`, `htm`, `htu`, `bsh`, and `jti`), and Directory fetches and caches Hub's
   ML-DSA-87 public keys from `<hub_config.url origin>/.well-known/monoid-hub-identity` behind a config-version fence
@@ -78,9 +80,8 @@
   an explicit `force` on its own delete; disconnecting, deleting a workspace or an account is refused while any is
   left, and only the operator's delete goes past them (`src/directory/l4es.ts` `managedGuard`).
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
-  (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
-  without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal
-  lock receives a `cas: true` or `replace` write, it latches into strict linear CAS mode (`personal-lock-strict`):
+  (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked by `pion/rules` Wasm (`shared/lock.ts`)
+  without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Both locks always use linear CAS. For personal locks,
   conflicting writes return 409 with `{ head, entries }`, and replacing an active genesis requires explicit
   `replace: <currentGenesis>` (while a terminally retired active chain may be replaced by a fresh active `seq === 0`
   genesis, archiving the retired chain under `personal-lock-root:<root>`; `extendReplacedRevoke` accepts `device.remove`
@@ -91,8 +92,8 @@
   entry kept, differs from it and brings back nothing the kept chain took off (`shared/revocations.ts`), sent in one write (`tryReconcile`): a fork from before the CAS settled by the rules, never by the cloud. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
   `person_lock.get`; when an Account DO stays unreachable past inline retries, Cloud replies with
-  `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
-  `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
+  `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace writes ignore `keep` and need no flag for CAS.
+  Conflicts return 409 with `{ head, entries }`. A new root only restarts an
   already-persisted `disable` chain (never in the same unverified batch). A device's lock write (`appendLock`) that
   leaves the chain holding, by the rules' own state, a station it did not hold past `stationCap(workspace)` is refused
   with 429 `too_many_stations` before anything is written (a restart counts from nothing); past a lowered cap, writes
@@ -109,7 +110,7 @@
   requires 1..64 Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
   from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)
   and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Plaintext moved-workspace
-  statement bodies never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`), so Cloud cannot derive the
+  statement bodies never enter `cloud/` (they stay workspace-only per `pion/rules/AGENTS.md`), so Cloud cannot derive the
   moved station roster; full moved-roster completeness (`lackingOf === 0`, verified receipts from EVERY in-force
   `inForce.f.stations` member, post-DELETE re-check) and per-station fail-closed pinning are enforced by Client Core
   and stations (which also works when the root owner's account has been deleted). Once a chain moved (`moved` its last entry)

@@ -187,6 +187,12 @@ fn write_stderr_raw(text : String) -> Unit {
   if sink.is_broken() { g_stderr_broken.store(1) }
 }
 
+fn strip_trailing_slashes(s : String) -> String {
+  let mut end = s.length()
+  while end > 0 && s[end - 1] == 47 { end -= 1 }
+  s.slice(0, end)
+}
+
 /// Posts an OTLP JSON log batch to the enrolled control plane's `telemetry.logs` endpoint (`/v1/telemetry/logs`)
 /// signed with the station's Ed25519 key (matching `station/src/cloud/plane.ts:70-121`).
 /// Returns `Sent` with zero HTTP requests when the provider disables telemetry logs (e.g. Comma).
@@ -550,45 +556,6 @@ fn mesh_line_heard(level : String, at : String, message : String, fields : Array
   station_log_emit_ms(ms, log_level_from_str(level), at, message, fields)
 }
 
-let g_error_listener : Mutex[Option[(String, Option[String]) -> Unit]] = Mutex::new(None)
-
-pub fn set_station_error_listener(listener : Option[(String, Option[String]) -> Unit]) -> Unit {
-  let _ = g_error_listener.lock()
-  g_error_listener.set(listener)
-  g_error_listener.unlock()
-}
-
-fn error_field_text(fields : Array[(String, base_codec::Json)]) -> Option[String] {
-  for pair in fields {
-    let (k, v) = pair
-    if k == "error" {
-      match v {
-        Str(s) => return Some(s)
-        _ => return Some(base_codec::json_stringify(v))
-      }
-    }
-  }
-  None
-}
-
-fn error_listener_message(message : String, fields : Array[(String, base_codec::Json)]) -> String {
-  let extras : Array[String] = []
-  for pair in fields {
-    let (k, v) = pair
-    if k == "error" { continue }
-    let txt = match v {
-      Str(s) => s
-      _ => base_codec::json_stringify(v)
-    }
-    extras.push(k + "=" + txt)
-  }
-  if extras.length() == 0 {
-    message
-  } else {
-    message + " (" + extras.join(", ") + ")"
-  }
-}
-
 pub fn station_log_emit_ms(
   now_ms : Int64,
   level : LogLevel,
@@ -603,14 +570,6 @@ pub fn station_log_emit_ms(
   match h {
     Some(exporter) => exporter.add(line)
     None => ()
-  }
-  if level is LogLevel::Error && at != "telemetry" {
-    let cb = g_error_listener.lock()
-    g_error_listener.unlock()
-    match cb {
-      Some(hear) => hear(error_listener_message(message, fields), error_field_text(fields))
-      None => ()
-    }
   }
 }
 

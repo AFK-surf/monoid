@@ -2074,6 +2074,93 @@ function hSlackWorkspaces(overview) {
   return out;
 }
 
+test("live steps: unfinished thinking in a legacy snapshot and across main steps", async () => {
+  const { applyStep, stepShown } = await import("../../../client/core-ts/src/station/sync.ts");
+  const { presentHistoryUncached, activity } = await import("../../../client/core-ts/src/history.ts");
+  const steps = Array.from({ length: 8 }, (_, i) => ({ id: "rs_" + i, step: "thinking", startedAt: H_AT0 + i }));
+  const live = { steps, timeline: [], loaded: true, phase: { phase: "requesting", since: H_AT0 } };
+  const cx = { threads: [], members: [], slackUsers: [], botUserId: null, botName: "", runtime: "codex", started: true, offsetMin: 0 };
+  setCurrent("zh");
+  const history = presentHistoryUncached(live, { ...cx, workspaces: new Map() });
+  const pion = await rpc.call("history.present", { live, cx, lang: "zh", md: {} });
+  assertExact(history.live, pion.history.live, "old station snapshot");
+  assert.deepEqual(history.live.map((row) => row.id), ["rs_7"]);
+  assertExact(activity(live).now, pion.activity.now, "old station activity");
+  assert.equal(pion.activity.now.since, H_AT0 + 7);
+
+  for (const advance of [{ kind: "phase", phase: "requesting" }, { kind: "phase", phase: "working" }, { kind: "start", step: "tool", id: "cmd" }]) {
+    const events = [advance, { kind: "start", id: "next", step: "thinking" }, { kind: "phase", phase: "responding" },
+      { kind: "start", id: "child", step: "text", subagent: true }, { kind: "start", id: "reply", step: "text" }];
+    const stream = events.map((event, index) => [event, H_AT0 + 10 + index, 0]);
+    const view = { steps, phase: null };
+    const frames = stream.map(([event, at, held]) => {
+      applyStep(view, event, at, held);
+      return { steps: view.steps, phase: view.phase, shown: view.steps.map((step) => stepShown(step, held)) };
+    });
+    assertExact(frames, await rpc.call("live.steps", { steps, events: stream }), "unfinished model steps");
+    assert.deepEqual(frames.map((f) => f.steps.filter((s) => !s.subagent && s.step !== "tool").map((s) => s.id)), [[], ["next"], ["next"], ["next"], ["reply"]]);
+  }
+});
+
+test("live steps: a tool takes over from thinking even while the transcript stands still", async () => {
+  const { applyStep, stepShown } = await import("../../../client/core-ts/src/station/sync.ts");
+  const { presentHistoryUncached, activity } = await import("../../../client/core-ts/src/history.ts");
+  const timeline = [{ kind: "tool_call", callId: "prev", tool: "Bash", text: '{"command":"ls"}' }, { kind: "tool_result", callId: "prev", ok: true, text: "done" }];
+  const events = [];
+  for (let round = 1; round <= 5; round++) {
+    const thought = `thought-${round}`;
+    const tool = `tool-${round}`;
+    events.push(
+      { kind: "phase", phase: "responding" },
+      { kind: "start", id: thought, step: "thinking" },
+      { kind: "end", id: thought },
+      { kind: "phase", phase: "working" },
+      { kind: "start", id: tool, step: "tool", tool: "Bash" },
+    );
+    if (round < 5) events.push({ kind: "end", id: tool }, { kind: "phase", phase: "requesting" });
+  }
+  const stream = events.map((event, index) => [event, H_AT0 + index, timeline.length]);
+  const view = { steps: [], phase: null };
+  const frames = stream.map(([event, at, held]) => {
+    applyStep(view, event, at, held);
+    return { steps: structuredClone(view.steps), phase: view.phase, shown: view.steps.map((step) => stepShown(step, held)) };
+  });
+  assertExact(frames, await rpc.call("live.steps", { steps: [], events: stream }), "live steps without a transcript advance");
+  const cx = { threads: [], members: [], slackUsers: [], botUserId: null, botName: "", runtime: "codex", started: true, offsetMin: 0 };
+  setCurrent("zh");
+  const live = { ...view, timeline, loaded: true };
+  const history = presentHistoryUncached(live, { ...cx, workspaces: new Map() });
+  const pion = await rpc.call("history.present", { live, cx, lang: "zh", md: {} });
+  assertExact(history.live, pion.history.live, "live rows");
+  assert.equal(history.phase.phase, "working");
+  assert.deepEqual(history.live, []);
+  assert.equal(activity(live).now.key, "busy");
+  assert.equal(pion.activity.now.key, "busy");
+  for (const [index, event] of events.entries()) {
+    const model = frames[index].steps.filter((step) => step.step !== "tool");
+    if (event.kind === "start" && event.step === "thinking") assert.deepEqual(model.map((step) => step.id), [event.id]);
+    if (event.phase === "working") assert.deepEqual(model, []);
+  }
+});
+
+test("live steps: only a main step replaces an ended placeholder without a phase change", async () => {
+  const { applyStep } = await import("../../../client/core-ts/src/station/sync.ts");
+  const steps = [{ id: "parallel", step: "tool" }, { id: "writing", step: "text" }];
+  const events = [
+    [{ kind: "end", id: "writing" }, H_AT0, 2],
+    [{ kind: "start", id: "child", step: "thinking", subagent: true }, H_AT0 + 1, 2],
+    [{ kind: "start", id: "next", step: "thinking" }, H_AT0 + 2, 2],
+  ];
+  const view = { steps };
+  const ids = events.map(([event, at, held]) => {
+    applyStep(view, event, at, held);
+    return view.steps.map((step) => step.id);
+  });
+  const pion = await rpc.call("live.steps", { steps, events });
+  assert.deepEqual(pion.map((frame) => frame.steps.map((step) => step.id)), ids);
+  assert.deepEqual(ids, [["parallel", "writing"], ["parallel", "writing", "child"], ["parallel", "child", "next"]]);
+});
+
 test("Sub-suite 12: live steps, the history topic, an agent card with its detail and live transcript, a session's detail TS vs Pion", async () => {
   const historyTs = await import("../../../client/core-ts/src/history.ts");
   const syncTs = await import("../../../client/core-ts/src/station/sync.ts");
@@ -2284,6 +2371,19 @@ test("Sub-suite 13: a chat's opened chats (openedState, rowStateLine, presentRow
   const seen = new Set();
   for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
     setCurrent(lang);
+    for (const text of [
+      "##   \r\nDetails",
+      "- \nDetails",
+      "\uFEFF\u3000\r\n\u00A0## Choose\r\nDetails",
+      "**[Run `**test**`](https://example.com) now?**\nDetails",
+      "Open [](https://example.com)",
+    ]) {
+      const row = { card: { seq: 1, card: { type: "text" }, message: { seq: 1, text } } };
+      const ts = presentTs.openedState(structuredClone(row));
+      assert.equal(ts.lead, "decision");
+      assertExact(ts, await rpc.call("opened.state", { row, lang }), `openedState ${lang} card ${JSON.stringify(text)}`);
+      n++;
+    }
     for (let i = 0; i < per; i++) {
       const row = oRow(rng);
       const ts = presentTs.openedState(structuredClone(row));
@@ -2462,6 +2562,21 @@ test("Sub-suite 15: chat pages, job logs, connection figures and feedback TS vs 
   setCurrent("zh");
   for (const u of ["shot.png", "/w/a/shot.png", "file:///w/%E4%B8%AD.png", " x/%zz.png ", "a/b/"]) assert.equal(await rpc.call("pages.nameOf", { url: u }), placedTs.nameOf(u), `nameOf ${u}`);
   // A job's log: SGR colours, \r and \b, erasing, strings and control characters.
+  for (const [before, text, from] of [
+    ["gone\npre😀\nmid\n40%", "��😀\nmid\n40%\r100%\n", 8],
+    ["x\nz\na\nx\na\np", "x\na\nx\na\nq\nr", 10],
+    ["x\nz\na\nx\np", "x\na\nx\ny\nz", 10],
+    ["x\n\u001b[1;31ma\u001b[m\np", "x\n\u001b[31;1ma\u001b[m\nnew", 10],
+  ]) {
+    const was = { text: before, from: 7 };
+    const kept = logLinesTs.logged(was, text, 1);
+    const other = await rpc.call("pages.logged", { was, text, outputAt: 1 });
+    assert.deepEqual(kept, { text, outputAt: 1, from });
+    assertExact(kept, other, "logged overlap");
+    const shown = jobsTs.log(kept, { now: 2, offsetMin: 0 }, 400);
+    assert.deepEqual(shown.lines, terminalTs.terminalLines(text).map((runs, i) => ({ n: from + i, runs })));
+    assertExact(shown, await rpc.call("pages.jobLog", { value: other, now: 2, asked: 400, lang: "zh" }), "jobLog overlap");
+  }
   const BITS = ["a", "b", " ", "\n", "\r", "\b", "\t", "\u001b[31m", "\u001b[1;38;5;196m", "\u001b[38;2;1;2;3m", "\u001b[38:2::9:8:7m", "\u001b[0m", "\u001b[K", "\u001b[1K", "\u001b[2K", "\u001b]0;t\u0007", "\u001b(B", "\u0007", "\u007f", "中", "😀", "\u001b[22;23;24m", "\u001b[97;104m", "\u001b[5;5m", "\u001b["];
   let prev = null;
   for (let i = 0; i < per * 5; i++) {
@@ -2687,8 +2802,16 @@ test("Sub-suite 16: fonts, files' tabs, share-in and a preset whole TS vs Pion (
       const last = rng.pick(["", "a", "b", "c", "z"]);
       const source = rng.pick(["", "plain words", "看 https://youtu.be/x?si=1", "https://www.bilibili.com/video/BV1", "https://example.com/x"]);
       const kept = rng.pick([undefined, null, { station: "ws1/a", id: "c1" }, { station: "ws1/b", id: "s2" }, { station: "ws1/a", clientKey: "ck1" }, { station: 3 }]);
+      const openRows = rows?.filter((r) => r.origin == null && r.pending !== true && !r.outside) ?? null;
       const inner = {
-        views: { chatsWhole: () => (rows === null ? undefined : { ok: { days: [{ items: rows }] } }), wholeFor: (r) => r },
+        views: {
+          shareInRows: (_scope, query, limit) => {
+            assert.equal(query, "");
+            return openRows?.slice(0, limit) ?? null;
+          },
+          shareInTarget: (_scope, station, id) => openRows?.find((r) => r.station === station && r.id === id) ?? null,
+          wholeFor: (r) => r,
+        },
         store: { value: () => ({ ok: stations }) },
         choose: { keptStation: () => last },
         data: { record: () => kept },
@@ -2954,7 +3077,11 @@ test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs P
     assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message: cat }), ["ui_fault", cat], `ui fault category ${cat}`);
     n.reports++;
   }
-  for (const message of ["chat sent unseen: listed=2 row=0 staged=0 held=0 sending=0", "chat sent unseen: listed=1 row=0 staged=0 held=0 sending=0 ", "Ctx::editor: one Field", "", "/Users/lin/secret.txt"]) {
+  // (a fault's words as the app or invar says them, a category with more after it, a category's case or spaces changed,
+  // a line break: none a category, whatever the app sorted them as)
+  const unsorted = ["parked-source-raw-read: chatHistory", "first_page_node (stillfail/src/sfapp/app.mbt): the first page reads chatHistory {}", "NativeView::grab_shown: view 4242 grabs a frame already: one at a time, its `grabbed` taken first", "shared: a1b2c3 made while another of it lives", "native: one native view given to two nodes of the tree's: a view is shown in one place", "effect in watch /Users/lin/secret.txt", "Shared key conflict", " stream reused", "binding left without frame\n", "UI fault "];
+  assert.ok(unsorted.every((m) => !faultsTs.UI_FAULT_CATEGORIES.includes(m)), "no unsorted words are a category");
+  for (const message of ["chat sent unseen: listed=2 row=0 staged=0 held=0 sending=0", "chat sent unseen: listed=1 row=0 staged=0 held=0 sending=0 ", "Ctx::editor: one Field", "", "/Users/lin/secret.txt", ...unsorted]) {
     assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message }), ["ui_fault", faultsTs.UI_FAULT_CATEGORIES.includes(message) ? message : faultsTs.UI_FAULT_OTHER], `ui fault ${message}`);
     n.reports++;
   }

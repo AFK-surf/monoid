@@ -86,12 +86,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
         Some(going_up) =>
         m.pick(fn() { going_up() && !failed() }, at_once=true, fn(d, going) {
           if going {
-            progress_spinner_node(d, fn() {
-              match progress() {
-                Some(p) if p < 1.0 => Some(if p < 0.0 { 0.0 } else { p })
-                _ => Option::None
-              }
-            }, size=tile_going_spinner, loc="src/controls/file_card_node.pion@ui")
+            upload_spinner_node(d, progress, size=tile_going_spinner, loc="src/controls/file_card_node.pion@ui")
             |> ignore
           } else {
             mark(d)

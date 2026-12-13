@@ -71,7 +71,6 @@ BUILD_AND_GATES_PREFIXES = (
 SHARED_STATION_TEST_PREFIXES = (
     "shared/",
     "vendor/",
-    "rules/",
     "pion/rules/js/",
     "client/core-ts/",
     "client/i18n/",

@@ -1489,16 +1489,16 @@ pub fn RemoteCtx::tool_k(
                 ])
                 if tool != "station_task" {
                   let root = sessions_core::field_of(row, "workspace")
-                  // (its bytes go by iroh, which wakes nobody: a station asleep is woken first, and one that cannot be
-                  // reached answers with why before any transfer)
+                  // (its bytes go by iroh, which wakes nobody: try a marked `describe` first as best effort so a
+                  // sleeping station wakes before the transfer; whatever it answers except Interrupted, still try
+                  // `stationFile`, and if the transfer itself fails, add the wake's failure beside it)
                   let req_obj = req_obj
                   let wake = base_codec::json_obj([("method", sessions_core::jstr("describe")), ("workspace", sessions_core::jstr(workspace))])
                   self.work_k(station, wake, fn(woke : effect::Exit[base_codec::Json]) -> Unit {
-                    match woke {
+                    let wake_err = match woke {
                       effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
-                      // (a station that could not be woken says why: `wake_failed`, `timeout`, `sleeping`)
-                      effect::Exit::Failed(e) => { k(effect::Exit::Failed(e)); return }
-                      effect::Exit::Succeeded(_) => ()
+                      effect::Exit::Failed(e) => Some(sessions_core::error_message(e))
+                      effect::Exit::Succeeded(_) => None
                     }
                     self.rnode_k(
                       "stationFile",
@@ -1510,16 +1510,24 @@ pub fn RemoteCtx::tool_k(
                               base_codec::Json::Str(r) => r
                               _ => ""
                             }
+                            let msg = sessions_core::error_message(e)
                             let said = file_advice(
-                              sessions_core::error_message(e),
+                              msg,
                               sessions_core::text_of(args, "station"),
                               key,
                               sessions_core::text_of(args, "direction"),
                               root_text,
                             )
-                            match said {
-                              Some(m) => k(effect::Exit::Failed(with_message(e, m)))
-                              None => k(fex)
+                            let base = match said {
+                              Some(m) => m
+                              None => msg
+                            }
+                            match wake_err {
+                              Some(we) if we != "" => k(effect::Exit::Failed(with_message(e, base + " (wake: " + we + ")")))
+                              _ => match said {
+                                Some(m) => k(effect::Exit::Failed(with_message(e, m)))
+                                None => k(fex)
+                              }
                             }
                           }
                           _ => k(fex)

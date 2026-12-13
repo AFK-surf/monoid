@@ -10,6 +10,7 @@ extern "C" fn stq_exec(db : Int64, sql : Ptr) -> Int
 extern "C" fn stq_changes(db : Int64) -> Int
 extern "C" fn stq_total_changes(db : Int64) -> Int64
 extern "C" fn stq_autocommit(db : Int64) -> Int
+extern "C" fn stq_backup(dst : Int64, src : Int64) -> Int
 extern "C" fn stq_wal_checkpoint(db : Int64, mode : Int, out_log : Ptr, out_ckpt : Ptr) -> Int
 extern "C" fn stq_wal_checkpoint_hard(
   db : Int64,
@@ -231,6 +232,16 @@ pub fn Db::total_changes(self : Db) -> Int64 {
 
 pub fn Db::autocommit(self : Db) -> Bool {
   stq_autocommit(self.handle) != 0
+}
+
+/// Every page of `src`'s main database copied over this one's in one step (SQLite's backup): whole or, failing,
+/// nothing of this one changed. Neither may have a transaction open.
+pub fn Db::backup_from(self : Db, src : Db) -> Result[Unit, SqliteError] {
+  let rc = stq_backup(self.handle, src.handle)
+  if rc != SQLITE_OK {
+    return Err(SqliteError::{ code: rc, message: self.errmsg() })
+  }
+  Ok(())
 }
 
 /// Why a budget ran out (`Db::budget_disarm`): its steps, its time, something waiting (`set_waiting`), or its

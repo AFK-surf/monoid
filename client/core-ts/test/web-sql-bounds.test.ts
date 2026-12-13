@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { runInNewContext } from "node:vm";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Effect } from "effect";
@@ -223,7 +226,7 @@ test("WebHost.openDb closes db handle on PRAGMA failure and maps SQLITE_CORRUPT 
   for (const { label, code, kind } of cases) {
     let closed = 0;
     const sqlite: WasmSqlite = {
-      open(): WasmDb {
+      async open(): Promise<WasmDb> {
         return {
           exec() {
             throw sqliteErr(code, label);
@@ -241,7 +244,6 @@ test("WebHost.openDb closes db handle on PRAGMA failure and maps SQLITE_CORRUPT 
         throw new Error("unexpected memory");
       },
       unlink: () => false,
-      reserve: async () => {},
     };
 
     const host = new WebHost(() => {}, false, async () => sqlite);
@@ -350,3 +352,107 @@ test("AccountDb intercepts WasmSql SQLITE_CORRUPT and SQLITE_IOERR even when res
   db.close();
   runner.close(runner.root);
 });
+
+// Run the worker's SQLite adapter with the real WebHost. The pool allocates the journal only on first write.
+const worker = readFileSync(new URL("../../../web/src/core/worker.ts", import.meta.url), "utf8");
+const adapter = stripTypeScriptTypes(worker.slice(worker.indexOf("const loadSqlite ="), worker.indexOf("// ── the page"))
+  .replace('import("@sqlite.org/sqlite-wasm")', "module"));
+
+async function poolWith(capacity: number, names: string[] = []) {
+  const files = new Set(names);
+  const requests: number[] = [];
+  let active = 0, peak = 0;
+  const fault = sqliteErr(10, "SQLITE_IOERR");
+  const add = (path: string) => {
+    if (!files.has(path) && files.size >= capacity) throw sqliteErr(14, "SQLITE_CANTOPEN " + path);
+    files.add(path);
+  };
+  const pool = {
+    fail: "",
+    getFileCount: () => files.size,
+    getFileNames: () => [...files],
+    unlink: (path: string) => files.delete(path),
+    async reserveMinimumCapacity(min: number) {
+      requests.push(min);
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      if (pool.fail === "reserve") {
+        pool.fail = "";
+        throw fault;
+      }
+      capacity = Math.max(capacity, min);
+      return capacity;
+    },
+    OpfsSAHPoolDb: class {
+      path: string;
+      constructor(path: string) {
+        this.path = path;
+        add(path);
+        if (pool.fail === "open") {
+          pool.fail = "";
+          throw fault;
+        }
+      }
+      exec(sql: string) {
+        if (!sql.startsWith("PRAGMA")) add(this.path + "-journal");
+      }
+      close() {}
+    },
+  };
+  const sqlite: WasmSqlite = await runInNewContext(adapter + "\nloadSqlite()", {
+    module: { default: async () => ({ installOpfsSAHPoolVfs: async () => pool }) },
+    wasmCapiOf: () => undefined,
+  });
+  const host = new WebHost(() => {}, false, async () => sqlite);
+  return { files, requests, pool, fault, sqlite, host, peak: () => peak, capacity: () => capacity };
+}
+
+for (const slots of [1, 2, 3, 6]) {
+  test(`two databases can both write after a concurrent open with ${slots} pool slots`, async () => {
+    const p = await poolWith(slots);
+    const [drive, account] = await Promise.all([run(p.host.openDb("drive-kept")), run(p.host.openDb("account"))]);
+    assert.equal(p.files.size, 2);
+    account.exec("CREATE TABLE a(x)");
+    drive.exec("CREATE TABLE b(x)");
+    assert.equal(p.files.size, 4);
+    assert.equal(p.capacity(), Math.max(slots, 4));
+    assert.deepEqual(p.requests, [2, 4]);
+    assert.equal(p.peak(), 1);
+    drive.close();
+    account.close();
+  });
+}
+
+test("reopening and deleting a database count existing files and pending journals once", async () => {
+  const p = await poolWith(3, ["/other", "/a.sqlite3", "/a.sqlite3-journal"]);
+  await run(p.host.openDb("a"));
+  await run(p.host.openDb("a"));
+  assert.equal(p.capacity(), 3);
+  await run(p.host.openDb("b"));
+  await run(p.host.openDb("b"));
+  assert.equal(p.capacity(), 5);
+  await run(p.host.deleteDb("b")); // No journal on disk yet.
+  const c = await run(p.host.openDb("c"));
+  c.exec("CREATE TABLE c(x)");
+  await run(p.host.deleteDb("a"));
+  await run(p.host.openDb("b"));
+  assert.equal(p.capacity(), 5);
+  assert.deepEqual([...p.files].sort(), ["/b.sqlite3", "/c.sqlite3", "/c.sqlite3-journal", "/other"]);
+});
+
+for (const failure of ["reserve", "open"]) {
+  test(`a failed ${failure} keeps only the files it made and lets the next open proceed`, async () => {
+    const p = await poolWith(2);
+    p.pool.fail = failure;
+    const failed = Promise.resolve().then(() => p.sqlite.open("/a"));
+    const next = Promise.resolve().then(() => p.sqlite.open("/b"));
+    const [one, two] = await Promise.allSettled([failed, next]);
+    assert.equal(one.status, "rejected");
+    assert.equal(one.reason, p.fault);
+    assert.equal(two.status, "fulfilled");
+    two.value.exec("CREATE TABLE b(x)");
+    assert.equal(p.files.has("/a"), failure === "open");
+    assert.equal(p.capacity(), failure === "open" ? 3 : 2);
+  });
+}

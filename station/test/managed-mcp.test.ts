@@ -27,9 +27,11 @@ import {
   MAX_IMAGE_RESULT_BYTES,
   MAX_RESULT_BYTES,
   MAX_TOOL_NAME_LEN,
+  MOST_TOOLS_PER_SERVER,
   checkManagedMcp,
   exportedToolNames,
   localToolNames,
+  maskServerView,
   mergeManagedMcpPatch,
   mountDisplayName,
   parseMount,
@@ -571,8 +573,14 @@ test("mcp-servers HTTP routes enforce owner/admin auth, preserve masked secrets,
     };
 
     // Plain member cannot PUT or reload.
-    assert.equal((await call("PUT", "/mcp-servers", memberViewer, { servers: { a: { command: "echo" } } })).status, 403);
-    assert.equal((await call("POST", "/mcp-servers/reload", memberViewer)).status, 403);
+    const refusedBody = async (a: Promise<{ status: number; body: unknown }>, error: string) => {
+      const answer = await a;
+      assert.equal(answer.status, 403);
+      assert.equal(String(answer.body), JSON.stringify({ error, errorCode: { key: "station.refused.mcp.managersOnly" } }));
+    };
+    await refusedBody(call("PUT", "/mcp-servers", memberViewer, { servers: { a: { command: "echo" } } }), "Only workspace owners and admins can manage MCP servers.");
+    await refusedBody(call("POST", "/mcp-servers/reload", memberViewer), "Only workspace owners and admins can reload MCP servers.");
+    await refusedBody(call("POST", "/mcp-servers/a/reload", memberViewer), "Only workspace owners and admins can reload MCP servers.");
 
     // Manager adds server while handshake is blocked: PUT returns immediately with status "connecting" and masked secret.
     const secret = "secret_api_key_987654321";
@@ -803,8 +811,11 @@ test("mcp_servers agent tool: list is immediate, writes require owner/admin card
 
     const at = { thread: posted[0]!.thread, n: 1, ts: posted[0]!.ts };
     // 4. non-admin or wrong workspace cannot approve
-    assert.ok(asks.may({ role: "member", workspace: "ws-1", email: "m@example.com" }, posted[0]!.card, at) !== null);
-    assert.ok(asks.may({ role: "owner", workspace: "ws-other", email: "o@example.com" }, posted[0]!.card, at) !== null);
+    for (const viewer of [{ role: "member", workspace: "ws-1", email: "m@example.com" }, { role: "owner", workspace: "ws-other", email: "o@example.com" }]) {
+      const why = asks.may(viewer, posted[0]!.card, at);
+      assert.equal(why?.message, "Only workspace owners or admins can approve MCP server changes.");
+      assert.deepEqual(why?.errorCode, { key: "station.refused.mcp.approveManagersOnly" });
+    }
     assert.equal(asks.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, posted[0]!.card, at), null);
 
     // 5. approving writes config and notifies session
@@ -1785,4 +1796,124 @@ test("a transport failure of an outbound mcp.changed starts the peer's grace; a 
     await Effect.runPromise(Scope.close(scope, Exit.void));
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("managed MCP tool limit is unified at 512 with pagination and toolsTruncated", async () => {
+  assert.equal(MOST_TOOLS_PER_SERVER, 512);
+  const makeTools = (start: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      name: `tool_${start + i}`,
+      description: `Tool ${start + i}`,
+      inputSchema: { type: "object", properties: {} },
+    }));
+
+  const makeMockFetch = (pages: Array<{ tools: ReturnType<typeof makeTools>; nextCursor?: string }>) => {
+    let idx = 0;
+    return async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (body.method === "initialize") {
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: {} } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (body.method === "notifications/initialized") {
+        return new Response(null, { status: 202 });
+      }
+      if (body.method === "tools/list") {
+        const p = pages[idx++] ?? { tools: [] };
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: p }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+  };
+
+  // 1. Exactly 512 tools across 32 pages (16/page, exceeds legacy 16-page cap) with no nextCursor -> not truncated.
+  const exactPages = Array.from({ length: 32 }, (_, p) => ({
+    tools: makeTools(p * 16, 16),
+    ...(p < 31 ? { nextCursor: `p${p + 1}` } : {}),
+  }));
+  const dir1 = mkdtempSync(join(tmpdir(), "sf-mcp-512-exact-"));
+  try {
+    const cfg = new ConfigFile(dir1);
+    cfg.update((raw) => {
+      raw.mcpServers = { exact: { type: "http", url: "https://mcp.example.com/exact", shared: true } };
+    });
+    const mgr = new ManagedMcp({ config: cfg, dataDir: dir1, fetchImpl: makeMockFetch(exactPages) as any });
+    await mgr.start();
+    const views = mgr.view();
+    assert.equal(views.length, 1);
+    assert.equal(views[0]!.toolCount, 512);
+    assert.equal(views[0]!.toolsTruncated, false);
+    const listed = (await mgr.handlePeer("peer-1", { method: "mcp.list", workspace: "ws-1" }, "ws-1")) as { servers: Array<{ tools: unknown[]; toolsTruncated: boolean }> };
+    assert.equal(listed.servers[0]!.tools.length, 512);
+    assert.equal(listed.servers[0]!.toolsTruncated, false);
+    await mgr.close();
+  } finally {
+    rmSync(dir1, { recursive: true, force: true });
+  }
+
+  // 2. Exactly 512 tools WITH a nextCursor -> truncated.
+  const exactWithCursorPages = [
+    { tools: makeTools(0, 512), nextCursor: "more" },
+  ];
+  const dir2 = mkdtempSync(join(tmpdir(), "sf-mcp-512-cursor-"));
+  try {
+    const cfg = new ConfigFile(dir2);
+    cfg.update((raw) => {
+      raw.mcpServers = { more: { type: "http", url: "https://mcp.example.com/more", shared: true } };
+    });
+    const mgr = new ManagedMcp({ config: cfg, dataDir: dir2, fetchImpl: makeMockFetch(exactWithCursorPages) as any });
+    await mgr.start();
+    const views = mgr.view();
+    assert.equal(views[0]!.toolCount, 512);
+    assert.equal(views[0]!.toolsTruncated, true);
+    await mgr.close();
+  } finally {
+    rmSync(dir2, { recursive: true, force: true });
+  }
+
+  // 3. 513 tools in one page -> capped at 512, toolsTruncated: true, persisted and restored from disk catalog.
+  const overPages = [{ tools: makeTools(0, 513) }];
+  const dir3 = mkdtempSync(join(tmpdir(), "sf-mcp-513-over-"));
+  try {
+    const cfg = new ConfigFile(dir3);
+    cfg.update((raw) => {
+      raw.mcpServers = { over: { type: "http", url: "https://mcp.example.com/over", shared: true } };
+    });
+    const mgr = new ManagedMcp({ config: cfg, dataDir: dir3, fetchImpl: makeMockFetch(overPages) as any });
+    await mgr.start();
+    assert.equal(mgr.view()[0]!.toolCount, 512);
+    assert.equal(mgr.view()[0]!.toolsTruncated, true);
+    const listed = (await mgr.handlePeer("peer-1", { method: "mcp.list", workspace: "ws-1" }, "ws-1")) as { servers: Array<{ tools: unknown[]; toolsTruncated: boolean }> };
+    assert.equal(listed.servers[0]!.tools.length, 512);
+    assert.equal(listed.servers[0]!.toolsTruncated, true);
+    await mgr.close();
+
+    // Restart with a never-finishing client: seeded view from mcp-catalog.json must retain 512 tools and toolsTruncated: true.
+    const never = Promise.withResolvers<any>();
+    const mgr2 = new ManagedMcp({
+      config: cfg,
+      dataDir: dir3,
+      makeClient: () => ({ connect: () => never.promise, listTools: async () => [], callTool: async () => ({ content: [] }), close: async () => {} }),
+    });
+    void mgr2.start();
+    await settle();
+    assert.equal(mgr2.view()[0]!.toolCount, 512);
+    assert.equal(mgr2.view()[0]!.toolsTruncated, true);
+    never.resolve([]);
+    await mgr2.close();
+  } finally {
+    rmSync(dir3, { recursive: true, force: true });
+  }
+
+  // 4. Disabled server always exposes toolsTruncated: false in maskServerView.
+  const disabledView = maskServerView("off", { command: "echo", enabled: false }, { status: "ready", tools: [], toolsTruncated: true, error: null });
+  assert.equal(disabledView.toolsTruncated, false);
 });

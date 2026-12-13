@@ -488,7 +488,10 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
     }
   }
   if op == "stars.mergeStars" {
-    return ok_resp(views::merge_stars_json(get_json(args, "kept"), get_json(args, "given")))
+    match views::merge_stars_json(get_json(args, "kept"), get_json(args, "given")) {
+      Ok(r) => return ok_resp(r)
+      Err(e) => return err_resp(e)
+    }
   }
   if op == "stars.starsLacking" {
     return ok_resp(views::stars_lacking_json(get_json(args, "stars"), get_json(args, "said")))
@@ -503,7 +506,10 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
     return ok_resp(views::newer_record_json(get_json(args, "a"), get_json(args, "b")))
   }
   if op == "drafts.mergeDrafts" {
-    return ok_resp(views::merge_drafts_json(get_json(args, "kept"), get_arr(args, "given")))
+    match views::merge_drafts_json(get_json(args, "kept"), get_arr(args, "given")) {
+      Ok(r) => return ok_resp(r)
+      Err(e) => return err_resp(e)
+    }
   }
   if op == "drafts.draftsLacking" {
     return ok_resp(base_codec::json_arr(views::drafts_lacking_json(get_json(args, "drafts"), get_json(args, "said"))))

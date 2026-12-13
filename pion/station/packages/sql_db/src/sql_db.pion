@@ -649,6 +649,33 @@ pub fn Db::autocommit(self : Db) -> Bool {
   self.raw.autocommit()
 }
 
+/// This store made, page for page, what `src` is (`sqlite_ffi::Db::backup_from`): whole or, failing, unchanged.
+/// Neither may have a transaction open, and no streaming cursor (`each_row` / `each_ordered`) may be stepping on this
+/// connection. On success, what this connection knew of its schema and its prepared statement cache are cleared so
+/// statements prepare again against the new schema.
+pub fn Db::backup_from(self : Db, src : Db) -> Result[Unit, SqlError] {
+  if self.closed || src.closed {
+    return Err(sql_error(21, "backup over a closed connection"))
+  }
+  if self.iter_depth > 0 {
+    return Err(sql_error(21, "backup while a cursor is stepping on this connection"))
+  }
+  self.changed = self.changed + 1
+  let done = self.raw.backup_from(src.raw)
+  self.schema.forget()
+  match done {
+    Ok(_) => {
+      for i in 0..<self.kept_list.length() {
+        let _ = self.kept_list[i].stmt.finalize()
+      }
+      self.kept = Map::new()
+      self.kept_list = []
+      Ok(())
+    }
+    Err(e) => Err(sql_error(e.code, e.message))
+  }
+}
+
 pub fn Db::total_changes(self : Db) -> Int64 {
   self.raw.total_changes()
 }

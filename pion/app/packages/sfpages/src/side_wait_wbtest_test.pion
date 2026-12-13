@@ -67,6 +67,8 @@ test "side_ask as its send settles, before the asks put off run: after them, in 
   t.draw()
   t.draw()
   let w = sfbase::writing(src, draft)
-  if !(w.field.text() == "第三个问题\n@[整理发布清单] 第二个问题") { panic("the asks not in the order asked: \{w.field.text()}") }
+  if !(w.field.text() == "第三个问题\n@整理发布清单 第二个问题") { panic("the asks not in the order asked: \{w.field.text()}") }
+  let ser = sfbase::refs_serialized(draft, w.field)
+  if !ser.contains("[整理发布清单](") || !ser.contains("s-c1") { panic("side_ask mention link missing: \{ser}") }
   side_chat_reset()
 }

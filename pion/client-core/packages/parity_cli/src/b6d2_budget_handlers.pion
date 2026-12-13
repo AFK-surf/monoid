@@ -127,7 +127,11 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
                 None =>
                 match replies.get(path.split("&asOf=")[0]) {
                   Some(workload) => Some(workload)
-                  None => replies.get(path.split("?")[0])
+                  None =>
+                  match replies.get(path.split("&compact=")[0]) {
+                    Some(pace) => Some(pace)
+                    None => replies.get(path.split("?")[0])
+                  }
                 }
               }
             }
@@ -368,6 +372,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     let rows : Array[sync::RowTold] = []
     for row in get_arr(args, "rows") {
       rows.push(sync::RowTold::{
+        counts: None,
         id: j_s(row, "id"),
         before: base_codec::json_get(row, "before"),
         after: base_codec::json_get(row, "after"),
@@ -507,7 +512,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
     let frames : Array[base_codec::Json] = []
     for item in core.drain_pending_wire_events() {
-      match base_codec::json_parse(item.0) { base_codec::JsonParseResult::Ok(frame) => frames.push(frame); _ => return err_resp("bad frame") }
+      match parity_wire(item.0, item.1) { base_codec::JsonParseResult::Ok(frame) => frames.push(frame); _ => return err_resp("bad frame") }
     }
     return ok_resp(base_codec::json_obj([("made",base_codec::json_int(core.rows_memo.rows_made)), ("frames",base_codec::json_arr(frames))]))
   }
@@ -521,7 +526,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     let keys : Array[(String, String)] = []
     for event in sess.core.outbox.take() {
       match event {
-        sync::CoreEvent::ChatsChanged(st, ids) => { for id in ids { keys.push((st,id)) } }
+        sync::CoreEvent::ChatsChanged(st, ids) | sync::CoreEvent::RowsCommitted(st, ids, _) => { for id in ids { keys.push((st,id)) } }
         _ => ()
       }
     }
@@ -694,11 +699,18 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
     return ok_resp(base_codec::json_bool(true))
   }
+  if op == "budget.clearRowCaches" {
+    sess.db.invalidate_caches()
+    return ok_resp(base_codec::json_bool(true))
+  }
   if op == "budget.sqlRun" {
     return match sess.direct_sql {
       Some(ds) =>
       match ds.run_sql(j_s(args, "sql"), get_arr(args, "params")) {
-        Ok(n) => ok_resp(base_codec::json_int(n))
+        Ok(n) => {
+          sess.db.invalidate_caches()
+          ok_resp(base_codec::json_int(n))
+        }
         Err(e) => err_resp(e)
       }
       None => err_resp("budget.sqlRun requires direct sqlite")
@@ -781,6 +793,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   sess.core.keep_time()
   // (started as the runtime starts it once signed in, `core_runtime`'s `sess.core.start()`: the core is live)
   sess.live = j_b(args, "live")
+  sess.core.set_frame_driven(fn() -> Bool { sess.live })
   if sess.live {
     sess.core.start()
   }
@@ -813,9 +826,12 @@ fn budget_pending_wire(sess : ParityCoreSession) -> String {
 /// What the runtime's drain tells as it runs (`core_runtime` `drain.pion`, `frame_told`), the frames it sent.
 fn budget_drained(sess : ParityCoreSession) -> Result[Array[base_codec::Json], String] {
   frame_told(sess, sess.live, false, false)
+  // (the wakes after it, the app sending nothing: the messages a search looks for walked to their end, its page said
+  // again, `core_runtime` `on_wake_now`)
+  while sess.core.search_said_turn() {}
   let frames : Array[base_codec::Json] = []
   for item in sess.core.drain_pending_wire_events() {
-    match base_codec::json_parse(item.0) {
+    match parity_wire(item.0, item.1) {
       base_codec::JsonParseResult::Ok(frame) => frames.push(frame)
       _ => return Err("bad frame")
     }
@@ -891,7 +907,7 @@ fn budget_view_work(args : base_codec::Json, sess : ParityCoreSession) -> String
     let keys : Array[(String, String)] = []
     for ev in core.outbox.take() {
       match ev {
-        sync::CoreEvent::ChatsChanged(st, ids) => { for id in ids { keys.push((st, id)) } }
+        sync::CoreEvent::ChatsChanged(st, ids) | sync::CoreEvent::RowsCommitted(st, ids, _) => { for id in ids { keys.push((st, id)) } }
         _ => ()
       }
     }

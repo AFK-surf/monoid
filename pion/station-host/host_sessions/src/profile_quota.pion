@@ -531,7 +531,7 @@ fn check_quota_static_dispatch(kind : String, runtime : String, service : String
   if kind == "service" && service != "colab" { return Some(base_codec::json_obj(make_quota("unsupported", [], None, now))) }
   // (nor does Google of the Google AI Ultra plan's allowance for third-party agents)
   if station_drivers::ultra_plan_of(runtime, kind, plan) is Some(_) {
-    return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.ultraUnsupported", [])), now)))
+    return Some(base_codec::json_obj(make_quota("unsupported", [], None, now)))
   }
   if kind == "subscription" {
     match runtime {

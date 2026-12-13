@@ -192,16 +192,16 @@ export async function revokeRetired(env: Env): Promise<void> {
 }
 
 /** One bearer request to L4ES with the binding's token: its status and JSON object answer (`{}` with none). */
-async function l4esCall(access: Pick<L4esAccess, "url" | "token">, method: string, path: string, body?: object): Promise<{ status: number; data: Record<string, unknown> }> {
+async function l4esCall(access: Pick<L4esAccess, "url" | "token">, method: string, path: string, body?: object, { maximum = MAX_RESPONSE_BYTES, timeoutMs = 10_000 } = {}): Promise<{ status: number; data: Record<string, unknown> }> {
   const headers = new Headers({ authorization: `Bearer ${access.token}` });
   if (body) headers.set("content-type", "application/json");
-  const response = await fetch(access.url + path, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: options(new URL(access.url)).signal });
+  const response = await fetch(access.url + path, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
   if (!response.headers.get("content-type")?.split(";")[0]?.trim().match(/^application\/json$/i)) {
     void response.body?.cancel();
     if (response.status >= 300 && response.status < 400) throw new Error("l4es_response");
     return { status: response.status, data: {} };
   }
-  const data: unknown = JSON.parse(await readText(response, MAX_RESPONSE_BYTES));
+  const data: unknown = JSON.parse(await readText(response, maximum));
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("l4es_response");
   return { status: response.status, data: data as Record<string, unknown> };
 }
@@ -359,6 +359,53 @@ function positiveId(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+const SANDBOX_RESPONSE_BYTES = 256 * 1024;
+/** The sandbox read's own deadline: with `/v1/wake`'s 10 s it stays within Hub's 15 s for a wake's answer. */
+const SANDBOX_READ_MS = 3_000;
+const WHY_BYTES = 1024;
+
+/**
+ * Hub's last wake attempt found the sandbox up or still starting at L4ES while its station never connected: why, from
+ * the sandbox as L4ES keeps it (its state, failure and last stop's diagnostics), in one line of at most `WHY_BYTES`
+ * holding neither the binding's token nor the wake's target (Hub `cloud_wake.safe_detail` keeps such a line
+ * out of the workspace's records); null when L4ES does not say.
+ */
+async function sandboxWhy(found: L4esAccess & { managed: string }, target: string): Promise<string | null> {
+  let data: Record<string, unknown>;
+  try {
+    const got = await l4esCall(found, "GET", `/api/workspaces/${found.org_id}/sandboxes/${encodeURIComponent(sandboxName(found.managed))}`, undefined, { maximum: SANDBOX_RESPONSE_BYTES, timeoutMs: SANDBOX_READ_MS });
+    if (got.status !== 200 || typeof got.data.state !== "string") return null;
+    data = got.data;
+  } catch {
+    return null;
+  }
+  // (a line naming the token or the target is left out, the rest kept)
+  const leaks = (value: string) => value.includes(found.token) || (target !== "" && value.includes(target));
+  const flat = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  // (its lifecycle revision and data status tell a sandbox stopping and starting again, its volume not mounting, from
+  // one that runs a station that does not connect: its diagnostics are fixed labels, and none after a clean stop)
+  const about = [
+    ...(typeof data.lifecycle_revision === "number" && Number.isSafeInteger(data.lifecycle_revision) ? [`rev ${data.lifecycle_revision}`] : []),
+    ...(typeof data.data_status === "string" && flat(data.data_status) && !leaks(data.data_status) ? [`data ${flat(data.data_status)}`] : []),
+  ];
+  const said = [`L4ES sandbox state ${flat(data.state as string)}${about.length > 0 ? ` (${about.join(", ")})` : ""}`];
+  if (typeof data.failure === "string" && flat(data.failure) && !leaks(data.failure)) said.push(`failure: ${flat(data.failure)}`);
+  const lines = Array.isArray(data.last_stop_diagnostics) ? data.last_stop_diagnostics.filter((l): l is string => typeof l === "string").map(flat).filter((l) => l && !leaks(l)) : [];
+  // (the last lines that fit, newest last)
+  const head = said.join("; ");
+  const tail: string[] = [];
+  const bytes = (value: string) => new TextEncoder().encode(value).length;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const next = `${head}; last stop: ${[lines[i]!, ...tail].join(" | ")}`;
+    if (bytes(next) > WHY_BYTES || tail.length === 5) break;
+    tail.unshift(lines[i]!);
+  }
+  const whole = new TextEncoder().encode(tail.length > 0 ? `${head}; last stop: ${tail.join(" | ")}` : head);
+  // (cut at `WHY_BYTES`, a character cut in two dropped)
+  const why = new TextDecoder().decode(whole.subarray(0, WHY_BYTES)).replace(/\uFFFD$/, "");
+  return leaks(why) ? null : why;
+}
+
 const refuse = (status: number, code: string, error: string) => reply({ status: "failed", code, error }, status);
 const unauthorized = () => refuse(401, "unauthorized", "Hub wake credential is invalid");
 const upstreamError = () => reply({ status: "retry", code: "upstream_error", retry_after_ms: 10_000 }, 502);
@@ -390,6 +437,8 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
   const workspace = typeof input?.workspace === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(input.workspace) ? input.workspace : "";
   const rawStation = input?.station;
   const station = validKeyHex(rawStation) ? rawStation : "";
+  const last = positiveId(input?.attempt) && positiveId(input?.maxAttempts) && input.attempt >= input.maxAttempts;
+  const target = typeof input?.target === "string" ? input.target : "";
   const found = await env.DIRECTORY.getByName("primary").hubWakeTarget(token, bsh, workspace, station);
   if ("error" in found) {
     if (found.error === "identity_unavailable") return reply({ status: "retry", code: "hub_identity_unavailable", retry_after_ms: 5_000 }, 503);
@@ -408,6 +457,10 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
     const safeWord = (value: unknown): value is string =>
       typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) && !value.includes(found.token);
     if (status < 200 || status === 204 || status === 205 || status > 599 || !safeWord(state)) return upstreamError();
+    if (last && (state === "running" || state === "waking" || state === "pending")) {
+      const why = await sandboxWhy(found, target);
+      if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
+    }
     return reply({
       status: state,
       ...(safeWord(data.code) ? { code: data.code } : {}),

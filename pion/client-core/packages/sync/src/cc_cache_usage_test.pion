@@ -148,6 +148,9 @@ test "the call answers the first few with what all of them take, a page a turn, 
       let mut n = 0
       while core.cache_usage_requests.length() > 0 {
         let _ = core.cache_usage_turn()
+        if core.maint_has("log.bytes") {
+          let _ = core.maint_run()
+        }
         n += 1
         cu_must(n < 10000, "answered")
       }
@@ -184,6 +187,9 @@ test "a database where no tree is kept yet (no md_kept) answers in a few turns: 
   let mut n = 0
   while core.cache_usage_requests.length() > 0 {
     let _ = core.cache_usage_turn()
+    if core.maint_has("log.bytes") {
+      let _ = core.maint_run()
+    }
     n += 1
     cu_must(n < 100, "answered")
   }

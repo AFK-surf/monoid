@@ -130,6 +130,9 @@ test("blackbox HTTP: POST /batch dispatches sub-requests, enforces RBAC, validat
     assert.equal(new Set(topKeys).size, topKeys.length, `GET /overview must not emit duplicate top-level keys: ${JSON.stringify(topKeys)}`);
     assert.ok(topKeys.includes("profiles"), `GET /overview missing profiles key: ${JSON.stringify(topKeys)}`);
     assert.ok(topKeys.includes("connects"), `GET /overview missing connects key: ${JSON.stringify(topKeys)}`);
+    for (const flag of ["shareAllowAuto", "profileDisabledModels", "profileWithheld", "profileModelDelta"]) {
+      assert.equal(ov.json?.[flag], true, flag);
+    }
     assert.ok(Array.isArray(ov.json?.profiles), ov.text);
     assert.equal((await ask(homeViewer, "POST", "/sessions", { runtime: "claude", profile: "cc" })).status, 403);
     assert.equal((await ask(homeOwner, "GET", "/no-such-part-route")).status, 404);

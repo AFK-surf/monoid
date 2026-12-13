@@ -191,3 +191,41 @@ test "the window says the fingerprints that took longest, not those of the most 
   held_must(said == "[{\"fp\":\"write\",\"steps\":2455,\"us\":600000},{\"fp\":\"many\",\"steps\":1910000,\"us\":114000}]", said)
   held_must(base_codec::json_stringify(held_longest(base_codec::json_null(), 8)) == "[]", "none")
 }
+
+test "a held turn says its thread CPU time when known and omits it when unavailable" {
+  let rt = effect::Runtime::new()
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([("top", base_codec::json_arr([])), ("entries", base_codec::json_arr([])), ("lost", base_codec::json_bool(false))]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  // (1) known CPU: suspended 200 ms wall / 15 ms CPU turn, then two rounds in the next window accumulating rounds_cpu_ms
+  let h = HeldTurns::new()
+  let first = match held_count(h, sh, 200L, "wake", cpu_us=Some(15000L)) { Some(a) => a; None => panic("held: not told") }
+  let out1 = base_codec::json_stringify(base_codec::json_obj(first))
+  held_must(out1.contains("\"stillfail.held_ms\":200"), out1)
+  held_must(out1.contains("\"stillfail.cpu_ms\":15"), out1)
+  held_must(out1.contains("\"stillfail.rounds_cpu_ms\":15"), out1)
+  // within the minute: round 1 (120 ms wall, 10.6 ms CPU) + round 2 (250 ms wall, 14.6 ms CPU) -> worst 250 ms / 15 ms, sum 25.2 ms -> 25 ms
+  held_must(held_count(h, sh, 120L, "wake", cpu_us=Some(10600L)).is_none(), "second within minute")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let second = match held_count(h, sh, 250L, "call:chat", cpu_us=Some(14600L)) { Some(a) => a; None => panic("held: next window not told") }
+  let out2 = base_codec::json_stringify(base_codec::json_obj(second))
+  held_must(out2.contains("\"stillfail.rounds\":2"), out2)
+  held_must(out2.contains("\"stillfail.cpu_ms\":15"), out2)
+  held_must(out2.contains("\"stillfail.rounds_cpu_ms\":25"), out2)
+  // (2) unknown CPU (-1L via pion_core_thread_cpu_us -> None): omit both cpu_ms and rounds_cpu_ms, never write 0
+  let h_unknown = HeldTurns::new()
+  pion_rt_test_set_cpu_us(-1L)
+  let c0 = pion_core_thread_cpu_us()
+  let c1 = pion_core_thread_cpu_us()
+  pion_rt_test_set_cpu_us(0L)
+  let cpu_unknown = if c0 >= 0L && c1 >= c0 { Some(c1 - c0) } else { None }
+  let third = match held_count(h_unknown, sh, 180L, "wake", cpu_us=cpu_unknown) { Some(a) => a; None => panic("held: unknown not told") }
+  let out3 = base_codec::json_stringify(base_codec::json_obj(third))
+  held_must(!out3.contains("\"stillfail.cpu_ms\""), out3)
+  held_must(!out3.contains("\"stillfail.rounds_cpu_ms\""), out3)
+}

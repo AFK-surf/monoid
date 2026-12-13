@@ -191,7 +191,7 @@ fn notify_session(w : World, db : sql_db::Db, session : String, text : String) -
 }
 
 // Who may choose on an `mcpServer` card (`may`): None, or why not.
-fn McpServers::may(self : McpServers, card : base_codec::Json, role : String, ws : Option[String], thread : Int64, ts : String) -> Option[String] {
+fn McpServers::may(self : McpServers, card : base_codec::Json, role : String, ws : Option[String], thread : Int64, ts : String) -> Option[(String, String)] {
   let ask = field(base_codec::json_get(card, "mcpServer").unwrap_or(base_codec::json_null()), "ask")
   self.asks.may_decide(role, ws, ask, thread.to_int(), ts)
 }
@@ -244,7 +244,7 @@ pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::Manage
   match (method, parts.length()) {
     ("GET", 2) => Some(mcp_view(w, managed))
     ("PUT", 2) => {
-      if !manages { return Some(mcp_said(403, "Only workspace owners and admins can manage MCP servers.")) }
+      if !manages { return Some(coded(403, "Only workspace owners and admins can manage MCP servers.", "station.refused.mcp.managersOnly")) }
       let parsed = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(Obj(fs)) => base_codec::json_obj(fs); Ok(_) => base_codec::json_obj([]); Err(_) => return Some(generic(400, "invalid JSON")) }
       let patch = match base_codec::json_get(parsed, "servers") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => return Some(mcp_said(400, "servers: a map of server names to configurations, or null to remove")) }
       let before = host_upkeep::managed_mcp_config(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_obj([])))
@@ -255,12 +255,12 @@ pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::Manage
       Some(mcp_view(w, managed))
     }
     ("POST", 3) if parts[2] == "reload" => {
-      if !manages { return Some(mcp_said(403, "Only workspace owners and admins can reload MCP servers.")) }
+      if !manages { return Some(coded(403, "Only workspace owners and admins can reload MCP servers.", "station.refused.mcp.managersOnly")) }
       managed.reload(w, "")
       Some(mcp_view(w, managed))
     }
     ("POST", 4) if parts[3] == "reload" => {
-      if !manages { return Some(mcp_said(403, "Only workspace owners and admins can reload MCP servers.")) }
+      if !manages { return Some(coded(403, "Only workspace owners and admins can reload MCP servers.", "station.refused.mcp.managersOnly")) }
       let name = match url_decode_strict(parts[2]) { Some(n) => n; None => return Some(mcp_said(400, "invalid server name")) }
       let cfg = host_upkeep::managed_mcp_config(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_obj([])))
       let mut known = false

@@ -238,16 +238,6 @@ static void test_state_machine_late_signin_isolation(void) {
 }
 
 // What a `host_tell` of JSON goes up as: Android's Reports.java's names, an app carrying both cores' fallback too.
-static void test_said_events(void) {
-  check_eq(sf_said_event(@"hang"), @"ui_hang", "hang");
-  check_eq(sf_said_event(@"hang_summary"), @"ui_hang_summary", "hang_summary");
-  check_eq(sf_said_event(@"bar_switch"), @"bar_switch", "bar_switch");
-  check_eq(sf_said_event(@"core_pion_fallback"), @"core_pion_fallback", "core_pion_fallback");
-  check_eq(sf_said_event(@"bar_switch_ready"), nil, "bar_switch_ready: none");
-  check_eq(sf_said_event(@"boot_ready"), nil, "boot_ready: none");
-  check_eq(sf_said_event(@"core_pion"), nil, "a prefix: none");
-}
-
 
 // A MetricKit crash diagnostic as `sf_keep` keeps it: its metadata and the crashed thread's chain of `frames`
 // ({binaryName, offsetIntoBinaryTextSegment}), innermost first, on the thread MetricKit attributes it to.
@@ -413,7 +403,7 @@ static NSDictionary *wd_kept(double ms, double at) {
 }
 
 // `crash_pending` across starts, with reports.json's state kept between them as `sf_scan_crash_pending_mask` keeps it
-// (`sf_mirrored_add` of each start's `fresh`), and the kept files staying (PostHog not taking them).
+// Include files left by interrupted cleanup.
 static void test_pending_scan_once(void) {
   NSMutableDictionary *disk = [NSMutableDictionary dictionary];
   NSMutableArray *files = [NSMutableArray arrayWithArray:@[
@@ -434,7 +424,7 @@ static void test_pending_scan_once(void) {
   check(s1->fresh.count == 4, "start 1: four told (unknown kinds and odd entries left)");
   sf_mirrored_add(disk, s1->fresh);
 
-  // Start 2: the same files (PostHog did not take them): nothing told again, no detail.
+  // Start 2 finds the same files after an interrupted cleanup.
   SFPendingScan *s2 = sf_pending_scan(files, disk[@"mirrored"]);
   check(s2->mask == 0, "start 2: kept reports not told again");
   check(s2->crashDetail == nil && s2->hangDetail == nil, "start 2: no detail again");
@@ -474,7 +464,7 @@ static void test_pending_scan_once(void) {
 }
 
 static void test_mirrored_bounded(void) {
-  NSMutableDictionary *disk = [@{@"sent" : @[ @"s" ]} mutableCopy];
+  NSMutableDictionary *disk = [@{@"reporting" : @NO} mutableCopy];
   NSMutableArray *ids = [NSMutableArray array];
   for (int i = 0; i < 250; i++) [ids addObject:[NSString stringWithFormat:@"r%03d", i]];
   sf_mirrored_add(disk, [ids subarrayWithRange:NSMakeRange(0, 150)]);
@@ -482,7 +472,7 @@ static void test_mirrored_bounded(void) {
   NSArray *told = disk[@"mirrored"];
   check(told.count == 200, "mirrored holds at most 200 ids");
   check([told.firstObject isEqual:@"r050"] && [told.lastObject isEqual:@"r249"], "mirrored keeps the newest, in order");
-  check([disk[@"sent"] isEqual:@[ @"s" ]], "mirrored leaves PostHog's sent alone");
+  check([disk[@"reporting"] isEqual:@NO], "mirrored preserves opt-out");
   // A report remembered is not told; one forgotten (200 newer since, its file long gone) would be.
   check(sf_pending_scan(@[ @{@"id" : @"r249", @"kept" : wd_kept(3000, 1)} ], told)->mask == 0, "remembered id not told");
   check(sf_pending_scan(@[ @{@"id" : @"r000", @"kept" : wd_kept(3000, 1)} ], told)->mask == 2, "forgotten id told");
@@ -501,7 +491,6 @@ static void test_os_major_and_low_power(void) {
 
 int main(void) {
   @autoreleasepool {
-    test_said_events();
     test_trace_summary_trigger_and_full();
     test_trace_summary_caps_and_utf8();
     test_state_machine_crash_before_snapshot();

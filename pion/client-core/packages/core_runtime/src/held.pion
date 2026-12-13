@@ -27,17 +27,22 @@ struct HeldTurns {
   mut worst_asked : Int64
   mut worst_asked_us : Int64
   mut worst_sqlite_us : Option[Int64]
+  mut worst_cpu_us : Option[Int64]
+  mut rounds_cpu_us : Int64
+  mut rounds_cpu_known : Bool
   mut sent_at : Option[Int64]
   /// The statements asked of the shell (`sql::statements`: how many and how long they held the thread, only ever
-  /// growing) as the turn under way began.
+  /// growing) and the thread's CPU time (`pion_core_thread_cpu_us`, negative when unavailable) as the turn began.
   mut asked_from : Int64
   mut asked_us_from : Int64
+  mut cpu_us_from : Int64
 }
 
 fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
     rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
-    worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, sent_at: None, asked_from: 0L, asked_us_from: 0L,
+    worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
+    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L,
   }
 }
 
@@ -61,6 +66,7 @@ fn held_begin(sess : RuntimeSession) -> Unit {
   t.begin()
   h.asked_from = t.calls
   h.asked_us_from = t.us
+  h.cpu_us_from = pion_core_thread_cpu_us()
 }
 
 /// The µs SQLite took for the turn's statements: what the shell ran so far now less as its first went (`sql.total`),
@@ -153,13 +159,17 @@ fn held_entries(entries : base_codec::Json, most : Int) -> base_codec::Json {
 /// a wake): counted when it held the core `HELD_MS` or more, its holder named and the statements of the most steps in it
 /// asked of the shell then (a turn shorter makes and asks nothing).
 fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int64, wake : Bool = false) -> Unit {
+  let h = sess.held
+  let cpu_from = h.cpu_us_from
+  h.cpu_us_from = -1L
   let held_us = pion_core_mono_us() - t0_us
   let ms = held_us / 1000L
   if ms < HELD_MS || sess.core.client_reporting() == Some(false) {
     return
   }
   let holder = if wake { "wake" } else { match raw { Some(r) => held_holder(r); None => "message" } }
-  let h = sess.held
+  let cpu_now = pion_core_thread_cpu_us()
+  let cpu_us = if cpu_from >= 0L && cpu_now >= cpu_from { Some(cpu_now - cpu_from) } else { None }
   // (made only where it is the worst yet: `held_count`)
   let turn = fn() -> HeldTurn {
     let t = sql::statements(sess.sh)
@@ -170,7 +180,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
       sqlite_us: held_sqlite_us(sess.sh, t),
     }
   }
-  match held_count(h, sess.sh, ms, holder, turn=Some(turn)) {
+  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us) {
     Some(attrs) => sess.core.client_span("core.held", attrs)
     None => ()
   }
@@ -179,12 +189,24 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
 /// A turn of `ms` that held the core, `holder` its holder, counted in `h`: where it is the worst yet, what it did
 /// (`turn`) and the statements of the most steps in it asked of `sh` (its `sql.turn`), and, once a minute, what
 /// `core.held` says (the window of the shell's meter taken), the count begun again.
-fn held_count(h : HeldTurns, sh : shell::Shell, ms : Int64, holder : String, turn : Option[() -> HeldTurn] = None) -> Option[Array[(String, base_codec::Json)]] {
+fn held_count(
+  h : HeldTurns,
+  sh : shell::Shell,
+  ms : Int64,
+  holder : String,
+  turn : Option[() -> HeldTurn] = None,
+  cpu_us : Option[Int64] = None,
+) -> Option[Array[(String, base_codec::Json)]] {
   h.rounds += 1
   h.ms += ms
+  match cpu_us {
+    Some(c) => h.rounds_cpu_us += c
+    None => h.rounds_cpu_known = false
+  }
   if ms > h.worst_ms {
     h.worst_ms = ms
     h.worst_holder = holder
+    h.worst_cpu_us = cpu_us
     h.worst_top = match sql::turn_top(sh, ms) {
       sql::SqlResult::Ok(j) => held_entries(base_codec::json_get(j, "top").unwrap_or(base_codec::json_arr([])), 3)
       sql::SqlResult::Err(_) => base_codec::json_arr([])
@@ -229,6 +251,13 @@ fn held_count(h : HeldTurns, sh : shell::Shell, ms : Int64, holder : String, tur
     Some(us) => attrs.push(("stillfail.sql.sqlite_ms", base_codec::json_int64(us / 1000L)))
     None => ()
   }
+  match h.worst_cpu_us {
+    Some(us) => attrs.push(("stillfail.cpu_ms", base_codec::json_int64((us + 500L) / 1000L)))
+    None => ()
+  }
+  if h.rounds_cpu_known && h.rounds > 0 {
+    attrs.push(("stillfail.rounds_cpu_ms", base_codec::json_int64((h.rounds_cpu_us + 500L) / 1000L)))
+  }
   h.rounds = 0
   h.ms = 0L
   h.worst_ms = 0L
@@ -238,6 +267,9 @@ fn held_count(h : HeldTurns, sh : shell::Shell, ms : Int64, holder : String, tur
   h.worst_asked = 0L
   h.worst_asked_us = 0L
   h.worst_sqlite_us = None
+  h.worst_cpu_us = None
+  h.rounds_cpu_us = 0L
+  h.rounds_cpu_known = true
   h.sent_at = Some(now)
   Some(attrs)
 }

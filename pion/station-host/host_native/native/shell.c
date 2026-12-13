@@ -1,5 +1,6 @@
 // Sessions owns the asynchronous event queue. Search uses only synchronous
 // builder calls and captures its two index notices on the calling thread.
+#define STH_SHARED_QUEUE 1
 #define sth_write_stdout host_reader_stdout
 #include "../../../station/packages/host_shim/native/station_host.c"
 #undef sth_write_stdout

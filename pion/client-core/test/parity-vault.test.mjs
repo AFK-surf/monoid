@@ -531,6 +531,24 @@ test("verified.ts: a signature's check kept by the same key, once", async () => 
   }
 });
 
+test("verified.ts: the device's kept verdicts bounded alike, the oldest written let go first", async () => {
+  assert.equal(await rpc.ok("vc.keptMost", {}), verified.VERIFIED_KEPT_MOST, "the same bound");
+  const rng = makeRng(4097);
+  for (let i = 0; i < 300; i++) {
+    const most = rng.int(1, 6);
+    const names = Array.from({ length: rng.int(1, 12) }, (_, j) => toHex(sha256(utf8(`${i}/${j}`))));
+    const read = Array.from({ length: rng.int(0, 9) }, () => rng.pick(names));
+    const written = Array.from({ length: rng.int(0, 16) }, () => rng.pick(names));
+    // the device's table as `Data` keeps it: a JavaScript object, read from storage, then written by `boundedKept`
+    const table = {};
+    for (const k of read) table[k] = true;
+    const kept = verified.boundedKept({ get: (k) => table[k], put: (k, ok) => (ok === undefined ? delete table[k] : (table[k] = ok)), keys: () => Object.keys(table) }, most);
+    for (const k of written) kept.put(k, rng.int(0, 1) === 1);
+    assert.deepEqual(await rpc.ok("vc.keptOrder", { most, read, written }), Object.keys(table), `kept alike #${i}`);
+    counts.verified++;
+  }
+});
+
 /// A core of the TypeScript core's as `oauth.ts` reads it: the device's `prefs`, the clock, random bytes and fetch.
 function stoodIn(rng, now, answers) {
   const device = new Map();

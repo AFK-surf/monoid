@@ -70,11 +70,21 @@ export const get = (v: unknown, k: string): J => (isObject(v) ? (v as J)[k] : un
 /// Frozen all through: a row as it is kept, shared by every reader (rule 7: a row that did not change is the same
 /// object from one read to the next).
 export function frozen<T>(v: T): T {
-  if (v !== null && typeof v === "object" && !Object.isFrozen(v)) {
-    for (const k of Object.keys(v)) frozen((v as Record<string, unknown>)[k]);
-    Object.freeze(v);
+  if (v === null || typeof v !== "object" || Object.isFrozen(v)) return v;
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const item = v[i];
+      if (item !== null && typeof item === "object") frozen(item);
+    }
+  } else {
+    const obj = v as Record<string, unknown>;
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i++) {
+      const val = obj[keys[i]!];
+      if (val !== null && typeof val === "object") frozen(val);
+    }
   }
-  return v;
+  return Object.freeze(v);
 }
 
 export const parse = (text: SqlValue): J => (typeof text === "string" ? JSON.parse(text) : undefined);

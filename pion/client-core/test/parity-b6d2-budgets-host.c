@@ -13,7 +13,7 @@
 #undef bsh_now
 #undef bsh_wait
 
-extern void pion_pkg_0L13_core_uruntime_init_consts(void);
+extern void budget_runtime_init(void);
 extern void pion_rt_test_accounts_set(const char *, int64_t);
 extern const char *pion_rt_test_emitted_data(void);
 extern void pion_rt_test_emitted_clear(void);
@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
     if (argc < 4) return 2;
     storage_dir = argv[1];
     if (getenv("BUDGET_SLOW_DEVICE")) device_read_ms = 200;
-    pion_pkg_0L13_core_uruntime_init_consts();
+    budget_runtime_init();
     pion_rt_test_accounts_set(argv[2], (int64_t)strlen(argv[2]));
     if (!pion_core_runtime_start(argv[1], (int64_t)strlen(argv[1]), "", 0, 0)) return 3;
     printf("{\"started\":true,\"startupMs\":%lld}\n", (long long)virtual_ms);

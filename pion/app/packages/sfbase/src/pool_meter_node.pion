@@ -1,0 +1,229 @@
+import "codec"
+import "collections"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// An account's card's allowance in the profiles' sidebar, as nodes of the window's tree (pool_meter's): a bar of what
+// is left in its pool's tightest window, its name in it at its start and what is left at its end, coloured by what is
+// left; a pool spent, its name and when it refills in a dashed box of the bar's size; and the card over the account
+// (pool_detail_node), each of its windows whole.
+
+///|
+/// How high a pool's bar is, and how wide where its row gives it its own room.
+pub let pool_meter_h : Double = 20.0
+
+///|
+pub let pool_meter_w : Double = 104.0
+
+///|
+pub let pool_meter_least : Double = 72.0
+
+///|
+/// The fill of a bar of tone `tone` (pool_tone's), in the light palette or the dark.
+fn pool_fill(t : sf::Theme, tone : String) -> Int64 {
+  match tone {
+    "green" => if t.dark { 0x2E8A52FFL } else { 0x74CF93FFL }
+    "amber" => if t.dark { 0xA8701EFFL } else { 0xF2B661FFL }
+    _ => if t.dark { 0xB04848FFL } else { 0xEF9090FFL }
+  }
+}
+
+///|
+/// The ground of a bar of tone `tone` (pool_tone's) where it is not filled: its fill's own faint, never a grey.
+fn pool_slot(t : sf::Theme, tone : String) -> Int64 {
+  match tone {
+    "green" => if t.dark { 0x16291DFFL } else { 0xDCF1E3FFL }
+    "amber" => if t.dark { 0x2C2214FFL } else { 0xFBEBD3FFL }
+    _ => if t.dark { 0x2E1A1AFFL } else { 0xFBE0E0FFL }
+  }
+}
+
+///|
+/// The dashed line round what is spent whole (a pool's box, an account's card in Comma's look).
+pub fn pool_spent_line(t : sf::Theme) -> Int64 {
+  if t.dark { 0x3F3F45FFL } else { 0xD4D4D0FFL }
+}
+
+///|
+/// A pool's bar `bar()` in `parent`: its ground the faint of its tone (never a grey one: its words over it read on it as
+/// on its fill), filled from its start as far as what is left, its pool's name (its window's mark for the account's own)
+/// at its start, what is left at its end; a pool spent, a dashed box of its size with its name and when it refills, in
+/// the muted ink. Read out as its name and what is left.
+pub fn pool_meter_node(parent : view::View, bar : () -> PoolBar, corner : () -> Double, loc~ : String = "") -> Unit {
+  let label = fn() {
+    let b = bar()
+    if b.name != "" { pool_short_name(b.name) } else { quota_compact_mark_text(b.mark) }
+  }
+  let figure = fn() {
+    let b = bar()
+    if b.spent { b.refill } else { b.left.to_string() + "%" }
+  }
+  parent.box(made_for=loc, fn(m) {
+    m
+    .row(.Is(true), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .lies_along(.Is(.Between), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .gap(.Is(ui::Space::S2.px()), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .height(.Is(Some(pool_meter_h)), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .width_share(.Is(1.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .padding(.Is((ui::Space::S2.px(), 0.0, ui::Space::S2.px(), 0.0)), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .radius(.By(corner), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .clips(.Is(true), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .ground(.By(fn() {
+      let b = bar()
+      let t = sf::theme()
+      if b.spent { 0L } else { pool_slot(t, pool_tone(b.left)) }
+    }), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .edge(.By(fn() { if bar().spent { (1.0, pool_spent_line(sf::theme())) } else { (0.0, 0L) } }), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .edge_dashed(.By(fn() { bar().spent }), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .bone_whole(.Is(true), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .says(.By(fn() { Some(view::said(.Image, label=label() + " " + figure())) }), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    |> ignore
+    m.box(fn(fill) {
+      fill
+      .over_at(.Is((Some(0.0), Some(0.0), Option::None, Some(0.0))), loc="src/sfbase/pool_meter_node.pion@stillfail")
+      .height_share(.Is(1.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+      .width_share(.By(fn() {
+        let b = bar()
+        if b.spent { 0.0 } else { b.left.to_double() / 100.0 }
+      }), loc="src/sfbase/pool_meter_node.pion@stillfail")
+      .ground(.By(fn() {
+        let b = bar()
+        let t = sf::theme()
+        pool_fill(t, pool_tone(b.left))
+      }), loc="src/sfbase/pool_meter_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+    |> ignore
+    sf::words_node(m, label, fn() {
+      ui::text_style(size=.Caption, weight=.Normal, color=if bar().spent { .Muted } else { .Fg }, w=.Cut, wrap=false)
+    }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    |> ignore
+    sf::words_node(m, figure, fn() {
+      ui::text_style(size=.Caption, weight=if bar().spent { .Normal } else { .Medium }, color=if bar().spent { .Muted } else { .Fg }, tabular=true, wrap=false)
+    }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// An account's bars `bars()` in `parent`, one under another, at its row's end, each `corner()` round.
+pub fn pool_meters_node(parent : view::View, bars : () -> Array[PoolBar], corner : () -> Double, loc~ : String = "") -> Unit {
+  parent.box(made_for=loc, fn(c) {
+    // (as wide as `parent` gives it, never under its bars' least)
+    c
+    .gap(.Is(ui::Space::S1.px()), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .width_share(.Is(1.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    .min_width(.Is(Some(pool_meter_least)), loc="src/sfbase/pool_meter_node.pion@stillfail")
+    |> ignore
+    c.each(at_once=true, fn() { collections::arr_makei(bars().length(), fn(i) { i }) }, fn(i) { i }, fn(x, i) {
+      let i = i.untracked()
+      let held = signals::computed(fn(_) { collections::arr_get(bars(), i).unwrap_or(PoolBar::{ name: "", mark: "", left: 0, spent: false, refill: "", minutes: -1 }) }, same=fn(a, b) { a == b }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+      pool_meter_node(x, fn() { held.get() }, corner, loc="src/sfbase/pool_meter_node.pion@stillfail")
+    }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+  }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The card over an account's row (pool_detail's) in `c`: its name, its plan and its station; each of its windows
+/// whole (its mark, a bar of what is left, what is left or when it refills), its windows of one model in the muted ink;
+/// what is to be said of it under them (`note`: why it cannot be used, why its allowance is not read).
+pub fn pool_detail_node(c : view::View, name : () -> String, plan : () -> String, station : () -> String, quota : () -> Option[codec::Json], note : () -> String, loc~ : String = "") -> Unit {
+  let sub = fn() {
+    let parts : Array[String] = []
+    if plan() != "" {
+      parts.push(plan())
+    }
+    if station() != "" {
+      parts.push(sf::t("web-pages.profiles.pool.host", args=[("station", station())]))
+    }
+    parts.join(" · ")
+  }
+  // (each window as its line says it: its pool's name before its mark, a model's window marked as one)
+  let lines = signals::computed(fn(_) {
+    let out : Array[(String, Option[codec::Json], Bool)] = []
+    let (pools, models) = pool_parts(quota())
+    for p in pools {
+      for w in p.1 {
+        let mark = quota_compact_mark_text(quota_part_mark(p.0, Some(w)))
+        out.push((if p.0 != "" { p.0 + " " + mark } else { mark }, Some(w), false))
+      }
+    }
+    for w in models {
+      out.push((sf::t("web-pages.profiles.pool.model", args=[("model", quota_mark(Some(w)))]), Some(w), true))
+    }
+    out
+  }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+  c.box(made_for=loc, fn(b) {
+    b.gap(.Is(ui::Space::S3.px()), loc="src/sfbase/pool_meter_node.pion@stillfail").padding(.Is((ui::Space::S1.px(), ui::Space::S1.px(), ui::Space::S1.px(), ui::Space::S1.px())), loc="src/sfbase/pool_meter_node.pion@stillfail") |> ignore
+    b.box(fn(h) {
+      h.gap(.Is(ui::Space::S0_5.px()), loc="src/sfbase/pool_meter_node.pion@stillfail") |> ignore
+      sf::words_node(h, name, fn() { ui::text_style(size=.Body, weight=.Medium, color=.Fg, wrap=false) }, loc="src/sfbase/pool_meter_node.pion@stillfail") |> ignore
+      h.show(at_once=true, fn() { sub() != "" }, fn(s) {
+        sf::words_node(s, sub, fn() { ui::text_style(size=.Caption, weight=.Normal, color=.Muted, wrap=false) }, loc="src/sfbase/pool_meter_node.pion@stillfail") |> ignore
+      }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+    }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+    |> ignore
+    b.show(at_once=true, fn() { lines.get().length() > 0 }, fn(ls) {
+      ls.gap(.Is(ui::Space::S2.px()), loc="src/sfbase/pool_meter_node.pion@stillfail") |> ignore
+      ls.each(at_once=true, fn() { collections::arr_makei(lines.get().length(), fn(i) { i }) }, fn(i) { i }, fn(r, i) {
+        let i = i.untracked()
+        let line = fn() { collections::arr_get(lines.get(), i).unwrap_or(("", Option::None, false)) }
+        let w = fn() { line().1 }
+        r.row(.Is(true), loc="src/sfbase/pool_meter_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/pool_meter_node.pion@stillfail").gap(.Is(ui::Space::S3.px()), loc="src/sfbase/pool_meter_node.pion@stillfail") |> ignore
+        sf::words_node(r, fn() { line().0 }, fn() { ui::text_style(size=.Meta, weight=.Normal, color=.Muted, wrap=false) }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+        .width(.Is(Some(pool_meter_w)), loc="src/sfbase/pool_meter_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+        |> ignore
+        r.box(fn(track) {
+          track
+          .grow(.Is(1.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+          .min_width(.Is(Some(pool_meter_w * 0.75)), loc="src/sfbase/pool_meter_node.pion@stillfail")
+          .height(.Is(Some(sf::comma_meter_track_h())), loc="src/sfbase/pool_meter_node.pion@stillfail")
+          .radius(.Is(sf::comma_meter_track_h() / 2.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+          .clips(.Is(true), loc="src/sfbase/pool_meter_node.pion@stillfail")
+          .ground(.By(fn() {
+            let t = sf::theme()
+            if line().2 { sf::alpha(t.p.text, if t.dark { 0.14 } else { 0.08 }) } else { pool_slot(t, pool_tone(sf::chip_left(w()))) }
+          }), loc="src/sfbase/pool_meter_node.pion@stillfail")
+          |> ignore
+          track.box(fn(fill) {
+            fill
+            .height_share(.Is(1.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+            .width_share(.By(fn() { sf::chip_left(w()).to_double() / 100.0 }), loc="src/sfbase/pool_meter_node.pion@stillfail")
+            .radius(.Is(sf::comma_meter_track_h() / 2.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+            .ground(.By(fn() {
+              let t = sf::theme()
+              if line().2 { t.p.subtle } else { pool_fill(t, pool_tone(sf::chip_left(w()))) }
+            }), loc="src/sfbase/pool_meter_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+        |> ignore
+        sf::words_node(r, fn() {
+          let left = sf::chip_left(w())
+          if left == 0 && sf::chip_str(w(), "refillShort") != "" {
+            sf::chip_str(w(), "refillShort")
+          } else {
+            sf::t("web-pages.profiles.pool.left", args=[("left", left.to_string())])
+          }
+        }, fn() { ui::text_style(size=.Meta, weight=if line().2 { .Normal } else { .Medium }, color=if line().2 { .Muted } else { .Fg }, tabular=true, wrap=false) }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfbase/pool_meter_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+    }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+    b.show(at_once=true, fn() { note() != "" }, fn(n) {
+      sf::words_node(n, note, fn() { ui::text_style(size=.Meta, weight=.Normal, color=.Muted) }, loc="src/sfbase/pool_meter_node.pion@stillfail") |> ignore
+    }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+  }, loc="src/sfbase/pool_meter_node.pion@stillfail")
+  |> ignore
+}

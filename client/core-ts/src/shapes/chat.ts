@@ -17,7 +17,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["stationIcon", opt("String"), { doc: "Its station's icon, when its workspace gave it one and has more stations than it: as StationView `icon`." }],
   ["state", opt("Badge"), { doc: "block | run | failed" }],
   ["originText", opt("String"), { doc: "Where it came from (Slack · workspace · #channel), for a Slack chat; a Feishu one's (飞书 · tenant · group); a Comma Task's (Comma · Group)." }],
-  ["originKind", opt("String"), { doc: "slack | feishu | weixin | comma | group: the kind of connect it came from (its mark)." }],
+  ["originKind", opt("String"), { doc: "slack | feishu | weixin | telegram | comma | group: the kind of connect it came from (its mark)." }],
   ["originThread", opt("i64"), { client: opt("I54"), doc: "The external connect's thread id, used for personal hide/unhide before a still.fail chat thread exists." }],
   ["offline", opt("String"), { doc: "Its station is offline, in words (\"Willow 离线\"): the row is shown greyed and marked. Absent while online,\nand from the `chats` list's rows, whose station says it once (StationState `offline`)." }],
   ["updating", opt("bool"), { doc: "Its station gone for its update: marked with the update's mark in place of the unplugged one. Absent otherwise,\nand from the `chats` list's rows (StationState `updating`)." }],
@@ -70,6 +70,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["projectLocked", opt("bool"), { doc: "True when a member explicitly set or resolved this chat's project (agents cannot overwrite)." }],
   ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
   ["moveFailed", opt("ChatMoveFailed"), { doc: "The chat's latest move to another station failed or was refused (overview `move.failed`), until dismissed locally or retried. Absent otherwise." }],
+  ["moving", opt("ChatMoving"), { doc: "It is going to another station now (its station's overview `move.chats`, or a move of it asked here and taken):\nread-only, its menu, swipes and cards offering no change (each refused `chat_moving` if asked). As the chat's page\nsays it (ChatView::moving) but how far (`progress`), which only the page says. Absent otherwise." }],
 ];
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
@@ -77,7 +78,25 @@ export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted",
   "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
   "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "swipeArchive",
-  "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed",
+  "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed", "moving",
+];
+
+const ATTACHMENT: Parameters<typeof struct>[0] = [
+  ["name", "String", { said: true }],
+  ["path", "String"],
+  ["size", "i64", { client: "I54" }],
+  ["width", opt("i64"), { client: opt("I54") }],
+  ["height", opt("i64"), { client: opt("I54") }],
+  ["thumbhash", opt("String"), { doc: "An image's ThumbHash (base64): a blurred likeness of it, shown until it loads." }],
+  ["duration", opt("i64"), { client: opt("I54"), doc: "A film's length in ms, as the station read it from its header: said before the film is read." }],
+  ["frames", opt("i64"), { client: opt("I54"), doc: "How many frames a film's picture has, as the station read them from its header." }],
+  ["owner", opt("String"), { doc: "In a chat's page: the session whose workspace keeps it (its agent's, else the chat's first agent's), which\nits preview and download go through. Absent elsewhere." }],
+  ["upload", opt("String"), { doc: "In a chat's page: the id of this device's upload it is (`composer.add`), while this device still has its\npicture; absent for every other file." }],
+  ["sub", opt("String"), { doc: "Whose: the account of its workspace." }],
+  ["unsigned", opt("bool"), { doc: "Granted before signatures: nothing lends on it until it is signed." }],
+  ["join", opt("bool"), { doc: "Waiting, and this device is off that account's own lock (outside it, or the lock begun again elsewhere):\nit is approved before it allows. Absent with no lock yet: allowing begins it." }],
+  ["oldStation", opt("bool"), { doc: "Its station is from before signatures: nothing allowed there lends." }],
+  ["held", opt("bool"), { doc: "In a chat's page: its picture (an image's thumbnail, a video's still) is kept on this device, a decode away\n(the app's first page waits for it); absent for every other file." }],
 ];
 
 export const CHAT_SHAPES: Record<string, Shape> = {
@@ -190,22 +209,10 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["chats", vec("InterruptedChat")],
   ], { doc: "A station's chats cut off by a non-update restart awaiting manual resume or dismissal." }),
   Lead: words(["agents","people"], { doc: "Whose pictures lead the rows of a list (`ChatsView::leading`)." }),
-  Attachment: struct([
-    ["name", "String", { said: true }],
-    ["path", "String"],
-    ["size", "i64", { client: "I54" }],
-    ["width", opt("i64"), { client: opt("I54") }],
-    ["height", opt("i64"), { client: opt("I54") }],
-    ["thumbhash", opt("String"), { doc: "An image's ThumbHash (base64): a blurred likeness of it, shown until it loads." }],
-    ["duration", opt("i64"), { client: opt("I54"), doc: "A film's length in ms, as the station read it from its header: said before the film is read." }],
-    ["frames", opt("i64"), { client: opt("I54"), doc: "How many frames a film's picture has, as the station read them from its header." }],
-    ["owner", opt("String"), { doc: "In a chat's page: the session whose workspace keeps it (its agent's, else the chat's first agent's), which\nits preview and download go through. Absent elsewhere." }],
-    ["upload", opt("String"), { doc: "In a chat's page: the id of this device's upload it is (`composer.add`), while this device still has its\npicture; absent for every other file." }],
-    ["sub", opt("String"), { doc: "Whose: the account of its workspace." }],
-    ["unsigned", opt("bool"), { doc: "Granted before signatures: nothing lends on it until it is signed." }],
-    ["join", opt("bool"), { doc: "Waiting, and this device is off that account's own lock (outside it, or the lock begun again elsewhere):\nit is approved before it allows. Absent with no lock yet: allowing begins it." }],
-    ["oldStation", opt("bool"), { doc: "Its station is from before signatures: nothing allowed there lends." }],
-    ["held", opt("bool"), { doc: "In a chat's page: its picture (an image's thumbnail, a video's still) is kept on this device, a decode away\n(the app's first page waits for it); absent for every other file." }],
+  Attachment: struct(ATTACHMENT),
+  ChatAttachment: struct([
+    ...ATTACHMENT,
+    ["pv", opt("String"), { doc: "On the chat page only, a placed preview's first eight SHA-256 bytes in unpadded base64, even if its text did not fit. For cache equality only." }],
   ]),
   Quote: struct([
     ["author", "String"],
@@ -263,7 +270,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["text", "String"],
     ["md", opt("Value"), { doc: "An agent's words read as Markdown (markdown.ts), its runs of words in `text`: what the clients draw. Absent for a\nperson's, drawn as they wrote it, and for still.fail's notice (its `notice` has its words')." }],
     ["words", opt("Value"), { doc: "A person's words in runs (refLinks.ts personWords: as written, a bare web address `link`, a reference to a chat\n`ref`, the few of Markdown's marks they wrote read as how a run is set: `b`, `i`, `s`, `code`, `pre`): what the clients draw. Absent for others' and from a core from before." }],
-    ["attachments", vec("Attachment")],
+    ["attachments", vec("ChatAttachment")],
     ["quotes", vec("Quote")],
     ["ending", opt("String"), { doc: "all_done, need_decision, need_help: how the post ended its agent's turn. A station yet to update says nothing." }],
     ["createdAt", "i64", { client: "I54" }],
@@ -359,6 +366,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["people", vec("Person")],
     ["agents", vec("ChatAgent")],
     ["messages", vec("ChatMessage")],
+    ["inlinePreviews", opt(map("String")), { doc: "Source of up to four previews placed in this page, by attachment path (16 KiB of UTF-8 in all)." }],
     ["elsewhere", vec("ChatSentElsewhere"), { default: true, doc: "What its agents said in Slack and were given from it before its first message (not in this chat): what came\nafter a message is that message's `elsewhere`. Not kept in it." }],
     ["more", "bool"],
     ["firstEntry", opt("i64"), { client: opt("I54"), doc: "The first entry loaded (letters and edits are not messages): the cursor for loading older pages." }],
@@ -425,7 +433,15 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["to", "String", { said: true, doc: "The station it goes to, by its name." }],
     ["text", "String", { said: true, doc: "What its composer says in its place: where it goes, and that nothing is sent till it is there." }],
     ["held", "bool", { doc: "Its agent stopped for the last of it to go (the pause of seconds): before, the chat still works there." }],
-  ], { doc: "A chat going to another station (ChatView::moving)." }),
+    ["detail", opt("String"), { said: true, doc: "The current stage or reason for the wait. If the station is offline, the core says it must confirm the move.\nAbsent for an unknown stage." }],
+    ["progress", opt("ChatMoveProgress"), { doc: "How far the stage under way is, as its station measured it. Only on the chat's page, only of a stage known\nand going on (none while stopping or being confirmed); never guessed." }],
+  ], { doc: "A chat going to another station (ChatView::moving, ChatItem::moving): read-only till it is there or stayed." }),
+  ChatMoveProgress: struct([
+    ["done", "i64", { client: "I54", doc: "How much of the stage is done (bytes or files)." }],
+    ["total", "i64", { client: "I54", doc: "How much the stage has in all (above none)." }],
+    ["unit", "String", { doc: "bytes | files" }],
+    ["text", "String", { said: true, doc: "Both in words (12 MB / 40 MB, 120 / 300 files)." }],
+  ], { doc: "How far a chat's move's stage is (ChatMoving::progress)." }),
   ChatMoveFailed: struct([
     ["to", "String", { doc: "The target station id, for retrying `move.start`." }],
     ["toName", "String", { said: true, doc: "The target station's name." }],
@@ -494,6 +510,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["write", "bool", { doc: "Their agents may send messages in it, not only read it." }],
     ["may", "bool", { doc: "The viewer may change it (the chat's starter, or an owner or admin of its workspace); else it is only shown." }],
     ["places", vec("ChatSharePlace"), { doc: "The viewer's other workspaces, to tick (`chat.xshare` takes those ticked)." }],
+    ["idleMs", opt("i64"), { client: opt("I54"), doc: "Idle expiry in milliseconds (0 = never expires; absent from stations before configurable duration)." }],
   ], { doc: "A chat's sharing with other workspaces, for its \"…\": its line, and what changing it offers." }),
   ChatShareTo: struct([
     ["workspace", "String"],
@@ -568,7 +585,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["failed", "bool", { doc: "It says something failed (the station began it with ⚠️): drawn in red." }],
     ["words", "String", { said: true, doc: "What it says, ⚠️ and a closing 。 left out." }],
     ["retrySession", opt("String"), { doc: "The session waiting to retry at capacity, while this exact notice can cancel its retry." }],
-    ["reassignSession", opt("String"), { doc: "The session whose turn failed where its allowance, asked again, showed a limit, while this exact notice can move it\nto another account (重新分配账号: `session.reassign`)." }],
+    ["reassignSession", opt("String"), { doc: "The session this notice can move to another account (`session.reassign`). When `againSession` names the same\nsession, it is queued at its account’s concurrency cap and can retry there or switch. Otherwise its allowance ran out." }],
     ["againSession", opt("String"), { doc: "The session whose turn failed for the provider or the connection, is queued at its account concurrency cap, or\nthat the station stopped asking for a state, while this exact notice can try it again (Retry: `session.retry`)." }],
     ["continueSession", opt("String"), { doc: "The session whose turn failed for a known external limit, context or refusal (`rate_limit`, `blocked`, `denied`,\n`context`), while this exact notice can resume it now (继续: `session.retry`)." }],
     ["linkAt", opt("i64"), { client: opt("I54"), doc: "One about a profile: where in `words` (UTF-16 units) what went wrong begins, after its ：: the link to that\nprofile's page. Absent otherwise." }],
@@ -581,6 +598,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["sides", opt("RunSides"), { doc: "A chat's run changed to another runtime or model: the two sides of `words` apart, each drawn after its\nmark. Absent otherwise." }],
     ["count", opt("u32"), { doc: "Failures said in the same words one after another, folded into this one (views.ts foldNotices): how many\n(2 or more), drawn after `words` as ×n. Absent for one." }],
     ["lastSeq", opt("i64"), { client: opt("I54"), doc: "With `count`: the last folded notice's `seq`, what is acted on (`session.retry`, `session.cancelRetry`,\n`session.reassign`, `chat.report`) and read up to." }],
+    ["openedChat", opt("bool"), { doc: "still.fail's notice that an agent opened another chat (`station.session.opened` / `station.session.openedForPerson`): kept standalone when consecutive notices fold. Absent otherwise." }],
   ], { doc: "still.fail's notice as a chat shows it (core views.ts noticeOf)." }),
   NoticeSoftware: struct([
     ["runtime", "String", { doc: "The runtime the notice is about (`codex`, etc.: `software.update`'s `id`)." }],

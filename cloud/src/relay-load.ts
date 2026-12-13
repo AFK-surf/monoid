@@ -1,7 +1,8 @@
 // How loaded still.fail's relays are, for the admin's console (its 中继 page, GET /v1/admin/relays): each relay's
 // counters (relay-metrics.ts Load) about a minute apart, kept a week. The relays on machines of their own send theirs
 // (POST /v1/relays/load, relay-load.sh run by a timer there: receiveLoad says which each is); Cloudflare's is read by this Worker's cron from the
-// relay process (index.ts). What is shown is worked out from the counters when asked (relay-load-view.ts). What each did
+// relay process (index.ts). What is shown is worked out from the counters (relay-load-view.ts), kept as they come
+// (relay-load-rollup.ts). What each did
 // in the minute between two samples goes to Cloud Logging as well (a `relay minute` log line), beside the
 // devices' and stations' records of the same minutes.
 import { DurableObject } from "cloudflare:workers";
@@ -18,7 +19,8 @@ import { HUB_SLOT, hubSlot, type HubLoadView } from "./hub-load-view";
 import { LIMITS } from "./limits";
 import type { BudgetStanding, RelayBudget } from "./relay";
 import { hasMetricSample, hasRelayCounterSample, relayConns, relayLoad, type Load } from "./relay-metrics";
-import { GAP, relayLoadView, relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-view";
+import { relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-view";
+import { dirtyRelays, pruneRollup, rolledToday, rolledView, rollUp, ROLLUP_TABLES, samplesGone } from "./relay-load-rollup";
 import { relayToTelemetry } from "./tracing";
 import { allRelayUrls, ownRelay, relayName } from "./relays";
 import type { ProbeLine } from "./probes";
@@ -31,12 +33,16 @@ const CLIENT_REFRESH = 60;
 /** Every relay's samples, in one object ("primary"). */
 export class RelayLoad extends DurableObject<Env> {
   #officialRelays: Set<string> | null = null;
+  /** The hour the rollups were last pruned in (record): at most once an hour. */
+  #prunedHour: number | null = null;
   #hasObservedRelays = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS samples_at ON samples(at)");
+    // What a view shows of each relay, kept as its samples come (relay-load-rollup.ts).
+    ctx.storage.sql.exec(ROLLUP_TABLES);
     initHubLoad(ctx.storage.sql);
     initClientMetrics(ctx.storage.sql);
     const { sql } = ctx.storage;
@@ -171,18 +177,24 @@ export class RelayLoad extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     return this.ctx.storage.transactionSync(() => {
       const before = sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0];
+      const dirty = dirtyRelays(sql);
       sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", relay, now, JSON.stringify(load));
-      sql.exec("DELETE FROM samples WHERE at < ?", now - KEEP);
+      const gone = new Map<string, number>();
+      for (const { relay: r } of sql.exec<{ relay: string }>("DELETE FROM samples WHERE at < ? RETURNING relay", now - KEEP)) gone.set(r, (gone.get(r) ?? 0) + 1);
+      samplesGone(sql, gone, relay, dirty);
+      rollUp(sql, relay, now, load, before?.at ?? null, gone.get(relay) ?? 0, dirty.has(relay));
+      const hour = Math.floor(now / 3600);
+      if (this.#prunedHour !== hour) {
+        this.#prunedHour = hour;
+        pruneRollup(sql, now - KEEP);
+      }
       return relayMinute(before ? { at: before.at, load: JSON.parse(before.load) as Load } : null, { at: now, load });
     });
   }
 
   /** What a relay has carried since midnight UTC, as its budget counts (relay.ts): from its samples since then. */
   today(relay: string): { bytes: number; frames: number } {
-    const now = nowSeconds();
-    const midnight = Math.floor(now / 86_400) * 86_400;
-    const rows = this.ctx.storage.sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? AND at >= ? ORDER BY at", relay, midnight - GAP).toArray();
-    return relayLoadView(relay, rows.map((r) => ({ at: r.at, load: JSON.parse(r.load) as Load })), now).today;
+    return this.ctx.storage.transactionSync(() => rolledToday(this.ctx.storage.sql, relay, nowSeconds()));
   }
 
   /** When a relay's counters last came (status.ts); null: never, or none kept. */
@@ -210,8 +222,8 @@ export class RelayLoad extends DurableObject<Env> {
     const now = nowSeconds();
     const probed = new Map(this.ctx.storage.sql.exec<{ relay: string; at: number; lines: string }>("SELECT relay, at, lines FROM probes WHERE at >= ?", now - KEEP).toArray().map((r) => [r.relay, r] as const));
     return relays.map((url) => {
-      const rows = this.ctx.storage.sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? AND at >= ? ORDER BY at", url, now - 7 * 86_400 - GAP).toArray();
-      const view = relayLoadView(url, rows.map((r) => ({ at: r.at, load: JSON.parse(r.load) as Load })), now);
+      // (of its rollup, made again where its samples are not what it last saw: relay-load-rollup.ts)
+      const view = this.ctx.storage.transactionSync(() => rolledView(this.ctx.storage.sql, url, now));
       const p = probed.get(url);
       return p ? { ...view, probes: { at: p.at, lines: JSON.parse(p.lines) as ProbeLine[] } } : view;
     });

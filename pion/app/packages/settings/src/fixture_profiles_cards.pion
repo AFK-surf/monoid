@@ -1,0 +1,104 @@
+import "codec"
+import "collections"
+
+// The workspace's accounts as an account pool of seventeen spread over three providers (settings-profiles-cards): each
+// state a card of the profiles' sidebar takes (its 5h or its week the tightest, a pool spent, spent whole, to sign in
+// again, an allowance with no API to read it), in an order the sidebar's own sorts, as the core's `profiles` lists them.
+
+///|
+/// A window of an allowance as the list sends it (PickQuotaWindow): `refill` its `refillShort` where it is spent.
+fn fx_cards_window(label : String, mark : String, left : Int, refill? : String, pool? : String) -> codec::Json {
+  let out : Array[(String, codec::Json)] = [("label", str(label)), ("mark", str(mark)), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", str(if left >= 40 { "ok" } else if left >= 15 { "amber" } else { "red" }))]
+  match pool {
+    Some(s) => out.push(("scope", str(s)))
+    Option::None => ()
+  }
+  match refill {
+    Some(r) => out.push(("refillShort", str(r)))
+    Option::None => ()
+  }
+  obj(out)
+}
+
+///|
+/// A row of the list (WorkspaceProfile) for an account `id` of `group`, its windows `windows` (none: `quota` as said).
+fn fx_cards_row(id : String, email : String, group : String, title : String, runtime : String, plan : String, windows : Array[codec::Json], quota? : codec::Json, check_tone? : String, state? : codec::Json, mark? : String) -> codec::Json {
+  let check_tone = check_tone.unwrap_or("green")
+  let quota = quota.unwrap_or(obj([("state", str("ok")), ("windows", codec::Json::Array(windows))]))
+  let profile = obj([
+    ("id", str(id)),
+    ("name", str(email)),
+    ("email", str(email)),
+    ("runtime", str(runtime)),
+    ("access", obj([("kind", str("subscription"))])),
+    ("usedBy", codec::Json::Array([])),
+    ("checkText", str(if check_tone == "amber" { "需要登录" } else { "可用" })),
+    ("checkTone", str(check_tone)),
+    ("group", str(group)),
+    ("quota", quota),
+    ("planText", str(plan)),
+    ("providerMark", str(mark.unwrap_or(""))),
+  ])
+  obj([
+    ("key", str("ws1/st1/" + id)),
+    ("group", str(group)),
+    ("groupTitle", str(title)),
+    ("station", str("ws1/st1")),
+    ("profile", profile),
+    ("title", str(email)),
+    ("usable", codec::Json::True),
+    ("state", state.unwrap_or(codec::Json::Null)),
+    ("look", if check_tone == "amber" { codec::Json::True } else { codec::Json::False }),
+    ("where", str("Willow 可用")),
+    ("stations", codec::Json::Array([])),
+    ("members", codec::Json::Array([])),
+    ("places", codec::Json::Array([])),
+  ])
+}
+
+///|
+/// The `profiles` topic's value of settings-profiles-cards.
+pub fn fx_cards_profiles() -> codec::Json {
+  let claude = fn(id : String, email : String, plan : String, h5 : Int, week : Int, refill : String) {
+    let ws = [
+      fx_cards_window("5 小时", "5H", h5, refill?=if h5 == 0 { Some(refill) } else { Option::None }),
+      fx_cards_window("每周", "W", week, refill?=if week == 0 { Some(refill) } else { Option::None }),
+      fx_cards_window("每周 · Fable", "Fable", 46, pool="Fable"),
+    ]
+    fx_cards_row(id, email, "claude", "Claude 订阅", "claude", plan, ws)
+  }
+  let gpt = fn(id : String, email : String, week : Int, refill : String) {
+    let ws = [fx_cards_window("5 小时", "5H", 100), fx_cards_window("每周", "W", week, refill?=if week == 0 { Some(refill) } else { Option::None })]
+    fx_cards_row(id, email, "chatgpt", "ChatGPT 订阅", "codex", "Pro", ws)
+  }
+  let google = fn(id : String, email : String, gemini : Int, cg : Int, refill_g : String, refill_c : String) {
+    let ws = [
+      fx_cards_window("5 小时 · Gemini", "Gemini 5H", gemini, refill?=if gemini == 0 { Some(refill_g) } else { Option::None }, pool="Gemini"),
+      fx_cards_window("每周 · Gemini", "Gemini W", if gemini == 0 { 40 } else { 88 }, pool="Gemini"),
+      fx_cards_window("5 小时 · Claude / GPT", "Claude / GPT 5H", cg, refill?=if cg == 0 { Some(refill_c) } else { Option::None }, pool="Claude / GPT"),
+      fx_cards_window("每周 · Claude / GPT", "Claude / GPT W", if cg == 0 { 52 } else { 90 }, pool="Claude / GPT"),
+    ]
+    fx_cards_row(id, email, "google", "Google", "agy", "Ultra", ws, mark="google")
+  }
+  let items = [
+    claude("c3", "sam@example.com", "Max", 60, 0, "3d7h"),
+    claude("c1", "lin@example.com", "Ultra", 48, 85, ""),
+    claude("c2", "zoe@example.com", "Max", 0, 30, "1h33m"),
+    gpt("g6", "ann@example.com", 34, ""),
+    gpt("g8", "ben@example.com", 0, "14h50m"),
+    gpt("g4", "kai@example.com", 96, ""),
+    gpt("g7", "mia@example.com", 9, ""),
+    gpt("g9", "ray@example.com", 0, "2d1h"),
+    gpt("g5", "a.very.long.account.name@example.com", 71, ""),
+    google("o13", "ivy@example.com", 0, 0, "1d4h", "1d6h"),
+    google("o11", "dev001@example.com", 0, 78, "30m", ""),
+    fx_cards_row("o12", "Google AI Ultra（Pi）", "google", "Google", "pi", "", [], quota=obj([("state", str("unsupported")), ("windows", codec::Json::Array([]))]), mark="google"),
+    google("o14", "joy@example.com", 0, 0, "1d18h", "1d20h"),
+    fx_cards_row("o10", "leo@example.com", "google", "Google", "agy", "Ultra", [], quota=codec::Json::Null, check_tone="amber", state=obj([("text", str("需要登录")), ("tone", str("amber"))]), mark="google"),
+    google("o15", "max@example.com", 0, 0, "1d19h", "2d"),
+    google("o16", "nia@example.com", 0, 0, "1d19h", "2d1h"),
+    google("o17", "oli@example.com", 0, 0, "1d19h", "2d2h"),
+  ]
+  let attention = collections::arr_filter(items, fn(e) { flag(Some(e), "look") }).length()
+  obj([("items", codec::Json::Array(items)), ("attention", codec::Json::Number(attention.to_double(), Option::None)), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])), ("manages", codec::Json::True)])
+}

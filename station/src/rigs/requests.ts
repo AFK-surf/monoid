@@ -12,6 +12,7 @@ import type { Clock } from "effect";
 import { type GrantBody, type RevokeBody, type Signed, type Timeout, TIMEOUT_DEFAULT, latest, timeoutRefusal, wellFormed } from "../../../client/core-ts/src/rig-form.ts";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { Fibers } from "../ops/fibers.ts";
+import { CodedRefusal } from "../ops/notice-code.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import type { Hub } from "../sessions/hub.ts";
@@ -83,7 +84,8 @@ const DUE_PAGE = 64;
 /// A sweep one of whose requests could not be let go (its card's outcome not saved) is tried again after this.
 const DUE_RETRY_MS = 60_000;
 
-export class Refused extends Error {}
+/// (a `CodedRefusal`: a refusal that knows its code, as `named` says `notTaken`; its message is the text alone)
+export class Refused extends CodedRefusal {}
 
 /// What it needs of the station: the chats (`hub`), the workspace's rigs, and how a statement reaches a rig.
 export type RequestsDeps = {

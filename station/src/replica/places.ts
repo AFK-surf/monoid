@@ -32,13 +32,17 @@ export interface Place {
   /// A batch or the head of a generation (`head` optional parsed object avoids redundant JSON.parse in places like S3Place).
   put(ws: string, origin: string, gen: string, kind: "batch" | "head", name: string, bytes: Buffer, head?: Head): Promise<void>;
   /// A file, by its hash, read from `source` (a path on this station) or given whole.
-  putFile(ws: string, origin: string, hash: string, source: string | Buffer): Promise<void>;
+  withPublication?<T>(ws: string, origin: string, run: () => Promise<T>): Promise<T>;
+  putFile(ws: string, origin: string, hash: string, source: string | Buffer, role?: "attachment" | "chunk", size?: number): Promise<void>;
   drop(ws: string, origin: string, gen: string, batches: string[], files: string[], opts?: { allowCurrentGenTranscripts?: boolean }): Promise<void>;
   /// A head put that answers the digest of the head the place holds after it (undefined: it says none), sent as a patch of
   /// `base` (the head it last answered it holds) where the place takes patches (peers.ts `PeerPlace.putHead`).
   putHead?(ws: string, origin: string, gen: string, bytes: Buffer, base: HeadBase | undefined): Promise<string | undefined>;
   /// Optional post-head orphan file cleanup (e.g. S3Place after crash recovery when all heads are verified).
   pruneOrphans?(ws: string, origin: string, liveHead?: Head): Promise<void>;
+  /// Optional retirement of older generations' heads/batches once `currentGen` is fully synced (e.g. S3Place),
+  /// releasing `k.others` protection on deleted sessions' attachments.
+  retireOldGens?(ws: string, origin: string, currentGen: string): Promise<string[]>;
 }
 
 function check(ws: string, origin: string, gen?: string): void {
@@ -775,6 +779,8 @@ export type Known = {
   batches: Set<string>;
   files: Set<string>;
   others: Set<string>;
+  /// True when the target holds at least one generation other than `gen` (including text-only gens with no files).
+  hasOlderGens?: boolean;
   hasUnverifiedHead?: boolean;
   unverifiedGens?: Set<string>;
   to: number;
@@ -872,13 +878,21 @@ export async function level(
   known: Known | null = null,
   opts: {
     includeTranscripts?: boolean;
+    /// Explicitly retire older generations on S3 once current gen is fully synced (set after privacy deletion).
+    retireOlderGens?: boolean;
     onPartial?: (to: number, lacking: number) => void;
     onProgress?: (known: Known, uploaded: number) => void;
     dropFilesPage?: number;
     onPruneError?: (err: unknown) => void;
   } = {},
 ): Promise<Levelled> {
+  const run = () => publish(place,ws,own,known,opts);
+  return place.withPublication ? place.withPublication(ws,own.head.origin,run) : run();
+}
+
+async function publish(place: Place, ws: string, own: Own, known: Known | null, opts: NonNullable<Parameters<typeof level>[4]>): Promise<Levelled> {
   const includeTranscripts = opts.includeTranscripts !== false;
+  const retireOlderGens = opts.retireOlderGens === true;
   const strategy = includeTranscripts ? "with-transcripts" : "no-transcripts";
   const origin = own.head.origin;
   let k = known;
@@ -922,11 +936,13 @@ export async function level(
         }
       }
     }
+    const hasOlderGens = held.gens.some((g) => g.gen !== own.head.gen);
     k = {
       gen: own.head.gen,
       batches: new Set(holding?.batches ?? []),
       files: new Set(held.files),
       others,
+      ...(hasOlderGens ? { hasOlderGens: true } : {}),
       ...(hasUnverifiedHead ? { hasUnverifiedHead: true } : {}),
       ...(unverifiedGens.size > 0 ? { unverifiedGens } : {}),
       to: holding?.head?.to ?? -1,
@@ -1012,7 +1028,7 @@ export async function level(
       return;
     }
     try {
-      await place.putFile(ws, origin, hash, source);
+      await place.putFile(ws, origin, hash, source, Object.hasOwn(ownFiles, hash) ? "attachment" : "chunk", ownFiles[hash] ?? ownTf?.[hash]);
     } catch (e) {
       const enoent = (e as { code?: unknown } | null)?.code === "ENOENT" || (e instanceof Error && e.message.startsWith("ENOENT:"));
       if (isSkippableSendFileError(e) && !(enoent && isTranscript)) {
@@ -1048,6 +1064,12 @@ export async function level(
   if (own.head.transcriptManifest !== undefined) {
     const { transcriptManifest: _, ...rest } = own.head;
     wireHead = resolvedTf !== undefined && tfCount > 0 ? { ...rest, transcriptFiles: resolvedTf } : rest;
+  }
+  if (!includeTranscripts && place.withPublication) {
+    // An S3 generation must only name chunks this target keeps. An existing same-to
+    // superset is preserved below, including its references.
+    const { transcriptFiles: _, ...chatOnly } = wireHead;
+    wireHead = chatOnly;
   }
   const selfUnverified = k.unverifiedGens?.has(own.head.gen) === true;
   let preserveTargetHead = false;
@@ -1121,6 +1143,13 @@ export async function level(
     };
   } else {
     k.manifest = undefined;
+  }
+  if (!k.hasUnverifiedHead && missing === 0 && retireOlderGens && place.retireOldGens !== undefined && (k.hasOlderGens === true || k.others.size > 0)) {
+    const retired = await place.retireOldGens(ws, origin, own.head.gen);
+    if (retired.length > 0) {
+      k.others.clear();
+      k.hasOlderGens = false;
+    }
   }
   const oldBatches = [...k.batches].filter((b) => !own.head.batches.includes(b));
   const oldFiles: string[] = [];

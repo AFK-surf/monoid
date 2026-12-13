@@ -1015,7 +1015,9 @@ static void run_wake_tests(void) {
     assert(child >= 0);
     if (child == 0) {
         // Keep the expected abort message out of the test output.
-        (void)freopen("/dev/null", "w", stderr);
+        if (freopen("/dev/null", "w", stderr) == NULL) {
+            _exit(1);
+        }
         ws_begin(WAKE_STOP_SELF);
         send_ui_messages(1);
         sleep_ms(5000);

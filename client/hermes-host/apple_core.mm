@@ -395,8 +395,9 @@ static void answer_later(double cid, NSData *json, NSString *error, NSData *byte
 // What the core keeps out of the files it syncs (the lock's signing seed, a vault's key): in the Keychain, as a
 // generic password per data directory and key, readable once the device is unlocked after a restart and never with a
 // Keychain dialog (none can be answered on a station's locked screen: it fails instead). MBUI_KEYS_IN_FILES=1 keeps
-// them as files of `<data>/secure` instead (0600), for unsigned development builds on macOS, which a Keychain item made
-// by one build would ask about when the next build reads it. (The iOS simulator's Keychain needs no signing beyond the
+// them as files of `<data>/secure` instead (0600), for unsigned development builds on macOS: such a build cannot read keys
+// another build kept (the Keychain refuses it, it never asks), so it runs with MBUI_KEYS_IN_FILES=1 and a data directory
+// of its own (MBUI_CORE_DATA). (The iOS simulator's Keychain needs no signing beyond the
 // ad hoc one: there it is the Keychain.)
 // `user` (a vault's box key): given only once the person said yes to the system's prompt (LocalAuthentication's
 // device owner policy: Touch ID, Face ID or the device's password, the core's `reason` in it), as still.fail's Electron
@@ -423,8 +424,41 @@ static BOOL keys_in_files(void) {
   return v && *v && strcmp(v, "0") != 0;
 }
 
-// (kSecUseAuthenticationUIFail, deprecated for LAContext.interactionNotAllowed, is what also keeps macOS's legacy
-// keychain from asking whether this build may read an item another build made: kept, as it was with JavaScriptCore)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+// Every SecItem call goes through here, so a kept key never shows a Keychain dialog. kSecUseAuthenticationUIFail is kept,
+// but macOS's legacy keychain ignores it for an item whose ACL names another build and asks the person anyway: its user
+// interaction is off around each call instead, so such an item is refused (errSecAuthFailed / errSecInteractionNotAllowed),
+// never asked about. iOS has no legacy keychain: called through.
+// A leaf lock around the single call, never held while the person is asked. (In a STILLFAIL_CORE=dual build only one core
+// runs per process, so the other file's own lock does not matter.)
+#if TARGET_OS_OSX
+static pthread_mutex_t kc_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+static OSStatus kc_quiet(OSStatus (^call)(void)) {
+#if TARGET_OS_OSX
+  pthread_mutex_lock(&kc_lock);
+  Boolean was = true;
+  // interaction is turned off only where it can be turned back to what it was: if it can't be read, or can't be turned
+  // off, the call fails closed and is never run with the person to be asked
+  OSStatus st = SecKeychainGetUserInteractionAllowed(&was);
+  if (st == errSecSuccess) st = SecKeychainSetUserInteractionAllowed(false);
+  if (st == errSecSuccess) {
+    st = call();
+    SecKeychainSetUserInteractionAllowed(was);
+  }
+  pthread_mutex_unlock(&kc_lock);
+  return st;
+#else
+  return call();
+#endif
+}
+static OSStatus kc_copy(CFDictionaryRef q, CFTypeRef *out) { return kc_quiet(^{ return SecItemCopyMatching(q, out); }); }
+static OSStatus kc_add(CFDictionaryRef q) { return kc_quiet(^{ return SecItemAdd(q, NULL); }); }
+static OSStatus kc_update(CFDictionaryRef q, CFDictionaryRef change) { return kc_quiet(^{ return SecItemUpdate(q, change); }); }
+static OSStatus kc_delete(CFDictionaryRef q) { return kc_quiet(^{ return SecItemDelete(q); }); }
+#pragma clang diagnostic pop
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static NSMutableDictionary *keychain_item(NSString *account) {
@@ -461,7 +495,8 @@ static NSMutableDictionary *keychain_query(NSString *key, BOOL user) {
 // The accounts `key` was kept under before they named the data directory from the home on (its whole path), newest
 // first: this home's, and (iOS) an earlier install's, whose home iOS has moved since: a path that is this one's from
 // the home on, under another …/Containers/Data/Application/<UUID>.
-static NSArray<NSString *> *past_accounts(NSString *key, BOOL user) {
+// nil when the Keychain failed (`*error`).
+static NSArray<NSString *> *past_accounts(NSString *key, BOOL user, NSString **error) {
   NSString *tail = account_tail(key, user);
   NSString *dir = unprivate(secure_dir), *named = secure_dir_named();
   NSMutableDictionary *q = keychain_item(@"");
@@ -469,7 +504,12 @@ static NSArray<NSString *> *past_accounts(NSString *key, BOOL user) {
   q[(id)kSecReturnAttributes] = @YES;
   q[(id)kSecMatchLimit] = (id)kSecMatchLimitAll;
   CFTypeRef out = NULL;
-  if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) != errSecSuccess) return @[];
+  OSStatus st = kc_copy((__bridge CFDictionaryRef)q, &out);
+  if (st == errSecItemNotFound) return @[];
+  if (st != errSecSuccess) {
+    *error = [NSString stringWithFormat:@"secure: Keychain %d", (int)st];
+    return nil;
+  }
   NSArray<NSDictionary *> *items = (__bridge_transfer NSArray *)out;
   NSMutableArray<NSDictionary *> *past = [NSMutableArray array];
   for (NSDictionary *item in items) {
@@ -493,22 +533,37 @@ static NSArray<NSString *> *past_accounts(NSString *key, BOOL user) {
   return accounts;
 }
 
-// The value under `account`, not asking anyone: nil when none is, or it can't be read.
-static NSData *account_value(NSString *account) {
+// The value under `account`, not asking anyone: nil when none is (`*st` errSecItemNotFound), or it can't be read
+// (`*st` the Keychain's word).
+static NSData *account_value_status(NSString *account, OSStatus *st) {
   NSMutableDictionary *q = keychain_item(account);
   q[(id)kSecReturnData] = @YES;
   q[(id)kSecMatchLimit] = (id)kSecMatchLimitOne;
   CFTypeRef out = NULL;
-  return SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) == errSecSuccess ? (__bridge_transfer NSData *)out : nil;
+  *st = kc_copy((__bridge CFDictionaryRef)q, &out);
+  return *st == errSecSuccess ? (__bridge_transfer NSData *)out : nil;
+}
+
+static NSData *account_value(NSString *account) {
+  OSStatus st;
+  return account_value_status(account, &st);
 }
 
 // What was kept under `key` before (past_accounts), newest first: what a `user: false` one may be, the core picking
-// (the lock's signing key: the one the lock names).
-static NSArray<NSData *> *kept_past(NSString *key, BOOL user) {
+// (the lock's signing key: the one the lock names). nil when the Keychain failed (`*error`).
+static NSArray<NSData *> *kept_past(NSString *key, BOOL user, NSString **error) {
   NSMutableArray<NSData *> *values = [NSMutableArray array];
   if (keys_in_files()) return values;
-  for (NSString *a in past_accounts(key, user)) {
-    NSData *v = account_value(a);
+  NSArray<NSString *> *accounts = past_accounts(key, user, error);
+  if (!accounts) return nil;
+  for (NSString *a in accounts) {
+    OSStatus st;
+    NSData *v = account_value_status(a, &st);
+    // one that can't be read is the call's failure: never skipped for an older one behind it
+    if (!v && st != errSecItemNotFound) {
+      *error = [NSString stringWithFormat:@"secure: Keychain %d (kept before)", (int)st];
+      return nil;
+    }
     if (v) [values addObject:v];
   }
   return values;
@@ -517,16 +572,23 @@ static NSArray<NSData *> *kept_past(NSString *key, BOOL user) {
 // A key still.fail's desktop app (Electron's) kept, where this app is built in its place and so keeps its data where
 // that one did (src/sfcore/apple_engine.m: <that app's userData>/core): its file in userData/sealed, opened with the
 // password Electron's safeStorage keeps in the Keychain ("<app> Safe Storage", the userData's name being the app's),
-// which this app reads unasked as its designated requirement is that app's; asked about otherwise, it is not read
-// (kSecUseAuthenticationUIFail) and the key is none (electron_sealed.h). nil when there is none, or it was kept with
-// the other `user`.
+// which this app reads unasked as its designated requirement is that app's. nil and no `*error` only where there is none:
+// no such file, or one kept with the other `user` (opened, its sealed text saying so too). A file that is there but is
+// not read, whose password the Keychain does not give (gone, locked, or another build's: refused, never asked) or that
+// does not open is the call's failure (`*error`), never none: taken as none, a caller would make a key anew in place of
+// the person's.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-static NSData *electron_sealed(NSString *key, BOOL user) {
+static NSData *electron_sealed(NSString *key, BOOL user, NSString **error) {
   NSString *user_data = [[secure_dir stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
   NSString *file = [[user_data stringByAppendingPathComponent:@"sealed"] stringByAppendingPathComponent:electron_sealed_name(key)];
-  NSData *blob = [NSData dataWithContentsOfFile:file];
-  if (!blob) return nil;
+  NSError *fe = nil;
+  NSData *blob = [NSData dataWithContentsOfFile:file options:0 error:&fe];
+  if (!blob) {
+    BOOL none = [fe.domain isEqualToString:NSCocoaErrorDomain] && fe.code == NSFileReadNoSuchFileError;
+    if (!none) *error = [NSString stringWithFormat:@"secure.get: the desktop app's sealed file not read (%@)", fe.localizedDescription ?: @"?"];
+    return nil;
+  }
   NSDictionary *q = @{
     (id)kSecClass : (id)kSecClassGenericPassword,
     (id)kSecAttrService : [user_data.lastPathComponent stringByAppendingString:@" Safe Storage"],
@@ -535,13 +597,26 @@ static NSData *electron_sealed(NSString *key, BOOL user) {
     (id)kSecUseAuthenticationUI : (id)kSecUseAuthenticationUIFail,
   };
   CFTypeRef out = NULL;
-  if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) != errSecSuccess) return nil;
+  OSStatus st = kc_copy((__bridge CFDictionaryRef)q, &out);
+  if (st != errSecSuccess) {
+    if (out) CFRelease(out);
+    *error = [NSString stringWithFormat:@"secure.get: Keychain %d (the desktop app's Safe Storage)", (int)st];
+    return nil;
+  }
   NSData *password = (__bridge_transfer NSData *)out;
-  return electron_sealed_open(blob, password, user);
+  NSData *value = nil;
+  int opened = electron_sealed_open_status(blob, password, user, &value);
+  if (opened == 0) return nil;
+  if (opened != 1) {
+    *error = @"secure.get: the desktop app's sealed file does not open";
+    return nil;
+  }
+  return value;
 }
 #pragma clang diagnostic pop
 
-// `value` kept under `key` (`user`'s or not): nil once done, else why not.
+// `value` kept under `key` (`user`'s or not): nil once done, else why not. The Keychain item is updated in place (added
+// only where there is none), so a failed write never loses the value kept before.
 static NSString *kept_set(NSString *key, BOOL user, NSData *value) {
   if (keys_in_files()) {
     NSString *path = secure_path(key, user);
@@ -551,22 +626,34 @@ static NSString *kept_set(NSString *key, BOOL user, NSData *value) {
     [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions : @0600} ofItemAtPath:path error:nil];
     return nil;
   }
-  SecItemDelete((__bridge CFDictionaryRef)keychain_query(key, user));
-  NSMutableDictionary *q = keychain_query(key, user);
-  q[(id)kSecValueData] = value;
-  q[(id)kSecAttrAccessible] = (id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-  OSStatus st = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+  NSDictionary *change = @{
+    (id)kSecValueData : value,
+    (id)kSecAttrAccessible : (id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+  };
+  OSStatus st = kc_update((__bridge CFDictionaryRef)keychain_query(key, user), (__bridge CFDictionaryRef)change);
+  if (st == errSecItemNotFound) {
+    NSMutableDictionary *q = keychain_query(key, user);
+    [q addEntriesFromDictionary:change];
+    st = kc_add((__bridge CFDictionaryRef)q);
+  }
   return st == errSecSuccess ? nil : [NSString stringWithFormat:@"secure.set: Keychain %d", (int)st];
 }
 
 // The value kept under `key` (`user`'s or not), not asking anyone: nil when none is, or it can't be read (`*error`).
 static NSData *kept_get(NSString *key, BOOL user, NSString **error) {
-  if (keys_in_files()) return [NSData dataWithContentsOfFile:secure_path(key, user)];
+  if (keys_in_files()) {
+    NSError *fe = nil;
+    NSData *v = [NSData dataWithContentsOfFile:secure_path(key, user) options:0 error:&fe];
+    // (only no such file is none: one there but not read is the call's failure)
+    if (!v && !([fe.domain isEqualToString:NSCocoaErrorDomain] && fe.code == NSFileReadNoSuchFileError))
+      *error = [NSString stringWithFormat:@"secure.get: not read (%@)", fe.localizedDescription ?: @"?"];
+    return v;
+  }
   NSMutableDictionary *q = keychain_query(key, user);
   q[(id)kSecReturnData] = @YES;
   q[(id)kSecMatchLimit] = (id)kSecMatchLimitOne;
   CFTypeRef out = NULL;
-  OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &out);
+  OSStatus st = kc_copy((__bridge CFDictionaryRef)q, &out);
   if (st == errSecSuccess) return (__bridge_transfer NSData *)out;
   if (st != errSecItemNotFound) {
     *error = [NSString stringWithFormat:@"secure.get: Keychain %d", (int)st];
@@ -574,8 +661,15 @@ static NSData *kept_get(NSString *key, BOOL user, NSString **error) {
   }
   // none here yet: the newest kept before accounts named the home (left as it is, for secure.past), kept here again;
   // else still.fail's desktop app's, where this app is built in its place, sealed here again
-  NSData *old = kept_past(key, user).firstObject ?: electron_sealed(key, user);
-  if (old) kept_set(key, user, old);
+  NSArray<NSData *> *past = kept_past(key, user, error);
+  if (!past) return nil;
+  NSData *old = past.firstObject ?: electron_sealed(key, user, error);
+  if (*error || !old) return nil;
+  NSString *why = kept_set(key, user, old);
+  if (why) {
+    *error = why;
+    return nil;
+  }
   return old;
 }
 
@@ -592,14 +686,20 @@ static BOOL kept_delete(NSString *key, NSString **error) {
         }
       }
     } else {
-      OSStatus st = SecItemDelete((__bridge CFDictionaryRef)keychain_query(key, user));
+      OSStatus st = kc_delete((__bridge CFDictionaryRef)keychain_query(key, user));
       if (st != errSecSuccess && st != errSecItemNotFound) {
         if (error && !*error) *error = [NSString stringWithFormat:@"secure.delete: Keychain %d", (int)st];
         ok = NO;
       }
       // and those kept before, else a get would bring one back
-      for (NSString *a in past_accounts(key, user)) {
-        OSStatus pst = SecItemDelete((__bridge CFDictionaryRef)keychain_item(a));
+      NSString *past_error = nil;
+      NSArray<NSString *> *past = past_accounts(key, user, &past_error);
+      if (!past) {
+        if (error && !*error) *error = past_error;
+        ok = NO;
+      }
+      for (NSString *a in past) {
+        OSStatus pst = kc_delete((__bridge CFDictionaryRef)keychain_item(a));
         if (pst != errSecSuccess && pst != errSecItemNotFound) {
           if (error && !*error) *error = [NSString stringWithFormat:@"secure.delete: Keychain %d", (int)pst];
           ok = NO;
@@ -728,7 +828,9 @@ static void secure_do(NSString *op, NSDictionary *a, NSData *bytes, NSData **jso
     // what nobody is asked for only
     NSMutableData *all = [NSMutableData data];
     NSMutableArray<NSNumber *> *sizes = [NSMutableArray array];
-    for (NSData *v in kept_past(key, NO)) {
+    NSArray<NSData *> *past = kept_past(key, NO, error);
+    if (!past) return;
+    for (NSData *v in past) {
       [sizes addObject:@(v.length)];
       [all appendData:v];
     }
@@ -799,8 +901,8 @@ extern "C" int mb_core_secure_test(void) {
       NSMutableDictionary *q = keychain_item(moved);
       q[(id)kSecValueData] = value;
       q[(id)kSecAttrAccessible] = (id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-      SecItemDelete((__bridge CFDictionaryRef)keychain_item(moved));
-      OSStatus st = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+      kc_delete((__bridge CFDictionaryRef)keychain_item(moved));
+      OSStatus st = kc_add((__bridge CFDictionaryRef)q);
       secure_do(@"secure.past", k, nil, &j, &b, &e);
       BOOL past = st == errSecSuccess && !e && [b isEqualToData:value];
       fprintf(stderr, "SECURE_TEST secure.past after a move %s %lu bytes\n", e ? e.UTF8String : std_of(j).c_str(), (unsigned long)b.length);

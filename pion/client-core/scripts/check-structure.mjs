@@ -66,9 +66,36 @@
 //
 // 10. What `cc_call_doing.pion` shows each write as (`call_doing_written`'s arms) is `write-classes.json` decided once
 //    more, read of the two alone: every `put`, `overlay`, `carried`, `outbox` and `server` write named exactly once and
-//    nothing else named; `OptimisticFailOnly` exactly the `put`s and `workspace.rename` (shown at once by their own
+//    nothing else named; `OptimisticFailOnly` exactly the `put`s and the workspace rename and project overlays (shown at once by their own
 //    engines); and none of those named again among the calls that are no write yet shown under way
 //    (`call_doing_asked`). A write added to `write-classes.json` fails until its policy is decided there.
+//
+// 11. No production source writes a table whose rows are counted in `log_bytes` (store's transcript_room.pion
+//    `log_cursor_tables`, read from there and held to schema.ts `LOG_CURSOR_TABLES`) with `INSERT OR IGNORE` or
+//    `ON CONFLICT … DO NOTHING`: each has a BEFORE INSERT trigger (`log_bytes_<table>_was`) taking the row it replaces
+//    off the count, and an insert ignored as its key is there still runs it while the AFTER INSERT trigger that adds
+//    the new row back never does, so the count falls by the kept row's length for good. Keep a row that is there with
+//    `INSERT … SELECT … WHERE NOT EXISTS (…)` (no row inserted, no trigger run). Such an insert into a table named by a
+//    value carries `uncounted:` and why on its line or the one before. Every table with a BEFORE INSERT trigger is in
+//    that list (sync's cc_maint_test.pion, client/core-ts/test/maintenance.test.ts, on real SQLite), and
+//    `client/core-ts/scripts/counted-writes.ts` holds the TypeScript core to the same.
+//
+// 12. A person's lock and a moved workspace's state are verified through the core's one strict cache of signatures
+//    checked (`ClientCore::verified_person_crypto`, `vault_core::person_lock_crypto(cache=…)`): no production source
+//    outside the test driver `packages/parity_cli` calls `native_person_crypto`, `views_person_crypto` or an uncached
+//    `person_lock_crypto()` / `person_lock_crypto(cache=None)` / `person_lock_crypto(cache=Option::None)`, except inside
+//    the definitions of `native_person_crypto`, `views_person_crypto` and `person_lock_crypto` themselves, so each
+//    signature is checked once a core, not again each time a chain is folded.
+//
+// 13. Every place in `packages/store/src`, `packages/sync/src` and `packages/core_runtime/src` that writes a station's
+//    overview, what is kept beside it (`station_part`, `station_part_profiles`) or whether it fits (`station_fit`), or
+//    calls `sql_station_doc_put()` / `sql_station_doc_delete*()` or `(upsert|delete)_station_doc` /
+//    `delete_workspace_station_docs` with a kind that is not explicitly non-overview, is listed in
+//    `STATION_ROW_WRITERS`, by its file and how many such writes it holds, each with what lets its station's overview go
+//    as it is written (`invalidate_overview_cache`, by the `overview` it tells) or why it preserves `station_ov_gen`.
+//    The stations' rows kept as last made (`cc_station_rows_memo.pion`) are made again by that alone. A write added,
+//    moved or taken away fails until its file's entry says it; one no overview let go of follows still makes every row
+//    again (`rows_accounted`), but a write that must is never left to that.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -83,7 +110,7 @@ const MAX_LINES = 1500;
 const OVER = {};
 
 // Rule 7: the most operations that could be shown at once and are not yet (`write-classes.json` `todo`): only falls.
-const TODO_MOST = 3;
+const TODO_MOST = 0;
 const WRITE_CLASSES = ["put", "watermark", "outbox", "overlay", "carried", "server", "todo", "read", "local", "stream"];
 
 // Rule 9: the files that may put a row on the `doing` topic, and the calls that do.
@@ -111,6 +138,45 @@ const BOUNDED_VIEW_REFUSED = [
 const GATED_TOPICS = ["profileDetail", "profilePlaces", "profiles"];
 /// What the list's topic must read of what is kept before it makes the list as before (rule 6), by the source it is in.
 const LIST_TOPIC = { file: "packages/sync/src/cc_topics_workspace.pion", fn: "evaluate_profiles_topic", reads: ["pw_profiles_whole", "pw_profiles_window"], before: "profile_rows_cached" };
+
+/// Rule 13: what writes a station's overview, what is kept beside it, or whether it fits.
+const STATION_ROW_WRITE = [
+  /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_overview_upsert\s*\(\s*\)/g,
+  /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
+];
+const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
+const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc_in_burst|upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
+const STATION_DOC_NON_OVERVIEW_KIND = /^("usage"|"memory\\n[^"]*"(\s*\+\s*[A-Za-z0-9_.]+)?|drive_doc\([^)]*\)|memory_doc_kind\([^)]*\))$/;
+/// Rule 13: each file's writes of rule 13, and what lets the station's overview go (or preserves `station_ov_gen`).
+const STATION_ROW_WRITERS = {
+  // (store SQL definitions + helper calls for `station`: non-overview callers preserve `station_ov_gen` via `station_brief_cache_preserved`)
+  "packages/store/src/chat_list.pion": 11,
+  // (store `upsert_station_usage_with_tag` / `trim_held_usage_with_tag`: write only `kind = 'usage'` and preserve `station_ov_gen` via `station_brief_cache_preserved`)
+  "packages/store/src/station_usage_store.pion": 2,
+  // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
+  "packages/store/src/station_parts.pion": 2,
+  // The station upsert and the full or partial writes to both projections share the SSE transaction and OverviewChanged.
+  "packages/store/src/station_parts_project.pion": 5,
+  // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
+  "packages/store/src/station_link_previews.pion": 1,
+  // (store `put_profile_pace`: deletes legacy non-overview `memory\nprofilePace` row and calls `station_brief_cache_preserved`)
+  "packages/store/src/profile_pace.pion": 1,
+  // (an `overview` or `overview-patch` written: `OverviewChanged` told, its tally lets it go + `rows_account_step`)
+  "packages/sync/src/station_events_sse.pion": 1,
+  // (what that write says)
+  "packages/sync/src/station_events.pion": 1,
+  // (whether it fits, written with the overview above, or where none was kept: `station_rows_of` makes every row
+  // again where that wrote)
+  "packages/sync/src/overview_fit.pion": 2,
+  // (a station's updates kept: `overview_changed` told, its tally lets it go + `rows_account_step`)
+  "packages/sync/src/cc_calls_software.pion": 1,
+  // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go + `rows_account_step`)
+  "packages/sync/src/cc_calls_choose.pion": 1,
+  // (writes only `CONTACT_DOC` (`memory\nlastSeen`) via `run_soon` and calls `station_brief_cache_preserved`)
+  "packages/sync/src/cc_station_contact.pion": 1,
+  // (a workspace, or a station of it, let go of: `forget_stations` lets their overviews go)
+  "packages/sync/src/membership_drop.pion": 2,
+};
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // The app's packages (rule 6): what it ships is read of them.
@@ -535,6 +601,70 @@ function checkAsserts(files, read) {
   return errors;
 }
 
+/// Count `(upsert|delete)_station_doc` / `delete_workspace_station_docs` calls whose `kind` arg is not explicitly non-overview.
+function countStationDocHelperWrites(code) {
+  let n = 0;
+  for (const m of code.matchAll(STATION_DOC_HELPER_CALL)) {
+    let i = m.index + m[0].length;
+    let depth = 1;
+    let inStr = false;
+    let esc = false;
+    let argIdx = 0;
+    let argStart = i;
+    let kindArg = null;
+    for (; i < code.length && depth > 0; i++) {
+      const ch = code[i];
+      if (inStr) {
+        if (esc) { esc = false; continue; }
+        if (ch === "\\") { esc = true; continue; }
+        if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === "(" || ch === "[" || ch === "{") { depth++; continue; }
+      if (ch === ")" || ch === "]" || ch === "}") {
+        depth--;
+        if (depth === 0) {
+          if (argIdx === 2) kindArg = code.slice(argStart, i).trim();
+          break;
+        }
+        continue;
+      }
+      if (ch === "," && depth === 1) {
+        if (argIdx === 2) kindArg = code.slice(argStart, i).trim();
+        argIdx++;
+        argStart = i + 1;
+      }
+    }
+    if (kindArg === null || !STATION_DOC_NON_OVERVIEW_KIND.test(kindArg)) n++;
+  }
+  return n;
+}
+
+/// Rule 13: where `files` (read by `read`) write a station's overview, what is kept beside it, or whether it fits, other
+/// than `writers` says.
+function checkStationRowWriters(files, read, writers = STATION_ROW_WRITERS) {
+  const errors = [];
+  const seen = {};
+  for (const rel of files) {
+    if (!/^packages\/(store|sync|core_runtime)\/src\//.test(rel)) continue;
+    // (its comments left out: a `//` after a space or at a line's start, never one in an address)
+    const code = read(rel).replace(/(^|\s)\/\/[^\n]*/g, "$1");
+    let n = 0;
+    for (const re of STATION_ROW_WRITE) n += [...code.matchAll(re)].length;
+    n += [...code.matchAll(STATION_DOC_SQL_CALL)].length;
+    n += countStationDocHelperWrites(code);
+    if (n > 0 || writers[rel] !== undefined) seen[rel] = n;
+  }
+  for (const [rel, n] of Object.entries(seen)) {
+    if (writers[rel] !== n) errors.push(`${rel}: ${n} writes of a station's overview, what is kept beside it or whether it fits, where STATION_ROW_WRITERS says ${writers[rel] ?? 0}: say in its entry what lets the station's overview go as each is written (invalidate_overview_cache)`);
+  }
+  for (const rel of Object.keys(writers)) {
+    if (seen[rel] === undefined) errors.push(`${rel}: listed in STATION_ROW_WRITERS and not read`);
+  }
+  return errors;
+}
+
 /// Rule 5: what a bounded view's source names that it may not.
 function checkBoundedViews(files, read) {
   const errors = [];
@@ -678,7 +808,6 @@ const NAME_READ_OTHERWISE = {
   call_ways_set: { forms: ["carried"], why: "carries the name to `ways_set_step`, which hands it to `call_station_op` (`ops.ts` `PARAMS`)" },
   ops_request: { forms: ["holds", "prefix"], why: "reads a station operation's name (`ops.ts` `PARAMS`, read whole) for its path" },
   choose_perform_k: { forms: ["words"], why: "names the fiber its station operation runs in" },
-  use_count_call: { forms: ["pattern", "words"], why: "counts a feature's use by the name as it is, answering nothing by it" },
   call_passwords: { forms: ["rest"], why: "reads what is after `password.`, reached only from `handle_call`'s arms naming each `password.*` whole" },
   call_download: { forms: ["rest"], why: "reads what is after `download.`, reached only from `handle_call`'s arms naming each `download.*` whole" },
   plugin_ask_of: { forms: ["rest"], why: "reads what is after `plugin.`, reached only from `handle_call`'s arm naming each `plugin.*` whole" },
@@ -885,6 +1014,107 @@ function checkRuntimes(tsText, pionText) {
   return ts.join() === pion.join() ? [] : [`rule 8: present_profile.pion PP_RUNTIMES [${pion.join(", ")}] is not format.ts RUNTIMES [${ts.join(", ")}]`];
 }
 
+// Rule 11: the tables counted in `log_bytes` (store's transcript_room.pion `log_cursor_tables`, which are schema.ts
+// `LOG_CURSOR_TABLES`'), and the writes into one that skip a row whose key is there (its BEFORE INSERT trigger run, its
+// AFTER INSERT one not). An insert that skips into a table it names by a value (`"INSERT OR IGNORE INTO " + t`) is
+// refused too unless `uncounted:` on its line or the one before says why none of those tables is counted. Lines that
+// are comments are not read.
+function countedTablesOf(pionText) {
+  const m = /fn log_cursor_tables\(\)[^{]*\{\s*\[([^\]]*)\]/.exec(pionText.replace(/\/\/.*$/gm, ""));
+  return m === null ? null : [...m[1].matchAll(/\(\s*"([^"]+)"/g)].map((x) => x[1]);
+}
+function tsLogTablesOf(tsText) {
+  const m = /export const LOG_CURSOR_TABLES\b[^=]*=\s*\[([\s\S]*?)\];/.exec(tsText.replace(/\/\/.*$/gm, ""));
+  return m === null ? null : [...m[1].matchAll(/\[\s*"([^"]+)"/g)].map((x) => x[1]);
+}
+const NAMED_BY_VALUE = /(?:["'`]\s*\+|\$\{)/.source;
+function countedSkips(text, tables) {
+  const lines = text.split("\n");
+  // (a comment not read, whole lines' and what ends one)
+  const code = lines.map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+  const names = tables.join("|");
+  const found = [];
+  const at = (m) => code.slice(0, m.index).split("\n").length;
+  for (const re of [
+    new RegExp(`\\bINSERT\\s+OR\\s+IGNORE\\s+INTO\\s+(?:${names})\\b`, "gi"),
+    new RegExp(`\\bINTO\\s+(?:${names})\\b[^;]{0,400}?\\bON\\s+CONFLICT\\b[^;]{0,200}?\\bDO\\s+NOTHING\\b`, "gi"),
+  ]) for (const m of code.matchAll(re)) found.push(at(m));
+  for (const re of [
+    new RegExp(`\\bINSERT\\s+OR\\s+IGNORE\\s+INTO\\s*${NAMED_BY_VALUE}`, "gi"),
+    new RegExp(`\\bINTO\\s*${NAMED_BY_VALUE}[^;]{0,400}?\\bON\\s+CONFLICT\\b[^;]{0,200}?\\bDO\\s+NOTHING\\b`, "gi"),
+  ]) {
+    for (const m of code.matchAll(re)) {
+      const line = at(m);
+      if (!/uncounted:/.test(lines[line - 1]) && !(line > 1 && /uncounted:/.test(lines[line - 2]))) found.push(line);
+    }
+  }
+  return found.sort((a, b) => a - b);
+}
+function checkCountedWrites(files, read, pionTables, tsTables) {
+  if (pionTables === null || tsTables === null) return ["rule 11: transcript_room.pion `log_cursor_tables` or schema.ts `LOG_CURSOR_TABLES` not found"];
+  if (pionTables.join() !== tsTables.join()) return [`rule 11: transcript_room.pion log_cursor_tables [${pionTables.join(", ")}] is not schema.ts LOG_CURSOR_TABLES [${tsTables.join(", ")}]`];
+  const errors = [];
+  for (const rel of files) {
+    for (const line of countedSkips(read(rel), pionTables)) {
+      errors.push(`${rel}:${line}: an insert that skips a row already there, into a table counted in log_bytes (${pionTables.join(", ")}) or one named by a value with no \`uncounted:\` reason, runs its BEFORE INSERT trigger alone, taking the kept row off the count; insert with WHERE NOT EXISTS instead`);
+    }
+  }
+  return errors;
+}
+
+// Rule 12: what verifies a person's lock without the core's cache, and the narrow definitions where it may appear.
+const PERSON_CRYPTO_CALL = /(?<![A-Za-z0-9_])(native_person_crypto|views_person_crypto|person_lock_crypto)\s*\(/g;
+const PERSON_CRYPTO_HOME = new Map([
+  ["packages/sync/src/lock_bridge.pion", "native_person_crypto"],
+  ["packages/views/src/lock_view_crypto.pion", "views_person_crypto"],
+]);
+const NONE_CACHE_VALUE = /^(?:\(\s*)*(?:Option::)?None(?:\s*\))*$/;
+function fnBodyRange(code, name) {
+  const m = new RegExp(`\\bfn\\s+${name}\\s*\\(`).exec(code);
+  if (!m) return null;
+  const open = code.indexOf("{", m.index + m[0].length);
+  if (open < 0) return null;
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}") {
+      depth--;
+      if (depth === 0) return [open, i];
+    }
+  }
+  return null;
+}
+function uncachedPersonCrypto(text, allowedFn = null) {
+  const found = [];
+  const code = codeOnly(text);
+  const allowed = allowedFn ? fnBodyRange(code, allowedFn) : null;
+  for (const m of code.matchAll(PERSON_CRYPTO_CALL)) {
+    if (/\bfn\s+$/.test(code.slice(Math.max(0, m.index - 8), m.index))) continue;
+    if (allowed && m[1] === "person_lock_crypto" && m.index > allowed[0] && m.index < allowed[1]) continue;
+    const args = callArgs(text, code, m.index + m[0].length - 1);
+    if (m[1] === "person_lock_crypto") {
+      const cached = args.some((a) => {
+        const cm = /^cache\s*=\s*(.+)$/s.exec(a);
+        return cm !== null && !NONE_CACHE_VALUE.test(cm[1].trim());
+      });
+      if (cached) continue;
+    }
+    found.push([text.slice(0, m.index).split("\n").length, m[1]]);
+  }
+  return found;
+}
+function checkPersonCrypto(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    if (rel.startsWith("packages/parity_cli/")) continue;
+    const allowedFn = PERSON_CRYPTO_HOME.get(rel) ?? null;
+    for (const [line, name] of uncachedPersonCrypto(read(rel), allowedFn)) {
+      errors.push(`rule 12: ${rel}:${line}: \`${name}\` verifies a person's lock without the core's cache; use \`self.verified_person_crypto()\` or take the crypto as a parameter`);
+    }
+  }
+  return errors;
+}
+
 /// Rule 7's names: `ops.ts`' `PARAMS` keys, and every name either core answers (`pionCallNames`, `tsCallNames`).
 function operationNames(opsText, ...answered) {
   const names = new Set();
@@ -967,7 +1197,7 @@ function checkCallDoing(classes, text) {
     const groups = kind === "server" ? Object.values(classes.server ?? {}) : [classes[kind] ?? []];
     for (const list of groups) for (const n of list) writes.set(n, kind);
   }
-  const optimistic = new Set([...(classes.put ?? []), "workspace.rename"]);
+  const optimistic = new Set([...(classes.put ?? []), ...(classes.overlay ?? []).filter((n) => n === "workspace.rename" || n.startsWith("project."))]);
   const seen = new Map();
   for (const [n, what] of armsOf(written)) {
     const m = /^Some\(CallDoingPolicy::(\w+)\)$/.exec(what);
@@ -979,7 +1209,7 @@ function checkCallDoing(classes, text) {
     seen.set(n, m[1]);
     if (!writes.has(n)) errors.push(`${CALL_DOING}: call_doing_written names \`${n}\`, no write of write-classes.json (${WRITE_KINDS.join(", ")})`);
     else if (optimistic.has(n) !== (m[1] === "OptimisticFailOnly")) {
-      errors.push(`${CALL_DOING}: \`${n}\` is \`${m[1]}\`; OptimisticFailOnly is the \`put\`s and workspace.rename alone, each shown at once by its own engine`);
+      errors.push(`${CALL_DOING}: \`${n}\` is \`${m[1]}\`; OptimisticFailOnly is the \`put\`s and workspace.rename and project overlays, each shown at once by its own engine`);
     }
   }
   for (const [n, kind] of writes) {
@@ -1235,6 +1465,11 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       '    "c.pin" |\n    "s.go" => Some(CallDoingPolicy::TrackInFlight)\n    "a.put" | "workspace.rename" => Some(CallDoingPolicy::OptimisticFailOnly)\n    "c.send" | "s.read" => Some(CallDoingPolicy::Silent)',
       '    "r.get" | "x.y" => true',
     );
+    for (const op of ["project.updateInfo", "project.merge", "project.rename"]) {
+      const projects = { ...classes, overlay: [...classes.overlay, op] };
+      assert(checkCallDoing(projects, good.replace('"c.pin"', JSON.stringify(op) + ' | "c.pin"')).length === 1, "rule 10: tracking a project overlay in flight fails");
+      assert(checkCallDoing(projects, good.replace('"a.put"', JSON.stringify(op) + ' | "a.put"')).length === 0, "rule 10: a project overlay shows only failures");
+    }
     assert(checkCallDoing(classes, good).length === 0, "rule 10: every write decided once passes");
     assert(checkCallDoing({ ...classes, outbox: ["c.send", "c.new"] }, good).length === 1, "rule 10: a write left undecided fails");
     assert(checkCallDoing(classes, good.replace('"s.go" =>', '"s.go" | "z.z" =>')).length === 1, "rule 10: a name no write fails");
@@ -1246,6 +1481,62 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   }
   assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
   assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let X = 1').length === 1, "rule 8: no list fails");
+  const LT = ["entry", "transcript", "md_kept"];
+  assert(countedSkips('  "INSERT OR IGNORE INTO entry(station,thread,n,json) VALUES (?,?,?,?)"', LT).join() === "1", "rule 11: an ignored insert into entry found");
+  assert(countedSkips('x\n"insert or ignore into transcript (station, session, i, json)"', LT).join() === "2", "rule 11: any case found");
+  assert(countedSkips('"INSERT INTO entry (station, n) VALUES (?, ?)\n ON CONFLICT (station, n) DO NOTHING"', LT).length === 1, "rule 11: DO NOTHING over lines found");
+  assert(countedSkips('"INSERT INTO md_kept (station, key) VALUES (?, ?) ON CONFLICT (station, key) DO NOTHING"', LT).length === 1, "rule 11: md_kept DO NOTHING found");
+  assert(countedSkips('"INSERT OR IGNORE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?)"', LT).length === 1, "rule 11: md_kept INSERT OR IGNORE found");
+  assert(countedSkips('"INSERT INTO entry (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM entry WHERE station = ?1)"', LT).length === 0, "rule 11: WHERE NOT EXISTS passes");
+  assert(countedSkips('"INSERT OR IGNORE INTO entry_seen (a) VALUES (?)"; "INSERT OR IGNORE INTO thread (a) VALUES (?)"', LT).length === 0, "rule 11: other tables pass");
+  assert(countedSkips('"INSERT OR IGNORE INTO thread (a) VALUES (?)"', [...LT, "thread"]).length === 1, "rule 11: a table counted later is held as soon as the list names it");
+  assert(countedSkips('"INSERT INTO entry (a) VALUES (?) ON CONFLICT (a) DO UPDATE SET b = 1"', LT).length === 0, "rule 11: DO UPDATE passes");
+  assert(countedSkips('  // INSERT OR IGNORE INTO entry was what it did', LT).length === 0, "rule 11: a comment passes");
+  assert(countedSkips('copy("INSERT OR IGNORE INTO " + t + "(a) VALUES (?)")', LT).join() === "1", "rule 11: a table named by a value found");
+  assert(countedSkips('const q = `INSERT OR IGNORE INTO ${t} (a) VALUES (?)`;', LT).join() === "1", "rule 11: an interpolated table found");
+  assert(countedSkips('copy("INSERT OR IGNORE INTO " + t + "(a) VALUES (?)") // uncounted: none of them is counted', LT).length === 0, "rule 11: a reason on its line passes");
+  assert(countedSkips('// uncounted: none of them is counted\ncopy("INSERT OR IGNORE INTO " + t + "(a)")', LT).length === 0, "rule 11: a reason on the line before passes");
+  assert(countedSkips("copy('INSERT OR IGNORE INTO ' + t + '(a)')", LT).join() === "1", "rule 11: a table named by a value in single quotes found");
+  assert(countedSkips("copy(`INSERT OR IGNORE INTO ` + t + `(a)`)", LT).join() === "1", "rule 11: a table named by a value in backquotes found");
+  assert(countedSkips('copy(a) // was INSERT OR IGNORE INTO entry', LT).length === 0, "rule 11: a comment ending a line passes");
+  assert(countedTablesOf('pub fn log_cursor_tables() -> Array[(String, String, String)] {\n  // note: x\n  [("entry", "thread", "n")]\n}').join() === "entry", "rule 11: a comment in store's list not read");
+  assert(tsLogTablesOf('export const LOG_CURSOR_TABLES = [\n  // note: x\n  ["entry", "thread", "n"],\n];').join() === "entry", "rule 11: a comment in schema.ts' list not read");
+  assert(countedTablesOf('pub fn log_cursor_tables() -> Array[(String, String, String)] {\n  [("entry", "thread", "n"), ("transcript", "session", "i"), ("md_kept", "of", "key")]\n}').join() === "entry,transcript,md_kept", "rule 11: store's list read");
+  assert(tsLogTablesOf('export const LOG_CURSOR_TABLES: readonly (readonly [string, string, string])[] = [\n  ["entry", "thread", "n"],\n  ["transcript", "session", "i"],\n  ["md_kept", "of", "key"],\n];').join() === "entry,transcript,md_kept", "rule 11: schema.ts' list read");
+  assert(checkCountedWrites([], () => "", ["entry"], ["entry", "transcript"]).length === 1, "rule 11: lists that differ fail");
+  assert(checkCountedWrites([], () => "", null, ["entry"]).length === 1, "rule 11: no list fails");
+  assert(uncachedPersonCrypto("let c = native_person_crypto()").length === 1, "rule 12: an uncached person crypto found");
+  assert(uncachedPersonCrypto("pub fn native_person_crypto() -> lock::Crypto {").length === 0, "rule 12: its definition passes");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Some(v))").length === 0, "rule 12: a cached one passes");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto()").length === 1, "rule 12: an uncached vault one found");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=None)").length === 1, "rule 12: cache=None rejected");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Option::None)").length === 1, "rule 12: cache=Option::None rejected");
+  assert(uncachedPersonCrypto("// native_person_crypto()\nlet s = \"views_person_crypto()\"").length === 0, "rule 12: comments and strings pass");
+  assert(checkPersonCrypto(["packages/parity_cli/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("parity") ? "native_person_crypto()" : "f(self.verified_person_crypto())").length === 0, "rule 12: the test driver and the cache pass");
+  assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 0, "rule 12: a home's definition passes");
+  assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}\npub fn other() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 1, "rule 12: another function in the home file calling person_lock_crypto() fails");
+  assert(checkPersonCrypto(["packages/vault/src/sig.pion"], () => "pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {\n  lock::Crypto::{}\n}").length === 0, "rule 12: person_lock_crypto definition in vault passes");
+  assert(checkPersonCrypto(["packages/vault/src/other.pion"], () => "pub fn bad() -> lock::Crypto {\n  person_lock_crypto()\n}").length === 1, "rule 12: vault package is not exempt from calling person_lock_crypto()");
+  assert(checkPersonCrypto(["packages/views/src/lock_view.pion"], () => "keep(x, views_person_crypto())").length === 1, "rule 12: a view calling it fails");
+  // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
+  {
+    const src = {
+      "packages/sync/src/a.pion": 'fn f() {\n  db.run("INSERT OR REPLACE INTO station_fit(address) VALUES (?)")\n}\n',
+      "packages/sync/src/b.pion": 'fn g() {\n  // sql_station_overview_upsert()\n  store::upsert_station_doc(db, st, "usage", "{}")\n  store::upsert_station_doc(db, st, "memory\\nfoo", "{}")\n}\n',
+      "packages/sync/src/c.pion": "fn h(kindVar : String) {\n  store::upsert_station_doc(db, st, kindVar, \"{}\")\n}\n",
+      "packages/sync/src/d.pion": "fn k() {\n  db.run_soon(store::sql_station_doc_put(), [])\n}\n",
+      "packages/store/src/x.pion": "fn m(kindVar : String) {\n  upsert_station_doc(db, st, kindVar, \"{}\")\n}\n",
+      "packages/sync/src/e.pion": "fn q(kindVar : String) {\n  store::upsert_station_doc_in_burst(b, st, kindVar, \"{}\")\n}\n",
+    };
+    const r = (rel) => src[rel];
+    assert(checkStationRowWriters(["packages/sync/src/a.pion", "packages/sync/src/b.pion"], r, { "packages/sync/src/a.pion": 1 }).length === 0, "rule 13: a listed write passes, comments and explicit non-overview kinds do not count");
+    assert(checkStationRowWriters(["packages/sync/src/a.pion"], r, {}).length === 1, "rule 13: a write not listed fails");
+    assert(checkStationRowWriters(["packages/sync/src/a.pion", "packages/sync/src/b.pion"], r, { "packages/sync/src/a.pion": 1, "packages/sync/src/b.pion": 1 }).length === 1, "rule 13: an entry no longer true fails");
+    assert(checkStationRowWriters(["packages/sync/src/c.pion"], r, {}).length === 1, "rule 13: upsert_station_doc with variable kindVar fails unless listed");
+    assert(checkStationRowWriters(["packages/sync/src/d.pion"], r, {}).length === 1, "rule 13: run_soon(store::sql_station_doc_put(), ...) fails unless listed");
+    assert(checkStationRowWriters(["packages/store/src/x.pion"], r, {}).length === 1, "rule 13: store upsert_station_doc with variable kindVar fails unless listed");
+    assert(checkStationRowWriters(["packages/sync/src/e.pion"], r, {}).length === 1, "rule 13: upsert_station_doc_in_burst with variable kindVar fails unless listed");
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -1266,18 +1557,18 @@ if (process.argv.includes("--self-test")) {
   }));
   const coreTs = (rel) => path.resolve(root, "..", "..", "client", "core-ts", "src", rel);
   const readTs = (rel) => (fs.existsSync(coreTs(rel)) ? fs.readFileSync(coreTs(rel), "utf8") : null);
-  // (rule 7 reads the TypeScript core's calls whole: a file of them not here would leave names unclassed, so it stops)
-  const needTs = (rel) => {
+  // (rules 7 and 11 read TypeScript core sources: a file not here would leave names unclassed or tables unchecked, so stop)
+  const needTs = (rel, rule = 7) => {
     const text = readTs(rel);
     if (text === null) {
-      console.error(`check-structure: rule 7 reads client/core-ts/src/${rel} and it is not here (check it out)`);
+      console.error(`check-structure: rule ${rule} reads client/core-ts/src/${rel} and it is not here (check it out)`);
       process.exit(1);
     }
     return text;
   };
   const pionNames = pionCallNames(pionFunctions(files, read));
   const names = operationNames(needTs("ops.ts"), pionNames, tsCallNames(needTs("core/calls.ts"), (imp) => needTs(path.join("core", imp))));
-  const classes = JSON.parse(read("write-classes.json"));
+  const classes = JSON.parse(needTs("write-classes.json"));
   const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
   const errors = [
     ...writes,
@@ -1285,13 +1576,16 @@ if (process.argv.includes("--self-test")) {
     ...Object.keys(NAME_READ_OTHERWISE).filter((f) => !pionNames.reached.has(f)).map((f) => `check-structure.mjs: NAME_READ_OTHERWISE's \`${f}\` is handed no call's name: take it out`),
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
+    ...checkPersonCrypto(files, read),
     ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
+    ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), tsLogTablesOf(needTs("db/schema.ts", 11))),
+    ...checkStationRowWriters(files, read),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache`);
 }

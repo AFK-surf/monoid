@@ -4,8 +4,8 @@ import "sfbase"
 import "signals"
 import "ui"
 
-// The profiles' sidebar cold-opened in the Comma look (`MBUI_LOOK=comma`): carded rows, thin meters whose figures end
-// on one of two edges card under card (each row's windows split evenly), and the look put back whatever fails.
+// The profiles' sidebar cold-opened in the Comma look (`MBUI_LOOK=comma`): carded one-line rows, each with a bar of its
+// tightest window whose figure ends on one edge card under card, and the look put back whatever fails.
 
 ///|
 test "comma profiles: the sidebar's accounts are hairline cards and their meters' figures line up card under card" {
@@ -28,16 +28,16 @@ test "comma profiles: the sidebar's accounts are hairline cards and their meters
     fails.push("commaLook on as it opens")
   }
   let words = collections::arr_map(t.words(), fn(x) { x.0 }).join("|")
-  if !words.contains("62%") {
+  if !words.contains("19%") {
     fails.push("a meter's figure shown")
   }
   let held = t.boxes_held()
-  // (the sidebar's cards: a hairline each, as wide as the list)
-  let cards = collections::arr_filter(held, fn(b) { b.border_w == 1.0 && b.x < 200.0 && b.w > 200.0 && b.w < 400.0 && b.h > 40.0 })
+  // (the sidebar's cards: a hairline each, as wide as the list, one line high)
+  let cards = collections::arr_filter(held, fn(b) { b.border_w == 1.0 && b.x < 200.0 && b.w > 200.0 && b.w < 400.0 && b.h > 28.0 })
   if cards.length() < 3 {
     fails.push("\{cards.length()} carded rows")
   }
-  // (each figure's own box ends on the first column's edge or the row's: two edges in all)
+  // (each figure's own box ends on its bar's end: one edge, two at most)
   // (the sidebar's: what is left of the first card's right edge, the pane's own figures past it)
   let sidebar_end = if cards.length() > 0 { cards[0].x + cards[0].w } else { 0.0 }
   let ends : Array[Double] = []

@@ -27,7 +27,7 @@ fn proj_t(key : String, args? : Array[(String, String)]) -> String {
 /// Whether a chat's classification can be edited: gated strictly on the host station's `cv.projects_writable`
 /// (online + advertises `projects` + non-viewer), `!src.read_only`, and an existing thread.
 pub fn chat_project_can_edit(src : sfbase::Source, cv : sfbase::ChatView) -> Bool {
-  cv.projects_writable && !src.read_only && !cv.offline && cv.thread is Some(_)
+  cv.projects_writable && !src.read_only && !cv.offline && cv.moving is None && cv.thread is Some(_)
 }
 
 ///|
@@ -175,7 +175,7 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
     }
     let can_edit = fn() {
       match view() {
-        Some(cv) => chat_project_can_edit(src, cv)
+        Some(cv) => chat_project_can_edit(src, cv) && !sfbase::chat_move_asked(r.station, r.session)
         Option::None => false
       }
     }
@@ -270,7 +270,7 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
 /// Open the Linear-style single-responsibility project picker (`@sf.panel_nodes`, ~256px on wide, bottom sheet on small).
 /// Releases its `ProjectListChain` leases automatically on close or park via `chain.bind`.
 pub fn open_chat_project_picker(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], from~ : sf::Anchor) -> Unit {
-  open_project_picker_of(src, r, class_of_view(src, view), from=from)
+  open_project_picker_of(src, r, class_of_view(src, r, view), from=from)
 }
 
 ///|
@@ -285,12 +285,12 @@ pub struct ChatClassOf {
 
 ///|
 /// A chat's page's view, as the pickers read it.
-fn class_of_view(src : sfbase::Source, view : () -> Option[sfbase::ChatView]) -> ChatClassOf {
+fn class_of_view(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView]) -> ChatClassOf {
   ChatClassOf::{
     project: fn() { collections::opt_bind(view(), fn(cv) { cv.project }) },
     tags: fn() { collections::opt_map(view(), fn(cv) { cv.tags }).unwrap_or([]) },
     thread: fn() { collections::opt_bind(view(), fn(cv) { cv.thread }) },
-    can_edit: fn() { collections::opt_map(view(), fn(cv) { chat_project_can_edit(src, cv) }).unwrap_or(false) },
+    can_edit: fn() { !sfbase::chat_move_asked(r.station, r.session) && collections::opt_map(view(), fn(cv) { chat_project_can_edit(src, cv) }).unwrap_or(false) },
   }
 }
 
@@ -305,7 +305,7 @@ fn class_of_row(src : sfbase::Source, item : sfbase::ChatItem) -> ChatClassOf {
     thread: fn() { now().thread },
     can_edit: fn() {
       let it = now()
-      !src.read_only && it.offline is None && it.thread is Some(_) && sfbase::workspace_projects_writable(src, settings::workspace_of(it.station))
+      !src.read_only && !row_moving(it) && it.offline is None && it.thread is Some(_) && sfbase::workspace_projects_writable(src, settings::workspace_of(it.station))
     },
   }
 }
@@ -334,7 +334,9 @@ fn open_project_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatCl
           }
           Ok(valid) => {
             close()
+            let acted = sfbase::acted_here_row("project", r, fn(x) { x.project.unwrap_or("") == valid })
             sfbase::chat_classify(src, r.station, th, project=Some(Some(valid)), on_done=fn(res) {
+              sfbase::acted_here_done(acted, res.ok)
               if !res.ok {
                 sfbase::toast_later(res.error)
               }
@@ -343,7 +345,9 @@ fn open_project_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatCl
         }
       } else {
         close()
+        let acted = sfbase::acted_here_row("project", r, fn(x) { x.project.unwrap_or("") == "" })
         sfbase::chat_classify(src, r.station, th, project=Some(Some("")), on_done=fn(res) {
+          sfbase::acted_here_done(acted, res.ok)
           if !res.ok {
             sfbase::toast_later(res.error)
           }
@@ -380,7 +384,7 @@ fn open_project_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatCl
           }
           let has_below = fn() { !snap().items.is_empty() || has_create() }
           list_col.show(has_below, at_once=true, fn(d) { proj_rule_node(d) }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          list_col.each(fn() { snap().items }, fn(it) { it.name }, fn(row_slot, it_sig) {
+          list_col.each(fn() { snap().items }, fn(it) { it.name }, at_once=true, fn(row_slot, it_sig) {
             let pname = fn() { it_sig.get().name }
             proj_picker_item_row(row_slot, pname, fn() { cur_project() == Some(pname()) }, fn() { apply_project(signals::untracked(pname)) })
           }, loc="src/sfpages/chat_project_node.pion@stillfail")
@@ -456,7 +460,7 @@ fn proj_picker_action_row(parent : view::View, icon : String, label : () -> Stri
 /// Open the lightweight tag combobox (`@sf.panel_nodes`, ~256px on wide, bottom sheet on small).
 /// Releases its `TagListChain` leases automatically on close or park via `chain.bind`.
 pub fn open_chat_tag_picker(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], from~ : sf::Anchor) -> Unit {
-  open_tag_picker_of(src, r, class_of_view(src, view), from=from)
+  open_tag_picker_of(src, r, class_of_view(src, r, view), from=from)
 }
 
 ///|
@@ -493,7 +497,7 @@ fn open_tag_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassO
         }
         Ok(tag) => {
           err.set("")
-          sfbase::chat_toggle_tag(src, r.station, th, signals::untracked(cur_tags), tag, on_done=fn(res) {
+          sfbase::chat_toggle_tag(src, r.station, th, signals::untracked(cur_tags), tag, chat=r, on_done=fn(res) {
             if !res.ok {
               err.set(res.error)
               sfbase::toast_later(res.error)
@@ -545,7 +549,7 @@ fn open_tag_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassO
         }
         list_host.box(fn(list_col) {
           sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          list_col.each(merged_tags, fn(t) { t }, fn(row_slot, tag_sig) {
+          list_col.each(merged_tags, fn(t) { t }, at_once=true, fn(row_slot, tag_sig) {
             let tname = fn() { tag_sig.get() }
             proj_picker_item_row(row_slot, fn() { "#" + tname() }, fn() { cur_tags().contains(tname()) }, fn() { toggle_tag(signals::untracked(tname)) })
           }, loc="src/sfpages/chat_project_node.pion@stillfail")
@@ -608,7 +612,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
     }
     let can_edit = fn() {
       match view() {
-        Some(cv) => chat_project_can_edit(src, cv)
+        Some(cv) => chat_project_can_edit(src, cv) && !sfbase::chat_move_asked(r.station, r.session)
         Option::None => false
       }
     }
@@ -621,7 +625,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
     let remove_tag = fn(target : String) {
       guard signals::untracked(can_edit) else { return }
       let th = match (match signals::untracked(view) { Option::Some(pos) => match pos.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
-      sfbase::chat_remove_tag(src, r.station, th, signals::untracked(tags_now), target, on_done=fn(res) {
+      sfbase::chat_remove_tag(src, r.station, th, signals::untracked(tags_now), target, chat=r, on_done=fn(res) {
         if !res.ok {
           sfbase::toast_later(res.error)
         }
@@ -980,7 +984,7 @@ pub fn agent_proposal_node(b : view::View, src : sfbase::Source, here : MessageN
               sfbase::proposal_is_pending(here.station, thread_now(), open_m().seq)
             }
             let can_edit = fn() {
-              chat_project_can_edit(src, (here.view)())
+              !here_moving(here) && chat_project_can_edit(src, (here.view)())
             }
             sf::button_node(foot, fn() { proj_t("web-main.projects.proposal_create") }, fn() {
               guard signals::untracked(can_edit) else { return }

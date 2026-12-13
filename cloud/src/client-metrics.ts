@@ -121,7 +121,7 @@ const PLATFORMS = new Map([
   ["browser", "web"], ["win32", "windows"], ["windows", "windows"], ["darwin", "macos"], ["macos", "macos"],
   ["ios", "ios"], ["android", "android"], ["linux", "linux"],
 ]);
-const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed"]);
+const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed", "core_pion_fallback"]);
 const KINDS = new Set([
   "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.interaction", "ui.hang_summary", "bar.switch", "chat.send.e2e",
   "client.error", "mesh.connect", "mesh.route", "mesh.race", "mesh.speed",
@@ -134,7 +134,7 @@ function networkOf(cf: unknown): string {
   return /^[A-Z]{2}$/.test(country) && org ? Array.from(`${country} · ${org}`).slice(0, 64).join("") : "unknown";
 }
 
-function isErrorStatus(span: RecordValue): boolean {
+export function isErrorStatus(span: RecordValue): boolean {
   const code = object(span.status)?.code;
   return code === 2 || code === "2" || code === "STATUS_CODE_ERROR";
 }
@@ -329,8 +329,9 @@ export function extractClientMetrics(
           case "station.connect":
           case "station.reconnect": {
             count(span.name === "station.connect" ? "station_samples" : "station_reconnects");
+            if (get("cancelled") === true) break;
             if (isErrorStatus(span)) {
-              if (get("cancelled") !== true) count("station_open_failures");
+              count("station_open_failures");
             } else {
               count("station_open_ok");
               const ms = duration(span);

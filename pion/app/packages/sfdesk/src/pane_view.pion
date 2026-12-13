@@ -218,11 +218,24 @@ fn pane_top() -> Double {
 }
 
 ///|
-/// How far up from the window's foot the frame off the tape stops (the system's bottom bar / taskbar / soft keyboard):
-/// the page's stack, the sidebar's drag edge, and the full-height sidebar's inner content each clear it, while the
-/// window and sidebar grounds extend edge to edge behind it (the pane's room's `foot`).
+/// How far up from the window's foot the frame off the tape stops (the system's bottom bar / taskbar, as much of it as
+/// the soft keyboard leaves under the window: sf::bars_foot): the page's stack, the sidebar's drag edge, and the
+/// full-height sidebar's inner content each clear it, while the window and sidebar grounds extend edge to edge behind
+/// it (the pane's room's `foot`).
 fn pane_foot() -> Double {
-  if sf::native_side() { cards_foot } else { ui::system_bars().bottom }
+  if sf::native_side() { cards_foot } else { sf::bars_foot() }
+}
+
+///|
+/// Effective sidebar width for the active place: `attention` uses at least `attention_side_w` (340pt)
+/// on non-tape desktop viewports without mutating `wide.side_w` for other places.
+fn place_side_w(src : sfbase::Source, ww : Double) -> Double {
+  let saved = wide.side_w.get()
+  if sfbase::inbox_on(src) && lit_place() == "attention" && !wide.tape.get() {
+    sf::dmin(sf::dmax(saved, attention_side_w), sf::dmax(side_min, ww - rail_left() - page_beside_least))
+  } else {
+    saved
+  }
 }
 
 ///|
@@ -230,13 +243,14 @@ fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> Pa
   let gated = lit_place() != "settings" && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
   let bare = place_bare_now(lit_place())
   let own = !gated && !bare
+  let eff_w = place_side_w(src, ww)
   let crowded = own &&
   (sf::native_input() is .Finger) &&
-  ww - rail_left() - side_on_fold().unwrap_or(wide.side_w.get()) < page_beside_least
+  ww - rail_left() - side_on_fold().unwrap_or(eff_w) < page_beside_least
   let folded = (side_folds() && !wide.tape.get()) || crowded
   let on_fold = if folded { None } else { side_on_fold() }
   let bar = (own && folded) || bare
-  let s = if gated { 0.0 } else { on_fold.unwrap_or(wide.side_w.get()) }
+  let s = if gated { 0.0 } else { on_fold.unwrap_or(eff_w) }
   let foot = pane_foot()
   PaneRoom::{
     gated: gated,
@@ -627,7 +641,13 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
         let r = pane_room(src, w, v.window_w())
-        let group = if sf::native_on() { "tabs" } else { side_group(src, w.id) }
+        let group = if sf::native_on() {
+          "tabs"
+        } else if sfbase::inbox_on(src) && lit_place() == "attention" {
+          "attention"
+        } else {
+          side_group(src, w.id)
+        }
         let cause : FoldIs = FoldIs::{
           folded: side_folds(),
           peeking: wide.peeking.get(),
@@ -683,7 +703,7 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   v.box(fn(row) {
     fold_goes.parts.clear()
     fold_goes.parts.push(row)
-    row.row(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
+    row.row(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
     // the rail and the sidebar's column: what the block takes of the row, open or folded, where its move has got
     row.box(fn(col) {
       fold_goes.parts.push(col)
@@ -708,6 +728,9 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       let pane_clips = fn() { pane_fold_locked(fold_drawn_at(pane)) }
       pane
       .grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail")
       .ground(.By(fn() { if pane_clips() { sf::theme().p.bg } else { 0L } }), loc="src/sfdesk/pane_view.pion@stillfail")
       .clips(.By(pane_clips), loc="src/sfdesk/pane_view.pion@stillfail")
       .bounds_input(.By(pane_clips), loc="src/sfdesk/pane_view.pion@stillfail")

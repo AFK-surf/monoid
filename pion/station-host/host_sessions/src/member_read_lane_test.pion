@@ -6,6 +6,7 @@ import "station_store"
 import "station_sys"
 import "base_codec"
 import "host_shim"
+import "host_native"
 
 // The members' read lane in tests: a lane with no threads of its own, its queues taken by the test (`capture_lane`),
 // and the lane's own cases.
@@ -295,4 +296,108 @@ test "read lane: once its stop word is said a lane's connections start nothing, 
   set_active_read_index_builder(None)
   conn.close()
   seeded.close()
+}
+
+test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step bring_on never fails with BRING_OVER 503" {
+  // 1) Verify the exact budget MemberReadLane::run passes to SharedOf/SessionsOf allows >BRING_STEPS and completes
+  //    multi-step bring_on without hitting BRING_OVER (whereas a 200ms / 32-step lane budget would reject).
+  let b = lane_events_bring_budget()
+  if !b.waits || b.steps <= BRING_STEPS {
+    panic("lane_events_bring_budget must be unbounded whole() budget")
+  }
+  for _ in 0..<(BRING_STEPS + 5) {
+    if !b.take() {
+      panic("lane_events_bring_budget exhausted before BRING_STEPS + 5")
+    }
+  }
+  debug_assert(host_native::acquire_shell(scratch("mrl-events-whole-shell")), "acquire_shell")
+  let dir = scratch("mrl-events-whole")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  debug_assert(db.exec("DROP TABLE IF EXISTS session_list_rows; DROP TABLE IF EXISTS session_list_replaced; DROP TABLE IF EXISTS session_list_meta;").is_ok(), "drop session list")
+  let seeded = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<600 {
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat','thread','claude','p','/w',?1,1,?2,'w1')", [base_codec::json_str("s" + i.to_string()), base_codec::json_int(i + 1)])?
+    }
+    Ok(())
+  })
+  debug_assert(seeded.is_ok(), "seed 600 sessions")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  let missing = "session list index is still being prepared"
+  let res = bring_on(ReadConn::of(db), missing, host_runtime::CancelToken::new(), Some(lane_events_bring_budget()))
+  if res != Ok(true) || !mrl_list_complete(db) {
+    panic("lane_events_bring_budget must complete multi-step bring_on without BRING_OVER")
+  }
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
+
+  // 2) Execute SharedOfJob and SessionsOfJob with lane_events_bring_budget() and confirm both succeed (no 503 / fail_shared).
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let shared_reply : Channel[SharedOfDone] = Channel::new(1)
+  let sjob = SharedOfJob::{
+    data: dir,
+    db_path: dir + "/stillfail.db",
+    names: [].to_imm(),
+    sessions: ["s0"].to_imm(),
+    threads: [].to_imm(),
+    whole: false,
+    seq: 1L,
+    is_baseline: false,
+    box: box,
+    reply: shared_reply,
+    cancel: host_runtime::CancelToken::new(),
+  }
+  sjob.execute(ReadConn::of(db), 1000L, bring=Some(lane_events_bring_budget()))
+  match shared_reply.try_recv() {
+    Ok(Some(done)) if done.ok && done.seq == 1L => ()
+    Ok(Some(done)) => panic("SharedOfJob failed: ok=" + done.ok.to_string() + " body=" + done.body)
+    _ => panic("SharedOfJob with lane_events_bring_budget did not deliver reply")
+  }
+
+  let sessions_reply : Channel[SessionsOfDone] = Channel::new(1)
+  let kjob = SessionsOfJob::{
+    data: dir,
+    db_path: dir + "/stillfail.db",
+    names: [].to_imm(),
+    keys: ["s0"].to_imm(),
+    seq: 2L,
+    box: box,
+    reply: sessions_reply,
+    cancel: host_runtime::CancelToken::new(),
+  }
+  kjob.execute(ReadConn::of(db), 1000L, bring=Some(lane_events_bring_budget()))
+  match sessions_reply.try_recv() {
+    Ok(Some(done)) if done.ok && done.seq == 2L && done.told.contains("\"s0\"") => ()
+    Ok(Some(done)) => {
+      host_native::release_shell()
+      db.close()
+      panic("SessionsOfJob reply failed: ok=" + done.ok.to_string() + " seq=" + done.seq.to_string() + " told=" + done.told)
+    }
+    _ => {
+      host_native::release_shell()
+      db.close()
+      panic("SessionsOfJob with lane_events_bring_budget did not deliver reply")
+    }
+  }
+  let mut saw_session = false
+  let mut last_told = ""
+  while true {
+    match box.try_recv() {
+      Ok(Some(Request::SessionsOfRead(done))) => {
+        last_told = done.told
+        if done.ok && done.seq == 2L && done.told.contains("\"s0\"") {
+          saw_session = true
+        }
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  if !saw_session {
+    host_native::release_shell()
+    db.close()
+    panic("SessionsOfJob with lane_events_bring_budget must deliver summary for s0; got=" + last_told)
+  }
+  host_native::release_shell()
+  db.close()
 }

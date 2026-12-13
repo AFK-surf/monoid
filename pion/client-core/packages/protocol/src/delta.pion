@@ -35,6 +35,9 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     }
     return Some(spec_fields([("days", day_spec), ("groups", group_spec)]))
   }
+  if topic_name == "profileModels" {
+    return Some(spec_fields([("items", spec_items("id"))]))
+  }
   if topic_name == "projects" || topic_name == "tags" {
     return Some(spec_fields([("items", spec_items("name"))]))
   }
@@ -1226,4 +1229,9 @@ pub fn apply_keyed(value : base_codec::Json, ops : Array[base_codec::Json]) -> b
 /// As store.ts flushes a keyed subscription, topics with no keyed fields use the ordinary size test.
 pub fn change_is_heavier(ops : Array[base_codec::Json], value : base_codec::Json, spec : Option[KeyedSpec]) -> Bool {
   if spec.is_some() { heavier(ops, value) } else { larger_than(ops, value) }
+}
+
+/// Allow room for frame metadata inside the catalog's 4 KB delta limit.
+pub fn profile_models_delta_too_large(topic : String, ops : Array[base_codec::Json]) -> Bool {
+  topic == "profileModels" && base_codec::json_stringify(base_codec::json_arr(ops)).length() > 3840
 }

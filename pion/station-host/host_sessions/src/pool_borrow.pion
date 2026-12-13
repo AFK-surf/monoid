@@ -38,6 +38,7 @@ fn any_candidate_serves_model(candidates : Array[station_drivers::Profile], mode
 /// Exact equivalent of Node `pool.ts:195-196` `fitsModel`:
 /// `!refusesModel(p, model) && (serves(p, model) || !candidates.some(c => serves(c, model)))`.
 fn fits_model(candidates : Array[station_drivers::Profile], p : station_drivers::Profile, runtime : String, model : Option[String]) -> Bool {
+  if p.allowed_models is Some(_) { return station_drivers::profile_serves_model(p, model) }
   if profile_refuses_model(p, runtime, model) { return false }
   if station_drivers::profile_serves_model(p, model) { return true }
   !any_candidate_serves_model(candidates, model)

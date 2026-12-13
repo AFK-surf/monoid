@@ -24,7 +24,8 @@ pub fn is_lock_call_here(name : String) -> Bool {
   name == "lock.handOver" || name == "lock.adoptNewRoot" || name == "lock.confirmSigner" || name == "lock.restartOwn" || name == "lock.forgetOwn" ||
   name == "lock.switchToMonoid" || name == "lock.removeDevice" ||
   name == "lock.pair" || name == "lock.pairCode" || name == "lock.readyNewcomer" ||
-  name == "lock.pairCancel" || name == "lockPrompt.deny" || name == "lockPrompt.hide" || name == "lockPrompt.state"
+  name == "lock.pairCancel" || name == "lockPrompt.deny" || name == "lockPrompt.hide" || name == "lockPrompt.state" ||
+  name == "lockPrompt.approvePending" || name == "lockPrompt.dismissPending"
 }
 
 /// From when (unix seconds) a workspace's chain is handed over by itself (`client/core-ts/src/lock-handover.ts`
