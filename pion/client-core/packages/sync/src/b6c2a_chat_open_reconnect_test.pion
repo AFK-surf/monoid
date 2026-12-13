@@ -58,7 +58,7 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       Some(base_codec::Json::Arr(xs)) => xs
       _ => []
     }
-    if stmt == sql_thread_upsert() {
+    if sql_is_thread_put(stmt) {
       let st = p_str(p, 0)
       let th = p_int(p, 1)
       trows.set(st + ":" + th.to_string(), B6c2aThreadRow::{

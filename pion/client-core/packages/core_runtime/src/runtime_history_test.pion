@@ -227,7 +227,7 @@ fn rh_db(h : Harness) -> RhDb {
     if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n" {
       return Some(ints(held(st, sql::col_int(p, 1))))
     }
-    if stmt == "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)" {
+    if stmt == sync::sql_entry_put() {
       let key = st + "\n" + sql::col_int(p, 1).to_string()
       let ns = d.entries.get(key).unwrap_or([])
       let n = sql::col_int(p, 2)
@@ -711,7 +711,7 @@ test "runtime: a delayed archive thread resolves its existing notification subsc
     if stmt == "SELECT summary FROM session WHERE station = ? AND key = ?" && param_text(p, 1) == "retired" {
       return Some([base_codec::json_arr([base_codec::json_str("{\"key\":\"retired\",\"runtime\":\"claude\",\"archivedAt\":42}")])])
     }
-    if stmt == sync::sql_thread_upsert() && sql::col_int(p, 1) == 29 {
+    if sync::sql_is_thread_put(stmt) && sql::col_int(p, 1) == 29 {
       saved[0] = p[10]
       return Some([])
     }
@@ -755,7 +755,7 @@ test "runtime: an open chat keeps its messages across its station's archive and 
     if stmt == "SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?" && sql::col_int(p, 1) == 11 {
       return Some([base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(entry)])])
     }
-    if stmt == sync::sql_thread_upsert() && sql::col_int(p, 1) == 11 {
+    if sync::sql_is_thread_put(stmt) && sql::col_int(p, 1) == 11 {
       saved[0] = p[10]
       return Some([])
     }
