@@ -130,9 +130,10 @@ pub fn account_row_seed(stations : Array[ProfilesStation], list : Array[(Profile
   base_codec::json_obj(fs)
 }
 
-/// Account `key`'s row (`ProfileRow`) of its seed, its representative `s`/`p` (the row its station's copy shows) and,
-/// where the seed says one, its troubled member's row `q`; stations named by `name`.
-pub fn account_row_of_seed(key : String, seed : base_codec::Json, s : ProfilesStation, p : base_codec::Json, q : Option[base_codec::Json], name : (String) -> String, lang : String, origin : String) -> base_codec::Json {
+/// Account `key`'s row (`ProfileRow`) of its seed, its representative's station (its address, `station`) and row `p`
+/// (the row its station's copy shows) and, where the seed says one, its troubled member's row `q`; stations named by
+/// `name`.
+pub fn account_row_of_seed(key : String, seed : base_codec::Json, station : String, p : base_codec::Json, q : Option[base_codec::Json], name : (String) -> String, lang : String, origin : String) -> base_codec::Json {
   let cx = WpCtx::new([], lang, origin)
   let sep = i18n::tr(lang, "core-views.list_separator")
   let names_of = fn(k : String) -> Array[String] {
@@ -181,7 +182,7 @@ pub fn account_row_of_seed(key : String, seed : base_codec::Json, s : ProfilesSt
     ("key", base_codec::json_str(key)),
     ("group", base_codec::json_str(kind)),
     ("groupTitle", base_codec::json_str(profile_group_title(kind, lang))),
-    ("station", base_codec::json_str(s.station)),
+    ("station", base_codec::json_str(station)),
     ("profile", p),
     ("title", base_codec::json_str(title)),
   ]

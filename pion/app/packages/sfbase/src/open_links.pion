@@ -177,7 +177,7 @@ fn notice_wait_for(t : LinkTarget, at : Option[Double], claimed : Option[Bool]) 
 ///|
 /// Opens one of still.fail's links (AppState.openLink): what the core says it opens (`link.parse`), else `or_else`.
 /// `outside`: a link from outside the app; `notice`: one a notification opened; `at`: the message it is about.
-pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Double], notice? : Bool, or_else? : () -> Unit) -> Unit {
+pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Double], notice? : Bool, or_else? : () -> Unit, from_chat~ : Bool = false) -> Unit {
   let outside = match outside { Some(v) => v, None => false }
   let at = match at { Some(v) => v, None => Option::None }
   let notice = match notice { Some(v) => v, None => false }
@@ -186,7 +186,8 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
   // Only the synchronous outside-notice callback can take responsibility for showing a window.
   let claimed = notice && outside && notice_windows_here() && hostapi::notice_claim()
   let parse = fn() {
-    (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
+    let params = codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))]))
+    let parsed = fn(r : Result[codec::Json, codec::Json]) {
       match r {
         Ok(t) if (match t { .Object(_) => true, _ => false }) => {
           if !open_target(src, link_target(t), outside, at, notice=notice, claimed=claimed) { or_else() }
@@ -198,7 +199,8 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
           or_else()
         }
       }
-    })
+    }
+    if from_chat { display_call(src, "link.parse", params, parsed) } else { (src.call)("link.parse", params, parsed) }
   }
   // Bind the reply to the first shell's lifetime without showing it.
   if claimed { in_shell(0, parse) } else { parse() }
@@ -294,10 +296,9 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   if claimed { first_window_back() }
   match t.opens {
     // `?history=…` alone, as a chat's notes link to it: in the chat it is in
-    // `?history=…` alone, as a chat's notes link to it: in the chat it is in
     "history" =>
-    match app.nav.top() {
-      .Chat(top) if t.history != "" => push_history(top, t.history, t.entry)
+    match (if chat_display() { window_here_page(display_in.v) } else { Some(app.nav.top()) }) {
+      Some(.Chat(top)) if t.history != "" => push_history(top, t.history, t.entry)
       _ => return false
     }
     // an invitation's link: what it leads to, in a sheet, before it is accepted
@@ -715,7 +716,7 @@ pub fn open_link(href : String) -> Unit {
   let tap = web_tap_now()
   let elsewhere = fn() { open_web_link(href, tap) }
   match link_src.v {
-    Some(src) => open_link_in(src, href, or_else=elsewhere)
+    Some(src) => open_link_in(src, href, or_else=elsewhere, from_chat=chat_display())
     Option::None => elsewhere()
   }
 }
@@ -728,10 +729,10 @@ pub fn open_link_in_app(href : String) -> Unit {
     toast_later(sf::t("web-pages.webPage.refused"))
     return
   }
-  let tap = web_tap_now()
+  let tap = web_tap_now(in_app=true)
   let elsewhere = fn() { open_web_link(href, tap, in_app=true) }
   match link_src.v {
-    Some(src) => open_link_in(src, href, or_else=elsewhere)
+    Some(src) => open_link_in(src, href, or_else=elsewhere, from_chat=chat_display())
     Option::None => elsewhere()
   }
 }

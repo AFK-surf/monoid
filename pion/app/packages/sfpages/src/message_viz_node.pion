@@ -87,14 +87,16 @@ fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer
       sf::style_node(ways, fn() { viz_node_ways() }, loc="src/sfpages/message_viz_node.pion@stillfail")
       sf::icon_button_node(ways, "expand", fn() { sfbase::viz_tr("android-misc.viz.fullscreen") }, fn() { sfbase::viz_open_full(a.name, station, key, a.path, session, origin=origin) }, tips=tips, size=viz_way_px, icon_size=14.0, loc="src/sfpages/message_viz_node.pion@stillfail")
       |> ignore
-      sf::icon_button_node(ways, "panel-open", fn() { sfbase::viz_tr("android-misc.viz.openAside") }, fn() {
-        if sfbase::is_mbui_viz(a.name) {
-          sfbase::open_preview(station, key, a, steps=sfbase::Stepping::InChat(Option::None, session), beside=true, at=origin)
-        } else {
-          sfbase::viz_open_side(station, key, a.path, a.name, origin, false)
-        }
-      }, tips=tips, size=viz_way_px, icon_size=14.0, loc="src/sfpages/message_viz_node.pion@stillfail")
-      |> ignore
+      if !sfbase::chat_display() {
+        sf::icon_button_node(ways, "panel-open", fn() { sfbase::viz_tr("android-misc.viz.openAside") }, fn() {
+          if sfbase::is_mbui_viz(a.name) {
+            sfbase::open_preview(station, key, a, steps=sfbase::Stepping::InChat(Option::None, session), beside=true, at=origin)
+          } else {
+            sfbase::viz_open_side(station, key, a.path, a.name, origin, false)
+          }
+        }, tips=tips, size=viz_way_px, icon_size=14.0, loc="src/sfpages/message_viz_node.pion@stillfail")
+        |> ignore
+      }
     }, loc="src/sfpages/message_viz_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/message_viz_node.pion@stillfail")

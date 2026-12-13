@@ -906,6 +906,7 @@ pub fn ActorsGen::mirror(self : ActorsGen, a : Actor) -> Unit {
     ("queued", sessions_core::jint(a.queued)),
     ("seen", sessions_core::jint(a.seen)),
     ("turn", turn_json),
+    ("stale", sessions_core::jbool(a.stale)),
     ("warm", sessions_core::jbool(a.warm)),
     ("deferredEnd", sessions_core::jbool(is_some(a.deferred_end))),
     ("codexUpdate", sessions_core::jbool(is_some(a.codex_update))),

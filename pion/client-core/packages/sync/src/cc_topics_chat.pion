@@ -250,6 +250,7 @@ pub fn ClientCore::answer_chats_topic(
       (decorated, unknown)
     }),
     out_unknown_runtimes=unknown,
+    fails_gone_by_station=self.current_fails_gone_by_station(ws_scope, briefs),
   ) {
     sql::SqlResult::Ok(j) => {
       let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
@@ -1257,11 +1258,11 @@ fn ClientCore::chat_whole_row_shown(
   let made = match raw {
     Some(r) => {
       let said_unread = Some(if present::cj_bool(r, "unread") == Some(true) { 1 } else { 0 })
-      views::project_chat_row_of_record(self.db, final_st, sess, present::cj_string(r, "id").unwrap_or(sess), said_unread, r, briefs, marks, self.rt.now(), self.lang, true, archive_hint=Some(self.current_archive_hint()))
+      views::project_chat_row_of_record(self.db, final_st, sess, present::cj_string(r, "id").unwrap_or(sess), said_unread, r, briefs, marks, self.rt.now(), self.lang, true, archive_hint=Some(self.current_archive_hint()), fails_gone=self.current_fails_gone_for_station(final_st))
     }
     None => views::project_chat_row_with_source(
       self.db, st, sess, briefs, marks, self.rt.now(), self.lang,
-      Some(fn(s : String) -> Bool { self.can_read_station(s) }), true, resolved~, archive_hint=Some(self.current_archive_hint()),
+      Some(fn(s : String) -> Bool { self.can_read_station(s) }), true, resolved~, archive_hint=Some(self.current_archive_hint()), fails_gone=Some(fn(s : String) -> Array[String] { self.current_fails_gone_for_station(s) }),
     )
   }
   match made {
@@ -1392,6 +1393,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
     self.rt.now(),
     lang=self.lang,
     allow_station=allow_pred,
+    fails_gone=Some(fn(s : String) -> Array[String] { self.current_fails_gone_for_station(s) }),
   ) {
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     sql::SqlResult::Ok(base_codec::Json::Null) => {
@@ -1408,6 +1410,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
                 self.viewer_marks,
                 self.rt.now(),
                 lang=self.lang,
+                fails_gone=self.current_fails_gone_for_station(final_st),
               )
               return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", self.chat_row_opener(row_j), tolerant=true), None))
             }

@@ -522,7 +522,7 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
   let accounts = if scope_ok {
     match self.page_stations(0L, ws_scope) {
       Ok(infos) =>
-      match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false) {
+      match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false, skip_station_rows=true) {
         Ok(kept) => present::cj_arr(kept.listed, "items")
         Err(_) => []
       }
@@ -702,7 +702,7 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let members = present::cj_arr(ws_doc, "members")
   let accounts = match self.page_stations(0L, ws_scope) {
     Ok(infos) =>
-    match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false) {
+    match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false, skip_station_rows=true) {
       Ok(kept) => present::cj_arr(kept.listed, "items")
       Err(_) => []
     }

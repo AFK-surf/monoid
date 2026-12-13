@@ -350,6 +350,7 @@ fn build_listed_chat(
   db_unread : Option[Int] = None,
   archive_hint : String = "done",
   lang : String = "zh",
+  fails_gone : Array[String] = [],
 ) -> (base_codec::Json, Option[Int64], Int64, Bool, Option[String]) {
   let members = marks.member_index
   let session = match j_opt_str(raw, "session") {
@@ -531,7 +532,7 @@ fn build_listed_chat(
   // Where it stands, worked out of its record as a whole row's is (`#listRow`: `presentRow`, `archivingOf`,
   // `stateLineOf(lineForViewer(rowStateLine))`, `stageFields`)
   let me_json = base_codec::json_obj([("id", base_codec::json_str(marks.me)), ("email", base_codec::json_str(marks.me))])
-  let stood = listed_row_stood(cards, thread, unread, is_pinned, me_json, members, archive_hint, lang)
+  let stood = listed_row_stood(cards, thread, unread, is_pinned, me_json, members, archive_hint, lang, station=station_brief.address, fails_gone~)
   // Its people as its pictures draw them (`RowPerson`, `RowCreator`: `present.ts` `rowPeople`)
   let slack_users = marks.slack_by_station.get(station_brief.address).unwrap_or([])
   let (people_out, people_text, creator_out) : (Option[base_codec::Json], Option[String], Option[base_codec::Json]) = match row_people(raw, me_json, slack_users, members, lang) {
@@ -657,6 +658,26 @@ fn sort_projected_items(items : Array[ProjectedItem]) -> Unit {
   }
 }
 
+/// What of `stations`' failures let go (`goneIn`, of each that let some go) a list's body is made with, said after its
+/// other inputs: nothing at all where none let any go, so a list's key is then as it was before any were.
+fn fails_gone_sig(stations : Array[StationBrief], by_station : Map[String, Array[String]]) -> String {
+  if by_station.length() == 0 { return "" }
+  let parts : Array[String] = []
+  for st in stations {
+    match by_station.get(st.address) {
+      Some(fg) if fg.length() > 0 => parts.push(st.address + "=" + fg.join("\u{03}"))
+      _ => ()
+    }
+  }
+  if parts.length() == 0 { "" } else { "|" + parts.join("\u{04}") }
+}
+
+/// `station`'s failures let go of `by_station`, `none` where it let none go.
+fn gone_at(by_station : Map[String, Array[String]], station : String, none : Array[String]) -> Array[String] {
+  if by_station.length() == 0 { return none }
+  match by_station.get(station) { Some(fg) => fg; None => none }
+}
+
 /// Project the `chats` topic for `workspace` across `stations`, matching `shapes/chat.ts ChatsView`.
 /// Uses `store::query_chat_window` (indexed `chat_recent`, never scanning `chat` whole) and
 /// `RowsMemo` so a single-chat update reads and recomputes only 1–2 rows at 3× scale.
@@ -688,6 +709,7 @@ pub fn project_chats(
   moves : base_codec::Json = base_codec::Json::Null,
   prepare_body : Option[(base_codec::Json) -> (base_codec::Json, Array[String])] = None,
   out_unknown_runtimes : Array[String] = [],
+  fails_gone_by_station : Map[String, Array[String]] = Map::new(),
 ) -> sql::SqlResult[base_codec::Json] {
   // (`unread_only` is the filter's `unread`, as the topic said it before its other filters)
   let filter = ChatFilter::{
@@ -709,7 +731,9 @@ pub fn project_chats(
     station_map.set(st.address, st)
   }
 
-  let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint
+  // (one list for every station that let none go: none made a row)
+  let no_gone : Array[String] = []
+  let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint + fails_gone_sig(stations, fails_gone_by_station)
   let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,window_limit,local_day_index(now_ms,tz_offset_ms))
   let list = memo.list_for(body_key)
   if list.db_id != db.id {
@@ -743,7 +767,7 @@ pub fn project_chats(
   let listed_prefixes : Map[String, String] = Map::new()
   let slack_keys : Map[String, String] = Map::new()
   for st in stations {
-    listed_prefixes.set(st.address, memo.listed_key_prefix(st, marks, multi_station, lang, archive_hint))
+    listed_prefixes.set(st.address, memo.listed_key_prefix(st, marks, multi_station, lang, archive_hint, fails_gone=gone_at(fails_gone_by_station, st.address, no_gone)))
     slack_keys.set(st.address, marks.slack_by_station.get(st.address).unwrap_or([]).join(","))
   }
 
@@ -1045,9 +1069,11 @@ pub fn project_chats(
         let st_emoji_s = match st_brief.emoji { Some(e) => e; None => "" }
         let st_icon_s = match st_brief.icon { Some(ic) => ic; None => "" }
         let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
+        let st_fails_gone = gone_at(fails_gone_by_station, wr.station, no_gone)
         let rfp = raw_json_str + "\u{02}" + db_unread_s + "\u{02}" + overlay_fingerprint(ov, has_draft) + "\u{02}" +
         marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack_keys.get(wr.station).unwrap_or("")) +
         "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + archive_hint
+        let rfp = if st_fails_gone.length() > 0 { rfp + "\u{02}" + st_fails_gone.join("\u{03}") } else { rfp }
 
         let entry = match memo.rows.get(mk) {
           Some(prev) => {
@@ -1069,6 +1095,7 @@ pub fn project_chats(
                 db_unread=db_unread,
                 archive_hint=archive_hint,
                 lang=lang,
+                fails_gone=st_fails_gone,
               )
               let e = MemoEntry::{
                 index_fp: idx_fp,
@@ -1100,6 +1127,7 @@ pub fn project_chats(
               db_unread=db_unread,
               archive_hint=archive_hint,
               lang=lang,
+              fails_gone=st_fails_gone,
             )
             let e = MemoEntry::{
               index_fp: idx_fp,
@@ -1206,6 +1234,7 @@ pub fn project_chats(
         db_unread=None,
         archive_hint=archive_hint,
         lang=lang,
+        fails_gone=gone_at(fails_gone_by_station, st_brief.address, no_gone),
       )
       if !eff_arch && chat_row_matches(row_json, filter) {
         total += 1

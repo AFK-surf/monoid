@@ -69,11 +69,8 @@ fn expiry_pass_cases(world : Option[World], paged : Bool) -> Unit {
         debug_assert(expire_archived_workspaces(w, db, jobs, owner, dir, now, cursor, pool).is_none(), "workspace expiry off")
       }
       None => {
-        for key in cmft_due(db, now, cursor) {
-          let _ = delete_session_deferred_at(None, now, db, jobs, owner, key, None, None, None, CloseWaiter::Retention, waits=Some(pool))
-        }
-        let noop = fn(_room : String, _ws : String) -> Unit {}
-        debug_assert(expire_archived_workspaces_step_with_days(db, jobs, owner, dir, days, now, cursor, noop).is_none(), "workspace expiry off")
+        debug_assert(expire_archived_step(None, db, jobs, owner, now, cursor, pool,
+          fn() -> Double { days }).is_none(), "workspace expiry off")
       }
     }
     if expected != "" {
@@ -121,6 +118,10 @@ fn expiry_pass_cases(world : Option[World], paged : Bool) -> Unit {
     sweep(deadline, early, "explicit")
     sweep(due - 1L, "", "")
     keep(hidden, "hidden")
+    debug_assert(owner.rooms.start(hidden, true), "hold an expired worker")
+    sweep(due, "", "")
+    keep(hidden, "hidden")
+    owner.rooms.end(hidden)
     sweep(due, hidden, "hidden")
     sweep(due + 365L * 86400000L, "", "")
     keep(shown, "shown")

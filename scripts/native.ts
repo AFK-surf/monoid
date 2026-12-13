@@ -59,7 +59,7 @@ import { execFileSync, spawn, spawnSync, type SpawnSyncOptions } from "node:chil
 import { createHash, randomBytes } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import {
-  copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { homedir, hostname, platform as osPlatform, arch as osArch, tmpdir } from "node:os";
 import { request as httpsRequest } from "node:https";
@@ -1000,6 +1000,25 @@ const PARTS: Record<string, Part> = {
       rmSync(tgz);
     },
   },
+  // mar (AFK-surf/agent-runtime): native agent runtime binary speaking monoid-rpc/1, bundled beside the station
+  // on macOS and Linux. Its release's own build, checked against the SHA-256 its SHA256SUMS gives.
+  mar: {
+    files: () => ["mar"],
+    targets: STATION,
+    env: "STILLFAIL_MAR_BIN",
+    rust: false,
+    recipe: (t) => MAR[t] ?? null,
+    build(t, out) {
+      const { url, sha256 } = MAR[t] ?? fail(`no mar for ${t}`);
+      const tgz = join(out, "mar.tar.gz");
+      run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", url, "-o", tgz]);
+      const got = createHash("sha256").update(readFileSync(tgz)).digest("hex");
+      if (got !== sha256) throw new Error(`${url}: sha256 ${got}, not ${sha256}`);
+      run(TAR, ["-xzf", tgz, "-C", out]);
+      chmodSync(join(out, "mar"), 0o755);
+      rmSync(tgz);
+    },
+  },
   // iroh's relay in dev mode, for the core's mesh tests (client/core-ts/test/mesh.test.ts): n0's own build, the
   // version still.fail's relays run (cloud/Dockerfile).
   "iroh-relay": {
@@ -1058,6 +1077,13 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
+const MAR_VERSION = "0.1.0";
+const MAR_URL = (target: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${target}.tar.gz`;
+const MAR: Record<string, { url: string; sha256: string }> = {
+  "darwin-arm64": { url: MAR_URL("darwin-arm64"), sha256: "ceab618fa499a1525e46364d3e0d40d5cee16bf68f463da482246104b17640d7" },
+  "linux-x64": { url: MAR_URL("linux-x64"), sha256: "16ff9ea558d1284baba63ad61c569f70cb3395f818cba1fe5ba0cf955af26a94" },
+  "linux-arm64": { url: MAR_URL("linux-arm64"), sha256: "e6841521885f00d36e35e103bb7036c03a6b8b1c2906cedd6cd8883d7d368532" },
+};
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its
 /// `out/Products/Release`; the newer where a scratch path has both.

@@ -1982,8 +1982,9 @@ pub fn usage_page_json_str(
   }
 }
 
-/// A span of usage read at once, at most (ops-usage.ts SPAN_MAX_MS).
-let SPAN_MAX_MS : Double = 31.0 * 24.0 * 60.0 * 60000.0
+/// A span of usage read at once, at most (ops-usage.ts SPAN_MAX_MS): a Comma connect's build reads from the start of
+/// the day 31 days ago until now, up to 32 days.
+let SPAN_MAX_MS : Double = 32.0 * 24.0 * 60.0 * 60000.0
 
 /// outflow.ts `outflowUsage` (`outflow.read` v1 `usage`).
 pub fn outflow_usage(

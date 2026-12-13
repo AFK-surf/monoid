@@ -30,6 +30,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
 fn refuse_stopping(req : Request, data : String = "") -> Unit {
   match req {
     RemoteUpkeep(task) => task.finish(false)
+    LeaseArchive(_, _, _, _, ch) => { let _ = ch.send(None) }
     Lease(_,_,_,ch) => { let _ = ch.send(false) }
     Hold(_,ch) => { let _ = ch.send(false) }
     HoldAllOrWait(ks,ch) => { let _ = ch.send(HoldOutcome::Busy(ks)) }

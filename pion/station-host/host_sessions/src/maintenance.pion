@@ -465,18 +465,27 @@ fn RoomUses::held_excluding_restore(self : RoomUses,key : String) -> Bool {
   is_stopped
 }
 
-fn RoomUses::held_path(self : RoomUses, path : String) -> Bool {
+fn room_overlap(a : String, b : String, win : Bool) -> Bool {
+  is_path_within_root_for(a, b, win) || is_path_within_root_for(b, a, win)
+}
+
+// The actor grants path leases and admits jobs in serial. A worker can
+// release one after the snapshot, which can only refuse a start.
+fn RoomUses::held_path(self : RoomUses, path : String, resolve : (String) -> Option[String] = station_sys::realpath) -> Bool {
   if path == "" { return false }
+  let win = station_sys::os_name() == "win32"
+  let paths : Array[String] = []
   let counts = self.counts.lock()
-  let mut hit = false
   for k in counts.keys() {
-    if counts.get(k) == Some(-1) && k.starts_with("/") && same_room(path, k) {
-      hit = true
-      break
-    }
+    if counts.get(k) == Some(-1) && is_abs_path_for(k, win) { paths.push(k) }
   }
   self.counts.unlock()
-  hit
+  if paths.length() == 0 { return false }
+  let cwd = match resolve(path) { Some(p) => p; None => return true }
+  for k in paths {
+    if room_overlap(k, cwd, win) { return true }
+  }
+  false
 }
 
 fn lease_orphan_path(jobs : station_jobs::JobManager, owner : TurnOwner, room_path : String) -> Bool {
@@ -606,17 +615,26 @@ fn restore_arrived_holds(db : sql_db::Db,jobs : station_jobs::JobManager,owner :
   }
 }
 
-fn exclusive_paths(db : sql_db::Db,key : String) -> Bool {
+fn exclusive_paths(
+  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None, archive_room : Option[String] = None,
+) -> Bool {
   let ws = match db.first("SELECT workspace FROM sessions WHERE key=?",[base_codec::json_str(key)]) {
     Ok(Some(row)) => match station_sys::realpath(text_column(row,"workspace")) { Some(p) => p; None => return false }
     _ => return false
   }
+  if let Some(room) = archive_room {
+    if archive_path_name(ws) != room + "/workspace" { return false }
+  }
   // Other sessions may share this room through an explicit cwd or a symlink.
   let mut after = ""
   while true {
+    if let Some(t) = stop { if host_runtime::cancelled(t) { return false } }
     let rows = match db.all("SELECT key,workspace,cwd FROM sessions WHERE key>?1 AND key<>?2 ORDER BY key LIMIT 256",[base_codec::json_str(after),base_codec::json_str(key)]) { Ok(rs) => rs; _ => return false }
     for r in rows {
-      if same_room(text_column(r,"workspace"),ws) || same_room(text_column(r,"cwd"),ws) { return false }
+      if let Some(room) = archive_room {
+        if archive_conflict(text_column(r,"workspace"), room, missing_workspace=true) ||
+        archive_conflict(text_column(r,"cwd"), room) { return false }
+      } else if same_room(text_column(r,"workspace"),ws) || same_room(text_column(r,"cwd"),ws) { return false }
       after = text_column(r,"key")
     }
     if rows.length() < 256 { break }

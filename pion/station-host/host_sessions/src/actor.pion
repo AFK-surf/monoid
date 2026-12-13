@@ -520,7 +520,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           seen_bindings_fail_gen = cur_bfail
           auto_timer.on_bindings_failed()
         }
-        if serving && ((expire_next_at >= 0L && now_tick >= expire_next_at) || waits.take_empty_finished()) {
+        if serving && ((expire_next_at >= 0L && now_tick >= expire_next_at) || waits.empty_finished.load() != 0) {
           expire_next_at = next_expire_archived_at(
             now_tick,
             expire_archived_workspaces(w, db, jobs, owner, data, now_tick, expire_cursor, waits),
@@ -748,6 +748,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           Some(Sys(_, _)) => {
             match take_actor_request(owner, box, data, fn() -> Unit { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }) {
+              Some(LeaseArchive(key, at, ws, room, ch)) => { let _ = ch.send(lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts)) }
               Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
               Some(Hold(key,ch)) => {
                 let held = hold_for_move(db,jobs,owner,key)
