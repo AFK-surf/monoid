@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "sf"
 import "ui"
 
@@ -212,6 +213,11 @@ pub fn build_version() -> String {
   if v > 0 {
     "0.1." + v.to_string()
   } else {
-    "0.1"
+    let b = hostapi::app_said("stillfail.page.build")
+    if b != "" {
+      b
+    } else {
+      "0.1"
+    }
   }
 }

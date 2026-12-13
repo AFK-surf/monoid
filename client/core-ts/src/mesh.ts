@@ -215,6 +215,8 @@ export const SPEED_SAID_MS = 60_000;
 export const BULK_BYTES = 4 * 1024 * 1024;
 /// Throughput below which a bulk way is considered slow and triggers on-demand relay exploration.
 export const BULK_SLOW_BPS = 512 * 1024;
+/// How long a speed of `bps` counts (`SPEED_KEPT_MS`, `SPEED_SLOW_KEPT_MS`).
+const speedTtl = (bps: number): number => (bps < BULK_SLOW_BPS ? SPEED_SLOW_KEPT_MS : SPEED_KEPT_MS);
 /// Assumed throughput for an unmeasured direct or relay way when scoring bulk candidates.
 export const BULK_PROBE_BPS = 1024 * 1024;
 export const BULK_RELAY_PROBE_BPS = 256 * 1024;
@@ -1409,6 +1411,12 @@ export class Mesh {
   #daysChanged = false;
   /// By station id, then relay (`relayKey`): how fast replies came that way.
   readonly #speeds: Record<string, Record<string, Speed>>;
+  /// At or before when the soonest of `#speeds` expires: 0 with none (`noteSpeed` sweeps only once it is due; one too
+  /// early costs a sweep that finds none).
+  #nextSpeedExpiry = 0;
+  /// Whether `#speeds` are being written (`#keepSpeeds`), and whether they changed since that write read them.
+  #speedsSaving = false;
+  #speedsDirty = false;
   /// By station id and relay: what replies brought that way in this run (`timed`).
   readonly #came = new Map<string, number>();
   /// When each station's way through each relay last had its speed told (`mesh.speed`), by `#came`'s keys.
@@ -1443,6 +1451,8 @@ export class Mesh {
     this.#secret = secret;
     this.#days = days;
     this.#speeds = speeds;
+    // (those kept are swept at the first speed noted, which finds the soonest)
+    this.#nextSpeedExpiry = Object.keys(speeds).length > 0 ? 1 : 0;
     this.#said = said;
     this.#quality = quality;
     this.#healthSince = this.now();
@@ -1714,8 +1724,7 @@ export class Mesh {
   speed(addr: string, relay: string): number | null {
     const s = this.#speeds[endpointId(addr)]?.[relayKey(relay)];
     if (s === undefined) return null;
-    const ttl = s.bps < BULK_SLOW_BPS ? SPEED_SLOW_KEPT_MS : SPEED_KEPT_MS;
-    return this.#env.host.nowMs() - s.at < ttl ? s.bps : null;
+    return this.#env.host.nowMs() - s.at < speedTtl(s.bps) ? s.bps : null;
   }
 
   /// `bytes` from a station came through `relay` in `ms`. The fastest seen lately counts (SPEED_FRESH_MS): a reply also
@@ -1754,11 +1763,10 @@ export class Mesh {
     }
     const slower = before === null || nextBps < before;
     of[key] = { bps: nextBps, at: now };
-    for (const [sid, relays] of Object.entries(this.#speeds)) {
-      for (const [r, s] of Object.entries(relays)) if (now - s.at >= (s.bps < BULK_SLOW_BPS ? SPEED_SLOW_KEPT_MS : SPEED_KEPT_MS)) delete relays[r];
-      if (Object.keys(relays).length === 0) delete this.#speeds[sid];
-    }
-    this.#env.runner.fork(Effect.ignore(this.#env.host.storageSet(SPEED_KEY, toJsonBytes(this.#speeds)), { log: "Unhandled", message: "speeds kept" }));
+    const exp = now + speedTtl(nextBps);
+    if (this.#nextSpeedExpiry === 0 || exp < this.#nextSpeedExpiry) this.#nextSpeedExpiry = exp;
+    if (now >= this.#nextSpeedExpiry) this.#sweepSpeeds(now);
+    this.#keepSpeeds();
     const via = this.current(addr)?.via() ?? null;
     if (slower && via !== null && relayKey(via) === key) this.#choose(addr, "slow");
     if (nextBps < BULK_SLOW_BPS) this.#maybeExploreBulk(addr);
@@ -1786,13 +1794,47 @@ export class Mesh {
     span.end();
   }
 
+  /// Lets go of every speed expired by `now`, and finds when the soonest of those left expires.
+  #sweepSpeeds(now: number): void {
+    let soonest = 0;
+    for (const [sid, relays] of Object.entries(this.#speeds)) {
+      for (const [r, s] of Object.entries(relays)) {
+        const exp = s.at + speedTtl(s.bps);
+        if (now - s.at >= speedTtl(s.bps)) delete relays[r];
+        else if (Number.isFinite(exp) && (soonest === 0 || exp < soonest)) soonest = exp;
+      }
+      if (Object.keys(relays).length === 0) delete this.#speeds[sid];
+    }
+    this.#nextSpeedExpiry = soonest;
+  }
+
+  /// Writes `#speeds` as they are when the write begins: one asked while one is under way only marks them changed, and
+  /// that write is followed by one more, so a burst of speeds costs two writes at most and the last one written is the
+  /// latest.
+  #keepSpeeds(): void {
+    if (this.#speedsSaving) {
+      this.#speedsDirty = true;
+      return;
+    }
+    this.#speedsSaving = true;
+    this.#env.runner.fork(this.#writeSpeeds().pipe(Effect.ensuring(Effect.sync(() => void (this.#speedsSaving = false)))));
+  }
+
+  #writeSpeeds(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      this.#speedsDirty = false;
+      return Effect.ignore(this.#env.host.storageSet(SPEED_KEY, toJsonBytes(this.#speeds)), { log: "Unhandled", message: "speeds kept" });
+    }).pipe(Effect.flatMap(() => (this.#speedsDirty ? this.#writeSpeeds() : Effect.void)));
+  }
+
   /// The speeds seen on every way let go (the device on another network now).
   #forgetSpeeds(): void {
     this.#slowSeen.clear();
     this.#bulkExploredAt.clear();
     if (Object.keys(this.#speeds).length === 0) return;
     for (const id of Object.keys(this.#speeds)) delete this.#speeds[id];
-    this.#env.runner.fork(Effect.ignore(this.#env.host.storageSet(SPEED_KEY, toJsonBytes(this.#speeds)), { log: "Unhandled", message: "speeds kept" }));
+    this.#nextSpeedExpiry = 0;
+    this.#keepSpeeds();
   }
 
   /// Persists the relay quality & preferred-relay profile when modified.

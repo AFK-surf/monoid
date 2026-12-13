@@ -163,9 +163,9 @@ type Entry = {
   outputDirty?: boolean;
   /// Its value changed while no page was in view: what changed goes out once one is (`inView`).
   unseen?: boolean;
-  /// Who subscribes, and whether it takes keyed ops (collections.ts).
-  subscribers: [ClientId, RequestId, boolean][];
-  watchers: [number, () => void][];
+  /// Who subscribes, and whether it takes keyed ops (collections.ts), keyed by `client/id` in insertion order.
+  subscribers: Map<string, [ClientId, RequestId, boolean]>;
+  watchers: Map<number, () => void>;
   stale: boolean;
   emitScheduled: boolean;
   idle: number | null;
@@ -207,6 +207,8 @@ export class Store {
   // Only the lists StationTopics reads for /events. The lifetime is the entry's, including its idle grace.
   readonly #streamTopics = new Map<string, Map<string, Topic>>();
   readonly #subscriptions = new Map<string, Topic>();
+  readonly #clientSubs = new Map<ClientId, Set<RequestId>>();
+  #tickingTopics = 0;
   /// A keyed subscriber's `from` (`client/id` to the id of the client's other subscription), till its first value goes.
   readonly #from = new Map<string, RequestId>();
   /// A subscriber's `have` (`client/id` to the token of what it holds), till its first value goes (#first).
@@ -327,16 +329,17 @@ export class Store {
       }
     }
     if (wasAuthFailed) {
-      for (const [at, topic] of this.#subscriptions) {
-        const slash = at.indexOf("/");
-        if (slash < 0 || Number(at.slice(0, slash)) !== client) continue;
-        if (DEVICE_GLOBAL_TOPIC_SET.has(topic.topic)) continue;
-        const entry = this.#topics.get(topicKey(topic));
-        if (entry === undefined || entry.sent === undefined) continue;
-        if (!this.#isAuthorized(topic)) continue;
-        const id = Number(at.slice(slash + 1));
-        const gen = this.#wireGen(client, topic);
-        this.host.emit(client, subscriptionWire(topic, to(whole(entry.sent), id, gen)));
+      const ids = this.#clientSubs.get(client);
+      if (ids !== undefined) {
+        for (const id of ids) {
+          const topic = this.#subscriptions.get(`${client}/${id}`);
+          if (topic === undefined || DEVICE_GLOBAL_TOPIC_SET.has(topic.topic)) continue;
+          const entry = this.#topics.get(topicKey(topic));
+          if (entry === undefined || entry.sent === undefined) continue;
+          if (!this.#isAuthorized(topic)) continue;
+          const gen = this.#wireGen(client, topic);
+          this.host.emit(client, subscriptionWire(topic, to(whole(entry.sent), id, gen)));
+        }
       }
     }
   }
@@ -512,12 +515,11 @@ export class Store {
       entry.input.set({ mode: "derived" });
       if (this.#firstPending.get(key) === entry) this.#firstPending.delete(key);
       if (this.#updatesPending.get(key) === entry) this.#updatesPending.delete(key);
-      for (const [client, id] of entry.subscribers) {
-        const at = `${client}/${id}`;
+      for (const at of entry.subscribers.keys()) {
         this.#from.delete(at);
         this.#have.delete(at);
       }
-      if (entry.subscribers.length > 0) {
+      if (entry.subscribers.size > 0) {
         entry.emitScheduled = true;
         this.#updatesPending.set(key, entry);
         this.#wakePending(false);
@@ -599,8 +601,8 @@ export class Store {
       input,
       read,
       selections: new WeakMap(),
-      subscribers: [],
-      watchers: [],
+      subscribers: new Map(),
+      watchers: new Map(),
       stale: false,
       emitScheduled: false,
       idle: null,
@@ -625,7 +627,22 @@ export class Store {
     this.invalidate(topic);
     const entry = this.#topics.get(topicKey(topic));
     if (!entry) return;
-    for (const [, w] of [...entry.watchers]) w();
+    for (const w of [...entry.watchers.values()]) w();
+  }
+
+  #addSubscriber(entry: Entry, at: string, client: ClientId, id: RequestId, keyed: boolean): void {
+    const wasZero = entry.subscribers.size === 0;
+    entry.subscribers.set(at, [client, id, keyed]);
+    if (wasZero && entry.subscribers.size > 0 && present.ticks(entry.topic)) {
+      this.#tickingTopics++;
+    }
+  }
+
+  #removeSubscriber(entry: Entry, at: string): void {
+    const had = entry.subscribers.size > 0;
+    if (entry.subscribers.delete(at) && had && entry.subscribers.size === 0 && present.ticks(entry.topic)) {
+      this.#tickingTopics--;
+    }
   }
 
   /// Adds a subscriber; sends the cached value at once if there is one, and starts the topic if it was not live.
@@ -640,7 +657,11 @@ export class Store {
   ): void {
     this.unsubscribe(client, id);
     const key = topicKey(topic);
-    this.#subscriptions.set(`${client}/${id}`, topic);
+    const at = `${client}/${id}`;
+    this.#subscriptions.set(at, topic);
+    let clientIds = this.#clientSubs.get(client);
+    if (clientIds === undefined) this.#clientSubs.set(client, (clientIds = new Set()));
+    clientIds.add(id);
     const curAuthGen = this.authGen.authGenOf(topic);
     const curVaultGen = this.authGen.vaultGenOf(topic);
     const conn = this.#connIds.get(client);
@@ -650,8 +671,8 @@ export class Store {
         (clientGen.authGen === undefined || clientGen.authGen === curAuthGen) &&
         (clientGen.vaultGen === undefined || clientGen.vaultGen === curVaultGen));
     if (clientGenOk) {
-      if (keyed && from !== undefined) this.#from.set(`${client}/${id}`, from);
-      if (have !== undefined) this.#have.set(`${client}/${id}`, have);
+      if (keyed && from !== undefined) this.#from.set(at, from);
+      if (have !== undefined) this.#have.set(at, have);
     }
     let entry = this.#topics.get(key);
     const started = entry === undefined;
@@ -667,10 +688,10 @@ export class Store {
       entry.authGen = curAuthGen;
       entry.vaultGen = curVaultGen;
       entry.input.set({ mode: "derived" });
-    } else if (entry.outputDirty && entry.subscribers.length === 0) {
+    } else if (entry.outputDirty && entry.subscribers.size === 0) {
       entry.sent = undefined;
     }
-    entry.subscribers.push([client, id, keyed]);
+    this.#addSubscriber(entry, at, client, id, keyed);
     entry.idle = null;
     const cached = authorized ? entry.sent : undefined;
     if (cached === undefined && this.#updatesPending.get(key) === entry) {
@@ -725,7 +746,7 @@ export class Store {
     for (const entry of this.#topics.values()) {
       if (!entry.unseen) continue;
       entry.unseen = false;
-      if (entry.subscribers.length === 0 && entry.watchers.length === 0) {
+      if (entry.subscribers.size === 0 && entry.watchers.size === 0) {
         entry.outputDirty = true;
         continue;
       }
@@ -763,7 +784,7 @@ export class Store {
         Effect.andThen(
           Effect.sync(() => {
             this.#clock = false;
-            if (![...this.#topics.values()].some((e) => e.subscribers.length > 0 && present.ticks(e.topic))) return;
+            if (this.#tickingTopics === 0) return;
             const at = this.host.nowMs();
             present.clockAt({ now: at, offsetMin: this.host.utcOffsetMin(at) });
             this.#tick();
@@ -791,6 +812,11 @@ export class Store {
       return;
     }
     this.#subscriptions.delete(at);
+    const clientIds = this.#clientSubs.get(client);
+    if (clientIds !== undefined) {
+      clientIds.delete(id);
+      if (clientIds.size === 0) this.#clientSubs.delete(client);
+    }
     this.#from.delete(at);
     this.#have.delete(at);
     const entry = this.#topics.get(topicKey(topic));
@@ -807,7 +833,7 @@ export class Store {
         const curAuthGen = this.authGen.authGenOf(topic);
         const curVaultGen = this.authGen.vaultGenOf(topic);
         const sameGen = entry !== undefined && entry.authGen === curAuthGen && entry.vaultGen === curVaultGen;
-        const had = sameGen && entry.subscribers.some(([c, i]) => c === client && i === id) ? entry.sent : undefined;
+        const had = sameGen && entry.subscribers.has(at) ? entry.sent : undefined;
         const sanitized = had !== undefined && "ok" in had ? sanitizeKeptValue(topic.topic, had.ok, topic) : undefined;
         const v = sanitized !== undefined ? tokenOf(sanitized) : null;
         if (sanitized !== undefined && v !== null) {
@@ -818,18 +844,18 @@ export class Store {
       }
     }
     if (!entry) return;
-    entry.subscribers = entry.subscribers.filter(([c, i]) => !(c === client && i === id));
-    if (entry.subscribers.length === 0 && entry.sent === undefined && this.#firstPending.get(topicKey(topic)) === entry) {
+    this.#removeSubscriber(entry, at);
+    if (entry.subscribers.size === 0 && entry.sent === undefined && this.#firstPending.get(topicKey(topic)) === entry) {
       const key = topicKey(topic);
       this.#firstPending.delete(key);
       this.#updatesPending.set(key, entry);
     }
-    if (entry.subscribers.length === 0 && entry.opening) {
+    if (entry.subscribers.size === 0 && entry.opening) {
       entry.opening.span.cancel();
       entry.opening = undefined;
     }
     // (a page that waited for its first gone: the first views may be out now; the next to ask waits anew)
-    if (entry.subscribers.length === 0) entry.askedAt = undefined;
+    if (entry.subscribers.size === 0) entry.askedAt = undefined;
     this.#tellFirstViews();
     this.#release(topic);
   }
@@ -843,7 +869,7 @@ export class Store {
     const started = entry === undefined;
     if (!entry) entry = this.#newEntry(key, topic);
     const resumed = entry.idle !== null;
-    entry.watchers.push([id, onChange]);
+    entry.watchers.set(id, onChange);
     entry.idle = null;
     if (started) this.#start(topic);
     else {
@@ -859,7 +885,7 @@ export class Store {
   unwatch(topic: Topic, id: number): void {
     const entry = this.#topics.get(topicKey(topic));
     if (!entry) return;
-    entry.watchers = entry.watchers.filter(([w]) => w !== id);
+    entry.watchers.delete(id);
     this.#release(topic);
   }
 
@@ -867,7 +893,7 @@ export class Store {
   #release(topic: Topic): void {
     const idle = ++this.#idleCount;
     const entry = this.#topics.get(topicKey(topic));
-    if (!entry || entry.subscribers.length > 0 || entry.watchers.length > 0 || entry.usage.hasSubscribers()) return;
+    if (!entry || entry.subscribers.size > 0 || entry.watchers.size > 0 || entry.usage.hasSubscribers()) return;
     entry.idle = idle;
     this.#source?.idle?.(topic);
     if (ASKED_BY_WORDS.has(topic.topic)) this.#wordsLetGo.set(wordsKind(topic), { key: topicKey(topic), topic });
@@ -876,8 +902,11 @@ export class Store {
 
   /// A UI went away: drops all its subscriptions, and what it kept of those it let go of.
   dropClient(client: ClientId): void {
-    const ids = [...this.#subscriptions.keys()].filter((k) => k.startsWith(`${client}/`)).map((k) => Number(k.slice(k.indexOf("/") + 1)));
-    for (const id of ids) this.unsubscribe(client, id);
+    const subs = this.#clientSubs.get(client);
+    if (subs !== undefined) {
+      for (const id of [...subs]) this.unsubscribe(client, id);
+      this.#clientSubs.delete(client);
+    }
     this.#kept.delete(client);
     this.#connIds.delete(client);
     this.#pendingSnapshots.delete(client);
@@ -923,7 +952,7 @@ export class Store {
     entry.value = value;
     const schedule = !entry.emitScheduled;
     entry.emitScheduled = true;
-    const watchers = entry.watchers.map(([, w]) => w);
+    const watchers = [...entry.watchers.values()];
     if (schedule) this.#scheduleEmit(topic);
     entry.input.set({ mode: "direct", value });
     for (const w of watchers) w();
@@ -941,7 +970,7 @@ export class Store {
     entry.value = { ok: sharedValue(change(entry.value.ok)) };
     const schedule = !entry.emitScheduled;
     entry.emitScheduled = true;
-    const watchers = entry.watchers.map(([, w]) => w);
+    const watchers = [...entry.watchers.values()];
     if (schedule) this.#scheduleEmit(topic);
     entry.input.set({ mode: "direct", value: entry.value });
     for (const w of watchers) w();
@@ -1056,20 +1085,20 @@ export class Store {
 
   /// Whether a UI subscribes to the topic now.
   subscribed(topic: Topic): boolean {
-    return (this.#topics.get(topicKey(topic))?.subscribers.length ?? 0) > 0;
+    return (this.#topics.get(topicKey(topic))?.subscribers.size ?? 0) > 0;
   }
 
   /// Whether a UI subscribes to the topic or a view shown watches it: not a value only read as one kept is made
   /// (`inUse` counts those too, till they are let go of).
   watched(topic: Topic): boolean {
     const entry = this.#topics.get(topicKey(topic));
-    return entry !== undefined && (entry.subscribers.length > 0 || entry.watchers.length > 0);
+    return entry !== undefined && (entry.subscribers.size > 0 || entry.watchers.size > 0);
   }
 
   /// Whether anything shows the topic now: a UI subscribes to it, or a view built from it is watched (a page open).
   inUse(topic: Topic): boolean {
     const entry = this.#topics.get(topicKey(topic));
-    return entry !== undefined && (entry.subscribers.length > 0 || entry.watchers.length > 0 || entry.usage.hasSubscribers());
+    return entry !== undefined && (entry.subscribers.size > 0 || entry.watchers.size > 0 || entry.usage.hasSubscribers());
   }
 
   /// Whether a newly opened view is waiting for its first value to be made.
@@ -1098,7 +1127,7 @@ export class Store {
     const now = this.host.monotonicMs();
     let soonest: number | null = null;
     for (const entry of this.#topics.values()) {
-      if (entry.subscribers.length === 0 || entry.sent !== undefined || entry.waiting === true) continue;
+      if (entry.subscribers.size === 0 || entry.sent !== undefined || entry.waiting === true) continue;
       entry.askedAt ??= now;
       const ends = entry.askedAt + FIRST_WAIT_MOST_MS;
       if (ends > now && (soonest === null || ends < soonest)) soonest = ends;
@@ -1210,7 +1239,7 @@ export class Store {
     const key = topicKey(topic);
     const entry = this.#topics.get(key);
     if (!entry) return;
-    const first = entry.sent === undefined && entry.openedTold !== true && entry.subscribers.length > 0;
+    const first = entry.sent === undefined && entry.openedTold !== true && entry.subscribers.size > 0;
     this.#firstPending.delete(key);
     this.#updatesPending.delete(key);
     (first ? this.#firstPending : this.#updatesPending).set(key, entry);
@@ -1235,7 +1264,14 @@ export class Store {
     const pending = [this.#firstPending, this.#updatesPending].map((queue) => ({ queue, entries: [...queue] }));
     for (const { queue, entries } of pending) {
       for (const [key, entry] of entries) {
-        if (!entry.subscribers.some(([who]) => who === client) || !matches(entry.topic)) continue;
+        let hasClient = false;
+        for (const [who] of entry.subscribers.values()) {
+          if (who === client) {
+            hasClient = true;
+            break;
+          }
+        }
+        if (!hasClient || !matches(entry.topic)) continue;
         this.#sendPending(queue, key, entry);
       }
     }
@@ -1315,7 +1351,7 @@ export class Store {
   #nextUpdate(idle: boolean): [string, Entry] | undefined {
     for (const pending of this.#updatesPending) {
       const entry = pending[1];
-      if (entry.subscribers.length > 0 || entry.watchers.length > 0) return pending;
+      if (entry.subscribers.size > 0 || entry.watchers.size > 0) return pending;
     }
     return idle ? this.#updatesPending.entries().next().value : undefined;
   }
@@ -1437,7 +1473,7 @@ export class Store {
     if (
       !this.#inView &&
       entry.sent !== undefined &&
-      entry.watchers.length === 0 &&
+      entry.watchers.size === 0 &&
       !UNSEEN.has(topic.topic) &&
       entry.authGen === curAuthGen &&
       entry.vaultGen === curVaultGen &&
@@ -1467,7 +1503,7 @@ export class Store {
     let computed: Value | undefined;
     const workFrom = entry.opening ? this.host.monotonicMs() : 0;
     if (stale) {
-      if (isHeld && entry.subscribers.length === 0) {
+      if (isHeld && entry.subscribers.size === 0) {
         // Only watched: who watches it reads what is held (and heard of its changes as they were made); what is read
         // here is only what its source says when nothing is held (an error), so nothing is loaded for it.
         entry.outputDirty = true;
@@ -1475,7 +1511,7 @@ export class Store {
         const was = entry.value;
         if (said === undefined ? was === undefined || !("err" in was) : sameValue(was, said)) return;
         entry.value = said;
-        for (const [, w] of [...entry.watchers]) w();
+        for (const w of [...entry.watchers.values()]) w();
         return;
       }
       const held = authorized ? this.#heldValue(topic, true) : undefined;
@@ -1512,7 +1548,7 @@ export class Store {
     // (only what goes out: what reads a topic in the core reads what its source made) What `share` did not give back as
     // the last value differs from it: not compared again.
     let shared = false;
-    if (now.subscribers.length > 0 && computed !== undefined && "ok" in computed && now.value !== undefined && "ok" in now.value && now.value.ok !== computed.ok) {
+    if (now.subscribers.size > 0 && computed !== undefined && "ok" in computed && now.value !== undefined && "ok" in now.value && now.value.ok !== computed.ok) {
       const kept = share(now.value.ok, computed.ok, specOf(topic), (now.kept ??= new WeakMap()));
       computed = kept === now.value.ok ? now.value : { ok: sharedValue(kept) };
       shared = true;
@@ -1521,7 +1557,7 @@ export class Store {
       // What is held tells its watchers as it changes (changed): only an error is news to them here.
       const news = !isHeld || "err" in computed || (now.value !== undefined && "err" in now.value);
       now.value = computed;
-      if (news) changed = now.watchers.map(([, w]) => w);
+      if (news) changed = [...now.watchers.values()];
     }
     if (now.value === undefined) {
       if (now.opening) {
@@ -1530,10 +1566,10 @@ export class Store {
       }
       // Nothing to show yet: whoever shows it told once if that waits on a station, not on the core (a page opening
       // then shows what is to come at once, and otherwise waits for what the device holds).
-      if (now.waiting !== true && now.subscribers.length > 0 && this.#source?.waits?.(topic) === true) {
+      if (now.waiting !== true && now.subscribers.size > 0 && this.#source?.waits?.(topic) === true) {
         now.waiting = true;
         const deviceGlobal = DEVICE_GLOBAL_TOPIC_SET.has(topic.topic);
-        for (const [client, id] of now.subscribers) {
+        for (const [client, id] of now.subscribers.values()) {
           const gen = this.#wireGen(client, topic);
           this.emitClient(client, gen ? { id, waiting: true, ...gen } : { id, waiting: true }, false, deviceGlobal);
         }
@@ -1543,7 +1579,7 @@ export class Store {
       return;
     }
     now.waiting = false;
-    if (now.subscribers.length === 0) {
+    if (now.subscribers.size === 0) {
       // Internal readers use the value above, not its client representation. Keep the last output for a reopening
       // page, and make the new one only when there is a subscriber to receive it. Out of date only where it is: a
       // value made again the same (a pref written at every switch of workspace, read whole by several views) left the
@@ -1577,7 +1613,7 @@ export class Store {
     let out: Out | null;
     let keyedOut: Out | null;
     const sent = now.sent;
-    const subscribers = [...now.subscribers];
+    const subscribers = [...now.subscribers.values()];
     if (sent !== undefined && "ok" in sent && "ok" in value) {
       const next = value.ok;
       const delta = (ops: Op[]): Out | null => (ops.length === 0 ? null : profileModelsDeltaTooLarge(topic, ops) || largerThan(ops, next) ? { value: next } : { delta: ops });
@@ -1737,7 +1773,7 @@ export class Store {
       !("ok" in base) ||
       entry.authGen !== curAuthGen ||
       entry.vaultGen !== curVaultGen ||
-      !entry.subscribers.some(([c, i, k]) => c === client && i === from && k)
+      entry.subscribers.get(`${client}/${from}`)?.[2] !== true
     ) {
       return null;
     }
@@ -1753,6 +1789,7 @@ export class Store {
     if (!entry || entry.idle !== idle) return;
     // Gone before its source hears: what the source asks of the live topics then no longer has it.
     this.#topics.delete(key);
+    if (entry.subscribers.size > 0 && present.ticks(entry.topic)) this.#tickingTopics--;
     const station = entry.topic.station;
     if (typeof station === "string") {
       const group = this.#streamTopics.get(station);
@@ -1780,8 +1817,10 @@ export class Store {
       entry.job = undefined;
     }
     this.#topics.clear();
+    this.#tickingTopics = 0;
     this.#streamTopics.clear();
     this.#subscriptions.clear();
+    this.#clientSubs.clear();
     this.#from.clear();
     this.#have.clear();
     this.#firstPending.clear();

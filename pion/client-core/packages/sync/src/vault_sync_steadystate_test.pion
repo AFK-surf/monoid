@@ -123,8 +123,13 @@ fn vss_read_station(core : ClientCore) -> Unit {
 }
 
 fn vss_build_scale_world(rt : effect::Runtime) -> (ClientCore, VtStation) {
+  vss_build_world_of(rt, sqlite_shell::SqliteShell::new(rt), 20)
+}
+
+/// The world of `vss_build_scale_world` with `n_vaults` vaults (each of 6 items, an ask, a join and its dismissal) on `s`.
+fn vss_build_world_of(rt : effect::Runtime, s : sqlite_shell::SqliteShell, n_vaults : Int) -> (ClientCore, VtStation) {
   let st = VtStation::new()
-  let core = vjm_open(rt, sqlite_shell::SqliteShell::new(rt), st)
+  let core = vjm_open(rt, s, st)
   vss_roster(core, 12)
   let k = lw_keys()
   let alice_dev = lw_pub_hex(k.a1_base)
@@ -173,7 +178,7 @@ fn vss_build_scale_world(rt : effect::Runtime) -> (ClientCore, VtStation) {
 
   let vkey = lw_seed(642)
   let mut iid_seq = 1
-  for vi in 1..<21 {
+  for vi in 1..=n_vaults {
     let vid = vss_vid(vi)
     let v = vss_vault(vid, k.a1_sign, alice_cert, vkey, 1L, 1L, ["u-alice", mem_subs[0]])
     st.vaults.set(vid, v)
@@ -270,6 +275,62 @@ test "vault_sync_steadystate: realistic scale steady-state does 0 DB writes and 
   vt_must(verifies[0] <= 1, "steady-state sync after signature-cache clear must do <=1 verify (own box_for), got " + verifies[0].to_string())
   vt_must(core.db.table_generation("workspace_pref") == gen_before, "still 0 workspace_pref writes")
   core.stop()
+}
+
+/// What `ran` says from `from` on: statements, those that write, and transactions begun or ended.
+fn vss_tally(ran : Array[String], from : Int) -> (Int, Int, Int) {
+  let mut writes = 0
+  let mut txns = 0
+  for i in from..<ran.length() {
+    let head = ran[i].trim()
+    if head.starts_with("INSERT") || head.starts_with("UPDATE") || head.starts_with("DELETE") || head.starts_with("REPLACE") {
+      writes += 1
+    } else if head.starts_with("BEGIN") || head.starts_with("COMMIT") || head.starts_with("SAVEPOINT") || head.starts_with("RELEASE") {
+      txns += 1
+    }
+  }
+  (ran.length() - from, writes, txns)
+}
+
+test "vault_sync_steadystate: at 1x and 3x the vaults a steady read verifies nothing, writes nothing and asks as many statements" {
+  let asked : Array[Int] = []
+  for n in [20, 60] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (core, _st) = vss_build_world_of(rt, s, n)
+    let mut items = 0
+    for vi in 1..=n {
+      items += core.vault_items_or_none(LW_WS, vss_vid(vi)).length()
+    }
+    vt_must(items == 6 * n, n.to_string() + " vaults: every item held")
+    let verifies = [0]
+    core.set_vault_verification(None, vault_core::HostCheck::{
+      check: fn(_alg : String, _key : Bytes, _sig : Bytes, _msg : Bytes) -> Option[Bool] {
+        verifies[0] += 1
+        None
+      },
+    })
+    let _ = core.vault_lock_of(LW_WS)
+    vss_read_station(core)
+    verifies[0] = 0
+    let gen_before = core.db.table_generation("workspace_pref")
+    let mut per_read = -1
+    for _ in 0..<3 {
+      let from = s.ran.length()
+      vss_read_station(core)
+      let (statements, writes, txns) = vss_tally(s.ran, from)
+      vt_must(writes == 0, n.to_string() + " vaults: a steady read writes nothing, wrote " + writes.to_string())
+      vt_must(txns == 0, n.to_string() + " vaults: a steady read begins and commits nothing, " + txns.to_string())
+      vt_must(per_read < 0 || statements == per_read, n.to_string() + " vaults: each steady read asks as many statements")
+      per_read = statements
+    }
+    vt_must(verifies[0] == 0, n.to_string() + " vaults: steady reads verify nothing, verified " + verifies[0].to_string())
+    vt_must(core.db.table_generation("workspace_pref") == gen_before, n.to_string() + " vaults: nothing of the vault written")
+    asked.push(per_read)
+    core.stop()
+    s.dispose()
+  }
+  vt_must(asked[1] == asked[0], "a steady read asks as many statements at 60 vaults as at 20: " + asked[0].to_string() + " → " + asked[1].to_string())
 }
 
 test "vault_sync_steadystate: VaultHeldEdit put/set_in keep dirty=false on identical values and dirty=true on real edits" {

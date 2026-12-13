@@ -11,7 +11,13 @@ import "wire"
 /// `perf.openChat`: `{station, thread, now, rows?, flush?}` → the first view's entries, Markdown trees found and not.
 /// `perf.cacheWritesSoon`: `{workspace, station, thread, letterCount, keepCount, flush?}` → letters & thumbs batched in one soon tx.
 /// `perf.stationEventsSoonBench`: `{workspace, station, sharedCount, letterCount, flush?}` → mixed StationEvents + delta + SSE + thread list + letters.
+/// `perf.workspaceMarksGate`: `{workspace, stations, refreshes}` → each station's alerts read cold, the same read
+/// `refreshes` times over, and read again after the last station's overview is written; each step begun with a
+/// `SELECT 'gate:<step>'` the test splits what was asked by.
 fn handle_perf_op(op : String, args : base_codec::Json, world : World) -> Option[String] {
+  if op == "perf.workspaceMarksGate" {
+    return Some(perf_workspace_marks_gate(args, world))
+  }
   if op == "perf.stationEventsSoonBench" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
@@ -186,4 +192,66 @@ fn handle_perf_op(op : String, args : base_codec::Json, world : World) -> Option
       ])))
     }
   }
+}
+
+/// A step of a gate begun, as the statements asked say it (`SELECT 'gate:<step>'`).
+fn perf_gate_step(db : sql::Sql, step : String) -> Unit {
+  let _ = db.all("SELECT 'gate:" + step + "'")
+}
+
+/// An overview whose alerts name `error` (a connect in error, a profile asking to sign in).
+fn perf_alerts_overview(n : Int, error : String) -> String {
+  "{\"connects\":[{\"id\":\"c" + n.to_string() + "\",\"name\":\"Slack\",\"kind\":\"slack\",\"enabled\":true," +
+  "\"connection\":{\"state\":\"error\",\"error\":\"" + error + "\"}}],\"profiles\":[{\"id\":\"p" + n.to_string() +
+  "\",\"name\":\"Work\",\"runtime\":\"claude\",\"check\":{\"state\":\"login\",\"at\":1000}}]}"
+}
+
+fn perf_workspace_marks_gate(args : base_codec::Json, world : World) -> String {
+  let rt = effect::Runtime::new()
+  let sh = make_real_sqlite_shell(rt, world)
+  let db = match store::open_account_db(sh, "real", slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => return err_resp("open_account_db: " + e.to_string())
+  }
+  let ws = j_s(args, "workspace")
+  let stations = get_str_arr(args, "stations")
+  if stations.length() == 0 {
+    return err_resp("no stations")
+  }
+  let core = sync::ClientCore::new(ws, stations[0], rt, db, make_noop_transport(), fn() -> Unit {})
+  for i in 0..<stations.length() {
+    match store::upsert_station_doc(db, stations[i], "overview", perf_alerts_overview(i, "invalid_auth"), confirmed=Some(1L)) {
+      sql::SqlResult::Err(e) => return err_resp("upsert_station_doc: " + e.to_string())
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  perf_gate_step(db, "cold")
+  let cold = core.workspace_station_alerts(ws)
+  perf_gate_step(db, "steady")
+  let mut same = 0
+  for _ in 0..<j_i(args, "refreshes") {
+    if physical_equal(core.workspace_station_alerts(ws), cold) {
+      same += 1
+    }
+  }
+  perf_gate_step(db, "write")
+  let last = stations[stations.length() - 1]
+  match store::upsert_station_doc(db, last, "overview", perf_alerts_overview(stations.length() - 1, "token_revoked"), confirmed=Some(1L)) {
+    sql::SqlResult::Err(e) => return err_resp("upsert_station_doc: " + e.to_string())
+    sql::SqlResult::Ok(_) => ()
+  }
+  perf_gate_step(db, "after")
+  let after = core.workspace_station_alerts(ws)
+  perf_gate_step(db, "end")
+  let shown = fn(m : Map[String, base_codec::Json]) -> base_codec::Json {
+    let out : Array[(String, base_codec::Json)] = []
+    for st in stations {
+      match m.get(st) {
+        Some(j) => out.push((st, base_codec::json_str(base_codec::json_stringify(j))))
+        None => ()
+      }
+    }
+    base_codec::json_obj(out)
+  }
+  ok_resp(base_codec::json_obj([("cold", shown(cold)), ("same", base_codec::json_int(same)), ("after", shown(after))]))
 }

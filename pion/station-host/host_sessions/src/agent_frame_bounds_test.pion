@@ -1,5 +1,7 @@
 import "host_runtime"
+import "host_upkeep"
 import "station_drivers"
+import "station_ops"
 
 // Share one 64 KiB chunk across reads, as the runner splits the agent's output.
 fn frame_fill(chunks : Array[Bytes], count : Int) -> Unit {
@@ -442,7 +444,9 @@ test "agent_frame_bounds bridge open and terminal replies cannot leave a caller 
 test "agent_frame_bounds failure notice hides the internal category" {
   let why = "other: oversized Codex reply"
   let (msg,notice) = failed_turn_notice_payload(why)
-  debug_assert(msg == "⚠️ The turn failed: oversized Codex reply","plain notice")
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
+  debug_assert(msg == "⚠️ " + with_said(words.tr("station.notice.failedWhy", [("why", "oversized Codex reply")]), "oversized Codex reply"),"plain notice: " + msg)
+  debug_assert(!msg.contains("other:"),"no internal category: " + msg)
   debug_assert(notice.notice.unwrap_or("").contains("\"oversized Codex reply\""),"translated notice")
   debug_assert(failure_detail(TurnFailKind::Other,why) == why,"storage keeps category")
 }

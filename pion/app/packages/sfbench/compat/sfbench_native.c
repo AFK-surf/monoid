@@ -582,6 +582,31 @@ int32_t sfbench_mbfb_frame_inst_count(int64_t handle, int32_t idx) {
   return (int32_t)rec->frames[idx].inst_count;
 }
 
+void sfbench_mbfb_frame_clear(int64_t handle, int32_t idx, double *out3) {
+  mbfb_recording_t *rec = (mbfb_recording_t *)(intptr_t)handle;
+  if (!rec || !out3 || idx < 0 || (uint32_t)idx >= rec->frame_count) {
+    return;
+  }
+  out3[0] = rec->frames[idx].clear_r;
+  out3[1] = rec->frames[idx].clear_g;
+  out3[2] = rec->frames[idx].clear_b;
+}
+
+int32_t sfbench_mbfb_frame_kind_count(int64_t handle, int32_t idx, int32_t kind) {
+  mbfb_recording_t *rec = (mbfb_recording_t *)(intptr_t)handle;
+  if (!rec || idx < 0 || (uint32_t)idx >= rec->frame_count || rec->inst_floats <= 5u) {
+    return 0;
+  }
+  mbfb_frame_t *fr = &rec->frames[idx];
+  int32_t n = 0;
+  for (uint32_t i = 0; i < fr->inst_count; i++) {
+    if (fr->inst[(size_t)i * rec->inst_floats + 5u] == (float)kind) {
+      n++;
+    }
+  }
+  return n;
+}
+
 double sfbench_mbfb_replay_frame(int64_t handle, int32_t idx) {
   mbfb_recording_t *rec = (mbfb_recording_t *)(intptr_t)handle;
   if (!rec || idx < 0 || (uint32_t)idx >= rec->frame_count) {

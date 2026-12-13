@@ -1,5 +1,6 @@
-// Unit tests for `sfbench`: verifies all 5 canonical scenarios (S1–S5), JSON schema
-// validity, non-zero rendering, S4 3-phase breakdown, and MBFB1 write/load roundtrip.
+// Unit tests for `sfbench`: verifies the canonical scenarios (S1–S5 and S2 in the dark) and B4-b's, JSON schema
+// validity, non-zero rendering, S4 3-phase breakdown, MBFB1 write/load roundtrip, recordings with no group header
+// left, and that another chat finishing lays out nothing of the long chat being flung.
 
 import "codec"
 import "ui"
@@ -7,7 +8,11 @@ import "view"
 
 test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, and emits valid JSON" {
   view::faults_stop.v = false
-  let opts = RunOptions::{ mode: "fake", dump_fbuf_dir: "" }
+  let dir = make_temp_dir("sfbench-unit-all")
+  if dir == "" {
+    panic("sfbench test: make_temp_dir failed")
+  }
+  let opts = RunOptions::{ mode: "fake", dump_fbuf_dir: dir, trace_frames: false }
   let results : Array[ScenarioResult] = []
   for name in all_scenario_names() {
     match run_named_scenario(name, opts) {
@@ -25,19 +30,22 @@ test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, a
           if r.phases[0].name != "open1" || r.phases[1].name != "close1" || r.phases[2].name != "open2" {
             panic("sfbench test: S4 phase names mismatch")
           }
+          // (each phase's first frame drawn, its change's; the frames after it as many as still move, 60 at most)
           for p in r.phases {
-            if !(p.drawn_frames == 60 && p.frame0_insts > 0) {
+            if !(p.drawn_frames >= 1 && p.drawn_frames <= 60 && p.frame0_insts > 0 && p.frame0_laid > 0) {
               panic("sfbench test: S4 phase \{p.name} invalid counts")
             }
           }
         }
+        recording_check(name, r.fbuf_path, r.drawn_frames)
         results.push(r)
       }
       Option::None => panic("sfbench test: missing scenario \{name}")
     }
   }
-  if results.length() != 5 {
-    panic("sfbench test: expected 5 scenarios, got \{results.length()}")
+  ignore(remove_dir(dir))
+  if results.length() != 6 {
+    panic("sfbench test: expected 6 scenarios, got \{results.length()}")
   }
   let js = format_scenarios_json("fake", results, [], 1024L)
   match codec::parse_json(js) {
@@ -47,11 +55,145 @@ test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, a
         _ => panic("sfbench test: unexpected schema field in JSON")
       }
       match root.get("scenarios") {
-        Some(codec::Json::Array(arr)) if arr.length() == 5 => ()
-        _ => panic("sfbench test: expected 5 scenarios in JSON array")
+        Some(codec::Json::Array(arr)) if arr.length() == 6 => ()
+        _ => panic("sfbench test: expected 6 scenarios in JSON array")
       }
     }
     _ => panic("sfbench test: invalid JSON output:\n" + js)
+  }
+}
+
+test "sfbench: B4-b runs every fling frame, and another chat finishing lays out nothing of the chat in view" {
+  view::faults_stop.v = false
+  let dir = make_temp_dir("sfbench-unit-b4b")
+  if dir == "" {
+    panic("sfbench test: make_temp_dir failed")
+  }
+  let opts = RunOptions::{ mode: "fake", dump_fbuf_dir: dir, trace_frames: false }
+  let results : Array[ScenarioResult] = []
+  let parts : Array[ScenarioResult] = []
+  for name in b4b_scenario_names() {
+    match run_b4b_named(name, opts) {
+      Some((r, split)) => {
+        if r.drawn_frames != 390 {
+          panic("sfbench test: \{name} drew \{r.drawn_frames} frames, want 390")
+        }
+        if !(r.max_insts > 0) {
+          panic("sfbench test: \{name} rendered 0 instances")
+        }
+        recording_check(name, r.fbuf_path, r.drawn_frames)
+        results.push(r)
+        for p in split {
+          parts.push(p)
+        }
+      }
+      Option::None => panic("sfbench test: missing scenario \{name}")
+    }
+  }
+  ignore(remove_dir(dir))
+  if results.length() != 4 {
+    panic("sfbench test: expected 4 B4-b scenarios, got \{results.length()}")
+  }
+  let quiet = results[0]
+  let other = results[1]
+  if other.total_made != quiet.total_made || other.total_laid != quiet.total_laid || other.total_meas != quiet.total_meas {
+    panic(
+      "sfbench test: B4b2_other_done made/laid/meas \{other.total_made}/\{other.total_laid}/\{other.total_meas}, B4b1_no_push's \{quiet.total_made}/\{quiet.total_laid}/\{quiet.total_meas}",
+    )
+  }
+  // (the pushes came: B4b2's and B4b3's frames after one are told apart, B4b1 has none)
+  let pushed : Array[String] = []
+  for p in parts {
+    if p.name.ends_with("@push") && p.drawn_frames > 0 {
+      pushed.push(p.name)
+    }
+  }
+  if pushed != ["B4b2_other_done@push", "B4b3_stream_direct@push", "B4b3_stream_deferred@push"] {
+    panic("sfbench test: frames after a push in \{pushed.join(", ")}")
+  }
+  let js = format_scenarios_json("fake", results, [], 1024L)
+  match codec::parse_json(js) {
+    Ok(codec::Json::Object(root)) =>
+    match root.get("scenarios") {
+      Some(codec::Json::Array(arr)) if arr.length() == 4 => ()
+      _ => panic("sfbench test: expected 4 scenarios in B4-b JSON")
+    }
+    _ => panic("sfbench test: invalid B4-b JSON output:\n" + js)
+  }
+}
+
+/// A scenario's recording: a frame written for each frame it drew (`drawn`) and no other, no group header (kind 13)
+/// among them, and dark in its flags and its ground as its name says.
+fn recording_check(name : String, path : String, drawn : Int) -> Unit {
+  let rd = mbfb_load(path)
+  if rd == 0L {
+    panic("sfbench test: \{name} recording unreadable at \{path}")
+  }
+  let fc = mbfb_frame_count(rd)
+  let dark = mbfb_header_dims(rd).3 & 1
+  let clear = if fc > 0 { mbfb_frame_clear(rd, fc - 1) } else { (0.0, 0.0, 0.0) }
+  let mut heads = 0
+  for i in 0..<fc {
+    heads += mbfb_frame_kind_count(rd, i, 13)
+  }
+  mbfb_free(rd)
+  ignore(remove_file(path))
+  if fc == 0 || fc != drawn {
+    panic("sfbench test: \{name} recorded \{fc} frames, drew \{drawn}")
+  }
+  if heads != 0 {
+    panic("sfbench test: \{name} recorded \{heads} group headers")
+  }
+  let want = if name.ends_with("_dark") { 1 } else { 0 }
+  if dark != want {
+    panic("sfbench test: \{name} dark flag \{dark}, want \{want}")
+  }
+  // (drawn dark as it says: its ground dark, not only its flag)
+  let luma = 0.2126 * clear.0 + 0.7152 * clear.1 + 0.0722 * clear.2
+  if (want == 1) != (luma < 0.5) {
+    panic("sfbench test: \{name} drawn on a ground of luma \{luma}, dark flag \{want}")
+  }
+}
+
+test "sfbench: a recording draws each group header out as the group the host keeps" {
+  let dir = make_temp_dir("sfbench-unit-groups")
+  if dir == "" {
+    panic("sfbench test: make_temp_dir failed")
+  }
+  let path = dir + "/groups.mbfb"
+  let rec = recorder_new(path, 351.0, 805.0, 3.25)
+  if rec.handle == 0L {
+    panic("sfbench test: recorder_new failed")
+  }
+  let n = ui::inst_size
+  // Group 7: two rects (kind 1).
+  let g = FixedArray::make(n * 2, 0.0f)
+  g[5] = 1.0f
+  g[n + 5] = 1.0f
+  rec.grps.set(7, g, FixedArray::make(2, 0.0), 2)
+  // The frame: group 7's header (its room the instance after it), then a plain instance (kind 0).
+  let f = FixedArray::make(n * 3, 0.0f)
+  f[5] = 13.0f
+  f[12] = 7.0f
+  f[13] = 0.0f
+  f[14] = 2.0f
+  if !recorder_write(rec, f, 3, 1.0, 1.0, 1.0) {
+    panic("sfbench test: recorder_write failed")
+  }
+  recorder_close(rec)
+  let rd = mbfb_load(path)
+  if rd == 0L {
+    panic("sfbench test: mbfb_load failed")
+  }
+  let ic = mbfb_frame_inst_count(rd, 0)
+  let heads = mbfb_frame_kind_count(rd, 0, 13)
+  let rects = mbfb_frame_kind_count(rd, 0, 1)
+  let plain = mbfb_frame_kind_count(rd, 0, 0)
+  mbfb_free(rd)
+  ignore(remove_file(path))
+  ignore(remove_dir(dir))
+  if ic != 3 || heads != 0 || rects != 2 || plain != 1 {
+    panic("sfbench test: drawn out ic=\{ic} heads=\{heads} rects=\{rects} plain=\{plain}")
   }
 }
 

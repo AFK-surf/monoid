@@ -182,6 +182,7 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
   }
   let relay_only = !at_address && fence.is_none()
   // (the relay token handed on to it as it is bound; one come meanwhile given it once it is: `relay_token.pion`)
+  let handed_token = if at_address { "" } else { self.relay_token_now() }
   let handed = if at_address { "" } else { self.relay_token_for(key) }
   effect::uninterruptible_k(
     fn(uk : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
@@ -194,7 +195,9 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
           effect::Exit::Succeeded(endpoint) =>
           if ours {
             one.endpoint = Some(endpoint)
-            if !at_address {
+            // (signed again only where the token moved meanwhile: the same token over the same key and context signs
+            // the same, Ed25519 being deterministic, and a key turned over makes this bind no longer `ours`)
+            if !at_address && self.relay_token_now() != handed_token {
               let now = self.relay_token_for(key)
               if now != handed {
                 self.give_pinned_relay_token(way, endpoint, now)
@@ -416,6 +419,53 @@ struct DialAllState {
   mut taken : Bool
   mut left : Int
   mut main_failure : Option[effect::EffectError]
+  mut last_failure : Option[effect::EffectError]
+}
+
+// One of `dial_all_k`'s ways ended: the first through wins, one after it kept beside (`adopt`); the last to end with
+// none through fails it, with the main way's failure where it had one. A way interrupted counts as ended too, so the
+// rest failing never leaves the race waiting on it.
+fn DialAllState::settle(
+  self : DialAllState,
+  won : effect::Deferred[Link],
+  is_main : Bool,
+  ex : effect::Exit[Link],
+  adopt : (Link) -> Unit,
+) -> Unit {
+  match ex {
+    effect::Exit::Succeeded(link) =>
+    if self.taken || self.winner.is_some() {
+      adopt(link)
+    } else {
+      self.winner = Some(link)
+      let _ = won.succeed(link)
+    }
+    effect::Exit::Failed(e) => {
+      if is_main {
+        self.main_failure = Some(e)
+      }
+      self.last_failure = Some(e)
+      self.left -= 1
+      if self.left == 0 && self.winner.is_none() {
+        let err = match self.main_failure {
+          Some(mf) => mf
+          None => e
+        }
+        let _ = won.fail(err)
+      }
+    }
+    effect::Exit::Interrupted => {
+      self.left -= 1
+      if self.left == 0 && self.winner.is_none() {
+        let err = match (self.main_failure, self.last_failure) {
+          (Some(mf), _) => mf
+          (None, Some(lf)) => lf
+          (None, None) => failed("closed")
+        }
+        let _ = won.fail(err)
+      }
+    }
+  }
 }
 
 fn Mesh::dial_all_k(
@@ -493,36 +543,15 @@ fn Mesh::dial_all_k(
   }
   let won : effect::Deferred[Link] = effect::Deferred::new()
   let releases = self.releases(place.peer, link_scope=place.link_scope)
-  let st = DialAllState::{ winner: None, taken: false, left: attempts.length(), main_failure: None }
+  let st = DialAllState::{ winner: None, taken: false, left: attempts.length(), main_failure: None, last_failure: None }
   for i in 0..<attempts.length() {
     let (is_main, dial) = attempts[i]
     let _ = self.fork_place_dial(place, "mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       dial(fn(ex : effect::Exit[Link]) -> Unit {
+        st.settle(won, is_main, ex, fn(link : Link) -> Unit { self.adopt_way(place, link, releases) })
         match ex {
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-          effect::Exit::Succeeded(link) => {
-            if st.taken || st.winner.is_some() {
-              self.adopt_way(place, link, releases)
-            } else {
-              st.winner = Some(link)
-              let _ = won.succeed(link)
-            }
-            fk(effect::Exit::Succeeded(()))
-          }
-          effect::Exit::Failed(e) => {
-            if is_main {
-              st.main_failure = Some(e)
-            }
-            st.left -= 1
-            if st.left == 0 {
-              let err = match st.main_failure {
-                Some(mf) => mf
-                None => e
-              }
-              let _ = won.fail(err)
-            }
-            fk(effect::Exit::Succeeded(()))
-          }
+          _ => fk(effect::Exit::Succeeded(()))
         }
       })
     })

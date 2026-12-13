@@ -779,15 +779,7 @@ fn StationEvents::stream_loop_after_wait_k(self : StationEvents, rt : effect::Ru
   self.stream_loop_k(rt, k)
 }
 
-/// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!). A loop is told it was let go of
-/// only as it next runs (an interrupt wakes it in a later turn): by then a stream started in its place may say the link,
-/// and this one says nothing over it (`link.ts`: a follow its successor took over from touches nothing of the link).
-fn StationEvents::mark_stopped_if_not_paused(self : StationEvents) -> Unit {
-  if !self.paused_for_admission && self.stopped && self.stream_fiber.is_none() {
-    self.set_state(ConnectionState::Disconnected("stopped"))
-  }
-}
-
+/// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!).
 fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   // (what a stream before said it tells again is that stream's alone: one whose heads never come tells nothing again)
   self.woke.told_head = None
@@ -840,7 +832,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let opening = if adopt.is_some() { adopted_trace } else { match self.woke.reports {
     Some(r) if r.enabled => {
       r.fresh.on_try(self.station)
-      let t = r.begin_station_trace(self.station, !follow_first && self.stream_no() > 0)
+      // (`link.ts` `first`: one after any before it, one that failed to open too, is a reconnect)
+      let t = r.begin_station_trace(self.station, !follow_first && (self.stream_no() > 0 || previous.is_some()))
       match previous {
         Some((why, lasted)) => {
           t.put("stillfail.previous.end", base_codec::json_str(why))
@@ -891,6 +884,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let has_replay_end : Array[Bool] = [false]
   let saw_made : Array[Bool] = [false]
   let local_health : Array[Option[effect::Fiber[Unit]]] = [None]
+  let local_replaced : Array[Option[effect::Fiber[Unit]]] = [None]
   let pending_evs : Array[ParsedSseEvent] = []
   let pending_head : Array[Int] = [0]
   let burst_draining : Array[Bool] = [false]
@@ -909,6 +903,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       self.woke.health_watch = None
     }
   }
+  let stop_local_replaced = fn() -> Unit { stop_fiber(local_replaced[0]); local_replaced[0] = None }
   let stop_local_burst = fn() -> Unit {
     pending_evs.clear()
     pending_head[0] = 0
@@ -1003,6 +998,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
       self.hub_live = hub_watched[0]
       self.back_opened(rt.now(), stream_resumed[0], hub_watched[0])
+      if local_replaced[0].is_none() && !hub_watched[0] {
+        local_replaced[0] = self.watch_replaced(rt, my_epoch, hub_watched, aborted, ended, done_sig)
+      }
     }
     let on_chunk = fn(chunk : Bytes) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
@@ -1241,6 +1239,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           self.note_hub_established()
         }
         stop_local_health()
+        stop_local_replaced()
       }
     }
     match adopt {
@@ -1289,6 +1288,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                   emit_open_span(2, self.current_account_epoch() != stream_account_epoch, Some(OpenFailure::Timeout))
                 }
                 aborted[0] = true
+                self.way_gone_silent(hub_watched[0])
                 self.cancel_active_stream()
                 let _ = done_sig.succeed(true)
               }
@@ -1311,12 +1311,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       // Only stop THIS expired stream's own health watcher — never clobber a newer stream's watcher!
       stop_local_health()
+      stop_local_replaced()
       k(effect::Exit::Interrupted)
       return
     }
     self.cancel_marks_retry()
     self.stop_idle_watch()
     stop_local_health()
+    stop_local_replaced()
     self.active_stream_fiber = None
     self.active_cancel = None
     self.mirror.on_stream_sql_fail = None

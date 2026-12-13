@@ -6,7 +6,7 @@
 // the next read. There is no reader thread in TypeScript to fall back to: how one answered the reads before the
 // program took them is the tests' (test/reference-worker.ts, given a test's Readers by test/reference.ts as
 // `reference`, which answers on the lines of before: `told` for what the station tells, `asked` for what devices ask).
-import { availableParallelism, homedir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { catalog } from "../accounts/catalog.ts";
@@ -71,7 +71,26 @@ export type CloudBack = {
 const SLOW_MS = 2_000;
 
 /// `held`: the read it is answering, if any.
-type Slot = { worker: ReaderLike; held: Asked | null; idle?: () => void; retiring?: boolean; catalogVersion: number; engine?: TelemetryEngine; spawnedAt?: number; ready?: boolean; slowUs?: number };
+/// `known`: Node's maps (`Readers.names`, `processes`, `clientKeys`) as this reader holds them, none before it is first
+/// given them (or after a read of it failed, when what it holds is not known): `give` sends each whole then, and after
+/// only what changed.
+type Slot = { worker: ReaderLike; held: Asked | null; idle?: () => void; retiring?: boolean; catalogVersion: number; known?: Known; engine?: TelemetryEngine; spawnedAt?: number; ready?: boolean; slowUs?: number };
+type Known = { names: Map<string, string>; processes: Map<string, string>; clientKeys: Map<string, string> };
+const KNOWN_FIELDS = ["names", "processes", "clientKeys"] as const;
+
+/// What changed of `held` to make it `now` (`[key, null]`: gone), `held` made `now` with it; `null` where giving `now`
+/// whole is no longer.
+function changesTo(held: Map<string, string>, now: ReadonlyMap<string, string>): [string, string | null][] | null {
+  const out: [string, string | null][] = [];
+  for (const [k, v] of now) if (held.get(k) !== v) out.push([k, v]);
+  for (const k of held.keys()) if (!now.has(k)) out.push([k, null]);
+  if (out.length >= now.size && out.length > 0) return null;
+  for (const [k, v] of out) {
+    if (v === null) held.delete(k);
+    else held.set(k, v);
+  }
+  return out;
+}
 
 /// A read in line or being answered: when it was asked and when a reader took it, and the reader it is best read in (a
 /// session's history, where its reading stands in memory).
@@ -383,7 +402,7 @@ export class Readers {
   clientKeys: () => Map<string, string> = () => new Map();
 
   /// For what devices ask, at most two by default (STILLFAIL_READERS says otherwise); for what is told, `tellers`.
-  constructor(data: string, size = Number(process.env.STILLFAIL_READERS) || Math.min(2, Math.max(1, availableParallelism() - 1)), reference?: (data: string) => ReaderLike, tellers = 1, backfill: BackfillOptions = {}) {
+  constructor(data: string, size = Number(process.env.STILLFAIL_READERS) || 2, reference?: (data: string) => ReaderLike, tellers = 1, backfill: BackfillOptions = {}) {
     this.data = data;
     this.reference = reference;
     this.backfill = backfill;
@@ -410,7 +429,7 @@ export class Readers {
       for (const slot of line.slots) {
         if (slot.held !== null) throw new Error("meterAll: a reader is reading");
         const text = await new Promise<Text>((resolve, reject) => {
-          const ask: Ask = { id: this.next++, op: "meter", args: { take: o.take === true, cold: o.cold === true }, lang: "en", names: [], processes: [], clientKeys: [] };
+          const ask: Ask = { id: this.next++, op: "meter", args: { take: o.take === true, cold: o.cold === true }, lang: "en" };
           this.give(slot, { ask, priority: "bulk", session: null, home: null, background: false, at: wall.now(), took: 0, resolve, reject });
         });
         out.push(JSON.parse(typeof text === "string" ? text : String(text)));
@@ -479,6 +498,8 @@ export class Readers {
       if (slot.retiring) return;
       const asked = slot.held;
       slot.held = null;
+      // (a read refused may not have reached where the program learns what it is given: all of it given whole again)
+      if (asked === null || asked.ask.id !== answer.id || (answer.body === undefined && answer.text === undefined)) slot.known = undefined;
       if (asked !== null && asked.ask.id === answer.id) {
         const callbackMono = wall.mono();
         const now = wall.now();
@@ -1223,7 +1244,7 @@ export class Readers {
       : op === "changed" && WORDED.has((args as { op?: string }).op ?? "") ? changedOf(args, lang)
       : WORDED.has(op) ? { ...(args as object), words: wordsIn(op, lang), now: wall.now() }
       : args;
-    const ask: Ask = { id: this.next++, op, args: given, lang: this.mbReader !== null ? installerLang(lang) : lang, names: [], processes: [], clientKeys: [] };
+    const ask: Ask = { id: this.next++, op, args: given, lang: this.mbReader !== null ? installerLang(lang) : lang };
     return new Promise((resolve, reject) => {
       let finished = false;
       const done = () => { finished = true; signal?.removeEventListener("abort", abort); };
@@ -1317,10 +1338,26 @@ export class Readers {
       this.homes.set(asked.session, slot);
       while (this.homes.size > HOMES) this.homes.delete(this.homes.keys().next().value!);
     }
-    if (!(slot.worker instanceof MbReader) || !ARGS_ONLY.has(asked.ask.op)) {
+    if (!(slot.worker instanceof MbReader)) {
       asked.ask.names = [...this.names];
       asked.ask.processes = [...this.processes()];
       asked.ask.clientKeys = [...this.clientKeys()];
+    } else if (!ARGS_ONLY.has(asked.ask.op) && asked.ask.op !== CHECKPOINT && asked.ask.op !== "meter") {
+      // (the program keeps what it was given: each map whole the first time, then only what changed, none if nothing did)
+      const now: Known = { names: this.names, processes: this.processes(), clientKeys: this.clientKeys() };
+      const held = slot.known;
+      if (held === undefined) {
+        slot.known = { names: new Map(now.names), processes: new Map(now.processes), clientKeys: new Map(now.clientKeys) };
+        for (const k of KNOWN_FIELDS) asked.ask[k] = [...now[k]];
+      } else {
+        for (const k of KNOWN_FIELDS) {
+          const delta = changesTo(held[k], now[k]);
+          if (delta === null) {
+            held[k] = new Map(now[k]);
+            asked.ask[k] = [...now[k]];
+          } else if (delta.length > 0) asked.ask[`${k}Delta`] = delta;
+        }
+      }
     }
     // (the reader's prices are the catalog's as well: read/usage.ts `price`)
     const current = catalog();

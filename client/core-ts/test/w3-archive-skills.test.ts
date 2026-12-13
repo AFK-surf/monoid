@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { StationAddr } from "../src/station/addr.ts";
-import { MAX_CONCURRENT_ARCHIVE } from "../src/station/read-slots.ts";
+import { ARCHIVE_BUDGET, ARCHIVE_MOST, MAX_CONCURRENT_ARCHIVE } from "../src/station/read-slots.ts";
 import { headerOf } from "../src/station/requests.ts";
 import { jsonResponse } from "../src/testing.ts";
 import { run } from "./run.ts";
@@ -84,6 +84,10 @@ test("w3_archive_12_stations_capped_at_3_multipage_retry_and_hide_zero_leak", as
     });
   });
 
+  // (each station's pages last weighed a third of the budget: three go at once, the rest wait their turn; small
+  // pages never weighed go twelve at once, `read-slots-bytes.test.ts`)
+  const heavy = () => { for (const s of stations) core.inner.stations.archiveSlots.heard(s, ARCHIVE_BUDGET / 3); };
+  heavy();
   const ui = core.connect();
   subscribe(core, ui, 1, { topic: "archive", scope: "ws" });
   await host.settle();
@@ -116,7 +120,9 @@ test("w3_archive_12_stations_capped_at_3_multipage_retry_and_hide_zero_leak", as
 
   assert.equal(slots().out, 0, "no leaked archive slots after completion");
   assert.equal(slots().waiting, 0, "no stuck archive waiters after completion");
-  assert.ok(peakInFlight <= 3 && slots().peak <= 3, "peak never exceeded 3 across multi-page drain");
+  // (the first pages answered small: the next weigh MIN_WEIGHT, more of them go, never past the budget)
+  assert.ok(peakInFlight <= ARCHIVE_MOST && slots().peak <= ARCHIVE_MOST, "never more than ARCHIVE_MOST out across multi-page drain");
+  assert.ok(slots().peakBytes <= ARCHIVE_BUDGET, "never more than the budget out across multi-page drain");
 
   // Now test hide/cancel mid-flight: force re-read by marking archive changed on all 12 stations.
   core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
@@ -144,6 +150,7 @@ test("w3_archive_12_stations_capped_at_3_multipage_retry_and_hide_zero_leak", as
     core.inner.stations.snapshot(s);
   }
   await host.settle();
+  heavy();
   subscribe(core, ui, 2, { topic: "archive", scope: "ws" });
   await host.settle();
 

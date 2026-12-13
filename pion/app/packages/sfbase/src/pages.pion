@@ -561,7 +561,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
           Some(by) =>
           o
           .width(.By(fn() { Some(by(o).laid) }), loc="src/sfbase/pages.pion@stillfail")
-          .offset(.By(fn() { (-by(o).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
+          .offset_snapped(.By(fn() { (-by(o).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
           |> ignore
           None => ()
         }

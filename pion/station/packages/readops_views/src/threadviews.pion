@@ -962,6 +962,65 @@ fn cc_threads_preloaded(
   }
 }
 
+/// How many characters (code points) of its latest message a thread summary carries, as `firstText` does: lists show
+/// at most 200 of them, and one message of megabytes made `GET /threads` answers past the 16 MiB frame (2026-12-13).
+pub let THREAD_LAST_TEXT_CHARS : Int = 300
+
+/// How many characters of each quote's `text` and `comment` a thread summary's latest message carries.
+pub let THREAD_LAST_QUOTE_CHARS : Int = 200
+
+/// sessions.ts `boundedLastMessage`: a thread summary's latest message as lists need it, its `text` and its quotes'
+/// `text`/`comment` cut to their first characters (after a `<cmft-event>` row was made its display text), everything
+/// else (attachments, quotes' count and shape, who wrote it, when) as it is. `GET /entries` keeps the whole message.
+pub fn bounded_last_message(m : base_codec::Json) -> base_codec::Json {
+  let cut = fn(v : base_codec::Json, n : Int) -> base_codec::Json {
+    match v {
+      base_codec::Json::Str(s) => base_codec::json_str(readops_chats::take_chars(s, n))
+      other => other
+    }
+  }
+  match m {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        if k == "text" {
+          out.push((k, cut(v, THREAD_LAST_TEXT_CHARS)))
+        } else if k == "quotes" {
+          match v {
+            base_codec::Json::Arr(qs) => {
+              let qo : Array[base_codec::Json] = []
+              for j in 0..<qs.length() {
+                match qs[j] {
+                  base_codec::Json::Obj(qf) => {
+                    let nq : Array[(String, base_codec::Json)] = []
+                    for x in 0..<qf.length() {
+                      let (qk, qv) = qf[x]
+                      if qk == "text" || qk == "comment" {
+                        nq.push((qk, cut(qv, THREAD_LAST_QUOTE_CHARS)))
+                      } else {
+                        nq.push((qk, qv))
+                      }
+                    }
+                    qo.push(base_codec::json_obj(nq))
+                  }
+                  other => qo.push(other)
+                }
+              }
+              out.push((k, base_codec::json_arr(qo)))
+            }
+            other => out.push((k, other))
+          }
+        } else {
+          out.push((k, v))
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
 /// sessions.ts `threadView`.
 fn thread_view(
   db : sql_db::Db,
@@ -1008,7 +1067,7 @@ fn thread_view(
         }
       }
       match readops_core::message_view(db, m, names) {
-        Ok(mv) => mv
+        Ok(mv) => bounded_last_message(mv)
         Err(e) => return Err(e)
       }
     }

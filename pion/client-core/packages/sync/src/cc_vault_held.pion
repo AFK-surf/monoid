@@ -63,7 +63,7 @@ struct VaultMem {
   mut box_making : Bool
   /// The box key's makings asked, one at a time in the order asked (`boxInit`'s permit): an ensure (None) or a renewal
   /// of the dead key it names (`Some(dead)`), never one folded into another.
-  box_waiters : Array[(Option[Option[String]], (Result[String, protocol::CoreError]) -> Unit)]
+  box_waiters : TurnQueue[(Option[Option[String]], (Result[String, protocol::CoreError]) -> Unit)]
   /// The public halves the system could no longer open the private one of (`key_invalidated`): never taken as this
   /// device's box key again, whatever is still kept on the disk.
   dead_boxes : Array[String]
@@ -77,12 +77,12 @@ struct VaultMem {
   mut host : Option[VaultHost]
   /// The spreads waiting on a station's (`scheduler.enqueue` of `<address> vault-spread`): one at a time a station,
   /// a background one already waiting not queued again.
-  spreads : Map[String, Array[QueuedVaultSpread]]
+  spreads : Map[String, TurnQueue[QueuedVaultSpread]]
   /// What was held changed since the runtime last asked (`take_vault_touched`): its own chats told again.
   mut chats_touched : Bool
   /// What runs one at a time under a slot (`#giving` of a vault, `#certifying` of a workspace) and waits its turn,
   /// each slot the account's whose run queued it (its epoch first), each waiting with what it says if let go of.
-  turns : Map[String, Array[((() -> Unit) -> Unit, () -> Unit)]]
+  turns : Map[String, TurnQueue[((() -> Unit) -> Unit, () -> Unit)]]
   /// What a call that waited for the person's own lock to be read was asked under, taken before it waited: the
   /// capabilities an approval acts under are made of it (`call_vault`'s `start`), not of what stands after.
   mut call_start : Option[AuthCapability]
@@ -109,7 +109,7 @@ struct VaultMem {
   mut handoff_ws : Option[String]
   /// `device/vault-oauth`'s turns, the device's (`vault_oauth_turn_k`): one under way, and those waiting.
   mut oauth_busy : Bool
-  oauth_waiting : Array[(() -> Unit) -> Unit]
+  oauth_waiting : TurnQueue[(() -> Unit) -> Unit]
   /// `<ws>/<vault>` to how many times this device asked for its key (`askGen`): a late conflict of an older choice never
   /// overwrites a newer one.
   ask_gen : Map[String, Int]
@@ -123,7 +123,7 @@ struct VaultMem {
   /// How many times each station's vaults were read whole this run (`readStationChecked`'s true).
   read_ok : Map[String, Int]
   /// The disk records' turns (`vault_disk_turn_k`): by record, never let go of with an account.
-  disk_turns : Map[String, Array[(() -> Unit) -> Unit]]
+  disk_turns : Map[String, TurnQueue[(() -> Unit) -> Unit]]
   /// How many times each person's keeps were written this run: a read that began before a write is never held over it.
   keeps_ver : Map[String, Int]
   /// The persons whose keeps a page's first read is on its way for (`vault_setup_pending`).
@@ -172,7 +172,7 @@ struct VaultUsesRead {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new() }
+  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new() }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -843,11 +843,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   let ks = self.vault.spreads.keys()
   for i in 0..<ks.length() {
     match self.vault.spreads.get(ks[i]) {
-      Some(q) => {
-        for w in q {
-          waiting.push(w.done)
-        }
-      }
+      Some(q) => q.each(fn(w) { waiting.push(w.done) })
       None => ()
     }
   }
@@ -958,15 +954,12 @@ fn ClientCore::vault_box_next(self : ClientCore) -> Unit {
       return
     }
   }
-  if self.vault.box_waiters.length() == 0 {
-    self.vault.box_making = false
-    return
-  }
-  let (dead, k) = self.vault.box_waiters[0]
-  let rest = self.vault.box_waiters.copy()
-  self.vault.box_waiters.clear()
-  for i in 1..<rest.length() {
-    self.vault.box_waiters.push(rest[i])
+  let (dead, k) = match self.vault.box_waiters.pop() {
+    Some(pair) => pair
+    None => {
+      self.vault.box_making = false
+      return
+    }
   }
   self.vault.box_making = true
   let done = fn(r : Result[String, protocol::CoreError]) -> Unit {

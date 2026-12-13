@@ -649,9 +649,18 @@ pub fn pc_unread_of(db : sql::Sql, ws : String, most : Int) -> sql::SqlResult[Ar
   pc_text_rows(db.all("SELECT address FROM pc_unread WHERE ws = ? ORDER BY ord, address LIMIT ?", params=[base_codec::json_str(ws), base_codec::json_int(pc_clamp(most))]))
 }
 
-/// A station's kept connects' ids.
-pub fn pc_connect_ids(db : sql::Sql, address : String) -> sql::SqlResult[Array[String]] {
-  pc_text_rows(db.all("SELECT cid FROM pc_connect WHERE address = ? ORDER BY address, cid", params=[base_codec::json_str(address)]))
+/// A station's kept connects (JSON text) by id, in one read: what its overview says now is set against them in memory.
+pub fn pc_connects_of(db : sql::Sql, address : String) -> sql::SqlResult[Map[String, String]] {
+  match db.all("SELECT cid, row FROM pc_connect WHERE address = ? ORDER BY address, cid", params=[base_codec::json_str(address)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Map[String, String] = Map::new()
+      for r in rows {
+        out.set(sql::col_text(r, 0), sql::col_text(r, 1))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
 }
 
 pub fn pc_put_connect(b : sql::Burst, address : String, cid : String, row : String) -> sql::SqlResult[Int] {

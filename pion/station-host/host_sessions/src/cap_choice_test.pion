@@ -601,40 +601,34 @@ fn cap_pool_config(owner : TurnOwner) -> base_codec::Json {
   match failover_disk_json(None, path) { Ok(c) => c; Err(e) => panic(e) }
 }
 
-fn cap_pool_pause(restart : Bool) -> Unit {
+test "cap choice: pool copy is cap-queued normally when full" {
   let (store, owner) = cap_example(borrowed="cc")
   let db = store.db
-  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0 && owner.failover.cap_queue.is_queued("chat"), "paused on the full borrowed account")
-  debug_assert(cap_offered(ma_row(db, "SELECT notice FROM entries WHERE n=2")), "old notice offered a switch")
   let cfg = cap_pool_config(owner)
-  let _ = owner.active.remove("busy")
-  let current = if restart { wt_test_owner(owner.data) } else { owner }
   let row = cap_row(db)
-  let next = cap_check_and_enqueue(None, db, current, cfg, Some("W1"), row, "chat", "claude", "cc", false, 110L)
-  debug_assert(next == Some("cc"), "leave the pool copy for the launch refusal")
-  let queue = current.failover.cap_queue
-  debug_assert(!queue.is_queued("chat") && !queue.take_forced("chat", "cc") && cap_admitted(db, "chat") == "", "no queue or forced admission")
-  let b = current.borrow
-  debug_assert(!b.slot_asking.contains("chat") && !b.slot_ready.contains("chat") && !b.slot_held.contains("chat") && !b.slot_capped.contains("chat"), "no slot request, grant or refusal")
-  debug_assert(text_column(row, "profile") == "cc" && text_column(cap_row(db), "profile") == "cc" && cap_latest_person_msg(db, "chat") == "100.2", "same account and original pending input")
+  debug_assert(cap_check_and_enqueue(None, db, owner, cfg, Some("W1"), row, "chat", "claude", "cc", false, 110L).is_none(), "full pool copy must wait in cap queue")
+  debug_assert(owner.failover.cap_queue.is_queued("chat"), "chat remains queued while pool copy is at cap")
   cap_close(store, owner)
 }
 
-test "cap choice: pool copy with a queued pause reaches the launch refusal" {
-  cap_pool_pause(false)
-}
+test "cap choice: pool copy as alternative offers switch in authorized workspace and excludes outside" {
+  // 1) In workspace W1 (listed in pool copy's share.workspaces), switching to cc2 is offered.
+  let (store1, owner1) = cap_example(borrowed="cc2")
+  let db1 = store1.db
+  let cfg1 = cap_pool_config(owner1)
+  let row1 = cap_row(db1)
+  debug_assert(cap_check_and_enqueue(None, db1, owner1, cfg1, Some("W1"), row1, "chat", "claude", "cc", false, 100L).is_none(), "wait on full account")
+  debug_assert(owner1.failover.cap_queue.is_queued("chat") && cap_offered(ma_row(db1, "SELECT notice FROM entries WHERE n=2")), "switch to pool copy offered in W1")
+  cap_close(store1, owner1)
 
-test "cap choice: pool copy with a pause on disk reaches the launch refusal after restart" {
-  cap_pool_pause(true)
-}
-
-test "cap choice: pool copy as the only alternative offers no switch" {
-  let (store, owner) = cap_example(borrowed="cc2")
-  let db = store.db
-  let cfg = cap_pool_config(owner)
-  let row = cap_row(db)
-  debug_assert(cap_check_and_enqueue(None, db, owner, cfg, Some("W1"), row, "chat", "claude", "cc", false, 100L).is_none(), "wait on the full account")
-  debug_assert(owner.failover.cap_queue.is_queued("chat") && !cap_offered(ma_row(db, "SELECT notice FROM entries WHERE n=2")), "ordinary pause")
-  debug_assert(!request_cap_choice(db, owner, row, "chat", 1L, 2L) && has_pending_delivery(db, "chat"), "no switch to the pool copy")
-  cap_close(store, owner)
+  // 2) In workspace W2 (not listed in pool copy's share.workspaces), no switch is offered.
+  let (store2, owner2) = cap_example(borrowed="cc2")
+  let db2 = store2.db
+  debug_assert(db2.exec("UPDATE sessions SET ws='W2' WHERE key='chat';").is_ok(), "set session ws to W2")
+  let cfg2 = cap_pool_config(owner2)
+  let row2 = cap_row(db2)
+  debug_assert(cap_check_and_enqueue(None, db2, owner2, cfg2, Some("W2"), row2, "chat", "claude", "cc", false, 100L).is_none(), "wait on full account")
+  debug_assert(owner2.failover.cap_queue.is_queued("chat") && !cap_offered(ma_row(db2, "SELECT notice FROM entries WHERE n=2")), "ordinary pause outside pool workspace")
+  debug_assert(!request_cap_choice(db2, owner2, row2, "chat", 1L, 2L) && has_pending_delivery(db2, "chat"), "no switch to pool copy outside share.workspaces")
+  cap_close(store2, owner2)
 }

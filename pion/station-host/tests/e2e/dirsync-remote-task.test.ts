@@ -638,7 +638,8 @@ test("dirsync live QUIC mesh: pooled worktrees, CRLF handoff, slotGen upload gua
     await ctx.use("station_file", { key: "evictB", direction: "upload", local: needLocal, path: `${slotName}/need.bin` });
     const slotEv = readJson(slotPath);
     writeFileSync(slotPath, JSON.stringify({ ...slotEv, assignedAt: Date.now() - 35 * 60_000, uploadAt: Date.now() - 35 * 60_000 }));
-    await ctx.use("station_task", { action: "clean", mirror: slotName });
+    // A removal answers pending after CLEAN_ANSWER_MS (1 s) while its lane is busy; asking again joins the same run.
+    while ((await ctx.use("station_task", { action: "clean", mirror: slotName }))?.pending === true);
     assert.ok(!existsSync(ctx.mirror(slotName)));
     await assert.rejects(ctx.use("station_task", { key: "evictB", action: "start" }), /upload|re-upload|evict|invalidated/i);
 

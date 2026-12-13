@@ -220,7 +220,7 @@ fn StationTransport::with_client_trace(
             reports.first_round_replied(st, path, r.status, r.body.length().to_int64(), body.length().to_int64())
             reports.end_http_span(trace, r.status, r.body.length())
           }
-          effect::Exit::Failed(e) => reports.end_http_span(trace, 0, -1, failed=station_failed(e))
+          effect::Exit::Failed(e) => reports.end_http_span(trace, 0, -1, failed=station_failed(e), error_type=client_error_type_of(e))
           effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
         }
         k(answer)
@@ -260,7 +260,7 @@ fn station_failed(e : effect::EffectError) -> Bool {
 fn ClientReports::end_station_open(reports : ClientReports, trace : ClientSpan, answer : effect::Exit[Unit]) -> Unit {
   match answer {
     effect::Exit::Succeeded(_) => reports.end_http_span(trace, 200, -1)
-    effect::Exit::Failed(_) => reports.end_http_span(trace, 0, -1, failed=true)
+    effect::Exit::Failed(e) => reports.end_http_span(trace, 0, -1, failed=true, error_type=client_error_type_of(e))
     effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
   }
 }
@@ -336,7 +336,14 @@ fn StationStreams::with_client_trace(
         if answer is effect::Exit::Succeeded(_) {
           reports.first_round_replied(st, path, counts[0], counts[1].to_int64(), body.length().to_int64())
         }
-        reports.end_http_span(trace, counts[0], counts[1], failed=match answer { effect::Exit::Failed(e) => station_failed(e); _ => false }, cancelled=answer is effect::Exit::Interrupted)
+        reports.end_http_span(
+          trace,
+          counts[0],
+          counts[1],
+          failed=match answer { effect::Exit::Failed(e) => station_failed(e); _ => false },
+          cancelled=answer is effect::Exit::Interrupted,
+          error_type=match answer { effect::Exit::Failed(e) => client_error_type_of(e); _ => None },
+        )
         k(answer)
       })
     },

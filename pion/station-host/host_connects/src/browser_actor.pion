@@ -14,7 +14,7 @@ enum BrowserCmd {
   OpenChrome(String,Channel[Result[ChromeProxyInfo,String]])
   SigninTabFor(String,String,String,Channel[Result[SigninTab,String]])
   CaptureBrowserState(String,ImmArray[String],Bool,Channel[Result[String,String]])
-  InstallBrowserGrant(BrowserGrant,Channel[Result[Unit,String]])
+  InstallBrowserGrant(BrowserGrant,Channel[Result[BrowserInstallReport,String]])
   BrowserGrantAvailable(String,Channel[Bool])
   BrowserGrantActivity(String,String,String,Option[String])
   SweepBrowserGrants

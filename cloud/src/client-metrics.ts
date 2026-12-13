@@ -275,6 +275,20 @@ export function extractClientMetrics(
             break;
           }
           case "ui.hang_summary":
+            // (a window a finger moved in that the app sends whatever it holds, an even fifth of them: counted here only
+            // where it crossed a bad window's threshold, as the cores' gates would have sent it unsampled)
+            if (get("sampled") === true) {
+              const bad =
+                (n("stalls") ?? 0) > 0 ||
+                (n("hangs") ?? 0) >= 3 ||
+                (n("gpu_dropped") ?? 0) >= 3 ||
+                (n("gpu_over_8") ?? 0) >= 5 ||
+                (n("present_jank") ?? 0) >= 3 ||
+                (n("true_gpu_over_8") ?? 0) >= 5 ||
+                (n("late_vsync") ?? 0) >= 3 ||
+                (n("moved_over_8") ?? 0) + (n("moved_laid_over_8") ?? 0) >= 5;
+              if (!bad) continue;
+            }
             count("hang_windows");
             for (const key of ["stalls", "hangs", "moved_over_8", "gpu_dropped"] as const) count(key, Math.floor(n(key) ?? 0));
             for (const key of MAXIMA) {

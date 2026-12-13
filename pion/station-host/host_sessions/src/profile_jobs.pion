@@ -35,6 +35,10 @@ enum ProfileWork {
   Share(String,String,String)
   // A skill of the agents' shared or not: its name, the request's body.
   ShareSkill(String,String)
+  // Account pool hosts of other workspaces trusted by this viewer's workspace (`GET/PUT/DELETE /pool/hosts`).
+  PoolHostsList(String)
+  PoolHostsPut(String,String)
+  PoolHostsDelete(String,String)
   // Profile `id` moved to station `to` in workspace `ws`.
   MoveProfile(String,String,String)
   // Manager push notifications for expired/restricted profile logins (posted off-actor to `/v1/stations/notify`).
@@ -93,6 +97,8 @@ pub enum ProfileDone {
   ProfileMoved(Int64,String)
   // A skill shared or not, as the share actor answered.
   SkillShared(Int64)
+  // Account pool hosts route response (`GET/PUT/DELETE /pool/hosts`), as the share actor answered.
+  PoolHostsDone(Int64,Int,String)
   // Refused: why, in a request's words.
   Refused(Int64,Int,String)
   // Background `session_counts` wait completed (empty error means ready).
@@ -105,6 +111,20 @@ pub enum ProfileDone {
   LoginDeviceStarted(String,Int64,Result[(String,String,String,Int64,Int64,String),String])
   LoginPolled(String,Int64,InteractivePollOutcome)
   LoginFinished(String,Int64,Result[LoginSettled,(String,String)])
+}
+
+fn run_pool_hosts_job(share : Option[host_upkeep::ShareHandle], make_msg : (host_http::Pending) -> host_upkeep::ShareMsg) -> host_http::Reply {
+  match share {
+    Some(sh) => {
+      let reply : Channel[host_http::Reply] = Channel::new(1)
+      if sh.send(make_msg(host_http::Pending::waiting(reply))) {
+        reply.recv().unwrap_or(reply_text(503,"station starting"))
+      } else {
+        reply_text(503,"station starting")
+      }
+    }
+    None => reply_text(503,"station starting")
+  }
 }
 
 fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, to : String, ws : String) -> Result[String, (Int, String)] {
@@ -142,7 +162,12 @@ fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_
   } else {
     match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   }
-  let (check0,quota0) = check_profile_with_quota_person(w,self.stop,self.data,prof,recheck,by_person,share=self.share,assets=assets)
+  let prev_check_opt = if prev_check_json == "" {
+    None
+  } else {
+    match base_codec::json_parse(prev_check_json) { Ok(j) => Some(j); Err(_) => None }
+  }
+  let (check0,quota0) = check_profile_with_quota_person(w,self.stop,self.data,prof,recheck,by_person,share=self.share,assets=assets,prev_check=prev_check_opt,keep_models_on_codex_err=false)
   let check = attach_decision_to_check(w,self.stop,self.data,prof,check0,prev_check_json=prev_check_json,rediscover=recheck)
   let rt = field(prof,"runtime")
   let is_quota_rt = rt == "claude" || rt == "codex" || rt == "agy" || rt == "cursor" || rt == "grok"
@@ -248,6 +273,18 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
         None => reply_text(503,"station starting")
       }
       if r.status != 200 { self.told(Refused(self.ask,r.status,field(match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => base_codec::json_null() },"error"))) } else { self.told(SkillShared(self.ask)) }
+    }
+    PoolHostsList(ws) => {
+      let r = run_pool_hosts_job(self.share, fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::PoolHostsList(ws, done) })
+      self.told(PoolHostsDone(self.ask,r.status,r.body))
+    }
+    PoolHostsPut(ws,body) => {
+      let r = run_pool_hosts_job(self.share, fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::PoolHostsPut(ws, body, done) })
+      self.told(PoolHostsDone(self.ask,r.status,r.body))
+    }
+    PoolHostsDelete(ws,station) => {
+      let r = run_pool_hosts_job(self.share, fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::PoolHostsDelete(ws, station, done) })
+      self.told(PoolHostsDone(self.ask,r.status,r.body))
     }
     MoveProfile(id,to,ws) => {
       match run_move_profile_job(self.share, id, to, ws) {

@@ -13,7 +13,7 @@ import { CoreError } from "../src/error.ts";
 import { KEPT, keptTriggers, openKept } from "../src/db/kept.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import { holdLanguage } from "../src/i18n.ts";
-import { MAX_CONCURRENT_USAGE, MAX_CONCURRENT_WORKLOAD, ReadSlots } from "../src/station/read-slots.ts";
+import { MAX_CONCURRENT_USAGE, MAX_CONCURRENT_WORKLOAD, MAX_INFLIGHT, ReadSlots, USAGE_BUDGET } from "../src/station/read-slots.ts";
 import { dayOf, USAGE_DELTA_MOST_MS, withPart, usageDelta, usageSameHistoryPrefix, usageSamePricesPrefix, usageTagTz, priceModelKey, type UsageHeldMeta } from "../src/station/usage-part.ts";
 import { HostWire } from "../src/station/wire.ts";
 import type { FakeHost } from "../src/testing.ts";
@@ -300,7 +300,7 @@ test("withPart: a part's rows' model it no longer prices is no longer priced; a 
   assert.deepEqual((merged.prices.rows as J[]).map((p) => p.model), ["old-model"]);
 });
 
-test("12 stations: 3 `/usage` and 3 workload reads out at once, windows after their station's `/usage`; reconnects read the last days, idle ones 304", async () => {
+test("12 stations: 3 cold `/usage` and workload reads out at once, small parts as many as fit, windows after their station's `/usage`; reconnects read the last days, idle ones 304", async () => {
   const r = await stations(12);
   try {
     const ui = r.core.connect();
@@ -328,7 +328,9 @@ test("12 stations: 3 `/usage` and 3 workload reads out at once, windows after th
       for (const id of r.ids) r.core.inner.stations.snapshot(`ws/${id}`);
       for (let i = 0; i < 30; i++) await r.host.time.pass(100);
       const parts = r.recs.filter((x) => x.path.startsWith("/usage?"));
-      assert.equal(r.live.usagePeak, 3, `round ${round}: never more than 3 out`);
+      // (each part weighs what its station's last answer brought, a few KB: as many as MAX_INFLIGHT go, not 3)
+      assert.equal(r.live.usagePeak, MAX_INFLIGHT, `round ${round}: small parts MAX_INFLIGHT at once`);
+      assert.ok(r.core.inner.stations.usageSlots.peakBytes <= USAGE_BUDGET, `round ${round}: never more than the budget out`);
       const today = dayOf(r.host.nowMs(), r.host.utcOffsetMin(r.host.nowMs()));
       const yesterday = dayOf(r.host.nowMs() - DAY, r.host.utcOffsetMin(r.host.nowMs()));
       for (const x of parts) assert.ok(x.path.startsWith(`/usage?from=${yesterday.from}&`) && x.path.includes("history=1"), `round ${round}: yesterday and today, with the history: ${x.path}`);
@@ -508,7 +510,8 @@ test("6 stations: a window asked while its station's `/usage` is asked again, ou
     }
     for (let i = 0; i < 60; i++) await r.host.time.pass(100);
     assert.equal(r.live.beside, 0, "no window read while its station's `/usage` was out");
-    assert.ok(r.live.usagePeak <= 3 && r.live.workloadPeak <= 3, `at most 3 of each out: ${r.live.usagePeak}, ${r.live.workloadPeak}`);
+    assert.ok(r.live.usagePeak <= MAX_INFLIGHT && r.live.workloadPeak <= MAX_INFLIGHT, `at most MAX_INFLIGHT of each out: ${r.live.usagePeak}, ${r.live.workloadPeak}`);
+    assert.ok(r.core.inner.stations.usageSlots.peakBytes <= USAGE_BUDGET, "never more than the budget out");
     assert.equal(r.core.inner.stations.usageSlots.out + r.core.inner.stations.workloadSlots.out, 0, "every place given back");
     for (const id of r.ids) {
       assert.ok(r.recs.filter((x) => x.station === `ws/${id}` && x.path.startsWith("/usage?")).length >= 2, `ws/${id}'s usage read again as told`);
