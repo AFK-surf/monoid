@@ -951,19 +951,15 @@ fn ClientCore::vault_spread_k(self : ClientCore, address : String, only : Option
 fn ClientCore::vault_spread_queued(self : ClientCore, address : String, spread : QueuedVaultSpread) -> Unit {
   match self.vault.spreads.get(address) {
     Some(q) => {
-      if spread.background {
-        for w in q {
-          if w.background && w.only == spread.only {
-            return
-          }
-        }
+      if spread.background && q.any(fn(w) { w.background && w.only == spread.only }) {
+        return
       }
       q.push(spread)
       return
     }
     None => ()
   }
-  self.vault.spreads.set(address, [])
+  self.vault.spreads.set(address, TurnQueue::new())
   self.vault_spread_next(address, spread)
 }
 
@@ -973,16 +969,9 @@ fn ClientCore::vault_spread_next(self : ClientCore, address : String, spread : Q
     (spread.done)()
     match self.vault.spreads.get(address) {
       Some(q) =>
-      if q.length() == 0 {
-        self.vault.spreads.remove(address)
-      } else {
-        let next = q[0]
-        let rest : Array[QueuedVaultSpread] = []
-        for i in 1..<q.length() {
-          rest.push(q[i])
-        }
-        self.vault.spreads.set(address, rest)
-        self.vault_spread_next(address, next)
+      match q.pop() {
+        Some(next) => self.vault_spread_next(address, next)
+        None => self.vault.spreads.remove(address)
       }
       None => ()
     }
