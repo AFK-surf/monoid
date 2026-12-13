@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { constants as zlibConstants, createZstdCompress, zstdCompressSync } from "node:zlib";
 import { PendingStorage } from "../web/src/core/pion-host.ts";
 import { pionShell } from "../web/src/core/pion-shell.ts";
 import { pionSqliteOwner } from "../web/src/core/pion-sqlite.ts";
@@ -1683,4 +1684,128 @@ test("startPionWeb preserves call routing across progress value events until ok 
     { id: 42, ok: { type: "image/png", total: 100 } },
   ]);
   await web.stop().catch(() => {});
+});
+
+test("pionShell supports crypto.mldsa87Keygen, Sign, and Verify for Hub identity", () => {
+  const s = host(() => undefined, false);
+  const generated = s.ask("crypto.mldsa87Keygen", {});
+  assert.equal(typeof generated.value?.seed, "string");
+  assert.equal(generated.value.seed.length, 64);
+  assert.equal(typeof generated.value?.publicKey, "string");
+  assert.equal(generated.value.publicKey.length, 2592 * 2);
+
+  const deterministic = s.ask("crypto.mldsa87Keygen", { seed: generated.value.seed });
+  assert.deepEqual(deterministic, generated);
+
+  const message = "6d6f6e6f69642d687562";
+  const signed = s.ask("crypto.mldsa87Sign", { seed: generated.value.seed, message });
+  assert.equal(typeof signed.value?.signature, "string");
+  assert.equal(signed.value.signature.length, 4627 * 2);
+
+  const ok = s.ask("crypto.mldsa87Verify", {
+    publicKey: generated.value.publicKey,
+    message,
+    signature: signed.value.signature,
+  });
+  assert.deepEqual(ok, { value: { ok: true } });
+
+  const bad = s.ask("crypto.mldsa87Verify", {
+    publicKey: generated.value.publicKey,
+    message: "00",
+    signature: signed.value.signature,
+  });
+  assert.deepEqual(bad, { value: { ok: false } });
+  const badSeed = s.ask("crypto.mldsa87Keygen", { seed: "00" });
+  assert.match(String(badSeed.error), /seed must be 32 bytes/);
+});
+
+test("pionShell supports crypto.mlkem768 Public, ValidatePublic, Encapsulate, and Decapsulate", () => {
+  const s = host(() => undefined, false);
+  const seed = "11".repeat(64);
+  const pub = s.ask("crypto.mlkem768Public", { seed });
+  assert.equal(typeof pub.value?.publicKey, "string");
+  assert.equal(pub.value.publicKey.length, 1184 * 2);
+  assert.deepEqual(s.ask("crypto.mlkem768ValidatePublic", { publicKey: pub.value.publicKey }), { value: { ok: true } });
+  assert.deepEqual(s.ask("crypto.mlkem768ValidatePublic", { publicKey: "ff".repeat(1184) }), { value: { ok: false } });
+  const enc = s.ask("crypto.mlkem768Encapsulate", { publicKey: pub.value.publicKey, coins: "22".repeat(32) });
+  assert.equal(enc.value.ciphertext.length, 1088 * 2);
+  assert.equal(enc.value.sharedSecret.length, 32 * 2);
+  const dec = s.ask("crypto.mlkem768Decapsulate", { seed, ciphertext: enc.value.ciphertext });
+  assert.deepEqual(dec, { value: { sharedSecret: enc.value.sharedSecret } });
+});
+
+test("pionShell supports zstd.unpack and streaming zstd.open/push/close across frame and block boundaries", async () => {
+  const s = host(() => undefined, false);
+  const plain = new TextEncoder().encode("hello zstd ".repeat(400));
+  const packed = new Uint8Array(zstdCompressSync(plain));
+  s.send(1n, "zstd.unpack", { most: plain.length }, packed);
+  const unpacked = s.take();
+  assert.deepEqual(unpacked.bytes, [...plain]);
+
+  // Truncated frame fails zstd.unpack
+  s.send(2n, "zstd.unpack", { most: plain.length }, packed.subarray(0, packed.length - 1));
+  const truncated = s.take();
+  assert.match(String(truncated.error), /truncated zstd frame/);
+
+  // Exceeding most fails zstd.unpack
+  s.send(3n, "zstd.unpack", { most: plain.length - 1 }, packed);
+  const oversized = s.take();
+  assert.match(String(oversized.error), /more than/);
+
+  // Streaming zstd.open / zstd.push / zstd.close across arbitrary byte chunks + concatenated multi-frame
+  s.send(4n, "zstd.open", {});
+  const opened = s.take();
+  const handle = opened.json.id as number;
+  const twoFrames = new Uint8Array(packed.length * 2);
+  twoFrames.set(packed, 0);
+  twoFrames.set(packed, packed.length);
+  const collected: number[] = [];
+  let lastWhole = false;
+  let seq = 5n;
+  for (let i = 0; i < twoFrames.length; i += 7) {
+    const piece = twoFrames.subarray(i, Math.min(i + 7, twoFrames.length));
+    s.send(seq++, "zstd.push", { id: handle, most: plain.length * 2 }, piece);
+    const ans = s.take();
+    assert.equal(ans.error, undefined);
+    lastWhole = Boolean(ans.json.whole);
+    if (ans.bytes) collected.push(...ans.bytes);
+    if (i + 7 < packed.length) assert.equal(lastWhole, false);
+  }
+  assert.equal(lastWhole, true);
+  assert.deepEqual(collected, [...plain, ...plain]);
+
+  s.send(seq++, "zstd.close", { id: handle });
+  assert.deepEqual(s.take().json, {});
+
+  // Flushed mid-frame SSE-like streaming emits decoded bytes immediately while whole=false
+  const streamChunks: Uint8Array[] = [];
+  const z = createZstdCompress({
+    params: { [zlibConstants.ZSTD_c_checksumFlag]: 1 },
+  });
+  z.on("data", (c: Buffer) => streamChunks.push(new Uint8Array(c)));
+  await new Promise<void>((resolve) => {
+    z.write("event: msg\ndata: first\n\n");
+    z.flush(zlibConstants.ZSTD_e_flush, resolve);
+  });
+  const firstFlushed = Buffer.concat(streamChunks);
+  streamChunks.length = 0;
+  s.send(seq++, "zstd.open", {});
+  const h2 = s.take().json.id as number;
+  s.send(seq++, "zstd.push", { id: h2, most: 1024 * 1024 }, new Uint8Array(firstFlushed));
+  const part1 = s.take();
+  assert.equal(part1.json.whole, false);
+  assert.equal(new TextDecoder().decode(new Uint8Array(part1.bytes ?? [])), "event: msg\ndata: first\n\n");
+
+  await new Promise<void>((resolve) => {
+    z.once("end", resolve);
+    z.write("event: msg\ndata: second\n\n");
+    z.end();
+  });
+  const finalChunk = Buffer.concat(streamChunks);
+  s.send(seq++, "zstd.push", { id: h2, most: 1024 * 1024 }, new Uint8Array(finalChunk));
+  const part2 = s.take();
+  assert.equal(part2.json.whole, true);
+  assert.equal(new TextDecoder().decode(new Uint8Array(part2.bytes ?? [])), "event: msg\ndata: second\n\n");
+  s.send(seq++, "zstd.close", { id: h2 });
+  assert.deepEqual(s.take().json, {});
 });

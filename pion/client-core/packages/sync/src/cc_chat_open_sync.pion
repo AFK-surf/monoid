@@ -1369,6 +1369,15 @@ fn ClientCore::schedule_chat_open_range(
           if req_stream == self.station_stream_no(st) {
             cur.gap_tried = Some((from, to, self.chat_latest(st, th), req_stream))
           }
+          if !cur.opened {
+            if !cur.cold_done {
+              self.schedule_chat_open_cold(st, th, false, read_parent)
+            } else {
+              cur.opened = true
+              self.sync_page_waiting_hook(st)
+              self.refresh_open_chat_subs(st, th)
+            }
+          }
           return
         }
         if applied {
