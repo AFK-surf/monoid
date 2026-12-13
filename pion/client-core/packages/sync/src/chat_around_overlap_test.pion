@@ -36,13 +36,15 @@ fn quote_check_range(ran : Array[String], start : Int, expected : String) -> Uni
     if stmt == "BEGIN IMMEDIATE" {
       ch_must(!opened, "nested transaction")
       opened = true
-    } else if stmt == "COMMIT" || stmt == "ROLLBACK" {
+    } else if stmt.starts_with("SAVEPOINT ") {
+      opened = true
+    } else if stmt == "COMMIT" || stmt == "ROLLBACK" || stmt.starts_with("ROLLBACK TO SAVEPOINT ") {
       ch_must(reads == 0 || opened, "duplicate transaction end")
-      if page { ops.push(stmt) }
+      if page { ops.push(if stmt.starts_with("ROLLBACK TO SAVEPOINT ") { "ROLLBACK" } else { stmt }) }
       page = false
       opened = false
     } else if opened && stmt == range_sql {
-      ch_must(i > start && ran[i - 1] == "BEGIN IMMEDIATE", "range under write lock")
+      ch_must(i > start && (ran[i - 1] == "BEGIN IMMEDIATE" || ran[i - 1].starts_with("SAVEPOINT ")), "range under write lock")
       reads += 1
       page = true
     } else if stmt.starts_with("INSERT OR REPLACE INTO entry_preview ") {

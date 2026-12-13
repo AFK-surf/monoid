@@ -193,6 +193,7 @@ let HISTORY_REST_SESSION_PAGE : Int = 32
 
 /// Resume at the saved cursor. False leaves the page owed after an SQL error.
 fn ClientCore::history_idle_slice(self : ClientCore, st : String, link : HistoryLink) -> Bool {
+  self.history_sync_losses()
   let cursor_box = link.rest_cursor
   let cur = match cursor_box[0] {
     Some(c) => c

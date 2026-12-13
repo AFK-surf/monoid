@@ -163,7 +163,7 @@ test "member batch rolls back on the second insert without publishing" {
   let _ = pcb_ok(db.flush_soon())
   let gen = db.table_generation("thread")
   let rolled_back = fn(phase : String) -> Unit {
-    hrb_must(!pcb_ok(db.in_transaction()) && db.confirmed_autocommit(), "closed transaction " + phase)
+    hrb_must(pcb_ok(db.in_transaction()), "contact soon transaction stays open after savepoint rollback " + phase)
     hrb_must(answers == [false] && !tl_told(core) && link.thread_held.is_none() && !store::thread_covered(db, DL_ST, gen), "no phantom publication " + phase)
     hrb_must(tl_hash(core) == before, "old membership and all thread rows intact " + phase)
     let contact = pcb_ok(db.all("SELECT json FROM station WHERE address = ? AND kind = ?", params=[base_codec::json_str(DL_ST), base_codec::json_str(CONTACT_DOC)]))
@@ -173,19 +173,19 @@ test "member batch rolls back on the second insert without publishing" {
   sh.ran.clear()
   sh.ran_steps.clear()
   fs.reply(200, [], body)
-  // Contact starts a deferred write. The first list write closes it before opening the list burst.
+  // Contact starts a deferred write. The list burst joins it via SAVEPOINT so a list failure
+  // rolls back only the list burst while preserving the pending contact write.
   let expected = [
     "BEGIN IMMEDIATE",
     store::sql_station_doc_put(),
     "SELECT id, last, read, unread, json FROM thread WHERE station = ? AND listed = 1",
     "SELECT id FROM thread WHERE station = ? AND listed = 1",
-    "COMMIT",
-    "BEGIN IMMEDIATE",
+    "SAVEPOINT burst_1",
   ]
   for _ in 0..<32 { expected.push(sql_thread_upsert()) }
-  for q in [tmb_delete(32), tmb_insert(64), tmb_insert(64), "ROLLBACK"] { expected.push(q) }
+  for q in [tmb_delete(32), tmb_insert(64), tmb_insert(64), "ROLLBACK TO SAVEPOINT burst_1", "RELEASE SAVEPOINT burst_1"] { expected.push(q) }
   hrb_must(tmb_sql(sh) == [tmb_delete(32), tmb_insert(64), tmb_insert(64)], "failed in second insert")
-  hrb_must(sh.ran == expected, "only contact committed, entire list burst rolled back")
+  hrb_must(sh.ran == expected, "list burst rolled back via savepoint while contact stays open")
   rolled_back("reply")
   let mark = sh.ran.length()
   let _ = rt.run_ready()
