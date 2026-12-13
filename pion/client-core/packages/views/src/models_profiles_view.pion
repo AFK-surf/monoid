@@ -699,7 +699,10 @@ pub fn project_profiles(
           if raw.length() > 0 {
             let profiles = match base_codec::json_get(doc, "machineProfileBindings") {
               Some(base_codec::Json::Arr(xs)) => xs
-              _ => extract_overview_profiles_mpv(doc)
+              _ => match prepared.get(r.address) {
+                Some(prep_items) => machine_profile_bindings_of(prep_items)
+                None => extract_overview_profiles_mpv(doc)
+              }
             }
             let offered = project(raw, profiles)
             if offered.length() > 0 {
