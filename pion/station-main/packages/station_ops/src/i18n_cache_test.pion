@@ -1,8 +1,9 @@
-// `lookup_catalog`'s cache: the catalog's first, middle and last keys say the same words asked once or again, in every
-// language and brand, and a key the catalog lacks is never kept.
+// The catalog's cache (`G_STATION_CATALOG_CACHE`): the catalog's first, middle and last keys say the same words asked
+// once or again, in every language and brand, a key the catalog lacks is never kept, and what the lock's three reads
+// say matches the catalog.
 
 fn cache_has(key : String) -> Bool {
-  G_STATION_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Bool { m.get(key).is_some() })
+  G_STATION_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Bool { m.contains(key) })
 }
 
 fn cache_size() -> Int {
@@ -70,4 +71,45 @@ test "i18n cache: a kept key is still branded by the product asked for" {
     panic("brand not applied over the cached words: " + plain + " / " + branded_words)
   }
   same_words(tr_with_product(Lang::En, stillfail_product(), key), plain)
+}
+
+/// What the cache's reads say, `rounds` times over: keys' words in two languages, whether they are there, a
+/// plural's forms, a key the catalog lacks and a notice code's names. The first thing it finds wrong, or "".
+fn ask_station_catalog(rounds : Int) -> String {
+  let keys = [
+    ("station.adb.allowPrompt", "Tap Allow on the phone's “Allow USB debugging?” prompt", "手机上弹出「允许 USB 调试吗？」时，点「允许」"),
+    ("station.profile.agyEnterpriseSubscription", "Gemini Enterprise (Antigravity CLI)", "Gemini Enterprise（Antigravity CLI）"),
+    ("station.weixin.verifyCodeRequired", "Enter the verification code shown in WeChat", "请输入微信里显示的验证码"),
+  ]
+  let missing = "station.no.such.threaded.key"
+  for _ in 0..<rounds {
+    for k in keys {
+      if lookup_catalog_template(Lang::En, k.0, false) != Some(k.1) || lookup_catalog_template(Lang::Zh, k.0, true) != Some(k.2) {
+        return k.0 + " words"
+      }
+      if !catalog_has(k.0) || lookup_catalog_en_texts(k.0).length() != 1 {
+        return k.0 + " not held"
+      }
+    }
+    if catalog_has(missing) || lookup_catalog_template(Lang::Ko, missing, false) is Some(_) || lookup_catalog_en_texts(missing).length() != 0 {
+      return "a missing key found"
+    }
+    if notice_placeholders("station.move.why.turnLate").length() != 2 {
+      return "notice names"
+    }
+  }
+  ""
+}
+
+test "i18n cache: the lock's three reads say the catalog's words and whether it holds a key, and keep each key once" {
+  if ask_station_catalog(3) != "" {
+    panic(ask_station_catalog(1))
+  }
+  let held = cache_size()
+  if ask_station_catalog(1) != "" || cache_size() != held || cache_has("station.no.such.threaded.key") {
+    panic("the cache grew or kept a missing key when asked again")
+  }
+  if !cache_has("station.move.why.turnLate") {
+    panic("a notice key asked was not kept")
+  }
 }
