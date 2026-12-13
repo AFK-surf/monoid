@@ -418,6 +418,8 @@ struct ConnectFetchJob {
   done : host_http::Pending
 }
 
+extern "C" fn pion_rt_trim_thread() -> Unit
+
 struct WaitPool {
   queue : Channel[Job]
   held : AtomicInt
@@ -469,7 +471,14 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
       // (this thread's own compiled schedule plugins: a compiled module never leaves the thread that made it)
       let sched_cache = host_plugins::CompiledSchedCache::new()
       while true {
-        match inbox.recv() {
+        let next_job = match inbox.recv_timeout(30000L) {
+          Ok(v) => v
+          Err(_) => {
+            pion_rt_trim_thread()
+            continue
+          }
+        }
+        match next_job {
           None => break
           Some(job) if stopped.load() != 0 => {
             refuse_wait_job(job)
@@ -596,6 +605,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(RemoteJobsEnds(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
+        pion_rt_trim_thread()
       }
     })
   }
