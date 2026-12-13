@@ -247,6 +247,11 @@ fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None) -
   due
 }
 
+/// Single background wake time-slice budget (32 ms, well under `HELD_MS = 100 ms`): keeps cooperative
+/// background loops (`history_tally_k`, `history_idle_probe`, shell bursts) from stacking hundreds of slices
+/// into one wake while `app_waits() == false`, so UI frames flush promptly and `core.held` stays bounded.
+let WAKE_SLICE_US : Int64 = 32000L
+
 fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[Int64] {
   // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
   let dev = slot_dev(sess)
@@ -257,13 +262,15 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   }
   let steps = sess.telemetry.steps
   let own = steps.own_mark
+  let wake_from = if own < 0L { pion_core_mono_us() } else { 0L }
+  let wake_yielded : Array[Bool] = [false]
   let shell_due = if own >= 0L {
     // (an app's message being taken: what it set going finished, as the TypeScript core finishes a call's own work
     // before the next message; the shell's answers and the work waiting before it left to a wake)
     let _ = dev.sh.rt.run_ready_from(own)
     dev.sh.rt.next_timer()
   } else {
-    wake_turn(dev, steps)
+    wake_turn(dev, steps, wake_from, wake_yielded)
   }
   let next_due = client_telemetry_turn(dev, shell_due)
   let mut drained = false
@@ -279,8 +286,8 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   if !drained && slots.length() == 1 {
     return next_due
   }
-  // (the app's messages waiting: the fibers the frames readied run in a later turn, after them)
-  if app_waits() {
+  // (the app's messages waiting, or this wake already spent its slice: the fibers the frames readied run in a later turn)
+  if app_waits() || wake_yielded[0] {
     return Some(dev.sh.rt.now())
   }
   // Draining notifications can enqueue fibers (including the contact commit timer): a message's own run now, a wake's
@@ -288,7 +295,7 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   // Report their wake after the drain, even when the shell's turn found no timer.
   if own >= 0L {
     let _ = dev.sh.rt.run_ready_from(own)
-  } else if !run_tasks_noted(dev, steps) {
+  } else if !run_tasks_noted(dev, steps, wake_from) {
     return Some(dev.sh.rt.now())
   }
   earlier_due(next_due, client_telemetry_turn(dev, dev.sh.rt.next_timer()))
@@ -296,10 +303,10 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
 
 /// A wake's turn of the shell: its answers and `secure.*`'s (src/secure.pion), one a step, then the tasks and timers
 /// they made ready, a task a step (`tick_while`): after each, what the app asked meanwhile (a chat opened, a bar
-/// switched) goes first, the rest taken up again after it (`app_waits`), so no burst of answers, nor what they set
-/// going, holds a message back more than one of them. Each step that held the thread a millisecond or more is noted
+/// switched) goes first, the rest taken up again after it (`app_waits`), and once `WAKE_SLICE_US` is spent this wake
+/// yields so produced frames flush immediately. Each step that held the thread a millisecond or more is noted
 /// by what it was (`note_part`). Answers when the next turn is due: now where it gave way.
-fn wake_turn(dev : RuntimeSession, steps : CoreSteps) -> Option[Int64] {
+fn wake_turn(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64, wake_yielded : Array[Bool]) -> Option[Int64] {
   let rt = dev.sh.rt
   while true {
     let from = pion_core_mono_us()
@@ -308,14 +315,17 @@ fn wake_turn(dev : RuntimeSession, steps : CoreSteps) -> Option[Int64] {
     if shell_took || secure_took {
       // (taking an answer readies what waits for it, whose task tells it, its route said as it runs: `tick_noted`;
       // what is told at once, `secure.*`'s, is said here)
-      steps.note_part("answer", "other", from, pion_core_mono_us())
-      // (one answer told: the app's messages first)
-      if app_waits() {
+      let now = pion_core_mono_us()
+      steps.note_part("answer", "other", from, now)
+      // (one answer told: the app's messages first, or wake slice spent)
+      if app_waits() || now - wake_from >= WAKE_SLICE_US {
+        wake_yielded[0] = true
         return Some(rt.now())
       }
     }
     // (none told: a task at least runs, so a wake always moves the work on however many messages keep coming)
-    if !tick_noted(dev, steps) {
+    if !tick_noted(dev, steps, wake_from) {
+      wake_yielded[0] = true
       return Some(rt.now())
     }
     if !shell_took && !secure_took && rt.idle() {
@@ -325,12 +335,12 @@ fn wake_turn(dev : RuntimeSession, steps : CoreSteps) -> Option[Int64] {
   rt.next_timer()
 }
 
-/// The tasks and timers due now, a task a step while the app's messages do not wait, each noted: false where it gave
-/// way with some left.
-fn tick_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
+/// The tasks and timers due now, a task a step while the app's messages do not wait and the wake slice holds, each
+/// noted: false where it gave way with ready tasks or due timers still left.
+fn tick_noted(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64) -> Bool {
   let rt = dev.sh.rt
   let from : Array[Int64] = [pion_core_mono_us()]
-  rt.tick_while(fn() -> Bool {
+  if rt.tick_while(fn() -> Bool {
     let now = pion_core_mono_us()
     // (a station answer told by this task: the step is that answer, by its route; else the task, named only when it
     // is kept, so a task under a millisecond costs a clock read and a field's look alone)
@@ -346,13 +356,22 @@ fn tick_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
       steps.turn_note(if route.length() > 0 { "answer" } else { "task" }, "<1ms", from[0], now)
     }
     from[0] = now
-    !app_waits()
-  })
+    !app_waits() && now - wake_from < WAKE_SLICE_US
+  }) {
+    return true
+  }
+  if !rt.idle() {
+    return false
+  }
+  match rt.next_timer() {
+    Some(t) if t <= rt.now() => false
+    _ => true
+  }
 }
 
-/// The tasks ready, a task a step while the app's messages do not wait, each noted: false where it gave way with some
-/// left.
-fn run_tasks_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
+/// The tasks ready, a task a step while the app's messages do not wait and the wake slice holds, each noted: false
+/// where it gave way with some left.
+fn run_tasks_noted(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64) -> Bool {
   let rt = dev.sh.rt
   let from : Array[Int64] = [pion_core_mono_us()]
   let _ = rt.run_ready_while(fn() -> Bool {
@@ -370,7 +389,7 @@ fn run_tasks_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
       steps.turn_note(if route.length() > 0 { "answer" } else { "task" }, "<1ms", from[0], now)
     }
     from[0] = now
-    !app_waits()
+    !app_waits() && now - wake_from < WAKE_SLICE_US
   })
   rt.idle()
 }
