@@ -920,14 +920,6 @@ pub fn project_settings(
   } else {
     []
   }
-  let prefs = if include_workspace_doc {
-    match store::list_workspace_prefs(db, ws_scope) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(ps) => ps
-    }
-  } else {
-    []
-  }
   let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
   let mut decisions_on = 0
   let review_on : Array[String] = []
@@ -1000,7 +992,6 @@ pub fn project_settings(
       ),
     )
   }
-  let _ = prefs
   // Read persisted progress preferences (`workspace_pref(ws, "progressPrefs")`) aligned with
   // TS `views/progress.ts:40-45` (`{sub, progress: {minutes, strength, rev, at}, owed, met}`)
   // and `progress-prefs.ts:15,26-33` (`PROGRESS_DEFAULT` fallback).

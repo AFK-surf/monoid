@@ -99,8 +99,6 @@ export const KNOWN_TEN = {
   "search | stations | 20b17f23098d5937 | calls": 43,
   "search | stations | bbab11d12e271074 | calls": 55,
   "search | stations | c98d03fcc610badc | calls": 80,
-  "settings | stations | 386796e4d2692cf3 | steps": 341,
-  "settings | stations | 386796e4d2692cf3 | stepsMax": 341,
   "settings | stations | 42302604cbbbd0eb | steps": 1531,
   "settings | stations | 42302604cbbbd0eb | stepsMax": 1531,
   "stationMove chats most | stations | * | perOutCalls": 49,
@@ -145,8 +143,6 @@ export const WHY = {
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Ten times (fleet, stations): the most steps of one station's run (204 → 416), under SLACK and STEP_FREE at three times. Mender: the database performance line.",
   "3cf891224572cdc2":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "386796e4d2692cf3":
-    "The workspace's preferences read whole (workspace_pref by workspace): they grow with its stations (a run 125 → 341 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "41bdb986ac5e58ef":
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "42302604cbbbd0eb":
