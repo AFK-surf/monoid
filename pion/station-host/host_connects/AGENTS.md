@@ -20,6 +20,9 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - A Slack envelope or a Feishu frame of a message is answered only on the sessions actor's word that it is kept
   (`inbound_taken`), within `INBOUND_TAKEN_MS` shared with asking its author's name; a channel the actor answers on
   has room for every word it says of one event, so the actor never waits on a reader that gave up.
+- A Feishu chat's reconnect position (`seen` in `feishu-threads.json`) moves only past what the sessions actor kept: a
+  message holds it below itself until kept, a catch-up run where it began (`FeishuSeenTracker`). One not kept holds it
+  for the worker's life, so a newer one kept first never moves it past; the next process reads it again.
 - Slack download requests only attach the bot Bearer token to verified HTTPS
   Slack hosts (`slack.com`, `*.slack.com`, `*.slack-edge.com`) or the exact
   configured base origin.

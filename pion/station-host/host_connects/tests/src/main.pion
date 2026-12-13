@@ -530,6 +530,12 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--feishu-wsr" {
+    match test_feishu_ws_reliability_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: feishu_ws_reliability_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 && args[1] == "--r2-parity" {
     match test_group_connect_parity_e2e(w, base) {
       Ok(_) => io_println(w, "PASS: group_connect_parity_e2e")
@@ -707,6 +713,7 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
     Err(e) => return fail(w, e)
   }
+  if let Err(e) = run_e2e_step(w, "feishu_ws_reliability_e2e", test_feishu_ws_reliability_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "group_connect_parity_e2e", test_group_connect_parity_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "r2_parity_e2e_all", test_r2_parity_e2e_all(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "agent_env_connect_proxy_e2e", test_agent_env_connect_proxy_e2e(w)) { return fail(w, e) }

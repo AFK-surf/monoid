@@ -434,6 +434,7 @@ spawn	host_connects/src/drive_watches.pion	DriveWatches::start	run_watches	resid
 spawn	host_connects/src/farview_process.pion	spawn_farview_worker	Map::new,env.set	resource	1
 spawn	host_connects/src/farview_reap.pion	BrowserManager::adopt_farview_tabs	watch_farview_tab	resource	1
 spawn	host_connects/src/farview_tool.pion	BrowserManager::start_farview	watch_farview_tab	resource	1
+spawn	host_connects/src/feishu_worker.pion	run_feishu_worker	feishu_catch_up	resource	1
 spawn	host_connects/src/group_secret.pion	run_group_secret_accept	sleep_cancellable,host_runtime::cancelled	short	1
 spawn	host_connects/src/group_secret.pion	run_group_secret_accept	tr_c.call,base_codec::json_obj	short	1
 spawn	host_connects/src/group_worker.pion	run_group_worker	Bytes::new,Bytes::new	resource	2
