@@ -882,7 +882,8 @@ test "thread list keeps both stations' writes across index maintenance" {
       store::MaintStepped::Failed(reason) => panic("failed " + reason)
     }
     if !chat {
-      hrb_must(sh.ran.length() == 1 && sh.ran[0] == store::sql_entry_edit_index() && sh.ran_steps.length() == 1 && sh.ran_steps[0] >= 5000L, "measured the index itself")
+      let idx = sh.ran.length() - 1
+      hrb_must(idx >= 0 && sh.ran[idx] == store::sql_entry_edit_index() && sh.ran_steps[idx] >= 5000L, "measured the index itself")
     }
     let auto = db.confirmed_autocommit()
     let after = db.table_generation("thread")

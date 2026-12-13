@@ -121,7 +121,43 @@ pub let ENTRY_THINGS : String = "CREATE INDEX IF NOT EXISTS entry_things ON entr
 pub let ENTRY_THINGS_SEEN : String = "index entry_things"
 
 pub fn sql_entry_edit_index() -> String {
-  "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit'"
+  "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target'), json_extract(json, '$.kind')) WHERE json_extract(json, '$.kind') = 'edit'"
+}
+
+/// Whether an existing `entry_edit` index DDL already includes `$.kind` as a covering column.
+pub fn sql_entry_edit_current(ddl : String) -> Bool {
+  ddl.contains("json_extract(json, '$.target')") &&
+  ddl.contains("json_extract(json, '$.kind')) WHERE")
+}
+
+/// DDL creating the `said_drop` trigger with a covering `entry_edit` subquery so deleting an entry
+/// on the `WITHOUT ROWID` `entry` table avoids scanning the entire thread.
+pub fn sql_said_drop_trigger() -> String {
+  "CREATE TRIGGER IF NOT EXISTS said_drop AFTER DELETE ON entry WHEN " + said_says("old") + "\n" +
+  "BEGIN\n" +
+  "  DELETE FROM said WHERE station = old.station AND thread = old.thread AND seq = " + said_seq("old") + " AND n = old.n;\n" +
+  "  INSERT INTO said (station, thread, seq, n, at, text)\n" +
+  "  SELECT * FROM (\n" +
+  "    SELECT e.station, e.thread, e.n AS seq, e.n, " + said_at("e") + ", " + said_text("e") + " FROM entry e\n" +
+  "    WHERE e.station = old.station AND e.thread = old.thread AND e.n = " + said_seq("old") + " AND " + said_kind("e") + " = 'message'\n" +
+  "    UNION ALL\n" +
+  "    SELECT e.station, e.thread, json_extract(e.json, '$.target'), e.n, NULL, " + said_text("e") + " FROM entry e\n" +
+  "    WHERE e.station = old.station AND e.thread = old.thread AND e.n IN (\n" +
+  "      SELECT e2.n FROM entry e2\n" +
+  "      WHERE e2.station = old.station AND e2.thread = old.thread\n" +
+  "        AND json_extract(e2.json, '$.target') = " + said_seq("old") + "\n" +
+  "        AND json_extract(e2.json, '$.kind') = 'edit'\n" +
+  "    )\n" +
+  "  )\n" +
+  "  WHERE NOT EXISTS (SELECT 1 FROM said WHERE station = old.station AND thread = old.thread AND seq = " + said_seq("old") + ")\n" +
+  "  ORDER BY 4\n" +
+  "  " + said_upsert() + ";\n" +
+  "END;"
+}
+
+/// Whether an existing `said_drop` trigger DDL already uses the covering `e.n IN (...)` subquery.
+pub fn sql_said_drop_current(ddl : String) -> Bool {
+  ddl.contains("e.n IN (")
 }
 
 /// DDL creating `said` table and its `said_put` / `said_drop` triggers without indexes (O(1) on cold open).
@@ -136,21 +172,7 @@ pub fn sql_ensure_said_tables_triggers() -> String {
   "  INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, " + said_seq("new") + ", new.n, " + said_at("new") + ", " + said_text("new") + ")\n" +
   "  " + said_upsert() + ";\n" +
   "END;\n" +
-  "CREATE TRIGGER IF NOT EXISTS said_drop AFTER DELETE ON entry WHEN " + said_says("old") + "\n" +
-  "BEGIN\n" +
-  "  DELETE FROM said WHERE station = old.station AND thread = old.thread AND seq = " + said_seq("old") + " AND n = old.n;\n" +
-  "  INSERT INTO said (station, thread, seq, n, at, text)\n" +
-  "  SELECT * FROM (\n" +
-  "    SELECT e.station, e.thread, e.n AS seq, e.n, " + said_at("e") + ", " + said_text("e") + " FROM entry e\n" +
-  "    WHERE e.station = old.station AND e.thread = old.thread AND e.n = " + said_seq("old") + " AND " + said_kind("e") + " = 'message'\n" +
-  "    UNION ALL\n" +
-  "    SELECT e.station, e.thread, json_extract(e.json, '$.target'), e.n, NULL, " + said_text("e") + " FROM entry e\n" +
-  "    WHERE e.station = old.station AND e.thread = old.thread AND json_extract(e.json, '$.target') = " + said_seq("old") + " AND json_extract(e.json, '$.kind') = 'edit'\n" +
-  "  )\n" +
-  "  WHERE NOT EXISTS (SELECT 1 FROM said WHERE station = old.station AND thread = old.thread AND seq = " + said_seq("old") + ")\n" +
-  "  ORDER BY 4\n" +
-  "  " + said_upsert() + ";\n" +
-  "END;"
+  sql_said_drop_trigger()
 }
 
 /// DDL creating `said`, `entry_edit`, `entry_person`, and the `said_put` / `said_drop` triggers
@@ -169,21 +191,7 @@ pub fn sql_ensure_said_ddl() -> String {
   "  INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, " + said_seq("new") + ", new.n, " + said_at("new") + ", " + said_text("new") + ")\n" +
   "  " + said_upsert() + ";\n" +
   "END;\n" +
-  "CREATE TRIGGER IF NOT EXISTS said_drop AFTER DELETE ON entry WHEN " + said_says("old") + "\n" +
-  "BEGIN\n" +
-  "  DELETE FROM said WHERE station = old.station AND thread = old.thread AND seq = " + said_seq("old") + " AND n = old.n;\n" +
-  "  INSERT INTO said (station, thread, seq, n, at, text)\n" +
-  "  SELECT * FROM (\n" +
-  "    SELECT e.station, e.thread, e.n AS seq, e.n, " + said_at("e") + ", " + said_text("e") + " FROM entry e\n" +
-  "    WHERE e.station = old.station AND e.thread = old.thread AND e.n = " + said_seq("old") + " AND " + said_kind("e") + " = 'message'\n" +
-  "    UNION ALL\n" +
-  "    SELECT e.station, e.thread, json_extract(e.json, '$.target'), e.n, NULL, " + said_text("e") + " FROM entry e\n" +
-  "    WHERE e.station = old.station AND e.thread = old.thread AND json_extract(e.json, '$.target') = " + said_seq("old") + " AND json_extract(e.json, '$.kind') = 'edit'\n" +
-  "  )\n" +
-  "  WHERE NOT EXISTS (SELECT 1 FROM said WHERE station = old.station AND thread = old.thread AND seq = " + said_seq("old") + ")\n" +
-  "  ORDER BY 4\n" +
-  "  " + said_upsert() + ";\n" +
-  "END;"
+  sql_said_drop_trigger()
 }
 
 /// One-time backfill of `said` from existing `entry` rows when `said` did not exist yet.
@@ -306,6 +314,41 @@ fn drop_said_index(db : sql::Sql) -> Unit {
   }
 }
 
+/// Best-effort in-place creation or upgrade of `entry_edit` to the covering definition.
+/// On failure (e.g. full disk), the transaction rolls back cleanly so any legacy index remains intact and opening succeeds.
+pub fn upgrade_entry_edit(db : sql::Sql) -> Unit {
+  let existing = match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'") {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
+    sql::SqlResult::Err(_) => return
+  }
+  match existing {
+    Some(ddl) if sql_entry_edit_current(ddl) => return
+    _ => ()
+  }
+  let burst = sql::Burst::new(db)
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if existing.is_some() {
+      match b.exec("DROP INDEX entry_edit") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    b.exec(sql_entry_edit_index())
+  })
+}
+
+/// Best-effort in-place upgrade of `said_drop` trigger without touching or backfilling `said`.
+pub fn upgrade_said_drop(db : sql::Sql) -> Unit {
+  let burst = sql::Burst::new(db)
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.exec("DROP TRIGGER IF EXISTS said_drop") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    b.exec(sql_said_drop_trigger())
+  })
+}
+
 /// Best-effort in-place creation or upgrade of `entry_person` to the covering definition.
 /// On failure (e.g. full disk), the transaction rolls back cleanly so any legacy index remains intact and opening succeeds.
 pub fn upgrade_entry_person(db : sql::Sql) -> Unit {
@@ -344,9 +387,20 @@ pub fn ensure_said(db : sql::Sql, defer_non_empty~ : Bool = false) -> sql::SqlRe
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => rows.length() > 0
   }
-  let has_entry_edit = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'") {
+  let (entry_edit_ok, drop_old_edit) = match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Ok(rows) =>
+    if rows.length() > 0 {
+      let ok = sql_entry_edit_current(sql::col_text(rows[0], 0))
+      (ok, !ok)
+    } else {
+      (false, false)
+    }
+  }
+  let drop_old_said_drop = match db.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'said_drop'") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) =>
+    rows.length() > 0 && !sql_said_drop_current(sql::col_text(rows[0], 0))
   }
   let has_station_at = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'said_station_at'") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -360,7 +414,19 @@ pub fn ensure_said(db : sql::Sql, defer_non_empty~ : Bool = false) -> sql::SqlRe
   let entry_empty = !defer_non_empty || table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1")
   let burst = sql::Burst::new(db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if drop_old_said_drop {
+      match b.exec("DROP TRIGGER IF EXISTS said_drop") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     if !defer_non_empty || entry_empty {
+      if drop_old_edit {
+        match b.exec("DROP INDEX entry_edit") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
       if drop_old_person {
         match b.exec("DROP INDEX entry_person") {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -406,7 +472,7 @@ pub fn ensure_said(db : sql::Sql, defer_non_empty~ : Bool = false) -> sql::SqlRe
   match res {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      if defer_non_empty && !entry_empty && !has_entry_edit {
+      if defer_non_empty && !entry_empty && !entry_edit_ok {
         db.indexes_later.set("entry_edit", true)
       }
       drop_said_index(db)
