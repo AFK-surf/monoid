@@ -1,9 +1,8 @@
 # Publishes content-addressed native archives (all `--linux` and `--mac` parts
 # from `scripts/native.ts`) on `main` whenever `pipeline.yml` is queued behind
-# an earlier beta deploy (or superseded by a newer `main` push). A 15-minute
-# `schedule` sweep also catches any part whose inputs are outside `on.push.paths`
-# (such as `station-pion` under `pion/station-host/**`) without firing on every
-# station push.
+# an earlier beta deploy (or superseded by a newer `main` push). Covers
+# `pion/station-host` inputs on push too so `beta-station.yml` never waits for
+# the 15-minute `schedule` sweep when `pipeline.yml` is busy with client deploys.
 #
 # `pipeline.yml` must serialize `main` runs (`pipeline-refs/heads/main`) so beta
 # deploys and `deployed/beta` never race, which can queue or supersede `main`
@@ -40,6 +39,10 @@ on:
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station/scripts/build.sh"
+      - "pion/station-host/host_*/**"
+      - "pion/station-host/pion.toml"
+      - "pion/station-host/pion.lock"
+      - "pion/station-host/scripts/build.sh"
       - "scripts/native.ts"
       - "scripts/mesh-base.ts"
       - ".github/actions/setup-native-linux/**"

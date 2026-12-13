@@ -1,6 +1,6 @@
 # Working on CI (for agents)
 
-- `workflows/pipeline.yml` targets `main`. Ready same-repo PRs run Linux checks (incl. ARM64 shell for portable tests); forks use `contributions`; drafts skip. Queue (`merge_group`) tests the combined tree on Linux/Mac/Windows + release smoke. Both require `gate`. Main pushes publish beta only. Use `workflow_dispatch` for manual checks; `scripts/plan.sh` selects parts/checks.
+- `workflows/pipeline.yml` targets `main`. Ready same-repo PRs run Linux checks (incl. ARM64 shell for portable tests); forks use `contributions`; drafts skip. Queue (`merge_group`) tests the combined tree on Linux/Mac/Windows + release smoke. Both require `gate`. Main pushes deploy beta: `pipeline.yml` (`deployed/beta`, clients/cloud/TUI) and `workflows/beta-station.yml` (`deployed/beta-station`, bootstrapping from `deployed/beta`, station). Use `workflow_dispatch` for manual checks; `scripts/plan.sh` selects parts/checks.
 - `scripts/wait-shell.sh` and `scripts/acquire-*` find runs by head SHA (`event=push` on main, `event=merge_group` in queue, else PR/push); verify receipts by artifact suffix (PR merge SHA) and keep checkout/OIDC/uploads on `github.sha`.
 - `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `rules`, `apptools`, `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use `push: [main]` + `pull_request: [main]` (matching `paths` except `pion-ui.yml` omits `pull_request.paths` for Ruleset `pion-ui-gate`, PR concurrency, draft/fork guards; L4ES excludes `pull_request`; `pion-station*` pass `PIPELINE_HEAD_SHA`). `pion-ui.yml` adds `merge_group`, 4h cache-warm `schedule`, PR tiering, `main` `tree_id`/skip reuse, and `pion-ui-gate`; `pion-station-main.yml` adds `main` PR `tree_id`/diff reuse and 5d idle-skip `schedule`. `workflows/cache-prune.yml` uses schedule/dispatch. Stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit: prefer git/GraphQL, poll 15 s (skip `/artifacts` while queued), save caches on change only.
 - Every job sets `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
@@ -89,9 +89,10 @@
   `monoid-android`, `monoid-desktop-win*`, `put-*`, `changelog`) take `.github/actions/node` alone (no pnpm; Cloudflare
   API with token, wrangler only without). `release-prune` and `timing` run after the run ends
   (`workflows/pipeline-after.yml`).
-- No platform's beta holds back the others': each part's `put-*` needs its own chain alone. A failed or
-  cancelled part leaves its feed unchanged, stays red on main, and `done` waits for it so the next run plans it again. Only the workflow's concurrency group keeps a late put
-  from landing over the next run's: no `put-*` takes its own group or leaves `pipeline.yml`.
+- Each part's `put-*` needs its own chain alone (`pipeline.yml` clients, `beta-station.yml` station); failed/cancelled
+  parts leave feeds unchanged, stay red, and hold `done` (`deployed/beta`) or `done-station` (`deployed/beta-station`).
+  Only each workflow's concurrency group (`pipeline-refs/heads/main`, `beta-station-refs/heads/main`) serializes puts:
+  no `put-*` takes its own group or moves to `workflows/pipeline-after.yml` (which runs after both).
 - The Monoid TUI publishes three content-addressed archives to the shared releases bucket before `tui-put` publishes
   either signed feed. Its beta jobs wait only for their native inputs, and the stable jobs build the revision selected
   in `plan`. The deploy marker waits for a requested TUI feed. Keep each of these jobs within five minutes.
