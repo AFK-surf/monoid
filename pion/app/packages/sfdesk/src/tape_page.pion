@@ -39,6 +39,9 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
     let page_ground = fn() { if signals::active_sub() is Option::None { tape_page_ground(panel) } else { page_ground_c.get() } }
     panel
     .grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail")
     .clips(.Is(true), loc="src/sfdesk/tape_page.pion@stillfail")
     // (out of the semantics tree while the tape's side is over it, as the old page's tape_behind was)
     .hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.pion@stillfail")
@@ -293,9 +296,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                 // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
                 settings_fixture(src, core)
                 // (made in a panel of its own: lent to all it makes, however late, its cards the panel's: @sf.pane_lent)
-                p.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").lends(sf::pane_lent, true) |> ignore
+                p.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").lends(sf::pane_lent, true) |> ignore
                 p.covered_box(fn() { wide.tape_at.get() != Page }, fn(a) {
-                  a.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+                  a.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
                   f(a, core, here, stint, told, acts)
                 })
                 |> ignore

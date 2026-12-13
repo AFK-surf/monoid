@@ -494,7 +494,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
         |> ignore
         // (beside the system's tabs none; else all of its height)
         r.show(fn() { !sf::native_on() }, fn(m) {
-          m.grow(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail") |> ignore
+          m.grow(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/frame.pion@stillfail") |> ignore
           rail(m)
         }, loc="src/sfdesk/frame.pion@stillfail")
       }, loc="src/sfdesk/frame.pion@stillfail")

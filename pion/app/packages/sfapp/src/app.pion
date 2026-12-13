@@ -969,7 +969,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // over another app (a share sheet over the app it came from: share.mbt): nothing but the sheet, an old view of its
   // own; the app's state's nodes let go meanwhile, made again as it opens
   root.pick(fn() { sfbase::share_over.get() }, fn(o, over) {
-    o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+    o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
     if over {
       over_tree(o, src)
     } else {
@@ -1195,7 +1195,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
   // (this window's, taken as its tree is made: what is the process's own its host shell's alone, host_reacts)
   let wid = ui::current_window_id()
   root.pick(fn() { app_is(src) }, fn(v, state) {
-    v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+    v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
     match state {
       // starting or failed, the splash: the window's tree's nodes (splash_tree)
       // starting or failed, the splash: the window's tree's nodes (splash_tree)
@@ -1301,7 +1301,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         // (only in the first window where windows of this run open: nothing of it made anywhere else)
         if wid == 0 && ui::windows_here() {
           v.pick(fn() { workspace_held_now(src, wid) }, fn(h, held) {
-            h.grow(.Is(1.0)) |> ignore
+            h.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
             match held {
               Some(w) => workspace_held_tree(h, src, w)
               None => desk_shells_tree(h, src, shell_was)
@@ -1328,7 +1328,7 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
       sfdesk::wide.tape_ask.set(Option::None)
     }
     shell_was.v = shell
-    s.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+    s.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
     // the app's keys, in every tier with a workspace in view (sfdesk's keys.mbt): what is the wide frame's alone
     // passes the key on laid out Small
     if (match shell { Stacked | Taped | Paned => true, _ => false }) {
@@ -1445,7 +1445,7 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       // chat_window_node; while its workspace's owner is not known yet, waiting; another's, said so, the window closed
       // by its button there)
       Some((.Chat(r), 0)) => {
-        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
         if !src.read_only {
           q.reacts(fn() { ui::window_visible_of(wid) && ui::window_focused_of(wid) }, fn(active) {
             sfbase::notices_window_chat(wid, if active { Some(r) } else { None })
@@ -1721,10 +1721,10 @@ fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -
   q.box(fn(page) {
     page.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
     page.box(fn(held) {
-      held.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
+      held.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
       held.show(fn() { workspace() is Some(_) }, fn(p) {
         let w = collections::opt_unwrap(signals::untracked(workspace))
-        p.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+        p.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
         // (the top bar lies over the page's top: its column stays out from under it, home_top_bar_node's height)
         sfpages::lock_wait_node(p, core, settings::here_of(core, w.id, w.name), clear=fn() {
           status_top_now(p.window_w()) + bar_h
