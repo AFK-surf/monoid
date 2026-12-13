@@ -625,6 +625,18 @@ fn wt_json_opt_str(v : Option[String]) -> base_codec::Json {
   }
 }
 
+fn wt_resolve_common_git_dir(ports : CliPorts, repo : String) -> Option[String] {
+  match wt_exec_git(ports, repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+    Ok(res) => if res.exit_code == 0 {
+      let dir = station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
+      if dir.length() > 0 { Some(dir) } else { None }
+    } else {
+      None
+    }
+    Err(_) => None
+  }
+}
+
 fn wt_run_preflight(
   ports : CliPorts,
   repo : String,
@@ -636,17 +648,7 @@ fn wt_run_preflight(
     return None
   }
 
-  let common_git_dir = match wt_exec_git(ports, repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
-    Ok(res) => if res.exit_code == 0 {
-      station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
-    } else {
-      return None
-    }
-    Err(_) => return None
-  }
-  if common_git_dir.length() == 0 {
-    return None
-  }
+  let common_git_dir = wt_resolve_common_git_dir(ports, repo)?
 
   let commit_oid = match wt_exec_git(
     ports,
@@ -1444,6 +1446,41 @@ fn wt_with_worktree_lock[T](ports : CliPorts, common_git_dir : String, f : () ->
   }
 }
 
+/// Whether a passthrough `git worktree <args>` writes `.git/worktrees/` metadata and so must hold the same
+/// lock as the CoW fast path. Read-only or unknown subcommands (`list`, `--help`) skip the lock and the
+/// extra `rev-parse`.
+fn wt_passthrough_needs_lock(worktree_args : Array[String]) -> Bool {
+  if worktree_args.length() == 0 {
+    return false
+  }
+  match worktree_args[0] {
+    "add" | "remove" | "prune" | "move" | "repair" | "lock" | "unlock" => true
+    _ => false
+  }
+}
+
+/// `wt_passthrough_git` under the worktree lock for metadata-writing subcommands. When the common git dir
+/// cannot be resolved (not a repository, bad `-C`), git runs unlocked so its own error and exit code reach
+/// the caller unchanged.
+fn wt_passthrough_git_locked(
+  ports : CliPorts,
+  repo : String,
+  worktree_args : Array[String],
+) -> CliResult {
+  if ports.with_worktree_lock is None || !wt_passthrough_needs_lock(worktree_args) {
+    return wt_passthrough_git(ports, repo, worktree_args)
+  }
+  match wt_resolve_common_git_dir(ports, repo) {
+    None => wt_passthrough_git(ports, repo, worktree_args)
+    Some(common_git_dir) => match wt_with_worktree_lock(ports, common_git_dir, fn() -> Result[CliResult, String] {
+      Ok(wt_passthrough_git(ports, repo, worktree_args))
+    }) {
+      Ok(r) => r
+      Err(e) => CliResult::err(1, "stillfail worktree: " + e + "\n")
+    }
+  }
+}
+
 fn wt_rollback_worktree_and_new_branch(
   ports : CliPorts,
   repo : String,
@@ -1495,7 +1532,7 @@ pub fn run_worktree_cow_detailed(
   let fp = match parsed.fast_path {
     Some(f) => f
     None => return WorktreeCowOutcome::{
-      result: wt_passthrough_git(ports, parsed.repo, parsed.worktree_args),
+      result: wt_passthrough_git_locked(ports, parsed.repo, parsed.worktree_args),
       used_cow: false,
       promoted: false,
       hit_gen: None,
@@ -1512,7 +1549,7 @@ pub fn run_worktree_cow_detailed(
           checkout_candidate_new_branch = cand_nb
         }
         None => return WorktreeCowOutcome::{
-          result: wt_passthrough_git(ports, parsed.repo, parsed.worktree_args),
+          result: wt_passthrough_git_locked(ports, parsed.repo, parsed.worktree_args),
           used_cow: false,
           promoted: false,
           hit_gen: None,
@@ -1525,7 +1562,7 @@ pub fn run_worktree_cow_detailed(
   let pre = match wt_run_preflight(ports, parsed.repo, fp.abs_path, pre_commitish) {
     Some(p) => p
     None => return WorktreeCowOutcome::{
-      result: wt_passthrough_git(ports, parsed.repo, parsed.worktree_args),
+      result: wt_passthrough_git_locked(ports, parsed.repo, parsed.worktree_args),
       used_cow: false,
       promoted: false,
       hit_gen: None,
