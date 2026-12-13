@@ -5556,3 +5556,139 @@ async fn a_silent_tv_keeps_the_tls_handshake_waiting_past_ten_seconds_until_it_i
     let closed = tokio::time::timeout(std::time::Duration::from_secs(5), hearing.recv()).await.expect("socket closed");
     assert_eq!(closed, Some(None));
 }
+
+/// A call whose arguments are not JSON is refused with the parser's reason, not run as `null`; no arguments at all
+/// (an empty slice) are still `null`.
+#[test]
+fn malformed_args_json_is_refused_and_empty_args_are_null() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+
+    shell.call(97_301, "storage.path".into(), b"{bad", None);
+    let (json, error, bytes) = answer(97_301);
+    assert_eq!(json, "");
+    assert!(error.starts_with("invalid args json: "), "unexpected error: {error}");
+    assert!(bytes.is_none());
+
+    let out: Value = serde_json::from_slice(&shell.call_sync("storage.path", b"{bad")).unwrap();
+    let error = out["error"].as_str().unwrap_or_default();
+    assert!(error.starts_with("invalid args json: "), "unexpected answer: {out}");
+    assert!(out.get("value").is_none());
+
+    assert_eq!(crate::parse_args_json(&[]), Ok(Value::Null));
+    assert_eq!(crate::parse_args_json(br#"{"key":"k"}"#), Ok(json!({ "key": "k" })));
+    // An empty slice reaches the op as `null`, as before: `conn.remoteId` answers its own refusal, not a parse error.
+    let out: Value = serde_json::from_slice(&shell.call_sync("conn.remoteId", &[])).unwrap();
+    assert!(!out["error"].as_str().unwrap_or_default().starts_with("invalid args json"), "unexpected answer: {out}");
+    shell.call(97_302, "conn.remoteId".into(), &[], None);
+    let (_, error, _) = answer(97_302);
+    assert!(!error.starts_with("invalid args json"), "unexpected error: {error}");
+}
+
+#[test]
+fn ws_open_bounds_default_and_validate_max_frames_and_max_bytes() {
+    use crate::net::{DEFAULT_WS_BOUNDS, ws_bounds_of};
+
+    let b = ws_bounds_of(&json!({ "url": "ws://x" })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (DEFAULT_WS_BOUNDS.max_frames, DEFAULT_WS_BOUNDS.max_bytes));
+    let b = ws_bounds_of(&json!({ "maxFrames": null, "maxBytes": null })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (256, 16 * 1024 * 1024));
+    let b = ws_bounds_of(&json!({ "maxFrames": 2048 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (2048, 16 * 1024 * 1024));
+    let b = ws_bounds_of(&json!({ "maxFrames": 1, "maxBytes": 65536 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (1, 65536));
+    let b = ws_bounds_of(&json!({ "maxFrames": 4096, "maxBytes": 64 * 1024 * 1024 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (4096, 64 * 1024 * 1024));
+
+    for bad in [json!(0), json!(-1), json!(4097), json!(2048.5), json!(1.0), json!("2048"), json!(true), json!([1])] {
+        let e = ws_bounds_of(&json!({ "maxFrames": bad })).err().unwrap_or_else(|| panic!("maxFrames {bad} must be refused"));
+        assert!(e.contains("maxFrames must be a whole number from 1 to 4096"), "unexpected error: {e}");
+    }
+    for bad in [json!(0), json!(65535), json!(64 * 1024 * 1024 + 1), json!(-65536), json!(65536.5), json!("65536")] {
+        let e = ws_bounds_of(&json!({ "maxBytes": bad })).err().unwrap_or_else(|| panic!("maxBytes {bad} must be refused"));
+        assert!(e.contains("maxBytes must be a whole number from 65536 to 67108864"), "unexpected error: {e}");
+    }
+
+    // `ws.open` refuses them before it dials.
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let e = inner.run("ws.open", json!({ "url": "ws://127.0.0.1:9/ws", "maxFrames": 0 }), None).await.err().unwrap();
+        assert!(e.contains("maxFrames must be a whole number"), "unexpected error: {e}");
+    });
+}
+
+/// A socket opened with `maxFrames: 2048` takes a 400-frame burst its consumer has not read yet into its queue whole
+/// (the Hub outbox may hold 2048 frames), where the default 256 parks its reading at 256.
+#[test]
+fn ws_open_max_frames_takes_a_burst_beyond_the_default_bound() {
+    use futures::StreamExt;
+    use tokio::net::TcpListener;
+
+    const BURST: usize = 400;
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+
+    shell.runtime.block_on(async move {
+        for (max_frames, whole) in [(Some(2048), true), (None, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            // The burst, then a Close: the client answers the Close only once its reading has taken every frame before it.
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                for i in 0..BURST {
+                    ws.send(Message::binary((i as u32).to_be_bytes().to_vec())).await.unwrap();
+                }
+                ws.send(Message::Close(None)).await.unwrap();
+                loop {
+                    match ws.next().await {
+                        Some(Ok(Message::Close(_))) | None => return,
+                        Some(Err(e)) => panic!("expected the client's Close, got error: {e}"),
+                        Some(Ok(_)) => continue,
+                    }
+                }
+            });
+
+            let mut args = json!({ "url": format!("ws://127.0.0.1:{port}/ws"), "binary": true });
+            if let Some(n) = max_frames {
+                args["maxFrames"] = json!(n);
+            }
+            let bounds = crate::net::ws_bounds_of(&args).unwrap();
+            assert_eq!(bounds.max_frames, max_frames.unwrap_or(256));
+            let parked = Arc::new(tokio::sync::Notify::new());
+            let parked_wait = parked.notified();
+            tokio::pin!(parked_wait);
+            parked_wait.as_mut().enable();
+            let opened = inner.ws_open_with_bounds(&args, bounds, Some(parked.clone())).await.unwrap();
+            let wid = opened.json["id"].as_u64().unwrap();
+            let incoming_bytes = match inner.handle(wid).unwrap() {
+                Handle::Ws { incoming_bytes, .. } => incoming_bytes,
+                _ => unreachable!(),
+            };
+
+            if whole {
+                // timer: test assertion deadline for the client's reading to take the whole burst and answer the Close
+                tokio::time::timeout(std::time::Duration::from_secs(5), server)
+                    .await
+                    .expect("a 2048-frame bound must take the whole 400-frame burst unread and answer the Close")
+                    .unwrap();
+                assert_eq!(incoming_bytes.load(Ordering::Acquire), BURST * 4, "every frame of the burst queued unread");
+            } else {
+                // timer: test assertion deadline for the default bound's reading to park on its full queue
+                tokio::time::timeout(std::time::Duration::from_secs(5), &mut parked_wait)
+                    .await
+                    .expect("the default 256-frame bound must park before the 400-frame burst is queued");
+                assert_eq!(incoming_bytes.load(Ordering::Acquire), 256 * 4, "reading parks with 256 frames queued");
+            }
+            for i in 0..BURST {
+                let a = inner.run("ws.next", json!({ "id": wid }), None).await.unwrap_or_else(|e| panic!("frame {i}: {e}"));
+                assert_eq!(a.json, json!({ "binary": true }), "frame {i}");
+                assert_eq!(a.bytes.unwrap(), (i as u32).to_be_bytes().to_vec(), "frame {i}");
+            }
+            inner.run("ws.close", json!({ "id": wid }), None).await.unwrap();
+        }
+    });
+}

@@ -598,7 +598,17 @@ impl Shell {
 
     pub fn call(&self, id: u64, op: String, json: &[u8], bytes: Option<Vec<u8>>) {
         let inner = self.inner.clone();
-        let args: Value = serde_json::from_slice(json).unwrap_or(Value::Null);
+        let args = match parse_args_json(json) {
+            Ok(args) => args,
+            // Refused before any registration (fetch cancel, dedup), answered on a runtime thread like any other call.
+            Err(error) => {
+                self.runtime.spawn(async move {
+                    let error = error.into_bytes();
+                    (inner.complete)(inner.ctx.0, id, std::ptr::null(), 0, error.as_ptr(), error.len(), std::ptr::null(), 0, 0);
+                });
+                return;
+            }
+        };
         // A fetch, a dial's handshake (iroh.connect), a WebSocket's opening (ws.open) and a stream's head or next piece
         // (stream.open, stream.read): given up when the core cancels the call, its connection dropped, which closes it (a
         // dial left going retransmitted its Initial for the connection's whole idle timeout: the station addon's `dial`,
@@ -657,7 +667,10 @@ impl Shell {
     /// `crypto.mldsa87Sign` {seed, message} returns {signature}. The signature is 4627 bytes, with an empty FIPS 204 context.
     /// `crypto.mldsa87Verify` {publicKey, message, signature} returns {ok}. The public key is 2592 bytes.
     pub fn call_sync(&self, op: &str, json: &[u8]) -> Vec<u8> {
-        let args: Value = serde_json::from_slice(json).unwrap_or(Value::Null);
+        let args = match parse_args_json(json) {
+            Ok(args) => args,
+            Err(error) => return serde_json::to_vec(&json!({ "error": error })).unwrap_or_default(),
+        };
         counted(op, true);
         counted(op, false);
         // `preempted` and `refused` only for a call that gave a budget or opened a step (sql.rs `SqlFail`).
@@ -677,4 +690,13 @@ impl Shell {
         };
         serde_json::to_vec(&out).unwrap_or_default()
     }
+}
+
+/// A call's arguments: none (an empty slice) are `null`; anything else must be JSON, refused with the parser's reason
+/// rather than run as `null`.
+pub(crate) fn parse_args_json(json: &[u8]) -> Result<Value, String> {
+    if json.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(json).map_err(|e| format!("invalid args json: {e}"))
 }

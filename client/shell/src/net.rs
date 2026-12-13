@@ -105,6 +105,29 @@ const DUPLEX_WS_INCOMING: WsBounds = WsBounds {
     ..DEFAULT_WS_BOUNDS
 };
 const WS_INCOMING_OVERFLOW: &str = "websocket incoming queue overflow";
+/// `ws.open`'s `maxFrames` range: at least one frame, at most what a Hub's outbox may hold twice over.
+const WS_MAX_FRAMES_RANGE: std::ops::RangeInclusive<u64> = 1..=4096;
+/// `ws.open`'s `maxBytes` range: one 64 KiB message at least, 64 MiB at most.
+const WS_MAX_BYTES_RANGE: std::ops::RangeInclusive<u64> = 65536..=64 * 1024 * 1024;
+
+/// A WebSocket's bounds from `ws.open`'s `maxFrames` and `maxBytes` (absent or `null`: `DEFAULT_WS_BOUNDS`), each a whole
+/// number within its range; a socket whose other side sends in bursts (a Hub's single multiplexed socket) asks for the
+/// bound its sender keeps, so a burst the sender allowed does not overflow here and close the socket.
+pub(crate) fn ws_bounds_of(a: &Value) -> Result<WsBounds, String> {
+    fn bound(a: &Value, key: &str, range: std::ops::RangeInclusive<u64>, default: usize) -> Result<usize, String> {
+        match a.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(v) => match v.as_u64() {
+                Some(n) if range.contains(&n) => Ok(n as usize),
+                _ => Err(format!("websocket: {key} must be a whole number from {} to {}, not {v}", range.start(), range.end())),
+            },
+        }
+    }
+    Ok(WsBounds {
+        max_frames: bound(a, "maxFrames", WS_MAX_FRAMES_RANGE, DEFAULT_WS_BOUNDS.max_frames)?,
+        max_bytes: bound(a, "maxBytes", WS_MAX_BYTES_RANGE, DEFAULT_WS_BOUNDS.max_bytes)?,
+    })
+}
 
 /// Signals `SocketClose` when the last `Handle::Ws` reference is dropped (e.g. on `Shell` teardown)
 /// so the WebSocket background task always exits promptly without leaking.
@@ -1228,9 +1251,10 @@ impl Inner {
     }
 
     async fn ws_open(self: &Arc<Self>, a: &Value) -> Done {
+        let bounds = ws_bounds_of(a)?;
         self.ws_open_with_bounds(
             a,
-            DEFAULT_WS_BOUNDS,
+            bounds,
             #[cfg(test)]
             None,
         )
@@ -1339,7 +1363,15 @@ impl Inner {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let incoming_bounds = if duplex { DUPLEX_WS_INCOMING } else { bounds };
+        // A duplex socket's receive side holds at least `DUPLEX_WS_INCOMING`, more where its caller asked for more.
+        let incoming_bounds = if duplex {
+            WsBounds {
+                max_frames: bounds.max_frames.max(DUPLEX_WS_INCOMING.max_frames),
+                max_bytes: bounds.max_bytes.max(DUPLEX_WS_INCOMING.max_bytes),
+            }
+        } else {
+            bounds
+        };
         let (incoming_tx, incoming) = tokio::sync::mpsc::channel::<Result<WsFrame, String>>(incoming_bounds.max_frames.max(1));
         let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::channel::<WsWrite>(bounds.max_frames.max(1));
         let incoming_bytes = Arc::new(AtomicUsize::new(0));
