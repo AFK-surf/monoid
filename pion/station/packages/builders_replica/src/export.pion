@@ -1294,15 +1294,69 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Err(e) => Err(e.message)
     }
   }
+  // What this pass learnt of the two databases, kept for the pass alone (gone with it, nothing kept between passes):
+  // each statement below is asked once a key, and as the exporter starts (`!self.known`) the tables it would ask row by
+  // row are read whole once. Every write of the pass to a table kept here goes through these too, so they stay what the
+  // database says.
+  // A session's workspace by its key (None: no such session); `session_ws_complete` once every session was read.
+  let session_ws_cache : Map[String, Option[String]] = Map::new()
+  let mut session_ws_complete = false
+  // export.db's `threads` by `export_thread_key`; `known_threads_complete` once read whole.
+  let known_threads : Map[String, Bool] = Map::new()
+  let mut known_threads_complete = false
+  // export.db's `digests` of each workspace written to, read whole as the exporter starts: a key's digest (None for one
+  // deleted since), the keys in `(ws, k)` order as read, and the keys written since that were not there.
+  let digest_cache : Map[String, Map[String, Option[String]]] = Map::new()
+  let digest_order : Map[String, Array[String]] = Map::new()
+  let digest_added : Map[String, Array[String]] = Map::new()
+  let mut digests_loaded = false
   let get_digest = fn(ws : String, k : String) -> Result[Option[String], String] {
+    if digests_loaded {
+      match digest_cache.get(ws) {
+        Some(m) => {
+          return match m.get(k) {
+            Some(d) => Ok(d)
+            None => Ok(None)
+          }
+        }
+        None => ()
+      }
+    }
     match self.state.all("SELECT d FROM digests WHERE ws = ? AND k = ?", [base_codec::json_str(ws), base_codec::json_str(k)]) {
       Ok(rows) => if rows.length() > 0 { Ok(Some(field_text(rows[0], "d"))) } else { Ok(None) }
       Err(e) => Err(e.message)
     }
   }
+  let digest_written = fn(ws : String, k : String, d : String) -> Unit {
+    if digests_loaded {
+      match digest_cache.get(ws) {
+        Some(m) => {
+          if !m.contains(k) {
+            match digest_added.get(ws) {
+              Some(xs) => xs.push(k)
+              None => digest_added.set(ws, [k])
+            }
+          }
+          m.set(k, Some(d))
+        }
+        None => ()
+      }
+    }
+  }
   let has_thread = fn(ws : String, thread : Double) -> Result[Bool, String] {
+    let tk = export_thread_key(ws, thread)
+    match known_threads.get(tk) {
+      Some(b) => return Ok(b)
+      None => ()
+    }
+    if known_threads_complete {
+      return Ok(false)
+    }
     match self.state.all("SELECT 1 FROM threads WHERE ws = ? AND thread = ?", [base_codec::json_str(ws), sql_db::double_to_json(thread)]) {
-      Ok(rows) => Ok(rows.length() > 0)
+      Ok(rows) => {
+        known_threads.set(tk, rows.length() > 0)
+        Ok(rows.length() > 0)
+      }
       Err(e) => Err(e.message)
     }
   }
@@ -1314,6 +1368,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Err(e) => return Err(e.message)
       }
     }
+    known_threads.set(export_thread_key(ws, thread), false)
     Ok(())
   }
   let holders = fn(thread : Double) -> Result[Array[String],String] {
@@ -1330,9 +1385,17 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   }
   let drop_digest = fn(ws : String, k : String) -> Result[Unit, String] {
     match self.state.run("DELETE FROM digests WHERE ws = ? AND k = ?", [base_codec::json_str(ws), base_codec::json_str(k)]) {
-      Ok(_) => Ok(())
-      Err(e) => Err(e.message)
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
     }
+    if digests_loaded {
+      match digest_cache.get(ws) {
+        // (a key never there stays none: written later, it is one of `digest_added`)
+        Some(m) => if m.contains(k) { m.set(k, None) }
+        None => ()
+      }
+    }
+    Ok(())
   }
   let mut cursor_entries = match self.meta("entries") {
     Ok(Some(v)) => parse_double_or(v, 0.0)
@@ -1387,13 +1450,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Ok(())
   }
   let emitted_this_pass : Map[String, Bool] = Map::new()
-  let emit_row = fn(ws : String, table : String, row : js_json::JValue, republish : Bool) -> Result[Unit, String] {
-    let clean = jval_without(row, "_rowid")
-    let key_str = match key_of(table, clean) {
-      Ok(ks) => ks
-      Err(e) => return Err(e)
-    }
-    let k = table + "|" + key_str
+  // A row as `emit_row` writes it, given without `_rowid` (`clean`) and its digest key `k` (`table|key_of`).
+  let emit_row_known = fn(ws : String, table : String, clean : js_json::JValue, k : String, republish : Bool) -> Result[Unit, String] {
     let emitted_key = ws + "\u{0}" + k
     let hash = row_digest(clean)
     let tracked = table == "threads" || table == "sessions"
@@ -1417,6 +1475,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
+    digest_written(ws, k, d)
     // Older digests have no state tag. Adopt an unchanged live row without a write to the copy.
     if tracked && prev is Some(old) {
       if !cold && old == hash {
@@ -1454,6 +1513,14 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     emitted_this_pass.set(emitted_key, true)
     Ok(())
   }
+  let emit_row = fn(ws : String, table : String, row : js_json::JValue, republish : Bool) -> Result[Unit, String] {
+    let clean = jval_without(row, "_rowid")
+    let key_str = match key_of(table, clean) {
+      Ok(ks) => ks
+      Err(e) => return Err(e)
+    }
+    emit_row_known(ws, table, clean, table + "|" + key_str, republish)
+  }
   let changed = fn(ws : String, table : String, row : js_json::JValue) -> Result[Unit, String] {
     emit_row(ws, table, row, false)
   }
@@ -1462,27 +1529,47 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     drop_thread(ws, thread)
   }
   let thread_ws : Map[String, Array[String]] = Map::new()
+  // As the exporter starts, every thread's sessions' workspaces read at once (as each thread's own statement reads them:
+  // the workspaces once each, in order, and how many rows it would have read); `thread_ws_complete` once read.
+  let thread_ws_read : Map[String, (Array[String], Int)] = Map::new()
+  let mut thread_ws_complete = false
   let ws_of_thread = fn(thread : Double) -> Result[Array[String], String] {
     let tkey = js_json::num_text(thread)
     match thread_ws.get(tkey) {
       Some(w) => return Ok(w)
       None => ()
     }
-    let rows = match all(
-      "SELECT s.ws AS ws FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
-      [sql_db::double_to_json(thread)],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(e)
-    }
     let list : Array[String] = []
-    if rows.length() == 0 {
-      list.push(home)
+    let mut found = 0
+    if thread_ws_complete {
+      match thread_ws_read.get(tkey) {
+        Some((ws_list, n)) => {
+          for i in 0..<ws_list.length() {
+            list.push(ws_list[i])
+          }
+          found = n
+          let _ = thread_ws_read.remove(tkey)
+        }
+        None => ()
+      }
+      // (counted as the thread's own statement would have)
+      self.read = self.read + found
     } else {
+      let rows = match all(
+        "SELECT s.ws AS ws FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
+        [sql_db::double_to_json(thread)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e)
+      }
+      found = rows.length()
       for i in 0..<rows.length() {
         let w = ws_of_session(jval_get(rows[i], "ws"))
         arr_push_unique_str(list, w)
       }
+    }
+    if found == 0 {
+      list.push(home)
     }
     let kept : Array[String] = []
     for i in 0..<list.length() {
@@ -1730,6 +1817,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
+      known_threads.set(export_thread_key(ws, thread), true)
       // A previous retirement removed these rows, even if their digests still match.
       match thread_rows(ws, thread, true) {
         Ok(()) => ()
@@ -1833,7 +1921,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Ok(false)
   }
   let session_ws = fn(table : String, row : js_json::JValue) -> Result[Array[String], String] {
-    self.session_ws(table, row, ws_of_session)
+    self.session_ws(table, row, ws_of_session, session_ws_cache, session_ws_complete)
   }
   let session_rows = fn(key : String) -> Result[Unit, String] {
     let sess_list = match all("SELECT * FROM sessions WHERE key = ?", [base_codec::json_str(key)]) {
@@ -1888,8 +1976,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     _ => ()
   }
   let scan_transcripts = !self.known || want_transcripts || self.transcripts_pending
-  let sess_rows : Array[js_json::JValue] = []
-  let run_rows : Map[String, Array[js_json::JValue]] = Map::new()
+  let sess_rows : Array[TrSession] = []
+  let run_rows : Map[String, Array[TrRun]] = Map::new()
   let mut loaded_transcript_sessions = false
 
   // Deferred read snapshot on source `stillfail.db` (never takes write lock; released before file IO).
@@ -1919,6 +2007,68 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         }
       }
       if !self.known {
+        // What the rows below would ask one by one, read whole once (after the removals above changed `digests`).
+        match self.state.each_row("SELECT ws, thread FROM threads", [], fn(c : sql_db::RowCursor) -> Unit {
+          known_threads.set(export_thread_key(c.str(0), cursor_num(c, 1)), true)
+        }) {
+          Ok(()) => known_threads_complete = true
+          Err(e) => return Err(e.message)
+        }
+        // (a page at a time by rowid, each session found by its key; a row of no session is none of the thread's)
+        let mut ts_after = 0.0
+        while true {
+          let mut ts_count = 0
+          match self.db.each_row(
+            "SELECT ts.rowid, ts.thread, s.key, s.ws FROM thread_sessions ts LEFT JOIN sessions s ON s.key = ts.session WHERE ts.rowid > ? ORDER BY ts.rowid LIMIT ?",
+            [sql_db::double_to_json(ts_after), base_codec::json_int(PAGE_SIZE)],
+            fn(c : sql_db::RowCursor) -> Unit {
+              ts_count = ts_count + 1
+              ts_after = cursor_num(c, 0)
+              if c.is_null(2) {
+                return
+              }
+              let tkey = js_json::num_text(cursor_num(c, 1))
+              let w = match c.json(3) {
+                base_codec::Json::Str(x) => x
+                _ => home
+              }
+              match thread_ws_read.get(tkey) {
+                Some((xs, n)) => {
+                  arr_push_unique_str(xs, w)
+                  thread_ws_read.set(tkey, (xs, n + 1))
+                }
+                None => thread_ws_read.set(tkey, ([w], 1))
+              }
+            },
+          ) {
+            Ok(()) => ()
+            Err(e) => return Err(e.message)
+          }
+          if ts_count < PAGE_SIZE {
+            break
+          }
+        }
+        thread_ws_complete = true
+        for wi in 0..<out_keys.length() {
+          digest_cache.set(out_keys[wi], Map::new())
+          digest_order.set(out_keys[wi], [])
+        }
+        match self.state.each_row("SELECT ws, k, d FROM digests ORDER BY ws, k", [], fn(c : sql_db::RowCursor) -> Unit {
+          match digest_cache.get(c.str(0)) {
+            Some(m) => {
+              let k = c.str(1)
+              m.set(k, Some(c.str(2)))
+              match digest_order.get(c.str(0)) {
+                Some(xs) => xs.push(k)
+                None => ()
+              }
+            }
+            None => ()
+          }
+        }) {
+          Ok(()) => digests_loaded = true
+          Err(e) => return Err(e.message)
+        }
         let seen : Map[String, Map[String, Bool]] = Map::new()
         let sm_tables = small_tables()
         for ti in 0..<sm_tables.length() {
@@ -1935,13 +2085,13 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             for ri in 0..<rows.length() {
               let r = rows[ri]
               if table == "sessions" {
-                sess_rows.push(r)
+                sess_rows.push(TrSession::of_row(r))
               } else if table == "runtime_sessions" {
                 match text_of(jval_get(r, "session_key")) {
                   Some(sk) => {
                     match run_rows.get(sk) {
-                      Some(xs) => xs.push(r)
-                      None => run_rows.set(sk, [r])
+                      Some(xs) => xs.push(TrRun::of_row(r))
+                      None => run_rows.set(sk, [TrRun::of_row(r)])
                     }
                   }
                   None => ()
@@ -1959,7 +2109,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
                   Err(e) => return Err(e)
                 }
               }
-              let k_str = match key_of(table, jval_without(r, "_rowid")) {
+              let clean = jval_without(r, "_rowid")
+              let k_str = match key_of(table, clean) {
                 Ok(ks) => ks
                 Err(e) => return Err(e)
               }
@@ -1976,7 +2127,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
                     Err(e) => return Err(e)
                   }
                 }
-                match changed(ws, table, r) {
+                match emit_row_known(ws, table, clean, full_k, false) {
                   Ok(()) => ()
                   Err(e) => return Err(e)
                 }
@@ -1996,6 +2147,10 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             }
             after = num_of(jval_get(rows[rows.length() - 1], "_rowid"))
           }
+          if table == "sessions" {
+            // (every session read: one not among them is none, as its statement would say)
+            session_ws_complete = true
+          }
         }
         for wi in 0..<out_keys.length() {
           let ws = out_keys[wi]
@@ -2003,15 +2158,38 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             Some(x) => x
             None => Map::new()
           }
-          let ds = match self.state.all("SELECT k FROM digests WHERE ws = ?", [base_codec::json_str(ws)]) {
-            Ok(rs) => rs
-            Err(e) => return Err(e.message)
+          // The workspace's digests now, as `SELECT k FROM digests WHERE ws = ?` would give them (by `k`), but for those
+          // this pass saw and turns'.
+          let m = match digest_cache.get(ws) {
+            Some(x) => x
+            None => Map::new()
+          }
+          let listed = fn(k : String) -> Bool {
+            !map_has(sset, k) && !str_has_prefix(k, "turns|") && (m.get(k) is Some(Some(_)))
+          }
+          let ds : Array[String] = []
+          match digest_order.get(ws) {
+            Some(xs) => {
+              for di in 0..<xs.length() {
+                if listed(xs[di]) { ds.push(xs[di]) }
+              }
+            }
+            None => ()
+          }
+          match digest_added.get(ws) {
+            Some(xs) => {
+              let extra : Array[String] = []
+              for di in 0..<xs.length() { if listed(xs[di]) { extra.push(xs[di]) } }
+              if extra.length() > 0 {
+                // (written this pass, not there before it: back among the rest in SQLite's BINARY order, by bytes)
+                for di in 0..<extra.length() { ds.push(extra[di]) }
+                ds.sort()
+              }
+            }
+            None => ()
           }
           for di in 0..<ds.length() {
-            let k = field_text(ds[di], "k")
-            if map_has(sset, k) || str_has_prefix(k, "turns|") {
-              continue
-            }
+            let k = ds[di]
             let bar = match str_find_byte(k, 124, 0) {
               Some(b) => b
               None => 0
@@ -2388,9 +2566,9 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         }
       }
       // (none wanted: a sweep that finds nothing, so every one packed is let go of, as many a pass as ever)
-      let tr_sess : Array[js_json::JValue] = if self.no_transcripts { [] } else { sess_rows }
-      let tr_runs : Map[String, Array[js_json::JValue]] = if self.no_transcripts { Map::new() } else { run_rows }
-      let tr_more = match self.export_transcripts(out_keys, tr_sess, tr_runs, ws_of_session, say) {
+      let tr_sess : Array[TrSession] = if self.no_transcripts { [] } else { sess_rows }
+      let tr_runs : Map[String, Array[TrRun]] = if self.no_transcripts { Map::new() } else { run_rows }
+      let tr_more = match self.export_transcripts(out_keys, tr_sess, tr_runs, home, say) {
         Ok(b) => b
         Err(e) => return Err(e)
       }
@@ -2460,11 +2638,15 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   )
 }
 
+/// The workspaces a row of `table` belongs to by its session. `cache` holds the pass's answers by session key (None: no
+/// such session), each asked once; `complete` once every session is in it.
 fn Exporter::session_ws(
   self : Exporter,
   table : String,
   row : js_json::JValue,
   ws_of : (Option[js_json::JValue]) -> String,
+  cache : Map[String, Option[String]],
+  complete : Bool,
 ) -> Result[Array[String], String] {
   let key_col = if table == "sessions" {
     "key"
@@ -2479,15 +2661,45 @@ fn Exporter::session_ws(
     return Ok([])
   }
   if table == "sessions" {
-    return Ok([ws_of(jval_get(row, "ws"))])
+    let ws = ws_of(jval_get(row, "ws"))
+    match text_of(jval_get(row, "key")) {
+      Some(k) => cache.set(k, Some(ws))
+      None => ()
+    }
+    return Ok([ws])
   }
   let key = jval_get(row, key_col)
+  // (a key that is not text is asked as it is: SQLite may still take it for one)
+  let text_key = text_of(key)
+  match text_key {
+    Some(k) => {
+      match cache.get(k) {
+        Some(Some(ws)) => {
+          // (counted as its statement would have been)
+          self.read = self.read + 1
+          return Ok([ws])
+        }
+        Some(None) => return Ok([])
+        None => if complete { return Ok([]) }
+      }
+    }
+    None => ()
+  }
   match self.db.all_ordered("SELECT ws FROM sessions WHERE key = ?", [jval_param(key)]) {
     Ok(rows) => {
       if rows.length() > 0 {
         self.read = self.read + 1
-        Ok([ws_of(jval_get(row_of_ordered(rows[0]), "ws"))])
+        let ws = ws_of(jval_get(row_of_ordered(rows[0]), "ws"))
+        match text_key {
+          Some(k) => cache.set(k, Some(ws))
+          None => ()
+        }
+        Ok([ws])
       } else {
+        match text_key {
+          Some(k) => cache.set(k, None)
+          None => ()
+        }
         Ok([])
       }
     }
@@ -2685,41 +2897,135 @@ fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map
   }
 }
 
+/// What `export_transcripts` reads of a session: its row's text columns as `text_of` reads them.
+struct TrSession {
+  key : String
+  ws : Option[String]
+  runtime : Option[String]
+  original_runtime : Option[String]
+  profile : Option[String]
+  workspace : Option[String]
+  cwd : Option[String]
+  runtime_session_id : Option[String]
+}
+
+/// What `export_transcripts` reads of a runtime session.
+struct TrRun {
+  id : Option[String]
+  runtime : Option[String]
+  profile : Option[String]
+}
+
+fn TrSession::of_row(r : js_json::JValue) -> TrSession {
+  TrSession::{
+    key: text_or(jval_get(r, "key"), ""),
+    ws: text_of(jval_get(r, "ws")),
+    runtime: text_of(jval_get(r, "runtime")),
+    original_runtime: text_of(jval_get(r, "original_runtime")),
+    profile: text_of(jval_get(r, "profile")),
+    workspace: text_of(jval_get(r, "workspace")),
+    cwd: text_of(jval_get(r, "cwd")),
+    runtime_session_id: text_of(jval_get(r, "runtime_session_id")),
+  }
+}
+
+fn TrRun::of_row(r : js_json::JValue) -> TrRun {
+  TrRun::{ id: text_of(jval_get(r, "id")), runtime: text_of(jval_get(r, "runtime")), profile: text_of(jval_get(r, "profile")) }
+}
+
+/// A column as `text_of` reads it of the row `row_of_ordered` makes: text alone, None for anything else.
+fn cursor_text_only(c : sql_db::RowCursor, i : Int) -> Option[String] {
+  match c.json(i) {
+    base_codec::Json::Str(x) => Some(x)
+    _ => None
+  }
+}
+
+/// The sessions and runtime sessions `export_transcripts` looks for transcripts of, the columns it reads alone, a page
+/// at a time by rowid. A store from before one of those columns is read whole a row at a time as it was.
 fn Exporter::transcript_sessions(
   self : Exporter,
-  sess_rows : Array[js_json::JValue],
-  run_rows : Map[String, Array[js_json::JValue]],
+  sess_rows : Array[TrSession],
+  run_rows : Map[String, Array[TrRun]],
 ) -> Result[Unit, String] {
+  let add_run = fn(sk : String, run : TrRun) -> Unit {
+    match run_rows.get(sk) {
+      Some(xs) => xs.push(run)
+      None => run_rows.set(sk, [run])
+    }
+  }
   self.db.deferred_tx_err(
     fn(e : sql_db::SqlError) -> String { e.message },
     fn() -> Result[Unit, String] {
-      let tr_tables = ["sessions", "runtime_sessions"]
-      for ti in 0..<tr_tables.length() {
-        let table = tr_tables[ti]
+      let projected = [
+        (
+          "sessions",
+          "SELECT rowid, key, ws, runtime, original_runtime, profile, workspace, cwd, runtime_session_id FROM sessions WHERE rowid > ? ORDER BY rowid LIMIT ?",
+        ),
+        ("runtime_sessions", "SELECT rowid, session_key, id, runtime, profile FROM runtime_sessions WHERE rowid > ? ORDER BY rowid LIMIT ?"),
+      ]
+      for ti in 0..<projected.length() {
+        let (table, sql) = projected[ti]
         let mut after = 0.0
+        let mut whole = false
         while true {
-          let rows = match self.db.all_ordered(page_of(table), [sql_db::double_to_json(after), base_codec::json_int(PAGE_SIZE)]) {
-            Ok(rs) => {
-              let out : Array[js_json::JValue] = []
-              for i in 0..<rs.length() {
-                out.push(row_of_ordered(rs[i]))
+          let mut count = 0
+          let mut last = after
+          let read = self.db.each_row(sql, [sql_db::double_to_json(after), base_codec::json_int(PAGE_SIZE)], fn(c : sql_db::RowCursor) -> Unit {
+            count = count + 1
+            last = cursor_num(c, 0)
+            if table == "sessions" {
+              sess_rows.push(
+                TrSession::{
+                  key: cursor_text_only(c, 1).unwrap_or(""),
+                  ws: cursor_text_only(c, 2),
+                  runtime: cursor_text_only(c, 3),
+                  original_runtime: cursor_text_only(c, 4),
+                  profile: cursor_text_only(c, 5),
+                  workspace: cursor_text_only(c, 6),
+                  cwd: cursor_text_only(c, 7),
+                  runtime_session_id: cursor_text_only(c, 8),
+                },
+              )
+            } else {
+              match cursor_text_only(c, 1) {
+                Some(sk) => add_run(sk, TrRun::{ id: cursor_text_only(c, 2), runtime: cursor_text_only(c, 3), profile: cursor_text_only(c, 4) })
+                None => ()
               }
-              out
             }
+          })
+          match read {
+            Ok(()) => ()
+            Err(e) => {
+              // (only the first page can fail so: the statement is the same for every page)
+              if after == 0.0 && count == 0 && e.message.contains("no such column") {
+                whole = true
+                break
+              }
+              return Err(e.message)
+            }
+          }
+          if count < PAGE_SIZE {
+            break
+          }
+          after = last
+        }
+        if !whole {
+          continue
+        }
+        let mut at = 0.0
+        while true {
+          let rows = match self.db.all_ordered(page_of(table), [sql_db::double_to_json(at), base_codec::json_int(PAGE_SIZE)]) {
+            Ok(rs) => rs
             Err(e) => return Err(e.message)
           }
           for ri in 0..<rows.length() {
-            let r = rows[ri]
+            let r = row_of_ordered(rows[ri])
             if table == "sessions" {
-              sess_rows.push(r)
+              sess_rows.push(TrSession::of_row(r))
             } else {
               match text_of(jval_get(r, "session_key")) {
-                Some(sk) => {
-                  match run_rows.get(sk) {
-                    Some(xs) => xs.push(r)
-                    None => run_rows.set(sk, [r])
-                  }
-                }
+                Some(sk) => add_run(sk, TrRun::of_row(r))
                 None => ()
               }
             }
@@ -2727,7 +3033,7 @@ fn Exporter::transcript_sessions(
           if rows.length() < PAGE_SIZE {
             break
           }
-          after = num_of(jval_get(rows[rows.length() - 1], "_rowid"))
+          at = num_of(jval_get(row_of_ordered(rows[rows.length() - 1]), "_rowid"))
         }
       }
       Ok(())
@@ -3265,9 +3571,9 @@ struct WsTrState {
 fn Exporter::export_transcripts(
   self : Exporter,
   out_keys : Array[String],
-  sess_rows : Array[js_json::JValue],
-  run_rows : Map[String, Array[js_json::JValue]],
-  ws_of_session : (Option[js_json::JValue]) -> String,
+  sess_rows : Array[TrSession],
+  run_rows : Map[String, Array[TrRun]],
+  home : String,
   say : (String, js_json::JValue) -> Unit,
 ) -> Result[Bool, String] {
   let finder_readdir_err : Map[String, Bool] = Map::new()
@@ -3301,192 +3607,42 @@ fn Exporter::export_transcripts(
 
   // The brains walked in each workspace: sessions of one workspace sharing a brain walk it once.
   let walked_brains : Map[String, Map[String, Bool]] = Map::new()
+  // Each workspace's sessions, in the order read: looked through only as the scan below comes to the workspace, so a
+  // pass its budget ends early walks no directory of the workspaces after.
+  let sess_by_ws : Map[String, Array[TrSession]] = Map::new()
   for si in 0..<sess_rows.length() {
     let sess = sess_rows[si]
-    let ws = ws_of_session(jval_get(sess, "ws"))
-    let ws_st = match by_ws.get(ws) {
-      Some(st) => st
-      None => continue
-    }
-    // A workspace whose transcripts are all exported this sweep is not looked at again until the next one.
-    if map_has(self.transcript_ws_done, ws) {
+    let ws = sess.ws.unwrap_or(home)
+    if !by_ws.contains(ws) || map_has(self.transcript_ws_done, ws) {
       continue
     }
-    let add_unreadable_dir = fn(d : String) -> Unit { arr_push_unique_str(ws_st.unreadable_dirs, d) }
-    let add_unreadable_path = fn(p : String) -> Unit { ws_st.unreadable_paths.set(p, true) }
-    let key = text_or(jval_get(sess, "key"), "")
-    let s_runtime = text_or(jval_get(sess, "runtime"), "")
-    let orig_runtime = text_or(jval_get(sess, "original_runtime"), s_runtime)
-    let s_profile = text_of(jval_get(sess, "profile"))
-    let s_workspace = text_or(jval_get(sess, "workspace"), "")
-    let s_cwd = text_of(jval_get(sess, "cwd"))
-    let room : Option[String] = match s_cwd {
-      Some(c) => if c != "" { Some(c) } else if s_workspace != "" { Some(s_workspace) } else { None }
-      None => if s_workspace != "" { Some(s_workspace) } else { None }
-    }
-    let places : Array[String] = []
-    match s_cwd {
-      Some(c) => if c != "" && c != s_workspace { places.push(c) }
-      None => ()
-    }
-    if s_workspace != "" {
-      places.push(s_workspace)
-    }
-    let sources : Array[locate::Source] = []
-    let seen_ids : Map[String, Bool] = Map::new()
-    let r_list = match run_rows.get(key) {
-      Some(xs) => xs
-      None => []
-    }
-    for ri in 0..<r_list.length() {
-      let r = r_list[ri]
-      let id = text_or(jval_get(r, "id"), "")
-      if id == "" {
-        continue
-      }
-      let rt = text_or(jval_get(r, "runtime"), orig_runtime)
-      let prof = match text_of(jval_get(r, "profile")) {
-        Some(p) => Some(p)
-        None => s_profile
-      }
-      sources.push(locate::Source::{ id: id, runtime: rt, profile: prof })
-      seen_ids.set(id, true)
-    }
-    match text_of(jval_get(sess, "runtime_session_id")) {
-      Some(cid) => {
-        if cid != "" && !map_has(seen_ids, cid) {
-          sources.push(locate::Source::{ id: cid, runtime: s_runtime, profile: s_profile })
-        }
-      }
-      None => ()
-    }
-    if sources.length() == 0 {
-      continue
-    }
-    let add_path = fn(p : String) -> Unit {
-      if self.files.is_transcript_path(self.data_dir, p) {
-        match ws_st.found.get(p) {
-          Some(_) => ()
-          None => {
-            ws_st.found.set(p, room)
-            ws_st.found_keys.push(p)
-          }
-        }
-      }
-    }
-    let valid_sources : Array[locate::Source] = []
-    for i in 0..<sources.length() {
-      if locate::runtime_kind(sources[i].runtime) {
-        valid_sources.push(sources[i])
-      }
-    }
-    if valid_sources.length() > 0 {
-      let (located, _) = finder.transfer_sources(self.data_dir, [], valid_sources, places, anywhere=true)
-      let failed = finder.take_failed_dirs()
-      for fi in 0..<failed.length() {
-        let d = failed[fi]
-        if !c_dir_missing(d) {
-          add_unreadable_dir(d)
-        }
-      }
-      for li in 0..<located.length() {
-        let (path, kind) = located[li]
-        let actual = if self.files.exists(path) { path } else { path + ".zst" }
-        add_path(actual)
-        if kind == "claude" {
-          let sep_bytes = self.files.sep.to_bytes()
-          let sep_b = if sep_bytes.length() > 0 { sep_bytes[0].to_int() & 0xFF } else { 47 }
-          let cut = match str_rev_find_byte(path, sep_b) {
-            Some(i) => i + 1
-            None => 0
-          }
-          let name = str_slice(path, cut, path.to_bytes().length())
-          let id = if str_has_suffix(name, ".jsonl") {
-            str_slice(name, 0, name.to_bytes().length() - 6)
-          } else {
-            name
-          }
-          let sub = self.files.join([self.files.dir_of(path), id])
-          match self.lstat_checked(sub) {
-            Ok(Some(("dir", _, _, _))) => {
-              match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path) {
-                Ok(()) => ()
-                Err(e) => return Err(e)
-              }
-            }
-            Ok(_) => ()
-            Err(_) => add_unreadable_dir(sub)
-          }
-        }
-      }
-    }
-    // AGY cli_kept
-    for i in 0..<sources.length() {
-      let r = sources[i]
-      if r.runtime != "agy" {
-        continue
-      }
-      let profile = match r.profile {
-        Some(p) => if one_segment(p) && one_segment(r.id) { p } else { continue }
-        None => continue
-      }
-      let cli = self.files.join([self.data_dir, "homes", profile, "agy", ".gemini", "antigravity-cli"])
-      add_path(self.files.join([cli, "conversations", r.id + ".db"]))
-      add_path(self.files.join([cli, "conversations", r.id + ".db-wal"]))
-      add_path(self.files.join([cli, "annotations", r.id + ".pbtxt"]))
-      let brain = self.files.join([cli, "brain", r.id])
-      let walked = match walked_brains.get(ws) {
-        Some(w) => w
-        None => {
-          let w : Map[String, Bool] = Map::new()
-          walked_brains.set(ws, w)
-          w
-        }
-      }
-      if map_has(walked, brain) {
-        continue
-      }
-      walked.set(brain, true)
-      let add_found = fn(p : String) -> Unit {
-        match ws_st.found.get(p) {
-          Some(_) => ()
-          None => {
-            ws_st.found.set(p, room)
-            ws_st.found_keys.push(p)
-          }
-        }
-      }
-      match self.lstat_checked(brain) {
-        Ok(Some(("dir", _, _, _))) => {
-          if self.files.is_transcript_path(self.data_dir, brain) {
-            match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path) {
-              Ok(()) => ()
-              Err(e) => return Err(e)
-            }
-          }
-        }
-        Ok(_) => ()
-        Err(_) => add_unreadable_dir(brain)
-      }
+    match sess_by_ws.get(ws) {
+      Some(xs) => xs.push(sess)
+      None => sess_by_ws.set(ws, [sess])
     }
   }
-  match self.test_faults {
-    Some(f) => {
-      match f.finder_asked_most {
-        Some(most) => {
-          if finder.asked() > most {
-            return Err(
-              "BUG: the transcript finder asked the shell " +
-              finder.asked().to_string() +
-              " times in a pass, more than " +
-              most.to_string(),
-            )
+  // What the look for a transcript found of it (`lstat_checked`'s answer of a file), taken once by the scan.
+  let discovered_lstat : Map[String, (String, Double, Int, Double)] = Map::new()
+  let finder_over = fn() -> Result[Unit, String] {
+    match self.test_faults {
+      Some(f) => {
+        match f.finder_asked_most {
+          Some(most) => {
+            if finder.asked() > most {
+              return Err(
+                "BUG: the transcript finder asked the shell " +
+                finder.asked().to_string() +
+                " times in a pass, more than " +
+                most.to_string(),
+              )
+            }
           }
+          None => ()
         }
-        None => ()
       }
+      None => ()
     }
-    None => ()
+    Ok(())
   }
 
   let mut done_files = 0
@@ -3514,6 +3670,185 @@ fn Exporter::export_transcripts(
       Some(st) => st
       None => continue
     }
+    let ws_sessions = match sess_by_ws.get(ws) {
+      Some(xs) => xs
+      None => []
+    }
+    for si in 0..<ws_sessions.length() {
+      let sess = ws_sessions[si]
+      let add_unreadable_dir = fn(d : String) -> Unit { arr_push_unique_str(ws_st.unreadable_dirs, d) }
+      let add_unreadable_path = fn(p : String) -> Unit { ws_st.unreadable_paths.set(p, true) }
+      let key = sess.key
+      let s_runtime = sess.runtime.unwrap_or("")
+      let orig_runtime = sess.original_runtime.unwrap_or(s_runtime)
+      let s_profile = sess.profile
+      let s_workspace = sess.workspace.unwrap_or("")
+      let s_cwd = sess.cwd
+      let room : Option[String] = match s_cwd {
+        Some(c) => if c != "" { Some(c) } else if s_workspace != "" { Some(s_workspace) } else { None }
+        None => if s_workspace != "" { Some(s_workspace) } else { None }
+      }
+      let places : Array[String] = []
+      match s_cwd {
+        Some(c) => if c != "" && c != s_workspace { places.push(c) }
+        None => ()
+      }
+      if s_workspace != "" {
+        places.push(s_workspace)
+      }
+      let sources : Array[locate::Source] = []
+      let seen_ids : Map[String, Bool] = Map::new()
+      let r_list = match run_rows.get(key) {
+        Some(xs) => xs
+        None => []
+      }
+      for ri in 0..<r_list.length() {
+        let r = r_list[ri]
+        let id = r.id.unwrap_or("")
+        if id == "" {
+          continue
+        }
+        let rt = r.runtime.unwrap_or(orig_runtime)
+        let prof = match r.profile {
+          Some(p) => Some(p)
+          None => s_profile
+        }
+        sources.push(locate::Source::{ id: id, runtime: rt, profile: prof })
+        seen_ids.set(id, true)
+      }
+      match sess.runtime_session_id {
+        Some(cid) => {
+          if cid != "" && !map_has(seen_ids, cid) {
+            sources.push(locate::Source::{ id: cid, runtime: s_runtime, profile: s_profile })
+          }
+        }
+        None => ()
+      }
+      if sources.length() == 0 {
+        continue
+      }
+      let add_path = fn(p : String) -> Unit {
+        if self.files.is_transcript_path(self.data_dir, p) {
+          match ws_st.found.get(p) {
+            Some(_) => ()
+            None => {
+              ws_st.found.set(p, room)
+              ws_st.found_keys.push(p)
+            }
+          }
+        }
+      }
+      let valid_sources : Array[locate::Source] = []
+      for i in 0..<sources.length() {
+        if locate::runtime_kind(sources[i].runtime) {
+          valid_sources.push(sources[i])
+        }
+      }
+      if valid_sources.length() > 0 {
+        let (located, _) = finder.transfer_sources(self.data_dir, [], valid_sources, places, anywhere=true)
+        let failed = finder.take_failed_dirs()
+        for fi in 0..<failed.length() {
+          let d = failed[fi]
+          if !c_dir_missing(d) {
+            add_unreadable_dir(d)
+          }
+        }
+        for li in 0..<located.length() {
+          let (path, kind) = located[li]
+          // As `fs.stat` says the path is there or not, by an lstat of this process where that settles it (kept for the
+          // scan below, which would lstat it again): a file or directory is there, nothing at all is not.
+          let actual = match self.lstat_checked(path) {
+            Ok(Some(("file", size, mode, mtime))) => {
+              discovered_lstat.set(path, ("file", size, mode, mtime))
+              path
+            }
+            Ok(Some(("dir", _, _, _))) => path
+            Ok(None) => path + ".zst"
+            _ => if self.files.exists(path) { path } else { path + ".zst" }
+          }
+          add_path(actual)
+          if kind == "claude" {
+            let sep_bytes = self.files.sep.to_bytes()
+            let sep_b = if sep_bytes.length() > 0 { sep_bytes[0].to_int() & 0xFF } else { 47 }
+            let cut = match str_rev_find_byte(path, sep_b) {
+              Some(i) => i + 1
+              None => 0
+            }
+            let name = str_slice(path, cut, path.to_bytes().length())
+            let id = if str_has_suffix(name, ".jsonl") {
+              str_slice(name, 0, name.to_bytes().length() - 6)
+            } else {
+              name
+            }
+            let sub = self.files.join([self.files.dir_of(path), id])
+            match self.lstat_checked(sub) {
+              Ok(Some(("dir", _, _, _))) => {
+                match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path) {
+                  Ok(()) => ()
+                  Err(e) => return Err(e)
+                }
+              }
+              Ok(_) => ()
+              Err(_) => add_unreadable_dir(sub)
+            }
+          }
+        }
+      }
+      // AGY cli_kept
+      for i in 0..<sources.length() {
+        let r = sources[i]
+        if r.runtime != "agy" {
+          continue
+        }
+        let profile = match r.profile {
+          Some(p) => if one_segment(p) && one_segment(r.id) { p } else { continue }
+          None => continue
+        }
+        let cli = self.files.join([self.data_dir, "homes", profile, "agy", ".gemini", "antigravity-cli"])
+        add_path(self.files.join([cli, "conversations", r.id + ".db"]))
+        add_path(self.files.join([cli, "conversations", r.id + ".db-wal"]))
+        add_path(self.files.join([cli, "annotations", r.id + ".pbtxt"]))
+        let brain = self.files.join([cli, "brain", r.id])
+        let walked = match walked_brains.get(ws) {
+          Some(w) => w
+          None => {
+            let w : Map[String, Bool] = Map::new()
+            walked_brains.set(ws, w)
+            w
+          }
+        }
+        if map_has(walked, brain) {
+          continue
+        }
+        walked.set(brain, true)
+        let add_found = fn(p : String) -> Unit {
+          match ws_st.found.get(p) {
+            Some(_) => ()
+            None => {
+              ws_st.found.set(p, room)
+              ws_st.found_keys.push(p)
+            }
+          }
+        }
+        match self.lstat_checked(brain) {
+          Ok(Some(("dir", _, _, _))) => {
+            if self.files.is_transcript_path(self.data_dir, brain) {
+              match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path) {
+                Ok(()) => ()
+                Err(e) => return Err(e)
+              }
+            }
+          }
+          Ok(_) => ()
+          Err(_) => add_unreadable_dir(brain)
+        }
+      }
+
+    }
+    match finder_over() {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
     let paths = ws_st.found_keys
     sort_strings_utf16(paths)
     // Batch-load `transcript_files` for this workspace once instead of querying per path.
@@ -3531,9 +3866,31 @@ fn Exporter::export_transcripts(
     let mut ws_truncated = false
     let scan_done = map_has(self.transcript_scan_done, ws)
     let cursor = self.transcript_cursor.get(ws)
+    // Paths scanned earlier in this sweep with a row: looked at after the loop, and only where it matters (below).
+    let deferred_behind : Array[String] = []
     for pi in 0..<paths.length() {
       let path = paths[pi]
-      let (kind, size, mode, mtime) = match self.lstat_checked(path) {
+      // Already scanned earlier in this sweep: kept as active without reading it again until the next sweep, if it is
+      // still a file. Only a row's path can be among those to delete, so only it is looked at, and only after the loop.
+      let behind_cursor = match cursor {
+        Some(c) => utf16_compare(path, c) < 0
+        None => false
+      }
+      if scan_done || behind_cursor {
+        let _ = discovered_lstat.remove(path)
+        if existing_by_path.contains(path) {
+          deferred_behind.push(path)
+        }
+        continue
+      }
+      let looked = match discovered_lstat.get(path) {
+        Some(st) => {
+          let _ = discovered_lstat.remove(path)
+          Ok(Some(st))
+        }
+        None => self.lstat_checked(path)
+      }
+      let (kind, size, mode, mtime) = match looked {
         Ok(Some(st)) => st
         Ok(None) => continue
         Err(_) => {
@@ -3542,15 +3899,6 @@ fn Exporter::export_transcripts(
         }
       }
       if kind != "file" {
-        continue
-      }
-      // Already scanned earlier in this sweep: keep as active without re-reading until next sweep.
-      let behind_cursor = match cursor {
-        Some(c) => utf16_compare(path, c) < 0
-        None => false
-      }
-      if scan_done || behind_cursor {
-        active.set(path, true)
         continue
       }
       let room = match ws_st.found.get(path) {
@@ -3717,6 +4065,19 @@ fn Exporter::export_transcripts(
       done_files = done_files + 1
       done_bytes = done_bytes + offset
     }
+    // A row's path behind the cursor counts as seen while it is a file. A pass cut short in this workspace deletes only
+    // pruned brain caches, so it looks at those alone.
+    for di in 0..<deferred_behind.length() {
+      let path = deferred_behind[di]
+      if ws_truncated && !self.files.is_pruned_brain_path(self.data_dir, path) {
+        continue
+      }
+      match self.lstat_checked(path) {
+        Ok(Some(("file", _, _, _))) => active.set(path, true)
+        Ok(_) => ()
+        Err(_) => ws_st.unreadable_paths.set(path, true)
+      }
+    }
     // The rows of files not seen this pass, in order: the only ones looked at below.
     let gone_paths : Array[String] = []
     for ri in 0..<old_paths.length() {
@@ -3876,6 +4237,10 @@ fn Exporter::export_transcripts(
         self.transcript_ws_done_keys.push(ws)
       }
     }
+  }
+  match finder_over() {
+    Ok(()) => ()
+    Err(e) => return Err(e)
   }
   if !truncated {
     self.end_sweep()
