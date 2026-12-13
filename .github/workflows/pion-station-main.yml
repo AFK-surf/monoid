@@ -1500,9 +1500,66 @@ jobs:
 
       - name: Plan pion-station-main jobs
         id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py
+          validate_plan() {
+            python3 - "$1" <<'PY'
+          import json, sys
+          lines = [l for l in sys.argv[1].splitlines() if l.strip()]
+          expected_bools = {
+              "c_shims", "main_unit", "test_harness", "host_unit", "host_upkeep",
+              "host_portable_x64", "host_portable_arm64", "host_e2e", "host_token", "host_engines",
+          }
+          if len(lines) != len(expected_bools) + 1:
+              sys.exit(1)
+          seen = {}
+          for line in lines:
+              if "=" not in line:
+                  sys.exit(1)
+              k, v = line.split("=", 1)
+              if k in seen:
+                  sys.exit(1)
+              seen[k] = v
+          if set(seen) != expected_bools | {"portable_targets"}:
+              sys.exit(1)
+          if any(seen[k] not in ("true", "false") for k in expected_bools):
+              sys.exit(1)
+          targets = json.loads(seen["portable_targets"])
+          if not isinstance(targets, list) or any(t not in ("linux-x64", "linux-arm64") for t in targets):
+              sys.exit(1)
+          PY
+          }
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            plan_out=""
+            if ! plan_out="$(timeout 60 python3 pion/station-main/scripts/ci_plan_pion_station_main.py --schedule)"; then
+              echo "::warning::schedule plan failed; failing open to full pion-station-main run"
+              plan_out=""
+            fi
+            if ! validate_plan "$plan_out" 2>/dev/null; then
+              plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
+            fi
+            printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
+            echo "Plan mode: schedule: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            plan_out=""
+            if ! timeout 60 bash scripts/git-history.sh main >/dev/null 2>&1; then
+              echo "::warning::git-history.sh failed; failing open to full pion-station-main run"
+            elif ! plan_out="$(timeout 60 python3 pion/station-main/scripts/ci_plan_pion_station_main.py --main)"; then
+              echo "::warning::main plan failed; failing open to full pion-station-main run"
+              plan_out=""
+            fi
+            if ! validate_plan "$plan_out" 2>/dev/null; then
+              plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
+            fi
+            printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
+            echo "Plan mode: main: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+            exit 0
+          fi
           if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
@@ -1510,18 +1567,8 @@ jobs:
             exit 0
           fi
           base=""
-          mode_args=()
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            mode_args=(--main)
-            before="${{ github.event.before }}"
-            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
-              && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
-              base="$before"
-            fi
-          else
-            if bash scripts/git-history.sh main >/dev/null 2>&1; then
-              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
-            fi
+          if bash scripts/git-history.sh main >/dev/null 2>&1; then
+            base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
           if [ -z "$base" ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
@@ -1536,9 +1583,9 @@ jobs:
             echo "Plan mode: fallback all (git diff failed): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
-          plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py "${mode_args[@]}" --nul < "$changed_file")"
+          plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --nul < "$changed_file")"
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
-          echo "Plan mode: ${mode_args[*]:-branch} ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+          echo "Plan mode: branch ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
       - uses: ./.github/actions/node
 
@@ -1551,6 +1598,11 @@ jobs:
           NEED_E2E_NATIVES: ${{ steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' }}
         run: |
           set -euo pipefail
+          if [ "$NEED_X64" != true ] && [ "$NEED_ARM64" != true ] && [ "$NEED_E2E_NATIVES" != true ]; then
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+            echo "native targets missing=none (no shell-station consumer planned)"
+            exit 0
+          fi
           want=()
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             want=(shell-station:linux-x64 shell-station:linux-arm64 mesh:linux-x64 launcher:linux-x64 runner:linux-x64 rescue:linux-x64)
@@ -1794,7 +1846,7 @@ jobs:
   # job's end, the job red if either fails. Only the harness's half has the private packages' token.
   launcher-guards-and-harness:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && !(github.event_name == 'schedule' && needs.pion-main-unit.outputs.main_unit == 'false' && needs.pion-main-unit.outputs.host_unit == 'false' && needs.pion-main-unit.outputs.test_harness == 'false') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:

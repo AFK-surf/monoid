@@ -479,6 +479,8 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "core_bytes",
   "moved_core_msgs",
   "moved_core_bytes",
+  "moved_core_top",
+  "moved_core_max_bytes",
   "stations_bucket",
   "chats_bucket",
   "stage_frames",

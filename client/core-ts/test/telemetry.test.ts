@@ -293,6 +293,8 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           core_bytes: 41250,
           moved_core_msgs: 12,
           moved_core_bytes: 9004,
+          moved_core_top: "chat:3/586k,chats:70/39k",
+          moved_core_max_bytes: 600000,
           stations_bucket: "16+",
           chats_bucket: "101-500",
           worst_paint_ms: 1.05,
@@ -431,6 +433,7 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
       [hang0["stillfail.moved_frames"], hang0["stillfail.core_msgs"], hang0["stillfail.core_bytes"], hang0["stillfail.moved_core_msgs"], hang0["stillfail.moved_core_bytes"], hang0["stillfail.stations_bucket"], hang0["stillfail.chats_bucket"]],
       [1180, 37, 41250, 12, 9004, "16+", "101-500"],
     );
+    assert.deepEqual([hang0["stillfail.moved_core_top"], hang0["stillfail.moved_core_max_bytes"]], ["chat:3/586k,chats:70/39k", 600000]);
     assert.equal(hang0["stillfail.worst_paint_ms"], 1.05);
     // where the presenting queue's time went (Apple's stages) and what the host says of the system, allowed
     assert.deepEqual(

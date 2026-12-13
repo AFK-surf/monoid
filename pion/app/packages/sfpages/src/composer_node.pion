@@ -1621,10 +1621,18 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           }
         }), loc="src/sfpages/composer_node.pion@stillfail")
         .padding(.By(fn() { if multiline() { (8.0, 8.0, 8.0 + spec.words_end, 0.0) } else { (0.0, 0.0, 8.0, 0.0) } }), loc="src/sfpages/composer_node.pion@stillfail")
-        // (its field: on one line past ＋ in the capsule's middle, opened over the row of ＋ and send)
+        // (its field: on one line past ＋ in the capsule's middle, opened over the row of ＋ and send;
+        // decoupled smoothstep X/Y progress clears the ＋ button top edge before shifting horizontally so
+        // the caret never collides with ＋ in either 0->1 or 1->0 morph direction)
         .offset(.By(fn() {
-          let (x, y) = drawn_off(words, fn(k) { between(shut_in().0 + shut_pad() + side() + 1.0, sf::composer_pad + 8.0, k) }, fn(k) {
-            between(shut_in().2 + stand.place().capsule_pad + (one_line() - node_field_line(scale())) / 2.0, open_in() + side() + 10.0, k)
+          let (x, y) = drawn_off(words, fn(k) {
+            let tx = sf::dmin(1.0, sf::dmax(0.0, (k - 0.45) / 0.55))
+            let kx = tx * tx * (3.0 - 2.0 * tx)
+            between(shut_in().0 + shut_pad() + side() + 1.0, sf::composer_pad + 8.0, kx)
+          }, fn(k) {
+            let ty = sf::dmin(1.0, sf::dmax(0.0, k / 0.65))
+            let ky = ty * ty * (3.0 - 2.0 * ty)
+            between(shut_in().2 + stand.place().capsule_pad + (one_line() - node_field_line(scale())) / 2.0, open_in() + side() + 10.0, ky)
           })
           // (only a chat's is kept to its foot as it grows: elsewhere its top stays, its words with it, `resize`)
           (x, y + (if spec.chat { grow.shown(words) } else { 0.0 }))

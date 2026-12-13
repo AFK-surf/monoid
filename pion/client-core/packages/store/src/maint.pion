@@ -353,6 +353,22 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
     }
   }
   if name == "entry_edit" {
+    let was = match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
+    }
+    match was {
+      Some(ddl) if sql_entry_edit_current(ddl) => {
+        db.indexes_later.remove("entry_edit")
+        return sql::SqlResult::Ok(())
+      }
+      Some(_) =>
+      match db.exec_index("DROP INDEX entry_edit") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      None => ()
+    }
     let res = db.exec_index(sql_entry_edit_index())
     match res { sql::SqlResult::Ok(_) => db.indexes_later.remove("entry_edit"); _ => () }
     return res
@@ -404,8 +420,9 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   let out : Array[String] = []
   let tables : Map[String, Bool] = Map::new()
   let indexes : Map[String, Bool] = Map::new()
+  let mut entry_edit_sql : Option[String] = None
   let mut entry_person_sql : Option[String] = None
-  match db.all("SELECT type, name, CASE WHEN type = 'index' AND name = 'entry_person' THEN sql END FROM sqlite_master WHERE type IN ('table', 'index')") {
+  match db.all("SELECT type, name, CASE WHEN type = 'index' AND name IN ('entry_edit', 'entry_person') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index')") {
     sql::SqlResult::Err(_) => return out
     sql::SqlResult::Ok(rows) => {
       for r in rows {
@@ -415,7 +432,9 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
           tables.set(name, true)
         } else {
           indexes.set(name, true)
-          if name == "entry_person" {
+          if name == "entry_edit" {
+            entry_edit_sql = Some(sql::col_text(r, 2))
+          } else if name == "entry_person" {
             entry_person_sql = Some(sql::col_text(r, 2))
           }
         }
@@ -435,7 +454,11 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
     }
   }
   if tables.contains("entry") {
-    if !indexes.contains("entry_edit") { out.push("entry_edit") }
+    let edit_ok = match entry_edit_sql {
+      Some(ddl) => sql_entry_edit_current(ddl)
+      None => false
+    }
+    if !edit_ok { out.push("entry_edit") }
     let person_ok = match entry_person_sql {
       Some(ddl) => sql_entry_person_current(ddl)
       None => false

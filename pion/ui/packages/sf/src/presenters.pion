@@ -406,7 +406,8 @@ pub fn presenters_reset() -> Unit {
   took_place.clear()
   tree_presented.clear()
   tree_as_sheet.clear()
-  presented_popovers.clear()
+  presented_popovers.untracked().clear()
+  presented_popovers.dispose()
   presented_drawn_said.v.set([])
   presented_items_said.clear()
   presented_said.v.set([])
@@ -419,10 +420,15 @@ pub fn presenters_reset() -> Unit {
   presented_sheets.v = false
   presented_win_h.v = 0.0
   presented_held.v = false
-  presented_sheet_rests.clear()
+  presented_sheet_rests.untracked().clear()
+  presented_sheet_rests.dispose()
   presented_sheet_next.v = 0
-  presented_sheet_ended.v = -1.0
-  sheet_win_h.v = 0.0
+  presented_sheet_ended.set(-1.0)
+  presented_sheet_ended.dispose()
+  panel_body_now.set(0)
+  panel_body_now.dispose()
+  sheet_win_h.set(0.0)
+  sheet_win_h.dispose()
   sheet_foot_covers.clear()
   sheet_foot_next.v = 0
   sheet_foot_ver.v.set(0)
@@ -481,9 +487,43 @@ fn opaque_layer_top() -> Int {
 }
 
 ///|
+/// Resolve the owning window ID for a presenter call: an anchored `Anchor::Node(v)` resolves strictly
+/// via `ui::window_of_view(v)` (returning `None` if that node's window already closed, never falling
+/// back to Window 0); unanchored/point presenters resolve via `ui::reactive_window_id()`.
+fn resolve_present_window(from : Anchor) -> Option[Int] {
+  match from {
+    Anchor::Node(v) => ui::window_of_view(v)
+    _ => Some(ui::reactive_window_id())
+  }
+}
+
+///|
+/// Run a presenter mutation in its owning window `wid`: silently drops if `wid > 0` is already closed
+/// (never falling back to Window 0), switches via `ui::as_window(wid, body)` when `wid != current_window_id()`,
+/// and invokes `body()` directly with zero overhead when already in the target window.
+fn run_in_present_window(wid : Int, body : () -> Unit) -> Unit {
+  if wid > 0 && ui::window_tree_of(wid) is Option::None {
+    return
+  }
+  if wid != ui::current_window_id() {
+    ui::as_window(wid, body)
+  } else {
+    body()
+  }
+}
+
+///|
 fn present(shows : Shows, from : Anchor, line? : String, gone? : () -> Unit) -> Unit {
   let line = match line { Some(v2) => v2, None => "" }
   let gone = match gone { Some(v2) => v2, None => fn() { } }
+  match resolve_present_window(from) {
+    Some(wid) => run_in_present_window(wid, fn() { present_in_window(shows, from, line, gone) })
+    Option::None => ()
+  }
+}
+
+///|
+fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> Unit) -> Unit {
 
   let held_flag = presented_held.v
   presented_held.v = false
@@ -962,7 +1002,7 @@ pub fn panel_depth() -> Int {
 /// page's (a page's column in the window, the room over and under it the frame leaves) lays itself out in the panel's
 /// room instead.
 pub fn in_panel() -> Bool {
-  panel_body_now.v > 0
+  panel_body_now.untracked() > 0
 }
 
 ///|

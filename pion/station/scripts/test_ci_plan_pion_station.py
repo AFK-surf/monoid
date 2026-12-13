@@ -249,16 +249,16 @@ class TestCiPlanPionStation(unittest.TestCase):
                 self.assertTrue(all(res.values()), paths)
 
     def test_moved_shared_file_routes_by_imports_not_path_prefixes(self) -> None:
-        """#12171 moved client/core-ts/src/whitespace.ts to client/whitespace.ts; the planner must follow."""
-        required = self.required_by_dep.get("client/whitespace.ts", set())
+        """#12171 moved client/core-ts/src/whitespace.ts to client/whitespace.ts and #12205 moved it to shared/whitespace.ts; the planner must follow."""
+        required = self.required_by_dep.get("shared/whitespace.ts", set())
         self.assertIn("gate_workers_sqlite", required)
-        res = planner.plan(["client/whitespace.ts", DOC], self.gate_tests)
+        res = planner.plan(["shared/whitespace.ts", DOC], self.gate_tests)
         for gate_key in required:
             self.assertTrue(res[gate_key], gate_key)
         self.assertFalse(res["run_pion_unit"])
         self.assertFalse(res["run_build_linux"])
         source = PLANNER_PATH.read_text(encoding="utf-8")
-        for prefix in ('"client/core-ts/', '"client/i18n/', '"shared/', "client/whitespace.ts"):
+        for prefix in ('"client/core-ts/', '"client/i18n/', '"shared/', "shared/whitespace.ts", "client/whitespace.ts"):
             self.assertNotIn(prefix, source)
 
 
