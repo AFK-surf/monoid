@@ -4443,6 +4443,8 @@ let sheet_win_h : signals::Ref[Double] = signals::ref_new(0.0)
 // origin: presenters.mbt:2161:1:49:49
 let sheet_win_lent : view::Lent[() -> Double] = view::Lent::new()
 
+let sheet_solid_ground_lent : view::Lent[() -> Option[Int64]] = view::Lent::new()
+
 // origin: presenters.mbt:2191:1:38:38
 let sheet_grows_to : Array[Double] = [0.55, sheet_most]
 

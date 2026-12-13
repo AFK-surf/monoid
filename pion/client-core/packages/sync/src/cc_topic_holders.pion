@@ -11,6 +11,10 @@ fn count_holder(counts : Map[String, Int], key : String, delta : Int) -> Unit {
 
 struct TopicHolders {
   // Router plus runtime. Subtract the router snapshot before consulting the host.
+  streams : StreamWants
+  routed : StreamReaders
+  runtime : StreamReaders
+  runtime_order : protocol::SubOrder
   mut searches : Int
   rows : RowReaders
   windows : Map[String, Int]
@@ -21,7 +25,11 @@ struct TopicHolders {
 }
 
 fn TopicHolders::new() -> TopicHolders {
-  TopicHolders::{ searches: 0, rows: RowReaders::new(), windows: Map::new(), defaults: Map::new(), lists: Map::new(), reads: Map::new(), pages: Map::new() }
+  TopicHolders::{
+    streams: StreamWants::new(), routed: StreamReaders::new(), runtime: StreamReaders::new(),
+    runtime_order: protocol::SubOrder::new(), searches: 0, rows: RowReaders::new(),
+    windows: Map::new(), defaults: Map::new(), lists: Map::new(), reads: Map::new(), pages: Map::new(),
+  }
 }
 
 fn window_keys(topic : protocol::Topic, st : String) -> Array[String] {
@@ -44,6 +52,7 @@ fn page_thread(topic : protocol::Topic) -> Option[Int] {
 }
 
 fn TopicHolders::adjust(self : TopicHolders, t : protocol::Topic, delta : Int) -> Unit {
+  self.streams.adjust(t, delta)
   if t.name == "search" || t.name == "chatSearch" {
     self.searches += delta
   } else if t.name == "chat" {
@@ -67,9 +76,15 @@ fn TopicHolders::adjust(self : TopicHolders, t : protocol::Topic, delta : Int) -
   }
 }
 
-fn TopicHolders::change(self : TopicHolders, was : Option[protocol::Topic], now : Option[protocol::Topic]) -> Unit {
-  if was is Some(t) { self.adjust(t, -1) }
-  if now is Some(t) { self.adjust(t, 1) }
+fn TopicHolders::change(self : TopicHolders, readers : StreamReaders, id : Int64, was : Option[protocol::Topic], now : Option[protocol::Topic]) -> Unit {
+  if was is Some(t) {
+    self.adjust(t, -1)
+    readers.adjust(id, t, false)
+  }
+  if now is Some(t) {
+    self.adjust(t, 1)
+    readers.adjust(id, t, true)
+  }
 }
 
 // A legacy host exposes only a snapshot. The runtime reports membership

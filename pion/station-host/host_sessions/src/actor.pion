@@ -45,7 +45,7 @@ fn run_member_fg_guarded[T](db_path : String, method : String, run : () -> T) ->
   res
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None, version : String = "") -> Result[Unit,String] {
   keep_updates_door(ops.updates)
   set_active_read_cancel(Some(stop))
   // (what the station asks for itself goes through the proxy agentEnv names, told before any of it is asked)
@@ -102,6 +102,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back:Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },projects_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),model_servers:ModelServersHub::new()}
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
+    owner.failover.load_spent(db, owner.wall_ms(w))
     prepare_actor_startup(w, owner, data, connects)
     // (the kept sends' table made, the process before's file in it, what it keeps within its time read: before any member)
     match owner.once.recover(db, clock_now_ms(w)) { Some(e) => io_eprintln(w,e); None => () }
@@ -144,12 +145,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       on_drop=fn(d : host_mesh::TraceDropLog) -> Unit { io_eprintln(w, "WARN telemetry: traces dropped count=" + d.count.to_string() + " error=" + d.error) },
     )
     let trace_tx = TraceExportQueue::new(4)
-    if traces.enabled {
-      traces.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
-        let spans_json = base_codec::json_stringify(base_codec::json_arr(batch))
-        if trace_tx.try_push(spans_json, batch.length(), clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
-      })
-    }
+    remoting.bind_traces(traces, trace_tx, fn() -> Int64 { clock_now_ms(w) })
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
     let waits = WaitPool::new(4,16,assets=assets,on_empty_done=on_empty_done)
@@ -251,7 +247,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       connects_door.start_registrar(w,s)
       if traces.enabled {
-        spawn(s, fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop) })
+        spawn(s, fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop, version) })
       }
       let lr = lengths.reader; spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) }); spawn(s,fn() -> Unit { lr.serve(w,data,stop,box) })
       spawn(s,fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) })
@@ -489,7 +485,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (Slack cards that stopped waiting since the last look, changed where they show: card-ends.ts)
         slack_shown.look(w, db, data, connect_pool, slack_answered, transport_seq=remoting.transport_changes_seq.load().to_int64(), now_ms=owner.mono_ms())
         // (Telegram's likewise, and the "typing" of a turn under way goes by `group_notify_live`)
-        telegram_shown.look(db, data, connect_pool, waits)
+        telegram_shown.look(db, data, connect_pool, waits, transport_seq=remoting.transport_changes_seq.load().to_int64(), now_ms=owner.mono_ms())
         let now_tick = owner.wall_ms(w)
         let now_mono = owner.mono_ms()
         lengths.tick(db, now_mono, w=Some(w))
@@ -604,6 +600,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // timer: one-shot trailing data_version check after coalesced wakeups
         let slack_dv_ms = slack_shown.delay(owner.mono_ms())
         if slack_dv_ms >= 0L && (wait_ms < 0L || slack_dv_ms < wait_ms) { wait_ms = slack_dv_ms }
+        // timer: one-shot trailing data_version check after coalesced wakeups
+        let telegram_dv_ms = telegram_shown.delay(owner.mono_ms())
+        if telegram_dv_ms >= 0L && (wait_ms < 0L || telegram_dv_ms < wait_ms) { wait_ms = telegram_dv_ms }
         match moves {
           Some(m) => {
             let (delay,due) = m.shown.progress_delay(clock_monotonic_us() / 1000L)
@@ -1548,7 +1547,26 @@ fn actor_handle_ended_with(
   if error.is_none() {
     let _ = owner.failover.stalls.remove(key)
     let _ = owner.failover.stalls.remove(AUTH_REOPENS + key)
-    owner.failover.note_turn_succeeded(run.profile, key=key)
+    // (the account the turn ran on, as its limits were marked by, and the model group of its model: `spend_profile_commit`)
+    let (succeeded_acc, turn_started, group) = if owner.failover.spent_at.length() > 0 || owner.failover.spent_strikes.length() > 0 || owner.failover.credit_strikes.length() > 0 {
+      let srow = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => Map::new() }
+      let runtime = text_column(srow, "runtime")
+      let started = match db.first("SELECT started_at FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+        Ok(Some(tr)) => int_column(tr, "started_at")
+        _ => 0L
+      }
+      let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+      let entry = profile_entry_of(cfg, run.profile)
+      let ran = match optional(text_column(srow, "model")) {
+        Some(m) => Some(m)
+        None => match entry { Some(e) => optional(field(e, "model")); None => None }
+      }
+      let agy = runtime == "agy" || (match entry { Some(e) => entry_runs_agy(e); None => false })
+      (circuit_account(w_opt, db, owner, run.profile, runtime), started, spent_scope(agy, candidate_health_at(db, run.profile, None, now_ms).quota, ran))
+    } else {
+      ("", 0L, "")
+    }
+    owner.failover.note_turn_succeeded(run.profile, key=key, account_key=succeeded_acc, now_ms=now_ms, turn_started_at=turn_started, group~)
   } else if !is_compact && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()

@@ -186,15 +186,36 @@ fn TraceExportQueue::close(self : TraceExportQueue) -> Unit {
   self.tx.close()
 }
 
-fn run_trace_export_loop(w : World, data : String, trace_tx : TraceExportQueue, stop : host_runtime::CancelToken) -> Unit {
+fn Remoting::bind_traces(self : Remoting, traces : host_mesh::Traces, trace_tx : TraceExportQueue, now_ms : () -> Int64) -> Unit {
+  self.task_traces = if traces.enabled { Some(traces) } else { None }
+  if !traces.enabled { return }
+  traces.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
+    let spans_json = base_codec::json_stringify(base_codec::json_arr(batch))
+    if trace_tx.try_push(spans_json, batch.length(), now_ms()) { Ok(()) } else { Err("trace export queue full") }
+  })
+}
+
+fn run_trace_export_loop(w : World, data : String, trace_tx : TraceExportQueue, stop : host_runtime::CancelToken, version : String) -> Unit {
   let bg = host_mesh::Traces::new(
     true,
     wall_ms=fn() -> Int64 { clock_now_ms(w) },
     on_drop=fn(d : host_mesh::TraceDropLog) -> Unit { io_eprintln(w, "WARN telemetry: traces dropped count=" + d.count.to_string() + " error=" + d.error) },
   )
+  drain_trace_exports(bg, trace_tx, stop, data, version, fn() -> Int64 { clock_now_ms(w) }, host_mesh::post_cloud_traces_json)
+}
+
+fn drain_trace_exports(
+  bg : host_mesh::Traces,
+  trace_tx : TraceExportQueue,
+  stop : host_runtime::CancelToken,
+  data : String,
+  version : String,
+  now_ms : () -> Int64,
+  post : (String, String, String, Int64) -> Result[Unit, String],
+) -> Unit {
   bg.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
     if host_runtime::cancelled(stop) { return Ok(()) }
-    host_mesh::post_cloud_traces_json(data, base_codec::json_stringify(base_codec::json_arr(batch)), "", clock_now_ms(w))
+    post(data, base_codec::json_stringify(base_codec::json_arr(batch)), version, now_ms())
   })
   while !host_runtime::cancelled(stop) {
     let wait_ms = bg.next_flush_delay_ms()

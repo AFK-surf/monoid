@@ -1778,3 +1778,67 @@ test "Nested Menu -> Submenu -> Confirm, Small Menu -> short Pick -> Confirm, Ch
   tk.key(ui::key_escape)
   tk.run_for(ui::move_most_ms)
 }
+
+fn count_large_live_glass(t : ui::Tester, vw : Double, vh : Double) -> Int {
+  let (inst, n, _) = t.presented()
+  let vp = vw * vh
+  let mut large = 0
+  let mut i = 0
+  while i < n {
+    let b = i * ui::inst_size
+    let kind = inst[b + 5].to_double()
+    if kind == 5.0 || kind == 6.0 {
+      let x = inst[b].to_double()
+      let y = inst[b + 1].to_double()
+      let w = inst[b + 2].to_double()
+      let h = inst[b + 3].to_double()
+      let cx0 = if x < 0.0 { 0.0 } else { x }
+      let cy0 = if y < 0.0 { 0.0 } else { y }
+      let cx1 = if x + w > vw { vw } else { x + w }
+      let cy1 = if y + h > vh { vh } else { y + h }
+      if cx1 > cx0 && cy1 > cy0 && (cx1 - cx0) * (cy1 - cy0) / vp > 0.4 {
+        large += 1
+      }
+    }
+    i += 1
+  }
+  large
+}
+
+///|
+test "Small sheet_node: tall >= 0.75 defaults to solid_panel (no >40% live glass) and explicit solid_panel=false retains live glass" {
+  let solid_seen : signals::Ref[Option[Int64]] = signals::ref_new(Option::None)
+  let t1 = presenting_tester(phone, fn(_) {
+    panel_nodes("大内容抽屉", from=.Unanchored, tall=0.9, fn(v, _) {
+      let ground_of = sheet_solid_ground_of(v)
+      solid_seen.v = signals::untracked(ground_of)
+      words_node(v, fn() { "正文内容" }, fn() { paragraph }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+    })
+  }, button_at=.JStart)
+  open_it(t1)
+  let lg1 = count_large_live_glass(t1, phone.1, phone.2)
+  if lg1 != 0 {
+    panic("expected tall=0.9 default solid_panel to have 0 >40% live glass instances, got \{lg1}")
+  }
+  match solid_seen.v {
+    Some(c) if (c & 0xFFL) == 0xFFL => ()
+    _ => panic("expected sheet_solid_ground_of to expose opaque solid ground color for default tall=0.9 sheet")
+  }
+
+  let glass_seen : signals::Ref[Option[Int64]] = signals::ref_new(Some(0L))
+  let t2 = presenting_tester(phone, fn(_) {
+    panel_nodes("透玻璃大抽屉", from=.Unanchored, tall=0.9, solid_panel=false, fn(v, _) {
+      let ground_of = sheet_solid_ground_of(v)
+      glass_seen.v = signals::untracked(ground_of)
+      words_node(v, fn() { "正文内容" }, fn() { paragraph }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+    })
+  }, button_at=.JStart)
+  open_it(t2)
+  let lg2 = count_large_live_glass(t2, phone.1, phone.2)
+  if lg2 == 0 {
+    panic("expected explicit solid_panel=false on tall=0.9 sheet to retain >40% live glass instance")
+  }
+  if !(glass_seen.v is Option::None) {
+    panic("expected sheet_solid_ground_of to return None when solid_panel=false")
+  }
+}

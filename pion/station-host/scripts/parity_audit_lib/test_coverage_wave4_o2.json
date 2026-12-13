@@ -27,6 +27,31 @@
       "notes": "Full parity verified including subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & warm/cold pre-turn failover with switch notice + change payload, 60s->1h exponential rate-limit refill backoff & reset, and live two-station concurrent borrowed-account failover over loopback iroh."
     },
     {
+      "ts_file": "station/test/profile-spent-persist.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion", "test": "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota guard near-exhausted 96-99% windows"},
+        {"file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion", "test": "parity(profile-spent-persist): spent cooldowns persist across restart and back off monthly unsupported-quota limits"},
+        {"file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion", "test": "parity(profile-spent-persist): a pinned account's monthly limit is waited out to its cooldown's end, not retried sooner"},
+        {"file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion", "test": "parity(profile-spent-persist): an Antigravity model group's mark Node kept spends that group alone, and clearing it leaves the other"},
+        {"file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion", "test": "parity(profile-spent-persist): a turn clears only its own account's marks, a credit cooldown only when begun after it, and an API key's other 429 backs off as a subscription's"},
+        {"file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion", "test": "parity(profile-spent-persist): strikes outlive the cooldown and are deleted 24h past it, and a lost table is made again"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Persisted profile_spent cooldowns across restarts, concurrent-hit strike dedup, monthly unsupported-quota backoff (6h->12h->24h), pre-limit in-flight turn guard, clearing on post-cooldown success and reset_allowance, refill at the cooldown's end, Antigravity scope partitions, credit-cooldown guard, and 24h strike decay pruning."
+    },
+    {
+      "ts_file": "station/test/profile-spent-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion", "test": "parity(profile-spent-bounded): load_spent purges decayed rows by profile_spent_until and bounds active reads to 1000"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Startup profile_spent load purges rows past SPENT_STRIKE_DECAY_MS via profile_spent_until and reads at most 1000 newest rows by until_at DESC without TEMP B-TREE."
+    },
+    {
       "ts_file": "station/test/multi-workspace-agents.test.ts",
       "status": "ported_new",
       "pion_tests": [

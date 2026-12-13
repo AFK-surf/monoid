@@ -368,8 +368,11 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     (stamp.v, held, stint(), sfbase::chats_live_query(src, id, query()), syncing, hover)
   }, fn(at) {
     let days = seen.v
-    let hover = at.5
-    let hold = hover || (at.1 && !sfbase::viewer_moved(key, days))
+    // (a group's 还有 N 个对话 pressed: what the core says of the list next is put in at once, the hand on it or not, so
+    // the group shows the rows asked for in place of waiting for the hand to leave)
+    let pressed = at.0 != said_stamp.v && sfbase::take_group_expanded(id, signals::untracked(query), days)
+    let hover = at.5 && !pressed
+    let hold = hover || (at.1 && !pressed && !sfbase::viewer_moved(key, days))
     // A hold only affects incoming changes. On release, restore the order only if we published while held.
     if at.0 == said_stamp.v &&
     (hold || !said_hold.v) &&
@@ -566,16 +569,12 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         let cur_days = days()
         let active_row_key = active_row_key_in(cur_days, kept_open.get())
         let mut cur_collapsed = false
-        let mut any_collapsed = false
         let mut kept_now = ""
         let mut prev_listed = false
         let prev_kept = collapsed_kept.v
         for lk in mlines {
           if lk.starts_with("h/") {
             cur_collapsed = sfbase::group_collapsed(src, id, utf16::exact_view(lk, start=2))
-            if cur_collapsed {
-              any_collapsed = true
-            }
             out.push(lk)
           } else if lk.starts_with("sub/") || lk.starts_with("gmore/") {
             if !cur_collapsed {
@@ -588,7 +587,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             if lk == prev_kept {
               prev_listed = true
             }
-            if !cur_collapsed || lk == active_row_key || motion.gone_item(lk) is Some(_) {
+            // (a row going from a collapsed group shows going only where it showed: the chat kept open in it, or its
+            // archive undo row; the core sends a collapsed group none of its other rows, so those go hidden cleanly)
+            if !cur_collapsed || lk == active_row_key || (lk == prev_kept && motion.gone_item(lk) is Some(_)) || collections::ordered_map_contains_mapkey(motion.undo_lines, lk) {
               out.push(lk)
               row_count += 1
             }
@@ -609,11 +610,6 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
           }
           collapsed_kept.v = kept_now
         }
-        // Reachability when any group is collapsed and more rows remain beyond the current window (a subsequent page
-        // can land exclusively inside collapsed groups without growing visible keys, so near_foot alone cannot advance).
-        if more.get() > 0 && any_collapsed {
-          out.push("load_more")
-        }
       }
     }
     out.push("foot")
@@ -633,6 +629,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       return (q, shown + left)
     }
     guard read().0 is Some(raw) else { return (q, shown) }
+    // (the core counts what each open group has within its share not shown, `more`: every page comes at the foot)
     let (extra, held) = sfbase::project_rows_remaining(src, id, days(), raw, left)
     let rows = shown + extra
     let count = match was {
@@ -962,7 +959,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   // Register virtualized bidirectional section stacking ONLY in project-grouped mode so flat mode keeps
   // zero extra nodes, zero extra bindings, and zero NodeId shift.
   if pane_grouped {
-    list_place.set_sections(fn(k) { k.starts_with("h/") }, tail=fn(k) { k == "load_more" || k == "foot" }, top_edge=frame.top, bottom_edge=frame.foot, rows=frame.section_rows, air=fn(_) { 0.0 }, chrome=fn(host, read_chrome) {
+    list_place.set_sections(fn(k) { k.starts_with("h/") }, tail=fn(k) { k == "foot" }, top_edge=frame.top, bottom_edge=frame.foot, rows=frame.section_rows, air=fn(_) { 0.0 }, chrome=fn(host, read_chrome) {
       section_chrome_node(host, read_chrome, frame, days, fn() { is_grouped.get() }, list_place, top_edge_key, bot_edge_key, top_push_key, top_push_by, bot_push_key, bot_push_by, sticky_docked?=sticky_docked)
     })
   }
@@ -1060,14 +1057,6 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         }
         "wait" => list_waiting_node(line, src, read, frame.at, tips, stint)
         "empty" => list_empty_node(line, src, id, read, filter, frame.at, unread=fn() { query().unread })
-        "load_more" =>
-        sf::action_box_node(line, fn() { sf::t("web-pages.projects.load_more") }, fn(_) {
-          sfbase::chats_grow_query(src, id, signals::untracked(query), signals::untracked(fn() { held_rows.get() }), signals::untracked(fn() { more.get() }))
-        }, fn(r) {
-          r.row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1214:13-1214:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1214:13-1214:55@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar_node.mbt:1214:13-1214:111@stillfail") |> ignore
-          sf::words_node(r, fn() { sf::t("web-pages.projects.load_more") }, fn() { proj_summary_words }, loc="src/sfpages/sidebar_node.mbt:1215:13-1215:107@stillfail") |> ignore
-        }, loc="src/sfpages/sidebar_node.mbt:1211:11-1216:13@stillfail")
-        |> ignore
         _ if k.starts_with("gmore/") => {
           let gkey = utf16::exact_view(k, start=6)
           let day_of = fn() {
@@ -1080,17 +1069,24 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             None
           }
           sf::action_box_node(line, fn() { sf::t("web-pages.projects.load_more") }, fn(_) {
-            match signals::untracked(day_of) {
-              Some(d) =>
-              match d.group_kind {
-                "project" =>
-                match d.group_project {
-                  Some(p) if p != "" => sfbase::set_project_filter(id, .Named(p))
-                  _ => ()
+            // (shown more of in place, a step more, the groups after it kept below: not the project alone)
+            let raw_group = signals::untracked(fn() {
+              let mut found : Option[sfbase::ChatDay] = Option::None
+              match read().0 {
+                Some(raw) => {
+                  for d in raw.days {
+                    if d.key == gkey {
+                      found = Some(d)
+                      break
+                    }
+                  }
                 }
-                "unclassified" | "cross" => sfbase::set_project_filter(id, .Unclassified)
-                _ => ()
+                Option::None => ()
               }
+              found
+            })
+            match raw_group {
+              Some(d) => sfbase::chats_expand_group_query(src, id, signals::untracked(query), gkey, d.items.length(), signals::untracked(fn() { held_rows.get() }), d.chat_count - d.items.length())
               None => ()
             }
           }, fn(r) {

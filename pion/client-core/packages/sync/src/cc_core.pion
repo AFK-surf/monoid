@@ -578,7 +578,7 @@ pub fn ClientCore::new(
   let peek_readers = PeekReaders::new()
   let router = protocol::Slice1Router::new(db, md_store, workspace=workspace, md_stores=Some(md_stores),
     on_sub_change=Some(fn(id : Int64, was : Option[protocol::Topic], now : Option[protocol::Topic]) {
-      holders.change(was, now)
+      holders.change(holders.routed, id, was, now)
       holders.rows.change(id, was, now)
       if was is Some(old) && old.name == "chatPeek" { peek_readers.drop(id) }
       if now is Some(t) && t.name == "chatPeek" { peek_readers.add(id, t) }

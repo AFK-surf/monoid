@@ -749,6 +749,20 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   sfreplay_p1_must(unclassified.contains("chat-empty") && unclassified.contains("chat-2") && !unclassified.contains("chat-alpha") && !unclassified.contains("chat-beta"), "unclassified keeps no project and \"\": " + unclassified.join(","))
   let empty = filtered(423L, ("project", base_codec::json_str("")))
   sfreplay_p1_must(empty.join(",") == unclassified.join(","), "project \"\" is the unclassified: " + empty.join(",") + " vs " + unclassified.join(","))
+  let _ = sf_call_ok(core_restarted, 4240L, "chats.window", base_codec::json_obj([
+    ("scope", base_codec::json_str("ws-1")),
+    ("groupBy", base_codec::json_str("project")),
+    ("rows", base_codec::json_int(20)),
+    ("group", base_codec::json_str("unclassified")),
+    ("groupRows", base_codec::json_int(20)),
+  ]))
+  let _ = sf_call_ok(core_restarted, 4241L, "chats.window", base_codec::json_obj([
+    ("scope", base_codec::json_str("ws-1")),
+    ("groupBy", base_codec::json_str("project")),
+    ("rows", base_codec::json_int(20)),
+    ("group", base_codec::json_str("project:proj-alpha")),
+    ("groupRows", base_codec::json_int(20)),
+  ]))
   let grouped = sf_sub_val(core_restarted, 424L, "chats", [("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("project"))])
   sfreplay_p1_must(arr_of(grouped, "days").length() == 0, "groupBy project leaves no days")
   let groups = arr_of(grouped, "groups")

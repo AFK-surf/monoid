@@ -176,7 +176,7 @@ export class StationTopics implements Owner {
 
   /// What the station topics shown want of each station's stream: host samples, the logs shown, open live sessions, and rates.
   #wanted(address: string): { host: boolean; logs: [string, number][]; logins: string[]; open: string[]; rates: boolean } {
-    const topics = this.#core.store.liveTopics().filter((t) => t.station === address);
+    const topics = this.#core.store.streamTopics(address);
     const liveHost =
       this.#core.store.subscribed({ topic: "host", station: address }) ||
       this.#core.store.inUse({ topic: "net", station: address }) ||

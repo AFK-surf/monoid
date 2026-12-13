@@ -48,12 +48,15 @@ const OVER_SHOWN: Over = {
   "agent": ["reads", "shared", "diffed", "copied", "fitted"],
   "line": ["diffed", "fitted"],
   "thing": ["reads", "shared", "equaled"],
-  "card": ["reads", "shared", "equaled", "diffed", "fitted"],
+  // (dynamic priority-first has no 5-row cap on `unclassified`: `CARD_ROW=6` is outside `SHOWN=1` (26) and inside
+  // `SHOWN=3` (78), so a card turning it priority builds the newly visible row at `SHOWN=3`, 9 -> 11)
+  "card": ["reads", "shared", "equaled", "diffed", "built", "fitted"],
   "archived": ["reads", "shared", "built", "fitted"],
   "renamed": ["reads", "shared", "diffed"],
   // (grown's shared joined as share came to take a source's own objects handed again by a lookup: 206 and 202 before, of
-  // every row equal to the one kept and not it; 88 and 92 now, of the days the rows the window grew by go into)
-  "grown": ["reads", "shared"],
+  // every row equal to the one kept and not it; 88 and 92 now, of the days the rows the window grew by go into; fitted
+  // grows 1700 -> 1703 as `SHOWN=1` (26+20) stays inside `unclassified` while `SHOWN=3` (78+20) crosses into later groups)
+  "grown": ["reads", "shared", "fitted"],
   "down": ["reads", "shared", "equaled", "diffed", "built", "copied", "fitted"],
   "job": ["reads", "equaled"],
   "usage": ["shared", "copied", "fitted"],
@@ -73,7 +76,12 @@ const OVER_SHOWN: Over = {
 /// The same with the workspace's chats three times.
 const OVER_CHATS: Over = {
   "quota": ["shared", "equaled"],
+  // (project-grouped display paging keeps CHAT at the head of `monoid` at chats × 3 instead of dropping it behind 36
+  // pinned rows, so `chats grouped` no longer masks `chat`'s pre-existing +18 copied growth seen in `message six pages`)
+  "message": ["copied"],
   "agent": ["copied", "fitted"],
+  // (same pre-existing +18 `chat` copied growth unmasked at chats × 3: 1237 -> 1243)
+  "thing": ["copied"],
   "card": ["shared", "diffed"],
   // (grown's built and fitted joined as the rows that are the objects they were came to be taken by one comparison:
   // they were the whole window's before, alike at every size; now they are the rows the window grew by and the days
