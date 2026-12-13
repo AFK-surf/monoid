@@ -143,6 +143,7 @@ struct SimAccountDb {
   mut pref_snapshot : Option[Map[String, String]]
   mut draft_snapshot : Option[Map[String, String]]
   mut tx_snapshot : Option[(Map[String, SimChatRow], Array[String], Map[String, SimChatColumns], Map[String, String], Map[String, String], Map[String, (String, String, String)])]
+  mut sp_snapshot : Option[(Map[String, String], Map[String, String], Map[String, SimChatRow], Array[String], Map[String, SimChatColumns], Map[String, String], Map[String, String], Map[String, (String, String, String)])]
   /// A thread's sessions (`thread_member`), by `<station> <thread>`, as a test puts them.
   thread_members : Map[String, Array[String]]
   ran : Array[String]
@@ -226,6 +227,7 @@ fn SimAccountDb::new(rt : effect::Runtime, open_id : Int = 1) -> SimAccountDb {
     pref_snapshot: None,
     draft_snapshot: None,
     tx_snapshot: None,
+    sp_snapshot: None,
     thread_members: Map::new(),
     ran: [],
     files_kept: Map::new(),
@@ -425,6 +427,55 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       self.pref_snapshot = None
       self.draft_snapshot = None
       self.tx_snapshot = None
+      self.sp_snapshot = None
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt.starts_with("SAVEPOINT ") {
+      let snap : Map[String, String] = Map::new()
+      for k in self.prefs.keys() { match self.prefs.get(k) { Some(v) => snap.set(k, v); None => () } }
+      let d_snap : Map[String, String] = Map::new()
+      for k in self.drafts.keys() { match self.drafts.get(k) { Some(v) => d_snap.set(k, v); None => () } }
+      let c_snap : Map[String, SimChatRow] = Map::new()
+      for k in self.chats.keys() { match self.chats.get(k) { Some(v) => c_snap.set(k, v); None => () } }
+      let co_snap : Array[String] = []
+      for k in self.chat_order { co_snap.push(k) }
+      let ck_snap : Map[String, SimChatColumns] = Map::new()
+      for k in self.chat_columns.keys() { match self.chat_columns.get(k) { Some(v) => ck_snap.set(k, v); None => () } }
+      let p_snap : Map[String, String] = Map::new()
+      for k in self.pending_rows.keys() { match self.pending_rows.get(k) { Some(v) => p_snap.set(k, v); None => () } }
+      let o_snap : Map[String, String] = Map::new()
+      for k in self.outbox_rows.keys() { match self.outbox_rows.get(k) { Some(v) => o_snap.set(k, v); None => () } }
+      let f_snap : Map[String, (String, String, String)] = Map::new()
+      for k in self.first_rows.keys() { match self.first_rows.get(k) { Some(v) => f_snap.set(k, v); None => () } }
+      self.sp_snapshot = Some((snap, d_snap, c_snap, co_snap, ck_snap, p_snap, o_snap, f_snap))
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt.starts_with("RELEASE SAVEPOINT ") {
+      self.sp_snapshot = None
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt.starts_with("ROLLBACK TO SAVEPOINT ") {
+      match self.sp_snapshot {
+        Some((snap, ds, c_snap, co_snap, ck_snap, p_snap, o_snap, f_snap)) => {
+          self.prefs.clear()
+          for k in snap.keys() { match snap.get(k) { Some(v) => self.prefs.set(k, v); None => () } }
+          self.drafts.clear()
+          for k in ds.keys() { match ds.get(k) { Some(v) => self.drafts.set(k, v); None => () } }
+          self.chats.clear()
+          for k in c_snap.keys() { match c_snap.get(k) { Some(v) => self.chats.set(k, v); None => () } }
+          self.chat_order.clear()
+          for k in co_snap { self.chat_order.push(k) }
+          self.chat_columns.clear()
+          for k in ck_snap.keys() { match ck_snap.get(k) { Some(v) => self.chat_columns.set(k, v); None => () } }
+          self.pending_rows.clear()
+          for k in p_snap.keys() { match p_snap.get(k) { Some(v) => self.pending_rows.set(k, v); None => () } }
+          self.outbox_rows.clear()
+          for k in o_snap.keys() { match o_snap.get(k) { Some(v) => self.outbox_rows.set(k, v); None => () } }
+          self.first_rows.clear()
+          for k in f_snap.keys() { match f_snap.get(k) { Some(v) => self.first_rows.set(k, v); None => () } }
+        }
+        None => ()
+      }
       return shell::AskResult::Ok(base_codec::json_null())
     }
     return shell::AskResult::Ok(base_codec::json_null())

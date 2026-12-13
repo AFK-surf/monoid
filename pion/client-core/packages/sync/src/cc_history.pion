@@ -149,10 +149,12 @@ pub struct HistoryState {
   mut entry_span_db_id : Int
   mut entry_span_gen : Int64
   mut entry_span_clock : Int64
+  mut soon_losses_db_id : Int
+  mut soon_losses : Int64
 }
 
 pub fn HistoryState::new() -> HistoryState {
-  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], entry_upserts: None, suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_db_id: -1, entry_span_gen: -1L, entry_span_clock: 0L }
+  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], entry_upserts: None, suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_db_id: -1, entry_span_gen: -1L, entry_span_clock: 0L, soon_losses_db_id: -1, soon_losses: 0L }
 }
 
 pub fn HistoryState::clear(self : HistoryState) -> Unit {
@@ -475,6 +477,7 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
 /// slices (1:1 with TS `#historyStart`). Only `first` is prepared up front; `rest` stays owed (`rest_owed = true`)
 /// until `first` finishes and `history_rest` triggers `history_idle_on` while in view.
 pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
+  self.history_sync_losses()
   let link = self.history_link(st)
   link.sweep += 1
   link.probing = false
@@ -568,6 +571,7 @@ pub fn ClientCore::history_entries_read_summary(
 /// `entry_spans` first (single-row PK `thread.last` lookup, zero `COUNT/MIN/MAX` scan on consecutive pages), falling
 /// back to a single-item `history_entries_batch` on cache miss.
 fn ClientCore::history_entries_read(self : ClientCore, st : String, id : Int, window : Array[Bool] = [false]) -> Option[HistoryRead] {
+  self.history_sync_losses()
   match self.entry_span_cached(st, id) {
     Some(span_opt) => {
       let last = store::history_thread_last(self.db, st, id)
@@ -606,18 +610,12 @@ pub fn history_session_path(key : String) -> String {
 /// sweep asked once the lane is idle, only while its workspace is in view (out of it, it waits as it is:
 /// `history_idle_on` takes it up as it is switched to).
 fn ClientCore::history_rest(self : ClientCore, st : String, sweep : Int) -> Unit {
-  let link = match self.history.links.get(st) {
-    Some(l) => l
-    None => return
-  }
-  if link.sweep != sweep {
-    return
-  }
+  self.history_sync_losses()
+  let link = match self.history.links.get(st) { Some(l) => l; None => return }
+  if link.sweep != sweep { return }
   link.first_done = sweep
   self.history_lull(st)
-  if self.history_in_view(st) {
-    self.history_idle_on(st)
-  }
+  if self.history_in_view(st) { self.history_idle_on(st) }
 }
 
 /// A batch of sweep `sweep` put on the station's lane: in its background, or (`idle`) of the rest while it has nothing
@@ -786,9 +784,8 @@ fn ClientCore::history_apply_entries_group(
   }
   let before = self.db.write_generation()
   let before_entry_gen = self.db.table_generation("entry")
-  let burst = sql::Burst::new(self.db)
   let committed_entries : Array[(Int, TRead, Array[base_codec::Json])] = []
-  let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let tx_res = self.history_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for g in group {
       let (id, path, body) = g
       if ev.revisions.stale(id, cut) { continue }
@@ -863,8 +860,7 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       if ev.revisions.stale(id, cut) { return Some(self.history_superseded(st, read)) }
       let before = self.db.write_generation()
       let before_entry_gen = self.db.table_generation("entry")
-      let burst = sql::Burst::new(self.db)
-      let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Array[base_codec::Json]] {
+      let res = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Array[base_codec::Json]] {
         match ev.apply_thread_entries_in_burst(b, id, body, quiet=true) {
           sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
           sql::SqlResult::Ok((_, entries, _)) => {

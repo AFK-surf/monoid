@@ -1,10 +1,67 @@
 // Each account keeps entry spans for history planning. A single generation covers all threads.
 // A known commit updates only the affected spans. Other writes invalidate the whole cache.
 import "base_codec"
+import "effect"
 import "sql"
 import "store"
 
 let ENTRY_SPAN_CACHE_LIMIT : Int = 32768
+let HISTORY_FLUSH_MS : Int = 250
+
+fn history_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) {
+  fn(mark_due : () -> Unit) -> (() -> Unit) {
+    let timer = rt.fork_quiet_named("history:commit", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: coalesce background history cache pages into one deferred SQLite commit
+      effect::sleep_k(HISTORY_FLUSH_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex { effect::Exit::Succeeded(_) => mark_due(); _ => () }
+        k(ex)
+      })
+    })
+    fn() -> Unit { timer.interrupt() }
+  }
+}
+
+/// Clear non-generation-guarded history link state when a deferred transaction rolls back.
+fn ClientCore::history_sync_losses(self : ClientCore) -> Unit {
+  let h = self.history
+  let losses = self.db.soon_rollback_count()
+  if h.soon_losses_db_id != self.db.id {
+    h.soon_losses_db_id = self.db.id
+    h.soon_losses = losses
+    return
+  }
+  if h.soon_losses == losses { return }
+  h.soon_losses = losses
+  for st in h.links.keys() {
+    match h.links.get(st) {
+      Some(link) => {
+        link.asked.clear()
+        link.md_warmed.clear()
+        link.hole_probes = HoleProbes::new()
+      }
+      None => ()
+    }
+  }
+}
+
+/// Run a history entries write inside the account's deferred transaction, flushing immediately
+/// if any entry reconciled a user-authored local outbox item.
+fn ClientCore::history_in_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {
+  self.history_sync_losses()
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  match self.db.in_soon_tx(history_commit_timer(self.rt), f, deadline_ms=deadline) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(out) => {
+      if self.local_outbox.has_staged_pending() {
+        match self.db.flush_soon() {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
 
 fn entry_span_key(st : String, id : Int) -> String {
   st + "\n" + id.to_string()
