@@ -44,6 +44,17 @@ fn Slice1Router::chat_read_ids(self : Slice1Router, covered : Array[String]) -> 
   if ordered { ids } else { self.in_sub_order(ids) }
 }
 
+/// Unique `lazy_when_idle` topic names currently in `chat_reads` that are not in `covered`.
+pub fn Slice1Router::lazy_chat_read_names(self : Slice1Router, covered : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for name in self.chat_reads.names.keys() {
+    if !covered.contains(name) && evaluate_topic_policy(Topic::{ name, params: [] }).lazy_when_idle {
+      out.push(name)
+    }
+  }
+  out
+}
+
 fn Slice1Router::tell_chat_reader(self : Slice1Router, sub : ActiveSub, events : Array[(Topic, CoreEvent)]) -> Unit {
   if self.refresh_sub(sub.id) is Some(ev) { events.push((sub.topic, ev)) }
 }
