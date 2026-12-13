@@ -10,7 +10,7 @@ import { stopDuringWrite } from "./wasm-stop.mjs";
 import { heavyRead } from "./wasm-budget.mjs";
 import { WebHost, WEB_METER } from "@stillfail/core-ts/web";
 import { run } from "../../../client/core-ts/test/run.ts";
-import { CORE_LOCK, loadSqlite } from "../../../web/src/core/sqlite.ts";
+import { CORE_LOCK, loadSqlite, setSqliteJournal } from "../../../web/src/core/sqlite.ts";
 import { pionSqliteOwner } from "../../../web/src/core/pion-sqlite.ts";
 import { instance } from "./wasm-session.mjs";
 
@@ -177,6 +177,9 @@ async function pion({file, count, mode, role, abort}) {
 }
 
 async function receive({ data }) {
+  // Each journal as asked, whatever this browser would choose (sqlite.ts): the Pion core opens the databases the
+  // TypeScript host seeded in TRUNCATE in WAL (db-open), and that host reads them back after in TRUNCATE (db-read).
+  setSqliteJournal(data.role === "db-open" ? "wal" : "truncate");
   if (data.role === "alive") return {alive:true};
   if (data.role === "takeover") return takeover(web);
   if (data.role === "shutdown") return pion(data);
