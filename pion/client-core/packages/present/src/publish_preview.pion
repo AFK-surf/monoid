@@ -157,7 +157,7 @@ pub fn held_preview_of(held0 : Array[base_codec::Json], title : String, mark : S
   let objs : Array[base_codec::Json] = []
   for e in held0 {
     if pp_is_obj(e) {
-      objs.push(e)
+      objs.push(public_entry(e))
     }
   }
   let held = pp_sorted_by_n(objs)

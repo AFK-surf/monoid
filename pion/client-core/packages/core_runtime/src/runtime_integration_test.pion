@@ -692,6 +692,10 @@ fn signed_in_session(h : Harness, adb_first : Bool = false, db_name : String = "
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
+  signed_in_db(h, db, adb_first)
+}
+
+fn signed_in_db(h : Harness, db : sql::Sql, adb_first : Bool) -> RuntimeSession {
   let cred_disk_delete_failed : Map[String, Bool] = Map::new()
   let cs = sync::CloudSync::new(h.sh, db, IT_ORIGIN, token="acc-a", bound_sub="u-a", bound_session="s-a", shared_delete_failed=Some(cred_disk_delete_failed))
   let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))

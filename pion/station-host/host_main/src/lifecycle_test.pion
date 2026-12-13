@@ -99,17 +99,11 @@ test "health.json says the plane's mesh as Node's main.ts does" {
 test "P1-2: log_station_run_failed_once emits station run failed at most once across run() and main()" {
   let reported = AtomicInt::new(0)
   let emitted : Array[String] = []
-  let emit = fn(err : String) -> Unit {
-    host_upkeep::station_log_emit_ms(1700000000000L, host_upkeep::LogLevel::Error, "station", "station run failed", [("error", base_codec::json_str(err))])
-  }
-  host_upkeep::set_station_error_listener(Some(fn(msg : String, err : Option[String]) -> Unit {
-    emitted.push(msg + ":" + err.unwrap_or(""))
-  }))
+  let emit = fn(err : String) -> Unit { emitted.push(err) }
   // Simulates served=Err inside run() followed by Err propagation back to main().
   log_station_run_failed_once(reported, emit, "cannot open status socket")
   log_station_run_failed_once(reported, emit, "cannot open status socket")
-  host_upkeep::set_station_error_listener(None)
-  debug_assert(emitted.length() == 1 && emitted[0] == "station run failed:cannot open status socket", "single failure must report exactly 1 $exception, got " + emitted.length().to_string())
+  if emitted.length() != 1 || emitted[0] != "cannot open status socket" { panic("expected one failure log") }
 }
 
 test "parity(ops-files-rename): live supervise_write_health_with retries startup and periodic health.json EBUSY and keeps serving" {

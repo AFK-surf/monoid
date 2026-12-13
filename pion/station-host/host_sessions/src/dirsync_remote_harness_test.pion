@@ -214,7 +214,7 @@ fn ds_open_station(
     None => panic("db missing for " + id)
   }
   let _ = db.exec("PRAGMA synchronous=OFF")
-  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
+  let schedule = JobSchedule::new()
   let notices = InboxNotices::new()
   let jobs = station_jobs::JobManager::new(
     data,
@@ -565,6 +565,24 @@ fn DsHarness::take_local_upload_job(st : DsStation) -> Option[LocalUploadCopyJob
 
 fn DsHarness::pump_waits(st : DsStation) -> Bool {
   let mut did = false
+  let trees = st.remoting.trees.pool
+  while true {
+    match trees.queue.try_recv() {
+      Ok(Some(Job::WorkspaceWalk(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        job.run(trees.stop_tok)
+      }
+      Ok(Some(Job::RemoteTree(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        job.run(trees.stop_tok)
+        st.remoting.drain_place_checks()
+      }
+      Ok(Some(_)) => panic("unexpected job in tree pool")
+      _ => break
+    }
+  }
   match st.remoting.jobs_ends.waits {
     Some(waits) => {
       while true {

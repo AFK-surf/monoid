@@ -133,7 +133,10 @@ fn shared_event_key(id : String, ws : base_codec::Json) -> String {
   "chat-shared\u{0}" + id + "\u{0}" + base_codec::json_stringify(ws)
 }
 
-fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[Map[String, String]] {
+// Match station/src/api/events.ts. A different reader can change rows without a store write.
+let SHARED_ROW_VERSION : Int = 1
+
+fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[(Map[String, String], Bool)] {
   let sh = match base_codec::json_get(handed, "shared") {
     Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
     _ => return None
@@ -163,7 +166,11 @@ fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[Map[Stri
       _ => ()
     }
   }
-  Some(map)
+  let current = match base_codec::json_get(sh, "rowVersion") {
+    Some(base_codec::Json::Num(v, _)) => v == SHARED_ROW_VERSION.to_double()
+    _ => false
+  }
+  Some((map, current))
 }
 
 fn load_handed_names(handed : base_codec::Json, names : Map[String, String]) -> Unit {
@@ -213,6 +220,7 @@ fn encode_handed_shared(shared_told : Map[String, String], until : Int64) -> bas
     }
   }
   base_codec::json_obj([
+    ("rowVersion", base_codec::json_int(SHARED_ROW_VERSION)),
     ("rows", base_codec::json_arr(rows)),
     ("until", base_codec::json_int64(until)),
   ])

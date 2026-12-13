@@ -118,6 +118,10 @@ pub let first_page_timing : signals::Ref[Option[(Double, Double, Bool, Bool) -> 
 /// reports, client.metric `first_page_ready`), first_page_node's.
 pub let first_page_ready_timing : signals::Ref[Option[(Double, Double) -> Unit]] = signals::ref_new(Option::None)
 
+// Phone bottom-sheet notification chat drawer state (reset in app.pion:reset).
+let notice_drawer_serial : signals::Ref[Int] = signals::ref_new(0)
+let notice_drawer_open : signals::Ref[Option[(Int, signals::Signal[Option[sfbase::ChatRef]])]] = signals::ref_new(Option::None)
+
 /// Whether the first page was shown as `first_page_ms` ran out before what it shows was answered, and waits to tell
 /// when it is (first_page_ready_timing).
 let first_late : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
@@ -620,6 +624,8 @@ let nav_key_side : Double = 34.0
 
 // origin: home.mbt:29:1:39:51
 let home_sheet_at_start : signals::Ref[Bool] = signals::ref_new(false)
+
+let find_at_start : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
 
 // origin: home.mbt:33:1:29:29
 let home_ws_mark : Double = 20.0

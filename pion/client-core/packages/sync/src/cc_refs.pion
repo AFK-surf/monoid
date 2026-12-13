@@ -160,7 +160,9 @@ pub fn ClientCore::refs_keep(self : ClientCore, added : Array[(String, String)],
     for j in from..<all.length() {
       pairs.push(base_codec::json_arr([base_codec::json_str(all[j].0), base_codec::json_str(all[j].1)]))
     }
-    let _ = store::put_workspace_pref(self.db, ws, "links", base_codec::json_stringify(base_codec::json_arr(pairs)))
+    if store::put_workspace_pref(self.db, ws, "links", base_codec::json_stringify(base_codec::json_arr(pairs))) is sql::SqlResult::Ok(_) {
+      self.device_touch("boardDrafts")
+    }
   }
 }
 

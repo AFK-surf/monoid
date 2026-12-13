@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { cloneFile } from "../../ops/clone.ts";
 import { clean, fileName as nameOf, inside } from "../../ops/paths.ts";
 import { type Answer, type Request, error, json, param, segment, ok, Refused, input, thrownAnswer, thrownRefusal, codedError, codedRefusal, saidRefusal, genericError } from "../request.ts";
-import { validCode } from "../../ops/notice-code.ts";
+import { errorCodeOf, validCode } from "../../ops/notice-code.ts";
 import type { Route, Tools } from "../admin.ts";
 import { stationLang, tr } from "../../ops/i18n.ts";
 import { moveFile } from "../../ops/files.ts";
@@ -33,6 +33,7 @@ import {
   openChat,
   say,
 } from "../../sessions/lifecycle.ts";
+import { deleteCascade, listSubchats } from "../../sessions/delete-tree.ts";
 import { relay, relayPeople, relayPlaces } from "../../sessions/relay.ts";
 import { cc } from "../../sessions/cc.ts";
 import { shown } from "../../jobs/jobs.ts";
@@ -40,9 +41,10 @@ import { withLock, workspaceFile } from "../../sessions/archive.ts";
 import { roomOfSoon } from "../../sessions/footprint.ts";
 import { resolveSessionUploadsDir, sessionUploadSearchDirs } from "../../sessions/uploads-dir.ts";
 import { dir as thumbsDir, keep } from "../../drive/thumbs.ts";
+import { keepPosters } from "../../drive/posters.ts";
 import { shownFactsSoon } from "../../sessions/image-size.ts";
 import { wall } from "../../ops/fibers.ts";
-import { sessionSeen } from "../seen.ts";
+import { checkWrite, members, sessionSeen } from "../seen.ts";
 import { runtimeKind } from "../../agents/runtime.ts";
 import { contextAsked } from "../../sessions/context-cap.ts";
 import { regenerateTitle, TitleError } from "../../sessions/regenerate-title.ts";
@@ -67,7 +69,6 @@ const DISK_SPARE = 1024 * 1024 * 1024;
 /// A part file's name in the uploads: never a file a message can send.
 const PART_PREFIX = ".part-";
 const STAGED_FOR_MS = 24 * 3600 * 1000;
-const MAX_ATTACHMENTS = 20;
 const MAX_QUOTES = 20;
 
 
@@ -280,18 +281,6 @@ class Moved extends Refused {
   }
 }
 
-/// What a person's message to thread `thread` is answered where a chat in it was handed to another station (409, with
-/// `moved`), as POST /threads/:id/messages answers it: also the reader's way to it (admin.ts `claimSay`).
-export function movedAnswer(s: Store, thread: number, lang: Request["lang"]): Answer | null {
-  try {
-    movedOf(s, s.threadSessions(thread).map((m) => m.session), { lang } as Request);
-  } catch (e) {
-    if (e instanceof Moved) return json(409, JSON.stringify({ error: e.message, moved: e.moved }));
-    throw e;
-  }
-  return null;
-}
-
 /// Thrown where one of `keys` was handed to another station.
 function movedOf(s: Store, keys: readonly string[], r: Request): void {
   for (const key of keys) {
@@ -323,6 +312,11 @@ export const routes = (tools: Tools): Route[] => {
       if (e instanceof Moved) return json(409, JSON.stringify({ error: e.message, moved: e.moved }));
       return thrownAnswer(e, 500);
     }
+  };
+  // Only the admitted warm call, not the lifetime of the process it starts.
+  const warm = (a: AgentsParts, key: string) => {
+    const done = a.hub.store.chatWrites.writing([key]);
+    void a.hub.warm(key).catch((e) => log.warn("admin", "warming failed", { session: key, error: (e as Error).message })).finally(done);
   };
   /// Refused while this station hands the asker's workspace's chats to another (replica/retire.ts): the device keeps
   /// the message as one not sent (the core's outbox sends again by itself only what found no station), and its words
@@ -375,7 +369,6 @@ export const routes = (tools: Tools): Route[] => {
         })),
     );
     const stagedDir = clean(staged(a));
-    if (Array.isArray(given) && given.length > MAX_ATTACHMENTS) throw saidRefusal(r.lang, 400, "station.files.tooManyAttachments");
     const out: Attachment[] = [];
     for (const item of Array.isArray(given) ? given : []) {
       const o = item !== null && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
@@ -538,7 +531,7 @@ export const routes = (tools: Tools): Route[] => {
                                 try {
                                   return normalizeProject(i.project);
                                 } catch (e) {
-                                  throw new Refused(400, (e as Error).message);
+                                  throw new Refused(400, (e as Error).message, { errorCode: errorCodeOf(e) });
                                 }
                               })()
                             : (() => { throw new Refused(400, "project must be a string or null"); })(),
@@ -554,7 +547,7 @@ export const routes = (tools: Tools): Route[] => {
           );
           // An app makes a chat as its first message is sent (`clientKey`): its runtime starts now, beside that message's
           // way here, rather than after it.
-          if (given("clientKey") !== null) a.hub.warm(key).catch((e) => log.warn("admin", "warming failed", { session: key, error: (e as Error).message }));
+          if (given("clientKey") !== null) warm(a, key);
           return made(r, key, chat.id);
         }),
     },
@@ -627,6 +620,74 @@ export const routes = (tools: Tools): Route[] => {
           return ok(await savePart(r.body, dir, { id: param(r, "id") ?? "", name: param(r, "name") ?? "file", size: num("size"), offset: num("offset"), sha256: param(r, "sha256") }, r.lang));
         }),
     },
+    // Preview led subchats for cascade delete (read-only POST, marked with `stillfail-reads: 1` by clients).
+    {
+      method: "POST",
+      pattern: /^\/*sessions\/+subchats\/*$/,
+      handle: (r) =>
+        write(async (_s, a) => {
+          const body = input(r);
+          const raw = body.keys;
+          if (!Array.isArray(raw) || raw.some((x) => typeof x !== "string" || x === "")) {
+            throw new Refused(400, "keys must be an array of non-empty strings");
+          }
+          if (body.subchats !== undefined && typeof body.subchats !== "boolean") {
+            throw new Refused(400, "subchats must be a boolean when provided");
+          }
+          if (body.maxDepth !== undefined && (typeof body.maxDepth !== "number" || !Number.isInteger(body.maxDepth) || body.maxDepth < 1)) {
+            throw new Refused(400, "maxDepth must be a positive integer when provided");
+          }
+          if (body.maxNodes !== undefined && (typeof body.maxNodes !== "number" || !Number.isInteger(body.maxNodes) || body.maxNodes < 1)) {
+            throw new Refused(400, "maxNodes must be a positive integer when provided");
+          }
+          return ok(listSubchats(a.hub, r.viewer, raw, {
+            subchats: body.subchats === true,
+            ...(typeof body.maxDepth === "number" ? { maxDepth: body.maxDepth } : {}),
+            ...(typeof body.maxNodes === "number" ? { maxNodes: body.maxNodes } : {}),
+          }));
+        }),
+    },
+    // Cascade delete subchats (and optionally root if no subchat was skipped/failed).
+    {
+      method: "POST",
+      pattern: /^\/*sessions\/+delete\/*$/,
+      handle: (r) =>
+        write(async (_s, a) => {
+          const body = input(r);
+          if (body.root !== undefined && (typeof body.root !== "string" || body.root === "")) {
+            throw new Refused(400, "root must be a non-empty string when provided");
+          }
+          if (body.keepRoot !== undefined && typeof body.keepRoot !== "boolean") {
+            throw new Refused(400, "keepRoot must be a boolean when provided");
+          }
+          if (!Array.isArray(body.subchats)) {
+            throw new Refused(400, "subchats must be an array");
+          }
+          const targets: (string | { key: string; expectedParentStation?: string; expectedParent?: string; createdAt?: number })[] = [];
+          for (const entry of body.subchats) {
+            if (typeof entry === "string") {
+              targets.push(entry);
+            } else if (entry !== null && typeof entry === "object" && typeof (entry as { key?: unknown }).key === "string") {
+              const e = entry as Record<string, unknown>;
+              targets.push({
+                key: e.key as string,
+                ...(typeof e.expectedParentStation === "string" ? { expectedParentStation: e.expectedParentStation } : {}),
+                ...(typeof e.expectedParent === "string" ? { expectedParent: e.expectedParent } : {}),
+                ...(typeof e.createdAt === "number" && Number.isFinite(e.createdAt) ? { createdAt: e.createdAt } : {}),
+              });
+            } else {
+              throw new Refused(400, "subchats items must be strings or target objects with key");
+            }
+          }
+          const result = await deleteCascade(a.hub, r.viewer, {
+            ...(body.root !== undefined ? { root: body.root as string } : {}),
+            ...(body.keepRoot === true ? { keepRoot: true } : {}),
+            subchats: targets,
+          });
+          log.info("admin", "cascade deleted sessions", { root: body.root ?? null, deleted: result.deleted.length, skipped: result.skipped.length, rootKept: result.rootKept, by: r.viewer.email });
+          return ok(result);
+        }),
+    },
     // A session: deleted (DELETE); its ended jobs cleared.
     {
       method: "DELETE",
@@ -678,9 +739,10 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*sessions\/+resume-interrupted\/*$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(async (s, a) => {
           const raw = input(r).keys;
           const keys = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x !== "") : undefined;
+          checkWrite(s, a.hub.interruptedTargets(r.viewer, keys));
           const resumed = a.hub.resumeInterrupted(r.viewer, keys);
           log.info("admin", "resumed sessions interrupted by restart", { resumed, by: r.viewer.email });
           return ok({ ok: true, resumed });
@@ -690,9 +752,10 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*sessions\/+dismiss-interrupted\/*$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(async (s, a) => {
           const raw = input(r).keys;
           const keys = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x !== "") : undefined;
+          checkWrite(s, a.hub.interruptedTargets(r.viewer, keys));
           const dismissed = a.hub.dismissInterrupted(r.viewer, keys);
           log.info("admin", "dismissed sessions interrupted by restart", { dismissed, by: r.viewer.email });
           return ok({ ok: true, dismissed });
@@ -746,7 +809,7 @@ export const routes = (tools: Tools): Route[] => {
             }
             case "warm":
               session(s, key, r);
-              a.hub.warm(key).catch((e) => log.warn("admin", "warming failed", { session: key, error: (e as Error).message }));
+              warm(a, key);
               return ok({ ok: true }, 202);
             // How the session runs from its next turn on: its profile, model, effort (configure); a person's change of
             // its runtime, model, effort or speed takes at once, a turn under way going on on the new one.
@@ -843,12 +906,17 @@ export const routes = (tools: Tools): Route[] => {
           }
           // Which app sent it ("android 0.1.1123"): for its agent, never shown. Older apps say nothing.
           const client = typeof i.client === "string" ? chars([...i.client.trim()].filter((c) => !/\p{Cc}/u.test(c)).join(""), 80) : "";
-          const kept = await keep(files, thumbsDir(a.hub.config().dataDir));
+          const thumbs = thumbsDir(a.hub.config().dataDir);
+          const kept = await keepPosters(await keep(files, thumbs), thumbs);
           const n = say(a.hub, t.id, r.viewer.email, said, kept, quotes, client === "" ? null : client);
           // Copied to the Slack and Feishu threads of the chat its sender picked: after the answer,
           // not waited on.
           const ccTo = Array.isArray(i.cc) ? i.cc.filter((x: unknown): x is number => typeof x === "number") : [];
-          if (ccTo.length > 0) void cc(a.hub, t.id, r.viewer.name.trim() || r.viewer.email, r.viewer.email, said, kept, ccTo);
+          if (ccTo.length > 0) {
+            // A copy (or its failure) still appends a row. Keep this POST outstanding for a move only.
+            const done = s.chatWrites.writing(members(s, r.viewer, t.id));
+            void cc(a.hub, t.id, r.viewer.name.trim() || r.viewer.email, r.viewer.email, said, kept, ccTo).finally(done);
+          }
           // Answering from the decisions page means the question was read, even without opening its chat. Stop at that
           // card: later messages may not have been seen.
           if (answeredCard !== null) s.setRead(r.viewer.email, t.id, answeredCard);

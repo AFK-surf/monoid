@@ -89,6 +89,6 @@ test "a refused 接着做 says the station's words in its dialog; asked again, t
 test "a chat whose station answers offers no 在其他 station 接着做" {
   let calls : Array[Made] = []
   let t = handoff_tester(calls, "chat-actions")
-  if !(t.find("分享") is Some(_) || t.find("重命名") is Some(_)) { panic("assertion failed at chat_handoff_wbtest.mbt:88: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
+  if !(t.find("分享") is Some(_) || board_words_at(t, "标题") is Some(_)) { panic("assertion failed at chat_handoff_wbtest.mbt:88: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   if !(t.find("在其他 station 接着做") is Option::None) { panic("assertion failed at chat_handoff_wbtest.mbt:89: expected true") }
 }

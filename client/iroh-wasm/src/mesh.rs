@@ -43,7 +43,7 @@ pub struct Scopes { pub hub: Arc<Hub>, scopes: Mutex<BTreeMap<Scope, Kept>>, rel
 /// A scope endpoint's config of `relay`: the root endpoint's relay token handed on to the neighbor key `own`, as
 /// still.fail's relays admit only the endpoint a token names (client/shell/src/mesh.rs `scope_relay`).
 fn scope_relay(relay: &RelayUrl, root: &SecretKey, own: EndpointId, token: Option<&str>) -> RelayConfig {
-    let config = RelayConfig::from(relay.clone());
+    let config = RelayConfig::new(relay.clone(), None);
     match token {
         Some(token) => config.with_auth_token(iroh_relay::delegate::delegate(root, token, own)),
         None => config,
@@ -179,6 +179,24 @@ mod tests {
             address.addrs.insert(addr);
         }
         Descriptor { binding, address }
+    }
+
+    #[test]
+    fn scope_relay_disables_qad_and_delegates_auth_token() {
+        let relay: RelayUrl = "https://relay.example.test/".parse().unwrap();
+        let root = SecretKey::from([71; 32]);
+        let own = SecretKey::from([72; 32]).public();
+
+        let bare = scope_relay(&relay, &root, own, None);
+        assert!(bare.quic.is_none());
+        assert_eq!(bare.auth_token, None);
+
+        let delegated = scope_relay(&relay, &root, own, Some("h.p.s"));
+        assert!(delegated.quic.is_none());
+        let handed = delegated.auth_token.unwrap();
+        let (token, signature) = iroh_relay::delegate::split(&handed).unwrap();
+        assert_eq!(token, "h.p.s");
+        assert!(root.public().verify(&iroh_relay::delegate::message(own, token), &signature).is_ok());
     }
 
     #[test]

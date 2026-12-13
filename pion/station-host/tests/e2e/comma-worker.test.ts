@@ -2,7 +2,8 @@
 // the real `stillfail-station-host` ELF, using exact Node `station/src/comma` wire fixtures.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -75,7 +76,8 @@ test("Comma WS Worker full Node parity on real Pion ELF (handshake, cursors, mem
   const fakeBin = join(dir, "fakebin");
   const claudeHome = join(dir, "claude-home");
   const codexHome = join(dir, "codex-home");
-  const capturedArgsFile = join(dir, "captured-claude-args.json");
+  const capturedArgsDir = join(dir, "captured-args");
+  mkdirSync(capturedArgsDir, { recursive: true });
   mkdirSync(join(data, "mesh"), { recursive: true });
   mkdirSync(join(data, "agent", "skills", "machines"), { recursive: true });
   mkdirSync(join(data, "agent", "skills", "people"), { recursive: true });
@@ -95,7 +97,20 @@ test("Comma WS Worker full Node parity on real Pion ELF (handshake, cursors, mem
     `#!/usr/bin/env node
 const fs = require("node:fs");
 // (a turn's argv alone: the station's own probes, \`claude auth status\`, run it too)
-if (process.argv.includes("-p")) fs.writeFileSync(${JSON.stringify(capturedArgsFile)}, JSON.stringify(process.argv.slice(2)));
+if (process.argv.includes("-p")) {
+  const wsHash = require("node:crypto").createHash("sha256").update(fs.realpathSync(process.cwd())).digest("hex");
+  const dest = require("node:path").join(${JSON.stringify(capturedArgsDir)}, wsHash + ".json");
+  // Only the first turn creates the directory. Later turns must not overwrite its prompt.
+  if (fs.mkdirSync(dest + ".claim", { recursive: true })) {
+    const tmp = dest + "." + process.pid + ".tmp";
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(process.argv.slice(2)));
+      fs.renameSync(tmp, dest);
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+  }
+}
 // Read one line from stdin and emit a minimal Claude stream-json result after calling chat_state all_done if MCP config exists.
 let cfgPath = "";
 for (let i = 0; i < process.argv.length - 1; i++) {
@@ -382,8 +397,12 @@ setTimeout(main, 120);
     assert.equal(tasksAfterPut.cm.cnv_1.fetched, 42);
 
     // Wait for fake claude runner to run, verify P1-3 read-only Comma memory overlay AND P2-3 real turn end `declared: "all_done"`!
-    await waitFor("fake claude captured args", () => existsSync(capturedArgsFile));
-    const claudeArgv = JSON.parse(readFileSync(capturedArgsFile, "utf8")) as string[];
+    const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+    const sessRow = db.prepare("SELECT token, workspace FROM sessions WHERE key=?").get(key1) as { token: string; workspace: string };
+    const wsHash = createHash("sha256").update(realpathSync(sessRow.workspace)).digest("hex");
+    const key1CapturedArgsFile = join(capturedArgsDir, wsHash + ".json");
+    await waitFor("fake claude captured args for cnv_1", () => existsSync(key1CapturedArgsFile));
+    const claudeArgv = JSON.parse(readFileSync(key1CapturedArgsFile, "utf8")) as string[];
     const promptFileIdx = claudeArgv.indexOf("--append-system-prompt-file");
     const promptInlineIdx = claudeArgv.indexOf("--append-system-prompt");
     assert.ok(promptFileIdx >= 0 || promptInlineIdx >= 0, `expected --append-system-prompt(-file) in ${JSON.stringify(claudeArgv)}`);
@@ -405,13 +424,11 @@ setTimeout(main, 120);
       throw new Error(`${e.message}\nposts=${JSON.stringify(fake.posts())}\nturns=${JSON.stringify(tsRows)}\nstderr=${host.stderr()}`);
     });
 
-    // Verify SQLite state: codex bind respected, links saved on threads, session token fetched
-    const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+    // Verify SQLite state: codex bind respected, links saved on threads
     const bindRow = db.prepare("SELECT runtime, profile FROM sessions WHERE key=?").get(keyBind) as any;
     assert.equal(bindRow.runtime, "codex");
     assert.equal(bindRow.profile, "cx");
 
-    const sessRow = db.prepare("SELECT token, workspace FROM sessions WHERE key=?").get(key1) as any;
     const thRow = db.prepare("SELECT id, links FROM threads WHERE surface='comma:cm' AND channel='TASK' AND thread_ts=?").get(ts1) as any;
     assert.deepEqual(JSON.parse(thRow.links), { web: "https://app.comma.surf/#/t/1", app: "comma://task?t=1" });
 
@@ -660,8 +677,9 @@ setTimeout(main, 120);
       for (const f of readdirSync(runners).filter((n) => n.endsWith(".json"))) {
         try {
           const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-          if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-          if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
+          for (const pid of [info.pid, info.runner]) {
+            if (Number.isInteger(pid) && pid > 1) try { process.kill(pid, "SIGKILL"); } catch {}
+          }
         } catch {}
       }
     }

@@ -18,7 +18,7 @@ import { CONSOLE, RenewRefused } from "./console.ts";
 import { CURSOR, type CursorUrls, cursorMe, cursorModels, readCursor } from "./cursor.ts";
 import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
 import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, type KiroMethod, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
-import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
+import { AGY_LOGIN_ENV, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { resolveUltraAccount, ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
@@ -177,6 +177,7 @@ export function accessKinds(runtime: Runtime): AccessKind[] {
 }
 
 function ownAccessKinds(runtime: Runtime): AccessKind[] {
+  if (runtime === "mar") return ["subscription", "opencode-go", "anthropic-api", "api-provider"];
   if (runtime === "hermes" || runtime === "acp") return ["env"];
   // fx: a Gateway or Gemini key, or its own variables (its Google AI Ultra plan sign-in aside, ultra.ts).
   if (runtime === "fx") return ["env"];
@@ -208,10 +209,12 @@ export const needsKey = (kind: AccessKind, provider: string | undefined): boolea
 /// The runtimes an access kind runs without its provider: a provider's follow from where it
 /// speaks (`runtimesFor`).
 export function runtimesOf(kind: AccessKind, runtime: Runtime | undefined): Runtime[] {
-  if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi"];
-  if (kind === "anthropic-api") return ["claude", "dsh", "pi"];
+  if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi", "mar"];
+  if (kind === "anthropic-api") return ["claude", "dsh", "pi", "mar"];
   if (kind === "api-provider") return [];
   if (kind === "subscription" && runtime === "dsh") return [];
+  if (runtime === "mar") return [];
+  if (kind === "subscription" && runtime === "codex") return [runtime, "mar"];
   return runtime ? [runtime] : [];
 }
 
@@ -232,7 +235,7 @@ export const loginCommand = (runtime: Runtime | undefined, home: string, machine
   : runtime === "codex" ? `CODEX_HOME=${home} codex login`
   : runtime === "grok" ? `GROK_HOME=${join(home, "grok")} grok login --device-auth`
   : runtime === "devin" ? `XDG_DATA_HOME=${devinData(home)} devin auth login --force-manual-token-flow`
-  : runtime === "agy" ? `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE} SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=${agyHome(home)} agy`
+  : runtime === "agy" ? `AGY_UNIFIED_LOGIN=${AGY_LOGIN_ENV.AGY_UNIFIED_LOGIN} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_LOGIN_ENV.AGY_CLI_FORCE_FILE_TOKEN_STORAGE} SSH_CLIENT='${AGY_LOGIN_ENV.SSH_CLIENT}' HOME=${agyHome(home)} agy`
   : runtime === "kiro" ? (os === "macos" ? `HOME=${kiroMacAuthHome(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow` : `XDG_DATA_HOME=${kiroData(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow`)
   : runtime === "copilot" ? ""
   : "";

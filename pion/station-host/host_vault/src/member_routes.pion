@@ -134,6 +134,13 @@ fn VaultDoor::route_with(
   prepare_pending_fn : Option[(String, Bool, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   now_ms_fn : Option[() -> Int64] = None,
 ) -> (Int, String) {
+  let handover = self.actor.handover
+  if handover.legacy_copied.load() == 0 {
+    match handover.try_legacy_copy(db, false) {
+      Err(e) => if !sql_db::is_busy(e) { return said(500, "vault_error", e.message) }
+      Ok(_) => ()
+    }
+  }
   let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts" {
     let security_locked = match lock_fn(m.workspace) { Some(l) => l.genesis != ""; None => false }
@@ -255,7 +262,9 @@ fn VaultDoor::route_with(
     }
     _ => ()
   }
-  let store = match station_vault::VaultStore::new(db) { Ok(s) => s; Err(e) => return said(500, "vault_error", e) }
+  let handing_over = handover.previous_gone.load() == 0
+  let opened = station_vault::VaultStore::new_with_port(station_vault::sql_db_vault_port(db))
+  let store = match opened { Ok(s) => s; Err(e) => return said(500, "vault_error", e) }
   let ctx = station_vault::VaultRouteCtx::{
     store: store,
     lock_of: lock_fn,
@@ -269,7 +278,12 @@ fn VaultDoor::route_with(
       })
       None => None
     },
-    before_write: None,
+    before_write: if handing_over || handover.legacy_retired.load() == 0 {
+      Some(fn() -> Bool {
+        if handing_over && !self.actor.wait_previous_gone(cancel.unwrap_or(self.actor.stop)) { return false }
+        handover.try_legacy_copy(db, true).is_ok()
+      })
+    } else { None },
     boxed: Some(fn(l : lock::LockState, cert : form::Json) -> Bool { self.actor.boxed_in_db(db, l, cert) }),
     verify_fn: None,
   }

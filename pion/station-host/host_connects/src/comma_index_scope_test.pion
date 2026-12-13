@@ -205,3 +205,23 @@ test "comma-usage: a peer's word that its spending changed is kept with what mov
   debug_assert(over.contains("{\"ws\":\"w\",\"station\":\"st2\",\"threads\":[],\"sessions\":[],\"usage\":true}"), "w's st2 spending still said")
   debug_assert(over.contains("{\"ws\":\"w2\",\"station\":\"st2\",\"threads\":[1],\"sessions\":[],\"usage\":true}") || over.contains("{\"ws\":\"w2\",\"station\":\"st2\",\"threads\":[],\"sessions\":[],\"usage\":true}"), "w2's st2 spending said")
 }
+
+test "comma-keyed: repeated notices keep first-seen order without overflowing the bridge" {
+  let bridge = CommaBridge::new()
+  let tell = fn(id : Int) -> Unit {
+    bridge.nudge_rows([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", base_codec::json_int(id))])])
+  }
+  for _ in 0..<1000 { tell(1) }
+  debug_assert(bridge.take_moved().length() == 1, "one key")
+  for _ in 0..<500 { tell(1); tell(2) }
+  let two = bridge.take_moved()
+  debug_assert(two.length() == 2 && two[0].contains("[1]") && two[1].contains("[2]"), "non-adjacent duplicates")
+  for _ in 0..<4 { for i in 0..<256 { tell(i + 1) } }
+  let full = bridge.take_moved()
+  debug_assert(full.length() == 256 && full[0].contains("[1]") && full[255].contains("[256]"), "only distinct notices count")
+  for i in 0..<257 { tell(i + 1) }
+  let over = bridge.take_moved()
+  debug_assert(over.length() == 1 && over[0] == "{\"all\":true}", "the 257th distinct notice")
+  tell(1)
+  debug_assert(bridge.take_moved()[0].contains("[1]"), "take resets the set")
+}

@@ -229,7 +229,7 @@ pub fn update_thread_read(
             }
             if covers_end {
               next_thread_unread = 0
-              match b.run(sql_thread_set_read_zero_unread(), params=[
+              match thread_run(b, station, thread, "water", sql_thread_set_read_zero_unread(), params=[
                 base_codec::json_int(mark_val),
                 base_codec::json_str(station),
                 base_codec::json_int(thread),
@@ -240,7 +240,7 @@ pub fn update_thread_read(
             } else {
               needs_summary = true
               next_thread_unread = db_unread.unwrap_or(0)
-              match b.run(sql_thread_set_read_keep_unread(), params=[
+              match thread_run(b, station, thread, "water", sql_thread_set_read_keep_unread(), params=[
                 base_codec::json_int(mark_val),
                 base_codec::json_str(station),
                 base_codec::json_int(thread),
@@ -254,14 +254,14 @@ pub fn update_thread_read(
       }
       None => {
         let write_res = if next_thread_unread > 0 {
-          b.run(sql_thread_set_read(), params=[
+          thread_run(b, station, thread, "water", sql_thread_set_read(), params=[
             base_codec::json_int(mark_val),
             base_codec::json_int(next_thread_unread),
             base_codec::json_str(station),
             base_codec::json_int(thread),
           ])
         } else {
-          b.run(sql_thread_set_read_zero_unread(), params=[
+          thread_run(b, station, thread, "water", sql_thread_set_read_zero_unread(), params=[
             base_codec::json_int(mark_val),
             base_codec::json_str(station),
             base_codec::json_int(thread),
@@ -269,6 +269,7 @@ pub fn update_thread_read(
         }
         match write_res {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(0) => thread_missing_read(db, station, thread, mark_val)
           sql::SqlResult::Ok(_) => ()
         }
       }

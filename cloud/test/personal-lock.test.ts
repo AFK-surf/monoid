@@ -1,6 +1,4 @@
-// A person's own lock as the cloud coordinates it (src/personal-lock.ts): strict linear CAS per account once latched
-// (`cas: true` or `replace`), legacy compat for un-updated clients before latching, and single-chain monotonicity so
-// stale pending entries or stolen old devices can never silently flip an active replaced root back to an old root.
+// Personal lock writes must extend the current chain or explicitly replace its active root.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
@@ -77,66 +75,51 @@ test("replacing genesis requires explicit matching replace; stale entries on old
   const kept = extendPersonal(SUB, [first, added], [gone]).entries;
   assert.throws(() => extendPersonal(SUB, kept, [entry(a, 3, hashOf(gone), "device", device(c))]), /lock_refused/);
 
-  let state: PersonalState = { entries: kept, strict: true };
+  let state: PersonalState = { entries: kept };
   const secondGenesis = entry(c, 0, null, "genesis", { sub: SUB, device: device(c) });
   // Without explicit replace, a second genesis is refused with lock_exists (conflict=true).
   assert.throws(
-    () => coordinatePersonal(SUB, state, [secondGenesis], { cas: true }),
+    () => coordinatePersonal(SUB, state, [secondGenesis]),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
   );
   // Wrong replace hash is also refused with lock_exists.
   assert.throws(
-    () => coordinatePersonal(SUB, state, [secondGenesis], { cas: true, replace: "00".repeat(32) }),
+    () => coordinatePersonal(SUB, state, [secondGenesis], { replace: "00".repeat(32) }),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
   );
   // Explicit replace matching current genesis succeeds cleanly.
-  const r1 = coordinatePersonal(SUB, state, [secondGenesis], { cas: true, replace: hashOf(first) });
+  const r1 = coordinatePersonal(SUB, state, [secondGenesis], { replace: hashOf(first) });
   assert.equal(r1.changed, true);
   assert.equal(r1.replaced, true);
-  state = { entries: r1.entries, strict: r1.strict };
+  state = { entries: r1.entries };
 
   // A delayed/pending signed entry from an old device (or stolen device) on the replaced root MUST be refused with
   // 409 lock_conflict (conflict=true) and MUST NEVER flip the active root back to `first`!
   const delayedOldAppend = entry(b, 3, hashOf(gone), "device", device(d));
   assert.throws(
-    () => coordinatePersonal(SUB, state, [delayedOldAppend], { cas: true }),
+    () => coordinatePersonal(SUB, state, [delayedOldAppend]),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict" && err.conflict === true,
   );
   assert.throws(
-    () => coordinatePersonal(SUB, state, [...kept, delayedOldAppend], { cas: true }),
+    () => coordinatePersonal(SUB, state, [...kept, delayedOldAppend]),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
   );
   assert.equal(hashOf(state.entries[0]!), hashOf(secondGenesis), "active root stays on secondGenesis");
 });
 
-test("legacy pre-CAS mode preserves old client restart compat until latched by cas: true", () => {
+test("the first write protects the root and every append without a cas flag", () => {
   const a = key(), b = key(), c = key();
-  const g1 = entry(a, 0, null, "genesis", { sub: SUB, device: device(a) });
-  const g2 = entry(b, 0, null, "genesis", { sub: SUB, device: device(b) });
-  const g3 = entry(c, 0, null, "genesis", { sub: SUB, device: device(c) });
-
-  let state: PersonalState = { entries: [], strict: false };
-  const s1 = coordinatePersonal(SUB, state, [g1]);
-  assert.equal(s1.strict, false);
-  state = { entries: s1.entries, strict: s1.strict };
-
-  // Un-updated client restart without `replace` still works before strict latch.
-  const s2 = coordinatePersonal(SUB, state, [g2]);
-  assert.equal(s2.replaced, true);
-  assert.equal(s2.strict, false);
-  state = { entries: s2.entries, strict: s2.strict };
-
-  // Once a CAS client touches the account, strict mode latches permanently.
-  const e1 = entry(b, 1, hashOf(g2), "device", device(c));
-  const s3 = coordinatePersonal(SUB, state, [e1], { cas: true });
-  assert.equal(s3.strict, true);
-  state = { entries: s3.entries, strict: s3.strict };
-
-  // Now even a legacy client without `cas` cannot silently overwrite genesis.
-  assert.throws(
-    () => coordinatePersonal(SUB, state, [g3]),
-    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
-  );
+  const g = entry(a, 0, null, "genesis", { sub: SUB, device: device(a) });
+  const other = entry(b, 0, null, "genesis", { sub: SUB, device: device(b) });
+  const state = coordinatePersonal(SUB, { entries: [] }, [g]);
+  const conflict = (code: string) => (e: unknown) =>
+    e instanceof PersonalLockRefused && e.status === 409 && e.code === code && e.conflict;
+  assert.throws(() => coordinatePersonal(SUB, state, [other]), conflict("lock_exists"));
+  assert.equal(coordinatePersonal(SUB, state, [g]).changed, false);
+  const next = coordinatePersonal(SUB, state, [entry(a, 1, hashOf(g), "device", device(b))]);
+  const fork = entry(a, 1, hashOf(g), "device", device(c));
+  assert.throws(() => coordinatePersonal(SUB, next, [fork]), conflict("lock_conflict"));
+  assert.throws(() => coordinatePersonal(SUB, next, [g, fork]), conflict("lock_conflict"));
 });
 
 test("what is not an entry is refused", () => {
@@ -171,22 +154,22 @@ test("chain.retire Phase 1 (Refs #11352): retiring active lock allows fresh gene
   const rB = entry(b, 1, hashOf(gB), "chain.retire", { by: "device" });
 
   // 1. Brand-new genesis cannot start already retired
-  assert.throws(() => coordinatePersonal(SUB, { entries: [], strict: true }, [gA, rA], { cas: true }), /lock_refused/);
+  assert.throws(() => coordinatePersonal(SUB, { entries: [] }, [gA, rA]), /lock_refused/);
 
   // 2. Active chain can be retired via linear append
-  const s1 = coordinatePersonal(SUB, { entries: [], strict: true }, [gA], { cas: true });
-  const s2 = coordinatePersonal(SUB, { entries: s1.entries, strict: true }, [rA], { cas: true });
+  const s1 = coordinatePersonal(SUB, { entries: [] }, [gA]);
+  const s2 = coordinatePersonal(SUB, { entries: s1.entries }, [rA]);
   assert.equal(s2.changed, true);
   assert.equal(personFold(s2.entries, SUB).retired, true);
 
   // 3. Once active chain is retired, a fresh active genesis succeeds without `replace` (archiving retired gA),
   //    while a mismatched explicit `replace` is still refused, and an already-retired new genesis is refused.
   assert.throws(
-    () => coordinatePersonal(SUB, { entries: s2.entries, strict: true }, [gB], { cas: true, replace: "00".repeat(32) }),
+    () => coordinatePersonal(SUB, { entries: s2.entries }, [gB], { replace: "00".repeat(32) }),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists",
   );
-  assert.throws(() => coordinatePersonal(SUB, { entries: s2.entries, strict: true }, [gB, rB], { cas: true }), /lock_refused/);
-  const s3 = coordinatePersonal(SUB, { entries: s2.entries, strict: true }, [gB], { cas: true });
+  assert.throws(() => coordinatePersonal(SUB, { entries: s2.entries }, [gB, rB]), /lock_refused/);
+  const s3 = coordinatePersonal(SUB, { entries: s2.entries }, [gB]);
   assert.equal(s3.replaced, true);
   assert.equal(hashOf(s3.entries[0]!), hashOf(gB));
 
@@ -222,15 +205,15 @@ test("chain.retire Phase 1 reconcile (Opus R3 P1): genesis recovery retire overr
   const recRetire = entry(rec, 3, hashOf(addD3), "chain.retire", { by: "recovery" });
 
   // Cloud holds higher-level stolen D2 branch -> honest recovery retire reconciles cleanly
-  const cloudStolen: PersonalState = { entries: [g, addD2, stolenRmD1], strict: true };
-  const won = coordinatePersonal(SUB, cloudStolen, [addD3, recRetire], { cas: true, reconcile: true });
+  const cloudStolen: PersonalState = { entries: [g, addD2, stolenRmD1] };
+  const won = coordinatePersonal(SUB, cloudStolen, [addD3, recRetire], { reconcile: true });
   assert.equal(won.changed, true);
   assert.equal(personFold(won.entries, SUB).retired, true);
   assert.equal(personFold(won.entries, SUB).retired_by, "recovery");
 
   // Cloud holds recovery retire -> stolen D2 trying to reconcile back is refused with 409 lock_conflict!
   assert.throws(
-    () => coordinatePersonal(SUB, { entries: won.entries, strict: true }, [stolenRmD1], { cas: true, reconcile: true }),
+    () => coordinatePersonal(SUB, { entries: won.entries }, [stolenRmD1], { reconcile: true }),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
   );
 
@@ -257,10 +240,10 @@ test("chain.retire Phase 1 reconcile (Opus R3 P1): genesis recovery retire overr
   // Opus R5 P1: a compromised device injecting a `ws` entry at same parent OR higher level MUST NOT block recovery retire reconcile
   const thiefWs = entry(d2, 2, hashOf(addD2), "ws", { t: "ab".repeat(32), h: "cd".repeat(32) });
   const retSame = entry(rec, 2, hashOf(addD2), "chain.retire", { by: "recovery" });
-  const wonOverWsSame = coordinatePersonal(SUB, { entries: [g, addD2, thiefWs], strict: true }, [retSame], { cas: true, reconcile: true });
+  const wonOverWsSame = coordinatePersonal(SUB, { entries: [g, addD2, thiefWs] }, [retSame], { reconcile: true });
   assert.equal(wonOverWsSame.changed, true);
   assert.equal(personFold(wonOverWsSame.entries, SUB).retired_by, "recovery");
-  const wonOverWsHigh = coordinatePersonal(SUB, { entries: [g, addD2, thiefWs], strict: true }, [addD3, recRetire], { cas: true, reconcile: true });
+  const wonOverWsHigh = coordinatePersonal(SUB, { entries: [g, addD2, thiefWs] }, [addD3, recRetire], { reconcile: true });
   assert.equal(wonOverWsHigh.changed, true);
   assert.equal(personFold(wonOverWsHigh.entries, SUB).retired_by, "recovery");
 });

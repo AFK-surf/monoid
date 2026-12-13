@@ -2,7 +2,6 @@ import "base_codec"
 import "host_runtime"
 import "js_json"
 import "parse_cursor"
-import "pieces"
 import "proc"
 import "station_drivers"
 import "station_ops"
@@ -162,9 +161,20 @@ fn cursor_exchange_on(
       BridgeRead::BridgeStderr(eb) => stderr_tail.push(eb)
       BridgeRead::BridgeLines(lines, taken) => {
         for i in 0..<lines.length() {
-          let raw = lines[i]
-          if raw.length() > BRIDGE_MAX_FRAME_BYTES {
-            return Err("oversized " + label + " frame")
+          let raw = match lines[i] {
+            Whole(b) => b
+            Skipped(_,head,_) => {
+              let h = rpc_head(head)
+              let id = field(h,"id")
+              if !p.opened && id == "open" { return Err("other: oversized " + label + " reply") }
+              let ended = field(h,"ev") == "end"
+              let rejected = id.starts_with("prompt:") && !matches_null(prop(h,"error"))
+              if p.opened && (ended || rejected) {
+                p.ended_at(lines,i,taken)
+                return Err("other: oversized " + label + " reply")
+              }
+              continue
+            }
           }
           let line = raw.to_string()
           if !p.opened {
@@ -206,9 +216,6 @@ fn cursor_exchange_on(
           }
         }
         (p.io.consumed)(taken)
-        if p.parts.size > BRIDGE_MAX_FRAME_BYTES {
-          return Err("oversized " + label + " frame")
-        }
       }
       BridgeRead::BridgeGone => {
         let _ = bridge_emit_events(input, session.cut_short(), redact)

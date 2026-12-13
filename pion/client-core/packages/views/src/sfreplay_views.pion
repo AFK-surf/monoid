@@ -89,6 +89,9 @@ pub fn project_chat_row_with_source(
   lang : String,
   allow_station : Option[(String) -> Bool],
   menu : Bool,
+  resolved : Option[Option[store::ChatLocation]] = None,
+  archive_hint : Option[String] = None,
+  fails_gone : Option[(String) -> Array[String]] = None,
 ) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   match allow_station {
     Some(pred) => if !pred(station) { return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) }
@@ -97,7 +100,11 @@ pub fn project_chat_row_with_source(
   // Follow moved-chat pointer if present.
   let mut cur_st = station
   let mut cur_sess = session
-  match store::resolve_chat_now(db, cur_st, cur_sess) {
+  let route = match resolved {
+    Some(known) => sql::SqlResult::Ok(known)
+    None => store::resolve_chat_now(db, cur_st, cur_sess)
+  }
+  match route {
     sql::SqlResult::Ok(Some(loc)) => {
       cur_st = loc.station
       if loc.session.length() > 0 {
@@ -115,7 +122,8 @@ pub fn project_chat_row_with_source(
     None => return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
     Some(r) => r
   }
-  project_chat_row_of_record(db, cur_st, cur_sess, rec.id, rec.unread, parse_json_or_null(rec.json), briefs, marks, now_ms, lang, menu)
+  let gone = match fails_gone { Some(of) => of(cur_st); None => [] }
+  project_chat_row_of_record(db, cur_st, cur_sess, rec.id, rec.unread, parse_json_or_null(rec.json), briefs, marks, now_ms, lang, menu, archive_hint=archive_hint, fails_gone=gone)
 }
 
 /// One chat's row whole (`views.ts` `#wholeOf`) of `raw`, its record `rec_id` of `cur_st` as asked by `cur_sess`
@@ -148,12 +156,14 @@ pub fn project_chat_row_of_record(
   now_ms : Int64,
   lang : String,
   menu : Bool,
+  archive_hint : Option[String] = None,
+  fails_gone : Array[String] = [],
 ) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   if j_bool(raw, "archived") {
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
   // Load and apply local `changing` overlays (rename / pin / archive) just like `project_chats`.
-  let changing_rows = match store::list_changing_for_station(db, cur_st) {
+  let changing_rows = match store::changing_for_chat_row(db, cur_st) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(cs) => cs
   }
@@ -217,8 +227,9 @@ pub fn project_chat_row_of_record(
     has_draft,
     marks,
     db_unread=db_unread,
-    archive_hint=if menu { store::device_archive_hint(db) } else { "done" },
+    archive_hint=if menu { match archive_hint { Some(h) => h; None => store::device_archive_hint(db) } } else { "done" },
     lang=lang,
+    fails_gone~,
   )
   if eff_archived {
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
@@ -375,6 +386,7 @@ pub fn project_chat_peek_raw(
   now_ms : Int64,
   lang : String = "zh",
   rec_archived : Int = 0,
+  fails_gone : Array[String] = [],
 ) -> base_codec::Json {
   let mut brief = StationBrief::{
     address: cur_st,
@@ -414,6 +426,7 @@ pub fn project_chat_peek_raw(
     false,
     marks,
     lang=lang,
+    fails_gone~,
   )
   let raw_archived = match base_codec::json_get(raw, "archived") {
     Some(base_codec::Json::Bool(true)) => true
@@ -451,6 +464,7 @@ pub fn project_chat_peek(
   now_ms : Int64,
   lang : String = "zh",
   allow_station : Option[(String) -> Bool] = None,
+  fails_gone : Option[(String) -> Array[String]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   match allow_station {
     Some(pred) => if !pred(station) { return sql::SqlResult::Ok(base_codec::json_null()) }
@@ -501,7 +515,8 @@ pub fn project_chat_peek(
     Some(r) => r
   }
   let raw = parse_json_or_null(rec.json)
-  sql::SqlResult::Ok(project_chat_peek_raw(cur_st, rec.id, raw, briefs, marks, now_ms, lang=lang, rec_archived=rec.archived))
+  let gone = match fails_gone { Some(of) => of(cur_st); None => [] }
+  sql::SqlResult::Ok(project_chat_peek_raw(cur_st, rec.id, raw, briefs, marks, now_ms, lang=lang, rec_archived=rec.archived, fails_gone=gone))
 }
 
 // ---------------------------------------------------------------------------

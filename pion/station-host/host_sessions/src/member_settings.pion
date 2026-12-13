@@ -237,7 +237,7 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
       let env : Array[(String,String)] = []
       for kv in before { env.push(kv) }
       for kv in patch {
-        if !env_name_ok(kv.0) { return said(400,"invalid environment variable name " + kv.0) }
+        if !env_name_ok(kv.0) { return coded(400,"invalid environment variable name " + kv.0,"station.refused.env.badName",args=[("name",base_codec::json_str(station_ops::notice_quote(kv.0)))]) }
         match kv.1 {
           Null => env_drop(env,kv.0)
           Str(value) => env_put(env,kv.0,value)
@@ -248,7 +248,12 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
     }
     _ => return said(400,"text: the variables as NAME=value lines; or env: a map of variables to a value, or null to remove one")
   }
-  match check_agent_env(next) { Some(e) => return said(400,e); None => () }
+  match check_agent_env_coded(next) {
+    Some((words,"station.refused.env.tooMany",_)) => return coded(400,words,"station.refused.env.tooMany",args=[("limit",base_codec::json_int(AGENT_ENV_MOST_VARS))])
+    Some((words,"station.refused.env.valueTooLong",name)) => return coded(400,words,"station.refused.env.valueTooLong",args=[("name",base_codec::json_str(station_ops::notice_quote(name))),("limit",base_codec::json_int(AGENT_ENV_MOST_VALUE))])
+    Some((words,_,_)) => return said(400,words)
+    None => ()
+  }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
     if next.length() > 0 { base_codec::json_obj_set(fields,"agentEnv",env_json(next)) } else { fields_drop(fields,"agentEnv") }
   }) { Err(e) => return said(400,e); Ok(_) => () }
@@ -362,7 +367,7 @@ fn tools_access(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::R
     let access = match field(prop(config_now(w,owner.data),"tools"),"access") { "read" => "read"; "full" => "full"; _ => "off" }
     return reply(200,base_codec::json_stringify(tools_view(access)))
   }
-  if !ask.viewer.manages() { return said(403,"only the workspace's owners and admins set the device tools' access") }
+  if !ask.viewer.manages() { return coded(403,"only the workspace's owners and admins set the device tools' access","station.refused.tool.managersOnly") }
   let body = match body_of(ask,true) { Some(b) => b; None => return generic(400,"invalid JSON") }
   let access = match base_codec::json_get(body,"access") { Some(Str(a)) if is_obj(body) && (a == "off" || a == "read" || a == "full") => a; _ => return said(400,"access is one of off, read, full") }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {

@@ -18,9 +18,55 @@ import "sqlite_ffi"
 struct Conn {
   db : sqlite_ffi::Db
   name : String
+  writes : Array[IdleWrite]
   mut step : Int
   mut out : base_codec::Json
   mut began : Int64
+}
+
+// Eight idle statements per connection leave half of SQLite FFI's 4096 slots free even at 256 connections.
+struct IdleWrite {
+  sql : String
+  stmt : sqlite_ffi::Stmt
+  print : sqlite_ffi::Print
+}
+
+fn Conn::write_index(self : Conn, sql : String) -> Int {
+  let mut i = self.writes.length()
+  while i > 0 {
+    i -= 1
+    if self.writes[i].sql == sql { return i }
+  }
+  -1
+}
+
+fn Conn::clear_writes(self : Conn) -> Unit {
+  for w in self.writes {
+    let _ = w.stmt.finalize()
+  }
+  self.writes.clear()
+}
+
+fn Conn::close(self : Conn) -> Unit {
+  self.clear_writes()
+  let _ = self.db.close()
+}
+
+// print_of already stripped comments and folded whitespace. Check only the first word on a miss.
+fn ordinary_write(text : String) -> Bool {
+  for word in ["INSERT ", "REPLACE ", "UPDATE ", "DELETE "] {
+    if text.length() < word.length() { continue }
+    let mut same = true
+    for i in 0..<word.length() {
+      let c = text.code_unit_at(i)
+      if (if c >= 97 && c <= 122 { c - 32 } else { c }) != word.code_unit_at(i) {
+        same = false
+        break
+      }
+    }
+    if same { return true }
+  }
+  false
 }
 
 /// The shell's databases.
@@ -98,7 +144,7 @@ pub fn SqliteShell::new(
 pub fn SqliteShell::dispose(self : SqliteShell) -> Unit {
   for id in self.conns.keys() {
     match self.conns.get(id) {
-      Some(c) => { let _ = c.db.close() }
+      Some(c) => c.close()
       None => ()
     }
   }
@@ -199,7 +245,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       Ok(db) => {
         let id = self.next_id
         self.next_id += 1
-        self.conns.set(id, Conn::{ db, name, step: 0, out: base_codec::json_null(), began: 0L })
+        self.conns.set(id, Conn::{ db, name, writes: [], step: 0, out: base_codec::json_null(), began: 0L })
         shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
       }
       Err(m) => shell_err(m)
@@ -219,7 +265,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     }
     for id in gone {
       match self.conns.get(id) {
-        Some(c) => { let _ = c.db.close() }
+        Some(c) => c.close()
         None => ()
       }
       self.conns.remove(id)
@@ -260,7 +306,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   }
   if op == "sql.close" {
     match self.conns.get(id) {
-      Some(c) => { let _ = c.db.close() }
+      Some(c) => c.close()
       None => ()
     }
     self.conns.remove(id)
@@ -348,7 +394,8 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   }
   // A budget of the call's own, or the test's ceiling where none is armed (sql.rs `statement`).
   let own = match base_codec::json_get(args, "budget") { Some(_) => Some(budget_arg(args)); None => None }
-  let print = sqlite_ffi::print_of(sql)
+  let at = if op == "sql.run" { conn.write_index(sql) } else { -1 }
+  let print = if at >= 0 { conn.writes[at].print } else { sqlite_ffi::print_of(sql) }
   if own.is_some() {
     if conn.step == 1 { return shell_err(shell::ASK_REFUSED + "step_open") }
     if print.multi { return shell_err(shell::ASK_REFUSED + "multiple_statements") }
@@ -365,6 +412,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   let entry = db.meter_entry(print)
   let t0 = clock_monotonic_us()
   let ran : Result[(Array[String], Array[base_codec::Json], Int64), (String, Int, Int64)] = if op == "sql.exec" {
+    conn.clear_writes()
     let r = match db.exec(sql) {
       Ok(_) => Ok(([], [], 0L))
       Err(e) => Err((e.message, e.code, 0L))
@@ -375,7 +423,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     let _ = db.meter_note_exec(entry, if armed || conn.step == 1 { db.budget_steps() } else { 0L }, ended - t0, ended, out)
     r
   } else {
-    run_rows(db, sql, params, op == "sql.all", entry, t0, armed || conn.step == 1)
+    run_rows(conn, sql, params, op, entry, t0, armed || conn.step == 1, print, at)
   }
   let by = if armed { db.budget_disarm() } else if conn.step == 1 { db.budget_by() } else { 0 }
   let steps = match ran {
@@ -507,17 +555,25 @@ fn told_out(by : Int, steps : Int64, ms : Int64, fp : String) -> base_codec::Jso
 }
 
 fn run_rows(
-  db : sqlite_ffi::Db,
+  conn : Conn,
   sql : String,
   params : Array[base_codec::Json],
-  rows : Bool,
+  op : String,
   entry : Int,
   t0 : Int64,
   armed : Bool,
+  print : sqlite_ffi::Print,
+  at : Int,
 ) -> Result[(Array[String], Array[base_codec::Json], Int64), (String, Int, Int64)] {
-  let st = match db.prepare(sql) {
-    Ok(s) => s
-    Err(e) => return Err((e.message, e.code, 0L))
+  let db = conn.db
+  // Take the statement out before binding. All error paths finalize it as they do a fresh statement.
+  let st = if at >= 0 {
+    conn.writes.remove(at).stmt
+  } else {
+    match db.prepare(sql) {
+      Ok(s) => s
+      Err(e) => return Err((e.message, e.code, 0L))
+    }
   }
   if st.handle == 0L {
     return Ok(([], [], 0L))
@@ -540,6 +596,10 @@ fn run_rows(
     }
   }
   let n = st.column_count()
+  let write = !print.select && !st.readonly()
+  let keep = write && op == "sql.run" && want > 0 && n == 0 && !print.multi && (at >= 0 || ordinary_write(print.text))
+  // Other writes can change the schema. SQLite rechecks changes from other connections on step (prepare_v2).
+  if write && !keep { conn.clear_writes() }
   let cols : Array[String] = []
   for i in 0..<n {
     let nb = st.column_name_bytes(i)
@@ -553,7 +613,7 @@ fn run_rows(
   while true {
     let rc = st.step()
     if rc == sqlite_ffi::SQLITE_ROW {
-      if !rows {
+      if op != "sql.all" {
         let _ = st.finalize()
         return Err(("Execute returned results - did you mean to call query?", rc, 0L))
       }
@@ -572,7 +632,12 @@ fn run_rows(
     }
   }
   let steps = note(sqlite_ffi::SQLITE_DONE)
-  let _ = st.finalize()
+  if keep && steps >= 0L && st.reset() == sqlite_ffi::SQLITE_OK && st.clear_bindings() == sqlite_ffi::SQLITE_OK {
+    if conn.writes.length() >= 8 { conn.clear_writes() }
+    conn.writes.push(IdleWrite::{ sql, stmt: st, print })
+  } else {
+    let _ = st.finalize()
+  }
   Ok((cols, out, steps))
 }
 

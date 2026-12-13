@@ -389,6 +389,7 @@ fn writing_cache_trim(kept : Writing) -> Unit {
       cached.value.following.dispose()
       if collections::ordered_map_get_mapkey(writings, cached.key) is Some(w) && physical_equal(w, cached.value) {
         writings.remove(cached.key)
+        refs_drop(cached.key)
       }
     }
   })
@@ -661,6 +662,12 @@ fn writing_probe_draft(src : Source, w : Writing) -> Unit {
       w.state.probe_in_flight = false
     })
   }
+}
+
+///|
+/// Text writes may still be pending when a board saves the field itself.
+pub fn Writing::pending_text(self : Writing) -> Int {
+  self.state.in_flight_text
 }
 
 ///|

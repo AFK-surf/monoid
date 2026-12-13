@@ -13,6 +13,7 @@ import { PREVIEW_SMALL, chatKeptId, keptId, openKeptId, previewKeptId, sentKeptI
 import { folderOf } from "../ops.ts";
 import * as looks from "../looks.ts";
 import { buildFusion } from "../present.ts";
+import { qr } from "../qr.ts";
 import { machineMeta } from "../views/models.ts";
 import { once, wholeFile } from "./whole-file.ts";
 import { StationAddr } from "./addr.ts";
@@ -236,6 +237,15 @@ export function install(): void {
         // A file's peek (`file.peek`) goes out as the `filePeek` topic's does: its picture by its token, not its bytes
         // (peek-pictures.ts), which `file.peek.picture` answers once the topic has read them.
         if (op.method === "GET" && /^\/sessions\/[^/?]+\/peek\?/.test(op.path)) return peekShown(answer);
+        // A Telegram pairing code's link drawn as a QR code (a copy: the answer is shared). Twin: cc_calls_ops_shape.pion.
+        if (op.method === "POST" && /^\/telegram\/connects\/[^/]+\/pairings$/.test(op.path) && answer !== null && typeof answer === "object") {
+          const link = (answer as { link?: unknown }).link;
+          if (typeof link === "string" && link !== "") {
+            // (a link too long to draw leaves the field out, as the Pion core does)
+            const code = qr(link);
+            return code === null ? answer : { ...answer, qr: code };
+          }
+        }
         return answer;
       }),
     );
@@ -626,15 +636,16 @@ export function install(): void {
   handlers.stationPoster = (inner, call, _p, _a, ctx) => {
     const c = call as Extract<Call, { kind: "stationPoster" }>;
     // Kept on the device as a thumbnail is.
-    const kept = inner.data.keptFile(c.station, c.key, c.name, "poster");
+    const kept = c.refresh ? null : inner.data.keptFile(c.station, c.key, c.name, "poster");
     if (kept !== null) return Effect.succeed(keptBeside(kept));
-    return Effect.flatMap(parse(c.station), (addr) =>
-      Effect.map(inner.stations.requests.poster(addr, c.key, c.name, ctx), (bytes) => {
+    return Effect.flatMap(parse(c.station), (addr) => {
+      if (c.refresh) inner.data.dropKeptFile(c.station, c.key, c.name, "poster");
+      return Effect.map(inner.stations.requests.poster(addr, c.key, c.name, ctx), (bytes) => {
         if (bytes === null) return null;
         inner.data.keepFile(c.station, c.key, c.name, "poster", "image/jpeg", base64(bytes));
         return new Beside({ type: "image/jpeg" }, bytes);
-      }),
-    );
+      });
+    });
   };
   // A link's card's picture and a file's peek's, out of what their topic's read brought (the link's memory): no request
   // made; none there (not read yet, read with none), the error that says so.

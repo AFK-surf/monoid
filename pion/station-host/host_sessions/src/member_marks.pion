@@ -72,7 +72,7 @@ fn Remoting::personal_mark(self : Remoting, ask : host_mesh::MemberAsk, path : S
 // A member's read mark on `thread` (`PUT /threads/:id/read`, body `{ n }`): kept as the furthest read, told to their
 // own streams, answered with what is kept (station_store `member_read_mark`).
 fn put_read_mark(db : sql_db::Db, events : MemberEvents, email : String, ws : String, thread : base_codec::Json, body : base_codec::Json, now : base_codec::Json) -> host_http::Reply {
-  let n = match station_store::member_read_n(body) { Some(n) => sql_db::int64_to_json(n); None => return said(400,"invalid entry number") }
+  let n = match station_store::member_read_n(body) { Some(n) => sql_db::int64_to_json(n); None => return coded(400,"invalid entry number","station.admin.badN") }
   let viewer = base_codec::json_str(email)
   let kept = match db.first(
     "INSERT INTO reads(viewer,thread,n,at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at RETURNING n",

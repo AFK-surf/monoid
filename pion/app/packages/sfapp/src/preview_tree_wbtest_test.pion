@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "halt"
 import "hostapi"
 import "motion"
 import "paint"
@@ -3895,6 +3896,13 @@ fn decodes_drawn(t : ui::Tester, w : Double) -> Array[Int] {
 
 ///|
 test "viewer on the tree: its picture zoomed in at once, a sharper decode asked for, bigger; drawn from the one before till it is done, from it in the frame after the host says so" {
+  check_zoom_decode(false)
+  check_zoom_decode(true)
+}
+
+///|
+/// A whole decode can serve any larger request. Only a downsampled picture needs another decode on zoom.
+fn check_zoom_decode(large : Bool) -> Unit {
   let t = preview_tester("image", finish=false)
   let v = collections::opt_unwrap(sfbase::viewer.get())
   for p in t.pending() {
@@ -3903,22 +3911,50 @@ test "viewer on the tree: its picture zoomed in at once, a sharper decode asked 
   t.draw()
   t.run_for(ui::move_most_ms)
   let main = "mem:preview/" + v.id()
+  let width = 1536
+  let data = if large {
+    // The fake host reads the original dimensions from raw pixels and scales them to the requested size.
+    let raw = collections::opt_unwrap(ui::raw_premul_of(width, 96, FixedArray::make(width * 96 * 4, 255.to_byte())))
+    ui::add_image(main, raw)
+    t.draw()
+    t.finish_all()
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    raw
+  } else {
+    collections::opt_unwrap(v.bytes.get())
+  }
   if !(picture_node() == Some(main)) { panic("assert_eq failed at preview_tree_wbtest.mbt:3939: the picture itself") }
   let before = decodes_drawn(t, 300.0)
   if !(before.length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:3941: drawn, from one decode") }
-  let asked = fn() { collections::arr_map(collections::arr_filter(t.image_loads(), fn(l) { l.0.starts_with("bytes:") }), fn(l) { l.1 }) }
+  let source = "bytes:\{data.length()}"
+  let loads = t.image_loads().length()
+  let asked = fn() { collections::arr_map(collections::arr_filter(t.image_loads(), fn(l) { l.0 == source }), fn(l) { l.1 }) }
   let sizes = asked()
+  if sizes.is_empty() { panic("missing the initial image request") }
+  let first = sizes[sizes.length() - 1]
+  if large && (first <= 0 || first >= width) { panic("the initial request must downsample the large picture") }
   // (four times as big, at once)
   v.zoom.zoom_to(v.zoom.fit() * 4.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
   t.draw()
   let sharper = collections::arr_filter(t.pending(), fn(p) { p.0 == 1 && t.image_src(p.1) == main })
+  let drawn = decodes_drawn(t, 300.0)
+  if !(drawn == before) { panic("the previous decode must stay on screen at zoom") }
+  if !large {
+    if !sharper.is_empty() || t.image_loads().length() != loads { panic("zoom requested a second decode of a whole picture") }
+    halt::println("whole picture: request \{first}, drawn \{before[0]} -> \{drawn[0]}")
+    return
+  }
   if !(sharper.length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:3948: a sharper decode asked for, one") }
   let now = asked()
   if !(now.length() == sizes.length() + 1 && now[now.length() - 1] > sizes[sizes.length() - 1]) { panic("assertion failed at preview_tree_wbtest.mbt:3950: asked bigger: \{repr_array(collections::arr_map(sizes, fn(x) { (x).to_string() }))} then \{repr_array(collections::arr_map(now, fn(x) { (x).to_string() }))}") }
-  if !(decodes_drawn(t, 300.0) == before) { panic("assert_eq failed at preview_tree_wbtest.mbt:3951: drawn from the one before while it decodes") }
+  if sharper[0].1 == before[0] { panic("the sharper decode must have a new ID") }
+  let next_px = now[now.length() - 1]
+  if next_px < width || t.image_loads().length() != loads + 1 { panic("expected one request for the full picture") }
   t.finish(1, sharper[0].1)
   t.draw()
   if !(decodes_drawn(t, 300.0) == [sharper[0].1]) { panic("assert_eq failed at preview_tree_wbtest.mbt:3954: drawn from the sharper one in the frame after") }
+  halt::println("large picture: width \{width}, requests \{first} -> \{next_px}, drawn \{before[0]} -> \{drawn[0]} -> \{sharper[0].1}")
 }
 
 ///|

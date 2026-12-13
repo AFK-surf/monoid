@@ -468,6 +468,7 @@ fn ClientCore::project_lock_with_refusals(
     station_waiting=self.lock_station_waiting(ws) && !left, station_left=left, station_needs_app=left && self.lock_left_needs_app(ws),
     removed_out_text=self.lock_out_text(ws), now_secs=self.pair_now_secs(), metadata=metadata, station_too_old=too_old, station_keeps=station_keeps,
     stations=Some(rows),
+    own=self.own_lock_view(inp, None),
     device_added=self.lock_device_added(ws, effective),
     people=self.lock_people(ws),
     newcomer_requests=self.newcomers_requests(ws),

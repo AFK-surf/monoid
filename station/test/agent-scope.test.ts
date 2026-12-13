@@ -495,13 +495,13 @@ describe("a runner started in a scope", { skip: WINDOWS ? "no POSIX shell" : fal
     assert.notEqual(agentScopes.now(), null, "not a fall back");
   });
 
-  test("one no longer wanted is not started again; wanted is asked once, after it failed", async () => {
+  test("a runner wanted for the first spawn but not the fallback is not started again", async () => {
     const data = scratch();
     await scopedBy(standIn(scratch(), false));
     let asked = 0;
-    const wanted = () => (asked++, false);
+    const wanted = () => ++asked === 1;
     await assert.rejects(startRunner(data, "nw1", "/bin/sh", ["-c", "sleep 30"], { PATH: process.env.PATH ?? "" }, data, undefined, undefined, wanted), /did not start/);
-    assert.equal(asked, 1);
+    assert.equal(asked, 2);
     assert.notEqual(agentScopes.now(), null, "not a fall back");
     assert.deepEqual(readdirSync(runnersDir(data)).filter((n) => n.endsWith(".scope")), [], "its marker gone");
   });

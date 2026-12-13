@@ -112,6 +112,13 @@ export function httpError(status: number, data: unknown): CoreError {
     const words = coded.key === NO_ROUTE ? (typeof e === "string" ? e : t("station.core.requestFailed", { status })) : codeWords(coded)!;
     const error = new CoreError(kind, words, status);
     error.coded = coded;
+    if (status === 409 && (coded.key === "station.refused.copies.cleanupPending" || coded.key === "station.refused.copies.archiveHeld")) {
+      error.sendCode = true;
+      if (coded.key === "station.refused.copies.cleanupPending") {
+        const token = get(data, "forceToken");
+        if (typeof token === "string" && token !== "") error.forceToken = token;
+      }
+    }
     if (typeof e === "string" && coded.key !== NO_ROUTE) error.cause = e;
     return error;
   }
@@ -423,7 +430,7 @@ export class Requests {
   /// `held`: what the station answered this read with last and its tag (`etag`), asked again only if changed
   /// (`if-none-match`): unchanged (304, no body), it is that answer again. `tagged`: told the tag of what it answers (none
   /// from a station from before tags, which answers whole every time).
-  call(station: StationAddr, method: string, path: string, body: unknown, options: { quiet?: boolean; ctx?: SpanContext | null; headers?: [string, string][]; noHedge?: boolean; wake?: boolean; dial?: boolean; guard?: () => boolean; held?: { tag: string; answer: unknown } | null; tagged?: (tag: string | null) => void } = {}): Effect.Effect<unknown, CoreError> {
+  call(station: StationAddr, method: string, path: string, body: unknown, options: { quiet?: boolean; ctx?: SpanContext | null; headers?: [string, string][]; noHedge?: boolean; wake?: boolean; dial?: boolean; guard?: () => boolean; held?: { tag: string; answer: unknown } | null; tagged?: (tag: string | null) => void; notModified?: (headers: [string, string][]) => unknown } = {}): Effect.Effect<unknown, CoreError> {
     const bytes = body === undefined || body === null ? empty : toJsonBytes(body);
     const headers: [string, string][] = body === undefined || body === null ? [] : [["content-type", "application/json"]];
     if (options.headers) headers.push(...options.headers);
@@ -435,11 +442,14 @@ export class Requests {
     return Effect.flatMap(this.exchange(station, method, path, headers, bytes, options.quiet ?? false, options.ctx ?? null, undefined, undefined, undefined, undefined, true, false, options.guard), (r) => {
       if (r.status === 304 && held !== null) {
         options.tagged?.(held.tag);
-        return Effect.succeed(held.answer);
+        return Effect.succeed(options.notModified ? options.notModified(r.headers) : held.answer);
       }
       // Parsed inside the exchange: invalid JSON also fails its request span.
       const data = r.json === undefined ? {} : r.json;
       if (r.status >= 200 && r.status < 300) {
+        if (method === "POST" && path === "/copies/compact" && (r.status !== 202 || get(data, "accepted") !== true)) {
+          return Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
+        }
         options.tagged?.(headerOf(r.headers, "etag") ?? null);
         return Effect.succeed(data as unknown);
       }
@@ -555,6 +565,7 @@ export class Requests {
           Effect.onInterrupt(() =>
             Effect.sync(() => {
               span.set("stillfail.interrupted", true);
+              span.set("error.type", "interrupted");
               span.fail();
               span.end();
             }),

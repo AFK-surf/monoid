@@ -495,7 +495,7 @@ test("login creation reserves a private home before contacting the registered is
   assert.deepEqual(requests,[["POST","/device","client_id=integration"]]);
 });
 
-test("archive cadence survives restart and orphan reclaim honors incoming transfers and jobs", async (t)=>{
+test("archive cadence survives restart and orphan rooms honor incoming transfers and jobs", async (t)=>{
   const data=await sandbox(t);
   await run(data,"init",data);
   const sql=stmt=>exec("sqlite3",[join(data,"stillfail.db"),stmt]);
@@ -539,8 +539,8 @@ test("archive cadence survives restart and orphan reclaim honors incoming transf
   assert.equal(reclaimed.stdout.trim(),"1");
   assert.match(reclaimed.stderr,/leased-orphan.*UNIQUE constraint/i);
   assert.equal(await exists(join(work("leased-orphan"),"node_modules")),true);
-  assert.equal(await exists(join(work("orphan"),"node_modules")),false);
-  assert.equal(await readFile(join(work("orphan"),"source"),"utf8"),"orphan");
+  // (a day-old room no session or job names goes whole, as Node's pruneOrphanRooms lets it go)
+  assert.equal(await exists(join(work("orphan"),"..")),false);
   assert.equal(await exists(join(work("active-job"),"node_modules")),true);
 });
 

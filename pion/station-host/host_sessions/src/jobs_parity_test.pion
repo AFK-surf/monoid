@@ -21,7 +21,7 @@ fn jp_jobs_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn jp_jobs_make_schedule() -> JobSchedule {
-  JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
+  JobSchedule::new()
 }
 
 fn jp_jobs_extract_text(res : Option[base_codec::Json]) -> (String, Bool) {

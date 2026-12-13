@@ -1,3 +1,4 @@
+import "station_store"
 import "base_codec"
 import "host_connects"
 import "host_http"
@@ -31,6 +32,8 @@ pub enum Command {
   GetUsage
   GetSessionDetail(String)
   DeleteSession(String)
+  Subchats(String)
+  DeleteCascade(String)
   Mcp(String, String)
   McpScoped(String, String, String)
   Open(String)
@@ -64,20 +67,27 @@ pub enum Command {
 
 pub enum Request {
   Lease(String,Int64,Bool,Channel[Bool])
+  LeaseArchive(String, Int64, String, String, Channel[Option[ImmArray[String]]])
   LeasePath(String,Channel[Bool])
   Release(String)
   Serving
   Http(Command, host_http::Pending)
+  PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
   ConnectRouteSettled(String, String, String, String, String, Bool)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
-  CardPostsPrepared(Int64, Result[Unit, String])
+  MessagePrepared(Int64, Result[String, String])
   SubagentsCarried(SubagentsCarried)
   // What a turn's login renewal came to, by its lend key (claude_handed.pion).
-  ClaudeHanded(String, Int64, Result[(Option[String], Bool, Int64), String])
+  ClaudeHanded(String, Int64, Result[HandedToken, String])
+  CommitShared(SharedCommit)
+  ReplayDeletion(station_store::CloudReplay)
   DeleteSessionDone(Int64, String, host_http::Reply)
+  CascadeDeleteStep(Int64)
+  CascadeCommitShared(CascadeSharedCommit)
+  CascadeDeleteDone(Int64, host_http::Reply)
   PostProgress(String, String, Bool)
   StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
   PublishOverview
@@ -85,6 +95,7 @@ pub enum Request {
   CatalogNewModels(String)
   DeleteConnectFinish(host_http::Pending)
   JobUpkeepDone
+  RemoteUpkeep(host_upkeep::RemoteMaintenance)
   RemoteJobsEndsDone(Int64, Result[String, String])
   PlaceDrain
   PostFiled(PostFiled)
@@ -164,6 +175,8 @@ pub enum Request {
   ReleaseStopped(String)
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
   Moved(String)
+  // The chats handing over from here changed (stage, progress, held, end): the overview told (move_shown.pion).
+  MoveShown
   // The workspaces' stations may have changed: login cards waiting on one gone closed (logins_cards.pion).
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
@@ -382,6 +395,16 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Archive(key), done) })
     }))
+    routes.add("POST","/admin-api/sessions/subchats",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+        dispatch_later(box, Command::Subchats(text), done)
+      })
+    }))
+    routes.add("POST","/admin-api/sessions/delete",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+        dispatch_later(box, Command::DeleteCascade(text), done)
+      })
+    }))
     routes.pattern("DELETE","/admin-api/sessions/:key",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
@@ -503,6 +526,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("POST","/admin-api/weixin/registrations/:id/verify",connects_route("POST"))
     routes.pattern("DELETE","/admin-api/weixin/registrations/:id",connects_route("DELETE"))
     routes.add("POST","/admin-api/weixin/connects",connects_route("POST"))
+    routes.add("POST","/admin-api/telegram/verify",connects_route("POST"))
+    routes.add("POST","/admin-api/telegram/connects",connects_route("POST"))
+    routes.pattern("POST","/admin-api/telegram/connects/:id/pairings",connects_route("POST"))
+    routes.pattern("DELETE","/admin-api/telegram/connects/:id/pairings",connects_route("DELETE"))
+    routes.pattern("DELETE","/admin-api/telegram/connects/:id/users/:user",connects_route("DELETE"))
+    routes.pattern("PUT","/admin-api/telegram/connects/:id/token",connects_route("PUT"))
     routes.add("POST","/admin-api/comma/connects",connects_route("POST"))
     routes.add("POST","/admin-api/group/connects",connects_route("POST"))
     routes.pattern("GET","/admin-api/threads/:id/relay",connects_route("GET"))
@@ -598,6 +627,11 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
 pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> Unit {
   let done : Channel[host_http::Reply] = Channel::new(1)
   if box.try_send(Request::Http(Command::JobUpkeep, host_http::Pending::waiting(done))) { wake() }
+}
+
+// Only the disk worker waits for relief. A rejected ask must wake it too.
+pub fn ask_remote_upkeep(box : host_runtime::Mailbox[Request], task : host_upkeep::RemoteMaintenance) -> Unit {
+  if box.try_send(Request::RemoteUpkeep(task)) { wake() } else { task.finish(false) }
 }
 
 pub fn ask_stop_job(box : host_runtime::Mailbox[Request], id : String, done : host_http::Pending) -> Unit {

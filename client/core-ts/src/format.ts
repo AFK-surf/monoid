@@ -413,20 +413,22 @@ export function plainText(text: string): string {
 export const splitWhitespace = titles.splitWhitespace;
 
 
-/// Where a Slack, Feishu, WeChat, Comma or group thread is, in words (titles.ts placeName); null for a still.fail chat.
+/// Where a Slack, Feishu, WeChat, Telegram, Comma or group thread is, in words (titles.ts placeName); null for a still.fail chat.
 export function placeName(surface: string, channel: string, channelName: string): string | null {
   return titles.placeName(surface, channel, channelName, {
     directMessage: tr(current(), "core-views.direct_message"),
     feishu: tr(current(), "core-logic.format.thread.feishu"),
     weixin: tr(current(), "core-logic.format.thread.weixin"),
+    telegram: tr(current(), "core-logic.format.thread.telegram"),
   });
 }
 
-/// The platform of a thread that is not a still.fail chat, by its surface (`feishu:…`, `weixin:…`, `comma:…`, `group:…`, else
-/// Slack's) or a Feishu/WeChat chat's id: a Place's `surface`, the mark the app draws it with.
-export function placeKind(surface: string, channel: string): "feishu" | "weixin" | "comma" | "group" | "slack" {
+/// The platform of a thread that is not a still.fail chat, by its surface (`feishu:…`, `weixin:…`, `telegram:…`, `comma:…`, `group:…`,
+/// else Slack's) or a Feishu/WeChat/Telegram chat's id: a Place's `surface`, the mark the app draws it with.
+export function placeKind(surface: string, channel: string): "feishu" | "weixin" | "telegram" | "comma" | "group" | "slack" {
   if (surface.startsWith("feishu:") || isFeishuChat(channel)) return "feishu";
   if (surface.startsWith("weixin:") || isWeixinChat(channel)) return "weixin";
+  if (surface.startsWith("telegram:") || isTelegramChat(channel)) return "telegram";
   if (surface.startsWith("comma:")) return "comma";
   if (surface.startsWith("group:")) return "group";
   return "slack";
@@ -440,20 +442,27 @@ export function chatTitle(thread: unknown): string {
   return titles.chatTitle(thread as titles.Titled, str(get(thread, "firstText")) ?? null, str(get(thread, "channelName")) ?? null, words);
 }
 
+function findThread(threads: unknown[], channel: string, ts: string): unknown {
+  return threads.find((t) => str(get(t, "channel")) === channel && str(get(t, "threadTs")) === ts);
+}
+
 /// A thread named for people: where (a still.fail chat by its title, chatTitle; a Slack or Feishu thread by its place,
 /// placeName) and when it began.
 export function threadName(threads: unknown[], channel: string, threadTs: string, offsetMin: number): [string, string] {
-  const thread = threads.find((t) => str(get(t, "channel")) === channel && str(get(t, "threadTs")) === threadTs);
+  const thread = findThread(threads, channel, threadTs);
   const parsed = Number(threadTs);
   // A Feishu thread's ts is a message's id: it began when its thread was made.
   const made = get(thread, "createdAt");
   const started = Number.isFinite(parsed) && threadTs.trim() !== "" ? parsed * 1000 : typeof made === "number" ? made : 0;
   const [, month, day] = local(started, offsetMin);
   const when = tr(current(), "core-logic.format.date_time", { date: monthDay(current(), month, day), time: clock(started, offsetMin) });
+  return [threadWhere(thread, channel), when];
+}
+
+function threadWhere(thread: unknown, channel: string): string {
   const own = titles.isOwnChannel(channel);
   // (a thread its station has not told of is a Slack one by its channel)
-  const where = own ? chatTitle({ ...(thread as object), surface: "chat" }) : placeName(str(get(thread, "surface")) || "slack", channel, str(get(thread, "channelName")) ?? "") ?? `#${channel}`;
-  return [where, when];
+  return own ? chatTitle({ ...(thread as object), surface: "chat" }) : placeName(str(get(thread, "surface")) || "slack", channel, str(get(thread, "channelName")) ?? "") ?? `#${channel}`;
 }
 
 /// A Feishu chat's id (`oc_…`).
@@ -462,13 +471,18 @@ export const isFeishuChat = titles.isFeishuChat;
 /// A WeChat chat's id (`…@im.wechat` or `wxid_…`).
 export const isWeixinChat = titles.isWeixinChat;
 
-/// "C0OPS/1727.0001" → its channel and thread; a Feishu chat's "oc_…/om_…" or a WeChat chat's "…@im.wechat/…" too.
+/// A Telegram chat's id (`tg_<chat id>`, negative for a group).
+export const isTelegramChat = titles.isTelegramChat;
+
+/// "C0OPS/1727.0001" → its channel and thread; a Feishu chat's "oc_…/om_…", a WeChat chat's "…@im.wechat/…" or a Telegram
+/// chat's "tg_<id>/tg_<id>" (a forum topic's "tg_<id>/tg_<id>.t<topic>") too.
 export function splitThread(address: string): [string, string] | null {
   const slash = address.indexOf("/");
   if (slash < 0) return null;
   const channel = address.slice(0, slash);
   const ts = address.slice(slash + 1);
   if (isFeishuChat(channel)) return /^[A-Za-z0-9_-]+$/.test(ts) ? [channel, ts] : null;
+  if (isTelegramChat(channel)) return ts === channel || (ts.startsWith(`${channel}.t`) && /^[0-9]{1,12}$/.test(ts.slice(channel.length + 2))) ? [channel, ts] : null;
   if (isWeixinChat(channel)) {
     if (ts === channel) return [channel, ts];
     if (ts.startsWith(`${channel}.`)) {
@@ -517,14 +531,64 @@ export function commaLinks(raw: unknown): { url: string | null; app: string | nu
   return { url, app };
 }
 
+/// A page's thread lookups stop at the first match. Keep the prefix already passed for the next
+/// address, including the first string name (even "") per channel only for messages sent elsewhere.
+export class ThreadPlaces {
+  readonly #threads: unknown[];
+  readonly #exact = new Map<string, unknown>();
+  #named: Map<string, unknown> | undefined;
+  #next = 0;
+
+  constructor(threads: unknown[], withNames = false) {
+    this.#threads = threads;
+    if (withNames) this.#named = new Map();
+  }
+
+  #rememberName(channel: string, thread: unknown): boolean {
+    if (!this.#named || typeof get(thread, "channelName") !== "string") return false;
+    if (!this.#named.has(channel)) this.#named.set(channel, thread);
+    return true;
+  }
+
+  find(channel: string, ts?: string): unknown {
+    // Exact lookups need no names. A later channel lookup must also see the prefix they passed.
+    if (ts === undefined && !this.#named) {
+      this.#named = new Map();
+      for (let i = 0; i < this.#next; i++) {
+        const thread = this.#threads[i];
+        const ch = str(get(thread, "channel"));
+        if (ch !== undefined) this.#rememberName(ch, thread);
+      }
+    }
+    const known = ts === undefined ? this.#named?.get(channel) : this.#exact.get(threadKey(channel, ts));
+    if (known !== undefined) return known;
+    while (this.#next < this.#threads.length) {
+      const thread = this.#threads[this.#next++];
+      const ch = str(get(thread, "channel"));
+      if (ch === undefined) continue;
+      const at = str(get(thread, "threadTs"));
+      if (at !== undefined) {
+        const key = threadKey(ch, at);
+        if (!this.#exact.has(key)) this.#exact.set(key, thread);
+      }
+      const named = this.#rememberName(ch, thread);
+      if (ch === channel && (ts === undefined ? named : at === ts)) return thread;
+    }
+    return undefined;
+  }
+}
+
+// A raw row can have slashes in either field.
+const threadKey = (channel: string, ts: string) => `${channel.length}:${channel}${ts}`;
+
 /// A thread a history entry came from or went to: its name, where it is, and the way there (`app`: into Slack's app,
 /// at `message` when it is one of the thread's, else at its root).
-export function place(threads: unknown[], address: string, offsetMin: number, workspaces: Map<string, SlackWorkspace>, message: string | null = null): unknown {
+export function place(threads: unknown[] | ThreadPlaces, address: string, _offsetMin: number, workspaces: Map<string, SlackWorkspace>, message: string | null = null): unknown {
   const split = splitThread(address);
   if (!split) return null;
   const [channel, ts] = split;
-  const [n] = threadName(threads, channel, ts, offsetMin);
-  const thread = threads.find((t) => str(get(t, "channel")) === channel && str(get(t, "threadTs")) === ts);
+  const thread = threads instanceof ThreadPlaces ? threads.find(channel, ts) : findThread(threads, channel, ts);
+  const n = threadWhere(thread, channel);
   const first = (get(thread, "sessions") as unknown[] | undefined)?.[0];
   const session = str(get(first, "session")) ?? null;
   if (titles.isOwnChannel(channel)) return { name: n, surface: "chat", session };
@@ -535,6 +599,9 @@ export function place(threads: unknown[], address: string, offsetMin: number, wo
   }
   if (isWeixinChat(channel) || surface?.startsWith("weixin:")) {
     return { name: str(get(thread, "channelName")) || tr(current(), "core-logic.format.thread.weixin"), surface: "weixin", session };
+  }
+  if (isTelegramChat(channel) || surface?.startsWith("telegram:")) {
+    return { name: str(get(thread, "channelName")) || tr(current(), "core-logic.format.thread.telegram"), surface: "telegram", session };
   }
   // A Comma Task is in no channel (`TASK`) and opens in no Slack: Comma by name (placeName's) and mark (originOf's rule),
   // with validated web/app links when Comma gave them.
@@ -636,10 +703,10 @@ export function efforts(runtime: string): string[] {
 }
 
 /// The runtimes a chat can run on, in the order they are offered.
-export const RUNTIMES = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"];
+export const RUNTIMES = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"];
 
 /// The runtimes by name, the same in every language.
-const RUNTIME_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", grok: "Grok Build", cursor: "Cursor", devin: "Devin", hermes: "Hermes Agent", agy: "Antigravity CLI", pi: "Pi", copilot: "GitHub Copilot", kiro: "Kiro", fx: "fx", acp: "ACP" };
+const RUNTIME_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", grok: "Grok Build", cursor: "Cursor", devin: "Devin", hermes: "Hermes Agent", agy: "Antigravity CLI", pi: "Pi", copilot: "GitHub Copilot", kiro: "Kiro", fx: "fx", acp: "ACP", mar: "Monoid Agent Runtime" };
 
 export function runtimeLabel(runtime: string): string {
   return RUNTIME_NAMES[runtime] ?? "Claude Code";
@@ -648,7 +715,7 @@ export function runtimeLabel(runtime: string): string {
 /// The runtimes by their short names (the app's accounts page's tags): said where how a model runs follows its name in
 /// a model control's panel, and only there; everywhere else, its control and its menu among them, the full name, where
 /// the short one is learned from (the user, 2026-11-10: 「agent runtime 可以用缩写，比如 CC，DSH」).
-const RUNTIME_SHORT: Record<string, string> = { claude: "CC", codex: "Codex", dsh: "DSH", grok: "GROK", cursor: "Cursor", devin: "Devin", hermes: "Hermes", agy: "AGY", pi: "Pi", copilot: "Copilot", kiro: "Kiro", fx: "fx", acp: "ACP" };
+const RUNTIME_SHORT: Record<string, string> = { claude: "CC", codex: "Codex", dsh: "DSH", grok: "GROK", cursor: "Cursor", devin: "Devin", hermes: "Hermes", agy: "AGY", pi: "Pi", copilot: "Copilot", kiro: "Kiro", fx: "fx", acp: "ACP", mar: "MAR" };
 
 export function runtimeShort(runtime: string): string {
   return RUNTIME_SHORT[runtime] ?? "CC";
@@ -668,7 +735,7 @@ export function connection(state: unknown, kind?: string | null): [string, strin
     case "disabled":
       return [said("core-logic.format.connection.disabled"), "offline"];
     default:
-      return [said(kind === "feishu" ? "core-logic.format.connection.no_feishu" : kind === "weixin" ? "core-logic.format.connection.no_weixin" : kind === "comma" ? "core-logic.format.connection.no_comma" : kind === "group" ? "core-logic.format.connection.no_group" : "core-logic.format.connection.no_slack"), "offline"];
+      return [said(kind === "feishu" ? "core-logic.format.connection.no_feishu" : kind === "weixin" ? "core-logic.format.connection.no_weixin" : kind === "telegram" ? "core-logic.format.connection.no_telegram" : kind === "comma" ? "core-logic.format.connection.no_comma" : kind === "group" ? "core-logic.format.connection.no_group" : "core-logic.format.connection.no_slack"), "offline"];
   }
 }
 

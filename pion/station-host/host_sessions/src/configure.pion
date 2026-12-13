@@ -14,6 +14,7 @@ struct Picker {
   run : (String,Option[String],String) -> Result[station_drivers::Profile,sql_db::SqlError]
   repick_in : (String,Option[String],Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError]
   runtimes : (String) -> Array[String]
+  check_runtime_models : (String,Option[String]) -> Result[Unit,sql_db::SqlError]
 }
 
 // Health- and quota-aware picker for configure / repick: explicit `named` pins validate via `peer_profile_at`,
@@ -40,8 +41,39 @@ fn profile_picker_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
         }
       },
       runtimes:fn(model : String) -> Array[String] { model_runtimes_at(w_opt,db,data,ws,home,model) },
+      check_runtime_models:fn(runtime : String, model : Option[String]) -> Result[Unit,sql_db::SqlError] {
+        runtime_models_check_at(w_opt,db,data,ws,home,runtime,model)
+      },
     }
   }
+}
+
+// Mirrors Node `accounts.ts` runtime-switch pre-check: if the workspace has at least one profile for `runtime`
+// and none serves `model` (omitted / `None`), refuse with `NO_MODEL_ENABLED_WORDS` before picking a profile.
+fn runtime_models_check_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : String, home : String, runtime : String, model : Option[String]) -> Result[Unit,sql_db::SqlError] {
+  let cfg = match failover_disk_json(w_opt,data + "/config.json") { Ok(c) => c; Err(_) => return Ok(()) }
+  let kind = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k; None => return Ok(()) }
+  if station_drivers::is_runtime_disabled(kind,string_items(prop(cfg,"disabledRuntimes"))) { return Ok(()) }
+  let mut any_ws = false
+  let mut any_serving = false
+  for raw in values(prop(cfg,"profiles")) {
+    let id = field(raw,"id")
+    if id == "" || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
+    match parse_profile_config(cfg,data,id,runtime) {
+      Ok(p) => {
+        any_ws = true
+        if station_drivers::profile_serves_model(live_catalog(db,p),model) {
+          any_serving = true
+          break
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  if any_ws && !any_serving && model is None {
+    return Err(reject(NO_MODEL_ENABLED_WORDS))
+  }
+  Ok(())
 }
 
 // The runtimes of the logins workspace `ws` may run on that run `model` (`hub.profilesIn(ws)` `runs`, each login as the
@@ -149,7 +181,7 @@ fn runtime_of(v : base_codec::Json) -> Result[String,sql_db::SqlError] {
   let given = match v { Str(s) => s.trim(); _ => "" }
   match station_drivers::runtime_kind_from_str(given) {
     Some(_) => Ok(given)
-    None => Err(reject("runtime must be one of claude, codex, dsh, grok, cursor, devin, hermes, agy, pi, copilot, kiro, fx, acp"))
+    None => Err(reject("runtime must be one of claude, codex, dsh, grok, cursor, devin, hermes, agy, pi, copilot, kiro, fx, acp, mar"))
   }
 }
 
@@ -223,6 +255,7 @@ fn parse_peer_change(raw : base_codec::Json) -> Result[Option[base_codec::Json],
     else if k == "model" || k == "effort" { out.push((k,trimmed_or_null(v))) }
     else if k == "speed" { out.push((k,speed_of(v)?)) }
     else if k == "fast" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("fast must be true, false or null")) } }
+    else if k == "tui" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("tui must be true, false or null")) } }
     else if k == "afresh" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("afresh must be true, false or null")) } }
     else if k == "context" { out.push((k,context_of(v)?)) }
     else if k == "profile" { match v { Null | Str(_) => out.push((k,v)); _ => return Err(reject("profile must be a string or null")) } }
@@ -334,6 +367,10 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     }
   }
   if moved || acp_switch {
+    if moved {
+      let asked_model = match base_codec::json_get(change,"model") { Some(Str(m)) => optional(m); _ => None }
+      (pick.check_runtime_models)(runtime,asked_model)?
+    }
     let profile = choose(false)?
     let rsid = text_column(row,"runtime_session_id")
     if rsid != "" { let _ = station_store::ran_in(t,key,rsid,optional(text_column(row,"profile")),now)? }
@@ -350,6 +387,9 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
       _ => ()
     }
     match base_codec::json_get(change,"afresh") { Some(v) => { let _ = t.run("UPDATE sessions SET afresh=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
+    if runtime == "claude" {
+      match base_codec::json_get(change,"tui") { Some(v) => { let _ = t.run("UPDATE sessions SET tui=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
+    }
     return Ok(())
   }
   if repick || named != "" || profiles.is_some() || (model_text.is_some() && base_codec::json_get(change,"model").is_some()) {
@@ -395,6 +435,9 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   match base_codec::json_get(change,"speed") {
     Some(v) => { let _ = t.run("UPDATE sessions SET speed=?1,fast=CASE WHEN ?1 IS NULL THEN NULL WHEN ?1='standard' THEN 0 ELSE 1 END WHERE key=?2",[v,k])? }
     None => ()
+  }
+  if runtime == "claude" {
+    match base_codec::json_get(change,"tui") { Some(v) => { let _ = t.run("UPDATE sessions SET tui=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
   }
   Ok(())
 }
@@ -451,9 +494,22 @@ fn unconfigured(db : sql_db::Db, chat : String) -> Result[String,sql_db::SqlErro
   Ok(base_codec::json_stringify(base_codec::json_str(reference)) + " is not a chat of this station: give a chat's link, a thread address (CHANNEL/THREAD_TS) or a session key; chat_list lists them")
 }
 
+fn has_non_afresh_change(change : Option[base_codec::Json]) -> Bool {
+  match change {
+    Some(Obj(fs)) => {
+      for pair in fs {
+        let (k, _) = pair
+        if k != "afresh" { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
 // chat_configure on this station (chat-configure.ts `chatConfigure` where the chat is here).
-// Says the chat it configured, what it answers, and, where its leader changed, who led it before (`lead_changed`).
-fn configure_here(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json, now : Int64, presets : () -> Array[base_codec::Json], picker : (String) -> Picker) -> Result[(String,base_codec::Json,Option[Option[LeadWas]]),sql_db::SqlError] {
+// Says the chat it configured, what it answers, where its leader changed (`lead_changed`), and the `ConfigureEffect`.
+fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json, now : Int64, presets : () -> Array[base_codec::Json], picker : (String) -> Picker, cfg~ : base_codec::Json = base_codec::json_obj([])) -> Result[(String,base_codec::Json,Option[Option[LeadWas]],ConfigureEffect),sql_db::SqlError] {
   let ws = workspace.unwrap_or(field(cloud,"workspace"))
   let mode = match base_codec::json_get(args,"for") {
     None => ""
@@ -463,19 +519,32 @@ fn configure_here(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[
   let change = parse_change(args,presets)?
   let target = configured_chat(db,cloud,ws,caller,field(args,"chat").trim())?
   let key = base_codec::json_str(target)
-  if change.is_none() && mode == "" { return Ok((target,describe(db,key)?,None)) }
+  let empty_eff = ConfigureEffect::{ before: RunShown::empty(), after: RunShown::empty(), updated: false, afresh_only: false }
+  if change.is_none() && mode == "" { return Ok((target,describe(db,key)?,None,empty_eff)) }
   let was = lead_was(db,target)
-  let (out,led) = db.tx(fn(t : sql_db::Db) -> Result[(base_codec::Json,Bool),sql_db::SqlError] {
+  let non_afresh = has_non_afresh_change(change)
+  let (out,led,eff) = db.tx(fn(t : sql_db::Db) -> Result[(base_codec::Json,Bool,ConfigureEffect),sql_db::SqlError] {
     let before = describe(t,key)?
+    let before_run = run_shown_from_db(t,target,cfg)?
     match change { Some(c) => apply_session_change(t,target,c,now,picker(ws),infer=true)?; None => () }
     let led = if mode == "" { false } else { lead_here(t,target,caller,mode,now)? }
     let after = describe(t,key)?
-    Ok((base_codec::json_obj([("updated",base_codec::json_bool(change.is_some() || led)),("before",before),("after",after)]),led))
+    let after_run = run_shown_from_db(t,target,cfg)?
+    Ok((
+      base_codec::json_obj([("updated",base_codec::json_bool(change.is_some() || led)),("before",before),("after",after)]),
+      led,
+      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: change.is_some() && !non_afresh },
+    ))
   })?
-  Ok((target,out,if led { Some(was) } else { None }))
+  Ok((target,out,if led { Some(was) } else { None },eff))
 }
 
-fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, workspace : Option[String], caller : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+fn configure_here(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json, now : Int64, presets : () -> Array[base_codec::Json], picker : (String) -> Picker) -> Result[(String,base_codec::Json,Option[Option[LeadWas]]),sql_db::SqlError] {
+  let (target,out,led,_) = configure_here_with_effect(db,cloud,workspace,caller,args,now,presets,picker)?
+  Ok((target,out,led))
+}
+
+fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, workspace : Option[String], caller : String, args : base_codec::Json, on_configured~ : Option[(String, ConfigureEffect) -> Unit] = None) -> Result[base_codec::Json,sql_db::SqlError] {
   if is_external_plugin_session(db,caller) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let cloud = remoting.cloud_state()
   if has_classification(args) && has_chat_settings(args) {
@@ -483,45 +552,61 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
   }
   if has_classification(args) { return classified_here(w,db,owner,cloud,workspace,caller,args) }
   let now = clock_now_ms(w)
-  let (target,out,led) = configure_here(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) },profile_picker_at(Some(w),db,owner,field(cloud,"workspace"),now))?
+  let cfg = match failover_disk_json(Some(w), owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let (target,out,led,eff) = configure_here_with_effect(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) },profile_picker_at(Some(w),db,owner,field(cloud,"workspace"),now),cfg=cfg)?
   match led {
     Some(was) => remoting.lead_changed(workspace.unwrap_or(field(cloud,"workspace")),target,field(args,"for"),was,now,caller)
     None => ()
   }
-  if prop(out,"updated") is Bool(true) {
-    let before = prop(out,"before")
-    let after = prop(out,"after")
-    if base_codec::json_stringify(prop(before,"context")) != base_codec::json_stringify(prop(after,"context")) || field(before,"runtime") != field(after,"runtime") || (field(after,"runtime") == "acp" && field(before,"profile") != field(after,"profile")) {
-      evict_idle(owner,target)
+  if eff.updated {
+    match on_configured {
+      Some(f) => f(target, eff)
+      None => after_session_configured_with(Some(w), db, owner, target, eff, now, now_switch=false)
     }
+  } else if eff.afresh_only || led.is_some() {
     told_session(owner,target)
   }
   Ok(out)
 }
 
-// A person's change of a chat's runs from the app (lifecycle.ts `configure`, POST /sessions/:key/settings).
-fn configure_settings_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_ms : Int64) -> Result[base_codec::Json,sql_db::SqlError] {
+fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_ms : Int64) -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
   let k = base_codec::json_str(key)
   let home = failover_home_ws(w_opt,owner.data).unwrap_or("")
   let ws = match db.first("SELECT ws FROM sessions WHERE key=?",[k])? { Some(r) => optional(text_column(r,"ws")).unwrap_or(home); None => return Err(reject("unknown chat")) }
   let change = parse_peer_change(args)?
-  let out = db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
+  let non_afresh = has_non_afresh_change(change)
+  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  db.tx(fn(t : sql_db::Db) -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
     let before = describe(t,k)?
+    let before_run = run_shown_from_db(t,key,cfg)?
     match change { Some(c) => apply_session_change(t,key,c,now_ms,profile_picker_at(w_opt,t,owner,home,now_ms)(ws))?; None => () }
     let after = describe(t,k)?
-    Ok(base_codec::json_obj([("ok",base_codec::json_bool(true)),("profile",prop(after,"profile")),("updated",base_codec::json_bool(change.is_some())),("before",before),("after",after)]))
-  })?
-  if change.is_some() {
-    let before = prop(out,"before")
-    let after = prop(out,"after")
-    if base_codec::json_stringify(prop(before,"context")) != base_codec::json_stringify(prop(after,"context")) || field(before,"runtime") != field(after,"runtime") || (field(after,"runtime") == "acp" && field(before,"profile") != field(after,"profile")) {
-      evict_idle(owner,key)
-    }
-    told_session(owner,key)
-  }
+    let after_run = run_shown_from_db(t,key,cfg)?
+    let out = base_codec::json_obj([("ok",base_codec::json_bool(true)),("profile",prop(after,"profile")),("updated",base_codec::json_bool(change.is_some())),("before",before),("after",after)])
+    Ok((out, ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: change.is_some() && !non_afresh }))
+  })
+}
+
+// A person's change of a chat's runs from the app (lifecycle.ts `configure`, POST /sessions/:key/settings).
+fn configure_settings_at(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  args : base_codec::Json,
+  now_ms : Int64,
+  now_switch~ : Bool = false,
+  on_compact~ : Option[(String) -> Unit] = None,
+  on_deliver~ : Option[(String) -> Unit] = None,
+  on_resume~ : Option[(Map[String, base_codec::Json], Int64, String) -> Bool] = None,
+) -> Result[base_codec::Json,sql_db::SqlError] {
+  let (out, eff) = configure_settings_db(w_opt,db,owner,key,args,now_ms)?
+  after_session_configured_with(w_opt,db,owner,key,eff,now_ms,now_switch=now_switch,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
   Ok(out)
 }
 
-fn configure_settings(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
-  configure_settings_at(Some(w),db,owner,key,args,clock_now_ms(w))
+fn configure_settings(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_switch~ : Bool = false) -> Result[base_codec::Json,sql_db::SqlError] {
+  let (out, eff) = configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w))?
+  after_session_configured(w,s,e,db,owner,key,eff,now_switch=now_switch)
+  Ok(out)
 }

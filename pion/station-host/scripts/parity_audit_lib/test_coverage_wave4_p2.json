@@ -178,6 +178,18 @@
         {
           "file": "pion/station-host/host_sessions/src/poster_parity_test.pion",
           "test": "parity(posters-waits): single-flight dedup, cache hit, clean temp files, and missing maker/video fallback"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/video_post_test.pion",
+          "test": "poster: deleting an attachment removes just the Node and Pion poster paths"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/video_post_test.pion",
+          "test": "poster: one cached JPEG supplies the hash, a failed maker can retry, and an expired batch keeps every header"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/video_post_test.pion",
+          "test": "poster: empty output retries, a busy maker never blocks a send, JPEG dimensions are not movie dimensions"
         }
       ],
       "bugs_fixed": [

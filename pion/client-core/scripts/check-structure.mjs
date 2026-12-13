@@ -66,7 +66,7 @@
 //
 // 10. What `cc_call_doing.pion` shows each write as (`call_doing_written`'s arms) is `write-classes.json` decided once
 //    more, read of the two alone: every `put`, `overlay`, `carried`, `outbox` and `server` write named exactly once and
-//    nothing else named; `OptimisticFailOnly` exactly the `put`s and `workspace.rename` (shown at once by their own
+//    nothing else named; `OptimisticFailOnly` exactly the `put`s and the workspace rename and project overlays (shown at once by their own
 //    engines); and none of those named again among the calls that are no write yet shown under way
 //    (`call_doing_asked`). A write added to `write-classes.json` fails until its policy is decided there.
 //
@@ -110,7 +110,7 @@ const MAX_LINES = 1500;
 const OVER = {};
 
 // Rule 7: the most operations that could be shown at once and are not yet (`write-classes.json` `todo`): only falls.
-const TODO_MOST = 3;
+const TODO_MOST = 0;
 const WRITE_CLASSES = ["put", "watermark", "outbox", "overlay", "carried", "server", "todo", "read", "local", "stream"];
 
 // Rule 9: the files that may put a row on the `doing` topic, and the calls that do.
@@ -155,6 +155,8 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
   "packages/store/src/station_parts.pion": 2,
+  // The station upsert and the full or partial writes to both projections share the SSE transaction and OverviewChanged.
+  "packages/store/src/station_parts_project.pion": 5,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
   "packages/store/src/station_link_previews.pion": 1,
   // (an `overview` or `overview-patch` written: `OverviewChanged` told, its tally lets it go + `rows_account_step`)
@@ -804,7 +806,6 @@ const NAME_READ_OTHERWISE = {
   call_ways_set: { forms: ["carried"], why: "carries the name to `ways_set_step`, which hands it to `call_station_op` (`ops.ts` `PARAMS`)" },
   ops_request: { forms: ["holds", "prefix"], why: "reads a station operation's name (`ops.ts` `PARAMS`, read whole) for its path" },
   choose_perform_k: { forms: ["words"], why: "names the fiber its station operation runs in" },
-  use_count_call: { forms: ["pattern", "words"], why: "counts a feature's use by the name as it is, answering nothing by it" },
   call_passwords: { forms: ["rest"], why: "reads what is after `password.`, reached only from `handle_call`'s arms naming each `password.*` whole" },
   call_download: { forms: ["rest"], why: "reads what is after `download.`, reached only from `handle_call`'s arms naming each `download.*` whole" },
   plugin_ask_of: { forms: ["rest"], why: "reads what is after `plugin.`, reached only from `handle_call`'s arm naming each `plugin.*` whole" },
@@ -1194,7 +1195,7 @@ function checkCallDoing(classes, text) {
     const groups = kind === "server" ? Object.values(classes.server ?? {}) : [classes[kind] ?? []];
     for (const list of groups) for (const n of list) writes.set(n, kind);
   }
-  const optimistic = new Set([...(classes.put ?? []), "workspace.rename"]);
+  const optimistic = new Set([...(classes.put ?? []), ...(classes.overlay ?? []).filter((n) => n === "workspace.rename" || n.startsWith("project."))]);
   const seen = new Map();
   for (const [n, what] of armsOf(written)) {
     const m = /^Some\(CallDoingPolicy::(\w+)\)$/.exec(what);
@@ -1206,7 +1207,7 @@ function checkCallDoing(classes, text) {
     seen.set(n, m[1]);
     if (!writes.has(n)) errors.push(`${CALL_DOING}: call_doing_written names \`${n}\`, no write of write-classes.json (${WRITE_KINDS.join(", ")})`);
     else if (optimistic.has(n) !== (m[1] === "OptimisticFailOnly")) {
-      errors.push(`${CALL_DOING}: \`${n}\` is \`${m[1]}\`; OptimisticFailOnly is the \`put\`s and workspace.rename alone, each shown at once by its own engine`);
+      errors.push(`${CALL_DOING}: \`${n}\` is \`${m[1]}\`; OptimisticFailOnly is the \`put\`s and workspace.rename and project overlays, each shown at once by its own engine`);
     }
   }
   for (const [n, kind] of writes) {
@@ -1462,6 +1463,11 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       '    "c.pin" |\n    "s.go" => Some(CallDoingPolicy::TrackInFlight)\n    "a.put" | "workspace.rename" => Some(CallDoingPolicy::OptimisticFailOnly)\n    "c.send" | "s.read" => Some(CallDoingPolicy::Silent)',
       '    "r.get" | "x.y" => true',
     );
+    for (const op of ["project.updateInfo", "project.merge", "project.rename"]) {
+      const projects = { ...classes, overlay: [...classes.overlay, op] };
+      assert(checkCallDoing(projects, good.replace('"c.pin"', JSON.stringify(op) + ' | "c.pin"')).length === 1, "rule 10: tracking a project overlay in flight fails");
+      assert(checkCallDoing(projects, good.replace('"a.put"', JSON.stringify(op) + ' | "a.put"')).length === 0, "rule 10: a project overlay shows only failures");
+    }
     assert(checkCallDoing(classes, good).length === 0, "rule 10: every write decided once passes");
     assert(checkCallDoing({ ...classes, outbox: ["c.send", "c.new"] }, good).length === 1, "rule 10: a write left undecided fails");
     assert(checkCallDoing(classes, good.replace('"s.go" =>', '"s.go" | "z.z" =>')).length === 1, "rule 10: a name no write fails");
@@ -1560,7 +1566,7 @@ if (process.argv.includes("--self-test")) {
   };
   const pionNames = pionCallNames(pionFunctions(files, read));
   const names = operationNames(needTs("ops.ts"), pionNames, tsCallNames(needTs("core/calls.ts"), (imp) => needTs(path.join("core", imp))));
-  const classes = JSON.parse(read("write-classes.json"));
+  const classes = JSON.parse(needTs("write-classes.json"));
   const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
   const errors = [
     ...writes,

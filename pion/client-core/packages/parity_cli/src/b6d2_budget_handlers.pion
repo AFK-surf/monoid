@@ -368,6 +368,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     let rows : Array[sync::RowTold] = []
     for row in get_arr(args, "rows") {
       rows.push(sync::RowTold::{
+        counts: None,
         id: j_s(row, "id"),
         before: base_codec::json_get(row, "before"),
         after: base_codec::json_get(row, "after"),
@@ -507,7 +508,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
     let frames : Array[base_codec::Json] = []
     for item in core.drain_pending_wire_events() {
-      match base_codec::json_parse(item.0) { base_codec::JsonParseResult::Ok(frame) => frames.push(frame); _ => return err_resp("bad frame") }
+      match parity_wire(item.0, item.1) { base_codec::JsonParseResult::Ok(frame) => frames.push(frame); _ => return err_resp("bad frame") }
     }
     return ok_resp(base_codec::json_obj([("made",base_codec::json_int(core.rows_memo.rows_made)), ("frames",base_codec::json_arr(frames))]))
   }
@@ -788,6 +789,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   sess.core.keep_time()
   // (started as the runtime starts it once signed in, `core_runtime`'s `sess.core.start()`: the core is live)
   sess.live = j_b(args, "live")
+  sess.core.set_frame_driven(fn() -> Bool { sess.live })
   if sess.live {
     sess.core.start()
   }
@@ -825,7 +827,7 @@ fn budget_drained(sess : ParityCoreSession) -> Result[Array[base_codec::Json], S
   while sess.core.search_said_turn() {}
   let frames : Array[base_codec::Json] = []
   for item in sess.core.drain_pending_wire_events() {
-    match base_codec::json_parse(item.0) {
+    match parity_wire(item.0, item.1) {
       base_codec::JsonParseResult::Ok(frame) => frames.push(frame)
       _ => return Err("bad frame")
     }

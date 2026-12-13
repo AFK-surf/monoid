@@ -4,7 +4,7 @@ import "sfbase"
 import "signals"
 
 // What the wide frame keeps of each window that is the app whole apart (sfbase's window_shell.pion): the frame's own
-// (wide), the archive's list (archive_side) and the right click's menu (context), each shell's from its first frame.
+// (wide), the archive's list (archive_side), each shell's from its first frame.
 // Their fields are swapped whole as the shell in place changes, each signal kept as its object: what one shell's change
 // tells wakes none of another's.
 
@@ -156,7 +156,7 @@ fn archive_side_put(from : ArchiveSide) -> Unit {
 }
 
 ///|
-/// The shell in place's context made what `from` holds (its shell's, put back: window_shell.pion).
+/// The window in place's context made what `from` holds (its shell's, put back: window_shell.pion).
 fn context_put(from : ContextMenu) -> Unit {
   // (every field: the literal names them all, so a field added to ContextMenu fails to build here till it is put too)
   let all = ContextMenu::{ open: from.open, window: from.window, x: from.x, y: from.y, link: from.link, image: from.image, field: from.field, field_can: from.field_can, words: from.words, share: from.share, share_link: from.share_link, share_words: from.share_words, share_key: from.share_key, share_excerpt: from.share_excerpt }
@@ -283,13 +283,12 @@ fn page_wait_put(to : PageWait, from : PageWait) -> Unit {
 /// The wide frame's, the archive's and the menu's kept apart for each shell (said once, as the package starts).
 fn desk_shell_kept() -> Unit {
   sfbase::shell_kept(fn() {
-    let (w, a, c) = (WideFrame::{ ..wide }, ArchiveSide::{ ..archive_side }, ContextMenu::{ ..context })
+    let (w, a) = (WideFrame::{ ..wide }, ArchiveSide::{ ..archive_side })
     let (fg, tg) = (FoldGoes::{ ..fold_goes }, TapeGoes::{ ..tape_goes })
     let (pw, tw) = (PageWait::{ ..pane_page_wait }, PageWait::{ ..tape_page_wait })
     fn() {
       wide_put(w)
       archive_side_put(a)
-      context_put(c)
       fold_goes_put(fg)
       tape_goes_put(tg)
       page_wait_put(pane_page_wait, pw)
@@ -298,7 +297,6 @@ fn desk_shell_kept() -> Unit {
   }, fn() {
     wide_put(wide_new())
     archive_side_put(archive_side_new())
-    context_put(context_new())
     fold_goes_put(fold_goes_new())
     tape_goes_put(tape_goes_new())
     page_wait_put(pane_page_wait, page_wait())
@@ -321,9 +319,16 @@ fn desk_shell_kept() -> Unit {
   sfbase::shell_kept_ref(rail_menu_now, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
   sfbase::shell_kept_ref(rail_menu_count, fn() { 0 })
   desk_kept_map(rail_menus_gone)
-  sfbase::shell_kept_ref(context_menus, fn() { signals::signal([]) })
-  sfbase::shell_kept_ref(context_now, fn() { signals::signal(0) })
-  desk_kept_map(context_menus_gone)
+  // A chat shares navigation with its shell, but has its own right-click target and exit animation.
+  sfbase::display_kept(fn() {
+    let saved = ContextMenu::{ ..context }
+    fn() { context_put(saved) }
+  }, fn() { context_put(context_new()) })
+  sfbase::display_kept_ref(context_count, fn() { 0 })
+  sfbase::display_kept_ref(context_copying, fn() { signals::signal("") })
+  sfbase::display_kept_ref(context_menus, fn() { signals::signal([]) })
+  sfbase::display_kept_ref(context_now, fn() { signals::signal(0) })
+  sfbase::display_kept_map(context_menus_gone)
 }
 
 ///|

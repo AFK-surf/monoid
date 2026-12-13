@@ -61,6 +61,7 @@ pub fn vault_refusal_code(legacy : String, text : String, personal : Bool = fals
     "join_cancelled" => return if text == "that join request was cancelled or superseded before approval" { vault_key("station.refused.vault.joinCancelled") } else { None }
     "lock_changed" => return if text == "the workspace's security mode changed while the requests were prepared; try again" { vault_key("station.refused.vault.lockChanged") } else { None }
     "lock_unconfirmed" => return if text == "this device is no longer admitted to the workspace" { vault_key(if personal { "station.refused.vault.personalDeviceNotAdmitted" } else { "station.refused.vault.deviceNotAdmitted" }) } else { None }
+    "vault_handover" => return if text == "the previous station has not finished handing over" { vault_key("station.refused.station.stopping") } else { None }
     "vault_not_admin" => return if text == "only an existing managing admin of this workspace vault may update it" { vault_key("station.refused.vault.notAdmin") } else { None }
     "vault_locked" => return if text == "secrets now go into the encrypted vault" { vault_key("station.refused.vault.nowEncrypted") } else { None }
     "vault_invalid" => {
@@ -142,7 +143,7 @@ pub fn classified_texts() -> Array[String] {
     "the item is not in that vault here: bring its copy first", "the cross-workspace secret is no longer listed for this chat",
     "the item is gone, or not one agents may ask for", "item unavailable", "item deleted", "item no longer exists",
     "a grant is signed by a vault member's device in the lock", "a cross-workspace grant is signed by its owner's device in the lock",
-    "secrets now go into the encrypted vault",
+    "secrets now go into the encrypted vault", "the previous station has not finished handing over",
     "the vault needs the workspace's security mode (its lock) pinned on this station",
     "publish this device's box certificate before requesting to join", "that join request was cancelled or superseded before approval",
     "the workspace's security mode changed while the requests were prepared; try again",

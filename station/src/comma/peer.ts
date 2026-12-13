@@ -5,7 +5,7 @@ import { type Bytes, bytesOf, guardBytes, withBytes } from "../mesh/bus.ts";
 import { oneBytes } from "../mesh/files.ts";
 import { wall } from "../ops/fibers.ts";
 import type { Lang } from "../ops/i18n.ts";
-import { FAST_SETTLE_MS, MOVED_MOST, type Moved, type Read, SETTLE_MS, type StationRows } from "./stats.ts";
+import { FAST_SETTLE_MS, type Moved, noteMoved, type Read, SETTLE_MS, type StationRows } from "./stats.ts";
 
 type Json = any;
 
@@ -81,6 +81,21 @@ export type WorkspaceReads = {
   there: (station: string, op: string, args: Json) => Promise<string>;
 };
 
+const DAY_MS = 24 * 60 * 60_000;
+
+/// An `outflowUsage` answer, refused where any row is short of what is indexed: a partial answer must not make this
+/// station's previously indexed rows look absent.
+function usageAnswer(text: string): Json {
+  const usage = JSON.parse(text);
+  const nullableText = (value: unknown) => value === null || typeof value === "string";
+  if (!Array.isArray(usage?.rows) || usage.rows.some((row: Json) =>
+    typeof row?.day !== "string" || typeof row?.session !== "string" || typeof row?.runtime !== "string" ||
+    !nullableText(row?.person) || !nullableText(row?.account) || !nullableText(row?.model))) {
+    throw new Error("that station's usage answer is incomplete");
+  }
+  return usage;
+}
+
 /// One station's usage (when `includeUsage`) and chats of the workspace from `from` until `to`, by `ask`; with `moved`
 /// (not whole), only the chats that moved, by key, and `gone` those asked that it no longer gives. A station from before
 /// keys answers every chat (no `gone`): taken as a whole read of it, its pages read on. Without `chats`, none of its
@@ -92,16 +107,20 @@ async function stationRows(
   includeUsage = true,
   moved?: Moved,
   readChats = true,
+  usageFrom = from,
 ): Promise<{ usage?: Json; chats: Json[]; gone?: number[] }> {
   let usage: Json | undefined;
   if (includeUsage) {
-    usage = JSON.parse(await ask("outflowUsage", { from, to, tz: 0 }));
-    // A partial answer must not make this station's previously indexed rows look absent.
-    const nullableText = (value: unknown) => value === null || typeof value === "string";
-    if (!Array.isArray(usage?.rows) || usage.rows.some((row: Json) =>
-      typeof row?.day !== "string" || typeof row?.session !== "string" || typeof row?.runtime !== "string" ||
-      !nullableText(row?.person) || !nullableText(row?.account) || !nullableText(row?.model))) {
-      throw new Error("that station's usage answer is incomplete");
+    usage = usageAnswer(await ask("outflowUsage", { from: usageFrom, to, tz: 0 }));
+    // A station from before reads 31 days at most, a day short of what a build reads after midnight (stats.ts
+    // buildFrom): the rest read once more, from where it stopped. (Gone once stations from before are: 7 days after
+    // this ships.)
+    if (typeof usage.to === "number" && usage.to > usageFrom && usage.to < to) {
+      // (its days apart from the first part's: the first part ends at the start of a UTC day)
+      if (usage.to % DAY_MS !== 0) throw new Error("that station's usage answer is incomplete");
+      const tail = usageAnswer(await ask("outflowUsage", { from: usage.to, to, tz: 0 }));
+      if (tail.from !== usage.to || tail.to !== to) throw new Error("that station's usage answer is incomplete");
+      usage = { ...usage, to, rows: [...usage.rows, ...tail.rows], people: { ...usage.people, ...tail.people } };
     }
   }
   if (!readChats) return includeUsage ? { usage, chats: [], gone: [] } : { chats: [], gone: [] };
@@ -138,13 +157,14 @@ export function workspaceRead(w: WorkspaceReads): Read {
     const includeUsage = options?.usage !== false;
     const moved = options?.moved;
     const usageOf = options?.usageOf;
+    const usageFrom = options?.usageFrom ?? from;
     const chatsOf = (at: string) => moved === undefined || moved.has(at);
     const reads = (at: string) => chatsOf(at) || usageOf?.has(at) === true;
     const usageAt = (at: string) => includeUsage || usageOf?.has(at) === true;
     const of = w.of();
     const ws = of === null ? {} : { ws: of };
     const stations: StationRows[] = [];
-    if (reads("")) stations.push(await stationRows((op, args) => w.here(op, { ...args, ...ws }), from, to, usageAt(""), moved?.get(""), chatsOf("")));
+    if (reads("")) stations.push(await stationRows((op, args) => w.here(op, { ...args, ...ws }), from, to, usageAt(""), moved?.get(""), chatsOf(""), usageFrom));
     const unread: string[] = [];
     const named = moved === undefined ? null : [...moved.keys(), ...(usageOf ?? [])];
     const others = of === null || (named !== null && named.every((at) => at === "")) ? [] : (await w.others()).filter(reads);
@@ -156,7 +176,7 @@ export function workspaceRead(w: WorkspaceReads): Read {
         const station = others[at];
         if (station === undefined) return;
         try {
-          results[at] = { station, ...(await stationRows((op, args) => w.there(station, op, args), from, to, usageAt(station), moved?.get(station), chatsOf(station))) };
+          results[at] = { station, ...(await stationRows((op, args) => w.there(station, op, args), from, to, usageAt(station), moved?.get(station), chatsOf(station), usageFrom)) };
         } catch {
           // Keep this station's previous rows when it cannot answer.
         }
@@ -216,9 +236,7 @@ export function peerChangeNotifier(options: {
   const trying = new Map<string, Told>();
   const merge = (told: Told) => {
     if (told.usage) pending.usage = true;
-    if (told.keys === null) { pending.whole = true; return; }
-    for (const t of told.keys.threads) pending.threads.add(t);
-    for (const k of told.keys.sessions) pending.sessions.add(k);
+    noteMoved(pending, told.keys ?? undefined);
   };
   const clearRetries = () => {
     for (const stop of retries.values()) stop();
@@ -234,7 +252,7 @@ export function peerChangeNotifier(options: {
       // Its tries spent: the next telling says any chat moved, so the peers that did not take it read this one whole,
       // and its spending again; one that said only spending, its spending alone.
       trying.delete(ws);
-      if (told.keys === null || told.keys.threads.length > 0 || told.keys.sessions.length > 0) pending.whole = true;
+      if (told.keys === null || told.keys.threads.length > 0 || told.keys.sessions.length > 0) noteMoved(pending);
       if (told.usage) pending.usage = true;
       return;
     }
@@ -278,7 +296,7 @@ export function peerChangeNotifier(options: {
     clearRetries();
     const said = pending;
     pending = { threads: new Set(), sessions: new Set(), whole: false, usage: false };
-    const keys: ChangedKeys = said.whole || said.threads.size + said.sessions.size > MOVED_MOST
+    const keys: ChangedKeys = said.whole
       ? null : { threads: [...said.threads].sort((a, b) => a - b), sessions: [...said.sessions].sort() };
     const told: Told = { keys, usage: said.usage };
     const seen = new Set<string>();
@@ -293,11 +311,7 @@ export function peerChangeNotifier(options: {
   return {
     nudge(moved) {
       if (closed) return;
-      if (moved === undefined || (moved.threads === undefined && moved.sessions === undefined)) pending.whole = true;
-      else {
-        for (const t of moved.threads ?? []) if (Number.isSafeInteger(t) && t > 0) pending.threads.add(t);
-        for (const k of moved.sessions ?? []) if (typeof k === "string") pending.sessions.add(k);
-      }
+      noteMoved(pending, moved);
       if (settle !== null) return;
       settle = after(settleMs, () => { // timer: burst debouncing
         settle = null;

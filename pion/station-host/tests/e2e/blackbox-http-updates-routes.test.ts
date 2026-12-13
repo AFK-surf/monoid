@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -223,7 +223,18 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     const deltaGate = new Promise<void>((r) => (releaseDelta = r));
     const peers2 = [{ id: a2.id, name: "a2", ips: [] as string[] }];
     const mem2 = { workspace: "w1", workspace_name: "Home", name: "a2", peers: peers2, grant_keys: grantKeys, joined: [], workspaces: [] };
+    // How the feed answers: as it is, with a 404, or with a page that is no JSON.
+    let feedMode: "ok" | "404" | "html" = "ok";
     const feedServer = createServer((req, res) => {
+      if ((req.url === "/releases/station.json" || req.url === "/releases/station-beta.json") && feedMode === "404") {
+        res.writeHead(404).end("gone");
+        return;
+      }
+      if ((req.url === "/releases/station.json" || req.url === "/releases/station-beta.json") && feedMode === "html") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<html>not a feed</html>");
+        return;
+      }
       if (req.url === "/releases/station.json" || req.url === "/releases/station-beta.json") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(withDeltas(feedOf(1310, release.build), [release.entry(1300)])));
@@ -273,6 +284,30 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       };
       const c2 = await ask2("/updates/check", {});
       assert.equal(c2.status, 200, c2.text);
+      // A feed that fails: its status, a body that is no JSON (the code beside the words as they were), none for a back
+      // asked while the station runs a local OVERRIDE (a code Node, which goes back as it is, does not have).
+      feedMode = "404";
+      const f404 = await ask2("/updates", { id: "station" });
+      assert.equal(f404.status, 400, f404.text);
+      assert.deepEqual(f404.json, { error: `${feedOrigin}/releases/station.json: 404`, errorCode: { key: "station.refused.update.feedStatus", args: { status: 404 } } });
+      const b404 = await ask2("/updates", { id: "station", to: "0.1.1200" });
+      assert.equal(b404.status, 400, b404.text);
+      assert.deepEqual(b404.json, { error: "release download failed or did not match its signed size and SHA-256", errorCode: { key: "station.refused.update.feedStatus", args: { status: 404 } } });
+      feedMode = "html";
+      const fHtml = await ask2("/updates", { id: "station" });
+      assert.equal(fHtml.status, 400, fHtml.text);
+      assert.deepEqual(Object.keys(fHtml.json), ["error", "errorCode"]);
+      assert.match(fHtml.json.error, /^invalid feed JSON: /);
+      assert.deepEqual(fHtml.json.errorCode, { key: "station.refused.update.feedInvalid" });
+      const bHtml = await ask2("/updates", { id: "station", to: "0.1.1200" });
+      assert.equal(bHtml.status, 400, bHtml.text);
+      assert.deepEqual(bHtml.json, { error: "invalid station release feed", errorCode: { key: "station.refused.update.feedInvalid" } });
+      feedMode = "ok";
+      writeFileSync(join(app2, "OVERRIDE"), JSON.stringify({ kind: "overlay", baseVersion: "0.1.1200", baseBuild: 1200, baseCommit: "deadbeef1234", replacedAt: Date.now(), note: "local-patch-test" }));
+      const back = await ask2("/updates", { id: "station", to: "0.1.1200" });
+      rmSync(join(app2, "OVERRIDE"), { force: true });
+      assert.equal(back.status, 400, back.text);
+      assert.deepEqual(back.json, { error: "remove the local OVERRIDE before rolling back", errorCode: { key: "station.refused.update.localOverride" } });
       const u2 = await ask2("/updates", { id: "station" });
       assert.equal(u2.status, 200, u2.text);
       const stLine2 = (u2.json as any[]).find((v: any) => v?.id === "station");

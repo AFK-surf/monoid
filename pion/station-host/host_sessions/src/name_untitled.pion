@@ -52,9 +52,9 @@ fn name_untitled_held(w : World, owner : TurnOwner, key : String, ws : String) -
 }
 
 // After turn `turn` of session `key` ended completed (no error, not a compaction, not stopped): its chat named, when it
-// has no name, by a `title` turn, once a chat. True when that turn runs now.
+// has no name, by a `title` turn, once a chat. True if the turn starts or waits for its account.
 fn name_untitled_after(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, thread_id : Int64, trigger_ts : String) -> Bool {
-  if owner.active.contains(key) { return false }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) { return false }
   let k = base_codec::json_str(key)
   // (a turn ended with a state alone: one with none was nudged, nudge.pion; one that waits is not asked, its wait
   // armed: a turn now would let it go, actor_run_turn.pion returns once it armed the wait)
@@ -81,15 +81,35 @@ fn name_untitled_after(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
     Err(err) => { io_eprintln(w, err); return false }
     _ => ()
   }
-  match start_runner(w, s, e, db, owner, srow, key, id, user_line(name_untitled_words(to)), false) {
+  match start_title_with(Some(w), Some(s), e, db, owner, key, srow, id, to, thread_id, trigger_ts, owner.wall_ms(w)) {
     Err(err) => {
       let _ = finish(w, e, db, key, id, Some(err), comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s), opener=owner.opener, owner=Some(owner))
       false
     }
-    Ok(_) => {
-      owner.active[key].thread_id = thread_id
-      owner.active[key].trigger_ts = trigger_ts
-      true
+    Ok(_) => true
+  }
+}
+
+fn start_title_with(
+  w : Option[World], s : Option[Scope], e : SessionEngine, db : sql_db::Db, owner : TurnOwner,
+  key : String, srow : Map[String, base_codec::Json], turn : String, to : String, thread_id : Int64, trigger_ts : String, now : Int64,
+  on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+) -> Result[Unit, String] {
+  let launch = PendingFailover::{
+    row: srow, turn, prompt: user_line(name_untitled_words(to)), tried: [], pending: None,
+    thread_id, trigger_ts, unsupported: false, on_start,
+  }
+  begin_failover_result(w, s, e, db, owner, key, launch, now)?
+  // The preceding turn cleared running. While suspended, start_runner has not set it again.
+  if has_suspended_turn(owner, key) {
+    match e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)]) {
+      Err(err) => {
+        let _ = take_suspended_turn(owner, key)
+        owner.borrow.release_slot(key)
+        return Err(err)
+      }
+      Ok(_) => ()
     }
   }
+  Ok(())
 }

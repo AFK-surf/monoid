@@ -1,0 +1,479 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// Mobile (iOS platform=1 & Android platform=2, 390x844) plain chat notifications open in a bottom-sheet chat drawer
+// over the current page without modifying app.nav or workspace_in_view, preserving the prior page and draft; tapping
+// the top-right full-screen button pushes the chat onto app.nav over the prior page; service/history notices push over
+// the stack without clearing it.
+
+fn mns_tester(src : sfbase::Source, platform : Int) -> ui::Tester {
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/mobile_notice_stack_wbtest_test.pion@stillfail")
+  t.check_looks(false)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+fn mns_ws_id(src : sfbase::Source) -> String {
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) => w.id
+    Option::None => ""
+  }
+}
+
+fn mns_tap_notice(t : ui::Tester, tag : String, body : String, opens : String) -> Unit {
+  ui::notice_show(channel="消息", tag=tag, title="通知", body=body, opens=opens)
+  if !t.tap_notice(body) {
+    panic("expected tap_notice to trigger for " + opens)
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+}
+
+fn mns_drawer_chat() -> Option[sfbase::ChatRef] {
+  match notice_drawer_open.v {
+    Some((_, shown)) => signals::untracked(fn() { shown.get() })
+    Option::None => Option::None
+  }
+}
+
+fn mns_assert_composer_opaque(t : ui::Tester, tag : String) -> Unit {
+  let found = collections::arr_filter(t.words(), fn(w) { w.0.contains("发消息") && w.5 >= 0.99 })
+  if found.is_empty() {
+    panic(tag + ": expected drawer composer hint visible with alpha == 1.0")
+  }
+}
+
+///|
+test "mobile: same-workspace Chat A with draft -> item notice opens bottom sheet drawer -> Back restores Chat A and draft" {
+  for platform in [1, 2] {
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = mns_tester(src, platform)
+    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    sfbase::open_chat(chat_a)
+    t.run_for(ui::move_most_ms)
+    let page_src = sfbase::page_source_for_chat(src, chat_a)
+    let draft_key = "ws1/st1:s-c1"
+    sfbase::writing_set_text(page_src, draft_key, "发版前还要核对两项")
+    t.draw()
+    let depth_before = sfbase::app.nav.depth()
+
+    mns_tap_notice(t, "mns-same-ws", "同工作区通知", "/o/ws1/st1/s-c2\n2")
+
+    if sfbase::app.nav.depth() != depth_before {
+      panic("platform \{platform}: expected nav depth unchanged (\{depth_before}), got \{sfbase::app.nav.depth()}")
+    }
+    match mns_drawer_chat() {
+      Some(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+      _ => panic("platform \{platform}: expected notice drawer open on ws1/st1 s-c2")
+    }
+    if mns_ws_id(src) != "ws1" {
+      panic("platform \{platform}: expected workspace_in_view ws1, got " + mns_ws_id(src))
+    }
+    if t.find("好的，我来处理。") is Option::None {
+      panic("platform \{platform}: expected drawer chat content rendered")
+    }
+    mns_assert_composer_opaque(t, "platform \{platform} same-ws")
+
+    t.back()
+    t.run_for(ui::move_most_ms)
+
+    if notice_drawer_open.v is Some(_) {
+      panic("platform \{platform}: expected notice drawer closed after back")
+    }
+    if sfbase::app.nav.depth() != depth_before {
+      panic("platform \{platform}: expected depth \{depth_before} after back, got \{sfbase::app.nav.depth()}")
+    }
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws1/st1" && r.session == "s-c1" => ()
+      _ => panic("platform \{platform}: expected Chat A (s-c1) still on top after drawer close")
+    }
+    let restored = sfbase::writing(sfbase::page_source_for_chat(src, chat_a), draft_key).text.get()
+    if restored != "发版前还要核对两项" {
+      panic("platform \{platform}: expected Chat A draft preserved, got " + restored)
+    }
+  }
+}
+
+///|
+test "mobile: cross-workspace Chat A with draft -> ws2 item notice opens drawer, keeps ws1 in view, scrim tap closes drawer and preserves draft" {
+  for platform in [1, 2] {
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = mns_tester(src, platform)
+    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    sfbase::open_chat(chat_a)
+    t.run_for(ui::move_most_ms)
+    let draft_key = "ws1/st1:s-c1"
+    sfbase::writing_set_text(sfbase::page_source_for_chat(src, chat_a), draft_key, "星火工作区未发草稿")
+    t.draw()
+    let depth_before = sfbase::app.nav.depth()
+
+    mns_tap_notice(t, "mns-xws", "跨工作区通知", "/o/ws2/st9/s-c2\n2")
+
+    if mns_ws_id(src) != "ws1" {
+      panic("platform \{platform}: expected workspace_in_view to stay ws1, got " + mns_ws_id(src))
+    }
+    if sfbase::app.nav.depth() != depth_before {
+      panic("platform \{platform}: expected nav depth unchanged (\{depth_before}), got \{sfbase::app.nav.depth()}")
+    }
+    match mns_drawer_chat() {
+      Some(r) if r.station == "ws2/st9" && r.session == "s-c2" => ()
+      _ => panic("platform \{platform}: expected drawer open on ws2/st9 s-c2")
+    }
+    if t.find("好的，我来处理。") is Option::None {
+      panic("platform \{platform}: expected ws2 chat real content rendered in drawer")
+    }
+    mns_assert_composer_opaque(t, "platform \{platform} xws")
+
+    // Dismiss via scrim tap near top of screen (above the 90%-tall bottom sheet)
+    t.tap(195.0, 20.0)
+    t.run_for(ui::move_most_ms)
+
+    if notice_drawer_open.v is Some(_) {
+      panic("platform \{platform}: expected drawer closed after scrim tap")
+    }
+    if mns_ws_id(src) != "ws1" {
+      panic("platform \{platform}: expected workspace_in_view ws1 after dismiss")
+    }
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws1/st1" && r.session == "s-c1" => ()
+      _ => panic("platform \{platform}: expected ws1 Chat A preserved after dismiss")
+    }
+    let restored = sfbase::writing(sfbase::page_source_for_chat(src, chat_a), draft_key).text.get()
+    if restored != "星火工作区未发草稿" {
+      panic("platform \{platform}: expected ws1 Chat A draft preserved, got " + restored)
+    }
+  }
+}
+
+///|
+test "mobile: NewChat with draft -> item and chat notices open drawer -> Back restores NewChat and draft" {
+  for platform in [1, 2] {
+    for opens in ["/o/ws2/st9/s-c2\n2", "/w/ws2/s/st9/chats/s-c2", "/o/ws1/st1/s-c2\n2", "/w/ws1/s/st1/chats/s-c2"] {
+      new_run()
+      let src = sffixture::fixture("home")
+      let t = mns_tester(src, platform)
+      sfbase::open_page(.NewChat)
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.top() != .NewChat {
+        panic("platform \{platform}: setup expected NewChat on top")
+      }
+      sfbase::writing_set_text(src, "new:ws1", "半截新建对话草稿")
+      t.draw()
+      let depth_before = sfbase::app.nav.depth()
+
+      mns_tap_notice(t, "mns-newchat", "新建页通知", opens)
+
+      if sfbase::app.nav.depth() != depth_before {
+        panic("platform \{platform} \{opens}: expected nav depth unchanged (\{depth_before}), got \{sfbase::app.nav.depth()}")
+      }
+      if !(notice_drawer_open.v is Some(_)) {
+        panic("platform \{platform} \{opens}: expected notice drawer open over NewChat")
+      }
+      if mns_ws_id(src) != "ws1" {
+        panic("platform \{platform} \{opens}: expected workspace_in_view ws1")
+      }
+      mns_assert_composer_opaque(t, "platform \{platform} \{opens}")
+
+      t.back()
+      t.run_for(ui::move_most_ms)
+
+      if notice_drawer_open.v is Some(_) {
+        panic("platform \{platform} \{opens}: expected drawer closed after back")
+      }
+      if sfbase::app.nav.top() != .NewChat {
+        panic("platform \{platform} \{opens}: expected NewChat restored after back")
+      }
+      let restored = sfbase::writing(src, "new:ws1").text.get()
+      if restored != "半截新建对话草稿" {
+        panic("platform \{platform} \{opens}: expected NewChat draft preserved, got " + restored)
+      }
+    }
+  }
+}
+
+///|
+test "mobile: drawer full-screen button closes drawer, pushes chat onto nav stack, and Back returns to prior page and draft" {
+  for platform in [1, 2] {
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = mns_tester(src, platform)
+    sfbase::open_page(.NewChat)
+    t.run_for(ui::move_most_ms)
+    sfbase::writing_set_text(src, "new:ws1", "全屏展开后仍要保留的草稿")
+    t.draw()
+    let depth_before = sfbase::app.nav.depth()
+
+    mns_tap_notice(t, "mns-full", "跨工作区通知", "/o/ws2/st9/s-c2\n2")
+
+    if !(notice_drawer_open.v is Some(_)) || sfbase::app.nav.depth() != depth_before {
+      panic("platform \{platform}: expected drawer open with nav depth unchanged")
+    }
+    let full_label = sf::t("web-main.board.full")
+    t.click(.Button, label=full_label)
+    t.run_for(ui::move_most_ms)
+
+    if notice_drawer_open.v is Some(_) {
+      panic("platform \{platform}: expected drawer closed after tapping full-screen button")
+    }
+    if sfbase::app.nav.depth() != depth_before + 1 {
+      panic("platform \{platform}: expected nav depth \{depth_before + 1} after full-screen, got \{sfbase::app.nav.depth()}")
+    }
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws2/st9" && r.session == "s-c2" => ()
+      _ => panic("platform \{platform}: expected ws2/st9 s-c2 pushed full-screen on nav")
+    }
+
+    t.back()
+    t.run_for(ui::move_most_ms)
+
+    if sfbase::app.nav.top() != .NewChat {
+      panic("platform \{platform}: expected NewChat restored after full-screen back")
+    }
+    let restored = sfbase::writing(src, "new:ws1").text.get()
+    if restored != "全屏展开后仍要保留的草稿" {
+      panic("platform \{platform}: expected NewChat draft preserved after full-screen back, got " + restored)
+    }
+  }
+}
+
+///|
+test "mobile: non-chat pages (Settings and Files) -> notice opens drawer -> Back restores original page" {
+  for platform in [1, 2] {
+    for case_kind in ["settings", "place"] {
+      new_run()
+      let src = sffixture::fixture("home")
+      let t = mns_tester(src, platform)
+      if case_kind == "settings" {
+        sfbase::open_page(.Settings)
+      } else {
+        sfbase::go_place("files") |> ignore
+      }
+      t.run_for(ui::move_most_ms)
+      let depth_before = sfbase::app.nav.depth()
+
+      mns_tap_notice(t, "mns-nonchat", "非对话页通知", "/o/ws2/st9/s-c2\n2")
+
+      if sfbase::app.nav.depth() != depth_before {
+        panic("platform \{platform} \{case_kind}: expected depth unchanged (\{depth_before}), got \{sfbase::app.nav.depth()}")
+      }
+      match mns_drawer_chat() {
+        Some(r) if r.station == "ws2/st9" && r.session == "s-c2" => ()
+        _ => panic("platform \{platform} \{case_kind}: expected drawer open on ws2/st9 s-c2")
+      }
+
+      t.back()
+      t.run_for(ui::move_most_ms)
+
+      if notice_drawer_open.v is Some(_) {
+        panic("platform \{platform} \{case_kind}: expected drawer closed after back")
+      }
+      if case_kind == "settings" {
+        if sfbase::app.nav.top() != .Settings {
+          panic("platform \{platform}: expected Settings restored after back")
+        }
+      } else {
+        if sfbase::app.nav.top() != .Files {
+          panic("platform \{platform}: expected Files restored after back")
+        }
+      }
+    }
+  }
+}
+
+///|
+test "mobile: same chat already on top does not open drawer; open drawer updates in-place for same or different notice without stacking" {
+  for platform in [1, 2] {
+    // Part A: same chat already on top -> no drawer, closes overlays, logs notice opens
+    for opens in ["/o/ws1/st1/s-c2?message=2\n2", "/w/ws1/s/st1/chats/s-c2?message=2"] {
+      new_run()
+      let src = sffixture::fixture("home")
+      let t = mns_tester(src, platform)
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+      t.run_for(ui::move_most_ms)
+      let depth_before = sfbase::app.nav.depth()
+      sfbase::app.menu = true
+      t.draw()
+
+      let logs : Array[String] = []
+      let prev_host = hostapi::host()
+      hostapi::set_host(hostapi::Host::{ ..prev_host, log: fn(msg) {
+        logs.push(msg)
+        (prev_host.log)(msg)
+      } })
+      mns_tap_notice(t, "mns-same-top", "同对话跳转", opens)
+      hostapi::set_host(prev_host)
+
+      if notice_drawer_open.v is Some(_) {
+        panic("platform \{platform} \{opens}: expected NO drawer when same chat already on top")
+      }
+      if sfbase::app.nav.depth() != depth_before {
+        panic("platform \{platform} \{opens}: expected depth unchanged (\{depth_before}), got \{sfbase::app.nav.depth()}")
+      }
+      if sfbase::app.menu {
+        panic("platform \{platform} \{opens}: expected overlay menu closed")
+      }
+      let logged = collections::arr_iter(logs).any(fn(s) { s.contains("notice opens ws1/st1|s-c2 at 2") })
+      if !logged {
+        panic("platform \{platform} \{opens}: expected 'notice opens ws1/st1|s-c2 at 2' log")
+      }
+    }
+
+    // Part B: drawer already open -> same notice keeps serial, different notice switches in-place with same serial
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = mns_tester(src, platform)
+    sfbase::open_page(.NewChat)
+    t.run_for(ui::move_most_ms)
+
+    mns_tap_notice(t, "mns-open-1", "通知一", "/o/ws1/st1/s-c2\n2")
+    let serial_1 = notice_drawer_serial.v
+    match mns_drawer_chat() {
+      Some(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+      _ => panic("platform \{platform}: expected drawer on s-c2")
+    }
+
+    // Same chat notice -> keeps same serial
+    mns_tap_notice(t, "mns-open-1b", "通知一同对话", "/o/ws1/st1/s-c2?message=2\n2")
+    if notice_drawer_serial.v != serial_1 {
+      panic("platform \{platform}: expected same drawer serial on same-chat notice")
+    }
+
+    // Different chat notice -> switches in-place, keeps same serial (no double drawer)
+    mns_tap_notice(t, "mns-open-2", "通知二", "/o/ws1/st1/s-c1\n1")
+    if notice_drawer_serial.v != serial_1 {
+      panic("platform \{platform}: expected same drawer serial on in-place switch, no double sheet")
+    }
+    match mns_drawer_chat() {
+      Some(r) if r.station == "ws1/st1" && r.session == "s-c1" => ()
+      _ => panic("platform \{platform}: expected drawer switched in-place to s-c1")
+    }
+
+    // Single back closes the single drawer back to NewChat
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if notice_drawer_open.v is Some(_) || sfbase::app.nav.top() != .NewChat {
+      panic("platform \{platform}: expected single back to close drawer and reveal NewChat")
+    }
+  }
+}
+
+///|
+test "mobile: notices with service and history push over existing page without clearing stack and unwind step by step" {
+  for platform in [1, 2] {
+    // 1) service notice over Chat A
+    new_run()
+    let src1 = sffixture::fixture("home")
+    let t1 = mns_tester(src1, platform)
+    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    sfbase::open_chat(chat_a)
+    t1.run_for(ui::move_most_ms)
+    let d1 = sfbase::app.nav.depth()
+
+    mns_tap_notice(t1, "mns-svc", "服务通知", "/o/ws1/st1/s-c2?service=j-web")
+
+    if notice_drawer_open.v is Some(_) {
+      panic("platform \{platform} service: expected stack push, not drawer")
+    }
+    if sfbase::app.nav.depth() != d1 + 2 {
+      panic("platform \{platform} service: expected depth \{d1 + 2}, got \{sfbase::app.nav.depth()}")
+    }
+    if !(sfbase::app.nav.top() == .Service("ws1/st1", "j-web")) {
+      panic("platform \{platform} service: expected Service on top")
+    }
+    t1.back()
+    t1.run_for(ui::move_most_ms)
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+      _ => panic("platform \{platform} service: expected Chat s-c2 after first back")
+    }
+    t1.back()
+    t1.run_for(ui::move_most_ms)
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws1/st1" && r.session == "s-c1" => ()
+      _ => panic("platform \{platform} service: expected Chat A restored after second back")
+    }
+
+    // 2) history notice over NewChat
+    new_run()
+    let src2 = sffixture::fixture("home")
+    let t2 = mns_tester(src2, platform)
+    sfbase::open_page(.NewChat)
+    t2.run_for(ui::move_most_ms)
+    let d2 = sfbase::app.nav.depth()
+
+    mns_tap_notice(t2, "mns-hist", "历史通知", "/w/ws1/s/st1/chats/s-c2?history=s-c2")
+
+    if notice_drawer_open.v is Some(_) {
+      panic("platform \{platform} history: expected stack push, not drawer")
+    }
+    if sfbase::app.nav.depth() != d2 + 2 {
+      panic("platform \{platform} history: expected depth \{d2 + 2}, got \{sfbase::app.nav.depth()}")
+    }
+    if !(sfbase::app.nav.top() is .History(_, _, _)) {
+      panic("platform \{platform} history: expected History on top")
+    }
+    t2.back()
+    t2.run_for(ui::move_most_ms)
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+      _ => panic("platform \{platform} history: expected Chat s-c2 after first back")
+    }
+    t2.back()
+    t2.run_for(ui::move_most_ms)
+    if sfbase::app.nav.top() != .NewChat {
+      panic("platform \{platform} history: expected NewChat restored after second back")
+    }
+  }
+}
+
+///|
+test "mobile: cold start on Home with no workspace_in_view yet still selects target workspace" {
+  for platform in [1, 2] {
+    new_run()
+    let base = sffixture::fixture("home")
+    let ws_ready = signals::signal(false)
+    let picked : Array[String] = []
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "workspaces" && !ws_ready.get() {
+        return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+      (base.topic_read)(name, params)
+    }, call: fn(name, params, done) {
+      if name == "prefs.set" {
+        let ws = settings::text(Some(params), "workspace")
+        if ws != "" {
+          picked.push(ws)
+        }
+      }
+      (base.call)(name, params, done)
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/mobile_notice_stack_wbtest_test.pion@stillfail")
+    t.check_looks(false)
+    if sfbase::app.nav.depth() != 1 || sfbase::app.nav.top() != .Home {
+      panic("platform \{platform}: cold start setup expected [Home]")
+    }
+    if signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(_) {
+      panic("platform \{platform}: cold start setup expected workspace_in_view None")
+    }
+    sfbase::open_item(src, "ws2", "ws2/st9", "s-c2", Option::None, Some(2.0), notice=true)
+    ws_ready.set(true)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !collections::arr_iter(picked).any(fn(w) { w == "ws2" }) {
+      panic("platform \{platform}: cold start expected pick_workspace(ws2)")
+    }
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws2/st9" && r.session == "s-c2" => ()
+      _ => panic("platform \{platform}: cold start expected ws2/st9 s-c2 on top")
+    }
+  }
+}

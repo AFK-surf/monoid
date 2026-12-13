@@ -114,24 +114,24 @@ class CheckoutsTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
-    """pion-ui.yml's three Windows jobs restore one exact v3 key and make cold checkouts the one way."""
+    """pion-ui.yml's two Windows jobs restore one exact v3 key and make cold checkouts the one way."""
 
     wf = (ROOT / ".github/workflows/pion-ui.yml").read_text(encoding="utf-8")
     action = (ROOT / ".github/actions/pion-ui/action.yml").read_text(encoding="utf-8")
 
-    def test_three_jobs_one_way(self) -> None:
+    def test_two_jobs_one_way(self) -> None:
         calls = re.findall(r"bash pion/app/scripts/pion_git_checkouts\.sh[^\n]*\\\n[^\n]*\n", self.wf)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 2)
         self.assertEqual(len(set(calls)), 1)
         self.assertIn("--repo https://github.com/AFK-surf/invar.git --webview2 pion/app/pion.lock", calls[0])
         fetches = re.findall(r'"\$PREFIX/bin/pionc\.exe" fetch --locked pion/(app|ui) > /dev/null', self.wf)
-        self.assertEqual(fetches, ["app", "ui"] * 3)
+        self.assertEqual(fetches, ["app", "ui"] * 2)
         for gone in ("need_full", "sparse-checkout init", "sparse-checkout set"):
             self.assertFalse(gone in self.wf, gone)
 
     def test_v3_exact_alone(self) -> None:
         keys = re.findall(r"pion-ui-git-win-v\d+-[^\n]*", self.wf + self.action)
-        self.assertEqual(len(keys), 5)
+        self.assertEqual(len(keys), 4)
         self.assertTrue(all(k == "pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
                             for k in keys), keys)
         for m in re.finditer(r"key: pion-ui-git-win-v3-[^\n]*\n(\s+restore-keys: \|\n(?:\s+[^\n]+\n)*)?", self.action):

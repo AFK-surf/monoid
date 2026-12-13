@@ -344,7 +344,7 @@ test "B1b resources: followed while shown and a page is in view, its stream's us
   ch_must(streams.opened.length() == 2, "done stays done while shown")
 }
 
-test "B1b resources: a refusal said and not asked again; an ended stream opened again after RESOURCES_EVERY_MS; a silent one let go of" {
+test "B1b resources: a refusal said and not asked again; an ended stream opened again after RESOURCES_EVERY_MS; a silent one let go of and opened again after it too" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let streams = BtStreams::{ opened: [] }
@@ -362,10 +362,30 @@ test "B1b resources: a refusal said and not asked again; an ended stream opened 
   rt.advance(1)
   let _ = rt.run_ready()
   ch_must(streams.opened.length() == 2, "opened again")
-  // silent: let go of and opened again
-  rt.advance(20000)
+  // silent: let go of `RESOURCES_SILENT_MS` after it last said anything (a ping counts), and opened again
+  // `RESOURCES_EVERY_MS` after that, not sooner as the pages shown or the links move (`resourcesWatch`)
+  rt.advance(15000)
   let _ = rt.run_ready()
-  ch_must(streams.opened.length() >= 3, "silent: opened anew " + streams.opened.length().to_string())
+  (streams.opened[1].1)(": ping\n\n".to_bytes())
+  rt.advance(19999)
+  let _ = rt.run_ready()
+  match core.station_resources.watches.get(ch_st("st1")) {
+    Some(w) => ch_must(w.fiber.is_some(), "heard within its silence: still followed")
+    None => ch_must(false, "followed")
+  }
+  rt.advance(1)
+  let _ = rt.run_ready()
+  match core.station_resources.watches.get(ch_st("st1")) {
+    Some(w) => ch_must(w.fiber.is_none() && w.waiting, "silent: let go of, waiting")
+    None => ch_must(false, "still wanted")
+  }
+  core.resources_tune()
+  rt.advance(4999)
+  let _ = rt.run_ready()
+  ch_must(streams.opened.length() == 2, "silent: not opened again before its wait " + streams.opened.length().to_string())
+  rt.advance(1)
+  let _ = rt.run_ready()
+  ch_must(streams.opened.length() == 3, "silent: opened anew " + streams.opened.length().to_string())
   // a 404: said as from before, not asked again
   let last = streams.opened.length() - 1
   (streams.opened[last].2)(effect::Exit::Failed(effect::EffectError::Custom("events stream status 404")))

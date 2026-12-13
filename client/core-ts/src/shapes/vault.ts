@@ -173,6 +173,7 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["multipleCandidates", "bool"],
   ], { doc: "Pending first-time TOFU personal lock candidate awaiting explicit user confirmation on this device." }),
   VaultsView: struct([
+    ["ownDeviceCount", opt("u32"), { doc: "Trusted apps on this account, only when this device is one." }],
     ["available", "bool", { doc: "An app keeping keys in the system's secure storage (a web page is not)." }],
     ["locked", "bool", { doc: "The workspace's lock is on and checks out: the vault needs it." }],
     ["canSign", "bool", { doc: "This device signs in the lock." }],

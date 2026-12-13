@@ -24,6 +24,7 @@ export type SessionsThreadsHooks = {
   readRows(station: string, thread: number, n: number): void;
   tellLog(table: string, station: string, id: string, put?: number[] | null): void;
   forgetEntries(station: string, thread: number): void;
+  forgetRevisions(station: string, thread: number): void;
 };
 
 /// The most entries a thread may hold, numbered from 0 up, for `entriesFillBatch` to count them (Pion
@@ -355,7 +356,12 @@ export class SessionsThreadsStore {
   /// Only the last turn matters; earlier turns and the rest of each detail stay in the database.
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] {
     if (keys?.length === 0) return [];
+    // With keys, `+listed` keeps the planner off `session_listed` (walking every listed session of the station in
+    // `ord`, chosen to save a sort) and on the primary key's seek for each key; `rowid` orders ties in `ord` as that
+    // index does, so the keys come in the whole list's order.
     const only = keys === undefined ? "" : ` AND s.key IN (${keys.map(() => "?").join(", ")})`;
+    const listed = keys === undefined ? "s.listed = 1" : "+s.listed = 1";
+    const order = keys === undefined ? "s.ord" : "s.ord, s.rowid";
     const join = this.#detailTable ? " LEFT JOIN session_detail d ON d.station = s.station AND d.key = s.key" : "";
     const detailExpr = this.#detailTable ? "coalesce(s.detail, d.detail)" : "s.detail";
     return this.#env.sql.all(
@@ -363,7 +369,7 @@ export class SessionsThreadsStore {
          CASE WHEN json_type(${detailExpr}, '$.turns') = 'array' THEN json_array_length(${detailExpr}, '$.turns') ELSE 0 END,
          CASE WHEN json_type(${detailExpr}, '$.turns') = 'array' AND json_array_length(${detailExpr}, '$.turns') > 0
               THEN json_quote(json_extract(${detailExpr}, '$.turns[#-1]')) END
-       FROM session s${join} WHERE s.station = ? AND s.listed = 1${only} ORDER BY s.ord`,
+       FROM session s${join} WHERE s.station = ? AND ${listed}${only} ORDER BY ${order}`,
       [station, ...(keys ?? [])],
     ).map((r) => {
       const summary = parse(r[1]);
@@ -415,9 +421,26 @@ export class SessionsThreadsStore {
     return row;
   }
 
+  /// The newest listed thread containing this session when its chat row is not held yet.
+  /// Drive the join from the session's own index entries, even on a station with a long history.
+  listedThreadForSession(station: string, session: string): number | null {
+    const rows = this.#env.sql.all(
+      "SELECT t.id, t.sort_at, t.created_at FROM thread_member AS m CROSS JOIN thread AS t " +
+      "WHERE m.station = ? AND m.session = ? AND t.station = m.station AND t.id = m.thread AND t.listed = 1",
+      [station, session],
+    );
+    let best = rows[0];
+    for (const row of rows) {
+      if (!best || Number(row[1]) > Number(best[1]) || (row[1] === best[1] &&
+        (Number(row[2]) > Number(best[2]) || (row[2] === best[2] && Number(row[0]) > Number(best[0]))))) best = row;
+    }
+    return best ? (best[0] as number) : null;
+  }
+
   /// The station's chat bound to an agent: the still.fail thread it started.
   threadOf(station: string, session: string): number | null {
-    const r = this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ? AND surface IN (${OWN_IN}) ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT 1`, [station, session])[0];
+    // Filter +listed after seeking the first member. Otherwise SQLite can walk thread_listed in order to the very end.
+    const r = this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND +listed = 1 AND first_member = ? AND surface IN (${OWN_IN}) ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT 1`, [station, session])[0];
     return r ? (r[0] as number) : null;
   }
 
@@ -457,6 +480,11 @@ export class SessionsThreadsStore {
       return this.#rankedThreads(`SELECT t.id, t.sort_at, t.created_at FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (${FIRST_FOUND_IDS})`, station, first);
     }
     return this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND ${older ? "NOT " : ""}${FIRST} ORDER BY sort_at DESC, created_at DESC, id DESC`, [station, station, first]).map((r) => r[0] as number);
+  }
+
+  threadsBehindBatch(station: string, ids: readonly number[]): number[] {
+    if (!ids.length) return [];
+    return this.#env.sql.all("SELECT t.id FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value WHERE t.listed = 1 AND t.last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = t.station AND entry.thread = t.id), 0)", [JSON.stringify(ids), station]).map(row => Number(row[0]));
   }
 
   /// Of those, the ones whose summary goes further than the entries held of them (none held, or fewer at the end): what
@@ -545,13 +573,24 @@ export class SessionsThreadsStore {
   /// Writes a thread's row (`listed` null: as it was), its membership and what shows it.
   #putThreadRow(station: string, view: J, listed: number | null, preloaded?: SqlRow | null): void {
     const id = u64(view.id)!;
-    const c = this.#threadCols(view);
+    let c = this.#threadCols(view);
     const r = preloaded !== undefined
       ? (preloaded ?? undefined)
       : this.#env.sql.all("SELECT listed, json, last, read, unread FROM thread WHERE station = ? AND id = ?", [station, id])[0];
     const isListed = listed ?? ((r?.[0] as number | undefined) ?? 0);
     if (r && r[0] === isListed && r[1] === c.json && r[2] === c.last && r[3] === c.read && r[4] === c.unread) return;
     const before = r ? (this.#env.cache.get(K("thread", station, id)) ?? parse(r[1])) : undefined;
+    // A session detail, list or summary asked before an attachment correction can arrive after it.
+    // Keep the newer metadata even when the thread has not grown.
+    if (before && ((before.entryRevision ?? 0) > (view.entryRevision ?? 0) || (before.letterRevision ?? 0) > (view.letterRevision ?? 0))) {
+      view = { ...view };
+      if (before.entryRevision > (view.entryRevision ?? 0)) {
+        view.entryRevision = before.entryRevision;
+        if (view.last <= Number(r?.[2])) view.lastMessage = before.lastMessage;
+      }
+      if (before.letterRevision > (view.letterRevision ?? 0)) view.letterRevision = before.letterRevision;
+      c = this.#threadCols(view);
+    }
     this.#env.run(
       "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       [station, id, isListed, c.last, c.read, c.unread, c.sortAt, c.createdAt, c.surface, c.first, c.json],
@@ -580,6 +619,7 @@ export class SessionsThreadsStore {
   }
 
   #deleteThread(station: string, id: number): void {
+    this.#hooks.forgetRevisions(station, id);
     const before = this.thread(station, id);
     const r = this.#env.sql.all("SELECT listed FROM thread WHERE station = ? AND id = ?", [station, id])[0];
     if (!r) return;

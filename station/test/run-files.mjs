@@ -4,6 +4,9 @@ import { spec } from "node:test/reporters";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { testPreload } from "../../scripts/share-stripped-tests.mjs";
+
+const preload = testPreload("station");
 
 for (const key of ["SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"]) delete process.env[key];
 if (!process.env.STILLFAIL_TEST_TMP) {
@@ -16,7 +19,7 @@ if (!process.env.STILLFAIL_TEST_TMP) {
 const concurrency = process.env.STILLFAIL_NODE_TEST_JOBS
   ? Number(process.env.STILLFAIL_NODE_TEST_JOBS)
   : true;
-const stream = run({ files: process.argv.slice(2), concurrency, timeout: 600000, execArgv: ["--import", "./test/setup-env.mjs"] });
+const stream = run({ files: process.argv.slice(2), concurrency, timeout: 600000, execArgv: [...preload, "--import", "./test/setup-env.mjs"] });
 // Each file's seconds (its top-level tests' durations summed), as client/core-ts/test/run-files.mjs counts them: in CI
 // (scripts/check.sh keeps a passed step's `[timing]` lines) the slice's long files, and those scripts/station-slice.sh
 // deals at a weight off by more than twice what they took (or at its default 2 for one of 5 s or more), so the table

@@ -23,6 +23,7 @@ const MD_EVICT_PAGE = 128;
 const MD_MANY = 200;
 
 export type KeptCacheLogs = {
+  entryPreviews: boolean;
   clearLogCache(): void;
   forgetEntries(station: string, thread: number): void;
   tellLog(table: string, station: string, id: string, put?: number[] | null): void;
@@ -60,6 +61,7 @@ export class KeptCacheStore {
     try {
       ensureLogBytes(this.#env.sql, snapshot);
       this.#logBytes = true;
+      this.#logs.entryPreviews = true;
     } catch {
       // No room to make it: what each chat keeps is counted of its rows this time.
     }
@@ -137,6 +139,16 @@ export class KeptCacheStore {
     else names.delete(`${String(name)}\u0001${String(kind)}`);
   }
 
+  dropKeptFile(station: string, session: string, name: string, kind: string): void {
+    if (this.#env.readOnly || !this.#filesKept) return;
+    this.#env.write(() => this.#dropFile(station, session, name, kind));
+  }
+
+  #dropFile(station: SqlValue, session: SqlValue, name: SqlValue, kind: SqlValue): void {
+    this.#env.sql.run("DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?", [station, session, name, kind]);
+    this.#keptFileTold(station, session, name, kind, false);
+  }
+
   /// Keeps what a chat shows small as its station sent it; past FILES_KEPT, the least lately shown go.
   keepFile(station: string, session: string, name: string, kind: string, type: string, bytes: string, at: number): void {
     if (this.#env.readOnly || bytes.length > FILE_KEPT_MOST) return;
@@ -151,8 +163,7 @@ export class KeptCacheStore {
       if (total <= FILES_KEPT) return;
       for (const r of this.#env.sql.all("SELECT station, session, name, kind, size FROM file_kept ORDER BY used")) {
         if (total <= FILES_KEPT * FILES_KEPT_TO) break;
-        this.#env.sql.run("DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?", [r[0], r[1], r[2], r[3]]);
-        this.#keptFileTold(r[0], r[1], r[2], r[3], false);
+        this.#dropFile(r[0], r[1], r[2], r[3]);
         total -= Number(r[4] ?? 0);
       }
     });
@@ -309,7 +320,7 @@ export class KeptCacheStore {
         if (this.#mdSize <= target) {
           this.#mdEvicting = false;
         } else {
-          const rows = this.#env.sql.all("SELECT station, key, size FROM md_kept WHERE used >= -9007199254740991 ORDER BY used LIMIT ?", [MD_EVICT_PAGE]);
+          const rows = this.#env.sql.all("SELECT station, key, size FROM md_kept WHERE used >= -9007199254740991 ORDER BY used, station, key LIMIT ?", [MD_EVICT_PAGE]);
           const byStation = new Map<string, string[]>();
           let evicted = 0;
           for (const r of rows) {
@@ -374,6 +385,10 @@ export class KeptCacheStore {
     recountLogs(this.#env.sql);
     this.#logsCounted.clear();
     this.#transcripts = undefined;
+  }
+
+  forgetMdCount(): void {
+    this.#logsCounted.delete(MD_COUNTED);
   }
 
   /// One step of counting the logs not counted yet (schema.ts ensureLogBytes: each station's of a table, once), in a
@@ -585,7 +600,7 @@ export class CacheUsageRead {
         ? sql.all("SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id LIMIT ?", [CACHE_ROWS_STEP])
         : sql.all("SELECT tbl, station, id, bytes FROM log_bytes WHERE (tbl, station, id) > (?, ?, ?) ORDER BY tbl, station, id LIMIT ?", [...at, CACHE_ROWS_STEP]);
       for (const r of rows) {
-        if (r[0] === "entry") this.#of(r[1] as string, Number(r[2])).bytes += Number(r[3] ?? 0);
+        if (r[0] === "entry" || r[0] === "entry_preview") this.#of(r[1] as string, Number(r[2])).bytes += Number(r[3] ?? 0);
         else if (r[0] === "transcript") this.#transcripts.push([r[1] as string, String(r[2]), Number(r[3] ?? 0)]);
         else if (r[0] === MD_COUNTED) this.#trees.push([r[1] as string, String(r[2]), Number(r[3] ?? 0)]);
       }

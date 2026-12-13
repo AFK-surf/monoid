@@ -145,6 +145,8 @@ fn PlaceCheckJob::run(self : PlaceCheckJob, w : World, stop : host_runtime::Canc
 enum Job {
   PlaceCheck(PlaceCheckJob)
   DiskLow(DiskLowJob)
+  WorkspaceWalk(host_upkeep::WorkspaceWalk)
+  RemoteTree(RemoteTreeJob)
   PostFiles(PostFilesJob)
   PeerRead(PeerRead)
   PeerConnectCall(PeerConnectCall)
@@ -235,6 +237,7 @@ enum Job {
   FeishuQuotedFetch(FeishuQuotedFetchJob)
   LocalFeishuWorking(LocalFeishuWorkingJob)
   LocalSlackLive(LocalSlackLiveJob)
+  TelegramShow(TelegramShowJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
   EmptyWorkspace(EmptyWorkspaceJob)
@@ -242,11 +245,14 @@ enum Job {
   AdminJobStat(AdminJobStatJob)
   AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
-  PrepareCardPosts(CardPostsPrepJob)
+  PrepareMessage(MessagePrepJob)
   CarrySubagents(CarrySubagentsJob)
   // A Claude login renewed before a turn starts on it (claude_handed.pion).
   ClaudeHanded(ClaudeHandedJob)
+  ShareUploads(SharedUploadJob)
   DeleteSessionFiles(DeleteSessionFilesJob)
+  DeleteCascadeFiles(DeleteCascadeFilesJob)
+  CascadeSharedUploads(CascadeSharedJob)
   StateWriteRetry(StateWriteRetryJob)
   // A rig's `#remote` jobs' ends, read on a connection of its own (a full station's go on the members' read lane).
   RemoteJobsEnds(RemoteJobsEndsJob)
@@ -276,14 +282,12 @@ fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelTo
     let (k,v) = if eq >= 0 { (kv.slice(0,eq),kv.slice(eq+1,kv.length())) } else { (kv,"") }
     params.set(http_decode(k),http_decode(v))
   }
-  // (a folder followed as events, or asked again and again by a device from before: drive.ts `GET /drive/watch`)
   if self.action == "watch" {
-    let watches = match self.watches { Some(x) => x; None => { self.ask.answer(503,"application/json","{\"error\":\"the folder cannot be watched now\"}"); return } }
-    match host_connects::resolve_drive_watch_dir(w,self.data,viewer,params.get("root").unwrap_or(""),params.get("path").unwrap_or(""),drive_state=Some(self.drive)) {
+    match host_connects::resolve_drive_watch_dir(w,self.data,viewer,params.get("root").unwrap_or(""),params.get("path").unwrap_or(""),wants_sse(self.ask.headers),drive_state=Some(self.drive),stop=stop) {
       Err(r) => self.ask.answer(r.status,"application/json",r.body)
-      Ok(dir) => {
-        let accept = match base_codec::json_parse(self.ask.headers) { Ok(h) => match base_codec::json_get(h,"accept") { Some(Str(a)) => a; _ => "" }; Err(_) => "" }
-        if accept.contains("text/event-stream") { watches.follow(self.ask,dir) } else { watches.poll(self.ask,dir,params.get("id").unwrap_or("")) }
+      Ok(dir) => match self.watches {
+        Some(watches) => watches.follow(self.ask,dir)
+        None => self.ask.answer(503,"application/json","{\"error\":\"the folder cannot be watched now\"}")
       }
     }
     return
@@ -329,7 +333,7 @@ fn MemberMove::run(self : MemberMove) -> Unit {
     ("POST","/connects/drain") => self.moves.drain_later(ws,self.ask.body,done)
     // (nothing is retiring here, retire.ts `cancel` and `again`: called off answers at once, tried again is refused)
     ("DELETE","/retire") => { let _ = done.send(reply(200,"{\"ok\":true}")) }
-    ("POST","/retire/again") => { let _ = done.send(said(409,NOT_RETIRING)) }
+    ("POST","/retire/again") => { let _ = done.send(coded(409,NOT_RETIRING,"station.refused.retire.notUnderway")) }
     _ => { let _ = done.send(reply(405,"{\"error\":\"method not allowed\"}")) }
   }
   match ch.recv() { Some(r) => self.ask.answer(r.status,"application/json",r.body); None => self.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}") }
@@ -373,6 +377,7 @@ struct ConnectPostJob {
   is_comma : Bool
   is_group : Bool
   is_weixin : Bool
+  is_telegram : Bool
   is_plugin : Bool
   session_workspace : String
   channel : String
@@ -413,25 +418,13 @@ struct ConnectFetchJob {
   done : host_http::Pending
 }
 
-struct EmptyWorkspaceJob {
-  stop : host_runtime::CancelToken
-  data : String
-  key : String
-  room : String
-  raw_room : String
-  box : host_runtime::Mailbox[Request]
-  rooms : RoomUses
-  inflight : AtomicInt
-  finished : AtomicInt
-  on_done : Option[host_runtime::BoundedChan[String]]
-}
-
 struct WaitPool {
   queue : Channel[Job]
   held : AtomicInt
   stopped : AtomicInt
   empty_inflight : AtomicInt
   empty_finished : AtomicInt
+  archive : Mutex[ArchiveProgress]
   on_empty_done : Option[host_runtime::BoundedChan[String]]
   stop_tok : host_runtime::CancelToken
   threads : Int
@@ -443,25 +436,21 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
+fn WaitPool::new(threads : Int, most : Int, assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
 
-fn WaitPool::take_empty_finished(self : WaitPool) -> Bool {
-  if self.empty_finished.load() == 0 { return false }
-  self.empty_finished.store(0)
-  true
-}
-
-fn WaitPool::try_submit_empty_workspace(self : WaitPool, stop : host_runtime::CancelToken, data : String, key : String, room : String, raw_room : String, box : host_runtime::Mailbox[Request], rooms : RoomUses) -> Bool {
+fn WaitPool::try_submit_archive(self : WaitPool, owner : TurnOwner, now : Int64, age : Int64) -> Bool {
   if self.empty_inflight.fetch_add(1) != 0 {
     let _ = self.empty_inflight.fetch_add(-1)
     return false
   }
-  let job = EmptyWorkspaceJob::{ stop: stop, data: data, key: key, room: room, raw_room: raw_room, box: box, rooms: rooms, inflight: self.empty_inflight, finished: self.empty_finished, on_done: self.on_empty_done }
-  if !self.submit(Job::EmptyWorkspace(job)) {
-    let _ = self.empty_inflight.fetch_add(-1)
-    return false
+  let job = EmptyWorkspaceJob::{
+    stop: host_runtime::CancelToken::any(owner.stop, self.stop_tok),
+    data: owner.data, box: owner.box, rooms: owner.rooms, now, age,
+    inflight: self.empty_inflight, finished: self.empty_finished, progress: self.archive, on_done: self.on_empty_done,
   }
-  true
+  if self.submit(Job::EmptyWorkspace(job)) { return true }
+  self.empty_inflight.store(0)
+  false
 }
 
 fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None, with_put_fwd : Bool = false) -> Unit {
@@ -514,6 +503,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(SettingsAsked(job)) => job.run()
           Some(PlaceCheck(job)) => job.run(w, stop_tok)
           Some(DiskLow(job)) => job.run()
+          Some(WorkspaceWalk(job)) => job.run(stop_tok)
+          Some(RemoteTree(job)) => job.run(stop_tok)
           Some(PostFiles(job)) => job.run(w, stop_tok)
           Some(LetterFiles(job)) => job.run(w, stop_tok)
           Some(ChatCreateFiles(job)) => job.run()
@@ -576,17 +567,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(FeishuQuotedFetch(job)) => job.run(w)
           Some(LocalFeishuWorking(job)) => job.run(w)
           Some(LocalSlackLive(job)) => job.run(w)
+          Some(TelegramShow(job)) => job.run(w)
           Some(ConnectRefused(job)) => job.run(w)
-          Some(EmptyWorkspace(j)) => {
-            match host_upkeep::empty_workspace(w, j.stop, j.data, j.room, raw_room=j.raw_room) {
-              Ok(_) => ()
-              Err(e) => io_eprintln(w, "expire_archived_workspaces: " + e)
-            }
-            let _ = j.inflight.fetch_add(-1)
-            j.finished.store(1)
-            release_room(j.box, j.rooms, j.key)
-            if let Some(ch) = j.on_done { let _ = ch.try_send(j.key) }
-          }
+          Some(EmptyWorkspace(j)) => j.run(w)
           Some(JobLogRead(log_path, lines, rid, done)) => {
             let res = read_job_log_tail_ro(log_path, lines)
             if rid != "" {
@@ -602,10 +585,13 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(AdminJobStat(job)) => job.run(w)
           Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
-          Some(PrepareCardPosts(job)) => job.run()
+          Some(PrepareMessage(job)) => job.run(w)
           Some(CarrySubagents(job)) => job.run()
           Some(ClaudeHanded(job)) => job.run(w)
+          Some(ShareUploads(job)) => job.run(stop_tok)
           Some(DeleteSessionFiles(job)) => job.run()
+          Some(DeleteCascadeFiles(job)) => job.run()
+          Some(CascadeSharedUploads(job)) => job.run(stop_tok)
           Some(StateWriteRetry(job)) => job.run(w)
           Some(RemoteJobsEnds(job)) => job.run()
         }
@@ -620,9 +606,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
 fn WaitPool::has_room(self : WaitPool) -> Bool { self.stopped.load() == 0 && self.held.load() < self.most }
 
 // Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping.
-fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
+fn WaitPool::submit(self : WaitPool, job : Job, immediate : Bool = false) -> Bool {
   if self.stopped.load() != 0 { return false }
-  if self.held.fetch_add(1) >= self.most { let _ = self.held.fetch_add(-1); return false }
+  let limit = if immediate && self.threads < self.most { self.threads } else { self.most }
+  if self.held.fetch_add(1) >= limit { let _ = self.held.fetch_add(-1); return false }
   if self.queue.send(move job) { return true }
   let _ = self.held.fetch_add(-1)
   false
@@ -663,6 +650,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     SettingsAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     PlaceCheck(j) => j.deliver("error", "station stopping")
     DiskLow(j) => j.deliver(Err("station stopping"))
+    WorkspaceWalk(j) => j.refuse()
+    RemoteTree(j) => j.deliver(Err("station stopping"))
     PostFiles(j) => answer(j.rid, Err("the station is stopping; try again shortly"), j.done)
     LetterFiles(j) => answer(j.rid, Err("station stopping"), j.done)
     ChatCreateFiles(j) => answer(j.rid, Err("station stopping"), j.done)
@@ -727,16 +716,13 @@ fn refuse_wait_job(job : Job) -> Unit {
     RemoteJobsEnds(j) => j.refuse()
     LocalUploadCopy(j) => j.refuse()
     RemoteBackTidy(j) => j.refuse()
-    CcSend(_) => ()
+    CcSend(j) => finish_cc(j.completion)
     FeishuQuotedFetch(_) => ()
     LocalFeishuWorking(_) => ()
     LocalSlackLive(j) => j.refuse()
-    ConnectRefused(_) => ()
-    EmptyWorkspace(j) => {
-      let _ = j.inflight.fetch_add(-1)
-      j.finished.store(1)
-      release_room(j.box, j.rooms, j.key)
-    }
+    TelegramShow(_) => ()
+    ConnectRefused(j) => j.refuse()
+    EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => {
       if rid != "" {
         answer(rid, Err("station stopping"), done)
@@ -747,18 +733,13 @@ fn refuse_wait_job(job : Job) -> Unit {
     AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
-    PrepareCardPosts(j) => {
-      if j.box.send(Request::CardPostsPrepared(j.req_id, Err("station stopping"))) {
-        wake()
-      } else {
-        let m = CARD_POSTS_WAITERS.lock()
-        let _ = m.remove(j.req_id)
-        CARD_POSTS_WAITERS.unlock()
-      }
-    }
+    PrepareMessage(j) => j.complete(Err("station stopping"))
     CarrySubagents(j) => j.refuse()
     ClaudeHanded(j) => j.refuse()
+    ShareUploads(j) => j.finish(said(503,"station stopping"))
     DeleteSessionFiles(j) => j.refuse()
+    DeleteCascadeFiles(j) => j.refuse()
+    CascadeSharedUploads(j) => j.refuse()
     StateWriteRetry(j) => answer(j.rid, Err("station stopping"), j.done)
   }
 }

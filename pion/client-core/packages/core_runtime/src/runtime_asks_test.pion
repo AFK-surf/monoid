@@ -201,7 +201,7 @@ test "runtime: dev.signIn of a dev cloud asks at once, takes the account as acco
   rat_must(sess.core.db_account_sub == Some("u-a") && sess.accounts.length() == 2, "the one mounted stays mounted")
   // the same account with tokens that last longer: taken, its session kept; with tokens that do not, left as it was
   rat_send_bare(sess, "{\"id\":96,\"call\":\"dev.signIn\",\"params\":{\"user\":\"a\"}}")
-  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=a") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"access\":\"acc-a2\",\"refresh\":\"ref-a2\",\"accessExpires\":500}")
+  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=a") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"access\":\"acc-a2\",\"refresh\":\"ref-a2\",\"accessExpires\":4102444800}")
   let renewed = rat_accounts(sess)
   rat_must(renewed.contains("acc-a2") && renewed.contains("s-a"), "newer tokens, session kept: " + renewed)
   // (the account mounted: the cloud asked with its newer token from here on)

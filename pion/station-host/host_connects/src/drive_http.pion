@@ -353,6 +353,7 @@ pub fn resolve_drive_watch_dir(
   viewer : DriveViewer,
   root : String,
   rel : String,
+  is_sse : Bool,
   drive_state : Option[DriveHttpState] = None,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[String, host_http::Reply] {
@@ -367,7 +368,7 @@ pub fn resolve_drive_watch_dir(
     }
   }
   match resolve_drive_target(w, data, viewer, root, rel, viewer.allow_anywhere, true) {
-    Ok((_, _, full)) => Ok(full)
+    Ok((_, _, full)) => if is_sse { Ok(full) } else { Err(reply_drive_err(d_err(400, "invalid_request", "use Accept: text/event-stream"))) }
     Err(e) => Err(reply_drive_err(e))
   }
 }

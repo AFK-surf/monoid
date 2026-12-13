@@ -554,6 +554,10 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     ("requests", base_codec::json_arr([])),
     ("refused", base_codec::json_arr(refused)),
   ]
+  match self.own_device_count() {
+    Some(n) => base.push(("ownDeviceCount", base_codec::json_int(n)))
+    None => ()
+  }
   if self.device_id.length() > 0 {
     base.push(("thisDeviceCode", base_codec::json_str(pair_device_code(self.device_id))))
   }

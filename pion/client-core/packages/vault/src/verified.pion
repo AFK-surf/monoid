@@ -86,6 +86,8 @@ pub struct HostCheck {
 /// What was found this run, what keeps it past the run, the host's check, and how many signatures were checked in
 /// fact (`verifies.count`).
 pub struct VerifiedCache {
+  mut gen : Int64
+  mut uncached_refusals : Int64
   here : Map[String, (Bool, Bool)]
   mut order : Array[String]
   mut head : Int
@@ -96,11 +98,22 @@ pub struct VerifiedCache {
 }
 
 pub fn VerifiedCache::new() -> VerifiedCache {
-  VerifiedCache::{ here: Map::new(), order: [], head: 0, kept: None, host_check: None, count: 0, host_kem: None }
+  VerifiedCache::{ gen: 0L, uncached_refusals: 0L, here: Map::new(), order: [], head: 0, kept: None, host_check: None, count: 0, host_kem: None }
+}
+
+/// A change to the verifier or store, or a reset of local checks, invalidates derived views.
+pub fn VerifiedCache::generation(self : VerifiedCache) -> Int64 {
+  self.gen
+}
+
+/// A view built while the verifier could not answer must not outlive that call.
+pub fn VerifiedCache::uncached_refusals(self : VerifiedCache) -> Int64 {
+  self.uncached_refusals
 }
 
 /// Sets where what is found is kept (`keepVerified`).
 pub fn VerifiedCache::keep_with(self : VerifiedCache, kept : Option[VerifiedKept]) -> Unit {
+  self.gen += 1L
   self.kept = kept
   // Any entry cached before a new backing store is attached must check/persist to the new store once.
   for key in self.here.keys() {
@@ -113,6 +126,7 @@ pub fn VerifiedCache::keep_with(self : VerifiedCache, kept : Option[VerifiedKept
 
 /// Sets the host's own check (`checkWith`).
 pub fn VerifiedCache::check_with(self : VerifiedCache, check : Option[HostCheck]) -> Unit {
+  self.gen += 1L
   self.host_check = check
 }
 
@@ -136,6 +150,7 @@ pub fn VerifiedCache::kem(self : VerifiedCache) -> Option[HostKem] {
 
 /// Lets go of what was found this run (`forgetVerifiedHere`); what is kept stays.
 pub fn VerifiedCache::forget_here(self : VerifiedCache) -> Unit {
+  self.gen += 1L
   self.here.clear()
   self.order = []
   self.head = 0
@@ -208,7 +223,10 @@ fn once_opt(self : VerifiedCache, alg : String, pub_key : Bytes, sig : Bytes, ms
   }
   let ok = match check() {
     Some(b) => b
-    None => return false
+    None => {
+      self.uncached_refusals += 1L
+      return false
+    }
   }
   self.count += 1
   let persisted = match self.kept {

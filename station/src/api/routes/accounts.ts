@@ -1,7 +1,7 @@
 // The accounts' part of the admin API (admin/mod.rs): profiles made, edited,
 // checked, signed in and deleted; allowances read and reset; sign-ins for new profiles; the automatic decisions'
 // settings. Edits answer with the overview, as the Rust station's do.
-import { type Request, type Answer, error, segment, ok, input, param, refusedAnswer } from "../request.ts";
+import { type Request, type Answer, error, segment, ok, input, param, refusedAnswer, thrownRefusal } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { type Accounts, Refusal } from "../../accounts/index.ts";
 import { LOGIN_COMMITTING } from "../../accounts/login.ts";
@@ -238,8 +238,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         try {
           await sharing.shareProfile(segment(id!), body.on !== false, auto ? null : stations(body.allow), among, r.viewer.email, auto);
         } catch (e) {
-          if (e instanceof Refusal) throw e;
-          throw new Refusal(409, (e as Error).message);
+          throw thrownRefusal(e, 409);
         }
         return ok(await view(r));
       }),

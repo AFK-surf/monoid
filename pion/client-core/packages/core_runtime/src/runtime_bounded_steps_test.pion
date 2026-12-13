@@ -308,7 +308,7 @@ fn rbs_refreshes_before(waiting : Int64) -> Unit {
     }
   }
   for tag in ["a", "b", "c"] {
-    refresh_later(sess, "status", only=said(tag))
+    refresh_later(sess, "status", only=Some(said(tag)))
   }
   pion_rt_test_set_queued(waiting, 0L)
   let sub = "{\"id\":41,\"subscribe\":{\"topic\":\"decisions\"}}".to_bytes()
@@ -346,13 +346,13 @@ test "bounded steps: what a message said again itself is made as it is taken, wh
       true
     }
   }
-  refresh_later(sess, "status", only=said("a"))
-  refresh_later(sess, "status", only=said("b"))
+  refresh_later(sess, "status", only=Some(said("a")))
+  refresh_later(sess, "status", only=Some(said("b")))
   // (as `pion_core_runtime_send` takes a message: then the message says `o` again)
   let steps = sess.telemetry.steps
   steps.own_mark = sess.sh.rt.ready_mark()
   sess.refreshes.own_from = sess.refreshes.waiting.length()
-  refresh_later(sess, "status", only=said("o"))
+  refresh_later(sess, "status", only=Some(said("o")))
   let _ = drain_and_emit(sess)
   sess.refreshes.own_from = -1
   steps.own_mark = -1L

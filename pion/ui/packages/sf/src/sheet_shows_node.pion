@@ -236,8 +236,106 @@ fn sheet_actions_node(parent : view::View, buttons : (view::View) -> Unit, loc~ 
 /// what it waits for may hold it open, choice_held); a heading a sheet's title, None a line between parts.
 
 fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], close : () -> Unit, open : () -> Bool, serial~ : Int, loc~ : String = "") -> Unit {
+  let quick = signals::computed(fn(_) {
+    menu_quick_layout(items(), col.words_scale(), over_room(col).0 - 2.0 * (sheet_panel_sides + sheet_float_inset), 8.0, 8.0)
+  })
+  let quick_n = fn() { quick.get().0 }
   col.box(made_for=loc, fn(rows) {
-    rows.each(fn() { collections::arr_mapi(items(), fn(i, x) { SheetRowKey::{ idx: i, kind: menu_kind(x) } }) }, fn(k) { k }, fn(cell, k) {
+    rows.show(fn() { quick_n() > 0 }, at_once=true, fn(bar_wrap) {
+      bar_wrap.box(fn(bar) {
+        bar
+        .row(.Is(true), loc="src/controls/sheet_shows_node.pion@ui")
+        .gap(.Is(8.0), loc="src/controls/sheet_shows_node.pion@ui")
+        .margin(.Is((0.0, -(sheet_grab_h - sheet_panel_sides), 0.0, 0.0)), loc="src/controls/sheet_shows_node.pion@ui")
+        .padding(.Is((sheet_panel_sides, 0.0, sheet_panel_sides, 8.0)), loc="src/controls/sheet_shows_node.pion@ui")
+        |> ignore
+        bar.each(fn() {
+          let qn = quick_n()
+          let out : Array[Int] = []
+          for let mut qi = 0; qi < qn; qi = qi + 1 {
+            out.push(qi)
+          }
+          out
+        }, fn(qi) { qi }, at_once=true, fn(cell, qi) {
+          let idx = qi.untracked()
+          cell
+          .grow(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui")
+          .shrink(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui")
+          .basis(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui")
+          |> ignore
+          let item = fn() {
+            match collections::arr_get(items(), idx) {
+              Some(Some(it)) => it
+              _ => menu_none
+            }
+          }
+          let off = fn() { item().disabled }
+          action_box_node(cell, fn() { item().label }, fn(_) {
+            let it = signals::untracked(item)
+            if !it.disabled && open() {
+              close()
+              chosen_in(serial, it.select)
+            }
+          }, disabled=off, fn(tile) {
+            tile
+            .min_height(.Is(Some(56.0)), loc="src/controls/sheet_shows_node.pion@ui")
+            .lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_shows_node.pion@ui")
+            .lies_along(.Is(.Middle), loc="src/controls/sheet_shows_node.pion@ui")
+            .gap(.Is(4.0), loc="src/controls/sheet_shows_node.pion@ui")
+            .padding(.Is((8.0, 10.0, 8.0, 9.0)), loc="src/controls/sheet_shows_node.pion@ui")
+            .corners(.By(fn() { Some(menu_quick_corners(idx, quick_n(), dialog_row_corner)) }), loc="src/controls/sheet_shows_node.pion@ui")
+            .ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O5)) }), loc="src/controls/sheet_shows_node.pion@ui")
+            |> ignore
+            hover_ground_node(tile)
+            tile.each(fn() {
+              let name = item().icon
+              if name == "" { [] } else { [name] }
+            }, fn(m) { m }, fn(slot, m) {
+              icon_node(slot, m.untracked(), 18.0, .By(fn() {
+                let p = library_theme().p
+                if off() {
+                  p.subtle
+                } else if item().danger {
+                  menu_danger_ink()
+                } else {
+                  p.text
+                }
+              }), loc="src/controls/sheet_shows_node.pion@ui")
+              |> ignore
+            }, loc="src/controls/sheet_shows_node.pion@ui")
+            tile.box(fn(w) {
+              w
+              .shrink(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui")
+              .min_width(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui")
+              .words_centered(.Is(true), loc="src/controls/sheet_shows_node.pion@ui")
+              .words(.By(fn() { item().label }), look=toast_words_look(.Meta, .L4_75, 400, true), loc="src/controls/sheet_shows_node.pion@ui")
+              .ink(.By(fn() { if off() { ui::tree_theme().color(.Subtle) } else if item().danger { menu_danger_ink() } else { ui::tree_theme().color(.Fg) } }), loc="src/controls/sheet_shows_node.pion@ui")
+              |> ignore
+            }, loc="src/controls/sheet_shows_node.pion@ui")
+            |> ignore
+          }, loc="src/controls/sheet_shows_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/sheet_shows_node.pion@ui")
+      }, loc="src/controls/sheet_shows_node.pion@ui")
+      |> ignore
+      bar_wrap.show(fn() {
+        let all = items()
+        let qn = quick_n()
+        qn > 0 && qn < all.length() && !(all[qn] is Option::None)
+      }, at_once=true, fn(r) {
+        r.box(fn(l) { style_node(l, fn() { sheet_rule_across() }, loc="src/controls/sheet_shows_node.pion@ui") }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+      }, loc="src/controls/sheet_shows_node.pion@ui")
+    }, loc="src/controls/sheet_shows_node.pion@ui")
+    rows.each(fn() {
+      let all = items()
+      let qn = quick_n()
+      let keys : Array[SheetRowKey] = []
+      for let mut i = qn; i < all.length(); i = i + 1 {
+        keys.push(SheetRowKey::{ idx: i, kind: menu_kind(all[i]) })
+      }
+      keys
+    }, fn(k) { k }, fn(cell, k) {
       let d = k.untracked(); let i = d.idx; let kind = d.kind
       let item = fn() {
         match collections::arr_get(items(), i) {

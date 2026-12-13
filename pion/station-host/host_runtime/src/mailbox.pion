@@ -9,6 +9,7 @@ pub val struct Readiness {
 
 pub struct Mailbox[T] {
   queue : Channel[T]
+  pub capacity : Int
   // Counting semaphore of capacity `cap`: every `send` and `try_send` acquires a
   // slot BEFORE calling `queue.send` and `received` returns the slot AFTER popping,
   // so `send` can never steal a slot reserved by `try_send` and `try_send` never blocks.
@@ -26,6 +27,7 @@ pub fn[T] Mailbox::new(capacity : Int) -> Result[Mailbox[T], String] {
     let _ = slots.send(0)
   }
   Ok(Mailbox::{
+    capacity,
     fd: wake.reader,
     wake: wake,
     queue: Channel::new(capacity),

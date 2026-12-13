@@ -4,7 +4,6 @@ import "host_runtime"
 import "js_json"
 import "parse_claude"
 import "parse_codex"
-import "pieces"
 import "proc"
 import "station_drivers"
 
@@ -278,7 +277,7 @@ fn codex_infer_exchange(
     Ok(_) => ()
     Err(e) => return Err(attempt_elsewhere("open", e))
   }
-  let parts = pieces::Pieces::new()
+  let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
   let live = parse_codex::Live::new()
   while true {
     if clock_monotonic_us() > deadline_us || host_runtime::cancelled(station) {
@@ -294,16 +293,17 @@ fn codex_infer_exchange(
       Ok(Closed) => return Err(attempt_elsewhere("closed", "Codex app-server disconnected"))
       Err(e) => return Err(attempt_elsewhere("open", e))
     }
-    for raw in parts.lines(bytes) {
-      if raw.length() > 1048576 {
-        return Err(attempt_failed("other", "oversized Codex reply"))
-      }
-      let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; Err(_) => continue }
+    let (lines, _) = scanner.push(bytes)
+    for item in lines {
+      let (frame,oversized) = match item.rpc_frame() { Some(pair) => pair; None => continue }
       let method = field(frame, "method")
-      let id = match prop(frame, "id") { Num(n, _) => n.to_int(); _ => -1 }
+      let id = rpc_int_id(frame).unwrap_or(-1)
       if method != "" && id >= 0 {
-        let failure = RpcFailure::{ jsonrpc: "2.0", id: prop(frame, "id"), error: RpcError::{ code: -32601, message: "unsupported app-server request" } }
-        match (io.write)(failure.to_json() + "\n") { Ok(_) => (); Err(e) => return Err(attempt_elsewhere("open", e)) }
+        match (io.write)(unsupported_rpc(prop(frame,"id"))) { Ok(_) => (); Err(e) => return Err(attempt_elsewhere("open", e)) }
+        continue
+      }
+      if oversized {
+        if method == "" && id == pending_id { return Err(attempt_failed("other", "oversized Codex reply")) }
         continue
       }
       if method == "" {

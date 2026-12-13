@@ -56,17 +56,18 @@ export class LiveFromClaude {
   feed(frame: Json): LiveEvent[] {
     const out: LiveEvent[] = [];
     const kind = str(frame?.type) ?? "";
-    if (kind === "system" && frame.subtype === "status" && frame.status === "requesting") {
+    // A sub-agent's steps name the tool call (Task/Agent) that started it.
+    const parent = nonEmpty(frame?.parent_tool_use_id);
+    if (kind === "system" && parent === undefined && frame.subtype === "status" && frame.status === "requesting") {
       out.push({ kind: "phase", phase: "requesting" });
     } else if (kind === "stream_event") {
       const e = frame.event ?? null;
-      // A sub-agent's steps name the tool call (Task/Agent) that started it.
-      const parent = nonEmpty(frame.parent_tool_use_id);
       const event = str(e?.type) ?? "";
       if (event === "message_stop" && parent === undefined) out.push({ kind: "phase", phase: "working" });
       const index = Number.isInteger(e?.index) ? (e.index as number) : -1;
       if (event === "message_start") {
         this.message = str(e?.message?.id) ?? String(wall.now());
+        for (const block of this.blocks.values()) if (block.step !== "tool") out.push({ kind: "end", id: block.id });
         this.blocks.clear();
         if (parent === undefined) out.push({ kind: "phase", phase: "responding" });
       } else if (event === "content_block_start") {
@@ -106,8 +107,10 @@ export class LiveFromClaude {
       } else if (event === "content_block_stop") {
         const block = this.blocks.get(index);
         if (block) {
-          if (block.step !== "tool") out.push({ kind: "end", id: block.id });
-          else if (block.input !== undefined && block.input !== "") {
+          if (block.step !== "tool") {
+            out.push({ kind: "end", id: block.id });
+            this.blocks.delete(index);
+          } else if (block.input !== undefined && block.input !== "") {
             // Its input complete, the call starts again with it: what it runs can be said now.
             out.push(start(block.id, "tool", block.tool, block.input, block.subagent !== undefined ? true : undefined, block.subagent));
           }
@@ -347,6 +350,7 @@ export class LiveFromAcp {
   /// A prompt was given: the turn is with the model.
   prompted(): LiveEvent[] {
     const out: LiveEvent[] = [];
+    this.endSaid(out);
     this.to("requesting", out);
     return out;
   }
@@ -406,7 +410,10 @@ export class LiveFromAcp {
     this.open.delete(id);
     this.background.delete(id);
     out.push({ kind: "end", id });
-    if (![...this.open].some((o) => o.startsWith("call:") && !this.background.has(o))) this.to("requesting", out);
+    if (![...this.open].some((o) => o.startsWith("call:") && !this.background.has(o))) {
+      this.endSaid(out);
+      this.to("requesting", out);
+    }
   }
 
   /// The turn ended: whatever is still open ends with it.

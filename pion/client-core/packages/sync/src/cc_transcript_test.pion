@@ -52,7 +52,14 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
   let rows : Array[base_codec::Json] = []
   let mut changed = 0
   let k = p_str(p, 0) + ":" + p_str(p, 1)
-  if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i" {
+  if stmt == "SELECT 1 FROM transcript WHERE station = ? AND session = ? AND i >= ? LIMIT 1" {
+    for r in tr_rows_of(self, p_str(p, 0), p_str(p, 1)) {
+      if r.0 >= p_int(p, 2) {
+        rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+        break
+      }
+    }
+  } else if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i" {
     for r in tr_rows_of(self, p_str(p, 0), p_str(p, 1)) {
       rows.push(base_codec::json_arr([base_codec::json_int(r.0)]))
     }
@@ -181,6 +188,20 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
     for key in self.tr_listed.keys() {
       if key.starts_with(p_str(p, 0) + ":") {
         rows.push(base_codec::json_arr([base_codec::json_str(key.slice(p_str(p, 0).length() + 1, key.length()))]))
+      }
+    }
+  } else if stmt == "INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')" {
+    self.lists.set(p_str(p, 0) + ":sessions", true)
+    changed = 1
+  } else if stmt == "SELECT 1 FROM list WHERE station = ? AND list = 'sessions'" {
+    if self.lists.get(p_str(p, 0) + ":sessions").is_some() {
+      rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+    }
+  } else if stmt == "SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1" {
+    for key in self.tr_listed.keys() {
+      if key.starts_with(p_str(p, 0) + ":") {
+        rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+        break
       }
     }
   } else if stmt == "UPDATE session SET listed = 0 WHERE station = ? AND key = ?" {
@@ -1121,8 +1142,8 @@ test "transcript span cache skips SQLite rescans across puts and backfills, isol
   tr_must(core.transcript_unbroken_low(st, "k1") == 0, "k1 recomputed after cut_after")
   tr_must(core.transcripts.unbroken_probe_reads == 3, "cut_after triggers 1 bounded probe window for k1")
 
-  // 4) transcript_forget_db invalidates k1
-  core.transcript_forget_db(st, "k1")
+  // 4) Skipping from zero invalidates k1
+  core.transcript_skip(st, "k1", 0, 0)
   tr_must(core.transcript_unbroken_low(st, "k1") == 0, "forgotten k1 has unbroken low 0")
   tr_must(core.transcripts.unbroken_probe_reads == 3, "forgotten k1 resolves empty via transcript_ends")
 

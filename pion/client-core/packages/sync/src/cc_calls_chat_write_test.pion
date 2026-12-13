@@ -569,7 +569,7 @@ test "chat.around finds a held quote and brings missing history before looking a
   cc_calls_chat_write_must(cw_now(core, 2, "chat.around", "{\"thread\":7,\"ts\":\"128.0\"}").contains("\"seq\":128"), "the held quote resolves without history")
   cc_calls_chat_write_must(cw_call(core, 3, "chat.around", "{\"thread\":7,\"ts\":\"27.0\"}").is_none(), "an absent quote looks in missing history")
   let _ = rt.run_ready()
-  cc_calls_chat_write_must(station.seen.contains("GET /threads/7/entries?from=51&to=100"), "read the page before the held one")
+  cc_calls_chat_write_must(station.seen.contains("GET /threads/7/entries?from=51&to=100&aroundTs=27.0"), "read the page before the held one")
   station.answer(200, cw_entries(st, 7, 51, 100))
   let _ = rt.run_ready()
   cc_calls_chat_write_must(station.seen.contains("GET /threads/7/entries?from=1&to=50"), "follow history to the first page")

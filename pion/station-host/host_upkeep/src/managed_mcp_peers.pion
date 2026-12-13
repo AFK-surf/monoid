@@ -869,14 +869,6 @@ fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, workers : Scope, peer_
 fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, now_ms : Int64) -> Unit {
   if self.running.load() == 0 || host_runtime::cancelled(self.stop) { return }
   let plane = match self.plane { Some(p) => p; None => return }
-  let key = peer_sync_key(ws, peer_id)
-  let inflight = self.peer_inflight.lock()
-  if inflight.contains(key) {
-    self.peer_inflight.unlock()
-    return
-  }
-  inflight.set(key, true)
-  self.peer_inflight.unlock()
   let digest_req = base_codec::json_obj([("method", base_codec::json_str("mcp.digest")), ("workspace", base_codec::json_str(ws))])
   let (digest_res, digest_unreached) = ask_peer_bounded(plane, self.stop, ws, peer_id, digest_req)
   if digest_res is Ok(_) { self.mark_peer_reachable(ws, peer_id) }
@@ -914,12 +906,10 @@ fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_
       }
     }
   }
-  let inflight2 = self.peer_inflight.lock()
-  let _ = inflight2.remove(key)
-  self.peer_inflight.unlock()
+
 }
 
-fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> Unit {
+fn ManagedMcp::queue_sync_all(self : ManagedMcp, w : World, queue : Channel[DigestAsk]) -> Unit {
   if self.plane is None || self.running.load() == 0 { return }
   let workspaces = full_workspaces(w, self.data)
   if workspaces.length() == 0 { return }
@@ -974,9 +964,7 @@ fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> 
       let pa = self.peer_last_attempt.lock()
       pa.set(peer_sync_key(ws, pid), now)
       self.peer_last_attempt.unlock()
-      let m = self
-      let w_id = ws
-      spawn(workers, fn() -> Unit { m.sync_peer(w_id, pid, pname, now) })
+      self.queue_digest(queue, ws, pid, pname)
     }
   }
 }

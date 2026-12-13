@@ -44,9 +44,10 @@ pub fn capsule_chooser_node(parent : view::View, words : () -> String, choices :
 /// card's foot corner when `at_foot` (`foot_chooser_node`) or use standard chooser padding off a card's foot
 /// (`capsule_chooser_node`); `press`, `disabled`: chooser_node's.
 
-fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, capsule : Bool, press : Option[() -> Unit], disabled : () -> Bool, at_foot? : Bool, side? : view::Side, on_open? : (Bool) -> Unit, icon_of? : (String) -> String, loc~ : String = "") -> view::View {
+fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, capsule : Bool, press : Option[() -> Unit], disabled : () -> Bool, at_foot? : Bool, side? : view::Side, on_open? : (Bool) -> Unit, icon_of? : (String) -> String, compact? : Bool, loc~ : String = "") -> view::View {
   let at_foot = match at_foot { Some(v2) => v2, None => true }
   let side = match side { Some(v2) => v2, None => .Bottom }
+  let compact = match compact { Some(v2) => v2, None => false }
 
   let menu = ChooserMenu::new(parent)
   let open = menu.open
@@ -69,9 +70,10 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
     b.reacts(disabled, fn(off) { if off { open.set(false) } })
     let row_h = fn() {
       b.words_redone() |> ignore
-      dmax(chooser_h, node_sp(b, ui::tree_theme().leading(.L5).unwrap_or(18.0)).ceil() + 2.0 * 2.0)
+      let base_h = if compact { button_height() } else { chooser_h }
+      dmax(base_h, node_sp(b, ui::tree_theme().leading(.L5).unwrap_or(18.0)).ceil() + 2.0 * 2.0)
     }
-    let x = if capsule && at_foot { card_foot_words_in(chooser_h) } else { chooser_x }
+    let x = if compact { 8.0 } else if capsule && at_foot { card_foot_words_in(chooser_h) } else { chooser_x }
     let comma_made = comma_look_set.untracked()
     let outlined = comma_made && capsule && at_foot
     b

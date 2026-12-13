@@ -80,10 +80,11 @@ fn decision_choices(m : sfbase::Message) -> Array[sfbase::Choice] {
 }
 
 ///|
-/// The chat's thread where something can be sent there (not offline, not archived), as its view says now.
+/// The chat's thread where something can be sent there (not offline, not archived, not going to another station), as
+/// its view says now.
 fn decision_thread(here : MessageNodeHere) -> Option[Double] {
   let view = (here.view)()
-  if view.offline || view.archived {
+  if view.offline || view.archived || here_moving(here) {
     Option::None
   } else {
     view.thread
@@ -99,8 +100,10 @@ fn decision_thread_any(here : MessageNodeHere) -> Option[Double] {
 
 ///|
 /// Why nothing can be answered in the chat `here` is for now ("" while it can): its station not reached, or the chat
-/// archived. A card open then stays where it is, not pressed, saying this under it.
+/// archived. A card open then stays where it is, not pressed, saying this under it. Going to another station it is not
+/// pressed either (decision_thread), saying nothing more: the chat's foot says it once for the whole chat.
 fn decision_shut(here : MessageNodeHere) -> String {
+  if here_moving(here) { return "" }
   let view = (here.view)()
   if view.archived {
     sf::t("web-main.decisions.shutArchived")
@@ -136,12 +139,9 @@ fn decision_for_other(m : sfbase::Message, go : () -> Unit) -> Unit {
 fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core? : Option[settings::Core]) -> Unit {
   let core = match core { Some(x) => x, None => Option::None }
 
-  v.pick(fn() {
-    match (decision_asks(m()), core) {
-      (Login, None) => Options
-      (asks, _) => asks
-    }
-  }, fn(p, asks) {
+  v.pick(fn() { (decision_asks(m()), here_moving(here)) }, fn(p, state) {
+    let (asks, locked) = state
+    let actions = if locked { Option::None } else { core }
     match (asks, core) {
       (Alone, _) =>
       p.box(fn(b) {
@@ -149,8 +149,8 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
         ask_dismiss_node(b, src, here, fn() { m().seq }, fn() { m().asked }, fn() { false }, fn() { true }, false)
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      (Options, _) | (.Text, _) => decision_rooms_node(p, src, here, m, core)
-      (Login, Some(core)) => decision_login_node(p, src, here, core, m)
+      (Options, _) | (.Text, _) | (Login, None) => decision_rooms_node(p, src, here, m, actions)
+      (Login, Some(core)) => decision_login_node(p, src, here, core, m, locked)
       _ => ()
     }
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -160,7 +160,7 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
 /// Under post `m`, its login's card (message_decision's login case, as nodes): who is to finish it while it is open, the
 /// card (login_card_node) on the chat's station or another of its workspace (the card's `station`), as the core says it
 /// now, and 忽略 under it while it is asked.
-fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, core : settings::Core, m : () -> sfbase::Message) -> Unit {
+fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, core : settings::Core, m : () -> sfbase::Message, locked : Bool) -> Unit {
   let open = fn() {
     match m().decision {
       Some(d) => !d.resolved && !d.dismissed
@@ -196,7 +196,7 @@ fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeH
         .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
         .lines_up(.By(fn() { if login_carded(login_followed(core, at.0, at.1)) { Option::None } else { Some(.Start) } }), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
-        login_card_node(c, core, at.0, at.1)
+        login_card_node(c, core, at.0, at.1, read_only=locked)
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     ask_dismiss_node(b, src, here, fn() { m().seq }, fn() { m().asked }, fn() { false }, fn() { true }, false)
@@ -414,10 +414,11 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
   }
   // (as wide as what it says, as wide as where it is at most)
   sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
-  sf::options_card_node(v, fn() { collections::arr_map(list(), fn(o) { (o.label, o.detail, o.recommended) }) }, fn() { !settled() && decision_shut(here) == "" }, busy, chosen=chosen, wide=true, on_pick=fn(i) {
+  sf::options_card_node(v, fn() { collections::arr_map(list(), fn(o) { (o.label, o.detail, o.recommended) }) }, fn() { !settled() && decision_shut(here) == "" && !here_moving(here) }, busy, chosen=chosen, wide=true, on_pick=fn(i) {
     let now = signals::untracked(m)
     guard decision_thread(here) is Some(thread) && collections::arr_get(signals::untracked(list), i) is Some(o) else { return }
     decision_for_other(now, fn() {
+      guard !here_moving_refused(here) else { return }
       // picked, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
       // (answered while 待处理 is gone through on a phone: on to the next of it, sfbase's review.pion)
@@ -484,6 +485,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
     let now = signals::untracked(m)
     guard words != "" && !busy() && decision_thread(here) is Some(thread) else { return }
     decision_for_other(now, fn() {
+      guard !here_moving_refused(here) else { return }
       // sent, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
       sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words)), ("serialized", codec::Json::True)])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
@@ -491,7 +493,8 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })
   }
-  let shut = fn() { decision_shut(here) != "" }
+  let shut = fn() { decision_shut(here) != "" || here_moving(here) }
+  v.reacts(shut, fn(off) { if off && field.focused() { field.let_go() } })
   sf::ask_glass_card_node(v, fn(k) {
     // Top zone: recessed multiline field concentric with the 26pt card corner (`corner_inset = 8`, `row_corner = 18`),
     // its inner text inset `S4` (16pt) aligning its placeholder to the exact 24pt left rail of `回复` below.
@@ -688,7 +691,7 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
       Option::None => ""
     }
   }
-  let held = fn() { sfbase::doing(doing()) || (here.view)().offline }
+  let held = fn() { sfbase::doing(doing()) || (here.view)().offline || here_moving(here) }
   let status = fn() { collections::opt_map(cold(), fn(c) { c.1 }).unwrap_or("") }
   let detail = fn() { collections::opt_map(cold(), fn(c) { c.2 }).unwrap_or("") }
   let chooser_h = fn(b : view::View) {
@@ -877,7 +880,7 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
         .gap(.Is(ui::Space::S1.px()), loc="src/sfpages/message_decision_node.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
-        acts.show(fn() { !src.read_only && !(here.view)().offline }, at_once=true, fn(r) {
+        acts.show(fn() { !src.read_only && !(here.view)().offline && !here_moving(here) }, at_once=true, fn(r) {
           sf::link_node(r, fn() { sf::t("web-main.chat.moveRetry") }, fn() {
             guard signals::untracked(failed) is Some((to_id, to_name, _, at)) else { return }
             guard to_id != "" else { return }
@@ -886,6 +889,7 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
           |> ignore
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
         sf::icon_button_node(acts, "close", fn() { sf::t("web-main.chat.moveFailedDismiss") }, fn() {
+          guard !here_moving_refused(here) else { return }
           guard signals::untracked(failed) is Some((_, _, _, at)) else { return }
           (src.call)(
             "chat.dismissMoveFailed",
@@ -914,7 +918,7 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
   let busy = fn() { composing.restoring.get(key).unwrap_or(false) }
   // The core can undo an archive that is still queued, as it does from the archive list.
-  let off = fn() { busy() || src.read_only }
+  let off = fn() { busy() || here_moving(here) || src.read_only }
   let failed = fn() { composing.restore_errors.get(key).unwrap_or("") }
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }

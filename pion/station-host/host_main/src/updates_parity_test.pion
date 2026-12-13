@@ -191,7 +191,7 @@ test "parity(updates-main-thread): UpdatesDoor caches software lines in memory a
     id: "station", name: "Station", installed: true, version: Some("0.1.1300"), latest: Some("0.1.1310"),
     newer: true, downgrade: false, earlier: [].to_imm(), channel: Some("stable"), auto: Some(true),
     auto_after: None, overridden: false, override_base: None, override_kind: None, override_note: None,
-    auto_when: [].to_imm(), auto_held: false, updatable: true, uninstallable: false, repairable: false,
+    auto_when: [].to_imm(), auto_held: false, updatable: true, uninstallable: false, repairable: false, unusable: false,
     note: None, state: "idle", progress: None, percent: None, done: None, message: None, checked_at: Some(1000L),
   }
   door.show([line_st])

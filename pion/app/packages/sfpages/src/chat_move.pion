@@ -87,18 +87,31 @@ fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Bes
 }
 
 ///|
-/// Retries moving `(station, session)` to `to` (`name`) from the inline failure card, replacing any prior watcher.
-fn chat_move_retry(src : sfbase::Source, station : String, session : String, to : String, name : String, prev_at : Double) -> Unit {
-  sfbase::act(src, sf::t("web-pages.stations.move.menu"), "", "move.start", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("to", codec::Json::String(to)), ("module", codec::Json::String("chats")), ("item", codec::Json::String(session)), ("withNeeds", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), done=sf::t("web-main.chat.moveStarted", args=[("station", name)]), ok=fn(_) { sfbase::chat_move_watch(src, station, session, to, name, prev_at) })
+/// `(station, session)` asked to go to `to` (`name`, as people call it), with what it needs (`withNeeds`), said as
+/// begun (the station answers as it begins) and watched till it is there (sfbase::chat_move_watch), or why not. Not
+/// while it is asked already or goes somewhere now: a second press, or a picker left open as it began, asks nothing.
+fn chat_move_start(src : sfbase::Source, station : String, session : String, to : String, name : String, prev_at : Double) -> Unit {
+  guard !sfbase::chat_moving_refused(src, sfbase::ChatRef::{ station, session, title: "", station_name: "" }) else { return }
+  sfbase::chat_move_ask(src, station, session, to, name, prev_at, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("to", codec::Json::String(to)), ("module", codec::Json::String("chats")), ("item", codec::Json::String(session)), ("withNeeds", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
 }
 
 ///|
-/// Chat `item` moved to station `to` (`name`, as people call it): asked of its station with what it needs
-/// (`withNeeds`), said as begun (the station answers as it begins), or why not.
+/// Retries moving `(station, session)` to `to` (`name`) from the inline failure card, replacing any prior watcher.
+fn chat_move_retry(src : sfbase::Source, station : String, session : String, to : String, name : String, prev_at : Double) -> Unit {
+  chat_move_start(src, station, session, to, name, prev_at)
+}
+
+///|
+/// Chat `item` moved to station `to` (`name`, as people call it): chat_move_start's, its last failure's moment what
+/// its watcher looks past; not while its row says it goes somewhere now.
 fn chat_move_to(src : sfbase::Source, item : sfbase::ChatItem, to : String, name : String) -> Unit {
+  if item.moving is Some(_) {
+    sfbase::moving_refused_said()
+    return
+  }
   let prev_at = match item.move_failed {
     Some((_, _, _, at)) => at
     Option::None => 0.0
   }
-  sfbase::act(src, sf::t("web-pages.stations.move.menu"), "", "move.start", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(item.station)), ("to", codec::Json::String(to)), ("module", codec::Json::String("chats")), ("item", codec::Json::String(item.session)), ("withNeeds", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), done=sf::t("web-main.chat.moveStarted", args=[("station", name)]), ok=fn(_) { sfbase::chat_move_watch(src, item.station, item.session, to, name, prev_at) })
+  chat_move_start(src, item.station, item.session, to, name, prev_at)
 }

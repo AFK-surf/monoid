@@ -13,6 +13,7 @@ import { dbName, holds } from "../src/data.ts";
 import { holdLanguage, setCurrent, t as words } from "../src/i18n.ts";
 import type { Topic } from "../src/protocol.ts";
 import type { FakeHost } from "../src/testing.ts";
+import { listCounts } from "../src/db/chat-counts.ts";
 import { CHAT_READS } from "../src/db/chat-reads.ts";
 import { KEPT } from "../src/db/kept.ts";
 import { work, workSince, type Work } from "../src/work.ts";
@@ -371,6 +372,7 @@ test("a_change_of_one_chat_with_the_list_shown_reads_no_rows_text_but_that_chats
 function statementsOf(host: FakeHost): { kinds: () => Record<string, number>; done: () => void } {
   const sql = sqlOf(host) as J;
   const names = new Map(Object.entries(CHAT_READS).map(([name, read]) => [read.sql, name]));
+  names.set(listCounts(false, false, false), "counts");
   let kinds: Record<string, number> = {};
   const count = (q: string) => {
     const kind = names.get(q) ?? q.replace(/\s+/g, " ").slice(0, 60);
@@ -421,7 +423,6 @@ const CHANGES: Record<string, Record<string, number>> = {
     "INSERT INTO chat (station, id, archived, ord, thread, sessio": 1,
     "INSERT INTO list (station, list, confirmed, rev) VALUES (?, ": 1,
     "COMMIT": 2,
-    "window": 1,
     "SELECT k.state, k.whole, k.sent FROM chat_row AS k WHERE k.s": 1,
     "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1
   }
@@ -458,8 +459,10 @@ test("one_chat_changing_with_the_list_shown_runs_the_window_only_where_what_it_r
     await change("a new message on a chat outside the window", UP[1], last, (r) => ({ ...r, lastActiveAt: t.host.nowMs() + 2000, last: { ...r.last, text: "新来的" } }));
     assert.equal(rowsOf(u.value)[at].id, last, "it came in first of those not pinned");
     assert.equal(rowsOf(u.value).length, ids.length, "and the last of the window went");
+    assert.deepEqual(rowsOf(u.value).map((r: J) => r.id), [...ids.slice(0, at), last, ...ids.slice(at, -1)]);
     if (process.env.LIST_ROWS_PRINT) console.log(`const CHANGES: Record<string, Record<string, number>> = ${JSON.stringify(seen, null, 2)};`);
     assert.equal(seen["an agent's state"].window ?? 0, 0, "an agent's state changing ran no window");
+    assert.equal(seen["a new message on a chat outside the window"].window ?? 0, 0, "bringing a chat into the window ran no window query");
     assert.deepEqual(seen, CHANGES);
   } finally {
     counted.done();
