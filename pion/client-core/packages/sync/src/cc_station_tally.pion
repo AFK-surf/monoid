@@ -92,7 +92,15 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
           d
         }
       }
-      self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta))
+      let want_bump = overview_changes_station_row(changed, delta=delta)
+      let tables = self.rows_tables()
+      let already = match self.overview_cache.invalidated_tables.get(st) {
+        Some((prev_t, prev_bumped)) => prev_t == tables && (!want_bump || prev_bumped)
+        None => false
+      }
+      if !already {
+        self.invalidate_overview_cache(st, bump_row=want_bump)
+      }
       if changed.contains("chat") || changed.contains("part") || changed.contains("connects") {
         self.page_overview_changed(st)
       }
@@ -106,6 +114,9 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       }
       if overview_changes_fit(changed, delta=delta) {
         s.station_list = true
+      }
+      if changed.contains("profiles") || overview_changes_profiled(changed, delta=delta) {
+        s.station_accounts = true
       }
       for col in changed {
         // (a station's row reads its overview's `row` and `software` parts and whether it fits, never the chat list's
@@ -272,7 +283,24 @@ pub fn ClientCore::station_tally_refresh(
   if s.chats_head && !t.chats {
     out.push(ChatRefresh::ChatsHead)
   }
-  for told in self.chat_tally_refresh(t, chat_subs, s.pending_made, s.stations || s.jobs) {
+  let part_stations : Array[String] = []
+  if !s.pending_made && !s.stations_broad {
+    for ev in s.overviews {
+      if ev.1.contains("part") && !part_stations.contains(ev.0) {
+        part_stations.push(ev.0)
+      }
+    }
+  }
+  for told in self.chat_tally_refresh(
+    t,
+    chat_subs,
+    s.pending_made,
+    s.stations || s.jobs,
+    skip_chat_row_all=s.stations_broad,
+    skip_chat_row_stations=part_stations,
+    skip_chat_watch=s.stations,
+    skip_chat_jobs=s.jobs,
+  ) {
     out.push(told)
   }
   if s.pending_made {
@@ -300,23 +328,15 @@ pub fn ClientCore::station_tally_refresh(
   if !s.pending_made {
     if s.stations_broad {
       all("chatRow")
-    } else {
-      let part_stations : Array[String] = []
-      for ev in s.overviews {
-        if ev.1.contains("part") && !part_stations.contains(ev.0) {
-          part_stations.push(ev.0)
-        }
-      }
-      if part_stations.length() > 0 {
-        out.push(ChatRefresh::Topic("chatRow", fn(topic : protocol::Topic) -> Bool {
-          for st in part_stations {
-            if self.chat_topic_at(topic, st) {
-              return true
-            }
+    } else if part_stations.length() > 0 {
+      out.push(ChatRefresh::Topic("chatRow", fn(topic : protocol::Topic) -> Bool {
+        for st in part_stations {
+          if self.chat_topic_at(topic, st) {
+            return true
           }
-          false
-        }))
-      }
+        }
+        false
+      }))
     }
   }
   if s.stations && !s.pending_made {
