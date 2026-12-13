@@ -121,7 +121,8 @@ test "runtime: primary account startup leaves a newer database read only through
   pion_rt_test_set_queued(0L, 0L)
   mg_view(h, sess)
   for _ in 0..<5 {
-    mg_must(maint_wake(sess).is_none(), "nothing to run")
+    let (due, name) = maint_wake(sess)
+    mg_must(due.is_none() && name == "register", "nothing to run: " + name)
   }
   mg_must(sess.core.maint_pending() == 0 && sql::statements(s.sh).write_calls == before, "no writes")
   set_current_session(None)
@@ -150,7 +151,7 @@ test "runtime: a foreground subscription is answered between entry.things pages 
     if !sess.core.maint_has("entry.things") { break }
     let at = s.ran_steps.length()
     let begin = pion_core_mono_us()
-    let delay = maint_wake(sess)
+    let (delay, stepped) = maint_wake(sess)
     let us = pion_core_mono_us() - begin
     let mut steps = 0L
     for i in at..<s.ran_steps.length() { steps += s.ran_steps[i] }
@@ -158,6 +159,8 @@ test "runtime: a foreground subscription is answered between entry.things pages 
     if us > peak_us { peak_us = us }
     if at < s.ran.length() && sess.core.maint_has("entry.things") && mg_count(sess.db, cursor) > 0 {
       if pages == 0 {
+        // (the wake's step named by the task it ran, never the register whole: `core_runtime`'s `maint_wake`)
+        mg_must(stepped == "entry.things", "a step of entry.things noted as its own: " + stepped)
         let n = mg_count(sess.db, cursor)
         mg_must(n <= 256, "exactly one bounded page before foreground")
         pion_rt_test_set_queued(1L, 0L)

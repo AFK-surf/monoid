@@ -87,6 +87,8 @@ pub struct MaintState {
   told : Array[MaintTold]
   mut rollup_after : String
   mut rollup_key : String
+  /// The task the last `maint_turn` took a step of (its name), "" where it took none (`maint_last_step_name`).
+  mut last_stepped_name : String
 }
 
 /// A task ended this open (`core.maint`, `MaintEvent`).
@@ -102,7 +104,7 @@ pub struct MaintTold {
 }
 
 pub fn MaintState::new() -> MaintState {
-  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "" }
+  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "", last_stepped_name: "" }
 }
 
 fn maint_task(name : String, job : MaintJob, least : Int64 = 0L) -> MaintTask {
@@ -267,6 +269,12 @@ pub fn ClientCore::maint_asked(self : ClientCore) -> Int64 {
 /// When this register last took a step (the slots take their turns by it).
 pub fn ClientCore::maint_last(self : ClientCore) -> Int64 {
   self.maint.last
+}
+
+/// The task the last `maint_turn` took a step of, "" where it took none: what a wake's step of the register is named
+/// as it is noted (`core_runtime`'s `maint_wake`).
+pub fn ClientCore::maint_last_step_name(self : ClientCore) -> String {
+  self.maint.last_stepped_name
 }
 
 pub fn maint_quiet_of(since : Int64, hidden : Bool, first_pending : Bool) -> store::MaintQuiet {
@@ -477,6 +485,7 @@ pub fn ClientCore::maint_tell(self : ClientCore) -> Unit {
 /// not sent yet), `Some(0)` a step taken (or the next may go at once: after one interrupted, the host's queued messages
 /// go first, `core_pion.c`), `Some(ms)` the next not before then. `quiet` none: nothing asks.
 pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[store::MaintQuiet], web : Bool) -> Option[Int64] {
+  self.maint.last_stepped_name = ""
   if self.maint.pending.length() == 0 || !self.maint.begun {
     return None
   }
@@ -578,6 +587,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
     }
   }
   let b = store::maint_budget_of(web, force, spec.whole)
+  self.maint.last_stepped_name = t.name
   let stepped = self.maint_step(t, b, size.n)
   self.maint.last = self.rt.now()
   let was = self.maint.spent.get(t.name).unwrap_or((0, 0, 0L))

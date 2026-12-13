@@ -8,8 +8,9 @@
 // what every account is made of; where they change, all is made again. Until every station of a workspace marked is
 // read again and its view written whole (`pc_view_gen`, of the roster it was made of), what is kept is said `stale`
 // (or `notReady` where it was never whole) beside what is read of it, and made whole in the turns after, never while a
-// page is read. What is made is written in one transaction a turn, at most `PC_SETTLE_STATIONS` stations of it, and the
-// pages that read it are told only once that is committed.
+// page is read. What is made is written in one savepoint a turn of the account's deferred transaction, at most
+// `PC_SETTLE_STATIONS` stations of it, and the pages that read it are told only once that is written; a deferred
+// commit lost lets go of all held of it in memory, and what it marks is made again (`pc_sync_losses`).
 
 import "base_codec"
 import "effect"
@@ -123,6 +124,11 @@ pub struct PcState {
   ws_cached_stations : Map[String, Map[String, Bool]]
   /// How many dirty stations were short-circuited in this run.
   mut slice_skips : Int
+  /// A making written in the account's deferred transaction not known committed yet, and the database's counts of
+  /// deferred commits and losses as it was written (`pc_sync_losses`).
+  mut soon_pending : Bool
+  mut soon_commits : Int64
+  mut soon_losses : Int64
 }
 
 /// A kept profile as parsed (`p`) of what it was (`sum`), and the row the list makes of it in language `lang` (`row`,
@@ -157,11 +163,15 @@ pub fn PcState::new() -> PcState {
     profile_sums: Map::new(),
     ws_cached_stations: Map::new(),
     slice_skips: 0,
+    soon_pending: false,
+    soon_commits: 0L,
+    soon_losses: 0L,
   }
 }
 
 fn PcState::clear(self : PcState) -> Unit {
   self.forget_parsed_all()
+  self.soon_pending = false
   self.made.clear()
   self.unkept.clear()
   self.rosters.clear()
@@ -544,9 +554,14 @@ fn ClientCore::pc_materialize(
   }
   let next_sums : Map[String, (base_codec::Json, String)] = Map::new()
   settled.push(PcSettled::{ address, slice, generation, sums: next_sums })
-  let before = match store::pc_profiles_of_station(self.db, address) {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  // (where all was let go of to be made again, none of it is kept: what is kept of the station is not read)
+  let before = if whole_again {
+    []
+  } else {
+    match store::pc_profiles_of_station(self.db, address) {
+      sql::SqlResult::Ok(rows) => rows
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
   }
   if !present::cj_is_obj(ov) {
     // (read no more: all it had is let go of, and all that named it placed again)
@@ -572,7 +587,7 @@ fn ClientCore::pc_materialize(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    match self.pc_put_offered(b, ws, address, None, base_codec::Json::Null, t) {
+    match self.pc_put_offered(b, ws, address, None, base_codec::Json::Null, t, whole_again) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -581,7 +596,7 @@ fn ClientCore::pc_materialize(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    return self.pc_put_connects(b, address, [], t)
+    return self.pc_put_connects(b, address, [], t, whole_again)
   }
   let was : Map[String, store::PcProfileRow] = Map::new()
   for r in before {
@@ -674,7 +689,7 @@ fn ClientCore::pc_materialize(
   }
   let flags = pc_head_of_overview(ov, online)
   let head = base_codec::json_stringify(flags)
-  match store::pc_head_of(self.db, address) {
+  match if whole_again { sql::SqlResult::Ok(None) } else { store::pc_head_of(self.db, address) } {
     sql::SqlResult::Ok(Some(h)) if h == head => ()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => {
@@ -697,22 +712,25 @@ fn ClientCore::pc_materialize(
     Some(x) => t.heads.set(address, PcStationHead::{ station: self.pc_profiles_station(x, flags), kept: true })
     None => ()
   }
-  match self.pc_put_offered(b, ws, address, rs, ov, t) {
+  match self.pc_put_offered(b, ws, address, rs, ov, t, whole_again) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
-  match store::pc_put_unread(b, ws, address, 0, false) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
+  // (read: no more said unread; where all was let go of to be made again, none is kept to be let go of)
+  if !whole_again {
+    match store::pc_put_unread(b, ws, address, 0, false) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
   }
-  self.pc_put_connects(b, address, present::cj_arr(ov, "connects"), t)
+  self.pc_put_connects(b, address, present::cj_arr(ov, "connects"), t, whole_again)
 }
 
 /// The machine's own logins station `address` offers as profiles kept as its overview `ov` says them now
 /// (`cc_topics_workspace.pion`'s `machineLogins` of a station: its `machineLogins` none of its profiles, or its
 /// `machineProfileBindings`, takes), at its place in the roster `rs`; none kept where it offers none, is not of the
-/// roster or its overview is not read. Written only where it changed.
-fn ClientCore::pc_put_offered(self : ClientCore, b : sql::Burst, ws : String, address : String, rs : Option[PcRosterStation], ov : base_codec::Json, t : PcTouched) -> sql::SqlResult[Unit] {
+/// roster or its overview is not read. Written only where it changed; none read where all was let go of (`whole_again`).
+fn ClientCore::pc_put_offered(self : ClientCore, b : sql::Burst, ws : String, address : String, rs : Option[PcRosterStation], ov : base_codec::Json, t : PcTouched, whole_again : Bool) -> sql::SqlResult[Unit] {
   let offered : Array[base_codec::Json] = []
   match rs {
     Some(_) if present::cj_is_obj(ov) => {
@@ -731,9 +749,13 @@ fn ClientCore::pc_put_offered(self : ClientCore, b : sql::Burst, ws : String, ad
     }
     _ => ()
   }
-  let had = match store::pc_machine_login_of(self.db, address) {
-    sql::SqlResult::Ok(x) => x
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  let had = if whole_again {
+    None
+  } else {
+    match store::pc_machine_login_of(self.db, address) {
+      sql::SqlResult::Ok(x) => x
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
   }
   match rs {
     Some(x) if offered.length() > 0 => {
@@ -759,11 +781,17 @@ fn ClientCore::pc_put_offered(self : ClientCore, b : sql::Burst, ws : String, ad
   sql::SqlResult::Ok(())
 }
 
-/// A station's connects kept as its overview has them now.
-fn ClientCore::pc_put_connects(self : ClientCore, b : sql::Burst, address : String, cs : Array[base_codec::Json], t : PcTouched) -> sql::SqlResult[Unit] {
-  let had = match store::pc_connect_ids(self.db, address) {
-    sql::SqlResult::Ok(x) => x
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+/// A station's connects kept as its overview has them now: what is kept of them read once, set against them in memory,
+/// and only what moved written.
+/// Where all was let go of to be made again (`whole_again`), none is kept: nothing is read.
+fn ClientCore::pc_put_connects(self : ClientCore, b : sql::Burst, address : String, cs : Array[base_codec::Json], t : PcTouched, whole_again : Bool) -> sql::SqlResult[Unit] {
+  let had = if whole_again {
+    Map::new()
+  } else {
+    match store::pc_connects_of(self.db, address) {
+      sql::SqlResult::Ok(x) => x
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
   }
   let now : Map[String, Bool] = Map::new()
   for c in cs {
@@ -773,10 +801,7 @@ fn ClientCore::pc_put_connects(self : ClientCore, b : sql::Burst, address : Stri
     }
     now.set(cid, true)
     let row = base_codec::json_stringify(c)
-    let same = match store::pc_connect_of(self.db, address, cid) {
-      sql::SqlResult::Ok(Some(r)) => r == row
-      _ => false
-    }
+    let same = had.get(cid) == Some(row)
     if !same {
       t.changed = true
       match store::pc_put_connect(b, address, cid, row) {
@@ -785,7 +810,7 @@ fn ClientCore::pc_put_connects(self : ClientCore, b : sql::Burst, address : Stri
       }
     }
   }
-  for cid in had {
+  for cid in had.keys() {
     if now.get(cid).is_none() {
       t.changed = true
       match store::pc_drop_connect(b, address, cid) {
@@ -1050,6 +1075,7 @@ fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : A
 /// How the workspace's kept accounts stand: whole (`fresh`), behind what was written (`stale`), or never made whole
 /// (`notReady`); made whole in the turns after where they are not.
 fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) -> String {
+  self.pc_sync_losses()
   // (past a downgrade's boundary, until each of its stations is confirmed again: what is kept is of stations read
   // before it, never checked station by station as it is read, so it is said of nothing, and nothing is made of it
   // meanwhile)
@@ -1130,6 +1156,37 @@ fn ClientCore::pc_station_confirmed(self : ClientCore, st : String) -> Unit {
   self.pc_settle_soon(ws)
 }
 
+/// A making written in the account's deferred transaction whose commit was lost (rolled back whole: its commit failed,
+/// or another write in it): every row and mark it wrote is as before it, so what this core holds of it in memory (the
+/// profiles parsed, the stations read as they were, which workspace is made or being made) is let go of, and each
+/// workspace made or being made is made again from what is kept. Its commit seen: held as it is.
+fn ClientCore::pc_sync_losses(self : ClientCore) -> Unit {
+  if !self.pc.soon_pending {
+    return
+  }
+  if self.db.soon_rollback_count() == self.pc.soon_losses {
+    if self.db.soon_commit_count() != self.pc.soon_commits {
+      self.pc.soon_pending = false
+    }
+    return
+  }
+  self.pc.soon_pending = false
+  let again : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for ws in self.pc.built.keys() {
+    pc_push_new(again, seen, ws)
+  }
+  for ws in self.pc.building.keys() {
+    pc_push_new(again, seen, ws)
+  }
+  self.pc.forget_parsed_all()
+  self.pc.built.clear()
+  self.pc.building.clear()
+  for ws in again {
+    self.pc_settle_soon(ws)
+  }
+}
+
 /// The workspace's kept accounts made whole in a turn after this one, once: a task set going by a timer, so the app's
 /// message that asked it makes none of it (`fork_after_message`) and a wake gives way between makings. One asked under
 /// another account, run or authorization (`PcSoon`) stands in for the one before, which then lets go of no mark but its
@@ -1154,6 +1211,7 @@ fn ClientCore::pc_settle_soon(self : ClientCore, ws : String) -> Unit {
 /// Station `st` written (whichever core wrote it, its trigger marked it): its workspace's accounts made again after,
 /// where they are kept or being made.
 fn ClientCore::pc_station_written(self : ClientCore, ws : String) -> Unit {
+  self.pc_sync_losses()
   if self.pc.built.get(ws).is_some() || self.pc.building.get(ws).is_some() {
     match store::pc_dirty_any(self.db, ws) {
       sql::SqlResult::Ok(false) => return
@@ -1213,9 +1271,11 @@ fn ClientCore::pc_link_differs(self : ClientCore, st : String) -> Bool {
 
 /// A turn's making of the workspace's kept accounts: where its roster changed (or it was never whole and no making is
 /// under way), all let go of and every station marked; then at most `PC_SETTLE_STATIONS` marked stations read again
-/// and their accounts made again, in one transaction, the view written whole once none is left marked. Only once
-/// that is committed are the pages that read it told; more left, another turn after.
+/// and their accounts made again, in one savepoint of the account's deferred transaction (`in_soon_tx`, committed with
+/// its other kept writes, never in this turn), the view written whole once none is left marked. Only once that is
+/// written are the pages that read it told (they read it on the same connection); more left, another turn after.
 fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
+  self.pc_sync_losses()
   let roster = match self.pc_roster(ws) {
     Some(r) => r
     None => return
@@ -1233,93 +1293,80 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     Some((_, sig)) => sig != roster.sig && self.pc.building.get(ws) != Some(roster.sig)
     None => self.pc.building.get(ws) != Some(roster.sig)
   }
-  let b = sql::Burst::new(self.db)
-  if whole_again {
-    self.pc.forget_parsed(ws)
-    match store::pc_forget_ws(b, ws) {
-      sql::SqlResult::Err(_) => {
-        b.rollback()
-        return
-      }
-      _ => ()
-    }
-    for s in roster.list {
-      match store::pc_mark_dirty(b, s.address) {
-        sql::SqlResult::Err(_) => {
-          b.rollback()
-          return
-        }
-        _ => ()
-      }
-    }
-  }
-  let dirty = match store::pc_dirty_of(self.db, ws, PC_SETTLE_STATIONS) {
-    sql::SqlResult::Ok(d) => d
-    sql::SqlResult::Err(_) => {
-      b.rollback()
-      self.pc.forget_parsed(ws)
-      return
-    }
-  }
   // (all let go of to be made again, or what is kept as it stood: `changed`)
   let t = PcTouched::new(whole_again)
   // (its view kept whole of this roster already: written again only where a making changed what is kept)
   let view_whole = !whole_again && (match view { Some((_, sig)) => sig == roster.sig; None => false })
   let settled : Array[PcSettled] = []
-  for a in dirty {
-    let done = match self.pc_materialize(b, ws, roster, a, whole_again, t, settled) {
-      sql::SqlResult::Ok(_) => store::pc_clear_dirty(b, a)
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    }
-    match done {
-      sql::SqlResult::Err(_) => {
-        b.rollback()
-        self.pc.forget_parsed(ws)
-        return
+  // (written in the account's deferred transaction, its own savepoint: one that fails rolls back its own writes alone,
+  // and the commit, shared with the account's other kept writes, never waits on the disk in this turn)
+  let b = sql::Burst::new(self.db)
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  let made = b.in_soon_tx(history_commit_timer(self.rt), fn(b : sql::Burst) -> sql::SqlResult[(Bool, Bool)] {
+    if whole_again {
+      self.pc.forget_parsed(ws)
+      match store::pc_forget_ws(b, ws) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
       }
+      for s in roster.list {
+        match store::pc_mark_dirty(b, s.address) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+    }
+    let dirty = match store::pc_dirty_of(self.db, ws, PC_SETTLE_STATIONS) {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    for a in dirty {
+      match self.pc_materialize(b, ws, roster, a, whole_again, t, settled) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match store::pc_clear_dirty(b, a) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    // (from here a making rolled back, or whose commit fails, lets go of all the workspace's profiles as parsed: the
+    // regroup held new ones before its commit, and one gone from the overview before the next making is in no row
+    // kept or read again, so nothing else would let it go)
+    match self.pc_regroup(b, ws, roster, t) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-  }
-  // (from here a making rolled back, or whose commit fails, lets go of all the workspace's profiles as parsed: the
-  // regroup held new ones before its commit, and one gone from the overview before the next making is in no row
-  // kept or read again, so nothing else would let it go)
-  match self.pc_regroup(b, ws, roster, t) {
-    sql::SqlResult::Err(_) => {
-      b.rollback()
-      self.pc.forget_parsed(ws)
-      return
+    let more = match store::pc_dirty_any(self.db, ws) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
-    _ => ()
-  }
-  let more = match store::pc_dirty_any(self.db, ws) {
-    sql::SqlResult::Ok(m) => m
-    sql::SqlResult::Err(_) => {
-      b.rollback()
-      self.pc.forget_parsed(ws)
-      return
-    }
-  }
-  // (its view, the accounts counted in it: where it is whole of this roster already, written again by each turn that
-  // changed what is kept, more stations left marked or not, so what it counts is never behind what is committed, and
-  // not at all by a turn that changed nothing; where it is being made whole, written once none is left marked)
-  let write_view = if view_whole { t.changed } else { !more }
-  if write_view {
-    self.pc.gen = self.pc.gen + 1L
-    match store::pc_put_view(b, ws, self.pc.gen, roster.sig) {
-      sql::SqlResult::Err(_) => {
-        b.rollback()
-        self.pc.forget_parsed(ws)
-        return
+    // (its view, the accounts counted in it: where it is whole of this roster already, written again by each turn
+    // that changed what is kept, more stations left marked or not, so what it counts is never behind what is kept,
+    // and not at all by a turn that changed nothing; where it is being made whole, written once none is left marked)
+    let write_view = if view_whole { t.changed } else { !more }
+    if write_view {
+      self.pc.gen = self.pc.gen + 1L
+      match store::pc_put_view(b, ws, self.pc.gen, roster.sig) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
       }
-      _ => ()
     }
-  }
-  match b.commit() {
+    sql::SqlResult::Ok((more, write_view))
+  }, deadline_ms=deadline)
+  let (more, write_view) = match made {
+    sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(_) => {
       self.pc.forget_parsed(ws)
       return
     }
-    _ => ()
+  }
+  // (what is held in memory below is of writes not yet committed: held only while the deferred transaction that
+  // carries them is not lost, `pc_sync_losses`)
+  if b.committed() > 0 {
+    self.pc.soon_pending = true
+    self.pc.soon_losses = self.db.soon_rollback_count()
+    self.pc.soon_commits = self.db.soon_commit_count()
   }
   for item in settled {
     let mut kept_any = false
@@ -1352,8 +1399,9 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       }
     }
   }
-  // (what is being made, and of which roster, said only once committed: a making rolled back leaves it as it stood,
-  // so the next turn makes all again rather than say what is kept of the roster before fresh of this one)
+  // (what is being made, and of which roster, said only once written: a making rolled back leaves it as it stood, and
+  // its deferred commit lost lets it go of, so the next turn makes all again rather than say what is kept of the
+  // roster before fresh of this one)
   if whole_again {
     self.pc.building.set(ws, roster.sig)
     self.pc.built.remove(ws)
@@ -1377,7 +1425,8 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       }
     }
   }
-  // (told only once committed: a transaction rolled back says nothing it did not keep)
+  // (told only once written: a making rolled back says nothing it did not keep, and one whose deferred commit is lost
+  // is made again, `pc_sync_losses`)
   self.pc_settled_tell(ws, more)
   if more {
     self.pc_settle_soon(ws)
