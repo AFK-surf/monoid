@@ -966,20 +966,69 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     None => ()
     Some(done) => {
       // (the endpoint's close answered once its connections are closed and their peers told: waited for, bounded)
-      let until=clock_monotonic_us()/1000L+STOP_MS
-      while closing!=0L {
-        let left=until-clock_monotonic_us()/1000L
-        if left<=0L { break }
-        match inbox.input.recv_timeout(left) {
-          Ok(Some(Completion(id,_,_,_))) if id==closing => break
-          Ok(None) => break
-          Ok(Some(m)) => refuse_left(m)
-          Err(_) => ()
-        }
-      }
-      let _=done.send(true)
+      let _ = p.wait_for_close(inbox, closing, fn() -> Int64 { clock_monotonic_us() / 1000L })
+      let _ = done.send(true)
     }
   }
+}
+
+// Takes any synthetic completions queued on the mesh front during shutdown, reporting whether `closing` arrived.
+fn Plane::front_take_ready(self : Plane, closing : Int64) -> Bool {
+  match self.front {
+    Some(f) => {
+      let mut hit = false
+      for d in f.ready {
+        if d.id == closing {
+          hit = true
+        }
+      }
+      f.ready.clear()
+      hit
+    }
+    None => false
+  }
+}
+
+// Waits (bounded by `stop_ms`) for the endpoint's `iroh.close` completion, driving the mesh front's own
+// control-socket completions while refusing any remaining inbox requests.
+fn Plane::wait_for_close(
+  self : Plane,
+  inbox : PlaneInbox,
+  closing : Int64,
+  now_ms : () -> Int64,
+  stop_ms : Int64 = STOP_MS,
+) -> Bool {
+  if closing == 0L {
+    return true
+  }
+  if self.front_take_ready(closing) {
+    return true
+  }
+  let until = now_ms() + stop_ms
+  while true {
+    let left = until - now_ms()
+    if left <= 0L {
+      return false
+    }
+    match inbox.input.recv_timeout(left) {
+      Ok(Some(Completion(id, _, _, _))) if id == closing => return true
+      Ok(Some(Completion(id, error, json, raw))) if self.front.is_some() => {
+        let d = host_shim::ShellDone::{
+          id: id,
+          error: error,
+          json: json,
+          bytes: match raw { Some(b) => Some(b.to_bytes()); None => None },
+        }
+        if self.front_completed(d) && self.front_take_ready(closing) {
+          return true
+        }
+      }
+      Ok(None) => return true
+      Ok(Some(m)) => refuse_left(m)
+      Err(_) => ()
+    }
+  }
+  false
 }
 
 // How long a stop waits for the endpoint's close.
