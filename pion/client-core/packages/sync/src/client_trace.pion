@@ -98,8 +98,9 @@ fn ClientReports::may_send_sampled(r : ClientReports, generation : Int64) -> Boo
   r.on == Some(true) && generation == r.generation
 }
 
+/// A span ended is said as it was (`trace.ts` `end()`): its attributes go out by reference with it, so nothing is put after.
 fn ClientSpan::put(s : ClientSpan, key : String, value : base_codec::Json) -> Unit {
-  if s.sampled {
+  if s.sampled && !s.ended {
     base_codec::json_obj_set(s.attrs, key, value)
   }
 }
@@ -236,6 +237,9 @@ fn ClientReports::end_http_span(
   cancelled : Bool = false,
   error_type : Option[String] = None,
 ) -> Unit {
+  if span.ended {
+    return
+  }
   // (why it failed, one of `client_allowed_error_type`'s words alone: `requests.ts` sets `error.type` to the error's code)
   match error_type {
     Some(code) if failed && !cancelled && client_allowed_error_type(code) => span.put("error.type", base_codec::json_str(code))
@@ -359,7 +363,7 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             _ => ()
           }
         },
-        fail_fn: fn() { s.failed = true },
+        fail_fn: fn() { if !s.ended { s.failed = true } },
         end_fn: fn() { reports.end_span(s) },
       }
     },
@@ -441,6 +445,9 @@ fn ClientReports::finish_call_span(r : ClientReports, event : protocol::CoreEven
   }
   let span = match r.calls.get(id) { Some(s) => s; None => return }
   r.calls.remove(id)
+  if span.ended {
+    return
+  }
   if error == "unknown_call" || (error == "" && span.children == 0 && r.trace_now() - span.start_ms < 100L) {
     return
   }
@@ -504,7 +511,7 @@ fn client_span_hooks(reports : ClientReports, span : ClientSpan) -> mesh::Span {
     traceparent_at_send: fn() -> Option[String] { Some(span.header(live=reports.may_send_sampled(span.generation)).1) },
     set_fn: fn(key, value) { span.put(key, mesh_trace_value(value)) },
     own_fn: fn(key, value) { span.put("stillfail." + key, mesh_trace_value(value)) },
-    fail_fn: fn() { span.failed = true },
+    fail_fn: fn() { if !span.ended { span.failed = true } },
     end_fn: fn() { reports.end_span(span) },
   }
 }
