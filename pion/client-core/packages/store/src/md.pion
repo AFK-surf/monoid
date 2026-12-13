@@ -232,11 +232,11 @@ pub fn sql_md_put() -> String {
 }
 
 pub fn sql_md_by_use() -> String {
-  "SELECT station, key, size FROM md_kept ORDER BY used"
+  "SELECT station, key, size FROM md_kept ORDER BY used, station, key"
 }
 
 pub fn sql_md_by_use_limit() -> String {
-  "SELECT station, key, size FROM md_kept WHERE used >= ? ORDER BY used LIMIT ?"
+  "SELECT station, key, size FROM md_kept WHERE used >= ? ORDER BY used, station, key LIMIT ?"
 }
 
 pub struct Kept {

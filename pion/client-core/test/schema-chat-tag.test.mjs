@@ -250,7 +250,7 @@ test("which Markdown trees are kept, many at once: store's md.pion asks what kep
   const found = db.all(pnSql, [JSON.stringify(["15.a", "15.c", "15.x", "15.b"]), "s1"]).map((r) => r[0]).sort();
   assert.deepEqual(found, ["15.a", "15.b"]);
   const plan = db.all(`EXPLAIN QUERY PLAN ${pnSql}`, [JSON.stringify(["15.a"]), "s1"]).map((r) => r[3]).join(" | ");
-  assert.match(plan, /SEARCH m USING PRIMARY KEY \(station=\? AND key=\?\)/, `a lookup by its key, not a scan: ${plan}`);
+  assert.match(plan, /SEARCH m USING COVERING INDEX sqlite_autoindex_md_kept_1 \(station=\? AND key=\?\)/, `a lookup by its key, not a scan: ${plan}`);
   db.close();
 });
 

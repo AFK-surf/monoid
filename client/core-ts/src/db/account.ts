@@ -1,3 +1,4 @@
+import { copyMdPart, mdLayout, MD_LAYOUT } from "./md-layout.ts";
 import { ENTRY_THING_FILL_KEY, entryThingStep, openEntryThings } from "./entry-things.ts";
 // One signed-in account's database: the tables of db/schema.ts, read by indexed queries, written by
 // one writer. Everything here is synchronous (the host's SQLite is), on the core's one thread.
@@ -60,7 +61,7 @@ import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, c
 import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
 import { CHAT_COUNTS_REMAKE } from "./chat-counts.ts";
-import { CreatingAccount, type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureThreadUnreadOnOpen, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
+import { CreatingAccount, type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, dropLogCountCursor, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureMdKeptBytes, ensureThreadUnreadOnOpen, mdKeptTriggers, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
 import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
@@ -182,6 +183,7 @@ export class AccountDb {
   /// Whether a resumable background `said.fill` backfill is pending (`meta`).
   #pendingSaidFill = false;
   #pendingEntryThings = false;
+  #pendingMd: ReturnType<typeof mdLayout> = null;
   #legacyEntryThings = false;
 
   constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive, now?: () => number) {
@@ -400,6 +402,7 @@ export class AccountDb {
       this.#pendingSlackIdentity = slackIdentityPending || slackOpened.backfillIdentity;
       timed("openEvicted", () => this.#logs.openEvicted(snapshot));
       timed("openLogBytes", () => this.#keptCache.openLogBytes(snapshot));
+      this.#pendingMd = mdLayout(snapshot.tables, snapshot.indexes);
       timed("openMediaTables", () => this.#keptCache.openMediaTables(snapshot));
     } else {
       if (snapshot.tables.has("meta")) {
@@ -817,6 +820,22 @@ export class AccountDb {
       return { more: w.done };
     } });
     this.#pendingEntryThings = false;
+    const layout = this.#pendingMd;
+    this.#pendingMd = null;
+    if (layout === "copy") out.push({ name: "md.copy", step: (ctx) => {
+      const w = ctx.within(() => copyMdPart(this.sql, ctx.n, () => this.#switchMd(true)));
+      if (!("done" in w)) return w;
+      return { more: w.done };
+    } });
+    if (layout) out.push({ name: "md.swap", step: (ctx) => {
+      const w = ctx.within(() => {
+        if (layout === "index") this.sql.exec(MD_LAYOUT.MD_REINDEX);
+        // A failed or refused copy can also release the dependency. Only a committed end marker permits the switch.
+        else if (this.sql.all(MD_LAYOUT.MD_CURSOR)[0]?.[0] === 1) this.#switchMd(false);
+      });
+      if (!("done" in w)) return w;
+      return { more: false };
+    } });
     if (this.#pendingSaidFill) out.push({ name: "said.fill", step: (ctx) => this.#saidFillStep(ctx) });
     if (this.#pendingSlackFill) out.push({ name: "slack.fill", step: (ctx) => this.#slackFillStep(ctx) });
     if (this.#pendingSlackWho) out.push({ name: "slack.who", step: (ctx) => this.#slackWhoStep(ctx) });
@@ -1067,6 +1086,24 @@ export class AccountDb {
       this.onCommit(changes);
     }
     return { more: res.status === "more" };
+  }
+
+  // The old table is the sole source of counts until this transaction. A completed count stays
+  // exact across the switch. A partial one loses its cursor and starts over under log.bytes.
+  // Where the counts' tables could not be made (openLogBytes), only the table moves.
+  #switchMd(empty: boolean): void {
+    const sql = this.sql;
+    const counts = sql.all(MD_LAYOUT.MD_COUNTS)[0]?.[0] === 2;
+    const counted = counts && !empty && sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = 'md_kept' AND station = ''").length > 0;
+    dropLogCountCursor(sql, "md_kept");
+    sql.exec(empty ? "DROP TABLE md_kept; " + MD_LAYOUT.MD_TABLE : MD_LAYOUT.MD_SWITCH);
+    if (!counts) return;
+    if (counted) {
+      for (const [, stmt] of mdKeptTriggers()) sql.exec(stmt);
+    } else {
+      ensureMdKeptBytes(sql, new Map());
+      this.#keptCache.forgetMdCount();
+    }
   }
 
   /// The logs not counted yet counted, `n` rows of one station's a step (kept-cache.ts `countLogsStep`).

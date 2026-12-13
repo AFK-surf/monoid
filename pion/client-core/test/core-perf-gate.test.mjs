@@ -20,6 +20,7 @@
 
 import assert from "node:assert/strict";
 import { buildPion, nodeSql, spaced } from "./parity-b6d2-budgets-support.mjs";
+import { MD_LAYOUT } from "../../../client/core-ts/src/db/md-layout.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -48,8 +49,8 @@ const KNOWN_PLAN_GAPS = {
   "chat_list.pion:SELECT station, id, json FROM changing ORDER BY station, id #4943c2": "SCAN changing USING INDEX sqlite_autoindex_changing_1",
   "chat_list.pion:SELECT id, json, confirmed FROM workspace ORDER BY id #9997cc": "SCAN workspace USING INDEX sqlite_autoindex_workspace_1",
   "jobs_kept.pion:SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIM #ee2177": "SCAN job",
-  "md.pion:SELECT coalesce(sum(size), 0) FROM md_kept #e1a0e9": "SCAN md_kept",
-  "md.pion:SELECT station, key, size FROM md_kept ORDER BY used #d9b30e": "SCAN md_kept USING INDEX md_kept_used",
+  "md.pion:SELECT coalesce(sum(size), 0) FROM md_kept #e1a0e9": "SCAN md_kept USING COVERING INDEX md_kept_of",
+  "md.pion:SELECT station, key, size FROM md_kept ORDER BY used, station, key #ab1ca4": "SCAN md_kept USING COVERING INDEX md_kept_used",
   "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex #c082b3": "SCAN said USING INDEX said_at",
   "slack_said.pion:SELECT DISTINCT station, session FROM transcript #d3f073": "SCAN transcript USING COVERING INDEX transcript_n",
   "slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633": "USE TEMP B-TREE FOR ORDER BY",
@@ -362,6 +363,10 @@ test("no store statement reads chat whole, and the others' gaps are the known on
   const db = dbs[3].sql.raw;
   // (made only as a station's logs are first counted in parts: `transcript_room.pion` `log_count_cursor_ddl`)
   db.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID");
+  // Only present during the bounded copy. Check both ordered range plans against the real shadow.
+  db.exec("SAVEPOINT md_copy_plan");
+  db.exec(MD_LAYOUT.MD_START);
+  db.exec("DELETE FROM meta WHERE key = 'md_kept_copy'");
   const plan = (sql) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
   const gaps = {};
   const chatGaps = {};
@@ -400,6 +405,7 @@ test("no store statement reads chat whole, and the others' gaps are the known on
     }
   }
   if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ chatGaps, gaps, unprepared, tsGaps }, null, 1));
+  db.exec("ROLLBACK TO md_copy_plan; RELEASE md_copy_plan");
   assert.deepEqual(chatScans, KNOWN_CHAT_SCANS, "a statement reads chat whole (KNOWN_CHAT_SCANS only falls)");
   assert.deepEqual(chatGaps, KNOWN_CHAT_PLAN_GAPS, "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)");
   assert.deepEqual(unprepared, KNOWN_UNPREPARED, "statements that do not prepare (KNOWN_UNPREPARED only falls)");
