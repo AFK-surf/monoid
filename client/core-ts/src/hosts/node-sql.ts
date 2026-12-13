@@ -69,7 +69,7 @@ export class NodeSql implements Sql {
             const s = this.db.prepare(sql);
             s.setReturnArrays(true);
             s.setReadBigInts(true);
-            return (s.all(...(params as SqlValue[])) as unknown[][]).map((row) =>
+            return (s.all(...(params as SqlValue[])) as unknown as unknown[][]).map((row) =>
               row.map((v) => (typeof v === "bigint" ? Number(v) : v)),
             ) as SqlRow[];
           }, false);

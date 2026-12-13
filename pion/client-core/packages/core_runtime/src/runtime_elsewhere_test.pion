@@ -537,7 +537,9 @@ test "runtime: slack_said_range_of heals legacy out-of-range WeChat timestamps f
   answer_me(h, [IT_WS1])
   answer_workspace(h, IT_WS1, [IT_ST1])
   let station = IT_WS1 + "/" + IT_ST1
-  let at = "2026-12-13T05:01:37.520Z"
+  let at0 = "2026-12-13T05:00:00.000Z"
+  let at1 = "2026-12-13T05:01:37.520Z"
+  let at2 = "2026-12-13T05:01:38.500Z"
   sess.core.transcript_live_told(station, base_codec::json_obj([
     ("key", base_codec::json_str("k-wx-heal")),
     ("type", base_codec::json_str("timeline")),
@@ -545,14 +547,39 @@ test "runtime: slack_said_range_of heals legacy out-of-range WeChat timestamps f
     ("entries", base_codec::json_arr([
       base_codec::json_obj([
         ("kind", base_codec::json_str("user")),
+        ("text", base_codec::json_str("<message from=\"u@im.wechat\" via=\"weixin\" ts=\"1797142800000\" thread=\"u@im.wechat/u@im.wechat.r1\">\nold\n</message>")),
+        ("at", base_codec::json_str(at0)),
+      ]),
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("user")),
         ("text", base_codec::json_str("<message from=\"u@im.wechat\" via=\"weixin\" ts=\"7210348901234567890\" thread=\"u@im.wechat/u@im.wechat.r1\">\nhi\n</message>")),
-        ("at", base_codec::json_str(at)),
+        ("at", base_codec::json_str(at1)),
+      ]),
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("tool_call")),
+        ("callId", base_codec::json_str("c1")),
+        ("tool", base_codec::json_str("mcp__stillfail__chat_post")),
+        ("text", base_codec::json_str("{\"to\":\"u@im.wechat/u@im.wechat.r1\",\"text\":\"hey\"}")),
+        ("at", base_codec::json_str(at2)),
       ]),
     ])),
   ]))
-  let _ = sess.core.db.run("UPDATE slack_said SET at = -2328031585866088448 WHERE station = ? AND session = 'k-wx-heal' AND i = 0", params=[base_codec::json_str(station)])
-  sess.core.transcripts.drop_slack_said_cache(station + "\u{0000}k-wx-heal")
-  let got = sess.core.slack_said_range_of(station, "k-wx-heal", None, None, None)
-  let want = present::epoch_ms(at).unwrap_or(0.0)
-  re_must(got.length() == 1 && got[0].at == want, "legacy corrupted at healed: got=" + got[0].at.to_string() + " want=" + want.to_string())
+  let _ = sess.core.db.run("UPDATE slack_said SET at = 1797142800000000 WHERE station = ? AND session = 'k-wx-heal' AND i = 0", params=[base_codec::json_str(station)])
+  let _ = sess.core.db.run("UPDATE slack_said SET at = -2328031585866088448 WHERE station = ? AND session = 'k-wx-heal' AND i = 1", params=[base_codec::json_str(station)])
+  let w0 = present::epoch_ms(at0).unwrap_or(0.0)
+  let w1 = present::epoch_ms(at1).unwrap_or(0.0)
+  let w2 = present::epoch_ms(at2).unwrap_or(0.0)
+  let ck = station + "\u{0000}k-wx-heal"
+  sess.core.transcripts.drop_slack_said_cache(ck)
+  let all = sess.core.slack_said_range_of(station, "k-wx-heal", None, None, None)
+  re_must(all.length() == 3 && all[0].at == w0 && all[1].at == w1 && all[2].at == w2, "unwindowed heal")
+  sess.core.transcripts.drop_slack_said_cache(ck)
+  let mid = sess.core.slack_said_range_of(station, "k-wx-heal", None, Some(w1 - 100.0), Some(w2))
+  re_must(mid.length() == 1 && mid[0].i == 1 && mid[0].at == w1, "window [min,max) heals negative row and excludes out-of-window high row")
+  sess.core.transcripts.drop_slack_said_cache(ck)
+  let tail = sess.core.slack_said_range_of(station, "k-wx-heal", None, Some(w1 - 100.0), None)
+  re_must(tail.length() == 2 && tail[0].i == 1 && tail[1].i == 2, "window [min,null) excludes high row whose real at < min")
+  sess.core.transcripts.drop_slack_said_cache(ck)
+  let head = sess.core.slack_said_range_of(station, "k-wx-heal", None, None, Some(w1))
+  re_must(head.length() == 1 && head[0].i == 0 && head[0].at == w0, "window [null,max) heals high row whose real at < max")
 }

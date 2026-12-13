@@ -497,20 +497,34 @@ test("WasmSql normalizes BigInt cells to numbers and slackSaidRange heals legacy
   const runner = new Runner(host.time.clock);
   const derive = { tone: () => null, asks: () => false, state: () => null, watched: () => false };
   const account = new AccountDb("sub-wx", "acct-wx", memSql, runner, derive);
-  const at = "2026-12-13T05:01:37.520Z";
+  const at0 = "2026-12-13T05:00:00.000Z";
+  const at1 = "2026-12-13T05:01:37.520Z";
   const replyAt = "2026-12-13T05:01:38.500Z";
   account.putLog("transcript", "ws/st", "wx:u:t", [
-    [0, { kind: "user", at, text: '<message via="weixin" thread="u@im.wechat/u@im.wechat.r1" from="u@im.wechat" ts="7210348901234567890">\nhi\n</message>' }],
-    [1, { kind: "tool_call", at: replyAt, callId: "c1", tool: "mcp__stillfail__chat_post", text: JSON.stringify({ to: "u@im.wechat/u@im.wechat.r1", text: "hey" }) }],
+    [0, { kind: "user", at: at0, text: '<message via="weixin" thread="u@im.wechat/u@im.wechat.r1" from="u@im.wechat" ts="1797142800000">\nold\n</message>' }],
+    [1, { kind: "user", at: at1, text: '<message via="weixin" thread="u@im.wechat/u@im.wechat.r1" from="u@im.wechat" ts="7210348901234567890">\nhi\n</message>' }],
+    [2, { kind: "tool_call", at: replyAt, callId: "c1", tool: "mcp__stillfail__chat_post", text: JSON.stringify({ to: "u@im.wechat/u@im.wechat.r1", text: "hey" }) }],
   ]);
   account.commitNow();
-  // Overwrite row 0 with the legacy wrapped negative i64 timestamp and clear cache via reopen.
-  memSql.run("UPDATE slack_said SET at = ? WHERE station = 'ws/st' AND session = 'wx:u:t' AND i = 0", [-2328031585866088448]);
+  // Overwrite row 0 with a huge positive ms*1000 timestamp (>= 1e13) and row 1 with a wrapped negative i64 timestamp.
+  memSql.run("UPDATE slack_said SET at = ? WHERE station = 'ws/st' AND session = 'wx:u:t' AND i = 0", [1797142800000000]);
+  memSql.run("UPDATE slack_said SET at = ? WHERE station = 'ws/st' AND session = 'wx:u:t' AND i = 1", [-2328031585866088448]);
+  // Unwindowed read recovers all rows in order.
   const reopened = new AccountDb("sub-wx", "acct-wx", memSql, runner, derive);
   const said = reopened.slackSaidRange("ws/st", "wx:u:t");
-  assert.equal(said.length, 2);
-  assert.equal(said[0]!.at, Date.parse(at));
-  assert.equal(said[1]!.at, Date.parse(replyAt));
+  assert.deepEqual(said.map((s) => [s.i, s.at]), [[0, Date.parse(at0)], [1, Date.parse(at1)], [2, Date.parse(replyAt)]]);
   assert.doesNotThrow(() => [...said].sort((a, b) => a.at - b.at));
+  // Windowed read [minAt, maxAt): recovers negative row 1 inside window, excludes huge-positive row 0 whose real at < minAt.
+  const reopenedWin = new AccountDb("sub-wx", "acct-wx", memSql, runner, derive);
+  const win = reopenedWin.slackSaidRange("ws/st", "wx:u:t", { minAt: Date.parse(at1) - 100, maxAt: Date.parse(replyAt) });
+  assert.deepEqual(win.map((s) => [s.i, s.at]), [[1, Date.parse(at1)]]);
+  // Windowed read [minAt, null): recovers negative row 1 and keeps reply row 2, still excludes row 0 (real at < minAt).
+  const reopenedTail = new AccountDb("sub-wx", "acct-wx", memSql, runner, derive);
+  const tail = reopenedTail.slackSaidRange("ws/st", "wx:u:t", { minAt: Date.parse(at1) - 100 });
+  assert.deepEqual(tail.map((s) => [s.i, s.at]), [[1, Date.parse(at1)], [2, Date.parse(replyAt)]]);
+  // Windowed read [null, maxAt): recovers huge-positive row 0 whose real at < maxAt.
+  const reopenedHead = new AccountDb("sub-wx", "acct-wx", memSql, runner, derive);
+  const head = reopenedHead.slackSaidRange("ws/st", "wx:u:t", { maxAt: Date.parse(at1) });
+  assert.deepEqual(head.map((s) => [s.i, s.at]), [[0, Date.parse(at0)]]);
   sqlite.close();
 });

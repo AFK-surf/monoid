@@ -440,9 +440,10 @@ export class SlackSaidStore {
       }
     }
     const hasBot = this.#hasBotColumn();
-    let query = hasBot
+    const select = hasBot
       ? "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity, bot FROM slack_said WHERE station = ? AND session = ?"
       : "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?";
+    let query = select;
     const params: SqlValue[] = [station, session];
     let filtered = false;
     if (minAt !== null) {
@@ -460,6 +461,24 @@ export class SlackSaidStore {
       params.push(own);
       filtered = true;
     }
+    // Include disjoint index-range seeks for legacy out-of-range timestamps (`at < 0` / `at >= MAX_SAID_AT`) excluded
+    // by the window predicate so read-only healing can recover and re-filter them against `[minAt, maxAt)`.
+    if (minAt !== null && minAt > 0) {
+      query += ` UNION ALL ${select} AND at < 0`;
+      params.push(station, session);
+      if (own !== null) {
+        query += " AND dest != ?";
+        params.push(own);
+      }
+    }
+    if (maxAt !== null && maxAt < MAX_SAID_AT) {
+      query += ` UNION ALL ${select} AND at >= ?`;
+      params.push(station, session, MAX_SAID_AT);
+      if (own !== null) {
+        query += " AND dest != ?";
+        params.push(own);
+      }
+    }
     if (!filtered) query += " ORDER BY i, k";
     let repairedAt: Map<number, number> | null = null;
     const recoverAt = (i: number): number => {
@@ -472,18 +491,21 @@ export class SlackSaidStore {
       repairedAt.set(i, recovered);
       return recovered;
     };
-    const rows: Said[] = this.#env.sql.all(query, params).map((r) => {
-      const rawIdentity = typeof r[11] === "string" ? parse(r[11]) : null;
-      const agentIdentity = rawIdentity !== null && typeof rawIdentity === "object" && !Array.isArray(rawIdentity) ? rawIdentity : null;
+    const rows: Said[] = [];
+    for (const r of this.#env.sql.all(query, params)) {
       const i = r[0] as number;
       const rawAt = Number(r[6]);
-      const at = Number.isFinite(rawAt) && rawAt >= 0 && rawAt < MAX_SAID_AT ? rawAt : recoverAt(i);
-      return {
+      const valid = Number.isFinite(rawAt) && rawAt >= 0 && rawAt < MAX_SAID_AT;
+      const at = valid ? rawAt : recoverAt(i);
+      if (!valid && ((minAt !== null && at < minAt) || (maxAt !== null && at >= maxAt))) continue;
+      const rawIdentity = typeof r[11] === "string" ? parse(r[11]) : null;
+      const agentIdentity = rawIdentity !== null && typeof rawIdentity === "object" && !Array.isArray(rawIdentity) ? rawIdentity : null;
+      rows.push({
         i, k: r[1] as number, out: r[2] === 1, call: (r[3] as string | null) ?? null, user: (r[4] as string | null) ?? null,
         who: (r[5] as string | null) ?? null, at, to: r[7] as string, text: r[8] as string, failed: r[9] === 1,
         refused: r[10] === 1, agentIdentity, bot: hasBot && r[12] === 1,
-      };
-    });
+      });
+    }
     if (filtered && rows.length > 1) rows.sort((a, b) => (a.i - b.i) || (a.k - b.k));
     const result: readonly Said[] = rows.length === 0 ? EMPTY_SAID : rows;
     if (this.#saidCache.size >= SAID_CACHE_MOST && !this.#saidCache.has(cacheKey)) {
