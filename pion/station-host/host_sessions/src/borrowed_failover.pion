@@ -2,6 +2,8 @@
 // waits for a slot or a login. Delivery cannot recover a prompt already acknowledged by Written.
 import "base_codec"
 import "sql_db"
+import "station_ops"
+import "station_store"
 
 struct PendingFailover {
   row : Map[String, base_codec::Json]
@@ -11,7 +13,8 @@ struct PendingFailover {
   pending : Option[PendingInput]
   thread_id : Int64
   trigger_ts : String
-  unsupported : Bool
+  // the account a run left for one that runs its model (its label), said as the run moves on
+  unsupported_from : Option[String]
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]]
 }
 
@@ -23,7 +26,7 @@ fn failover_launch(
 ) -> PendingFailover {
   PendingFailover::{
     row, turn: run.turn, prompt: run.prompt, tried, pending: run.relaunch_pending(),
-    thread_id: run.thread_id, trigger_ts: run.trigger_ts, unsupported: false, on_start,
+    thread_id: run.thread_id, trigger_ts: run.trigger_ts, unsupported_from: None, on_start,
   }
 }
 
@@ -49,7 +52,7 @@ fn failover_needs_borrowed_handoff(
   match w_opt {
     Some(w) => {
       // Ask for both now. Each has its own wake, and the lend can be consumed by another session.
-      let slot = owner.borrow.waits_slot(w, owner, key, profile, force)
+      let slot = owner.borrow.waits_slot(w, owner, key, profile, force, ws=ws)
       let login = owner.borrow.waits(w, owner, profile, rt, ws)
       slot || login
     }
@@ -75,9 +78,15 @@ fn resume_failover(
     owner.failover.pending_borrowed_failover.set(key, launch)
     return Ok(())
   }
-  if launch.unsupported {
-    let label = match failover_disk_json(w, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, profile); Err(_) => profile }
-    let _ = turn_notice_at(db, key, launch.turn, "The account does not support this model. Retrying on " + label + ".", now, owner=Some(owner), w_opt=w)
+  match launch.unsupported_from {
+    Some(from_label) => {
+      // (the run moved to an account that runs its model, said as any change of account is: failover_notices.pion)
+      let label = match failover_disk_json(w, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, profile); Err(_) => profile }
+      let said = failover_words(w, owner.data).tr("station.notice.runAccountChanged", [("was", from_label), ("now", label)])
+      let code = station_ops::notice_code("station.notice.runAccountChanged", args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(label))])
+      let _ = turn_notice_at(db, key, launch.turn, said, now, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w)
+    }
+    None => ()
   }
   let res = match launch.on_start {
     Some(cb) => cb(row, launch.turn, launch.prompt, launch.tried)

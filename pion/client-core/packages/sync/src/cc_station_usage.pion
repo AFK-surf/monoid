@@ -87,7 +87,7 @@ fn StationUsageState::new() -> StationUsageState {
     long_jobs_again: false,
     long_jobs_wake_gen: 0L,
     long_jobs_wake_fiber: None,
-    places: ReadSlots::new(MAX_CONCURRENT_USAGE),
+    places: ReadSlots::new(USAGE_BUDGET),
   }
 }
 
@@ -1178,7 +1178,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
     return
   }
   // One of `MAX_CONCURRENT_USAGE` places, or wait a turn (`read_slots.pion`), what it is to read left as it is.
-  if !self.station_usage.places.take(st) {
+  if !self.station_usage.places.take(st, front=self.focus_shows_station(st)) {
     return
   }
   let blocks = slot.current && slot.blocks

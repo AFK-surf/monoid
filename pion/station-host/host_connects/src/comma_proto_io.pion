@@ -301,13 +301,7 @@ fn build_metadata_frame(
 }
 
 fn find_live_comma_cfg_strict(data : String, id : String) -> Result[Option[LiveConnectConfig], String] {
-  let xs = read_connects_config_path_strict(data)?
-  for c in xs {
-    if c.id == id && c.kind == "comma" {
-      return Ok(Some(c))
-    }
-  }
-  Ok(None)
+  find_connect_by_kind_id_strict(data, "comma", id)
 }
 
 fn check_live_in_scope(data : String, cfg : LiveConnectConfig, expected_ws : String) -> Bool {

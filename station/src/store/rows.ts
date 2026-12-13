@@ -958,7 +958,7 @@ export const LIVE_WITNESSES_ON_PROFILES = "SELECT p.value AS profile, (SELECT s.
 /// The profile of one session `?1` if it is currently unarchived and not handed away (O(1) primary-key lookup).
 export const LIVE_PROFILE_OF_SESSION = "SELECT s.profile AS profile FROM sessions s WHERE s.key = ?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) LIMIT 1";
 /// Each of sessions ?1's last job made (its rowid within the session's index) and where it stands: one statement.
-export const LAST_JOBS_OF = "SELECT session_key AS k, rowid AS r, ended_at AS e, state FROM jobs WHERE rowid IN (SELECT MAX(rowid) FROM jobs INDEXED BY jobs_by_session WHERE session_key IN (SELECT value FROM json_each(?1)) GROUP BY session_key)";
+export const LAST_JOBS_OF = "SELECT session_key AS k, rowid AS r, ended_at AS e, state FROM jobs WHERE rowid IN (SELECT (SELECT rowid FROM jobs INDEXED BY jobs_by_session WHERE session_key = je.value ORDER BY rowid DESC LIMIT 1) FROM json_each(?1) je)";
 export const JOB_AT_PORT = `SELECT id, name, port FROM (
   SELECT id, name, port, started_at FROM jobs INDEXED BY jobs_up WHERE state = 'running' AND port = ?1
   UNION ALL

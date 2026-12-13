@@ -59,7 +59,13 @@ test "thread_digest persists across cold restart and runs zero writes in steady 
   let reqs2 = td_capture(core2, fs2)
   hrb_must(core2.history_link(DL_ST).thread_held.is_none(), "core2 starts with empty in-memory thread_held")
   let ans2 = tl_read_at(core2, DL_ST, fs2, "af.2", "POST /changed/threads")
+  hrb_must(reqs2.length() == 1, "core2 asks the changes alone")
   let req_body = reqs2[0]
+  // (the digests kept are what it says it holds: every thread, so the station sends none of them again)
+  match base_codec::json_get(nr_json(bytes_to_str(req_body)), "held") {
+    Some(base_codec::Json::Obj(held)) => hrb_must(held.length() == 20, "core2 says it holds all 20 kept digests, got " + held.length().to_string())
+    _ => panic("core2's /changed/threads carries no held digests")
+  }
   let reply2 = tl_response(req_body, rows, 0)
   let gen_before = core2.db.table_generation("thread")
   sh.ran.clear()

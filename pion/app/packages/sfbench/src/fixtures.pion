@@ -1,12 +1,16 @@
 // Sanitized, 100% fictional fixture builders for the five canonical `monoid-bench`
 // scenarios (S1–S5): 200-chat Home list, 100-turn rich Markdown long chat (including
 // 25-paragraph long blockquotes, ordered/unordered lists, code blocks, inline code),
-// and 20-turn desktop execution history with live streaming helper.
+// and 20-turn desktop execution history with live streaming helper. Every agent message carries its words' tree
+// (`md`) as the core gives it (views' compact tree, chat_view's), so its words are drawn in the pieces the app draws
+// them in (sf::markdown_pieces), never as one paragraph of raw text.
 
+import "base_codec"
 import "codec"
 import "collections"
 import "sfbase"
 import "sffixture"
+import "views"
 
 fn jnum(v : Double) -> codec::Json {
   codec::Json::Number(v, Option::None)
@@ -114,6 +118,24 @@ fn rich_markdown_turn(turn : Int) -> String {
   }
 }
 
+/// Each text's tree as the core reads it (`md`), read once a text.
+let md_read : collections::OrderedMap[String, codec::Json] = collections::OrderedMap::new()
+
+/// `text`'s words' tree as the core gives an agent message's (`views::parse_md_ast`, chat_view's `md`).
+fn md_of(text : String) -> codec::Json {
+  match md_read.get(text) {
+    Some(j) => j
+    Option::None => {
+      let j = match codec::parse_json(base_codec::json_stringify(views::parse_md_ast(text))) {
+        Ok(v) => v
+        Err(_) => codec::Json::Null
+      }
+      md_read.set(text, j)
+      j
+    }
+  }
+}
+
 fn bench_msg(seq : Int, kind : String, author : codec::Json, text : String, mine : Bool) -> codec::Json {
   let pairs : Array[(String, codec::Json)] = [
     ("seq", jnum(seq.to_double())),
@@ -125,6 +147,9 @@ fn bench_msg(seq : Int, kind : String, author : codec::Json, text : String, mine
   ]
   if mine {
     pairs.push(("mine", codec::Json::True))
+  }
+  if kind == "agent" {
+    pairs.push(("md", md_of(text)))
   }
   jobj(pairs)
 }

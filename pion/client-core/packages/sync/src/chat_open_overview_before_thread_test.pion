@@ -367,3 +367,147 @@ test "cold chat open: non-empty outbox opens without waiting while empty [] outb
   b6c2a_cor_must(!sub_real.contains("\"waiting\":true"), "non-empty outbox offline must open without waiting, got: " + sub_real)
   core.stop()
 }
+
+test "cold chat open: op.made fallback emits pending:false while cold fetch is in flight and replaces cleanly without duplicates" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let stream_open : Array[Bool] = [true]
+  let sse_chunk_cb : Array[Option[(Bytes) -> Unit]] = [None]
+  let sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let batch_reqs : Array[String] = []
+  let held_batch : Array[Option[(String, (effect::Exit[HttpReply]) -> Unit)]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(method_name : String, path : String, _h : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if method_name == "POST" && path == "/batch" {
+        let body_s = bytes_to_str(body)
+        batch_reqs.push(body_s)
+        held_batch[0] = Some((body_s, k))
+        return
+      }
+      if path == "/changed/shared" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      if method_name == "GET" && path.starts_with("/chats?marks=1") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}".to_bytes() }))
+        return
+      }
+      if method_name == "GET" && path.starts_with("/chats?shared=1") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"chats\":[],\"entries\":[]}".to_bytes() }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("unused")))
+    },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(path, _h, on_headers, on_chunk, k) -> Unit {
+      if !stream_open[0] {
+        k(effect::Exit::Failed(effect::EffectError::IoError("stream down")))
+        return
+      }
+      let headers : Array[(String, String)] = if path.contains("since=") { [("stillfail-resumed", "1"), ("stillfail-head", "ev.1")] } else { [] }
+      on_headers(headers)
+      sse_chunk_cb[0] = Some(on_chunk)
+      sse_done_cb[0] = Some(k)
+      on_chunk(": ok\n\n".to_bytes())
+    },
+  }
+  let (core, _db, emitted) = b6c2a_cor_setup_core(rt, "cobt-op-made-fallback", st, tr, es=Some(es))
+  core.start()
+  b6c2a_cor_pump(rt, 100)
+  // In-memory PendingChatOp with op.made = Some(("sess-7", 7)) and empty SQLite outbox.
+  let op = PendingChatOp::{
+    station: st,
+    client_key: "new:made-fb-1",
+    title: "Test Chat",
+    created_at: 1700000000000L,
+    ask: None,
+    made: None,
+    failed: None,
+    failed_code: None,
+    listed: false,
+    making: false,
+    unsent: false,
+    queue: [],
+  }
+  core.local_outbox.queue_pending(op)
+  core.local_outbox.pending_made(op, "sess-7", 7)
+
+  // Subscribe while cold fetch is still in flight: must emit immediate fallback with pending:false and key:sess-7.
+  let sub_reply = match core.handle_wire("{\"id\":18,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"new:made-fb-1\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6c2a_cor_must(sub_reply.contains("\"value\":") && !sub_reply.contains("\"waiting\":true"), "op.made fallback must emit immediate value, got: " + sub_reply)
+  b6c2a_cor_must(sub_reply.contains("\"pending\":false"), "op.made fallback must set pending:false, got: " + sub_reply)
+  b6c2a_cor_must(sub_reply.contains("\"key\":\"sess-7\""), "op.made fallback must set key:sess-7, got: " + sub_reply)
+
+  // Pump so cold fetch is dispatched and held in flight.
+  b6c2a_cor_pump(rt, 50)
+  b6c2a_cor_must(batch_reqs.length() == 1, "expected 1 cold /batch fetch in flight, got " + batch_reqs.length().to_string())
+  match held_batch[0] {
+    Some((body_s, k)) => {
+      held_batch[0] = None
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", BATCH_LINES)], body: cobt_batch_lines(body_s, 2) }))
+    }
+    None => panic("expected held cold /batch continuation")
+  }
+  b6c2a_cor_pump(rt, 100)
+
+  // Same subscription (id:18) must receive real chat view with [1, 2] and no duplicate messages.
+  let mut replaced = false
+  for i in 0..<emitted.length() {
+    let msg = emitted[i]
+    if msg.contains("\"id\":18,") && b6c2a_cor_extract_seqs(msg) == [1, 2] {
+      b6c2a_cor_must(msg.contains("\"key\":\"sess-7\""), "replaced view preserves made_key sess-7: " + msg)
+      replaced = true
+    }
+  }
+  b6c2a_cor_must(replaced, "subscription 18 must be cleanly replaced with [1, 2] after cold fetch, emitted=" + emitted.length().to_string())
+  core.stop()
+}
+
+test "cold chat open: op.made fallback respects station read confirmation gate" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let stream_open : Array[Bool] = [true]
+  let sse_chunk_cb : Array[Option[(Bytes) -> Unit]] = [None]
+  let sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let batch_fn = fn(_path : String, body : Bytes) -> (Int, Array[(String, String)], Bytes) {
+    (200, [("content-type", BATCH_LINES)], cobt_batch_lines(bytes_to_str(body), 2))
+  }
+  let (core, db, _emitted) = cobt_setup_stream_core(rt, "cobt-op-made-gate", st, batch_fn, stream_open, sse_chunk_cb, sse_done_cb)
+  core.start()
+  b6c2a_cor_pump(rt, 100)
+  // Downgrade role from owner -> member so workspace "ws" enters PendingAuthConfirm:
+  // can_read_station(st) stays true (passes answer_pending_chat_topic's page_station_open check),
+  // while page_chat_confirmed(st, Some(7)) is false until confirmed!
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [("ws", "WS", "member")]), req_seq=2L)
+  let _ = db.run(sql_outbox_put(), params=[base_codec::json_str(st), base_codec::json_int(7), base_codec::json_str("[{\"idem\":\"m-secret\",\"text\":\"secret draft\",\"state\":\"sending\"}]")])
+  let op = PendingChatOp::{
+    station: st,
+    client_key: "new:made-gate-1",
+    title: "Secret Chat",
+    created_at: 1700000000000L,
+    ask: None,
+    made: None,
+    failed: Some("sensitive error"),
+    failed_code: None,
+    listed: false,
+    making: false,
+    unsent: false,
+    queue: [],
+  }
+  core.local_outbox.queue_pending(op)
+  core.local_outbox.pending_made(op, "sess-7", 7)
+  let sub_reply = match core.handle_wire("{\"id\":19,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"new:made-gate-1\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6c2a_cor_must(sub_reply.contains("\"waiting\":true") && !sub_reply.contains("sensitive error") && !sub_reply.contains("secret draft"), "unconfirmed op.made must stay Waiting and never leak outbox or failed fallback, got: " + sub_reply)
+  core.stop()
+}

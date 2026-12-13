@@ -247,8 +247,8 @@ fn on_wake_now() -> Int64 {
       // (one step of what an account's database keeps up a wake, after the app's messages and the topics a frame says
       // again: the slot that stepped least lately, `cc_maint.pion`)
       from = pion_core_mono_us()
-      let upkeep = maint_wake(sess)
-      steps.note("maintenance", "register", from)
+      let (upkeep, upkeep_name) = maint_wake(sess)
+      steps.note("maintenance", upkeep_name, from)
       match upkeep {
         Some(d) if d == 0L => ready = true
         Some(delay) => {
@@ -278,8 +278,8 @@ fn on_wake_now() -> Int64 {
 
 /// One step of the register of the slot that stepped least lately (`sync`'s `maint_turn`), never while the app's
 /// messages or a frame's topics wait; a whole task's end told (`core.maint`). `Some(0)` a step taken, `Some(ms)` the
-/// next due then, `None` nothing pending.
-fn maint_wake(sess : RuntimeSession) -> Option[Int64] {
+/// next due then, `None` nothing pending; and the task it took a step of by name, `register` where it took none.
+fn maint_wake(sess : RuntimeSession) -> (Option[Int64], String) {
   let slots = all_slots(sess)
   // (the slots with a task, the one that stepped least lately first: each account's database its own executor, as the
   // TypeScript core's fiber each, none held behind another's task that waits for a quiet)
@@ -297,11 +297,11 @@ fn maint_wake(sess : RuntimeSession) -> Option[Int64] {
     order[i] = s
   }
   if order.length() == 0 {
-    return None
+    return (None, "register")
   }
   // (what waits goes first: this wake's step after it, the next wake at once)
   if app_waits() || frame_refreshes_left(slots) {
-    return Some(0L)
+    return (Some(0L), "register")
   }
   // (never before the first views, `firstValues`: store.ts `firstViews`: a page of this core had its first value, and
   // none waits for its first now; nor a step while one waits, `firstAnswered`. This core answers a subscription in the
@@ -318,12 +318,12 @@ fn maint_wake(sess : RuntimeSession) -> Option[Int64] {
     }
   }
   if !viewed {
-    return None
+    return (None, "register")
   }
   // (what waits is taken at the next wake's drain, which comes as it is told: due again only at the bound, never at once,
   // so an outbox no frame takes (an account's live sync not on) never spins the thread, and holds the upkeep 30 s at most)
   match slots[0].core.maint_first_waits(slots[0].sh.rt.now(), first_pending) {
-    Some(left) => return Some(left)
+    Some(left) => return (Some(left), "register")
     None => ()
   }
   // (one step of the first that takes one; else the soonest any is due)
@@ -336,13 +336,18 @@ fn maint_wake(sess : RuntimeSession) -> Option[Int64] {
     let quiet = sync::maint_quiet_of(s.core.maint_asked(), !s.core.attend_shown(), false)
     let stepped = s.core.maint_turn(now, Some(quiet), false)
     s.core.maint_tell()
+    // (named by the task it took a step of, where it took one: what held the thread is said by what it ran)
+    let name = s.core.maint_last_step_name()
+    if name.length() > 0 {
+      return (stepped, name)
+    }
     match stepped {
-      Some(d) if d == 0L => return Some(0L)
+      Some(d) if d == 0L => return (Some(0L), "register")
       Some(d) => next = Some(match next { Some(n) => if n < d { n } else { d }; None => d })
       None => ()
     }
   }
-  next
+  (next, "register")
 }
 
 fn handle_runtime_subscribe(_sess : RuntimeSession, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {

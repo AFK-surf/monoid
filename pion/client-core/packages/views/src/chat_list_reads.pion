@@ -44,6 +44,8 @@ struct ListReads {
   mut open_chat_thread : Option[Int]
   mut open_chat_session : Option[String]
   slack_users : Map[String, Array[String]]
+  /// What `body` was made of, for a list asked again with no rows told (`ListMade`).
+  mut made : Option[ListMade]
 }
 
 fn ListReads::new() -> ListReads {
@@ -79,6 +81,7 @@ fn ListReads::new() -> ListReads {
     open_chat_thread: None,
     open_chat_session: None,
     slack_users: Map::new(),
+    made: None,
   }
 }
 
@@ -147,7 +150,7 @@ fn ListReads::drop_changed_counts(self : ListReads, old : Array[String], next : 
   }
 }
 
-fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]], gen : Int64 = -1L, tag_gen : Int64 = -1L) -> Unit {
+fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]], gen : Int64 = -1L, tag_gen : Int64 = -1L, held : Bool = false) -> Unit {
   let was = self.filter
   let same = match self.query {
     Some(old) => old.limit == q.limit && old.mine == q.mine && old.watching == q.watching && old.hidden == q.hidden &&
@@ -185,6 +188,11 @@ fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::Cha
         // the exact keys adopted at this generation, never the old body.
         if self.told_overflow || (self.window_gen != gen && !self.told_seen.contains(memo_key(k.0, k.1))) { self.window = None }
       }
+    }
+    // (none told, the same window read on this handle at this generation: its rows stand, `held`)
+    None if held && same && current && threads && sessions && self.window_gen == gen => {
+      self.body = None
+      self.clear_told()
     }
     _ => self.drop_window()
   }

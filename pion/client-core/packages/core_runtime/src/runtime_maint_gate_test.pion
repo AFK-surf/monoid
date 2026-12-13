@@ -106,7 +106,7 @@ test "runtime: what no frame takes holds the upkeep 30 s at most, and never spin
   sess.live_sync_enabled = false
   sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(IT_WS1 + "/st-1", sync::ConnectionState::Connected))
   for _ in 0..<5 {
-    match maint_wake(sess) {
+    match maint_wake(sess).0 {
       Some(d) => mg_must(d > 0L, "due again later, not at once: " + d.to_string())
       None => panic("check failed: the upkeep let go of")
     }

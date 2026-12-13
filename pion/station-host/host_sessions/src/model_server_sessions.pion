@@ -229,7 +229,7 @@ fn handle_model_server_ready_with(
   sid : String,
   res : Result[String, String],
   deliver_fn : (Array[String]) -> Unit,
-  post_notice_fn : (Int64, String) -> Unit,
+  post_notice_fn : (String, Int64, String) -> Unit,
 ) -> Unit {
   let waiting_keys : Array[String] = []
   for key in owner.model_servers.served_waiting.keys() {
@@ -264,7 +264,7 @@ fn handle_model_server_ready_with(
         let _ = owner.model_servers.served_addresses.remove(key)
         match db.first("SELECT id FROM threads WHERE home=?1 ORDER BY id ASC LIMIT 1", [base_codec::json_str(key)]) {
           Ok(Some(r)) => match row_id(r, "id") {
-            Ok(tid) => post_notice_fn(tid, err_msg)
+            Ok(tid) => post_notice_fn(key, tid, err_msg)
             Err(_) => ()
           }
           _ => ()
@@ -308,7 +308,7 @@ fn handle_model_server_ready(
         Ok(_) => ()
       }
     },
-    fn(tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, tid, msg) },
+    fn(key : String, tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, key, tid, msg) },
   )
 }
 
@@ -419,6 +419,8 @@ fn check_profile_with_quota_person(
   by_person : Bool,
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
+  prev_check~ : Option[base_codec::Json] = None,
+  keep_models_on_codex_err~ : Bool = true,
 ) -> (base_codec::Json, Option[base_codec::Json]) {
   let lang = station_lang_code(w, data)
   check_profile_with_quota_person_with(
@@ -431,7 +433,7 @@ fn check_profile_with_quota_person(
       }
     },
     fn() -> (base_codec::Json, Option[base_codec::Json]) {
-      check_profile_with_quota(w, stop, data, prof, recheck, share=share, assets=assets)
+      check_profile_with_quota(w, stop, data, prof, recheck, share=share, assets=assets, prev_check=prev_check, keep_models_on_codex_err=keep_models_on_codex_err)
     },
   )
 }

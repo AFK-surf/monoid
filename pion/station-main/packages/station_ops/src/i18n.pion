@@ -360,6 +360,29 @@ pub fn I18nState::set_station_cloud(self : I18nState, origin : Option[String]) -
   self.product
 }
 
+/// Each catalog key asked so far and its words, for every thread: empty until a key is first asked, and never a key the
+/// catalog lacks, so it holds at most the catalog's keys whatever is asked.
+let G_STATION_CATALOG_CACHE : Mutex[Map[String, LangEntries]] = Mutex::new(Map::new())
+
+/// The catalog's words for `key` (`catalog_entries`), kept as first asked: a key asked again neither walks the catalog's
+/// arms nor makes its words again. The catalog is read outside the lock, so two threads first asking one key may both
+/// read it; either's words are the same.
+fn lookup_catalog(key : String) -> Option[LangEntries] {
+  let held = G_STATION_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Option[LangEntries] { m.get(key) })
+  match held {
+    Some(e) => return Some(e)
+    None => ()
+  }
+  let found = catalog_entries(key)
+  match found {
+    Some(e) => {
+      G_STATION_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Unit { m.set(key, e) })
+    }
+    None => ()
+  }
+  found
+}
+
 pub fn tr_with_product(
   lang : Lang,
   product : Product,
@@ -367,7 +390,7 @@ pub fn tr_with_product(
   args : Array[(String, String)] = [],
 ) -> String {
   // Every key holds all five languages (`catalog_entries`; the generator refuses drifted key sets).
-  let entry = match catalog_entries(key) {
+  let entry = match lookup_catalog(key) {
     Some(e) => Some(match lang {
       Lang::Zh => e.zh
       Lang::ZhTw => e.zh_tw

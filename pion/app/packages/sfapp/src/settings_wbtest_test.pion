@@ -187,6 +187,22 @@ test "settings: 关于 says the build, as Android's versionName (0.1.<build>), i
 }
 
 ///|
+test "settings: web host falls back to stillfail.page.build when app_version is 0" {
+  new_run()
+  let src = sffixture::fixture("settings")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=2600.0, app_version=0, loc="src/sfapp/settings_wbtest_test.pion@stillfail")
+  t.set_app_said("stillfail.page.build", "0.1.14803")
+  sfbase::open_setting("home")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(t.find("0.1.14803") is Some(_)) { panic("expected web build version on settings home") }
+  t.tap_text("关于")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("still.fail 0.1.14803") is Some(_)) { panic("expected web build version on about page") }
+  t.set_app_said("stillfail.page.build", "")
+}
+
+///|
 test "settings: the workspace's card opens its page" {
   let t = settings_tester("home")
   t.tap_text("星火工作室")

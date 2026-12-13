@@ -633,7 +633,7 @@ let doc_note_w : Double = 320.0
 pub let doc_notes_foot_room : Double = 56.0
 
 // origin: downloads.mbt:20:1:29:29
-let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), copy: None, retry_notice: None, unread: 0 }
+let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), copy: None, retry_notice: None, unread: 0, index_cache: [] }
 
 // origin: downloads.mbt:25:1:49:49
 let saved_paths : sf::LiveMap[String, String] = sf::LiveMap::new()
@@ -7260,6 +7260,8 @@ let words_keys : String =
 "web-main.projects.search_project\u{1e}" +
 "web-main.projects.tags_add\u{1e}" +
 "web-main.projects.tags_label\u{1e}" +
+"web-main.projects.tags_manage\u{1e}" +
+"web-main.projects.tags_max_hint\u{1e}" +
 "web-main.projects.tags_placeholder\u{1e}" +
 "web-main.projects.unclassified\u{1e}" +
 "web-main.prose.copyCsv\u{1e}" +
@@ -12339,7 +12341,9 @@ let en_packed : String =
 "Search or create project…\u{1e}" +
 "Add tag\u{1e}" +
 "Tags\u{1e}" +
-"Enter tag…\u{1e}" +
+"Edit or remove tags\u{1e}" +
+"Up to 3 tags — remove one to switch\u{1e}" +
+"Search or create tag…\u{1e}" +
 "Unclassified\u{1e}" +
 "Copy as CSV\u{1e}" +
 "Copy as Markdown\u{1e}" +
@@ -17406,7 +17410,9 @@ let ja_packed : String =
 "プロジェクトを検索または新規作成…\u{1e}" +
 "タグを追加\u{1e}" +
 "タグ\u{1e}" +
-"タグを入力…\u{1e}" +
+"タグを編集または削除\u{1e}" +
+"タグは最大 3 個です。外すと別のタグを選べます\u{1e}" +
+"タグを検索または作成…\u{1e}" +
 "未分類\u{1e}" +
 "CSV としてコピー\u{1e}" +
 "Markdown としてコピー\u{1e}" +
@@ -22473,7 +22479,9 @@ let ko_packed : String =
 "프로젝트 검색 또는 새로 만들기…\u{1e}" +
 "태그 추가\u{1e}" +
 "태그\u{1e}" +
-"태그 입력…\u{1e}" +
+"태그 편집 또는 제거\u{1e}" +
+"태그는 최대 3개입니다. 제거한 뒤 다른 태그를 선택할 수 있습니다\u{1e}" +
+"태그 검색 또는 만들기…\u{1e}" +
 "미분류\u{1e}" +
 "CSV로 복사\u{1e}" +
 "Markdown으로 복사\u{1e}" +
@@ -27540,7 +27548,9 @@ let zh_packed : String =
 "搜索或新建项目…\u{1e}" +
 "添加标签\u{1e}" +
 "标签\u{1e}" +
-"输入标签…\u{1e}" +
+"编辑或移除标签\u{1e}" +
+"最多 3 个标签，移除后可换选\u{1e}" +
+"搜索或新建标签…\u{1e}" +
 "未归类\u{1e}" +
 "复制为 CSV\u{1e}" +
 "复制为 Markdown\u{1e}" +
@@ -32607,7 +32617,9 @@ let zh_tw_packed : String =
 "搜尋或建立專案…\u{1e}" +
 "新增標籤\u{1e}" +
 "標籤\u{1e}" +
-"輸入標籤…\u{1e}" +
+"編輯或移除標籤\u{1e}" +
+"最多 3 個標籤，移除後可換選\u{1e}" +
+"搜尋或新建標籤…\u{1e}" +
 "未歸類\u{1e}" +
 "複製為 CSV\u{1e}" +
 "複製為 Markdown\u{1e}" +

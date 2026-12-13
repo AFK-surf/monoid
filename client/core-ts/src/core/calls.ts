@@ -483,6 +483,7 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "moved_core_bytes",
   "moved_core_top",
   "moved_core_max_bytes",
+  "sampled",
   "stations_bucket",
   "chats_bucket",
   "stage_frames",

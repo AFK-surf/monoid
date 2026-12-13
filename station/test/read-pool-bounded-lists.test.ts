@@ -25,9 +25,9 @@ function makeViewer(overrides: Partial<Viewer> = {}): Viewer {
   };
 }
 
-function movedHarness(t: TestContext, size = 2) {
+function movedHarness(t: TestContext, size?: number) {
   const dir = mkdtempSync(join(tmpdir(), "read-pool-bounded-lists-"));
-  const readers = new Readers(dir, size);
+  const readers = size === undefined ? new Readers(dir) : new Readers(dir, size);
   t.after(() => {
     readers.close();
     rmSync(dir, { recursive: true, force: true });
@@ -43,7 +43,7 @@ function movedHarness(t: TestContext, size = 2) {
     return () => { entry.cancelled = true; };
   });
   t.mock.method(MbReader.prototype, "postMessage", function (this: MbReader, ask: Ask) {
-    const cost = ask.op === "usageWorkload" || ask.op === "outflowChats" ? 5000 : 1;
+    const cost = ask.op === "usageWorkload" || ask.op === "outflowChats" || ask.op === "outflowUsage" ? 5000 : 1;
     starts.push({ ask, at: now });
     const viewer = (ask.args as { viewer?: Viewer } | undefined)?.viewer;
     running.push({
@@ -229,4 +229,28 @@ test("threads coalescing fails safe to uncoalesced reads on unknown keys or inva
 
   const threadStarts = starts.filter((s) => s.ask.op === "threads");
   assert.equal(threadStarts.length, 4, "unknown keys in args or viewer must bypass coalescing (fail-safe)");
+});
+
+test("default Readers(dir) without STILLFAIL_READERS keeps reserved interactive slot during slow bulk", async (t) => {
+  const prev = process.env.STILLFAIL_READERS;
+  delete process.env.STILLFAIL_READERS;
+  t.after(() => {
+    if (prev === undefined) delete process.env.STILLFAIL_READERS;
+    else process.env.STILLFAIL_READERS = prev;
+  });
+
+  const { readers, starts, drain } = movedHarness(t);
+  const viewer = makeViewer();
+
+  const slowBulk = readers.read("outflowUsage", { viewer }, "en");
+  const interactiveShared = readers.read("sharedOf", { viewer, thread: 1 }, "en");
+  const interactiveThread = readers.read("thread", { viewer, id: 1 }, "en");
+
+  drain();
+  await Promise.all([slowBulk, interactiveShared, interactiveThread]);
+
+  const sharedStart = starts.find((s) => s.ask.op === "sharedOf")!;
+  const threadStart = starts.find((s) => s.ask.op === "thread")!;
+  assert.ok(sharedStart.at < 5000, `interactive sharedOf must use reserved slot during slow bulk (started at ${sharedStart.at}ms)`);
+  assert.ok(threadStart.at < 5000, `interactive thread must use reserved slot during slow bulk (started at ${threadStart.at}ms)`);
 });

@@ -998,3 +998,62 @@ fn ClientCore::emit_pending_chat_view(
   )
   Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(session_key), outbox_kept_of(queue), [], host, self.chat_overview(st)), None))
 }
+
+/// Fallback for an in-memory `op.made` pending chat while cold fetch is still in flight: enforces
+/// the same station/chat read-confirmation gates as `answer_chat_view` before projecting pending state.
+fn ClientCore::answer_made_pending_chat_fallback(
+  self : ClientCore,
+  id : Int64,
+  st : String,
+  made_key : String,
+  th : Int,
+  op : PendingChatOp,
+  host : TopicHost,
+) -> Option[protocol::CoreEvent] {
+  if !self.can_read_station(st) || !self.page_station_open(st, Some(th)) || !self.page_chat_confirmed(st, Some(th)) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let outbox_items = match store::get_outbox(self.db, st, th) {
+    sql::SqlResult::Ok(Some(row)) => outbox_list_of(row.json).unwrap_or([])
+    _ => []
+  }
+  self.emit_pending_chat_view(id, st, made_key, outbox_items, op, false, host, made_key=Some(made_key))
+}
+
+/// If an opened chat page still caches an empty entry slice while entries now exist in SQLite,
+/// clear its stale bounds and re-mark the slot waiting so `prepare_chat_open_sync` rebuilds it.
+fn ClientCore::maybe_reset_empty_opened_page(self : ClientCore, st : String, th : Int, slot : ChatOpenSlot) -> Unit {
+  match self.chat_pages.get(chat_page_key(st, th)) {
+    Some(p) => match p.entries {
+      Some(raw) if raw.length() == 0 => {
+        let held_max = match store::log_max_n(self.db, "entry", st, th) {
+          sql::SqlResult::Ok(n) => n
+          _ => 0
+        }
+        if held_max > 0 {
+          p.first = None
+          p.last = None
+          p.entries = None
+          p.has_gap = false
+          p.at = None
+          p.at_offset = None
+          p.tail_changed = false
+          self.chat_open_sync.mark_slot_waiting(slot)
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+}
+
+/// Whether `(st, th)` has at least one queued outbox item persisted in SQLite.
+fn ClientCore::thread_has_outbox(self : ClientCore, st : String, th : Int) -> Bool {
+  match store::get_outbox(self.db, st, th) {
+    sql::SqlResult::Ok(Some(row)) => match outbox_list_of(row.json) {
+      Some(xs) => xs.length() > 0
+      None => false
+    }
+    _ => false
+  }
+}

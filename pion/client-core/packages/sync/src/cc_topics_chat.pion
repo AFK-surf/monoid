@@ -902,13 +902,7 @@ fn ClientCore::answer_pending_chat_topic(
       match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, projection=projection, attend_session=Some(key)) {
         Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
         Some(protocol::CoreEvent::Err(i, e)) => Some(protocol::CoreEvent::Err(i, e))
-        _ => {
-          let outbox_items = match store::get_outbox(self.db, st, th) {
-            sql::SqlResult::Ok(Some(row)) => outbox_list_of(row.json).unwrap_or([])
-            _ => []
-          }
-          self.emit_pending_chat_view(id, st, made_key, outbox_items, op, compact, host, made_key=Some(made_key))
-        }
+        _ => self.answer_made_pending_chat_fallback(id, st, made_key, th, op, host)
       }
     }
     None => {

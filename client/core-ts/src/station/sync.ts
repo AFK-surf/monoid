@@ -46,7 +46,7 @@ import * as revisions from "./attachment-revisions.ts";
 import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
-import { MAX_CONCURRENT_ARCHIVE, MAX_CONCURRENT_PACE, MAX_CONCURRENT_RECONNECT_BG, MAX_CONCURRENT_USAGE, MAX_CONCURRENT_WORKLOAD, ReadSlots } from "./read-slots.ts";
+import { ARCHIVE_BUDGET, ARCHIVE_COLD, ARCHIVE_MOST, PACE_BUDGET, RECONNECT_BG_BUDGET, RECONNECT_BG_MOST, ReadSlots, USAGE_BUDGET, WORKLOAD_BUDGET } from "./read-slots.ts";
 import { decodePaceCompact, encodePaceCompact, mergePace, paceBounds, pacePrefixSha, type MergePaceResult, type PaceTailReq } from "./pace-codec.ts";
 import { blockName, confirmIndex, indexAsk, missingBlocks, takeBlocks, takeIndex, usageIndex } from "../db/usage-days.ts";
 import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, trimHeldUsage, usageDelta, usageHistoryRange, usageMetaComplete, usageSameHistoryPrefix, usageSamePricesPrefix, withPart } from "./usage-part.ts";
@@ -191,13 +191,32 @@ export function applyStep(view: LiveView, event: unknown, now: number, held = 0)
   if (kind === "phase") {
     const phase = get(event, "phase") ?? null;
     const replace = phase === "requesting" || phase === "working";
-    view.steps = view.steps.filter((step) => !endedModelStep(step) && !(replace && isMainModelStep(step)));
+    let dropAny = false;
+    for (const step of view.steps) {
+      if (endedModelStep(step) || (replace && isMainModelStep(step))) {
+        dropAny = true;
+        break;
+      }
+    }
+    if (dropAny) {
+      view.steps = view.steps.filter((step) => !endedModelStep(step) && !(replace && isMainModelStep(step)));
+    }
     view.phase = { phase, since: Math.round(now) };
   } else if (kind === "start") {
-    const before = view.steps.find((s) => equal(get(s, "id"), id));
-    const startedAt = get(before, "startedAt");
     const subagent = get(event, "subagent") === true;
-    view.steps = view.steps.filter((step) => !equal(get(step, "id"), id) && (subagent || (!endedModelStep(step) && !isMainModelStep(step))));
+    let startedAt: unknown;
+    let foundPrev = false;
+    const kept: unknown[] = [];
+    for (const step of view.steps) {
+      if (equal(get(step, "id"), id)) {
+        if (!foundPrev) {
+          startedAt = get(step, "startedAt");
+          foundPrev = true;
+        }
+      } else if (subagent || (!endedModelStep(step) && !isMainModelStep(step))) {
+        kept.push(step);
+      }
+    }
     const input = get(event, "input");
     const step: Record<string, unknown> = { id, step: get(event, "step") ?? null, input: typeof input === "string" ? input : "", startedAt: typeof startedAt === "number" ? startedAt : Math.round(now) };
     const tool = get(event, "tool");
@@ -205,10 +224,26 @@ export function applyStep(view: LiveView, event: unknown, now: number, held = 0)
     if (subagent) step.subagent = true;
     const parent = get(event, "parent");
     if (typeof parent === "string" && parent !== "") step.parent = parent;
-    view.steps.push(step);
+    kept.push(step);
+    view.steps = kept;
   } else if (kind === "end") {
     // On new steps: the ones there are in the live topic's value as it was made (shared).
-    view.steps = view.steps.map((s) => (equal(get(s, "id"), id) && isObject(s) ? { ...s, ended: true, held } : s));
+    let matchIdx = -1;
+    for (let i = 0; i < view.steps.length; i++) {
+      const s = view.steps[i];
+      if (isObject(s) && equal(get(s, "id"), id)) {
+        matchIdx = i;
+        break;
+      }
+    }
+    if (matchIdx >= 0) {
+      const out = view.steps.slice();
+      for (let i = matchIdx; i < out.length; i++) {
+        const s = out[i];
+        if (isObject(s) && equal(get(s, "id"), id)) out[i] = { ...s, ended: true, held };
+      }
+      view.steps = out;
+    }
   }
 }
 
@@ -268,17 +303,17 @@ export class StationsSync {
   /// counts what was told, so a read begun before an event lets go of nothing it did not cover.
   readonly #usagePending = new Map<string, { from: number | null; whole: boolean; seq: number }>();
   /// `/usage` reads out at once across stations (by address), the rest waiting their turn (read-slots.ts).
-  readonly usageSlots = new ReadSlots(MAX_CONCURRENT_USAGE);
+  readonly usageSlots = new ReadSlots(USAGE_BUDGET);
   /// `/usage/workload` reads out at once across stations (by topic key), the rest waiting their turn.
-  readonly workloadSlots = new ReadSlots(MAX_CONCURRENT_WORKLOAD);
+  readonly workloadSlots = new ReadSlots(WORKLOAD_BUDGET);
   /// `/profiles/pace` reads out at once across stations (by address), the rest waiting their turn.
-  readonly paceSlots = new ReadSlots(MAX_CONCURRENT_PACE);
+  readonly paceSlots = new ReadSlots(PACE_BUDGET);
   /// Per-station background reconnect fan-out permits (`also` parts in `snapshot`), capped across stations.
-  readonly reconnectBgSlots = new ReadSlots(MAX_CONCURRENT_RECONNECT_BG);
+  readonly reconnectBgSlots = new ReadSlots(RECONNECT_BG_BUDGET, RECONNECT_BG_MOST);
   readonly #reconnectBgToken = new Map<string, number>();
   #reconnectBgSeq = 0;
   /// Archived-chat page reads out at once across stations (by address), the rest waiting their turn.
-  readonly archiveSlots = new ReadSlots(MAX_CONCURRENT_ARCHIVE);
+  readonly archiveSlots = new ReadSlots(ARCHIVE_BUDGET, ARCHIVE_MOST, ARCHIVE_COLD);
   readonly #archiveWaiting = new Map<string, { what: string; priority: number; work: () => Effect.Effect<void, CoreError> }>();
   readonly #archiveSlotToken = new Map<string, number>();
   #archiveSlotSeq = 0;
@@ -286,6 +321,8 @@ export class StationsSync {
   /// The windows waiting a workload place, by topic key.
   #workloadsQueued = 0;
   readonly #workloadWaiting = new Map<string, Topic>();
+  /// The workload windows' reads out, by `<address>\n<path>`: whose read slot an answer's bytes weigh (`#slotsHeard`).
+  readonly #workloadOut = new Map<string, string>();
   /// Each window's ETag as its station answered it (`<address>\n<workloadKey>`), asked with it again: 304 (0 B) where
   /// nothing was written there since. Held this run, for at most `WORKLOAD_TAGS_HELD` windows.
   readonly #workloadTags = new Map<string, string>();
@@ -540,9 +577,13 @@ export class StationsSync {
     this.requests.onAnswered = (station, requests, bytes) => this.#links.answered(station.toString(), requests, bytes);
     // The Hub serving a station again: one waiting to reconnect tries now, as the cloud saying it came online does.
     this.requests.wire.onServesAgain?.((address) => this.#links.cameOnline(address));
-    this.requests.onReplied = (station, path, status, bytes, sent) => this.#rounds.get(station.toString())?.round.replied(path, status, bytes, sent);
+    this.requests.onReplied = (station, path, status, bytes, sent) => {
+      this.#rounds.get(station.toString())?.round.replied(path, status, bytes, sent);
+      this.#slotsHeard(station.toString(), path, bytes);
+    };
     this.requests.onStreamed = (station, path, bytes) => {
       if (isEvents(path)) this.#rounds.get(station.toString())?.round.streamed(bytes);
+      else this.#slotsHeard(station.toString(), path, bytes);
     };
     this.relays = new Relays(core);
     this.relays.onChange = (station) => this.onChange(station, "logins");
@@ -1650,6 +1691,25 @@ export class StationsSync {
     }
   }
 
+  /// What an answer brought over the link weighs its kind's next read of the same key (read-slots.ts `heard`): a
+  /// station's `/usage` (all its parts while one read is out), a window's `/usage/workload`, its `/profiles/pace`, an
+  /// archived-chat page, and whatever comes while its background reconnect reads are out (weighed as one batch).
+  #slotsHeard(address: string, path: string, bytes: number): void {
+    if (path.startsWith("/usage/workload?")) {
+      const key = this.#workloadOut.get(`${address}\n${path}`);
+      if (key !== undefined) this.workloadSlots.heard(key, bytes);
+    } else if (path.startsWith("/usage?")) this.usageSlots.heard(address, bytes);
+    else if (path.startsWith("/profiles/pace?")) this.paceSlots.heard(address, bytes);
+    else if (path.startsWith("/chats?archived=1&page=")) this.archiveSlots.heard(address, bytes);
+    if (this.reconnectBgSlots.holds(address)) this.reconnectBgSlots.heard(address, bytes);
+  }
+
+  /// Whether a station's reads are in front of the person (a window shows a chat of it: `attend.focusedStations`): they
+  /// take no place of the read slots.
+  #front(address: string): boolean {
+    return this.#core.attention?.attend.focusedStations().has(address) === true;
+  }
+
   /// `then` once the task `done` waits on has ended, whether it ran or was dropped.
   #settleWoken(done: Deferred.Deferred<void, CoreError>, then: () => void): void {
     this.#core.runner.fork(Effect.andThen(Effect.ignore(Deferred.await(done)), Effect.sync(then)));
@@ -1692,6 +1752,8 @@ export class StationsSync {
       const seq = this.#nextSeq(this.#workloadSeq, `${address}\n${memKey}`);
       const asOf = Math.min(to, Math.max(from, this.#core.host.nowMs()));
       const path = `/usage/workload?from=${from}&to=${to}&stepMs=${stepMs}&asOf=${asOf}`;
+      const outKey = `${address}\n${path}`;
+      this.#workloadOut.set(outKey, key);
       // (asked with the window's ETag where it is kept as answered, never of a station from before: unchanged, 304, it is
       // that answer again, as of the `asOf` the station says it stands for)
       const tagKey = `${address}\n${memKey}`;
@@ -1707,7 +1769,7 @@ export class StationsSync {
           const said = Number(headerOf(headers, WORKLOAD_AS_OF_HEADER));
           return Number.isFinite(said) && isObject(kept) && said > Number(get(kept, "asOf") ?? -Infinity) ? { ...kept, asOf: said } : kept;
         },
-      }));
+      })).pipe(Effect.ensuring(Effect.sync(() => { if (this.#workloadOut.get(outKey) === key) this.#workloadOut.delete(outKey); })));
       if (this.#links.get(address) !== link) return;
       if (this.#core.store.authGen.workspaceAuthGen(ws) !== authGen) return;
       if ((this.#workloadSeq.get(`${address}\n${memKey}`) ?? 0) !== seq) return;
@@ -1747,7 +1809,7 @@ export class StationsSync {
         this.#deferWorkload(address, topic);
         return Effect.void;
       }
-      if (!this.workloadSlots.take(key)) {
+      if (!this.workloadSlots.take(key, this.#front(address))) {
         this.#workloadWaiting.set(key, topic);
         return Effect.void;
       }
@@ -2018,7 +2080,7 @@ export class StationsSync {
     });
     if (retry) return runRead;
     return Effect.suspend(() => {
-      if (!this.paceSlots.take(address)) return Effect.void;
+      if (!this.paceSlots.take(address, this.#front(address))) return Effect.void;
       return runRead.pipe(Effect.ensuring(Effect.sync(() => {
         this.paceSlots.release(address);
         this.#pacePump();
@@ -2392,7 +2454,7 @@ export class StationsSync {
 
   #startReconnectBg(address: string, link: Link | undefined): void {
     if (this.also.length === 0) return;
-    if (!this.reconnectBgSlots.take(address)) return;
+    if (!this.reconnectBgSlots.take(address, this.#front(address))) return;
     const token = ++this.#reconnectBgSeq;
     this.#reconnectBgToken.set(address, token);
     const ds = this.also.map((part, i) => this.#enqueue(address, `also/${i}`, Priority.background, part.read(address)));
@@ -2790,7 +2852,8 @@ export class StationsSync {
       if (!this.reachable(address) || !this.#core.store.inUse(topic)) return stopped(null);
       const ws = ofAddress(address);
       const readGen = startGen ?? this.#core.store.authGen.workspaceAuthGen(ws);
-      if (!this.archiveSlots.take(address)) {
+      // (the first page of a station in front of the person goes at once: what is read after it waits as any)
+      if (!this.archiveSlots.take(address, page === "" && this.#front(address))) {
         this.#archiveWaiting.set(address, {
           what: `archived/${page}`,
           priority: page === "" ? Priority.shown : Priority.background,
@@ -3369,7 +3432,7 @@ export class StationsSync {
         if (db && usageIndex(db, address)) return Effect.void;
       }
       // One of `MAX_CONCURRENT_USAGE` places, or wait a turn (read-slots.ts), what it is to read left as it is.
-      if (link && !this.usageSlots.take(address)) {
+      if (link && !this.usageSlots.take(address, this.#front(address))) {
         link.usageQueued = true;
         return Effect.void;
       }

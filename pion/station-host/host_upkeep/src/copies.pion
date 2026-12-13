@@ -142,7 +142,9 @@ struct Copies {
   // Next displaced-keeper handover retry deadline & backoff attempt count (`#retryHand`).
   mut hand_at : Int64
   mut hand_tries : Int
-  hand_backoff : Map[String, (Int, Int64)]
+  // Each kept copy's handover retry by `ws\norigin`: tries, when next, and the stations it was due to then (copies.ts
+  // `#handBackoff` `shouldKey`): kept while those are the same, so a change elsewhere does not start it over.
+  hand_backoff : Map[String, (Int, Int64, String)]
   peer_zstd : Map[String, Bool]
   // Which stations said they take heads as patches (`heads`, copies.ts `#peerPatch`).
   peer_patch : Map[String, Bool]
@@ -487,7 +489,6 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
   }
   self.pass(w)
   self.hello(w)
-  self.hand_backoff.clear()
   self.run_hand_over(w)
 }
 

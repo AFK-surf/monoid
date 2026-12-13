@@ -576,6 +576,7 @@ pub fn viewer_chat_list(
   } else {
     None
   }
+  let default_cursor = (base_codec::json_num(9007199254740991.0), base_codec::json_str(u_ffff_str()))
   let page = match page_opt {
     Some(p) => p
     None => {
@@ -585,7 +586,6 @@ pub fn viewer_chat_list(
       }
     }
   }
-  let default_cursor = (base_codec::json_num(9007199254740991.0), base_codec::json_str(u_ffff_str()))
   let (when, id) = match readops_core::str_find_byte(page, 58) {
     Some(at) => {
       if at > 0 {
@@ -605,13 +605,35 @@ pub fn viewer_chat_list(
     }
     None => default_cursor
   }
-  let items = match db.all(
-    "SELECT kind, id, at FROM (\n    SELECT 's' AS kind, key AS id, archived_at AS at FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND (conv IS NULL OR conv = key) AND (archived_at < ?1 OR (archived_at = ?1 AND key < ?2))\n    UNION ALL\n    SELECT 't' AS kind, CAST(id AS TEXT) AS id, hidden_at AS at FROM threads INDEXED BY threads_put_away WHERE hidden_at IS NOT NULL AND (hidden_at < ?1 OR (hidden_at = ?1 AND CAST(id AS TEXT) < ?2))\n  ) ORDER BY at DESC, id DESC LIMIT ?3",
-    [when, id, base_codec::json_num(ARCHIVE_PAGE.to_double())],
-  ) {
+  let items = match db.all(ARCHIVED_ITEMS_SQL, [when, id, base_codec::json_num(ARCHIVE_PAGE.to_double())]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
+  let rows = match archive_rows(db, known, viewer, words, items) {
+    Ok(rs) => rs
+    Err(e) => return Err(e)
+  }
+  let next = if items.length() >= ARCHIVE_PAGE {
+    let last = items[items.length() - 1]
+    base_codec::json_str(readops_core::js_text(readops_core::field(last, "at")) + ":" + readops_core::js_text(readops_core::field(last, "id")))
+  } else {
+    base_codec::json_null()
+  }
+  Ok(base_codec::json_obj([("rows", base_codec::json_arr(rows)), ("next", next)]))
+}
+
+/// The archive's items (store.ts `archivedPage`): sessions archived (a conversation's by its anchor) and chats put away,
+/// the latest first, before `?1`/`?2` (when, and the key or chat id as text), `?3` of them, by the indexes of those.
+pub let ARCHIVED_ITEMS_SQL : String = "SELECT kind, id, at FROM (\n    SELECT 's' AS kind, key AS id, archived_at AS at FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND (conv IS NULL OR conv = key) AND (archived_at < ?1 OR (archived_at = ?1 AND key < ?2))\n    UNION ALL\n    SELECT 't' AS kind, CAST(id AS TEXT) AS id, hidden_at AS at FROM threads INDEXED BY threads_put_away WHERE hidden_at IS NOT NULL AND (hidden_at < ?1 OR (hidden_at = ?1 AND CAST(id AS TEXT) < ?2))\n  ) ORDER BY at DESC, id DESC LIMIT ?3"
+
+/// The viewer's rows of some of the archive's items (`ARCHIVED_ITEMS_SQL`'s), made of them alone (`scope_of`).
+fn archive_rows(
+  db : sql_db::Db,
+  known : readops_core::Known,
+  viewer : base_codec::Json,
+  words : base_codec::Json,
+  items : Array[Map[String, base_codec::Json]],
+) -> Result[Array[base_codec::Json], readops_core::ReadError] {
   let sessions : Array[String] = []
   let threads : Array[base_codec::Json] = []
   for i in 0..<items.length() {
@@ -627,25 +649,14 @@ pub fn viewer_chat_list(
       threads.push(tid)
     }
   }
-  let rows : Array[base_codec::Json] = if items.length() == 0 {
-    []
-  } else {
-    let sc = match scope_of(db, sessions, threads) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    match viewer_chats(db, known, viewer, words, true, Some(sc)) {
-      Ok(rs) => rs
-      Err(e) => return Err(e)
-    }
+  if items.length() == 0 {
+    return Ok([])
   }
-  let next = if items.length() >= ARCHIVE_PAGE {
-    let last = items[items.length() - 1]
-    base_codec::json_str(readops_core::js_text(readops_core::field(last, "at")) + ":" + readops_core::js_text(readops_core::field(last, "id")))
-  } else {
-    base_codec::json_null()
+  let sc = match scope_of(db, sessions, threads) {
+    Ok(v) => v
+    Err(e) => return Err(e)
   }
-  Ok(base_codec::json_obj([("rows", base_codec::json_arr(rows)), ("next", next)]))
+  viewer_chats(db, known, viewer, words, true, Some(sc))
 }
 
 /// `views.ts` `chatRows`: the viewer's rows a change of some sessions and threads can touch, and the ids of those.

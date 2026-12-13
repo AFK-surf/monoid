@@ -518,17 +518,9 @@
           "why": "a Slack session's ws: Node connect.workspace ?? null (hub.ts:3144), Pion the home workspace (connects_live.pion ws_json). Every reader takes a null ws as the home one's: store.ts:541/559/658/1811 (s.ws = home OR s.ws IS NULL), session-counts.ts:16 SESSION_COUNTS_HOME, usagepage.pion:741 (a home viewer reads scopes [ws, \"\"]); a change of home moves both alike (agents.ts:1163-1164); tier 3, no change mends it",
           "rows": 1
         },
-        "slack chat.postMessage.blocks: differs": {
-          "why": "paired 'Stopped the current task' chat.postMessage notice: Node sends markdown blocks and unfurl_links=\"false\" while Pion sends plain text without blocks or unfurl_links; tier 2, mended by the \"station's words to the thread\" PR (PR-4)",
-          "rows": 1
-        },
-        "slack chat.postMessage.unfurl_links: differs": {
-          "why": "paired 'Stopped the current task' chat.postMessage notice: Node sends markdown blocks and unfurl_links=\"false\" while Pion sends plain text without blocks or unfurl_links; tier 2, mended by the \"station's words to the thread\" PR (PR-4)",
-          "rows": 1
-        },
         "slack chat.postMessage: call only in node": {
-          "why": "Node says first where a new Slack session can be followed, a link to it (hub.ts:1863-1868, station.slack.viewSession), which Pion never posts (tier 2, PR-4); and the post of the Slack thread's title turn, only the Slack thread's now: Node asks its agent to name it (actor_run_turn.pion:7341-7378) and Pion does not, as Pion writes the thread's title the channel's id ('C1', connects_live.pion threads insert), which its untitled check (name_untitled.pion untitled_chat) reads as a name; tier 2, mended with the platform thread's title by the \"station's words to the thread\" PR (PR-4)",
-          "rows": 2
+          "why": "the post of the Slack thread's title turn, only the Slack thread's now: Node asks its agent to name it (actor_run_turn.pion:7341-7378) and Pion does not, as Pion writes the thread's title the channel's id ('C1', connects_live.pion threads insert), which its untitled check (name_untitled.pion untitled_chat) reads as a name; tier 2, mended with the platform thread's title by the \"station's words to the thread\" PR (PR-4)",
+          "rows": 1
         },
         "slack chat.update.unfurl_links: differs": {
           "why": "Pion sends unfurl_links false with chat.update too, Node only with chat.postMessage: Slack takes it alike; tier 3, no change mends it",
@@ -540,10 +532,6 @@
         },
         "slack conversations.info: call only in node": {
           "why": "Node reads the channel as a Slack thread begins (formatInbound's place, conversations.info), Pion does not ask it; tier 2, with the names Pion learns of a platform (PR-4)",
-          "rows": 1
-        },
-        "slack users.info: call only in node": {
-          "why": "Node calls Slack users.info twice for user U1 on the first inbound message: surface.ts:1008 lookUp (in-memory cache for formatInbound) and surface.ts:1029 knownPerson (disk names-book cache) do not share their initial fetch, whereas Pion calls users.info once for U1 (people_names.pion); tier 3, no change mends it",
           "rows": 1
         },
         "thread_state.last_n [slack]: differs": {

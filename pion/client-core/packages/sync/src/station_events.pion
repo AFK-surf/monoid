@@ -122,32 +122,7 @@ pub fn StationEventStream::from_link(link : mesh::Link, trace : Option[(String) 
           match ex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(reply) => {
-              if station_too_old(reply.headers, path) {
-                reply.cancel()
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status 426: station_too_old")))
-                return
-              }
-              let status = reply.status
-              if status == 426 {
-                reply.rest_k(fn(bex : effect::Exit[Bytes]) -> Unit {
-                  reply.cancel()
-                  let body = match bex {
-                    effect::Exit::Succeeded(bs) => bs
-                    _ => "".to_bytes()
-                  }
-                  k(effect::Exit::Failed(stream_426_error(body)))
-                })
-                return
-              }
-              if status < 200 || status >= 300 {
-                reply.cancel()
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
-                return
-              }
-              on_headers(reply.headers)
-              read_reply_chunks_k(reply, on_chunk, k)
-            }
+            effect::Exit::Succeeded(reply) => event_reply_k(reply, path, on_headers, on_chunk, k)
           }
         },
         headers=headers,
@@ -222,47 +197,13 @@ pub fn StationTransport::from_link(
       body : Bytes,
       k : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
-      let adb = if path == "/adb" && method_name == "POST" {
-        match base_codec::json_parse(bytes_to_str(body)) {
-          base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "adb")
-          _ => None
+      link_request_head_k(link, method_name, path, headers, body, trace, may, wrote, fn(ex : effect::Exit[mesh::Reply]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(reply) => reply_whole_k(reply, k)
         }
-      } else { None }
-      link.request_k(
-        method_name,
-        admin_api_path(path),
-        fn(ex : effect::Exit[mesh::Reply]) -> Unit {
-          match ex {
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(reply) => {
-              let status = reply.status
-              let resp_headers = reply.headers
-              reply.rest_k(fn(bex : effect::Exit[Bytes]) -> Unit {
-                match bex {
-                  // (let go of as its task is: the stream under it reset, never left open till the station ends it)
-                  effect::Exit::Interrupted => {
-                    reply.cancel()
-                    k(effect::Exit::Interrupted)
-                  }
-                  effect::Exit::Failed(e) => {
-                    reply.cancel()
-                    k(effect::Exit::Failed(e))
-                  }
-                  effect::Exit::Succeeded(bytes) =>
-                  k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: resp_headers, body: bytes }))
-                }
-              })
-            }
-          }
-        },
-        headers=headers,
-        headers_at_send=station_headers_at_send(headers, trace),
-        may_send=may,
-        wrote=wrote,
-        body=if adb.is_some() { Bytes::new(0) } else { body },
-        more=match adb { Some(ask) => [("adb", ask)]; None => [] },
-      )
+      })
     },
     stream_k: fn(
       path : String,

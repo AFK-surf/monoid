@@ -178,8 +178,10 @@ test "overview work: commit and roll back the prepared rows and account digests"
   pcs_must(core.events.rd.prepared.is_none() && core.warm_overview_fields(DL_ST).is_none(),"no uncommitted row")
   or_patch(core,[("sharing",base_codec::json_bool(false))])
   let _ = db.flush_soon()
-  s.fail_commits = 1
   core.pc_settle(OPS_WS)
+  s.fail_commits = 1
+  pcs_must(db.flush_soon() is sql::SqlResult::Err(_),"settle's deferred commit refused")
+  core.pc_sync_losses()
   pcs_must(!core.pc.station_gens.contains(DL_ST) && !core.pc.profile_sums.contains(DL_ST),"settle rolled back")
   pcs_turns(rt)
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "retry settled")

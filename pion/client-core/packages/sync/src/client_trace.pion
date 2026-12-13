@@ -227,7 +227,20 @@ fn ClientReports::http_span(r : ClientReports, method : String, path : String, p
   span
 }
 
-fn ClientReports::end_http_span(r : ClientReports, span : ClientSpan, status : Int, size : Int, failed : Bool = false, cancelled : Bool = false) -> Unit {
+fn ClientReports::end_http_span(
+  r : ClientReports,
+  span : ClientSpan,
+  status : Int,
+  size : Int,
+  failed : Bool = false,
+  cancelled : Bool = false,
+  error_type : Option[String] = None,
+) -> Unit {
+  // (why it failed, one of `client_allowed_error_type`'s words alone: `requests.ts` sets `error.type` to the error's code)
+  match error_type {
+    Some(code) if failed && !cancelled && client_allowed_error_type(code) => span.put("error.type", base_codec::json_str(code))
+    _ => ()
+  }
   if status > 0 {
     span.put("http.response.status_code", base_codec::json_int(status))
     if size >= 0 {
@@ -255,6 +268,32 @@ fn client_path_category(path : String) -> String {
     "direct" | "main" | "unpinned" | "lan" | "tailnet" | "hub" => path
     _ => "relay"
   }
+}
+
+/// The code a failure says as its span's `error.type` (`requests.ts`, `link.ts`: `error.code`): the mesh's own code, or
+/// what the Hub said as `hub-wire.ts`' `CoreError` codes say it, or the text of a failure that is one of the codes
+/// alone; only ever one of `client_allowed_error_type`'s words, never what a station or an error said otherwise.
+fn client_error_type_of(e : effect::EffectError) -> Option[String] {
+  let code = match mesh::mesh_error_of(e) {
+    Some(me) => me.code
+    None =>
+    match e {
+      effect::EffectError::Custom(text) =>
+      if text == HUB_UNAVAILABLE {
+        "hub_down"
+      } else if text == "hub_rst:1" {
+        "station_offline"
+      } else if text == "hub_rst:4" {
+        "workspace_locked"
+      } else if text == "hub_rst:6" {
+        "unsupported"
+      } else {
+        text
+      }
+      _ => return None
+    }
+  }
+  if client_allowed_error_type(code) { Some(code) } else { None }
 }
 
 fn client_allowed_error_type(code : String) -> Bool {

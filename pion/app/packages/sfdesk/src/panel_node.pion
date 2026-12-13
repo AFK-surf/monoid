@@ -180,6 +180,18 @@ fn side_setting_off(key : String, open : Bool) -> Bool {
 }
 
 ///|
+/// `v` put on the device pixel grid node `n` is drawn on: where a sliding column's edge stands mid-way, so the words
+/// beside it and in it stay on whole pixels (on a fraction of one, each frame's other phase draws every glyph again).
+fn snap_px(n : view::View, v : Double) -> Double {
+  let s = n.pixel_scale()
+  if s > 0.0 {
+    (v * s).round() / s
+  } else {
+    v
+  }
+}
+
+///|
 /// How wide page `key`'s panel's column is as node `n` is drawn: where its way has it while it goes, where it sets off
 /// from as it is about to (side_setting_off), else all of it open (`open`), none closed.
 fn side_col(src : sfbase::Source, n : view::View, key : String, open : Bool, pane? : Double) -> Double {
@@ -188,7 +200,7 @@ fn side_col(src : sfbase::Source, n : view::View, key : String, open : Bool, pan
       way.said()
       let t = n.drawn_while(fn(at) { way.goes_at(at) })
       if t != dmath::inf() && way.goes_at(t) {
-        return way.value_at(t)
+        return snap_px(n, way.value_at(t))
       }
       if side_setting_off(key, open) {
         return way.target()
@@ -242,7 +254,7 @@ fn side_narrower(src : sfbase::Source, n : view::View, serial : Int, pane : Doub
     }
     return sfbase::ColumnLaid::{ by: 0.0, across: 0.0, laid: pane - to, toward: pane - to, toward_by: 0.0 }
   }
-  let laid = laid_toward(pane - way.value_at(t), pane - way.value_at(way.starts_at()), pane - way.target(), from_side?=collections::ordered_map_get_mapkey(panel_own.from_side, key))
+  let laid = laid_toward(pane - snap_px(n, way.value_at(t)), pane - way.value_at(way.starts_at()), pane - way.target(), from_side?=collections::ordered_map_get_mapkey(panel_own.from_side, key))
   if centred {
     sfbase::ColumnLaid::{ ..laid, across: -laid.by / 2.0 }
   } else {
@@ -371,7 +383,7 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
       if !showing {
         return
       }
-      let (p_src, p_park) = src.owned_by_parkable(p)
+      let (p_src, _) = src.owned_by_parkable(p, auto_park=true)
       p
       .grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail")
       .min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail")
@@ -393,13 +405,7 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         })
       }, loc="src/sfdesk/panel_node.pion@stillfail")
       let prev_front : signals::Ref[Option[(String, Int)]] = signals::ref_new(Option::None)
-      p.on_rest(fn() {
-        prev_front.v = Option::None
-        p_park(true)
-      }, wake=fn() {
-        p_park(false)
-      })
-      |> ignore
+      p.on_rest(fn() { prev_front.v = Option::None }) |> ignore
       panel_on_take.v = fn() {
         let (tabs, front) = signals::untracked(fn() { side_shown(p_src, r) })
         let agent = signals::untracked(fn() { history_in_front(p_src, r) })
@@ -471,15 +477,10 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         .alpha(.By(fn() { way.shown(q) }), loc="src/sfdesk/panel_node.pion@stillfail")
         .carries_until(fn() { way.ends_at() })
         |> ignore
-        let (q_src, q_park) = src.owned_by_parkable(q)
-        // Cancel any in-flight 140ms transition and park subscriptions on rest so parked branches leave 0 timers and 0 active reads.
-        q.on_rest(fn() {
-          way.put(1.0, loc="src/sfdesk/panel_node.pion@stillfail")
-          q_park(true)
-        }, wake=fn() {
-          q_park(false)
-        })
-        |> ignore
+        // (parked with q at rest, inside p_src so a graph read of it rests with either)
+        let (q_src, _) = p_src.owned_by_parkable(q, auto_park=true)
+        // Cancel any in-flight 140ms transition on rest so parked branches leave 0 timers.
+        q.on_rest(fn() { way.put(1.0, loc="src/sfdesk/panel_node.pion@stillfail") }) |> ignore
         if agent != "" && agent != tab_full_mark {
           tab_ways.set(tab_key, (way, dir))
           q.owns(fn() {

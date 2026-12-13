@@ -81,6 +81,10 @@ pub fn ClientCore::attach_station_transport(
   streams : Option[StationStreams] = None,
   event_stream : Option[StationEventStream] = None,
   mesh_health_k : Option[(Bool, (effect::Exit[Bool]) -> Unit) -> Unit] = None,
+  // (a P2P stream gone silent takes its way for gone; one open told as its link is replaced: `MeshStationTransport`'s
+  // `drop_events_way`, `events_replaced_k`)
+  way_idle_reset : Option[() -> Unit] = None,
+  mesh_replaced_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
   mesh_lock_retry_at : Option[() -> Option[Int64]] = None,
   on_request_done : Option[(String, String, HttpReply, Int64) -> Unit] = None,
   // (whether the Hub carrying it is heard now, where a Hub wraps it: `HubWrappedStation::hub_alive`)
@@ -143,6 +147,8 @@ pub fn ClientCore::attach_station_transport(
     self.events.set_transport(transport)
     self.events.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
     self.events.woke.mesh_health_k = mesh_health_k
+    self.events.woke.way_idle_reset = way_idle_reset
+    self.events.woke.mesh_replaced_k = mesh_replaced_k
     self.events.hub_alive = hub_alive
     self.events.hub_established = hub_established
     self.station_contact(station).woke = Some(self.events.woke)
@@ -165,6 +171,8 @@ pub fn ClientCore::attach_station_transport(
           ev.set_transport(transport)
           ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
           ev.woke.mesh_health_k = mesh_health_k
+          ev.woke.way_idle_reset = way_idle_reset
+          ev.woke.mesh_replaced_k = mesh_replaced_k
           ev.hub_alive = hub_alive
           ev.hub_established = hub_established
           self.station_contact(station).woke = Some(ev.woke)
@@ -193,6 +201,8 @@ pub fn ClientCore::attach_station_transport(
       ev.woke.reports = Some(self.client_reports)
       ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
       ev.woke.mesh_health_k = mesh_health_k
+      ev.woke.way_idle_reset = way_idle_reset
+      ev.woke.mesh_replaced_k = mesh_replaced_k
       ev.hub_alive = hub_alive
       ev.hub_established = hub_established
       ev.viewer_email = self.events.viewer_email
@@ -259,6 +269,8 @@ pub fn ClientCore::attach_mesh_station_transport(
         None => k(effect::Exit::Failed(effect::EffectError::Custom("mesh_not_started")))
       }
     }),
+    way_idle_reset=Some(fn() -> Unit { ctrl.drop_events_way() }),
+    mesh_replaced_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.events_replaced_k(k) }),
   )
   let ep = ctrl.live_admitted_cred_epoch()
   if ep > 0L {
