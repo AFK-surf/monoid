@@ -372,9 +372,9 @@ export const WORK_OF_SESSION = `SELECT
     THEN 1 ELSE EXISTS (SELECT 1 FROM letter_deliveries d INDEXED BY letter_deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) END AS pending,
   ${SESSION_TURN_COLUMNS} ${SESSION_TURN_JOIN}`;
 
-/// Messages in a thread after `?2`, less letters and the viewer's own (`?3`, JSON list), read from the covering
-/// `entries_said` partial index (`letter IS NULL` matches its predicate; `NOT (letter IS NOT NULL)` misses it and
-/// reads every entry row on the main thread).
+/// Messages in a thread after `?2`, less letters and the viewer's own (`?3`, JSON list), capped at 100 and read from
+/// the covering `entries_said` partial index (`letter IS NULL` matches its predicate; `NOT (letter IS NOT NULL)` misses
+/// it and reads every entry row on the main thread).
 export const UNREAD_COUNT = `SELECT COUNT(*) AS c FROM (SELECT 1 FROM entries WHERE thread = ? AND n > ? AND kind = 'message' AND letter IS NULL
   AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?))) LIMIT 100)`;
 /// Every non-letter message in a thread, read from the covering `entries_said` partial index alone.
@@ -4258,7 +4258,7 @@ export class Store {
   }
 
   /// Messages after the viewer's read position that are not the viewer's own (nor of a Slack user they are), nor
-  /// letters (rows.ts isLetter).
+  /// letters (rows.ts isLetter), capped at 100.
   unreadCount(viewer: string, thread: number): number {
     return this.#unreadCount(viewer, thread, this.readPosition(viewer, thread));
   }

@@ -136,7 +136,7 @@ test "parity(sidebar-unread-bounded): 5000-msg zero-count sidebar, viewer/letter
     Ok(other) => panic("thread_list_of non-arr: " + base_codec::json_stringify(other))
     Err(e) => panic("thread_list_of failed: " + readops_core::read_error_message(e))
   }
-  debug_assert(tlist.length() == 1 && base_codec::json_eq(readops_core::json_val_or_null(tlist[0], "unread"), base_codec::json_int(5000)), "thread_list_of exact 5000")
+  debug_assert(tlist.length() == 1 && base_codec::json_eq(readops_core::json_val_or_null(tlist[0], "unread"), base_codec::json_int(100)), "thread_list_of capped at 100")
 
   let mut unread_scans = 0
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {

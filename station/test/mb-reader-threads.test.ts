@@ -289,7 +289,7 @@ test("unread skip hits use_bulk (>32 threads), preserves dropped thread_state an
 
     const posMeters = await program.meterAll({ take: true });
     assert.ok(
-      JSON.stringify(posMeters).includes("FROM entries e WHERE e.thread"),
+      JSON.stringify(posMeters).includes("(SELECT COUNT(*) FROM (SELECT ? FROM entries e WHERE e.thread = CAST(json_extract(j.value"),
       "positive control: use_bulk (>32 threads) with unread threads must execute unread_batch_sql",
     );
 
@@ -308,7 +308,7 @@ test("unread skip hits use_bulk (>32 threads), preserves dropped thread_state an
 
     const negMeters = await program.meterAll({ take: true });
     assert.ok(
-      !JSON.stringify(negMeters).includes("FROM entries e WHERE e.thread"),
+      !JSON.stringify(negMeters).includes("(SELECT COUNT(*) FROM (SELECT ? FROM entries e WHERE e.thread = CAST(json_extract(j.value"),
       "negative control: unread_batch_sql must be skipped completely (0 runs) when all 36 threads are caught up via last_entry or last_said",
     );
   } finally {
@@ -388,7 +388,7 @@ test("unread cap 100 boundary parity (threads + thread) and O(1) 1x/3x/10x scale
       let totalCalls = 0;
       for (const m of meters as { entries: { text: string; steps: number; calls: number }[] }[]) {
         for (const e of m.entries) {
-          if (e.text.includes("FROM entries e WHERE e.thread")) {
+          if (e.text.includes("(SELECT COUNT(*) FROM (SELECT ? FROM entries e WHERE e.thread = CAST(json_extract(j.value")) {
             totalSteps += e.steps;
             totalCalls += e.calls;
           }
