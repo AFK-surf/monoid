@@ -903,46 +903,18 @@ fn ClientCore::answer_pending_chat_topic(
         Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
         Some(protocol::CoreEvent::Err(i, e)) => Some(protocol::CoreEvent::Err(i, e))
         _ => {
-          // Parity with `client/core-ts/src/views/views.ts` `#pendingChat`: while the newly made thread's
-          // cold fetch is still waiting, emit the pending fallback with `pending: false, key: made_key`
-          // and the thread's current outbox instead of leaving the open `new:` page in `Waiting`.
           let outbox_items = match store::get_outbox(self.db, st, th) {
             sql::SqlResult::Ok(Some(row)) => outbox_list_of(row.json).unwrap_or([])
             _ => []
           }
-          let view = views::project_pending_chat(
-            outbox_items,
-            op.failed,
-            op.failed_code,
-            host.viewer_email,
-            host.now_ms,
-            compact=compact,
-            utc_offset_min=host.utc_offset_min,
-            lang=host.lang,
-            online=self.chat_online(host, st),
-            origin=self.cloud_origin,
-            made_key=Some(made_key),
-          )
-          Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(made_key), outbox_kept_of(outbox_items), [], host, self.chat_overview(st)), None))
+          self.emit_pending_chat_view(id, st, made_key, outbox_items, op, compact, host, made_key=Some(made_key))
         }
       }
     }
     None => {
       if !self.page_chat_confirmed(st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
       self.note_pending_chat_shown(st, key)
-      let view = views::project_pending_chat(
-        op.queue,
-        op.failed,
-        op.failed_code,
-        host.viewer_email,
-        host.now_ms,
-        compact=false,
-        utc_offset_min=host.utc_offset_min,
-        lang=host.lang,
-        online=self.chat_online(host, st),
-        origin=self.cloud_origin,
-      )
-      Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(key), outbox_kept_of(op.queue), [], host, self.chat_overview(st)), None))
+      self.emit_pending_chat_view(id, st, key, op.queue, op, false, host)
     }
   }
 }
