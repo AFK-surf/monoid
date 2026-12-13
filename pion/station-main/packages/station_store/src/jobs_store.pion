@@ -381,14 +381,33 @@ pub fn job_workload_ended_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlErro
 }
 
 fn has_any_job_ended_time_object(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-  match db.first(
-    "SELECT 1 FROM sqlite_master WHERE (type = 'trigger' AND name GLOB 'job_ended_time_*') OR (type = 'table' AND name IN ('job_ended_by_time', 'job_ended_time_by_id', 'job_ended_time_replaced', 'job_ended_time_meta')) LIMIT 1",
-    [],
-  ) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
+  let tables = [
+    "job_ended_by_time",
+    "job_ended_time_by_id",
+    "job_ended_time_replaced",
+    "job_ended_time_meta",
+  ]
+  for i in 0..<tables.length() {
+    if db.has_schema("table", tables[i])? {
+      return Ok(true)
+    }
   }
+  let triggers = [
+    "job_ended_time_before_add",
+    "job_ended_time_add",
+    "job_ended_time_before_change",
+    "job_ended_time_change",
+    "job_ended_time_drop",
+    "job_ended_time_id_add",
+    "job_ended_time_id_drop",
+    "job_ended_time_id_change",
+  ]
+  for i in 0..<triggers.length() {
+    if db.has_schema("trigger", triggers[i])? {
+      return Ok(true)
+    }
+  }
+  Ok(false)
 }
 
 /// Safely retire the transitional `job_ended_by_time` tables and triggers once `job_workload_ended`
