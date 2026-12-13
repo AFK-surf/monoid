@@ -139,6 +139,11 @@ test("parses_each_call", () => {
   assert.throws(() => parseCall("drive.read", { station: "w/s", root: "/r", path: "/r/a", offset: 0, length: 4, keep: "all", mtime: 9, size: 40 }));
   assert.deepEqual(parseCall("chat.send", { station: "w/s", thread: 7, text: "hi" }), { kind: "chatSend", station: "w/s", thread: 7, text: "hi", attachments: [], quotes: [], client: null });
   assert.deepEqual(parseCall("chat.send", { station: "w/s", thread: 7, text: "hi", client: "android 0.1.1123" }), { kind: "chatSend", station: "w/s", thread: 7, text: "hi", attachments: [], quotes: [], client: "android 0.1.1123" });
+  assert.equal(code(() => parseCall("chat.send", { station: "w/s", thread: 7, text: "  \n\t " })), "invalid_params");
+  assert.equal(code(() => parseCall("chat.send", { station: "w/s", session: "new:1-1", text: "" })), "invalid_params");
+  assert.equal(parseCall("chat.send", { station: "w/s", thread: 7, text: "", attachments: [{ name: "a.txt" }] }).kind, "chatSend");
+  assert.equal(parseCall("chat.send", { station: "w/s", session: "new:1-1", text: "", quotes: [{ text: "q" }] }).kind, "chatSendTo");
+  assert.equal(parseCall("chat.send", { station: "w/s", thread: 7, text: "", uploads: [{ id: "u1", name: "a.png", size: 4 }] }).kind, "chatSend");
   assert.deepEqual(parseCall("chat.retry", { station: "w/s", thread: 7, id: "out-1" }), { kind: "chatRetry", station: "w/s", thread: 7, id: "out-1" });
   assert.deepEqual(parseCall("chat.discard", { station: "w/s", thread: 7, id: "out-1" }), { kind: "chatDiscard", station: "w/s", thread: 7, id: "out-1" });
   assert.deepEqual(parseCall("chat.older", { station: "w/s", thread: 7 }), { kind: "chatOlder", station: "w/s", thread: 7, rows: null });
