@@ -111,6 +111,38 @@ test("a_streamed_message_crossing_a_block_patches_its_last_block_and_appends_the
   assert.deepEqual(applyKeyed(structuredClone(rows), keyed), grown);
 });
 
+test("a_streamed_message_appends_to_its_text_and_patches_its_last_block", () => {
+  const spec = specOf({ topic: "chat" });
+  const block = (a: number, b: number) => ["p", [[a, b]]];
+  const blocks = Array.from({ length: 11 }, (_, i) => block(i * 100, i * 100 + 98));
+  const text = "A paragraph of the reply. ".repeat(40);
+  const chat = (t: string, md: unknown[]) => ({ messages: [{ seq: 6, outgoing: false, text: t, md }], outbox: [], opened: [] });
+  const old = chat(text, [...blocks, block(1100, 1150)]);
+  const next = chat(text + "More of it.\n\nNext.", [...blocks, block(1100, 1161), block(1163, 1168)]);
+  const ops = diffKeyed(old, next, spec);
+  assert.deepEqual(ops, [
+    {
+      path: ["messages"],
+      key: ["seq", "outgoing"],
+      patch: [6, false],
+      ops: [
+        { path: ["md", 11, 1, 0, 1], set: 1161 },
+        { path: ["md"], append: [block(1163, 1168)] },
+        { path: ["text"], append: "More of it.\n\nNext." },
+      ],
+    },
+  ]);
+  assert.deepEqual(applyKeyed(old, ops), next);
+  assert.equal(heavier(ops, next), false);
+  // a string's append onto what is not a string, and an array's onto a string, change nothing
+  const v = { s: "abc", a: [1] };
+  assert.deepEqual(applyKeyed(v, [{ path: ["s"], append: [1] }, { path: ["a"], append: "x" }, { path: ["m"], append: "x" }]), v);
+  // what is not along the path stays the same object
+  const got = applyKeyed(old, ops) as typeof old;
+  assert.equal(got.messages[0]!.md[0], old.messages[0]!.md[0]);
+  assert.deepEqual(applyKeyed({ s: "abc" }, [{ path: ["s"], append: "def" }]), { s: "abcdef" });
+});
+
 test("a_history_going_back_a_page_puts_its_items_before_and_leaves_the_rest_as_they_were", () => {
   const item = (key: string, text = key) => ({ key, entries: [1, 1], body: { kind: "text", content: { text, md: [["p", [text]]], subagent: false } } });
   const history = (items: ReturnType<typeof item>[]) => ({ items, live: [], edge: "", empty: false, loaded: true });

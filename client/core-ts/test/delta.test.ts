@@ -75,6 +75,47 @@ test("a_grown_array_goes_whole_where_nothing_it_had_is_the_same_or_its_ops_weigh
   assert.deepEqual(roundTrip({ a: [] }, { a: [1] }), [{ path: ["a"], append: [1] }]);
 });
 
+// A streamed reply's text grows at its end: what is new goes, not the whole text again, where the old text was at least
+// 32 bytes as JSON (counted the same in the Pion core, whose lengths are UTF-8 bytes); a short one is set as before.
+test("a_long_string_grown_at_its_end_is_an_append_of_its_end", () => {
+  const appends = (old: string, more: string) => assert.deepEqual(roundTrip({ t: old }, { t: old + more }), [{ path: ["t"], append: more }]);
+  const sets = (old: string, next: string) => assert.deepEqual(roundTrip({ t: old }, { t: next }), [{ path: ["t"], set: next }]);
+  appends("A streamed reply says more. ".repeat(700), "And a few more words.");
+  appends("中文".repeat(20), "再多一些😀");
+  sets("a", "ab");
+  sets("hello", "hello world");
+  sets("x".repeat(29), "x".repeat(29) + "yyyy");
+  appends("x".repeat(30), "yyyy");
+  // the bound is bytes as JSON in UTF-8, whatever the letters
+  sets("中".repeat(9), "中".repeat(10));
+  appends("中".repeat(10), "文");
+  sets("😀".repeat(7), "😀".repeat(7) + "!");
+  appends("😀".repeat(7) + "ab", "!");
+  appends("😀".repeat(8), "!");
+  appends('line one\nline two\nline "3"', "!");
+  sets('line one\nline two\nline "33', 'line one\nline two\nline "33!');
+  appends("\u0001".repeat(5), "x");
+  sets("\u0001".repeat(4), "\u0001".repeat(4) + "x");
+  // changed anywhere but its end, or shorter: whole
+  const text = "Words of a reply. ".repeat(10);
+  sets(text, "w" + text.slice(1) + "more");
+  sets(text, text.slice(0, -1));
+  assert.deepEqual(roundTrip({ t: text }, { t: text }), []);
+  // a surrogate pair cut where the old string ends (the Pion core holds U+FFFD for that half): whole
+  const cut = "x".repeat(40) + "😀".slice(0, 1);
+  sets(cut, cut + "😀".slice(1) + "y");
+  appends(cut, "y");
+});
+
+test("a_string_append_applies_to_a_string_alone_and_an_array_append_to_an_array_alone", () => {
+  const v = () => ({ s: "abc", a: [1] });
+  assert.deepEqual(apply(v(), [{ path: ["s"], append: [1] }, { path: ["a"], append: "x" }]), v());
+  assert.deepEqual(apply(v(), [{ path: ["s"], append: "def" }, { path: ["a"], append: [2] }]), { s: "abcdef", a: [1, 2] });
+  // a missing field is made null (as before) and nothing appended to it
+  assert.deepEqual(apply(v(), [{ path: ["m"], append: "x" }]), { ...v(), m: null });
+  assert.equal(apply("hi", [{ path: [], append: "!" }]), "hi!");
+});
+
 test("ops_parse_back", () => {
   const ops = diff({ a: [1], b: { c: 1 }, d: 0 }, { a: [1, 2], b: { c: 2 } });
   assert.deepEqual(JSON.parse(JSON.stringify(ops)), ops);

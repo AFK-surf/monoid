@@ -124,3 +124,20 @@ test("a run whose moves all miss leaves the list itself, and one at a path that 
   assert.deepEqual(applyDelta(value, notList), value);
   assert.deepEqual(applyDelta(value, [{ path: ["gone"], key: ["id"], drop: "a" }, { path: ["gone"], key: ["id"], drop: "b" }]), value);
 });
+
+test("a streamed message's text append and block patch from the core apply, its other messages the same objects", () => {
+  const spec = specOf({ topic: "chat" });
+  const text = "A paragraph of the reply. ".repeat(40);
+  const blocks = Array.from({ length: 11 }, (_, i) => ["p", [[i * 100, i * 100 + 98]]]);
+  const first = { seq: 1, outgoing: true, text: "a question", md: [["p", [[0, 10]]]] };
+  const chat = (t: string, md: unknown[]) => ({ messages: [first, { seq: 2, outgoing: false, text: t, md }], outbox: [], opened: [] });
+  const old = chat(text, [...blocks, ["p", [[1100, 1150]]]]);
+  const next = chat(text + "More of it.\n\nNext.", [...blocks, ["p", [[1100, 1161]]], ["p", [[1163, 1168]]]]);
+  const ops = diffKeyed(old, next, spec) as DeltaOp[];
+  assert.ok(JSON.stringify(ops).includes('"append":"More of it.\\n\\nNext."'), JSON.stringify(ops));
+  const applied = applyDelta(old, ops) as typeof old;
+  assert.deepEqual(applied, next);
+  assert.equal(applied.messages[0], old.messages[0]);
+  // a string's append onto what is not a string changes nothing
+  assert.deepEqual(applyDelta({ a: [1] }, [{ path: ["a"], append: "x" }]), { a: [1] });
+});

@@ -4,7 +4,7 @@ export type Segment = string | number;
 
 export type Op =
   | { path: Segment[]; set: unknown }
-  | { path: Segment[]; append: unknown[] }
+  | { path: Segment[]; append: unknown[] | string }
   | { path: Segment[]; remove: true };
 
 /// A key as it goes out: the one field's value, or the fields' values in order.
@@ -149,7 +149,11 @@ function applyOne(node: unknown, op: AnyOp, depth: number): unknown {
   if (depth === op.path.length) {
     if ("key" in op) return Array.isArray(node) ? applyList(node, op) : node;
     if ("set" in op) return op.set;
-    if ("append" in op) return Array.isArray(node) ? [...node, ...op.append] : node;
+    if ("append" in op) {
+      // (an array's items to an array, a string's end to a string: anything else is skipped)
+      if (Array.isArray(node) && Array.isArray(op.append)) return [...node, ...op.append];
+      if (typeof node === "string" && typeof op.append === "string") return node + op.append;
+    }
     return node;
   }
   const key = op.path[depth];

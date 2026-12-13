@@ -963,40 +963,84 @@ fn diff_at(
       ]))
     }
     (base_codec::Json::Obj(of), base_codec::Json::Obj(nf)) => {
-      let changed : Array[String] = []
+      // (the list of keys changed made only where more than one is: most objects that changed changed in one field;
+      // the same steps for that one key as for each of a list, written out twice rather than called, as a call here
+      // counts more references than the list saved)
+      let mut first = -1
+      let mut second = -1
       for i in 0..<nf.length() {
         let (k, nv) = nf[i]
-        match base_codec::json_obj_get(of, k) {
-          Some(ov) => if !json_equal(ov, nv) { changed.push(k) }
-          None => changed.push(k)
+        let differs = match base_codec::json_obj_get(of, k) {
+          Some(ov) => !json_equal(ov, nv)
+          None => true
+        }
+        if differs {
+          if first >= 0 {
+            second = i
+            break
+          }
+          first = i
         }
       }
-      if changed.length() > 1 {
-        sort_strings_utf8(changed)
-      }
-      for i in 0..<changed.length() {
-        let k = changed[i]
-        let nv = match base_codec::json_obj_get(nf, k) {
-          Some(v) => v
-          None => base_codec::json_null()
-        }
-        path.push(base_codec::json_str(k))
-        match base_codec::json_obj_get(of, k) {
-          Some(ov) => {
-            let child_spec = match spec {
-              Some(sp) => spec_field_get(sp, k)
-              None => None
+      if second < 0 {
+        if first >= 0 {
+          let k = nf[first].0
+          let nv = match base_codec::json_obj_get(nf, k) {
+            Some(v) => v
+            None => base_codec::json_null()
+          }
+          path.push(base_codec::json_str(k))
+          match base_codec::json_obj_get(of, k) {
+            Some(ov) => {
+              let child_spec = match spec {
+                Some(sp) => spec_field_get(sp, k)
+                None => None
+              }
+              diff_at(path, ov, nv, child_spec, ops, work, node.child(k, child_spec))
             }
-            diff_at(path, ov, nv, child_spec, ops, work, node.child(k, child_spec))
+            None => {
+              ops.push(base_codec::json_obj([
+                ("path", base_codec::json_arr(copy_path(path))),
+                ("set", nv),
+              ]))
+            }
           }
-          None => {
-            ops.push(base_codec::json_obj([
-              ("path", base_codec::json_arr(copy_path(path))),
-              ("set", nv),
-            ]))
+          let _ = path.pop()
+        }
+      } else {
+        let changed = [nf[first].0, nf[second].0]
+        for i in second + 1..<nf.length() {
+          let (k, nv) = nf[i]
+          match base_codec::json_obj_get(of, k) {
+            Some(ov) => if !json_equal(ov, nv) { changed.push(k) }
+            None => changed.push(k)
           }
         }
-        let _ = path.pop()
+        sort_strings_utf8(changed)
+        for i in 0..<changed.length() {
+          let k = changed[i]
+          let nv = match base_codec::json_obj_get(nf, k) {
+            Some(v) => v
+            None => base_codec::json_null()
+          }
+          path.push(base_codec::json_str(k))
+          match base_codec::json_obj_get(of, k) {
+            Some(ov) => {
+              let child_spec = match spec {
+                Some(sp) => spec_field_get(sp, k)
+                None => None
+              }
+              diff_at(path, ov, nv, child_spec, ops, work, node.child(k, child_spec))
+            }
+            None => {
+              ops.push(base_codec::json_obj([
+                ("path", base_codec::json_arr(copy_path(path))),
+                ("set", nv),
+              ]))
+            }
+          }
+          let _ = path.pop()
+        }
       }
       // (the list of keys gone made only where one is: most objects that changed lost none)
       let mut first_gone = 0
@@ -1027,6 +1071,21 @@ fn diff_at(
         let _ = path.pop()
       }
     }
+    (base_codec::Json::Str(os), base_codec::Json::Str(ns)) => {
+      // A long string that grew at its end (`delta.ts grownString`): an append of its new end, not all of it again.
+      if ns.length() > os.length() && str_appendable(os) && ns.starts_with(os) {
+        ops.push(base_codec::json_obj([
+          ("path", base_codec::json_arr(copy_path(path))),
+          ("append", base_codec::json_str(ns.slice(os.length(), ns.length()))),
+        ]))
+        return
+      }
+      if spec.is_some() { node.children.clear(); node.list = None }
+      ops.push(base_codec::json_obj([
+        ("path", base_codec::json_arr(copy_path(path))),
+        ("set", next),
+      ]))
+    }
     _ => {
       if spec.is_some() { node.children.clear(); node.list = None }
       ops.push(base_codec::json_obj([
@@ -1035,6 +1094,19 @@ fn diff_at(
       ]))
     }
   }
+}
+
+/// Whether `s` takes at least 32 bytes as JSON (`delta.ts appendable`): the same in both cores although lengths count
+/// in UTF-8 bytes here and UTF-16 units there, as a byte or unit is at least one byte and at most 6 as JSON (`\u00xx`):
+/// under 5 it is under 32, from 30 at least 32, so a long streamed string is counted with no walk.
+fn str_appendable(s : String) -> Bool {
+  if s.length() >= 30 {
+    return true
+  }
+  if s.length() < 5 {
+    return false
+  }
+  json_str_utf8_len(s) >= 32
 }
 
 /// Unkeyed diff matching `client/core-ts/src/delta.ts diff(old, next)`.
@@ -1218,6 +1290,11 @@ fn apply_one(node : base_codec::Json, path : Array[base_codec::Json], depth : In
           }
           return base_codec::json_arr(out)
         }
+        _ => return node
+      }
+      Some(base_codec::Json::Str(extra)) =>
+      match node {
+        base_codec::Json::Str(s) => return base_codec::json_str(s + extra)
         _ => return node
       }
       _ => ()

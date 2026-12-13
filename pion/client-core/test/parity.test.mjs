@@ -514,6 +514,84 @@ test("Module B2: a grown array's changed last item and append — streamed Markd
 });
 
 // ---------------------------------------------------------------------------
+// Module B3: a long string grown at its end (`delta.ts` `grownString`, `delta.pion` `diff_at`'s strings): a streamed
+// reply's text appended word by word beside its Markdown tree's patch and append, strings at the 32-byte bound in every
+// kind of letter (counted in UTF-16 units by one core and UTF-8 bytes by the other), and seeded strings grown, cut and
+// changed. The ops are the same bytes in both cores and each core's applier makes the next value of them.
+// ---------------------------------------------------------------------------
+test("Module B3: a long string grown at its end — streamed replies, the 32-byte bound + 400 seeded fuzz", async () => {
+  const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+  const same = async (oldV, nextV, topic, label) => {
+    const tsOps = topic ? collectionsTs.diffKeyed(oldV, nextV, collectionsTs.specOf({ topic })) : deltaTs.diff(oldV, nextV);
+    const piOps = topic ? await rpc.call("collections.diffKeyed", { old: oldV, next: nextV, topic }) : await rpc.call("delta.diff", { old: oldV, next: nextV });
+    assert.equal(canon(piOps), canon(tsOps), `${label}: ops differ`);
+    const tsApplied = topic ? collectionsTs.applyKeyed(structuredClone(oldV), tsOps) : deltaTs.apply(structuredClone(oldV), tsOps);
+    const piApplied = await rpc.call(topic ? "collections.applyKeyed" : "delta.apply", { value: oldV, ops: piOps });
+    assert.equal(canon(tsApplied), canon(nextV), `${label}: TS apply`);
+    assert.equal(canon(piApplied), canon(nextV), `${label}: Pion apply`);
+    counts.moduleB += 3;
+    return tsOps;
+  };
+  const appended = (ops) => ops.filter((op) => typeof op.append === "string").length;
+  // the bound, in every kind of letter: [old, grown by, appends?]
+  const bound = [
+    ["x".repeat(29), "y", false],
+    ["x".repeat(30), "y", true],
+    ["中".repeat(9), "文", false],
+    ["中".repeat(10), "文", true],
+    ["😀".repeat(7), "!", false],
+    ["😀".repeat(7) + "ab", "!", true],
+    ["😀".repeat(8), "!", true],
+    ['line one\nline two\nline "3"', "!", true],
+    ['line one\nline two\nline "33', "!", false],
+    ["\u0001".repeat(5), "x", true],
+    ["\u0001".repeat(4), "x", false],
+    ["é".repeat(15), "é", true],
+    ["é".repeat(14), "é", false],
+    ["\u2028".repeat(10), "x", true],
+    ["a", "b", false],
+    ["", "abc", false],
+  ];
+  for (const [old, more, appends] of bound) {
+    const ops = await same({ t: old }, { t: old + more }, null, `bound ${JSON.stringify(old)}`);
+    assert.equal(appended(ops), appends ? 1 : 0, `bound ${JSON.stringify(old)}: ${JSON.stringify(ops)}`);
+    await same({ messages: [{ seq: 1, outgoing: false, text: old }], outbox: [], opened: [] }, { messages: [{ seq: 1, outgoing: false, text: old + more }], outbox: [], opened: [] }, "chat", `bound chat ${JSON.stringify(old)}`);
+  }
+  // a streamed reply: its text grows a few words at a time, crossing blocks now and then
+  const rng = makeRng(20261214);
+  const words = ["delta", "`diff_at`", "**hot**", "_stream_", "[docs](https://example.com/a)", "UI 线程", "$x^2$", "😀", "\"quoted\"", "tab\there", "中文字符"];
+  let text = "## A reply\n\n" + Array.from({ length: 40 }, () => rng.pick(words)).join(" ");
+  const earlier = [{ seq: 1, outgoing: true, thread: 1, text: "a question", attachments: [], md: await rpc.call("md.ast", { text: "a question" }) }];
+  const message = async (t) => ({ seq: 2, outgoing: false, thread: 1, text: t, attachments: [], md: await rpc.call("md.ast", { text: t }) });
+  let prev = await message(text);
+  let textAppends = 0;
+  for (let step = 0; step < 40; step++) {
+    text += (rng.next() < 0.15 ? "\n\n" : " ") + Array.from({ length: rng.int(1, 6) }, () => rng.pick(words)).join(" ");
+    const next = await message(text);
+    const ops = await same({ messages: [...earlier, prev], outbox: [], opened: [] }, { messages: [...earlier, next], outbox: [], opened: [] }, "chat", `stream step ${step}`);
+    const inner = ops.flatMap((op) => op.ops ?? [op]);
+    if (inner.some((op) => op.path.length === 1 && op.path[0] === "text" && typeof op.append === "string")) textAppends++;
+    await same({ text: prev.text, md: prev.md }, { text: next.text, md: next.md }, null, `stream plain step ${step}`);
+    prev = next;
+  }
+  assert.equal(textAppends, 40, "every streamed step appends to the text");
+  // seeded strings grown, cut (by letters: a half of a surrogate pair is U+FFFD in the Pion core) and changed, alone and
+  // inside values
+  const pieces = ["a", "z", " ", '"', "\\", "\n", "\t", "\u0001", "\u001f", "中文", "😀", "é", "\u2028", "\uffff", "ab", "word "];
+  const piece = (n) => Array.from({ length: n }, () => rng.pick(pieces)).join("");
+  let appends = 0;
+  for (let round = 0; round < 400; round++) {
+    const old = piece(rng.int(0, 20));
+    const k = rng.next();
+    const next = k < 0.6 ? old + piece(rng.int(1, 4)) : k < 0.75 ? Array.from(old).slice(0, -rng.int(1, 3)).join("") : k < 0.9 ? piece(1) + old + piece(1) : piece(rng.int(0, 20));
+    const ops = await same({ s: old, n: [old] }, { s: next, n: [next] }, null, `fuzz ${round}`);
+    if (appended(ops) > 0) appends++;
+    await same([{ station: "s", id: "1", title: old }], [{ station: "s", id: "1", title: next }], "chatRows", `fuzz keyed ${round}`);
+  }
+  assert.ok(appends >= 100, `fuzz rounds that appended: ${appends} of 400`);
+});
+
+// ---------------------------------------------------------------------------
 // Module C: protocol.ts + digest.ts vs packages/protocol/src/{protocol,delta}.pion
 // ---------------------------------------------------------------------------
 test("Module C: protocol.ts (all 103 TOPICS, parseClientMessage, topicKey, topicStation, isView) + digest.ts", async () => {
