@@ -236,6 +236,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "cache.usage" => return self.call_cache_usage(id, params)
     "usage.csv" => return self.call_usage_csv(id, params)
     "cache.clear" => return self.call_cache_clear(id, params)
+    "cache.clearAll" => return self.call_cache_clear_all(id)
     "cache.file.clear" => return self.call_cache_file_clear(id, params)
     "drive.kept.clear" => return self.call_drive_kept_clear(id)
     "drive.transfer.cancel" | "drive.transfer.retry" => return self.call_drive_transfer_act(id, call_name, params)

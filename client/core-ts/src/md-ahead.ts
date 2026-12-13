@@ -66,6 +66,8 @@ export class MdAhead {
   /// A kept entry is immutable: reuse its text's key while that entry is held (and the language is), without keeping the entry alive.
   readonly #keys = new WeakMap<object, { lang: string; key: string }>();
   #running = false;
+  /// Moved as every chat kept was let go of (`forgetAll`): what `md.upgrade` holds of what it was reading let go.
+  #gen = 0;
   /// A background step's turn: after what pages wait for (store.ts `turn`).
   readonly #turn: () => Effect.Effect<void>;
 
@@ -108,9 +110,18 @@ export class MdAhead {
       let owner: { station: string; of: string; before: number; old: Set<string> } | null = null;
       let candidates: { text: string; key: string }[] = [];
       const store = () => (owner === null ? undefined : this.#data.mdStore(owner.station, owner.of));
+      let gen = this.#gen;
       this.#data.maintain(db, {
         name: "md.upgrade",
         step: (ctx) => {
+          // (every chat kept let go of meanwhile: what it held of their replies is of nothing kept, read anew)
+          if (gen !== this.#gen) {
+            gen = this.#gen;
+            candidates = [];
+            owners = [];
+            owner = null;
+            after = { station: "", of: "" };
+          }
           if (candidates.length > 0) {
             const s = store();
             for (const c of candidates.splice(0, ctx.n)) {
@@ -163,6 +174,20 @@ export class MdAhead {
         },
       });
     }
+  }
+
+  /// Every chat kept let go of (`cache.clearAll`, data.ts `onClearedAll`): nothing waits to be read ahead, and what
+  /// `md.upgrade` held is read anew; what waited on one read is told now (its trees are none now).
+  forgetAll(): void {
+    this.#gen++;
+    this.#queue.length = 0;
+    this.#queued.clear();
+    for (const countKey of this.#waitingCounts.keys()) {
+      const at = countKey.indexOf("\u0001");
+      this.#changed(countKey.slice(0, at), countKey.slice(at + 1));
+    }
+    this.#waiting.clear();
+    this.#waitingCounts.clear();
   }
 
   /// A chat's entries held changed: what its agents said on its latest page and is not read yet, read in turn, however

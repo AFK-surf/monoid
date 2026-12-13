@@ -334,7 +334,7 @@ fn maint_wake(sess : RuntimeSession) -> (Option[Int64], String) {
     }
     let now = s.sh.rt.now()
     let quiet = sync::maint_quiet_of(s.core.maint_asked(), !s.core.attend_shown(), false)
-    let stepped = s.core.maint_turn(now, Some(quiet), false)
+    let stepped = s.core.maint_turn(now, Some(quiet), s.core.maint_web())
     s.core.maint_tell()
     // (named by the task it took a step of, where it took one: what held the thread is said by what it ran)
     let name = s.core.maint_last_step_name()
@@ -560,4 +560,11 @@ pub extern "C" fn pion_core_runtime_stop() -> Unit {
     Some(sess) => stop_runtime_session(sess)
     None => clear_worker_root()
   }
+}
+
+/// Whether this runtime runs in a web page's worker: the host says so as it says the device's mode
+/// (`pion_core_e2e_device_mode`: 2 the web page, `web/src/core/pion-worker.ts`; 0 the apps' hosts, 1 the end-to-end
+/// tests' plain device), as `account_slots.pion`'s device kind reads it.
+fn runtime_web() -> Bool {
+  pion_core_e2e_device_mode() == 2
 }

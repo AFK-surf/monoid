@@ -151,6 +151,7 @@ export type Call =
   /// Where words are in a kept book.
   | { kind: "readerSearch"; id: number; query: string; limit: number }
   | { kind: "cacheClear"; station: string; thread: number }
+  | { kind: "cacheClearAll" }
   /// What the device keeps of the drives' files let go (drive-kept.ts).
   | { kind: "driveKeptClear" }
   /// A chat's file kept on the device let go (drive-kept.ts `chat`).
@@ -1681,6 +1682,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       ]);
       return { kind: "cacheClear", station: p.station as string, thread: p.thread as number };
     }
+    case "cache.clearAll":
+      return { kind: "cacheClearAll" };
     case "station.preview": {
       const p = read(params, [
         ["station", S, "req"],

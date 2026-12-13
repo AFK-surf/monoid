@@ -155,6 +155,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     fn() -> Unit {},
     conn_seq=Some(device_conn_seq),
   )
+  core.set_maint_web(runtime_web())
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
   core.set_spent_clock_us(Some(fn() -> Int64 { pion_core_mono_us() }))

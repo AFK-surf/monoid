@@ -29,6 +29,7 @@ pub enum MaintJob {
   LogBytes
   Prune
   Vacuum
+  VacuumAgain(Bool)
   Trim
   Keep
   MdUpgrade
@@ -89,6 +90,8 @@ pub struct MaintState {
   mut rollup_key : String
   /// The task the last `maint_turn` took a step of (its name), "" where it took none (`maint_last_step_name`).
   mut last_stepped_name : String
+  /// Whether the host's budget does not give way (the web's worker, `maint_turn`'s `web`): a rewrite there is in memory.
+  mut web : Bool
 }
 
 /// A task ended this open (`core.maint`, `MaintEvent`).
@@ -104,7 +107,7 @@ pub struct MaintTold {
 }
 
 pub fn MaintState::new() -> MaintState {
-  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "", last_stepped_name: "" }
+  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "", last_stepped_name: "", web: false }
 }
 
 fn maint_task(name : String, job : MaintJob, least : Int64 = 0L) -> MaintTask {
@@ -308,6 +311,23 @@ pub fn ClientCore::maint_add_log_index(self : ClientCore, name : String) -> Unit
   self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
 }
 
+/// The room the chats took given back after they were let go of (data.ts `#roomBack`, `cache.clear`,
+/// `cache.clearAll`): the file rewritten where most of it is free (`vacuum_again_worth`: again where it keeps its free
+/// pages at its end; a first time too where every chat was let go of, `all`), its free pages cut off a part at a time
+/// after it or instead. The first rewrite an open asks (`MaintJob::Vacuum`) is never asked here.
+pub fn ClientCore::maint_room_back(self : ClientCore, all : Bool = false) -> Unit {
+  let db = self.db
+  if db.is_read_only() {
+    return
+  }
+  if store::vacuum_again_worth(db, self.maint.web, first=all) {
+    self.maint_add(maint_task("room.vacuum", MaintJob::VacuumAgain(all)))
+  }
+  if store::freelist_pages(db) >= store::ROOM_BACK_PAGES.to_int64() {
+    self.maint_add(maint_task("room.trim", MaintJob::Trim, least=store::ROOM_BACK_PAGES.to_int64()))
+  }
+}
+
 /// Free pages trimmed where at least `least` are (a test's: `room.trim`, as a prune's end registers it).
 pub fn ClientCore::maint_add_trim(self : ClientCore, least : Int64) -> Unit {
   self.maint_add(maint_task("room.trim", MaintJob::Trim, least=least))
@@ -481,10 +501,23 @@ pub fn ClientCore::maint_tell(self : ClientCore) -> Unit {
   }
 }
 
+/// Whether the core runs on the web (its worker's SQLite rewrites in memory: `vacuum_again_worth`'s limit; its steps'
+/// budget `MAINT_STEP_MS_WEB`), as its host says it as it is made (`core_runtime`'s `runtime_web`), before any call can
+/// register a task.
+pub fn ClientCore::set_maint_web(self : ClientCore, web : Bool) -> Unit {
+  self.maint.web = web
+}
+
+/// Whether the core runs on the web (`set_maint_web`).
+pub fn ClientCore::maint_web(self : ClientCore) -> Bool {
+  self.maint.web
+}
+
 /// One step of the register (`Maint.run`'s loop body): `None` nothing to do now (nothing pending, or the first values
 /// not sent yet), `Some(0)` a step taken (or the next may go at once: after one interrupted, the host's queued messages
 /// go first, `core_pion.c`), `Some(ms)` the next not before then. `quiet` none: nothing asks.
 pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[store::MaintQuiet], web : Bool) -> Option[Int64] {
+  self.maint.web = web
   self.maint.last_stepped_name = ""
   if self.maint.pending.length() == 0 || !self.maint.begun {
     return None
@@ -741,6 +774,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       s
     }
     MaintJob::Vacuum => store::maint_vacuum(db, b)
+    MaintJob::VacuumAgain(first) => store::maint_vacuum_again(db, b, self.maint.web, first=first)
     MaintJob::Trim => if store::freelist_pages(db) < t.least { store::MaintStepped::More(false) } else { store::maint_trim(db, b, n) }
     MaintJob::Keep => self.transcript_keep_part(b)
     MaintJob::ChatFind => self.chat_find_maint_step(b, n)
