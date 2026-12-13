@@ -263,7 +263,9 @@ export async function instance(mod, createPionRuntime, open, dir, store, instanc
         function observe(ptr) {
           const bytes = view(args[3], 8n);
           const len = new DataView(bytes.buffer, bytes.byteOffset, 8).getBigInt64(0, true);
-          const reply = JSON.parse(decode.decode(view(ptr, len)));
+          // (a `sql.all.bin` frame starts with 0, where a JSON answer starts with '{')
+          const raw = view(ptr, len);
+          const reply = raw[0] === 0 ? {} : JSON.parse(decode.decode(raw));
           if (dbName !== undefined && starts.length) {
             (starts.at(-1).opens ??= []).push({name:dbName, suspended:result instanceof Promise, ...reply});
             if (dbName === "drive-kept") driveId = reply.value?.id;
