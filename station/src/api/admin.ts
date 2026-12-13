@@ -47,6 +47,7 @@ import type { HelperApp } from "../helper/app.ts";
 import type { HelperGrants } from "../helper/grants.ts";
 import { routes as permissions } from "./routes/permissions.ts";
 import { platform } from "../platform/index.ts";
+import type { ServedTarget } from "../sessions/hub.ts";
 import type { AgentsParts } from "../sessions/agents.ts";
 import type { Store } from "../store/store.ts";
 import { createHash } from "node:crypto";
@@ -555,12 +556,14 @@ export class Admin {
 
   /// A person's message the reader wrote (`row`, as the entries table has it): told the store's followers
   /// as the store's own write is told, and delivered to the chat's sessions as `say` delivers it (sessions/lifecycle.ts).
-  saidElsewhere(thread: number, n: number, text: string, row: Record<string, unknown>) {
+  saidElsewhere(thread: number, n: number, text: string, row: Record<string, unknown>, targets?: ServedTarget[]) {
     const agents = typeof this.deps.agents === "function" ? this.deps.agents() : this.deps.agents;
     const store = this.deps.store ?? agents?.hub.store;
     if (store === undefined || agents === undefined) return;
     store.told([{ type: "thread", id: thread, entries: [toEntry(row)] }]);
-    agents.hub.deliver(thread, n, store.threadSessions(thread).map((m: { session: string }) => m.session), text);
+    // An empty list means the reader found no recipients. Only older readers omit the list.
+    if (targets === undefined) agents.hub.deliver(thread, n, store.threadSessions(thread).map((m) => m.session), text);
+    else agents.hub.wakeDelivered(thread, n, text, targets);
   }
 
   /// `write`'s answer, or the answer the first write under `key` had: while the first is under way the

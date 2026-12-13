@@ -68,7 +68,8 @@ struct Member {
 
 struct SayPending {
   thread : base_codec::Json
-  raw : String
+  home : base_codec::Json
+  viewer : base_codec::Json
   headers : base_codec::Json
   lang : String
   said : String
@@ -1377,15 +1378,19 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
           Some(k) => base_codec::json_str(k)
           None => base_codec::json_null()
         }
-        self.say(
-          base_codec::json_obj([
-            ("claim", base_codec::json_int(n)),
-            ("conn", st.conn),
-            ("path", base_codec::json_str("/threads/" + segs[1] + "/messages")),
-            ("key", idemp),
-            ("lang", base_codec::json_str(lang)),
-          ]),
-        )
+        let claim : Array[(String, base_codec::Json)] = [
+          ("claim", base_codec::json_int(n)),
+          ("conn", st.conn),
+          ("path", base_codec::json_str("/threads/" + segs[1] + "/messages")),
+          ("key", idemp),
+          ("lang", base_codec::json_str(lang)),
+          ("enqueue", base_codec::json_bool(true)),
+        ]
+        // Node owns threadCommand. Only send text that can start a command.
+        if pending.said.starts_with("-") || pending.said.starts_with("<@") {
+          claim.push(("candidate", base_codec::json_str(pending.said)))
+        }
+        self.say(base_codec::json_obj(claim))
       }
       Err(err) => {
         (self.note)("serve: a request failed: " + err)
@@ -2765,7 +2770,8 @@ fn ServeRunner::prepare_say(
     SayPrep::NeedClaim(
       SayPending::{
         thread: thread,
-        raw: raw,
+        home: sql_db::row_val(t, "home"),
+        viewer: viewer,
         headers: headers,
         lang: lang,
         said: said,
@@ -2776,6 +2782,65 @@ fn ServeRunner::prepare_say(
       },
     ),
   )
+}
+
+// The claim can wait for another request. Check the chat and its members again
+// under the write lock. A missing session must never get a delivery.
+fn enqueue_say(
+  tx : sql_db::Db,
+  pending : SayPending,
+  n : base_codec::Json,
+  at : base_codec::Json,
+  command : Bool,
+) -> Result[Array[base_codec::Json], String] {
+  let rows = match tx.all(
+    "SELECT m.left_at, s.key, s.ws, s.archived_by FROM threads t LEFT JOIN thread_sessions m ON m.thread = t.id LEFT JOIN sessions s ON s.key = m.session WHERE t.id = ? AND t.surface = 'chat' AND t.hidden_at IS NULL AND t.home IS ? ORDER BY m.joined_at, m.rowid",
+    [pending.thread, pending.home],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  if rows.length() == 0 {
+    return Err("chat changed; retry the write")
+  }
+  let targets : Array[base_codec::Json] = []
+  let mut visible = false
+  let delivered = if command { at } else { base_codec::json_null() }
+  for i in 0..<rows.length() {
+    let row = rows[i]
+    let key = sql_db::row_val(row, "key")
+    let ws = sql_db::row_val(row, "ws")
+    // As in elsewhere, one visible membership suffices. The empty chat belongs to the home workspace.
+    let seen = viewer_sees_ws(ws, pending.viewer)
+    if seen {
+      visible = true
+    }
+    if sql_db::is_json_null(key) || !sql_db::is_json_null(sql_db::row_val(row, "left_at")) ||
+    is_json_str(sql_db::row_val(row, "archived_by"), "manual") {
+      continue
+    }
+    if !seen {
+      return Err("chat changed; retry the write")
+    }
+    match tx.run(
+      "INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (?, ?, ?, ?)",
+      [pending.thread, n, key, delivered],
+    ) {
+      Ok(1) => ()
+      Ok(_) => return Err("delivery was not written")
+      Err(e) => return Err(e.message)
+    }
+    match tx.run("UPDATE sessions SET last_active_at = MAX(last_active_at, ?) WHERE key = ?", [at, key]) {
+      Ok(1) => ()
+      Ok(_) => return Err("session was not updated")
+      Err(e) => return Err(e.message)
+    }
+    targets.push(base_codec::json_obj([("key", key), ("ws", ws)]))
+  }
+  if !visible {
+    return Err("chat changed; retry the write")
+  }
+  Ok(targets)
 }
 
 fn ServeRunner::finish_say_claim(
@@ -2836,6 +2901,7 @@ fn ServeRunner::finish_say_claim(
   let ts_str = match builders_core::json_get_last(claimed, "ts") {
     Some(base_codec::Json::Str(t)) => t
     _ => {
+      self.say(base_codec::json_obj([("said", base_codec::json_null()), ("of", base_codec::json_int(req_id))]))
       self.send_raw_json_and_close(stream_id, 500, error_json("no timestamp"))
       return
     }
@@ -2868,6 +2934,8 @@ fn ServeRunner::finish_say_claim(
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
   }
+  let now = sql_db::int64_to_json(self.now())
+  let changes : Array[base_codec::Json] = []
   let written = db.tx_err(
     fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
       match tx.all("SELECT n FROM entries WHERE thread = ? AND ts = ? AND kind = 'message'", [pending.thread, ts_j]) {
@@ -2930,13 +2998,54 @@ fn ServeRunner::finish_say_claim(
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
+      let message : Array[(String, base_codec::Json)] = [
+        ("thread", pending.thread),
+        ("n", k),
+        ("text", base_codec::json_str(pending.said)),
+      ]
+      match builders_core::json_get_last(claimed, "command") {
+        Some(base_codec::Json::Bool(command)) => {
+          match enqueue_say(tx, pending, k, at_j, command) {
+            Ok(targets) => message.push(("targets", base_codec::json_arr(targets)))
+            Err(e) => return Err(e)
+          }
+        }
+        // An older Node process still writes the deliveries itself.
+        _ => ()
+      }
+      match (pending.answered, pending.email) {
+        (Some(card_n), base_codec::Json::Str(_)) => {
+          let read_n = match tx.all(
+            "INSERT INTO reads (viewer, thread, n, at) VALUES (?, ?, ?, ?) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at RETURNING n",
+            [pending.email, pending.thread, card_n, now],
+          ) {
+            Ok(rs) => {
+              if rs.length() == 0 {
+                return Err("read was not written")
+              }
+              sql_db::row_val(rs[0], "n")
+            }
+            Err(e) => return Err(e.message)
+          }
+          changes.push(
+            base_codec::json_obj([
+              ("type", base_codec::json_str("read")),
+              ("viewer", pending.email),
+              ("thread", pending.thread),
+              ("n", read_n),
+            ]),
+          )
+        }
+        _ => ()
+      }
       match tx.all_ordered(
         "SELECT thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change FROM entries WHERE thread = ? AND n = ?",
         [pending.thread, k],
       ) {
         Ok(rs) => {
           if rs.length() > 0 {
-            Ok(base_codec::json_obj(rs[0]))
+            message.push(("row", base_codec::json_obj(rs[0])))
+            Ok(base_codec::json_obj(message))
           } else {
             Err("the message was not written")
           }
@@ -2947,20 +3056,12 @@ fn ServeRunner::finish_say_claim(
     fn(e : sql_db::SqlError) -> String { e.message },
   )
   match written {
-    Ok(row) => {
-      let k = field_or_null(row, "n")
+    Ok(message) => {
+      let k = field_or_null(message, "n")
       let answer = sql_db::stringify_json(base_codec::json_obj([("n", k)]))
       self.say(
         base_codec::json_obj([
-          (
-            "said",
-            base_codec::json_obj([
-              ("thread", pending.thread),
-              ("n", k),
-              ("text", base_codec::json_str(pending.said)),
-              ("row", row),
-            ]),
-          ),
+          ("said", message),
           ("of", base_codec::json_int(req_id)),
           (
             "answer",
@@ -2972,44 +3073,8 @@ fn ServeRunner::finish_say_claim(
           ),
         ]),
       )
-      match (pending.answered, pending.email) {
-        (Some(card_n), base_codec::Json::Str(e)) => {
-          let v = base_codec::json_str(e)
-          let now = sql_db::int64_to_json(self.now())
-          match db.tx_err(
-            fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
-              match tx.run(
-                "INSERT INTO reads (viewer, thread, n, at) VALUES (?, ?, ?, ?) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
-                [v, pending.thread, card_n, now],
-              ) {
-                Ok(_) => ()
-                Err(err) => return Err(err.message)
-              }
-              match tx.all("SELECT n FROM reads WHERE viewer = ? AND thread = ?", [v, pending.thread]) {
-                Ok(rs) => Ok(if rs.length() > 0 { sql_db::row_val(rs[0], "n") } else { base_codec::json_int(0) })
-                Err(err) => Err(err.message)
-              }
-            },
-            fn(err : sql_db::SqlError) -> String { err.message },
-          ) {
-            Ok(read_n) => {
-              self.emit_changes([
-                base_codec::json_obj([
-                  ("type", base_codec::json_str("read")),
-                  ("viewer", v),
-                  ("thread", pending.thread),
-                  ("n", read_n),
-                ]),
-              ])
-            }
-            Err(err) => {
-              (self.note)("serve: a request failed: " + err)
-              self.send_raw_json_and_close(stream_id, 500, error_json("read failed"))
-              return
-            }
-          }
-        }
-        _ => ()
+      if changes.length() > 0 {
+        self.emit_changes(changes)
       }
       self.send_whole_and_close(stream_id, pending.headers, 200, answer.to_bytes())
     }
