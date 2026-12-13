@@ -175,7 +175,7 @@ function addStatsUsageRow(
 ): void {
   if (typeof r?.day !== "string" || typeof r?.session !== "string" || r.day < fromDay) return;
   const row = {
-    day: r.day, session: r.session, thread: r.thread ?? null, person: who(people[r.person], r.person ?? null), personRef: r.person ?? null,
+    day: r.day, session: r.session, thread: r.thread ?? null, person: who(typeof r.person === "string" && Object.hasOwn(people, r.person) ? people[r.person] : null, r.person ?? null), personRef: r.person ?? null,
     account: r.account ?? null, runtime: r.runtime, model: r.model ?? null, calls: r.calls, input: r.input, cacheRead: r.cacheRead,
     cacheWrite: r.cacheWrite, output: r.output, cost: r.cost ?? null, fast: r.fast === true, ...station,
   };

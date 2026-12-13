@@ -323,6 +323,20 @@ fn comma_peer_read_here(
   comma_read_here_at(data, db, op, base_codec::json_obj(fields), words, now_ms)
 }
 
+// One station's `outflowUsage` from `from` until `to` by `ask` (peer.ts `usageAnswer`), refused where any row is short of
+// what is indexed: a partial answer must not make the station's rows kept from before look absent.
+fn comma_usage_answer(ask : (String, base_codec::Json) -> Result[String, String], from : Int64, to : Int64) -> Result[base_codec::Json, String] {
+  let u = match base_codec::json_parse(ask("outflowUsage", base_codec::json_obj([("from", base_codec::json_int64(from)), ("to", base_codec::json_int64(to)), ("tz", base_codec::json_int(0))]))?) { Ok(j) => j; Err(_) => return Err("that station's usage answer is incomplete") }
+  let rows = match prop(u, "rows") { Arr(rs) => rs; _ => return Err("that station's usage answer is incomplete") }
+  for r in rows {
+    let text_or_null = fn(k : String) -> Bool { match base_codec::json_get(r, k) { Some(Str(_)) | Some(Null) => true; _ => false } }
+    if !(prop(r, "day") is Str(_)) || !(prop(r, "session") is Str(_)) || !(prop(r, "runtime") is Str(_)) || !text_or_null("person") || !text_or_null("account") || !text_or_null("model") {
+      return Err("that station's usage answer is incomplete")
+    }
+  }
+  Ok(u)
+}
+
 // One station's usage (when `usage`) and chats of the workspace from `from` until `to` by `ask` (peer.ts `stationRows`):
 // an answer short of any of it is refused, so a station's rows kept from before are not taken for gone.
 fn comma_station_rows(ask : (String, base_codec::Json) -> Result[String, String], station : Option[String], from : Int64, to : Int64, usage : Bool) -> Result[StationRows, String] {
@@ -334,15 +348,33 @@ fn comma_station_rows(ask : (String, base_codec::Json) -> Result[String, String]
 // its pages read on. Without `chats`, none of its chats is read (its spending alone) and none is gone.
 fn comma_station_rows_keyed(ask : (String, base_codec::Json) -> Result[String, String], station : Option[String], from : Int64, to : Int64, usage : Bool, keys : Option[base_codec::Json], chats : Bool = true) -> Result[(StationRows, Option[Array[base_codec::Json]]), String] {
   let used = if usage {
-    let u = match base_codec::json_parse(ask("outflowUsage", base_codec::json_obj([("from", base_codec::json_int64(from)), ("to", base_codec::json_int64(to)), ("tz", base_codec::json_int(0))]))?) { Ok(j) => j; Err(_) => return Err("that station's usage answer is incomplete") }
-    let rows = match prop(u, "rows") { Arr(rs) => rs; _ => return Err("that station's usage answer is incomplete") }
-    for r in rows {
-      let text_or_null = fn(k : String) -> Bool { match base_codec::json_get(r, k) { Some(Str(_)) | Some(Null) => true; _ => false } }
-      if !(prop(r, "day") is Str(_)) || !(prop(r, "session") is Str(_)) || !(prop(r, "runtime") is Str(_)) || !text_or_null("person") || !text_or_null("account") || !text_or_null("model") {
-        return Err("that station's usage answer is incomplete")
+    let u = comma_usage_answer(ask, from, to)?
+    // A station from before reads 31 days at most, a day short of what a build reads after midnight
+    // (`comma_build_from`): the rest read once more, from where it stopped (peer.ts `stationRows`). (Gone once stations
+    // from before are: 7 days after this ships.)
+    match base_codec::json_get(u, "to") {
+      Some(Num(d, _)) if d > from.to_double() && d < to.to_double() => {
+        let cut = d.to_int64()
+        // (its days apart from the first part's: the first part ends at the start of a UTC day)
+        if cut.to_double() != d || cut % COMMA_DAY_MS != 0L { return Err("that station's usage answer is incomplete") }
+        let tail = comma_usage_answer(ask, cut, to)?
+        match (base_codec::json_get(tail, "from"), base_codec::json_get(tail, "to")) {
+          (Some(Num(f, _)), Some(Num(t, _))) if f == d && t == to.to_double() => ()
+          _ => return Err("that station's usage answer is incomplete")
+        }
+        let rows : Array[base_codec::Json] = []
+        for part in [u, tail] { match prop(part, "rows") { Arr(rs) => { for r in rs { rows.push(r) } }; _ => () } }
+        let people : Array[(String, base_codec::Json)] = []
+        for part in [u, tail] { match prop(part, "people") { Obj(ps) => { for kv in ps { base_codec::json_obj_set(people, kv.0, kv.1) } }; _ => () } }
+        let fields : Array[(String, base_codec::Json)] = []
+        match u { Obj(fs) => { for kv in fs { fields.push(kv) } }; _ => () }
+        base_codec::json_obj_set(fields, "to", base_codec::json_int64(to))
+        base_codec::json_obj_set(fields, "rows", base_codec::json_arr(rows))
+        base_codec::json_obj_set(fields, "people", base_codec::json_obj(people))
+        Some(base_codec::json_obj(fields))
       }
+      _ => Some(u)
     }
-    Some(u)
   } else { None }
   if !chats { return Ok((StationRows::{ station: station, usage: used, chats: [] }, Some([]))) }
   let chats : Array[base_codec::Json] = []
