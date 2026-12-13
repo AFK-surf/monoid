@@ -955,6 +955,12 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
     const last = items[items.length - 1];
     if (last) last[2] = i;
   };
+  const isFailedResult = (rIdx: number | null) =>
+    rIdx !== null && (timeline[rIdx]?.ok === false || /^Failed to call [\w.-]+:/.test(s(timeline[rIdx], "text")));
+  const failedOf = (step: Step) => isFailedResult(step.result);
+  let heldAt: Map<number, string> | undefined;
+  let firstHeld = timeline.length;
+  const sends: [number, string][] = [];
   timeline.forEach((e, i) => {
     const kind = s(e, "kind");
     if (kind === "tool_result") {
@@ -968,8 +974,18 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
       const [name, a] = callOf(s(e, "tool"), s(e, "text"));
       const arg = (k: string) => (typeof a?.[k] === "string" ? (a[k] as string) : null);
       const sub = flag(e, "subagent");
+      // A send can precede the post whose result it answers, and can carry text of its own.
+      if (!sub && name === "chat_post" && typeof a?.send === "string") sends.push([i, a.send]);
       if (name === "chat_post" && arg("text") !== null && !sub) {
         items.push([{ kind: "post", step }, i, i]);
+        const r = steps[step].result;
+        if (r !== null && !isFailedResult(r)) {
+          const match = /\bNot posted: [\s\S]*?\bHeld as (held-\d+)\b/.exec(s(timeline[r], "text"));
+          if (match) {
+            (heldAt ??= new Map()).set(r, match[1]);
+            firstHeld = Math.min(firstHeld, r);
+          }
+        }
         grouping = false;
         groupSteps = 0;
         groupPhase = null;
@@ -998,10 +1014,9 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
             (exploreToAct && groupSteps >= 14) ||
             groupSteps >= 48;
           if (shouldSplit) {
-            const carriedThoughts: Row[] = [];
-            while (prevRows.length > 0 && "thought" in prevRows[prevRows.length - 1]) {
-              carriedThoughts.unshift(prevRows.pop()!);
-            }
+            let cut = prevRows.length;
+            while (cut > 0 && "thought" in prevRows[cut - 1]) cut--;
+            const carriedThoughts = prevRows.splice(cut);
             if (carriedThoughts.length > 0) {
               const firstThought = (carriedThoughts[0] as { thought: number }).thought;
               last[2] = Math.max(last[1], firstThought - 1);
@@ -1058,47 +1073,64 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
     }
   });
 
-  const isFailedResult = (rIdx: number | null) =>
-    rIdx !== null && (timeline[rIdx]?.ok === false || /^Failed to call [\w.-]+:/.test(s(timeline[rIdx], "text")));
-  const failedOf = (step: Step) => isFailedResult(step.result);
-  // A post the station held back because a message the agent had not read came first (conversations.ts `NOT_POSTED`):
-  // it went out only if a later chat_post sent it by its id. Else what the agent wrote here never reached the chat.
-  // [whether it never went out, the entries that say so]
-  const unsentOf = (step: Step): [boolean, unknown[]] => {
-    if (step.result === null || failedOf(step)) return [false, []];
-    const held = /\bNot posted: [\s\S]*?\bHeld as (held-\d+)\b/.exec(s(timeline[step.result], "text"));
-    if (held === null) return [false, []];
-    for (let j = step.result + 1; j < timeline.length; j++) {
-      const e = timeline[j];
-      if (s(e, "kind") !== "tool_call" || flag(e, "subagent")) continue;
-      const [name, a] = callOf(s(e, "tool"), s(e, "text"));
-      if (name !== "chat_post" || a?.send !== held[1]) continue;
-      const sent = stepAt.get(j);
-      const r = sent !== undefined ? steps[sent].result : null;
-      // Its answer not yet in: it is being sent.
-      if (r === null || (!isFailedResult(r) && !/\bNot posted: /.test(s(timeline[r], "text")))) return [false, [j, e, r === null ? null : timeline[r]]];
+  // A result may precede its call. Leave only results without a later successful or in-flight
+  // send in heldAt. The post depends on that answer, even when a different send supplies it.
+  function findResends() {
+    let end = sends.length;
+    if (!heldAt || end === 0 || sends[end - 1][0] <= firstHeld) return;
+    const sent = new Map<string, boolean>();
+    for (const id of heldAt.values()) sent.set(id, false);
+    for (let j = sends[end - 1][0]; j >= firstHeld; j--) {
+      if (end === 0 || sends[end - 1][0] !== j) {
+        const id = heldAt.get(j);
+        if (id !== undefined && sent.get(id)) heldAt.delete(j);
+        continue;
+      }
+      const id = sends[--end][1];
+      if (sent.get(id) !== false) continue;
+      const r = steps[stepAt.get(j)!].result;
+      if (r === null || (!isFailedResult(r) && !/\bNot posted: /.test(s(timeline[r], "text")))) sent.set(id, true);
     }
-    return [true, [timeline.length]];
-  };
-  for (let idx = items.length - 1; idx >= 0; idx--) {
+  }
+  findResends();
+  const unsentOf = (step: Step) => step.result !== null && heldAt?.has(step.result) === true;
+
+  // The retained suffix is write..<tail. The right post takes priority, including across texts already absorbed
+  // into it. The left neighbor is still in its original slot. An echo folded left before anything is kept shrinks tail.
+  let tail = items.length;
+  let write = tail;
+  for (let idx = tail - 1; idx >= 0; idx--) {
     const [cur, cFirst, cLast] = items[idx];
-    if (cur.kind !== "text" || flag(timeline[cur.i], "subagent")) continue;
-    const said = s(timeline[cur.i], "text").trim();
-    if (!said) continue;
-    const matchPost = (other: [Item, number, number] | undefined): boolean => {
-      if (!other || other[0].kind !== "post") return false;
-      const st = steps[other[0].step];
-      if (failedOf(st)) return false;
-      const [, a] = callOf(s(timeline[st.call], "tool"), s(timeline[st.call], "text"));
-      return typeof a?.text === "string" && a.text.trim() === said;
-    };
-    if (matchPost(items[idx + 1])) {
-      items[idx + 1][1] = Math.min(items[idx + 1][1], cFirst);
-      items.splice(idx, 1);
-    } else if (matchPost(items[idx - 1])) {
-      items[idx - 1][2] = Math.max(items[idx - 1][2], cLast);
-      items.splice(idx, 1);
+    const said = cur.kind === "text" && !flag(timeline[cur.i], "subagent") ? s(timeline[cur.i], "text").trim() : "";
+    if (said) {
+      const matchPost = (other: [Item, number, number] | undefined): boolean => {
+        if (!other || other[0].kind !== "post") return false;
+        const st = steps[other[0].step];
+        if (failedOf(st)) return false;
+        const [, a] = callOf(s(timeline[st.call], "tool"), s(timeline[st.call], "text"));
+        return typeof a?.text === "string" && a.text.trim() === said;
+      };
+      if (write < tail && matchPost(items[write])) {
+        items[write][1] = Math.min(items[write][1], cFirst);
+        continue;
+      }
+      if (matchPost(items[idx - 1])) {
+        items[idx - 1][2] = Math.max(items[idx - 1][2], cLast);
+        if (write === tail) {
+          tail--;
+          write--;
+        }
+        continue;
+      }
     }
+    write--;
+    if (idx !== write) items[write] = items[idx];
+  }
+  if (write > 0) {
+    for (let i = write; i < tail; i++) items[i - write] = items[i];
+    items.length = tail - write;
+  } else if (tail < items.length) {
+    items.length = tail;
   }
 
   // What an item reads of the page: its place, and each entry and step it is made of (by reference: entries are
@@ -1112,7 +1144,7 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
         break;
       case "post": {
         const st = steps[item.step];
-        deps.push(st.call, st.result, timeline[st.call], st.result !== null ? timeline[st.result] : undefined, ...unsentOf(st)[1]);
+        deps.push(st.call, st.result, timeline[st.call], st.result !== null ? timeline[st.result] : undefined, unsentOf(st));
         break;
       }
       case "mark": {
@@ -1250,7 +1282,7 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
         const kind = text("kind");
         const said = mentions(text("text") ?? "", cx);
         const isFailed = failedOf(steps[item.step]);
-        const unsent = unsentOf(steps[item.step])[0];
+        const unsent = unsentOf(steps[item.step]);
         v = { kind: "post", text: said, md: mdOf(said), place: place(text("to")), block: kind === "block" || kind === "need_help" || kind === "need_decision", failed: isFailed, unsent };
         const ends = isFailed || unsent ? null : endsOf(kind);
         if (ends !== null && ends !== "waiting") v.ends = ends;
@@ -1455,7 +1487,12 @@ function group(timeline: J[], steps: Step[], rows: Row[], base: number, known: K
     return countOf(b) - countOf(a);
   });
   const fileBrief = (files: string[]): string => {
-    const names = Array.from(new Set(files.map((f) => f.split(/[/\\]/).filter(Boolean).pop() || f))).filter(Boolean);
+    const names: string[] = [];
+    for (const f of files) {
+      const name = f.split(/[/\\]/).filter(Boolean).pop() || f;
+      if (name && !names.includes(name)) names.push(name);
+      if (names.length === 3) break;
+    }
     if (names.length === 0) return "";
     if (names.length === 1) return t("core-logic.history.brief.one", { a: names[0] });
     if (names.length === 2) return t("core-logic.history.brief.two", { a: names[0], b: names[1] });
