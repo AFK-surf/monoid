@@ -135,6 +135,10 @@ fn ClientCore::refresh_indexed_chat_rows(
   all_dirty : Bool,
   changed_keys : Array[(String, String)],
   row_ids : Option[Map[String, Bool]],
+  skip_chat_row_all : Bool = false,
+  skip_chat_row_stations : Array[String] = [],
+  skip_chat_watch : Bool = false,
+  skip_chat_jobs : Bool = false,
 ) -> Array[(protocol::Topic, protocol::CoreEvent)] {
   let out : Array[(protocol::Topic, protocol::CoreEvent)] = []
   let readers = self.holders.rows.readers
@@ -154,6 +158,29 @@ fn ClientCore::refresh_indexed_chat_rows(
   }
   for pair in batch {
     let (id, r) = pair
+    if skip_chat_watch && r.topic.name == "chatWatch" {
+      continue
+    }
+    if skip_chat_jobs && r.topic.name == "chatJobs" {
+      continue
+    }
+    if r.topic.name == "chatRow" {
+      if skip_chat_row_all {
+        continue
+      }
+      if skip_chat_row_stations.length() > 0 {
+        let mut skipped = false
+        for st in skip_chat_row_stations {
+          if self.chat_topic_at(r.topic, st) {
+            skipped = true
+            break
+          }
+        }
+        if skipped {
+          continue
+        }
+      }
+    }
     if readers.get(id) is Some(now) && physical_equal(now, r) && (all_dirty || self.row_matches(r, changed)) {
       if self.router.refresh_sub(id) is Some(ev) { out.push((r.topic, ev)) }
     }

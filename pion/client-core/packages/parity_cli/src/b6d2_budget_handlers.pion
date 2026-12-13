@@ -789,6 +789,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   sess.core.keep_time()
   // (started as the runtime starts it once signed in, `core_runtime`'s `sess.core.start()`: the core is live)
   sess.live = j_b(args, "live")
+  sess.core.set_frame_driven(fn() -> Bool { sess.live })
   if sess.live {
     sess.core.start()
   }
