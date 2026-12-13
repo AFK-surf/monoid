@@ -227,7 +227,7 @@ fn notify_archived_session_up_jobs_done(db_path : String, session_key : String) 
     Some(per_db) => {
       let found = per_db.get(session_key)
       let _ = per_db.remove(session_key)
-      if per_db.keys().length() == 0 { let _ = st.pending_archived_stops.remove(key) }
+      if per_db.length() == 0 { let _ = st.pending_archived_stops.remove(key) }
       found
     }
     None => None

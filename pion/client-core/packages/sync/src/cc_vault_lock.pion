@@ -209,7 +209,7 @@ fn ClientCore::vault_personal_lock(self : ClientCore, ws : String, shown : Bool 
   let key = base_codec::json_stringify(base_codec::json_arr([
     base_codec::json_int(self.db.id),
     base_codec::json_int64(self.lock_writes.verified.generation()),
-    base_codec::json_int64(self.db.table_generation("workspace_pref")),
+    base_codec::json_int64(store::vault_pref_gen(self.db)),
     base_codec::json_int64(self.db.table_generation("workspace")),
     base_codec::json_str(ws), base_codec::json_str(sub),
     base_codec::json_str(self.lang), base_codec::json_str(state),

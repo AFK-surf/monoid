@@ -594,7 +594,7 @@ fn archive_filter_more_panel(
       col.show(fn() { !rows.get().is_empty() }, at_once=true, fn(d) { proj_rule_node(d) }, loc="src/sfpages/archive_node.pion@stillfail")
       col.box(fn(list_col) {
         sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/archive_node.pion@stillfail")
-        list_col.each(fn() { rows.get() }, fn(r) { r.0 }, fn(row_slot, r_sig) {
+        list_col.each(fn() { rows.get() }, fn(r) { r.0 }, at_once=true, fn(row_slot, r_sig) {
           let k = signals::untracked(fn() { r_sig.get().0 })
           let label = fn() { r_sig.get().1 }
           let count_text = fn() {

@@ -43,8 +43,10 @@ pub fn ClientCore::leave_shared_auth(self : ClientCore) -> Unit {
 
 /// The workspace a call is of, read or write, as `callAuthTarget` (`call_auth_target`) names it: a composer's or a
 /// draft's key, a chat list's window (`scope`, else its first station), a still.fail cloud or station operation's
-/// station or cloud path, else its `workspace`, `scope` or `station`. What `core_runtime` sends a call to the slot of
-/// that workspace's owner by (`slot_routing.pion`); none where it names none.
+/// station or cloud path, else its `workspace`, full `<ws>/<st>` `station` address (ahead of `scope`, so grant
+/// duration scopes such as `"hour"` on `adb.decide` / `rig.decide` are never mistaken for a workspace), `scope` (for
+/// non-grant calls) or `station`. What `core_runtime` sends a call to the slot of that workspace's owner by
+/// (`slot_routing.pion`); none where it names none.
 pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : base_codec::Json) -> Option[String] {
   if name == "link.parse" {
     return match ca_str(params, "url") {
@@ -116,9 +118,15 @@ pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : bas
     Some(w) => return Some(w)
     None => ()
   }
-  match ca_str(params, "scope") {
-    Some(s) => return Some(s)
-    None => ()
+  match ca_str(params, "station") {
+    Some(st) if st.contains("/") => return Some(ca_of_address(st))
+    _ => ()
+  }
+  if !(name.starts_with("adb.") || name.starts_with("rig.") || name.starts_with("password.") || name.starts_with("vault.")) {
+    match ca_str(params, "scope") {
+      Some(s) => return Some(s)
+      None => ()
+    }
   }
   ca_station_ws(params)
 }

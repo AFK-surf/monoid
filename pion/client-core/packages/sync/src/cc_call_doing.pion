@@ -39,8 +39,17 @@ struct CallDoing {
 /// One idempotent ask on its way, and every call waiting on it.
 struct CoalescedAsk {
   epoch : Int64
-  ids : Array[Int64]
+  mut next_slot : Int64
+  order : protocol::SubOrder
+  ids : Map[Int64, Int64]
   mut entry : Option[Int]
+}
+
+// Before a handshake the same call id can wait more than once, even on different asks.
+// Only a repeated id needs a bucket. Each occurrence has its own place in reply order.
+enum CoalescedSlots {
+  One(String, Int64)
+  Several(Map[String, Array[Int64]])
 }
 
 /// How each write of `write-classes.json` is shown: every `server`, `overlay`, `carried` and `outbox` write under way,
@@ -50,11 +59,7 @@ struct CoalescedAsk {
 fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
   match name {
     "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.grant" | "adb.pair" |
-    "admin.addOwners" | "admin.block" | "admin.createCode" | "admin.createKey" | "admin.createWorkspace" |
-    "admin.deleteWorkspace" | "admin.enroll" | "admin.feedbackReply" | "admin.feedbackStatus" | "admin.hubRotateKey" |
-    "admin.hubSet" | "admin.relayPut" | "admin.relayRemove" | "admin.relayToken" | "admin.relayTokenRevoke" |
-    "admin.removeAdded" | "admin.removePending" | "admin.revokeCode" | "admin.revokeKey" | "admin.setBeta" |
-    "admin.setLimits" | "admin.setMayCreate" | "admin.setPending" | "admin.workspaceSetHub" | "agentEnv.form.save" |
+    "agentEnv.form.save" |
     "agentEnv.set" | "auth.begin" | "auth.cancel" | "auth.complete" | "auth.deleteAccount" |
     "auth.password" | "automaticDecisions.form.save" | "automaticDecisions.policy" | "automaticDecisions.policy.save" | "automaticDecisions.refresh" |
     "automaticDecisions.review" | "board.drafts" | "chat.archive" | "chat.classify" | "chat.create" |
@@ -89,6 +94,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "profile.delete" | "profile.flow.submit" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
     "profile.loginCode" | "profile.loginToken" | "profile.move" | "profile.newClaudeToken" | "profile.quota" |
     "profile.resetQuota" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" |
+    "inbox.dismiss" | "inbox.snooze" |
     "rig.add" | "rig.decide" | "rig.revoke" | "rig.setMode" | "rig.setOpen" |
     "rig.vouch" | "screen.back" | "screen.biometrics" | "screen.chrome" | "screen.close" |
     "screen.endView" | "screen.endViews" | "screen.forward" | "screen.install" | "screen.location" |
@@ -235,8 +241,10 @@ pub fn ClientCore::call_doing_said(self : ClientCore, id : Int64) -> Unit {
 
 /// A call answered (`core.ts` `#call`'s exit): its trace span ended and its row settled. Every way a call's answer
 /// goes out comes through here.
-fn ClientCore::finish_call(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
+fn ClientCore::finish_call(self : ClientCore, ev : protocol::CoreEvent, coalesced : Bool = false) -> Unit {
   self.client_reports.finish_call_span(ev)
+  // A shared ask settled its own row. Its id may already name a different call.
+  if coalesced { return }
   self.finish_call_doing(ev)
   // (a move of one chat its station took: that chat shut from now, cc_moving_gate.pion)
   self.move_start_answered(ev)
@@ -310,6 +318,7 @@ fn ClientCore::cancel_call_doing(self : ClientCore, id : Int64) -> Bool {
 fn ClientCore::call_doing_let_go(self : ClientCore) -> Unit {
   self.doing_calls.clear()
   self.coalesced_asks.clear()
+  self.coalesced_calls.clear()
 }
 
 /// What makes two asks the same: the call, its station, the account it names, and its workspace's auth generation.
@@ -323,24 +332,48 @@ fn ClientCore::coalesce_key(self : ClientCore, name : String, sent : base_codec:
 
 /// Whether call `id` is currently waiting on a coalesced in-flight ask.
 pub fn ClientCore::has_coalesced_call(self : ClientCore, id : Int64) -> Bool {
-  for key in self.coalesced_asks.keys() {
-    match self.coalesced_asks.get(key) {
-      Some(run) => {
-        for x in run.ids {
-          if x == id {
-            return true
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  false
+  self.coalesced_calls.contains(id)
 }
 
-/// Call `id` asks what `key` names: while the same is on its way, it waits on it (true) and its own row gives way to
-/// that ask's; else it begins the ask (false), whose row its own is.
-fn ClientCore::coalesce_join(self : ClientCore, key : String, id : Int64) -> Bool {
+fn ClientCore::coalesce_add(self : ClientCore, key : String, run : CoalescedAsk, id : Int64) -> Unit {
+  run.next_slot += 1L
+  let slot = run.next_slot
+  run.order.append(slot)
+  run.ids.set(slot, id)
+  let groups = match self.coalesced_calls.get(id) {
+    None => {
+      self.coalesced_calls.set(id, CoalescedSlots::One(key, slot))
+      return
+    }
+    Some(CoalescedSlots::One(first, pos)) => {
+      let groups : Map[String, Array[Int64]] = Map::new()
+      groups.set(first, [pos])
+      self.coalesced_calls.set(id, CoalescedSlots::Several(groups))
+      groups
+    }
+    Some(CoalescedSlots::Several(groups)) => groups
+  }
+  match groups.get(key) {
+    Some(slots) => slots.push(slot)
+    None => groups.set(key, [slot])
+  }
+}
+
+// Forget every occurrence on this ask. Other asks with the same id still owe their replies.
+fn ClientCore::coalesce_forget(self : ClientCore, key : String, id : Int64) -> Unit {
+  match self.coalesced_calls.get(id) {
+    Some(CoalescedSlots::Several(groups)) => {
+      groups.remove(key)
+      if groups.length() > 0 { return }
+    }
+    Some(CoalescedSlots::One(k, _)) if k == key => ()
+    _ => return
+  }
+  self.coalesced_calls.remove(id)
+}
+
+/// Only the first caller sends the request. Keep its run across any reentrant topic delivery.
+fn ClientCore::coalesce_join(self : ClientCore, key : String, id : Int64) -> Option[CoalescedAsk] {
   let own = match self.doing_calls.get(id) {
     Some(c) => {
       self.doing_calls.remove(id)
@@ -350,7 +383,7 @@ fn ClientCore::coalesce_join(self : ClientCore, key : String, id : Int64) -> Boo
   }
   match self.coalesced_asks.get(key) {
     Some(run) if run.epoch == self.account_epoch => {
-      run.ids.push(id)
+      self.coalesce_add(key, run, id)
       match (own, run.entry) {
         (Some(e), Some(_)) => self.doing.end(e)
         (Some(e), None) => {
@@ -359,23 +392,51 @@ fn ClientCore::coalesce_join(self : ClientCore, key : String, id : Int64) -> Boo
         }
         _ => ()
       }
-      true
+      return None
     }
-    _ => {
-      self.coalesced_asks.set(key, CoalescedAsk::{ epoch: self.account_epoch, ids: [id], entry: own })
-      if own.is_some() {
-        self.push_topic_changes("doing")
+    Some(old) => {
+      // Its callback still owns the replies, but cancellation now belongs to the new account.
+      for slot in old.order.ids() {
+        self.coalesce_forget(key, old.call_id(slot))
       }
-      false
     }
+    None => ()
+  }
+  let run = CoalescedAsk::{ epoch: self.account_epoch, next_slot: 0L, order: protocol::SubOrder::new(), ids: Map::new(), entry: own }
+  self.coalesced_asks.set(key, run)
+  self.coalesce_add(key, run, id)
+  if own.is_some() {
+    self.push_topic_changes("doing")
+    match self.coalesced_asks.get(key) {
+      Some(now) if physical_equal(now, run) => ()
+      _ => return None
+    }
+  }
+  Some(run)
+}
+
+fn CoalescedAsk::call_id(self : CoalescedAsk, slot : Int64) -> Int64 {
+  match self.ids.get(slot) {
+    Some(id) => id
+    None => panic("missing coalesced call")
   }
 }
 
-/// The ask `key` answered: its row settled once, and every call waiting on it answered as it was.
+/// The ask `key` answered: detach all its calls before the first topic or reply can start another ask.
 fn ClientCore::coalesce_settle(self : ClientCore, key : String, run : CoalescedAsk, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-  match self.coalesced_asks.get(key) {
-    Some(now) if physical_equal(now, run) => self.coalesced_asks.remove(key)
-    _ => ()
+  let current = match self.coalesced_asks.get(key) {
+    Some(now) => physical_equal(now, run)
+    None => false
+  }
+  if current {
+    self.coalesced_asks.remove(key)
+  }
+  let ids : Array[Int64] = []
+  while run.order.take_first() is Some(slot) {
+    let id = run.call_id(slot)
+    run.ids.remove(slot)
+    if current { self.coalesce_forget(key, id) }
+    ids.push(id)
   }
   match run.entry {
     Some(entry) if run.epoch == self.account_epoch => {
@@ -390,52 +451,55 @@ fn ClientCore::coalesce_settle(self : ClientCore, key : String, run : CoalescedA
     }
     _ => ()
   }
-  let ids = run.ids.copy()
-  run.ids.clear()
   for id in ids {
     match r {
-      Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
-      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+      Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None), coalesced=true)
+      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e), coalesced=true)
     }
   }
 }
 
-/// Call `id` stopped while it waits on an ask on its way: taken off it and answered `cancelled`; the ask goes on for
-/// the others, its row let go of once none waits (true where it waited on one).
-fn ClientCore::coalesce_cancel(self : ClientCore, id : Int64) -> Bool {
+// Only an id waiting on multiple asks needs the original map's key order to break the tie.
+fn ClientCore::coalesce_first(self : ClientCore, groups : Map[String, Array[Int64]]) -> String {
+  if groups.length() == 1 { return groups.keys()[0] }
   for key in self.coalesced_asks.keys() {
-    match self.coalesced_asks.get(key) {
-      Some(run) => {
-        let mut found = false
-        let kept : Array[Int64] = []
-        for x in run.ids {
-          if x == id {
-            found = true
-          } else {
-            kept.push(x)
-          }
-        }
-        if found {
-          run.ids.clear()
-          for x in kept {
-            run.ids.push(x)
-          }
-          if run.ids.length() == 0 {
-            match run.entry {
-              Some(entry) if run.epoch == self.account_epoch => {
-                run.entry = None
-                self.doing.end(entry)
-                self.push_topic_changes("doing")
-              }
-              _ => ()
-            }
-          }
-          self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: i18n::tr(self.lang, "core-misc.call.cancelled") }))
-          return true
-        }
+    if groups.contains(key) { return key }
+  }
+  panic("missing coalesced ask")
+}
+
+/// Cancel one ask's occurrences together and reply once. Even empty, it can take new waiters until it answers.
+fn ClientCore::coalesce_cancel(self : ClientCore, id : Int64) -> Bool {
+  let (key, slots) = match self.coalesced_calls.get(id) {
+    None => return false
+    Some(CoalescedSlots::One(key, slot)) => (key, [slot])
+    Some(CoalescedSlots::Several(groups)) => {
+      let key = self.coalesce_first(groups)
+      match groups.get(key) {
+        Some(slots) => (key, slots)
+        None => panic("missing coalesced slots")
       }
-      None => ()
     }
   }
-  false
+  let run = match self.coalesced_asks.get(key) {
+    Some(run) => run
+    None => panic("missing coalesced ask")
+  }
+  self.coalesce_forget(key, id)
+  for slot in slots {
+    run.order.drop(slot)
+    run.ids.remove(slot)
+  }
+  if run.order.length() == 0 {
+    match run.entry {
+      Some(entry) if run.epoch == self.account_epoch => {
+        run.entry = None
+        self.doing.end(entry)
+        self.push_topic_changes("doing")
+      }
+      _ => ()
+    }
+  }
+  self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: i18n::tr(self.lang, "core-misc.call.cancelled") }), coalesced=true)
+  true
 }

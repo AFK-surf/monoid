@@ -228,7 +228,7 @@ fn StationEvents::shared_identity_changed(self : StationEvents, b : sql::Burst, 
 }
 
 fn StationEvents::retold_shared_rows(self : StationEvents, rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  if self.shared_events.keys().length() == 0 { return rows }
+  if self.shared_events.length() == 0 { return rows }
   let out : Array[base_codec::Json] = []
   let seen : Map[String, Bool] = Map::new()
   for row in rows {
@@ -519,6 +519,34 @@ fn scoped_shared_mark_keys(rows : Array[base_codec::Json]) -> Array[base_codec::
   keys
 }
 
+struct HeldMarksCache {
+  mut marks : Option[Map[String, String]]
+  mut gen : Int64
+}
+
+fn HeldMarksCache::new() -> HeldMarksCache {
+  HeldMarksCache::{ marks: None, gen: -1L }
+}
+
+fn HeldMarksCache::get(
+  self : HeldMarksCache,
+  b : sql::Burst,
+  station : String,
+) -> sql::SqlResult[Option[Map[String, String]]] {
+  let cur = b.db.table_generation("shared_mark")
+  if self.marks.is_some() && self.gen == cur {
+    return sql::SqlResult::Ok(self.marks)
+  }
+  match shared_marks_in_burst(b, station) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => {
+      self.marks = Some(m)
+      self.gen = b.db.table_generation("shared_mark")
+      sql::SqlResult::Ok(self.marks)
+    }
+  }
+}
+
 fn shared_marks_in_burst(
   b : sql::Burst,
   station : String,
@@ -682,7 +710,6 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
 }
 
 fn ClientCore::reword_shared_rows(self : ClientCore, lang : String) -> Unit {
-  let burst = sql::Burst::new(self.db)
   let updated : Map[String, Array[String]] = Map::new()
   let chats = match self.db.all(
     "SELECT c.station, c.id, c.json, s.named, s.quoted_only, s.local_admin FROM shared_sidecar s " +
@@ -692,28 +719,31 @@ fn ClientCore::reword_shared_rows(self : ClientCore, lang : String) -> Unit {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => rows
     _ => return
   }
-  let result = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    for chat in chats {
-      let row = shared_object_from_sql(chat, 2)
-      let worded = shared_row_words(row, shared_object_from_sql(chat, 3), sql::col_int(chat, 4) == 1, sql::col_int(chat, 5) == 1, lang)
-      if !protocol::json_equal(row, worded) {
-        let station = sql::col_text(chat, 0)
-        let id = sql::col_text(chat, 1)
-        match b.run(store::sql_chat_json_put("", "station = ?2 AND archived = 0 AND id = ?3"), params=[
-          base_codec::json_str(base_codec::json_stringify(worded)), base_codec::json_str(station), base_codec::json_str(id),
-        ]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => {
-            let ids = updated.get(station).unwrap_or([])
-            ids.push(id)
-            updated.set(station, ids)
-          }
+  let b = sql::Burst::new(self.db)
+  let mut failed = false
+  for chat in chats {
+    let row = shared_object_from_sql(chat, 2)
+    let worded = shared_row_words(row, shared_object_from_sql(chat, 3), sql::col_int(chat, 4) == 1, sql::col_int(chat, 5) == 1, lang)
+    if !protocol::json_equal(row, worded) {
+      let station = sql::col_text(chat, 0)
+      let id = sql::col_text(chat, 1)
+      match b.run(store::sql_chat_json_put("", "station = ?2 AND archived = 0 AND id = ?3"), params=[
+        base_codec::json_str(base_codec::json_stringify(worded)), base_codec::json_str(station), base_codec::json_str(id),
+      ]) {
+        sql::SqlResult::Err(_) => {
+          b.rollback()
+          failed = true
+          break
+        }
+        sql::SqlResult::Ok(_) => {
+          let ids = updated.get(station).unwrap_or([])
+          ids.push(id)
+          updated.set(station, ids)
         }
       }
     }
-    sql::SqlResult::Ok(())
-  })
-  if result is sql::SqlResult::Ok(_) {
+  }
+  if !failed && b.commit() is sql::SqlResult::Ok(_) {
     for station in updated.keys() {
       self.outbox.tell(CoreEvent::ChatsChanged(station, updated.get(station).unwrap_or([])))
     }
@@ -798,20 +828,27 @@ fn StationEvents::apply_retold_shared_rows(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(k) => k
   }
+  let held_marks = HeldMarksCache::new()
   for id in self.shared_events.keys() {
     match self.shared_events.get(id) {
-      Some(Some(row)) => match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer), known=Some(known)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(put) => {
-          self.note_chat_put(put)
-          if put.changed { changed.push(id) }
-          let cb = self.on_chat_client_key
-          let chat_gen = b.db.table_generation("chat")
-          match cb(b, id, j_opt_str(row, "clientKey").unwrap_or("")) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => ()
+      Some(Some(row)) => {
+        let marks = match held_marks.get(b, self.station) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(m) => m
+        }
+        match self.upsert_chat_shared_in_burst(b, row, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(put) => {
+            self.note_chat_put(put)
+            if put.changed { changed.push(id) }
+            let cb = self.on_chat_client_key
+            let chat_gen = b.db.table_generation("chat")
+            match cb(b, id, j_opt_str(row, "clientKey").unwrap_or("")) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            if b.db.table_generation("chat") != chat_gen { known.forget() }
           }
-          if b.db.table_generation("chat") != chat_gen { known.forget() }
         }
       }
       Some(None) => match self.drop_shared_row_in_burst(b, id, changed) {

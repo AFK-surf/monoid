@@ -34,6 +34,9 @@ struct ComposingNode {
   quiet_n : signals::Signal[Int]
   mut focus_waits : String
   choosing_cache : sf::LiveMap[String, Bool]
+  // Draft keys with a submit queued by composer_node_submit: Enter pressed again in the same event tick, before
+  // ui::after_frame runs composer_submit and clears the local draft, is coalesced into that one submit.
+  submitting : collections::OrderedSet[String]
 }
 
 ///|
@@ -71,6 +74,7 @@ fn composing_node_reset() -> Unit {
   composing_node.shown = ""
   composing_node.focus_waits = ""
   composing_node.choosing_cache.clear(loc="src/sfpages/composer_node.pion@stillfail")
+  composing_node.submitting.clear()
   composer_recall_reset()
 }
 
@@ -661,7 +665,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
 ///|
 /// What the chat holds fades out behind the expanded composer, so a picture or a busy message passing under its glass
 /// does not drown what is being written: the page's own ground, starting clear `composer_backdrop_over` above the
-/// composer's drawn top edge and fading linearly over `composer_backdrop_fade` to nearly solid behind its glass and
+/// composer's drawn top edge and fading smoothly over `composer_backdrop_fade` to nearly solid behind its glass and
 /// seam. With keyboard and mouse it appears only while expanded (`morph == 1`), sliding up from below the foot as it
 /// expands and sliding back below the viewport when collapsed to a single-line capsule; with a soft keyboard it comes
 /// and goes with the keyboard.
@@ -713,7 +717,7 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
       .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
       .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
       .offset(.By(fn() { (0.0, if soft { lift_backdrop_top(band) } else { backdrop_top(band) }) }), loc="src/sfpages/composer_node.pion@stillfail")
-      .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+      .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), smooth=true, loc="src/sfpages/composer_node.pion@stillfail")
       .points(.Is(false))
       |> ignore
       band.box(fn(fill) {
@@ -1522,7 +1526,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       fn(v) { if spec.chat { grow.shown(v) } else { 0.0 } }, morph_dy, pad_room, quotes_room, files_room)
     // (`@` and a few letters: the chats they find, over it: a chat's)
     if spec.chat {
-      ref_menu_node(box, src, r, w)
+      ref_menu_node(box, src, r, w, stand.composer_w)
     }
     // (`/` and a few letters: lazily mount the skill popover on the first `/` edit so cold chat open adds zero nodes
     // and zero bindings; `around=foot` so its Escape handler never overwrites ref_menu_node's on `box`)
@@ -1542,7 +1546,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           Option::None => ""
         }
       }
-      skill_menu_node(foot, box, src, r, w, skill_runtime, skill_preset)
+      skill_menu_node(foot, box, src, r, w, skill_runtime, skill_preset, fn() { found_stacked((stand.composer_w)()) })
     }
     // (its words, then what is said before send and send: one line as a capsule, ＋ laid over its start; opened, the
     // words the whole of the first line, the rest on a second, at its end)
@@ -1617,10 +1621,18 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           }
         }), loc="src/sfpages/composer_node.pion@stillfail")
         .padding(.By(fn() { if multiline() { (8.0, 8.0, 8.0 + spec.words_end, 0.0) } else { (0.0, 0.0, 8.0, 0.0) } }), loc="src/sfpages/composer_node.pion@stillfail")
-        // (its field: on one line past ＋ in the capsule's middle, opened over the row of ＋ and send)
+        // (its field: on one line past ＋ in the capsule's middle, opened over the row of ＋ and send;
+        // decoupled smoothstep X/Y progress clears the ＋ button top edge before shifting horizontally so
+        // the caret never collides with ＋ in either 0->1 or 1->0 morph direction)
         .offset(.By(fn() {
-          let (x, y) = drawn_off(words, fn(k) { between(shut_in().0 + shut_pad() + side() + 1.0, sf::composer_pad + 8.0, k) }, fn(k) {
-            between(shut_in().2 + stand.place().capsule_pad + (one_line() - node_field_line(scale())) / 2.0, open_in() + side() + 10.0, k)
+          let (x, y) = drawn_off(words, fn(k) {
+            let tx = sf::dmin(1.0, sf::dmax(0.0, (k - 0.45) / 0.55))
+            let kx = tx * tx * (3.0 - 2.0 * tx)
+            between(shut_in().0 + shut_pad() + side() + 1.0, sf::composer_pad + 8.0, kx)
+          }, fn(k) {
+            let ty = sf::dmin(1.0, sf::dmax(0.0, k / 0.65))
+            let ky = ty * ty * (3.0 - 2.0 * ty)
+            between(shut_in().2 + stand.place().capsule_pad + (one_line() - node_field_line(scale())) / 2.0, open_in() + side() + 10.0, ky)
           })
           // (only a chat's is kept to its foot as it grows: elsewhere its top stays, its words with it, `resize`)
           (x, y + (if spec.chat { grow.shown(words) } else { 0.0 }))
@@ -2192,6 +2204,7 @@ fn composer_warm(src : sfbase::Source, r : sfbase::ChatRef, at : Double) -> Unit
 /// words as they flew), composer_submit's (composer_state.mbt): `send` where it is ready (a chat's send_in_chat_node, a
 /// new chat's its own), not while it is `locked`.
 fn composer_node_submit(src : sfbase::Source, w : sfbase::Writing, station : String, locked : () -> Bool, send : (sfbase::Writing) -> Unit) -> Unit {
+  guard !collections::ordered_set_contains_mapkey(composing_node.submitting, w.key) else { return }
   guard signals::untracked(fn() { composer_ready(w, locked=locked()) }) else { return }
   let quote_had = signals::untracked(fn() {
     let mut had = false
@@ -2206,7 +2219,9 @@ fn composer_node_submit(src : sfbase::Source, w : sfbase::Writing, station : Str
   if quote_had {
     w.field.focus()
   }
+  composing_node.submitting.insert(w.key)
   ui::after_frame(fn() {
+    composing_node.submitting.remove(w.key)
     signals::start_batch()
     composer_submit(src, w, station, locked=signals::untracked(locked), send) |> ignore
     signals::end_batch()
@@ -3319,15 +3334,19 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
     return
   }
   guard !sfbase::chat_moving_refused(src, r) else { return }
-  ui::haptic(.KeyboardTap)
   let words = sent_words(w)
+  let up = signals::untracked(fn() { up_files(w) })
+  let going = signals::untracked(fn() { going_files(w) })
+  let quotes = signals::untracked(fn() { sent_quotes(w) })
+  guard words::js_space_trim(words) != "" || !up.is_empty() || !going.is_empty() || !quotes.is_empty() else { return }
+  ui::haptic(.KeyboardTap)
   let rk = r.station + "\u{1}" + r.session
   remember_sent_pictures_now(src, w, r.station)
   let runs = sent_runs(w, words)
   let from = composer_sent_from_node(src, w, box_key=box_key)
   let composer_box = if ui::reduced_motion() { Option::None } else { composer_node_box(box_key) }
   signals::start_batch()
-  let row = sfbase::sent_local(rk, Some(chat_whole(src, r, v)), words, signals::untracked(fn() { up_files(w) }), going=signals::untracked(fn() { going_files(w) }), quotes=signals::untracked(fn() { sent_quotes(w) }), runs=runs, from=from, now=(src.now)())
+  let row = sfbase::sent_local(rk, Some(chat_whole(src, r, v)), words, up, going=going, quotes=quotes, runs=runs, from=from, now=(src.now)())
   match composer_box {
     Some(rect) => sfbase::sent_box_said(row, rect)
     Option::None => ()
@@ -3451,8 +3470,11 @@ fn remember_sent_pictures_now(src : sfbase::Source, w : sfbase::Writing, station
 /// has the focus and is at `@` and a few letters: its head (引用对话 and the words typed), then the chats they find (the
 /// workspace's on every station of it, then the viewer's others', not this one), each its agent's mark, its title
 /// (another workspace's or station's whose after it), when it was last active; or what it says in their place. ↑ / ↓
-/// choose, Enter or Tab or a press put the one chosen in as its mark; Escape closes it for this `@`.
-fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing) -> Unit {
+/// choose, Enter or Tab or a press put the one chosen in as its mark; Escape closes it for this `@`. Narrow (its
+/// composer `composer_w()` wide, found_stacked as a found line is): its title the whole of its first line, whose and
+/// when on a line under it, its mark on the middle of the first.
+fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, composer_w : () -> Double) -> Unit {
+  let stacked = fn() { found_stacked(composer_w()) }
   let into = settings::workspace_of(r.station)
   let at = fn() {
     guard w.field.focused() && sfbase::refs_at(w.key) is Some((start, query)) else { return None }
@@ -3528,25 +3550,54 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     }, loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
     row.box(fn(cell) {
-      sf::style_node(cell, fn() { ref_title_cell() }, loc="src/sfpages/composer_node.pion@stillfail")
-      // (all the row leaves, its time at the row's end, as the old menu's)
-      cell.grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-      sf::words_node(cell, fn() { collections::opt_map(ci(), fn(c) { c.title }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-      // another workspace's: whose; another station's: its mark and name
-      cell.show(fn() { settings::text(item(), "outside") != "" }, fn(chip) {
-        sf::style_node(chip, fn() { ref_chip_station() }, loc="src/sfpages/composer_node.pion@stillfail")
-        sf::workspace_badge_node(chip, fn() { settings::text(item(), "outside") }, fn() { settings::text(item(), "outsideEmoji") }, fn() { settings::text(item(), "outsideIcon") }, ref_chip_icon, loc="src/sfpages/composer_node.pion@stillfail")
-        sf::words_node(chip, fn() { settings::text(item(), "outside") }, fn() { ref_chip_words }, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/composer_node.pion@stillfail")
-      cell.show(fn() { settings::text(item(), "outside") == "" && settings::flag(item(), "otherStation") }, fn(chip) {
-        sf::style_node(chip, fn() { ref_chip_station() }, loc="src/sfpages/composer_node.pion@stillfail")
-        sfbase::station_mark_at_node(chip, fn() { collections::opt_map(ci(), fn(c) { c.station }).unwrap_or("") }, fn() { collections::opt_map(ci(), fn(c) { c.station_emoji }).unwrap_or("") }, fn() { collections::opt_map(ci(), fn(c) { c.station_icon }).unwrap_or("") }, sfbase::StationMarkAt::Inline, loc="src/sfpages/composer_node.pion@stillfail")
-        sf::words_node(chip, fn() { collections::opt_map(ci(), fn(c) { c.station_name }).unwrap_or("") }, fn() { ref_chip_words }, loc="src/sfpages/composer_node.pion@stillfail")
+      // (all the row leaves; narrow, a column: its title the whole of its first line, whose and when under it, from
+      // where the title starts)
+      sf::style_node(cell, fn() { if stacked() { ref_title_stacked() } else { ref_title_cell() } }, loc="src/sfpages/composer_node.pion@stillfail")
+      cell.grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      sf::words_node(cell, fn() { collections::opt_map(ci(), fn(c) { c.title }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      cell.box(fn(meta) {
+        sf::style_node(meta, fn() { if stacked() { ref_meta_stacked() } else { ref_meta() } }, loc="src/sfpages/composer_node.pion@stillfail")
+        // (beside the title: as wide as its chip and time at least, all the row leaves after the title, which is cut
+        // first; never pressed to nothing, the time pushed out of the row)
+        meta.grow(.By(fn() { if stacked() { 0.0 } else { 1.0 } }), loc="src/sfpages/composer_node.pion@stillfail").shrink(.By(fn() { if stacked() { 1.0 } else { 0.0 } }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+        // (its chip's place: beside the title all it leaves before the time, so the time stands at the row's end;
+        // narrow, as wide as its chip, the time after it)
+        meta.box(fn(room) {
+          sf::style_node(room, fn() { ref_chip_room() }, loc="src/sfpages/composer_node.pion@stillfail")
+          room
+          .grow(.By(fn() { if stacked() { 0.0 } else { 1.0 } }), loc="src/sfpages/composer_node.pion@stillfail")
+          .shrink(.By(fn() { if stacked() { 1.0 } else { 0.0 } }), loc="src/sfpages/composer_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+          |> ignore
+          // (a chip cut short before it pushes out its title or its time: beside the title no wider than ref_chip_most,
+          // nor than a share of the row (ref_chip_share) where the row is just wide enough for one line)
+          let chip_look = fn(chip : view::View) {
+            sf::style_node(chip, fn() { if stacked() { ref_chip_stacked() } else { ref_chip_station() } }, loc="src/sfpages/composer_node.pion@stillfail")
+            chip
+            .shrink(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+            .max_width(.By(fn() { if stacked() { Option::None } else { Some(sf::dmin(sf::node_sp(chip, ref_chip_most), composer_w() * ref_chip_share)) } }), loc="src/sfpages/composer_node.pion@stillfail")
+            |> ignore
+          }
+          // another workspace's: whose; another station's: its mark and name
+          room.show(fn() { settings::text(item(), "outside") != "" }, fn(chip) {
+            chip_look(chip)
+            sf::workspace_badge_node(chip, fn() { settings::text(item(), "outside") }, fn() { settings::text(item(), "outsideEmoji") }, fn() { settings::text(item(), "outsideIcon") }, ref_chip_icon, loc="src/sfpages/composer_node.pion@stillfail")
+            sf::words_node(chip, fn() { settings::text(item(), "outside") }, fn() { ref_chip_words }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/composer_node.pion@stillfail")
+          room.show(fn() { settings::text(item(), "outside") == "" && settings::flag(item(), "otherStation") }, fn(chip) {
+            chip_look(chip)
+            sfbase::station_mark_at_node(chip, fn() { collections::opt_map(ci(), fn(c) { c.station }).unwrap_or("") }, fn() { collections::opt_map(ci(), fn(c) { c.station_emoji }).unwrap_or("") }, fn() { collections::opt_map(ci(), fn(c) { c.station_icon }).unwrap_or("") }, sfbase::StationMarkAt::Inline, loc="src/sfpages/composer_node.pion@stillfail")
+            sf::words_node(chip, fn() { collections::opt_map(ci(), fn(c) { c.station_name }).unwrap_or("") }, fn() { ref_chip_words }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/composer_node.pion@stillfail")
+        }, loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
+        sf::words_node(meta, fn() { collections::opt_map(ci(), fn(c) { c.ago }).unwrap_or("") }, fn() { ref_time }, loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/composer_node.pion@stillfail")
+      |> ignore
     }, loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
-    sf::words_node(row, fn() { collections::opt_map(ci(), fn(c) { c.ago }).unwrap_or("") }, fn() { ref_time }, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
     ignore(on)
   }, fn(k) { collections::opt_map(signals::untracked(fn() { collections::ordered_map_get_mapkey(by_key.get(), k) }), fn(x) { sfbase::chat_item(x).title }).unwrap_or("") }, fn(i) {
     guard found() is Some((start, _, _, list)) && collections::arr_get(list, i) is Option::Some(x) else { return }
@@ -3554,7 +3605,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     sfbase::refs_pick_now(src, w.key, w.field, start, into, item.station, item.id, item.title, fn(why) {
       sfbase::toast_later(sf::t("web-main.composer.refFailed", args=[("title", item.title), ("error", why)]))
     })
-  }, fn() { sfbase::refs_close(w.key) }, sf::t("web-main.chatRef.title"), head=fn() { (sf::t("web-main.chatRef.title"), collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or("")) }, side=view::Side::Top, offset=ref_menu_off, none=fn(n) {
+  }, fn() { sfbase::refs_close(w.key) }, sf::t("web-main.chatRef.title"), head=fn() { (sf::t("web-main.chatRef.title"), collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or("")) }, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, none=fn(n) {
     sf::style_node(n, fn() { ref_empty() }, loc="src/sfpages/composer_node.pion@stillfail")
     n.pick(fn() {
       match shown_found() {
@@ -3584,8 +3635,9 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
 /// The `/` skill menu over composer `box` (anchored to `box`, keyboard handlers on parent `around` so they never
 /// overwrite `ref_menu_node`'s `on_key` on `box`). Lists skills belonging to the attached agent's runtime (e.g.
 /// Antigravity, Claude Code, Codex) along with session, preset, workspace, and built-in skills; ↑ / ↓ choose, Enter or
-/// Tab or a press inserts `/<name> `, Escape dismisses for this `/`.
-fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, runtime : () -> String, preset : () -> String) -> Unit {
+/// Tab or a press inserts `/<name> `, Escape dismisses for this `/`. Narrow (`stacked`): its name and where it comes
+/// from on one baseline, what it says the whole of a line under them, its mark on the middle of the first.
+fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, runtime : () -> String, preset : () -> String, stacked : () -> Bool) -> Unit {
   let at = fn() {
     guard r.station != "" && w.field.focused() && sfbase::skills_at(w.key) is Some((start, query)) else { return None }
     if sfbase::skills_closed(w.key, start) {
@@ -3687,22 +3739,37 @@ fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, 
       }, loc="src/sfpages/composer_node.pion@stillfail")
     }, loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
-    row.box(fn(cell) {
-      sf::style_node(cell, fn() { skill_cell() }, loc="src/sfpages/composer_node.pion@stillfail")
-      cell.grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-      sf::words_node(cell, fn() { "/" + k }, fn() { skill_name }, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-      cell.show(fn() { collections::opt_map(item(), fn(s) { s.description != "" }).unwrap_or(false) }, fn(desc_wrap) {
-        desc_wrap.row(.Is(true), loc="src/sfpages/composer_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(100.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-        sf::words_node(desc_wrap, fn() { collections::opt_map(item(), fn(s) { s.description }).unwrap_or("") }, fn() { skill_desc }, loc="src/sfpages/composer_node.pion@stillfail")
+    row.box(fn(words) {
+      sf::style_node(words, fn() { skill_words() }, loc="src/sfpages/composer_node.pion@stillfail")
+      words.grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      let says = fn() { collections::opt_map(item(), fn(s) { s.description }).unwrap_or("") }
+      words.box(fn(line) {
+        sf::style_node(line, fn() { if stacked() { skill_line_stacked() } else { skill_line() } }, loc="src/sfpages/composer_node.pion@stillfail")
+        line.min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+        line.box(fn(cell) {
+          sf::style_node(cell, fn() { skill_cell() }, loc="src/sfpages/composer_node.pion@stillfail")
+          cell.grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+          sf::words_node(cell, fn() { "/" + k }, fn() { skill_name }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+          // (beside its name where the row is wide; narrow, on a line of its own under it)
+          cell.show(fn() { !stacked() && says() != "" }, at_once=true, fn(desc_wrap) {
+            desc_wrap.row(.Is(true), loc="src/sfpages/composer_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(100.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+            sf::words_node(desc_wrap, says, fn() { skill_desc }, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/composer_node.pion@stillfail")
+        }, loc="src/sfpages/composer_node.pion@stillfail")
+        |> ignore
+        sf::words_node(line, fn() {
+          let src_kind = collections::opt_map(item(), fn(s) { s.source }).unwrap_or("")
+          let place = collections::opt_map(item(), fn(s) { s.place }).unwrap_or("")
+          sfbase::skills_source_label(src_kind, shown_runtime(), place=place)
+        }, fn() { ref_time }, loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/composer_node.pion@stillfail")
+      |> ignore
+      words.show(fn() { stacked() && says() != "" }, at_once=true, fn(under) {
+        under.min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+        sf::words_node(under, says, fn() { skill_desc }, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/composer_node.pion@stillfail")
     }, loc="src/sfpages/composer_node.pion@stillfail")
-    |> ignore
-    sf::words_node(row, fn() {
-      let src_kind = collections::opt_map(item(), fn(s) { s.source }).unwrap_or("")
-      let place = collections::opt_map(item(), fn(s) { s.place }).unwrap_or("")
-      sfbase::skills_source_label(src_kind, shown_runtime(), place=place)
-    }, fn() { ref_time }, loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
     ignore(on)
   }, fn(k) { "/" + k }, fn(i) {
@@ -3716,7 +3783,7 @@ fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, 
       sf::t("web-main.skillMenu.title")
     }
     (title, collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or(""))
-  }, side=view::Side::Top, offset=ref_menu_off, none=fn(n) {
+  }, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, none=fn(n) {
     sf::style_node(n, fn() { ref_empty() }, loc="src/sfpages/composer_node.pion@stillfail")
     n.pick(fn() {
       match shown_found() {

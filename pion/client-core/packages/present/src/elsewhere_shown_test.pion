@@ -172,6 +172,26 @@ test "telegram_said: a Telegram person's message is said with their name when gi
   }
 }
 
+test "weixin_said: a WeChat message's numeric id is never scaled as epoch seconds" {
+  let want = epoch_ms("2026-12-13T05:01:37.520Z")
+  let ids = ["7210348901234567890", "1797142897520", "1797142897"]
+  for ts in ids {
+    let heard = esh_json("{\"kind\":\"user\",\"at\":\"2026-12-13T05:01:37.520Z\",\"text\":\"<message via=\\\"weixin\\\" connect=\\\"721034890123456-im-bot\\\" thread=\\\"o9cq80_user@im.wechat/o9cq80_user@im.wechat.wxreg-abcdef1234\\\" from=\\\"o9cq80_user@im.wechat\\\" ts=\\\"" + ts + "\\\">\\nhello\\n</message>\"}")
+    match read_item(0, heard) {
+      ElsewhereRead::SaidThere(said) => {
+        esh_must(said.length() == 1 && !said[0].out, "one WeChat message heard")
+        esh_must(Some(said[0].at) == want, "WeChat ts=" + ts + " must fall back to transcript at")
+      }
+      _ => esh_must(false, "a WeChat message is said there")
+    }
+  }
+  let huge = esh_json("{\"kind\":\"user\",\"at\":\"2026-12-13T05:01:37.520Z\",\"text\":\"<message via=\\\"slack\\\" connect=\\\"c\\\" thread=\\\"C0OPS/1797142897.000100\\\" from=\\\"U1\\\" ts=\\\"7210348901234567890\\\">\\nhi\\n</message>\"}")
+  match read_item(0, huge) {
+    ElsewhereRead::SaidThere(said) => esh_must(Some(said[0].at) == want, "11+ digit ts never scaled by 1000")
+    _ => esh_must(false, "fallback still produces said")
+  }
+}
+
 test "sent_elsewhere: preserves per-message agent_identity across model and runtime switches" {
   let session = esh_json("{\"key\":\"k\",\"agentText\":\"Gemini 4 Neon\",\"maker\":{\"id\":\"gemini\",\"name\":\"Google\"},\"workspace\":\"/ws/k\",\"runtime\":\"agy\"}")
   let threads = [esh_json("{\"channel\":\"oc_demo1\",\"threadTs\":\"om_root1\",\"surface\":\"feishu:f1\",\"channelName\":\"Demo\"}")]

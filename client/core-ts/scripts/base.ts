@@ -47,6 +47,8 @@ const BASE = [
   "src/iroh-access.ts",
   "src/hosts/node-addon.ts",
   "src/host-of.ts",
+  "src/host-sql.ts",
+  "../host-sql.ts",
   "src/runtime.ts",
   "src/error.ts",
   "src/lang.ts",
@@ -55,11 +57,15 @@ const BASE = [
   "src/wake.ts",
   "src/wake-words.ts",
   "src/util.ts",
+  "../base64.ts",
+  "../calendar.ts",
+  "../json.ts",
   "src/work.ts",
   "src/clock.ts",
   "src/reactive.ts",
   "src/sync/scheduler.ts",
   "src/sse.ts",
+  "../../shared/sse.ts",
 ];
 
 /// The base's own words, a file a language, beside src/lang.ts, which imports them and no other JSON: every key a

@@ -376,47 +376,77 @@ fn screen_alone(xs : Array[MdInline]) -> Option[(String, LinkTo, Option[String])
 /// The links with cards written bare among these words (Markdown.kt
 /// bareScreens), which read as their titles; not within an image, nor a
 /// link's own words.
-fn bare_screens(xs : Array[MdInline], out : Array[(String, LinkTo)]) -> Unit {
+fn bare_screens_seen(xs : Array[MdInline], out : Array[(String, LinkTo)], seen : Map[String, Bool]) -> Unit {
   for x in xs {
     match x {
       MdInline::Link(href, _, to) =>
-      if to.is_card() && to.bare && !collections::arr_iter(out).any(fn(o) { o.0 == href }) {
+      if to.is_card() && to.bare && !seen.contains(href) {
+        seen.set(href, true)
         out.push((href, to))
       }
-      .Emph(c) | .Strong(c) | .Strike(c) => bare_screens(c, out)
+      .Emph(c) | .Strong(c) | .Strike(c) => bare_screens_seen(c, out, seen)
       _ => ()
     }
   }
+}
+
+///|
+fn bare_screens(xs : Array[MdInline], out : Array[(String, LinkTo)]) -> Unit {
+  let seen : Map[String, Bool] = Map::new()
+  for o in out {
+    seen.set(o.0, true)
+  }
+  bare_screens_seen(xs, out, seen)
 }
 
 ///|
 /// The inline web service links among these words (bare or labeled), so their live status can be read once per render.
-fn inline_services(xs : Array[MdInline], out : Array[(String, LinkTo)]) -> Unit {
+fn inline_services_seen(xs : Array[MdInline], out : Array[(String, LinkTo)], seen : Map[String, Bool]) -> Unit {
   for x in xs {
     match x {
       MdInline::Link(href, _, to) =>
-      if to.card == "service" && !collections::arr_iter(out).any(fn(o) { o.0 == href }) {
+      if to.card == "service" && !seen.contains(href) {
+        seen.set(href, true)
         out.push((href, to))
       }
-      .Emph(c) | .Strong(c) | .Strike(c) => inline_services(c, out)
+      .Emph(c) | .Strong(c) | .Strike(c) => inline_services_seen(c, out, seen)
       _ => ()
     }
   }
 }
 
 ///|
+fn inline_services(xs : Array[MdInline], out : Array[(String, LinkTo)]) -> Unit {
+  let seen : Map[String, Bool] = Map::new()
+  for o in out {
+    seen.set(o.0, true)
+  }
+  inline_services_seen(xs, out, seen)
+}
+
+///|
 /// The links to chats written bare among these words, as bare_screens finds those to screens.
-fn bare_chats(xs : Array[MdInline], out : Array[String]) -> Unit {
+fn bare_chats_seen(xs : Array[MdInline], out : Array[String], seen : Map[String, Bool]) -> Unit {
   for x in xs {
     match x {
       MdInline::Link(href, _, to) =>
-      if to.chat && to.bare && !out.contains(href) {
+      if to.chat && to.bare && !seen.contains(href) {
+        seen.set(href, true)
         out.push(href)
       }
-      .Emph(c) | .Strong(c) | .Strike(c) => bare_chats(c, out)
+      .Emph(c) | .Strong(c) | .Strike(c) => bare_chats_seen(c, out, seen)
       _ => ()
     }
   }
+}
+
+///|
+fn bare_chats(xs : Array[MdInline], out : Array[String]) -> Unit {
+  let seen : Map[String, Bool] = Map::new()
+  for href in out {
+    seen.set(href, true)
+  }
+  bare_chats_seen(xs, out, seen)
 }
 
 ///|

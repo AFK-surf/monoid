@@ -53,7 +53,7 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
   }
   for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
     emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
-      if topic.name == "joinable" || topic.name == "workspaces" { return true }
+      if topic.name == "joinable" || topic.name == "workspaces" || topic.name == "chatRow" || topic.name == "chat" { return true }
       match protocol::topic_scope_of(topic) {
         protocol::TopicScope::Workspace(ws) | protocol::TopicScope::VaultWorkspace(ws) | protocol::TopicScope::Vault(ws, _) =>
         changes.workspaces.contains(ws)

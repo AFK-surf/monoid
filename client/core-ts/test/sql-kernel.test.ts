@@ -5,9 +5,25 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fnv1aHex, normalizeSql, printOf } from "../src/hosts/sql-meter.ts";
-import { type WasmDb, WasmSql, setWebSqlStrict, wasmCapiOf } from "../src/hosts/wasm-sql.ts";
+import { type WasmDb, WasmSql, setWebSqlStrict, wasmCapiOf, webSqlError } from "../src/hosts/wasm-sql.ts";
 import { SqlMeter } from "../src/hosts/sql-meter.ts";
-import type { SqlWithin } from "../src/host.ts";
+import { SqlError, SqlOutOfBudget, sqlError, type SqlWithin } from "../src/host.ts";
+import * as kernel from "../src/host-sql.ts";
+
+test("the host and the SQLite kernel share errors and their classification", () => {
+  assert.equal(kernel.SqlError, SqlError);
+  assert.equal(kernel.SqlOutOfBudget, SqlOutOfBudget);
+  assert.equal(kernel.sqlError, sqlError);
+  for (const [resultCode, kind] of [[13, "full"], [5, "busy"], [6, "busy"], [11, "corrupt"], [26, "corrupt"], [1, "other"]] as const) {
+    const error = webSqlError({ resultCode: resultCode | 0x100 });
+    assert.ok(error instanceof SqlError);
+    assert.equal(error.kind, kind);
+    assert.equal(sqlError(error), error);
+  }
+  const io = { resultCode: 10 | 0x100 };
+  assert.equal(sqlError(io).kind, "other");
+  assert.equal(webSqlError(io).kind, "full");
+});
 
 const ENDLESS = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT count(*) FROM r";
 const ENDLESS_WRITE = "INSERT INTO t (k) WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT 'w' || x FROM r";
@@ -196,4 +212,42 @@ test("a table full and never taken spills: a new fingerprint's turn says its own
   const table = meter.table(true);
   assert.ok(table.entries.some((e) => e.text.endsWith("AS spilled FROM r")));
   assert.ok(table.other.calls >= 511, JSON.stringify(table.other));
+});
+
+test("paired SQL steps share callback state, cleanup and VM counters", () => {
+  const { sql, meter } = fresh();
+  const budget = { steps: 100_000 };
+  const boom = new Error("aborted callback");
+  assert.throws(() => sql.step(budget, () => {
+    assert.deepEqual(sql.beginStep(budget), { refused: "step_open" });
+    sql.run("INSERT INTO t(k) VALUES('aborted')");
+    throw boom;
+  }), (e: unknown) => e === boom);
+  assert.equal(sql.inTransaction(), false);
+  assert.equal(count(sql), 0);
+  assert.deepEqual(sql.beginStep(budget), { done: null });
+  assert.deepEqual(sql.step(budget, () => 1), { refused: "step_open" });
+  const query = "WITH RECURSIVE i(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM i WHERE k<500) SELECT max(k) FROM i";
+  meter.table(true);
+  sql.all(query);
+  sql.all(query);
+  const end = sql.endStep(true);
+  const calls = meter.table(true).entries[0]!;
+  assert.equal(calls.calls, 2);
+  // SQLite samples its progress every 1000 VM steps, once per statement.
+  assert.ok("steps" in end && end.steps > 0 && Math.abs(end.steps - calls.steps) < 2000);
+  assert.deepEqual(sql.beginStep({ steps: 1000 }), { done: null });
+  sql.run("INSERT INTO t(k) VALUES('before')");
+  assert.throws(() => sql.exec(query), (e: unknown) => {
+    assert.ok(e instanceof SqlOutOfBudget && e instanceof SqlError);
+    assert.match(e.message, /out of its budget/);
+    assert.equal(webSqlError(e), e);
+    return true;
+  });
+  const ended = sql.endStep(false);
+  assert.ok("preempted" in ended && ended.preempted.by === "steps");
+  assert.equal(count(sql), 0);
+  assert.equal(by(sql.step({ steps: 1000 }, () => sql.all(ENDLESS))), "steps");
+  assert.equal(sql.inTransaction(), false);
+  sql.close();
 });

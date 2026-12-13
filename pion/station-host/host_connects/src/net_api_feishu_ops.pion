@@ -1,6 +1,8 @@
 import "base_codec"
+import "host_upkeep"
 import "http"
 import "station_connects"
+import "station_ops"
 import "station_sys"
 
 // Feishu message posting, image/file upload, and user/chat lookup helpers split out of `net_api.pion`.
@@ -190,7 +192,7 @@ fn feishu_upload_attachment(
   Ok((fkey, msg_type, "file_key"))
 }
 
-fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : String) -> String {
+fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : String, multi_hint : String = "", rec_tag : String = "") -> String {
   let elems : Array[base_codec::Json] = []
   if text.trim() != "" {
     elems.push(base_codec::json_obj([
@@ -201,7 +203,28 @@ fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : St
   let ctype = j_str(card, "type")
   if ctype == "options" || base_codec::json_get(card, "options").is_some() {
     match base_codec::json_get(card, "options") {
-      Some(Arr(opts)) => {
+      Some(Arr(opts)) => if j_bool(card, "multiple", false) {
+        let rec_word = if rec_tag != "" { rec_tag } else { host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }.tr("station.card.recommended", []) }
+        let lines : Array[String] = []
+        for i in 0..<opts.length() {
+          let o = opts[i]
+          let label = j_str(o, "label")
+          let rec = if j_bool(o, "recommended", false) { " (" + rec_word + ")" } else { "" }
+          let detail = j_str(o, "detail").trim()
+          lines.push((i + 1).to_string() + ". **" + label + "**" + rec + (if detail != "" { " — " + detail } else { "" }))
+        }
+        if lines.length() > 0 {
+          elems.push(base_codec::json_obj([
+            ("tag", base_codec::json_str("markdown")),
+            ("content", base_codec::json_str(lines.join("\n"))),
+          ]))
+        }
+        let hint = if multi_hint != "" { multi_hint } else { host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }.tr("station.feishu.replyMultiHint", []) }
+        elems.push(base_codec::json_obj([
+          ("tag", base_codec::json_str("markdown")),
+          ("content", base_codec::json_str("<font color='grey'>" + hint + "</font>")),
+        ]))
+      } else {
         let ordered : Array[base_codec::Json] = []
         for o in opts { if !j_bool(o, "recommended", false) { ordered.push(o) } }
         for o in opts { if j_bool(o, "recommended", false) { ordered.push(o) } }
@@ -283,8 +306,11 @@ pub fn feishu_post_message(
     _ => base + "/open-apis/im/v1/messages?receive_id_type=chat_id"
   }
   let effective_card_thread = if card_thread_ts != "" { card_thread_ts } else { reply_to_ts.unwrap_or("") }
+  let words = host_upkeep::config_lang(w, data)
+  let multi_hint = words.tr("station.feishu.replyMultiHint", [])
+  let rec_tag = words.tr("station.card.recommended", [])
   let sends : Array[(String, String)] = match card {
-    Some(c) => [("interactive", build_feishu_card_json(text, c, effective_card_thread))]
+    Some(c) => [("interactive", build_feishu_card_json(text, c, effective_card_thread, multi_hint=multi_hint, rec_tag=rec_tag))]
     None => {
       let posts = feishu_text_posts(text)
       let out : Array[(String, String)] = []
@@ -319,7 +345,7 @@ pub fn feishu_post_message(
   // 3. If starting a new Feishu chat with a card (no established card_thread_ts), PATCH so button behaviors carry `t = msg_id`.
   match (card, reply_to_ts) {
     (Some(c), None) if msg_id != "" && card_thread_ts == "" => {
-      let updated_card = build_feishu_card_json(text, c, msg_id)
+      let updated_card = build_feishu_card_json(text, c, msg_id, multi_hint=multi_hint, rec_tag=rec_tag)
       let patch_body = base_codec::json_stringify(base_codec::json_obj([
         ("content", base_codec::json_str(updated_card)),
       ]))

@@ -189,7 +189,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
     .alpha(.By(fn() { if sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     .takes_unseen(.Is(true))
     // (its margins as spaces at its ends, one less than none taken back by drawing the row moved back as far)
-    .offset(.By(fn() { (sf::dmin(0.0, (ends.margins)().0), 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .offset_snapped(.By(fn() { (sf::dmin(0.0, (ends.margins)().0), 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
     bar_room_node(held, fn() { sf::dmax(0.0, (ends.margins)().0) })
     held.box(fn(bar) {
@@ -206,13 +206,18 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
       .presses(.Is(true))
       .moves_window(.By(fn() { ui::window_inset() }))
       |> ignore
-      // Keep the title’s centered line on the page color, including its leading at the current text scale.
-      let past = fn() { if ui::glass_edge_solid() { 16.0 } else { wide_bar_past } }
-      wide_bar_scrim_node(bar, fn(_) { high() + past() }, fn(v) {
+      // Keep the title’s centered line (and self-drawn window controls on Windows/Linux) on the page color.
+      wide_bar_scrim_node(bar, fn(_) { high() + wide_bar_past }, fn(v) {
         let th = ui::tree_theme()
         let (_, line) = th.text_size(.Title)
         let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
-        past() + sf::dmax(0.0, (sf::wide_bar_h - title_h) / 2.0)
+        let title_below = sf::dmax(0.0, (sf::wide_bar_h - title_h) / 2.0)
+        let below = if ui::window_keys_own_now() {
+          sf::dmin(title_below, sf::window_keys_bar_below())
+        } else {
+          title_below
+        }
+        sf::title_fade_length(below, wide_bar_past)
       }, ends.ground)
       // (the title's words, chat_bar_title_in into its row, where the column's words start: chat_row_side of the width
       // it is laid out at, moved across as the column is on its way (sfbase's column_laid); none before the bar's start
@@ -311,6 +316,32 @@ fn wide_bar_title_row(inner : view::View, src : sfbase::Source, r : sfbase::Chat
     .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
     wide_bar_breadcrumb(row, view, across, tips)
+    row.show(at_once=true, fn() { sfbase::inbox_on(src) && side_place() == "attention" }, fn(ws_slot) {
+      let ws_crumb = fn() {
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) =>
+          match attention_queue_pos(src, w, r) {
+            Some((_, _, name, _)) => {
+              let cw = sfbase::chat_workspace(src, r)
+              if cw.id != "" && cw.id != w.id { name } else { "" }
+            }
+            Option::None => ""
+          }
+          Option::None => ""
+        }
+      }
+      ws_slot.show(at_once=true, fn() { ws_crumb() != "" }, fn(bc) {
+        bc
+        .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .gap(.Is(4.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .offset(.By(fn() { (0.0, wide_crumb_drop(bc)) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+        sf::words_node(bc, ws_crumb, fn() { wide_crumb_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        sf::icon_node(bc, "chevron-right", 13.0, .By(fn() { ui::tree_theme().color(.Subtle) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     wide_bar_title(row, src, r, view, across, tips)
     let people = fn() {
       match view() {
@@ -455,7 +486,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
 
 ///|
 /// How far the chat's top fade reaches below the bar.
-let wide_bar_past : Double = 44.0
+let wide_bar_past : Double = 16.0
 
 ///|
 /// A crumb's inset from its hover ground to its words (and the `›` after it, as far again from the title).
@@ -919,6 +950,81 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         |> ignore
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    // Linear-style attention triage workbench pill (only mounted while side_place == "attention": zero overhead on normal chats)
+    slot.show(at_once=true, fn() { sfbase::inbox_on(src) && side_place() == "attention" }, fn(triage) {
+      let qpos = fn() {
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) => attention_queue_pos(src, w, r)
+          Option::None => Option::None
+        }
+      }
+      triage.show(at_once=true, fn() { qpos() is Some(_) }, fn(holder) {
+        sf::bar_pill_group_node(holder, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(p) {
+          p.box(fn(cnt) {
+            cnt
+            .padding(.Is((8.0, 0.0, 4.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            |> ignore
+            sf::words_node(cnt, fn() {
+              match qpos() {
+                Some((idx, total, _, _)) => (idx + 1).to_string() + " / " + total.to_string()
+                Option::None => ""
+              }
+            }, fn() { att_time_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          sf::icon_button_node(p, "chevron-up", fn() { sf::t("web-main.attention.prev") }, fn() {
+            if sfbase::workspace_in_view(src).0 is Some(w) {
+              attention_neighbour(src, w, -1) |> ignore
+            }
+          }, tips=tips, disabled=fn() {
+            match qpos() {
+              Some((idx, _, _, _)) => idx <= 0
+              Option::None => true
+            }
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          sf::icon_button_node(p, "chevron-down", fn() { sf::t("web-main.attention.next") }, fn() {
+            if sfbase::workspace_in_view(src).0 is Some(w) {
+              attention_neighbour(src, w, 1) |> ignore
+            }
+          }, tips=tips, disabled=fn() {
+            match qpos() {
+              Some((idx, total, _, _)) => idx + 1 >= total
+              Option::None => true
+            }
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          let row_kind = fn() {
+            match qpos() {
+              Some((_, _, _, it)) => {
+                let k = settings::text(Some(it), "kind")
+                if k == "done" && attention_read_one(src, it) is Some(_) {
+                  "done"
+                } else if k == "alert" && attention_dismiss(src, it) is Some(_) {
+                  "alert"
+                } else {
+                  ""
+                }
+              }
+              Option::None => ""
+            }
+          }
+          p.show(at_once=true, fn() { row_kind() == "done" || row_kind() == "alert" }, fn(act) {
+            sf::icon_button_node(act, "check", fn() {
+              if row_kind() == "alert" { sf::t("web-main.attention.dismissAlert") } else { sf::t("web-main.attention.read") }
+            }, fn() {
+              if sfbase::workspace_in_view(src).0 is Some(w) {
+                attention_read_open(src, w) |> ignore
+              }
+            }, icon_now=fn() { if row_kind() == "alert" { "close" } else { "check" } }, tips=tips, shortcut="attention.read", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     // grouped action pill: idle remote screens, info, more (active jobs, driven screen, and led subchats live in wide_composer_bar_node)
     sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(k) {

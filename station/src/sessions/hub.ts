@@ -51,7 +51,7 @@ import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../
 import { tr, stationLang } from "../ops/i18n.ts";
 import { type Coded, code, coded, failedCode, type NoticeCode, render } from "../ops/notice-code.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
-import * as titles from "../../../client/core-ts/src/titles.ts";
+import * as titles from "../../../shared/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
 import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, telegramSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
@@ -123,6 +123,9 @@ export const newChatKey = () => `${CHAT_KEY}:c-${randomBytes(5).toString("hex")}
 
 /// The bearer token a session presents to the MCP endpoint.
 export const newToken = () => randomBytes(24).toString("base64url");
+
+/// A delivery the reader committed, with the workspace it checked.
+export type ServedTarget = { key: string; ws: string | null };
 
 /// Why turns are held. Each is taken back on its own: a station drained for a restart while in no workspace takes no
 /// turns once the drain ends either.
@@ -209,6 +212,8 @@ async function placeDownloadedCopy(srcPath: string, destPath: string): Promise<v
 }
 /// How long transcripts' lengths are gathered before they are written (`noteLength`).
 export const LENGTHS_GATHER_MS = 30_000;
+/// Short retry delay when a non-blocking `transcript_lengths` write hits `SQLITE_BUSY`.
+export const LENGTHS_BUSY_RETRY_MS = 250;
 
 const NOTHING_COLD: ColdStorage = { isCold: async () => false, restore: () => {}, pack: () => {} };
 
@@ -487,6 +492,8 @@ const REFUSED_TOLD_MOST = 4096;
 /// it is in, so they are out of every device's sight here (replica/retire.ts).
 export const retiredWs = (ws: string) => `retired:${ws}`;
 export { comingWs, handedWs } from "../store/rows.ts";
+const transferredWorkspace = (ws: string | null) =>
+  ws !== null && (ws.startsWith(retiredWs("")) || ws.startsWith(handedWs("")) || ws.startsWith(comingWs("")));
 
 /// How long a wake waits for a platform to say who started its chat (`starterEmail`).
 /// How long a chat a restart cut off is offered again after a later restart (store.ts `cutOffKept`), and how many at
@@ -1151,7 +1158,7 @@ export class Hub {
     const ws = this.store.sessionWs(key);
     if (ws === undefined) return false;
     if (this.heldChats.has(key)) return true;
-    if (ws !== null && (ws.startsWith(retiredWs("")) || ws.startsWith(handedWs("")) || ws.startsWith(comingWs("")))) return true;
+    if (transferredWorkspace(ws)) return true;
     return this.quieted.has(ws ?? this.workspaces()[0] ?? "");
   }
 
@@ -2467,6 +2474,44 @@ export class Hub {
     return { text: [text, ...missing].filter((t) => t !== "").join("\n\n"), attachments };
   }
 
+  /// The reader committed these deliveries with the message. A command is already marked as taken.
+  wakeDelivered(thread: number, n: number, text: string, targets: ServedTarget[]) {
+    if (targets.length === 0) return;
+    const command = threadCommand(text);
+    for (const { key } of targets) this.store.notify(key);
+    const chat = this.store.getThread(thread);
+    if (!chat || chat.hiddenBy === MANUAL) {
+      if (command !== null) log.warn("hub", "saved command lost its chat", { thread, n });
+      return;
+    }
+    const hearing = new Set(this.store.threadSessions(thread).filter((m) => m.leftAt === null).map((m) => m.session));
+    for (const [target, { key, ws }] of targets.entries()) {
+      try {
+        if (command !== null) this.store.told([{ type: "session", key, pending: this.store.pendingCount(key) }]);
+        const row = hearing.has(key) ? this.store.getSession(key) : null;
+        if (!row || row.archivedBy === MANUAL || row.ws !== ws || (command === null ? this.handedOver(key) : transferredWorkspace(ws))) {
+          if (command !== null) log.warn("hub", "saved command lost its target", { thread, n, target });
+          continue;
+        }
+        // A hold delays pending messages. Only the actor can run or refuse a command during the hold.
+        if (command === null) {
+          if (!this.store.deliveryPending(thread, n, key)) continue;
+        } else if (!this.store.wasDelivered(thread, n, key) || this.store.deliveryPending(thread, n, key)) {
+          log.warn("hub", "saved command has no completed delivery", { thread, n, target });
+          continue;
+        }
+        this.runMessage(this.actor(row), command, thread, n);
+      } catch {
+        log.warn("hub", "could not wake a session for a saved message", { thread, n, target });
+      }
+    }
+  }
+
+  private runMessage(actor: Actor, command: ReturnType<typeof threadCommand>, thread: number, n: number) {
+    const action = command === null ? actor.kick() : command === "stop" ? actor.stop() : command === "compact" ? actor.compact(true) : actor.clear(true);
+    void Promise.resolve(action).catch(() => log.warn("hub", "session failed to take a saved message", { thread, n }));
+  }
+
   /// Gives sessions a message they have not had: each runs it, or stops for `-stop`, compacts its
   /// context for `-compact`, clears it for `-clear` (saying in the thread why not, when it cannot now).
   /// A session archived by hand hears nothing until shown again.
@@ -2484,16 +2529,12 @@ export class Hub {
       // Keep external input in deliveries for the destination (or for wakeChat if it stays).
       if (this.store.chatWrites.moving(key)) return;
       const actor = this.actor(row);
-      if (command === null) {
-        void actor.kick();
-        return;
+      if (command !== null) {
+        // Another process can retry the same delivery. Only the one that marks it runs the command.
+        const marked = this.store.markDelivered(key, [{ thread, n, apart: false }]);
+        if (options.workspace !== undefined && marked === 0) return;
       }
-      // Another process can be retrying the same delivery; only the one that marks it runs the command.
-      const marked = this.store.markDelivered(key, [{ thread, n, apart: false }]);
-      if (options.workspace !== undefined && marked === 0) return;
-      if (command === "stop") void actor.stop();
-      else if (command === "compact") void actor.compact(true);
-      else void actor.clear(true);
+      this.runMessage(actor, command, thread, n);
     };
     for (const key of added) give(key);
     // A process may have stopped after queuing a delivery but before waking its actor. Retry only what still waits.
@@ -2706,12 +2747,31 @@ export class Hub {
     }
   }
 
+  /// In-flight per-profile actor retirements started by `profilesChanged` or `profileGone`, so an explicit
+  /// `profileGone` call waits for an already-started retirement even after `set_agent(None)` cleared `processProfile()`.
+  private retiringByProfile = new Map<string, Set<Promise<void>>>();
+
+  private trackRetirement(profileId: string, p: Promise<void>): Promise<void> {
+    let set = this.retiringByProfile.get(profileId);
+    if (!set) {
+      set = new Set();
+      this.retiringByProfile.set(profileId, set);
+    }
+    const tracked = p.finally(() => {
+      set.delete(tracked);
+      if (set.size === 0) this.retiringByProfile.delete(profileId);
+    });
+    set.add(tracked);
+    return tracked;
+  }
+
   private copyProfileScopes(profiles: Profile[]): Profile[] {
     return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share), ...(p.runtime === "acp" ? { acp: structuredClone(p.acp), env: structuredClone(p.env) } : {}) }));
   }
 
-  /// A borrowed account that stops serving a workspace retires the processes using it there. A profile newly
-  /// available to a workspace wakes its failed starts without a second message.
+  /// Any profile that stops serving a session's workspace (deleted, disabled, paused, withheld, runtime removed, or
+  /// borrowed lease withdrawn/narrowed) retires the live/opening processes using it there. A profile newly available
+  /// to a workspace wakes its failed starts without a second message.
   profilesChanged() {
     const before = this.profileScopes;
     const after = this.config().profiles;
@@ -2758,6 +2818,7 @@ export class Hub {
     }
     if (changedIds.size === 0) return;
     const home = this.workspaces()[0] ?? null;
+    const retiredByProfile = new Map<string, Promise<void>[]>();
     for (const actor of this.actors.values()) {
       const row = this.store.getSession(actor.key);
       if (!row || row.archivedAt !== null || this.handedOver(row.key)) continue;
@@ -2766,10 +2827,11 @@ export class Hub {
       if (profileId !== null && changedIds.has(profileId)) {
         const prior = previous.get(profileId);
         const next = current.get(profileId);
-        // A copy paused here is already handled by Accounts' profileGone callback.
-        const pausedHere = next?.enabled === false && share(next)?.paused === true;
-        if (prior && share(prior)?.borrowed === true && !pausedHere && allowed(prior) && (!next || !allowed(next))) {
-          void actor.profileWithdrawn(profileId).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: profileId, error: (error as Error).message }));
+        if (prior && allowed(prior) && (!next || !allowed(next))) {
+          const p = this.trackRetirement(profileId, actor.profileWithdrawn(profileId).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: profileId, error: (error as Error).message })));
+          const list = retiredByProfile.get(profileId) ?? [];
+          list.push(p);
+          retiredByProfile.set(profileId, list);
         }
       }
       if (changed.length === 0 || !this.store.hasPending(row.key) || !this.online(row)) continue;
@@ -2786,6 +2848,27 @@ export class Hub {
         if (stillAllowed) return actor.kick();
       }).catch((error) => log.warn("hub", "could not retry after a profile became available", { session: actor.key, error: (error as Error).message }));
     }
+    for (const id of changedIds) {
+      const prior = previous.get(id);
+      if (!prior || prior.enabled === false || this.profileAllowedAnywhere(id)) continue;
+      const waits = retiredByProfile.get(id) ?? [];
+      void Promise.all(waits).then(() => this.retireDriverHosts(id));
+    }
+  }
+
+  private profileAllowedAnywhere(id: string): boolean {
+    const p = this.config().profiles.find((x) => x.id === id);
+    if (!p || p.enabled === false) return false;
+    const allWorkspaces = this.workspaces();
+    const home = allWorkspaces[0] ?? null;
+    if (allWorkspaces.length === 0) return allowedIn(p, null, home);
+    return allWorkspaces.some((ws) => allowedIn(p, ws, home));
+  }
+
+  private async retireDriverHosts(id: string): Promise<void> {
+    await Promise.all([...this.drivers.values()].map((d) =>
+      d.retireProfile?.(id)?.catch((error) => log.warn("hub", "could not retire driver host for withdrawn profile", { profile: id, runtime: d.runtime(), error: (error as Error).message })),
+    ));
   }
 
   // ── warm processes ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -2987,29 +3070,23 @@ export class Hub {
   async profileGone(id: string, workspaces?: readonly string[]) {
     const wsSet = workspaces ? new Set(workspaces) : null;
     const home = this.workspaces()[0] ?? null;
-    for (const row of this.store.listSessions()) {
-      if (row.profile !== id || this.handedOver(row.key)) continue;
+    const retires: Promise<void>[] = [];
+    for (const actor of this.actors.values()) {
+      const row = this.store.getSession(actor.key);
+      if (!row || row.archivedAt !== null || this.handedOver(row.key)) continue;
       if (wsSet !== null) {
         const ws = this.wsOf(row.key) ?? home;
         if (ws === null || !wsSet.has(ws)) continue;
       }
-      const actor = this.actors.get(row.key);
-      const state = actor?.processState() ?? "cold";
-      if (!actor || state === "cold") continue;
-      if (state === "warm") {
-        log.info("hub", "profile deleted under an idle session", { session: row.key, profile: id });
-        await actor.changed();
-        continue;
-      }
-      let movable = true;
-      try {
-        this.accounts.runOn(row.key);
-      } catch {
-        movable = false;
-      }
-      log.info("hub", "profile deleted under a session", { session: row.key, profile: id, movedTo: movable ? (this.store.getSession(row.key)?.profile ?? "") : "" });
-      if (!movable) await actor.stop();
-      await actor.changed();
+      const profileId = actor.processProfile() ?? (actor.isOpening() ? row.profile : null);
+      if (profileId !== id) continue;
+      log.info("hub", "profile withdrawn under a session", { session: row.key, profile: id });
+      retires.push(this.trackRetirement(id, actor.profileWithdrawn(id).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: id, error: (error as Error).message }))));
+    }
+    const inFlight = [...(this.retiringByProfile.get(id) ?? [])];
+    await Promise.all([...retires, ...inFlight]);
+    if (!this.profileAllowedAnywhere(id)) {
+      await this.retireDriverHosts(id);
     }
   }
 
@@ -3261,6 +3338,8 @@ export class Hub {
   /// Transcripts' lengths not written yet, and whether their write is due (`noteLength`).
   private lengths = new Map<string, number>();
   private lengthsDue = false;
+  private lengthsDueAt = 0;
+  private lengthsFiber: Fiber.Fiber<void> | null = null;
   /// The last transcript length successfully written per session in this process.
   private lengthWritten = new Map<string, number>();
 
@@ -3281,14 +3360,56 @@ export class Hub {
     this.scheduleLengths();
   }
 
-  private scheduleLengths() {
-    if (this.lengthsDue) return;
+  private scheduleLengths(delayMs = LENGTHS_GATHER_MS) {
+    const target = this.clock.currentTimeMillisUnsafe() + delayMs;
+    if (this.lengthsDue) {
+      if (target >= this.lengthsDueAt) return;
+      if (this.lengthsFiber) {
+        const prev = this.lengthsFiber;
+        this.lengthsFiber = null;
+        this.interrupt(prev);
+        this.fibers.delete(prev);
+      }
+    }
     this.lengthsDue = true;
-    this.fork(Effect.sleep(LENGTHS_GATHER_MS).pipe(Effect.andThen(Effect.sync(() => this.writeLengths()))));
+    this.lengthsDueAt = target;
+    const held: { fiber?: Fiber.Fiber<void>; done?: boolean } = {};
+    // timer: coalesce transcript length writes or retry quickly after SQLITE_BUSY
+    const fiber = this.runFork(
+      Effect.sleep(delayMs).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (this.lengthsFiber === fiber) this.lengthsFiber = null;
+            this.writeLengths();
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            held.done = true;
+            if (held.fiber) this.fibers.delete(held.fiber);
+            if (this.lengthsFiber === held.fiber) this.lengthsFiber = null;
+          }),
+        ),
+      ),
+    );
+    held.fiber = fiber;
+    if (!held.done) {
+      this.fibers.add(fiber);
+      this.lengthsFiber = fiber;
+    }
   }
 
   private writeLengths(only?: string[], blocking = false) {
-    if (only === undefined) this.lengthsDue = false;
+    if (only === undefined) {
+      this.lengthsDue = false;
+      this.lengthsDueAt = 0;
+      if (this.lengthsFiber) {
+        const active = this.lengthsFiber;
+        this.lengthsFiber = null;
+        this.interrupt(active);
+        this.fibers.delete(active);
+      }
+    }
     const lengths = only === undefined ? this.lengths : new Map(only.flatMap((key) => this.lengths.has(key) ? [[key, this.lengths.get(key)!] as const] : []));
     if (only === undefined) this.lengths = new Map();
     else for (const key of only) this.lengths.delete(key);
@@ -3298,10 +3419,10 @@ export class Hub {
       for (const [key, n] of lengths) this.lengthWritten.set(key, n);
     } catch (error) {
       if (error instanceof MessageWriteBusy) {
-        // Another process holds the SQLite write lock: put back anything not superseded and retry on the next gather
-        // tick instead of stalling the main thread behind SQLite's busy_timeout.
+        // Another process holds the SQLite write lock: put back anything not superseded and retry quickly
+        // instead of stalling the main thread behind SQLite's busy_timeout or waiting a full 30s gather window.
         for (const [key, n] of lengths) if (!this.lengths.has(key)) this.lengths.set(key, n);
-        if (!blocking) this.scheduleLengths();
+        if (!blocking) this.scheduleLengths(LENGTHS_BUSY_RETRY_MS);
         return;
       }
       log.warn("hub", "transcripts' lengths not written", { error: (error as Error).message });
@@ -3313,6 +3434,9 @@ export class Hub {
     for (const fiber of [...this.deadlines.values(), ...this.fibers]) this.interrupt(fiber);
     this.deadlines.clear();
     this.fibers.clear();
+    this.lengthsDue = false;
+    this.lengthsDueAt = 0;
+    this.lengthsFiber = null;
   }
 
   /// Runs `effect` as a fiber of the hub's own, interrupted at shutdown or handover.
@@ -4149,7 +4273,7 @@ export class Hub {
         reason === "model_unsupported"
           ? this.accounts.modelUnsupported(key, ranOn, Array.isArray(tried) ? tried.filter((t): t is string => typeof t === "string") : [])
           : this.accounts.spend(key, ranOn, model, typeof message === "string" ? message : ""),
-      turnSucceeded: (key) => this.accounts.noteTurnSucceeded(key),
+      turnSucceeded: (key, profile, model, startedAt) => this.accounts.noteTurnSucceeded(key, profile === undefined ? undefined : { profile, model: model ?? null, startedAt }),
       refillsAt: (key) => this.accounts.refillsAt(key),
       recheck: (profile, force, reason) => this.accounts.recheck(profile, force === true, typeof reason === "string" ? reason : undefined),
       canAuthRetry: (key, failedProfile, tried) => this.accounts.canAuthRetry(key, failedProfile, Array.isArray(tried) ? tried.filter((t): t is string => typeof t === "string") : []),

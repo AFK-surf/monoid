@@ -1,6 +1,6 @@
 // What a notification says ( table), apart from push.ts so the tests can load it outside
 // Workers.
-import { plainText } from "../../client/core-ts/src/plain.ts";
+import { plainText } from "../../shared/plain.ts";
 import { tr, type Lang } from "./i18n.ts";
 
 /** How long a text of a notification may be, in characters, the ellipsis included. */

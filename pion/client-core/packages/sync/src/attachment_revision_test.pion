@@ -715,7 +715,7 @@ test "attachment revision: simulated lists preserve marks, scope, membership and
   ch_must(!needs(), "other station")
   let _ = store::log_put(db, "letter", st, 7, [(1, "{}")])
   ch_must(needs(), "local letter")
-  sim.fail_sql_contains = query
+  sim.fail_sql_contains = "SELECT id FROM thread WHERE station = ? AND listed = 1"
   ch_must(!core.events.put_threads_listed([]) && needs(), "failed lookup leaves list unverified")
   sim.fail_sql_contains = ""
   ch_must(core.events.put_threads_listed([]) && !needs(), "verified list")

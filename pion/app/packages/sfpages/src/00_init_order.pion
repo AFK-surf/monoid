@@ -1104,6 +1104,12 @@ let ref_logo_size : Double = 14.0
 // origin: chat_ref.mbt:26:1:30:30
 let ref_chip_icon : Double = 11.0
 
+// How wide a chip after a title is at most beside it (a wide row's), at the default size of words.
+let ref_chip_most : Double = 160.0
+
+// How much of its composer's width a chip after a title takes at most beside it, the rest the title's.
+let ref_chip_share : Double = 0.35
+
 // origin: chat_ref.mbt:31:1:29:29
 fn ref_empty() -> ui::Style {
   css_kept("w=Full px=S2_5 py=S1_5")
@@ -1130,8 +1136,34 @@ fn ref_chip_station() -> ui::Style {
   css_kept("row ml=S1 px=S1_5 py=SPx gap=SPx radius=Full bg=Hover align=ACenter")
 }
 
+// A narrow window's chip, leading the line under the title: as far in as the title, its time S2 after it.
+fn ref_chip_stacked() -> ui::Style {
+  css_kept("row mr=S2 px=S1_5 py=SPx gap=SPx radius=Full bg=Hover align=ACenter")
+}
+
+// A narrow window's title cell: the title the whole of its first line, whose and when on a line under it.
+fn ref_title_stacked() -> ui::Style {
+  style_kept("ref_title_stacked", fn() { ui::style(w=sf::grow, gap=.S0_5) })
+}
+
+// What follows the title (its chip, when it was last active): beside it, the time at the row's end; narrow, the line
+// under it.
+fn ref_meta() -> ui::Style {
+  style_kept("ref_meta", fn() { ui::style(row=true, align=.ACenter, gap=.S2_5) })
+}
+
+fn ref_meta_stacked() -> ui::Style {
+  style_kept("ref_meta_stacked", fn() { ui::style(row=true, w=.Full, align=.ACenter) })
+}
+
+// The chip's place: beside the title all the row leaves before its time (so the time stands at its end); narrow, as
+// wide as the chip (how it grows and gives way: ref_menu_node's, by the row's width).
+fn ref_chip_room() -> ui::Style {
+  css_kept("row align=ACenter")
+}
+
 // origin: chat_ref.mbt:57:1:38:38
-let ref_chip_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
+let ref_chip_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
 
 // origin: chat_ref.mbt:62:1:32:32
 let ref_time : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
@@ -1139,6 +1171,20 @@ let ref_time : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=fal
 // origin: chat_ref.mbt:67:1:30:30
 fn skill_cell() -> ui::Style {
   css_kept("row gap=S1_5 align=ACenter")
+}
+
+// A skill's words: its name and what it says beside it, where it comes from at the row's end; narrow, the name and
+// where it comes from on one baseline, what it says the whole of a line under them.
+fn skill_words() -> ui::Style {
+  style_kept("skill_words", fn() { ui::style(w=sf::grow, gap=.S0_5) })
+}
+
+fn skill_line() -> ui::Style {
+  style_kept("skill_line", fn() { ui::style(row=true, w=.Full, align=.ACenter, gap=.S2_5) })
+}
+
+fn skill_line_stacked() -> ui::Style {
+  style_kept("skill_line_stacked", fn() { ui::style(row=true, w=.Full, align=.ABaseline, gap=.S2) })
 }
 
 // origin: chat_ref.mbt:71:1:34:34
@@ -1560,6 +1606,7 @@ let composing_node : ComposingNode = ComposingNode::{
   quiet_n: signals::signal(0),
   focus_waits: "",
   choosing_cache: sf::LiveMap::new(),
+  submitting: collections::ordered_set_new(),
 }
 
 // origin: composer_node.mbt:51:1:43:43
@@ -4769,12 +4816,14 @@ let me_warn : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.War
 let me_danger : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Danger, w=ui::Len::Full)
 
 // origin: menus.mbt:19:1:30:30
-let menu_doing : MenuDoing = MenuDoing::{
-  open: signals::signal("", same=fn(a, b) { a == b }),
-  copy: signals::signal("", same=fn(a, b) { a == b }),
-  image: signals::signal("", same=fn(a, b) { a == b }),
-  offered: "",
-}
+let menu_doing : ui::WindowSlot[MenuDoing] = ui::WindowSlot::new(fn() {
+  MenuDoing::{
+    open: signals::signal("", same=fn(a, b) { a == b }),
+    copy: signals::signal("", same=fn(a, b) { a == b }),
+    image: signals::signal("", same=fn(a, b) { a == b }),
+    offered: "",
+  }
+})
 
 // origin: menus.mbt:90:5:31:31
 pub let image_copy_px : Int = 4096
@@ -5136,6 +5185,8 @@ let vault_ask_none : sfbase::VaultAsk = sfbase::VaultAsk::{
 
 // origin: message_decision_node.mbt:431:1:45:64
 let reply_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
+// monoid-process-global: multi-select option drafts keyed by (station, thread, seq)
+let option_picks : collections::OrderedMap[String, signals::Signal[Array[String]]] = collections::ordered_map_new()
 
 // origin: message_decision_node.mbt:841:1:35:35
 fn cache_cold_card() -> ui::Style {
@@ -5459,7 +5510,7 @@ let sent_words_part : String = "words"
 let sent_part_flight : view::Flight = sent_flight(0.0)
 
 // origin: message_words_node.mbt:1048:1:32:32
-let sent_fly_alone : SentFly = SentFly::{ flight: sent_part_flight, lead: "", led: fn(_) { }, dy_told: fn(_) { } }
+let sent_fly_alone : SentFly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: "", led: fn(_) { }, dy_told: fn(_) { }, stack: Option::None }
 
 // origin: message_words_node.mbt:1173:1:64:83
 let sent_in_field : collections::OrderedMap[String, Array[(Double, view::View)]] = collections::ordered_map_new()
@@ -7004,6 +7055,7 @@ fn new_publishing() -> Publishing {
     page: Option::None,
     copying: false,
     picked: Option::None,
+    stack: 0,
   }
 }
 
@@ -9764,7 +9816,7 @@ let excerpt_resolvers : collections::OrderedMap[Int, () -> Option[(Array[String]
 let excerpt_resolver_seq : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: share_excerpt_card.mbt:87:5:55:62
-pub let context_menu_window : signals::Signal[Option[Int]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+pub let context_menu_window : ui::WindowSlot[Option[Int]] = ui::WindowSlot::new(fn() { Option::None }, same=fn(a, b) { a == b })
 
 // origin: share_excerpt_layout.mbt:64:1:41:41
 let excerpt_single_max_units : Double = 600.0
@@ -18781,9 +18833,12 @@ fn new_xsharing() -> XSharing {
   XSharing::{
     ticked: signals::signal([]),
     write: signals::signal(false),
+    idle: signals::signal(xshare_idle_default),
     read: signals::signal(false),
   }
 }
+
+let xshare_idle_default : Double = 21600000.0
 
 // origin: xshare.mbt:161:1:28:28
 let xshare_mark : Double = 16.0
@@ -18801,11 +18856,20 @@ fn xshare_write() -> ui::Style {
   css_kept("w=Full pt=S2")
 }
 
+// (beside what opened it, the rows' own room none: the switch's and 有效期's rows kept apart)
+fn xshare_write_wide() -> ui::Style {
+  css_kept("w=Full pt=S2 gap=S4")
+}
+
 /// How a chat's page opening went, told once it shows the chat's words or is left before: from the page entered
 /// (`duration_ms`), till the core's first view of it (`wait_core_ms`) and the workspaces' list taking it in
 /// (`wait_ws_ms`, -1 where it never came), whether its bones showed meanwhile, whether it was left first, and whether
 /// it was the first chat opened in this process. Set by stillfail's reports (client.metric `chat_open`); none in tests.
 pub let chat_open_timing : signals::Ref[Option[(ChatOpenTiming) -> Unit]] = signals::ref_new(Option::None)
+
+/// Read-only lookup of the active `chat` subscription id for a chat opening, set by stillfail's reports; none in tests.
+// monoid-process-global: process-wide telemetry callback registered once at app startup
+pub let chat_open_sub_id : signals::Ref[Option[(sfbase::ChatRef) -> Int]] = signals::ref_new(Option::None)
 
 /// How many chats' openings were told in this process (chat_open_timing).
 let chat_opens_told : signals::Ref[Int] = signals::ref_new(0)

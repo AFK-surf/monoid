@@ -1,0 +1,47 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+
+// A system row's line in 待处理 (attention_line): an account's says what is wrong, its runtime and its station, so one
+// account on many stations is told apart by where it is; a connect's its error then its station. A row the core says no
+// time of (`at` 0) shows none.
+
+///|
+fn al_item(fields : Array[(String, String)]) -> Option[codec::Json] {
+  Some(codec::Json::Object(collections::ordered_map_from_array(collections::arr_map(fields, fn(f) { (f.0, codec::Json::String(f.1)) }))))
+}
+
+///|
+test "an account's line says why, its runtime and its station; a connect's its error and its station" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  for lang in ["zh", "en"] {
+    sf::set_language(Some(lang))
+    let (expired, soon) = if lang == "en" { ("Sign-in expired", "Sign-in expiring soon") } else { ("登录已过期", "登录即将过期") }
+    let line = fn(fields : Array[(String, String)]) { attention_line(al_item(fields), 0.0) }
+    let alert = line([("kind", "alert"), ("source", "profile"), ("what", "agy"), ("stationName", "pvg-office-1")])
+    if alert != expired + " · agy · pvg-office-1" { panic(lang + " alert: " + alert) }
+    let wait = line([("kind", "wait"), ("source", "profile"), ("what", "agy"), ("stationName", "pvg-office-1")])
+    if wait != soon + " · agy · pvg-office-1" { panic(lang + " wait: " + wait) }
+    let bare = line([("kind", "alert"), ("source", "profile"), ("what", "login"), ("stationName", "pvg-office-1")])
+    if bare != expired + " · pvg-office-1" { panic(lang + " no runtime: " + bare) }
+    let reauth = line([("kind", "wait"), ("source", "profile"), ("what", "reauth"), ("stationName", "")])
+    if reauth != soon { panic(lang + " no runtime nor station: " + reauth) }
+    let connect = line([("kind", "alert"), ("source", "connect"), ("what", "invalid_auth"), ("stationName", "pvg-office-1")])
+    if connect != "invalid_auth · pvg-office-1" { panic(lang + " connect: " + connect) }
+    let unnamed = line([("kind", "alert"), ("source", "connect"), ("what", ""), ("stationName", "pvg-office-1")])
+    if unnamed != "pvg-office-1" { panic(lang + " connect without error: " + unnamed) }
+    let trouble = line([("kind", "alert"), ("source", "station_trouble"), ("what", "Offline"), ("stationName", "pvg-office-1")])
+    if trouble != "Offline" { panic(lang + " other rows as before: " + trouble) }
+  }
+  sf::set_language(Some("zh"))
+}
+
+///|
+test "a row the core knows no time of shows none" {
+  let at = fn(j : codec::Json) { Some(codec::Json::Object(collections::ordered_map_from_array([("at", j)]))) }
+  if attention_timed(at(codec::Json::Number(0.0, Option::None))) { panic("at 0 shows a time") }
+  if attention_timed(al_item([("kind", "alert")])) { panic("no at shows a time") }
+  if !attention_timed(at(codec::Json::Number(1700000000000.0, Option::None))) { panic("a time known is not shown") }
+}

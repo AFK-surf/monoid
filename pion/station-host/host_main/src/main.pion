@@ -18,6 +18,7 @@ import "json"
 
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
 extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
+extern "C" fn host_disable_sqlite_memstatus() -> Int
 extern "C" fn host_local_mode() -> Int
 extern "C" fn host_tune_allocator(arena_max : Int) -> Int
 extern "C" fn host_signal_fd() -> Int
@@ -55,8 +56,8 @@ fn validate_run_startup_json(
     _ => data + "/config.json"
   }
   let mut lang = station_ops::lang_of(None)
-  match station_sys::read_file_strict(cfg_path) {
-    Ok(b) => match station_ops::parse_json_text(cfg_path, b.to_string(), lang, station_ops::stillfail_product(), program) {
+  match host_native::station_snapshot(host_native::StationFile::Config, cfg_path) {
+    Ok(b) => match station_ops::parse_json_text(cfg_path, b.raw, lang, station_ops::stillfail_product(), program) {
       Ok(doc) => {
         match base_codec::json_get(doc, "language") {
           Some(Str(s)) if s != "" => lang = station_ops::lang_of(Some(s))
@@ -72,8 +73,8 @@ fn validate_run_startup_json(
     Err(_) => ()
   }
   let cloud_path = data + "/mesh/cloud.json"
-  match station_sys::read_file_strict(cloud_path) {
-    Ok(b) => match station_ops::parse_json_text(cloud_path, b.to_string(), lang, station_ops::stillfail_product(), program) {
+  match host_native::station_snapshot(host_native::StationFile::Cloud, cloud_path) {
+    Ok(b) => match station_ops::parse_json_text(cloud_path, b.raw, lang, station_ops::stillfail_product(), program) {
       Ok(_) => ()
       Err(inv) => {
         write_handoff(inv.message)
@@ -114,6 +115,7 @@ fn is_pion_reader_direct_args(args : Array[String]) -> Bool {
 }
 
 pub fn main(w : World) -> Int {
+  station_cloud::set_home_gen_reader(Some(host_native::cloud_home_gen))
   station_rules_bridge::set_mldsa87_verifier(Some(fn(pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
     host_mesh::verify_release_signature("ML-DSA-87", pk, sig, msg)
   }))
@@ -187,6 +189,9 @@ pub fn main(w : World) -> Int {
   match find_main_subcommand(cli_args) {
     Some("run") => {
       let _ = host_tune_allocator(2)
+      // Configure SQLite before it initializes and before the host starts threads.
+      // If SQLite has already initialized, keep its settings and continue.
+      let _ = host_disable_sqlite_memstatus()
       if env_get(w, "STILLFAIL_PION_SESSIONS_HOST") == Some("0") {
         return error(w, "STILLFAIL_PION_SESSIONS_HOST=0 is no longer supported; in-process sessions host is required")
       }
@@ -589,7 +594,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let launcher_handed_over = control.handed_over
     let status_procs = host_sessions::StatusProcesses::new()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver) {
         Err(e) => { host_upkeep::station_log_error(w, "sessions", "sessions actor failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -624,7 +629,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       spawn(owners, fn() -> Unit { host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { if sessions.try_send(host_sessions::Request::Told("changed", rows, "{}", "")) { host_sessions::wake() } }) })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
-      spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp)) })
+      spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp), sessions=Some(sessions)) })
       let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
       let _ = plane.member_duplex(duplex_queue)
       let duplex_connects = connects.clone()
@@ -800,8 +805,8 @@ extern "C" fn host_open_fds() -> Int
 extern "C" fn host_rss_bytes() -> Int64
 
 fn standalone_mcp_ports(data : String, home_dir : String) -> Result[Array[Int], String] {
-  let named_mcp = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  let named_mcp = match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(j) => match base_codec::json_get(j, "http") {
         Some(h) => match base_codec::json_get(h, "port") {
           Some(base_codec::Json::Null) | None => None

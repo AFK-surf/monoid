@@ -902,7 +902,20 @@ pub fn ActorsGen::ensure_agent_k(
                   let after_profile_check = fn(ex_pid : effect::Exit[base_codec::Json]) -> Unit {
                     match ex_pid {
                       effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                      effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
+                      effect::Exit::Failed(e) => {
+                        if !is_some(session_cap_info(e)) {
+                          let gone = a.agent
+                          self.set_agent(a, None)
+                          self.end_process_k(a, gone, fn(ex_ep : effect::Exit[Unit]) -> Unit {
+                            match ex_ep {
+                              effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                              _ => sk(effect::Exit::Failed(e))
+                            }
+                          })
+                        } else {
+                          sk(effect::Exit::Failed(e))
+                        }
+                      }
                       effect::Exit::Succeeded(on) => {
                         if !is_json_null(on) && !json_eq(on, a.profile) {
                           a.stale = true

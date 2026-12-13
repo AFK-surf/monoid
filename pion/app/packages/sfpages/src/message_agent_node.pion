@@ -23,6 +23,17 @@ import "view"
 // Spit and Return, one message of an agent's at a time).
 
 ///|
+/// Whether the last slice of a multi-slice agent message carries trailing files,
+/// decision/approval asks, or a project proposal (otherwise its DOM matches a middle slice).
+fn agent_piece_needs_tail(m : sfbase::Message, projects_on : Bool) -> Bool {
+  !m.attachments.is_empty() ||
+  m.card is Some(_) ||
+  m.options is Some(_) ||
+  m.asked ||
+  (projects_on && m.proposal is Some(_))
+}
+
+///|
 /// The card an agent's message shows in place of its words (prose_with_files'), by kind: a vault item's, a phone's, a
 /// sign-in's, a rig's, a password's, a plugin ask's; "" none. Read off message_card_node's own (in_place_of), so the words are never left out for a
 /// card it does not draw.
@@ -94,7 +105,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   let piece = signals::untracked(piece_by)
   match piece {
     Some(pc) if pc.from > 0 || (pc.rows is Some((r, _)) && r > 0) => {
-      let last = pc.last
+      let tail = pc.last && signals::untracked(fn() { agent_piece_needs_tail(m(), (here.view)().projects) })
       let row = message_row_frame_node(v, key, side, top, fn(r) {
         r.box(fn(col) {
           sf::style_node(col, fn() { msg_main() }, loc="src/sfpages/message_agent_node.pion@stillfail")
@@ -115,10 +126,10 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
             // (a slice of a message coming out of its agent's picture: its words revealed as the first's, on the same
             // clock and across all its slices as one (View::list_item_span), not there whole while the first's come)
             let reveal = collections::opt_map(out_of, fn(o) { agent_out_reveal(o, signals::untracked(m)) })
-            agent_prose_node(p, src, here, m, found=found, found_at=found_at, lit=lit, code=code, screens=screens.unwrap_or(agent_screens(src, here, m)), shown?=shown, reveal=reveal, piece=Some(pc), piece_by=piece_by, across_of=across_of, tracks_of=tracks_of, files_too=last, share=share)
+            agent_prose_node(p, src, here, m, found=found, found_at=found_at, lit=lit, code=code, screens=screens.unwrap_or(agent_screens(src, here, m)), shown?=shown, reveal=reveal, piece=Some(pc), piece_by=piece_by, across_of=across_of, tracks_of=tracks_of, files_too=tail, share=share)
           }, loc="src/sfpages/message_agent_node.pion@stillfail")
           |> ignore
-          if last {
+          if tail {
             agent_asks_node(col, src, here, m, core, sought=ask_sought)
           }
         }, loc="src/sfpages/message_agent_node.pion@stillfail")

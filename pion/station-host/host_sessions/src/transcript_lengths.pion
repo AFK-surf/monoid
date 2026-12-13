@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "builders_core"
 import "host_mesh"
@@ -18,6 +19,7 @@ import "station_sys"
 // updates are re-queued and retried on the next gather tick.
 
 let LENGTHS_GATHER_MS : Int64 = 30000L
+let LENGTHS_BUSY_RETRY_MS : Int64 = 250L
 
 // Dedicated shell_call id for off-actor `TranscriptLengthsReader` (disjoint from `usage_shell_id`,
 // tar waiters `< -9000000000000000000L`, and `GROUP_SHELL_MIN = -8999999999999999999L`).
@@ -78,9 +80,11 @@ fn write_transcript_lengths(db : sql_db::Db, pairs : Array[(String, Int64)], try
   }
 }
 
-fn TranscriptLengthsGatherer::schedule(self : TranscriptLengthsGatherer, now_mono : Int64) -> Unit {
-  if self.due_at.is_none() {
-    self.due_at = Some(now_mono + LENGTHS_GATHER_MS)
+fn TranscriptLengthsGatherer::schedule(self : TranscriptLengthsGatherer, now_mono : Int64, delay~ : Int64 = LENGTHS_GATHER_MS) -> Unit {
+  let target = now_mono + delay
+  match self.due_at {
+    Some(due) if due <= target => ()
+    _ => self.due_at = Some(target)
   }
 }
 
@@ -107,7 +111,7 @@ fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : 
       }
       Err(e) if sql_db::is_busy(e) => {
         if !self.pending.contains(key) { self.pending.set(key, count) }
-        self.schedule(now_mono)
+        self.schedule(now_mono, delay=LENGTHS_BUSY_RETRY_MS)
       }
       Err(e) => self.report_write_error(w, e)
     }
@@ -148,7 +152,7 @@ fn TranscriptLengthsGatherer::flush(self : TranscriptLengthsGatherer, db : sql_d
       for pair in pairs {
         if !self.pending.contains(pair.0) { self.pending.set(pair.0, pair.1) }
       }
-      self.schedule(now_mono)
+      self.schedule(now_mono, delay=LENGTHS_BUSY_RETRY_MS)
     }
     Err(e) => self.report_write_error(w, e)
   }
@@ -368,7 +372,7 @@ fn actor_trace_and_lengths_wait_ms(wait_ms : Int64, traces : host_mesh::Traces, 
 }
 
 fn telemetry_traces_cfg(w : World, data : String) -> Option[base_codec::Json] {
-  match base_codec::json_parse(fs_read(w, data + "/config.json").unwrap_or("")) {
+  match base_codec::json_parse(host_native::station_text(w, data + "/config.json").unwrap_or("")) {
     Ok(doc) => match base_codec::json_get(doc, "telemetry") {
       Some(t) => base_codec::json_get(t, "traces")
       None => None

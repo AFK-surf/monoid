@@ -10,7 +10,7 @@ import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } 
 import { usageDetails } from "./db/usage-days.ts";
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { Maint, type MaintEvent, type Quiet, type Task, errorKind, keptKey, keptOf, specOf } from "./db/maintenance.ts";
-import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
+import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type ProfilePaceRecord, type RowChange, frozen } from "./db/account.ts";
 import {
   chatFindOutsideFallback,
   chatFindRankedFallback,
@@ -87,7 +87,7 @@ export const HEARD_FLUSH_MS = 5_000;
 export const TRANSCRIPT_FLUSH_MS = 2_000;
 
 /// The topics whose values are held here.
-const HELD = new Set(["workspace", "overview", "session", "chatRows", "sessions", "threads", "archivedRows", "jobs", "job", "slackApp", "stationUsage", "loginSessions", "admin", "draft", "prefs", "drive", "drivePlace"]);
+const HELD = new Set(["workspace", "overview", "session", "chatRows", "sessions", "threads", "archivedRows", "jobs", "job", "slackApp", "stationUsage", "loginSessions", "draft", "prefs", "drive", "drivePlace"]);
 
 /// What a folder of a station's drive is kept as among the station's documents (the `drive` topic).
 export const driveDoc = (root: string, path: string) => `drive\n${root}\n${path}`;
@@ -1891,7 +1891,6 @@ export class Data {
       return this.verifiedOf(s("station"))?.draft(s("station"), s("chat"));
     }
     if (topic.topic === "loginSessions") return this.#dbs.get(s("account"))?.accountDoc("login_sessions");
-    if (topic.topic === "admin") return this.#dbs.get(s("account"))?.accountDoc(`admin/${s("list")}`);
     if (topic.topic === "workspace") return this.#ofWorkspace(s("workspace"))?.workspace(s("workspace"));
     const station = typeof topic.station === "string" ? topic.station : null;
     if (station === null) return undefined;
@@ -1988,13 +1987,23 @@ export class Data {
       if (del !== null && del.includes("profiles")) return false;
       const baseProfiles = set !== null && Object.prototype.hasOwnProperty.call(set, "profiles") ? set.profiles : prev.profiles;
       if (!Array.isArray(baseProfiles)) return false;
-      const nextProfiles = baseProfiles.slice();
+      const pending = new Map<string, unknown>();
       for (const item of profilesPatch.set) {
         if (!isObject(item) || typeof item.id !== "string" || item.id === "") return false;
-        const idx = nextProfiles.findIndex((p) => isObject(p) && p.id === item.id);
-        if (idx < 0) return false;
-        nextProfiles[idx] = item;
+        pending.set(item.id, item);
       }
+      // Only the first occurrence in the base is replaced. Never edit the held snapshot or the caller's set.
+      const nextProfiles = baseProfiles.slice();
+      for (let i = 0; i < baseProfiles.length; i++) {
+        const row = baseProfiles[i];
+        if (!isObject(row) || typeof row.id !== "string") continue;
+        const item = pending.get(row.id);
+        if (item === undefined) continue;
+        nextProfiles[i] = item;
+        pending.delete(row.id);
+        if (pending.size === 0) break;
+      }
+      if (pending.size > 0) return false;
       patchedProfiles = nextProfiles;
     }
     // (a station tells its machine's, disk's, processes' and copies' raw values with every patch, `OVERVIEW_REFRESH_KEYS`:
@@ -2225,7 +2234,6 @@ export class Data {
       return;
     }
     if (topic.topic === "loginSessions") return void this.#dbs.get(s("account"))?.putAccountDoc("login_sessions", value, at, topic);
-    if (topic.topic === "admin") return void this.#dbs.get(s("account"))?.putAccountDoc(`admin/${s("list")}`, value, at, topic);
     if (topic.topic === "workspace") return this.#ofWorkspace(s("workspace"))?.putWorkspace(s("workspace"), value, at);
     const station = typeof topic.station === "string" ? topic.station : null;
     if (station === null) return;
@@ -2378,6 +2386,18 @@ export class Data {
     return this.of(station)?.stationDoc(station, `${MEMORY}${key}`);
   }
 
+  profilePace(station: string): ProfilePaceRecord | undefined {
+    return this.of(station)?.profilePace(station);
+  }
+
+  putProfilePace(station: string, rec: ProfilePaceRecord, dropLegacy = false): void {
+    this.of(station)?.putProfilePace(station, rec, dropLegacy);
+  }
+
+  dropProfilePace(station: string): void {
+    this.of(station)?.dropProfilePace(station);
+  }
+
   preloadStationMemory(workspace: string, key: string, addresses: readonly string[]): void {
     if (addresses.length === 0) return;
     this.of(workspace)?.preloadWorkspaceStationDocs(workspace, `${MEMORY}${key}`, addresses);
@@ -2445,10 +2465,12 @@ export class Data {
 
   /// Best-effort cleanup of persisted station memory entries matching any of `prefixes` across `ws` (or all workspaces when `ws === null`).
   clearStationMemory(ws: string | null, prefixes: readonly string[]): void {
+    const clearPace = prefixes.some((p) => p === "" || "profilePace".startsWith(p));
     for (const db of this.#dbs.values()) {
       for (const prefix of prefixes) {
         db.dropWorkspaceStationDocs(ws, `${MEMORY}${prefix}`);
       }
+      if (clearPace) db.dropWorkspaceProfilePace(ws);
     }
     // (the windows found nearest gone with what they were found of)
     if (prefixes.some((p) => "workload\n".startsWith(p) || p.startsWith("workload"))) {
@@ -2545,6 +2567,10 @@ export class Data {
     if (table === "boardDrafts") return [this.#ofWorkspace(key) ?? null, [key, "boardDrafts"]];
     // How its person's agents are asked for progress, as the device carries it (views/progress.ts): in the workspace's, by its id.
     if (table === "progressPrefs") return [this.#ofWorkspace(key) ?? null, [key, "progressPrefs"]];
+    // Per-person inbox triage state (dismissed + snoozed), carried across stations (views/inbox-state.ts).
+    if (table === "inboxState") return [this.#ofWorkspace(key) ?? null, [key, "inboxState"]];
+    // Persistent recent notices ring buffer (50 items per workspace, notices.ts).
+    if (table === "noticesHistory") return [this.#ofWorkspace(key) ?? null, [key, "noticesHistory"]];
     // Its person's Git commit identity (user.name / user.email) as the device carries it across their stations (views/git-identity.ts): in the workspace's, by its id.
     if (table === "gitIdentityPrefs") return [this.#ofWorkspace(key) ?? null, [key, "gitIdentityPrefs"]];
     // Workspace-wide settings as its stations keep them (views/workspace-settings.ts): in the workspace's, by its id.
@@ -3871,6 +3897,13 @@ export class Data {
   overviewOrigin(station: string): unknown {
     this.#readQuery({ topic: "$overview-origin", station });
     return this.of(station)?.overviewOrigin(station);
+  }
+
+  /// Lightweight summary of station-level connect/profile alerts (`station_part.alerts`), read by `workspaceMarks`
+  /// without touching `station_part_profiles` or full overviews.
+  overviewAlerts(station: string): unknown {
+    this.#readQuery({ topic: "$overview-alerts", station });
+    return this.of(station)?.overviewAlerts(station);
   }
 
   /// What a chat's page reads of a station's overview (account.ts overviewChat, schema.ts OVERVIEW_CHAT), kept beside

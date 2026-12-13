@@ -249,7 +249,7 @@ enum NoticeEnd {
 /// open; pressed, open or closed; its words, what it ends in, and open, what failed said of it.
 fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, open : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], across : view::View, width : () -> Double) -> Unit {
   let failed = fn() { m().notice_failed }
-  let ink = fn() -> ui::Color { if failed() { .Danger } else { .Fg } }
+  let ink = fn() -> ui::Color { if failed() { .Danger } else if sf::comma_look() { .Muted } else { .Fg } }
   let offer : signals::Computed[NoticeEnd] = signals::computed(fn(_) {
     let now = m()
     match now.install {
@@ -438,7 +438,7 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         .words_runs(.By(runs), loc="src/sfpages/message_notice_node.pion@stillfail")
         .words_look(.By(fn() { ui::style_words(style(open())) }), loc="src/sfpages/message_notice_node.pion@stillfail")
         .runs_look(.By(fn() {
-          view::RunsLook::{ ..view::runs_plain, link: if m().notice_failed { sf::theme().p.red } else { sf::theme().p.text } }
+          view::RunsLook::{ ..view::runs_plain, link: if m().notice_failed { sf::theme().p.red } else if sf::comma_look() { sf::theme().p.muted } else { sf::theme().p.text } }
         }), loc="src/sfpages/message_notice_node.pion@stillfail")
         .ink(.By(fn() { ui::style_ink(style(open())) }), loc="src/sfpages/message_notice_node.pion@stillfail")
         .allow_ellipsis(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.pion@stillfail")
@@ -456,7 +456,7 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       // agent's words have theirs: a chat's its row and where it is)
       let th = ui::tree_theme()
       let meta = th.text_size(notice_size).0
-      sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() { if m().notice_failed { sf::theme().p.red } else { 0L } }, on_link=fn(h) { sfbase::open_link(h) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, loc="src/sfpages/message_notice_node.pion@stillfail")
+      sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() { if m().notice_failed { sf::theme().p.red } else if sf::comma_look() { sf::theme().p.muted } else { 0L } }, on_link=fn(h) { sfbase::open_link(h) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, loc="src/sfpages/message_notice_node.pion@stillfail")
       |> ignore
     }
   }
@@ -472,7 +472,12 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 /// its runtime), then its words in `style`, cut short where the line has not the room where it `cuts`.
 fn notice_side_node(v : view::View, mark : () -> (String, String), words : () -> String, style : () -> ui::TextStyle, cuts~ : Bool) -> Unit {
   let size = ui::tree_theme().text_size(notice_size).0
-  v.pick(mark, fn(b, now) { sf::maker_mark_node(b, now.0, now.1, size, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_notice_node.pion@stillfail")
+  v.pick(mark, fn(b, now) {
+    if sf::comma_look_now() {
+      b.alpha(.By(fn() { if sf::comma_look() { 0.65 } else { 1.0 } }), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+    }
+    sf::maker_mark_node(b, now.0, now.1, size, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/message_notice_node.pion@stillfail")
   v.box(fn(w) {
     w
     .words(.By(words), loc="src/sfpages/message_notice_node.pion@stillfail")

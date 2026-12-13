@@ -42,7 +42,7 @@ fn AcpOpening::send(self : AcpOpening, io : AgentIo, ask : AcpAsk) -> Result[Uni
 fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, run : AcpRun, input : RunnerInput, said : String, skills_dir~ : Option[String] = None) -> Result[Unit,String] {
   if self.sent < self.asks.length() { self.sent = self.sent + 1; return self.send(p.io,self.asks[self.sent-1]) }
   if self.stage == 1 {
-    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !spec.mcp_config_json.unwrap_or("").contains("unix://")) {
+    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !station_drivers::acp_mcp_all_unix(spec.mcp_config_json.unwrap_or(""))) {
       return Err("proxied Antigravity process cannot fall back to HTTP MCP")
     }
     if spec.runtime is Agy {

@@ -151,25 +151,15 @@ fn StreamHandoff::note_shown(self : StreamHandoff, shown : Array[String]) -> Uni
 /// What a stream opened now asks live events of: those shown, and of those asked last the latest `OPEN_KEPT` (never
 /// past `OPEN_MOST` with those shown), sorted as JavaScript sorts them.
 pub fn open_with_kept(shown : Array[String], recent : Array[String]) -> Array[String] {
-  let out : Array[String] = []
-  for k in shown {
-    if !out.contains(k) { out.push(k) }
-  }
-  let room = OPEN_MOST - out.length()
-  let most = out.length() + (if room < OPEN_KEPT { room } else { OPEN_KEPT })
+  let seen : Map[String, Bool] = Map::new()
+  for k in shown { seen.set(k, true) }
+  let most = seen.length() + OPEN_KEPT
   for k in recent {
-    if out.length() < most && !out.contains(k) { out.push(k) }
+    if seen.length() >= most || seen.length() >= OPEN_MOST { break }
+    seen.set(k, true)
   }
-  let n = out.length()
-  for i in 1..<n {
-    let x = out[i]
-    let mut j = i
-    while j > 0 && out[j - 1] > x {
-      out[j] = out[j - 1]
-      j -= 1
-    }
-    out[j] = x
-  }
+  let out = seen.keys()
+  out.sort()
   out
 }
 
@@ -179,8 +169,13 @@ pub fn open_covers(open : Option[Array[String]], shown : Option[Array[String]]) 
   match (open, shown) {
     (None, None) => true
     (Some(o), Some(s)) => {
-      for k in s {
-        if !o.contains(k) { return false }
+      if s.length() == 0 { return true }
+      if o.length() <= OPEN_MOST {
+        for k in s { if !o.contains(k) { return false } }
+      } else {
+        let carried : Map[String, Bool] = Map::new()
+        for k in o { carried.set(k, true) }
+        for k in s { if !carried.contains(k) { return false } }
       }
       true
     }

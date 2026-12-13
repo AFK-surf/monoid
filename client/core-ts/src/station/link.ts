@@ -60,7 +60,31 @@ export const LOGS_KEPT = 40;
 export const MEMORY = "agentMemory";
 /// The workspace's presets on the station as it answered GET /presets last (the `presets` topic), in the link's memory.
 export const PRESETS = "presets";
-/// Its accounts' last hours as it answered GET /profiles/pace last (the `profilePace` topic), in the link's memory.
+import type { PaceCompact } from "./pace-codec.ts";
+
+export type PaceLinkState = {
+  loaded: boolean;
+  value: unknown;
+  compact: PaceCompact | null;
+  etag: string;
+  rev: string;
+  fromHour: number;
+  maxHour: number;
+  maxQuarter: number;
+  prefixKey: string;
+  prefixSha: string;
+  lastOkAt: number | null;
+  nowAt: number | null;
+  lastWrittenAt: number | null;
+  dirty: boolean;
+  writeDue: boolean;
+  writeTurn: number;
+  swrPending: boolean;
+  swrTurn: number;
+  hasLegacy: boolean;
+};
+
+/// Its accounts' last hours as it answered GET /profiles/pace last (the `profilePace` topic), persisted in `profile_pace`.
 export const PACE = "profilePace";
 /// What a web link in a message is, as the station answered GET /link-preview for it last (the `linkPreview` topic), in
 /// the link's memory: the latest few kept (each may carry its page's icon and picture inline).
@@ -181,12 +205,12 @@ function workloadShown(core: Inner, address: string, key: string): boolean {
 function covers(open: EventsFor, wants: EventsFor): boolean {
   const spare = open.spare ?? null;
   const asked = wants.spare ?? null;
-  return (
-    open.host === wants.host &&
-    equal(open.logs, wants.logs) &&
-    equal(open.logins ?? [], wants.logins ?? []) &&
-    (spare === null || asked === null ? spare === asked : asked.every((key) => spare.includes(key)))
-  );
+  if (open.host !== wants.host || !equal(open.logs, wants.logs) || !equal(open.logins ?? [], wants.logins ?? [])) return false;
+  if (spare === null || asked === null) return spare === asked;
+  if (asked.length === 0) return true;
+  if (spare.length <= OPEN_MOST) return asked.every((key) => spare.includes(key));
+  const carried = new Set(spare);
+  return asked.every((key) => carried.has(key));
 }
 
 /// The sessions shown, then of those asked last the latest `OPEN_KEPT` (never past `OPEN_MOST` with those shown).
@@ -398,8 +422,8 @@ export class Link {
   sharedChangesRefused: number | null = null;
   /// Verified station build from the open stream's `stillfail-build` header (null if unknown).
   build: string | null = null;
-  /// Revision token of the last `GET /profiles/pace?v=2` response held in `memory` (in-memory only, never persisted).
-  paceRev: string | null = null;
+  /// Compact profile pace state (in-memory view + persisted `profile_pace` ETag/rev/bounds + 60s write/30s SWR state).
+  pace: PaceLinkState | null = null;
   /// When the station said it has no POST /batch (one from before): its history is read a request a read a while.
   batchRefused: number | null = null;
   /// What is left of the sweep of its history under way (#history), and what the sweep asked (each read once).

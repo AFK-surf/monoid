@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "station_cloud"
@@ -431,7 +432,7 @@ fn Copies::rosters(self : Copies) -> Unit {
 
 // What this station is called in `ws` (`<data>/mesh/cloud.json`: the home workspace's name, else the joined one's).
 fn name_in(w : World, data : String, ws : String) -> String {
-  let text = match fs_read(w,data + "/mesh/cloud.json") { Ok(t) => t; Err(_) => return "" }
+  let text = match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(t) => t; Err(_) => return "" }
   match station_cloud::parse_cloud_state(text) {
     Ok(st) => {
       if st.workspace == ws { return st.name }

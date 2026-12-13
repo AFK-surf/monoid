@@ -353,9 +353,11 @@ test "comma look: sent image border follows the flying image on every mid-flight
       let tips = sf::TipLayer::new(fn() { Some(popup) })
       let fly = SentFly::{
         flight: sent_flight(0.0),
+        delay: 0.0,
         lead: sfbase::file_key(att),
         led: fn(_) { },
         dy_told: fn(_) { },
+        stack: Option::None,
       }
       col.show(at_once=true, fn() { show.get() }, fn(slot) {
         message_files_node(
@@ -381,7 +383,9 @@ test "comma look: sent image border follows the flying image on every mid-flight
     t.draw()
     let border_rects = fn() {
       collections::arr_filter(t.drawn_instances(), fn(a) {
-        a[5] == 0.0 && a[6] > 0.5 && a[15] > 0.5 && a[2] > 50.0 && a[3] > 50.0
+        // (the frame's 1 pt edge, scaled with the picture it rims while it flies small: a thumbnail-sized picture has
+        // a thumbnail-thin edge)
+        a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.5 && a[2] > 20.0 && a[3] > 20.0
       })
     }
     let mut saw_mid_flight = false
@@ -400,6 +404,11 @@ test "comma look: sent image border follows the flying image on every mid-flight
         sf::set_dark(Option::None)
         sf::set_comma_look(false)
         panic("sent image border misaligned mid-flight (dark=\{dark}): img=(\{img[0]},\{img[1]},\{img[2]},\{img[3]}) border=(\{brd[0]},\{brd[1]},\{brd[2]},\{brd[3]})")
+      }
+      if (brd[6] - img[2] / media_test_w).abs() > 0.02 {
+        sf::set_dark(Option::None)
+        sf::set_comma_look(false)
+        panic("sent image border not scaled with the image mid-flight (dark=\{dark}): edge=\{brd[6]} scale=\{img[2] / media_test_w}")
       }
       if (img[1] - 0.0).abs() > 20.0 && (img[2] - media_test_w).abs() > 10.0 {
         saw_mid_flight = true
@@ -424,6 +433,11 @@ test "comma look: sent image border follows the flying image on every mid-flight
       sf::set_dark(Option::None)
       sf::set_comma_look(false)
       panic("sent image border misaligned at rest (dark=\{dark}): img=(\{img[0]},\{img[1]},\{img[2]},\{img[3]}) border=(\{brd[0]},\{brd[1]},\{brd[2]},\{brd[3]})")
+    }
+    if (brd[6] - 1.0).abs() > 0.01 {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("sent image border not 1 pt at rest (dark=\{dark}): edge=\{brd[6]}")
     }
     if !(t.audit() == []) {
       sf::set_dark(Option::None)

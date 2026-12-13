@@ -28,6 +28,13 @@ pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
 }
 
 ///|
+/// Whether the experimental redesigned notifications & attention inbox (`inbox`) is enabled on this device.
+pub fn inbox_on(src : Source) -> Bool {
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  settings::feature_from(prefs, "inbox")
+}
+
+///|
 /// Experimental switches on this device (实验性功能: `board`, `cmdQuote`, `plugins`), told their signals as the
 /// kept choices change and as the app's tree is made, before any page of nodes; turning `board` off puts away any
 /// active board state and returns Home to the ordinary chat list.

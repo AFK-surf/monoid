@@ -498,7 +498,9 @@ fn ClientCore::fetch_station_workload(
                   let moved = present::cj_with(held, "asOf", base_codec::json_int64(as_of))
                   self.put_station_workload(station, from_ms, to_ms, step_ms, moved)
                   let moved_key = workload_mem_key_cc(from_ms, to_ms, step_ms)
-                  let _ = store::upsert_station_doc(self.db, station, memory_doc_kind(moved_key), base_codec::json_stringify(moved), confirmed=Some(self.rt.now()))
+                  let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+                    store::upsert_station_doc(self.db, station, memory_doc_kind(moved_key), base_codec::json_stringify(moved), confirmed=Some(self.rt.now()))
+                  })
                   self.workload_nearest_written(station, from_ms, to_ms, step_ms)
                   self.emit_usage_workload_deltas()
                 }
@@ -536,9 +538,12 @@ fn ClientCore::fetch_station_workload(
                   if !same {
                     self.put_station_workload(station, from_ms, to_ms, step_ms, doc)
                     let wl_key = workload_mem_key_cc(from_ms, to_ms, step_ms)
-                    let _ = store::upsert_station_doc(self.db, station, memory_doc_kind(wl_key), canon, confirmed=Some(self.rt.now()))
+                    let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+                      let _ = store::upsert_station_doc(self.db, station, memory_doc_kind(wl_key), canon, confirmed=Some(self.rt.now()))
+                      let _ = store::prune_station_memory_kind(self.db, station, "workload", WORKLOADS_KEPT)
+                      sql::SqlResult::Ok(())
+                    })
                     self.workload_nearest_written(station, from_ms, to_ms, step_ms)
-                    let _ = store::prune_station_memory_kind(self.db, station, "workload", WORKLOADS_KEPT)
                     // (its windows past what is kept gone: what was found nearest of its read again)
                     self.workload_nearest_written(station, 0L, 0L, 0)
                     self.emit_usage_workload_deltas()

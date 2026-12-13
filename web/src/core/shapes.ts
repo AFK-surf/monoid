@@ -305,7 +305,7 @@ export interface Job {
 }
 
 /** An action keys do (keymap.ts ACTIONS). */
-export type KeyActionName = "chat.switch" | "chat.new" | "chat.prev" | "chat.next" | "sidebar.toggle" | "nav.back" | "nav.forward" | "settings" | "shortcuts" | "zoom.in" | "zoom.out" | "zoom.reset" | "composer.focus" | "composer.file" | "chat.stop" | "chat.history" | "chat.jobs" | "chat.screen" | "chat.latest" | "chat.find" | "chat.outline" | "chat.said.prev" | "chat.said.next" | "composer.recall.older" | "composer.recall.newer" | "chat.archive" | "panel.close" | "panel.tab.close" | "panel.tab.reopen" | "panel.tab.prev" | "panel.tab.next" | "files.preview";
+export type KeyActionName = "chat.switch" | "chat.new" | "chat.prev" | "chat.next" | "attention.open" | "sidebar.toggle" | "nav.back" | "nav.forward" | "settings" | "shortcuts" | "zoom.in" | "zoom.out" | "zoom.reset" | "composer.focus" | "composer.file" | "chat.stop" | "chat.history" | "chat.jobs" | "chat.screen" | "chat.latest" | "chat.find" | "chat.outline" | "chat.said.prev" | "chat.said.next" | "composer.recall.older" | "composer.recall.newer" | "chat.archive" | "attention.read" | "panel.close" | "panel.tab.close" | "panel.tab.reopen" | "panel.tab.prev" | "panel.tab.next" | "files.preview";
 
 /** Where an action works: anywhere in the app, in a chat, or in a folder of the files. */
 export type KeyGroupName = "global" | "chat" | "files";
@@ -3056,6 +3056,8 @@ export interface MessageCard {
 	/** options | text | login */
 	type: string;
 	options?: DecisionOption[];
+	/** For an options card: true when the viewer may pick more than one option. Absent for single-select. */
+	multiple?: boolean;
 	/** A text card: the hint its field shows while nothing is written in it, as the agent said it. */
 	placeholder?: string;
 	/**
@@ -3102,6 +3104,8 @@ export interface MessageDecision {
 	dismissed?: boolean;
 	/** The option they picked (their message quoted it with an option's label), its label. */
 	chosen?: string;
+	/** For a multi-select options card: the chosen option labels in card order. Absent for single-select. */
+	chosenOptions?: string[];
 	/** Resolved, in words: 林晓 选了「先不改」, 林晓 回复了, 已换成新的问题. */
 	text?: string;
 }

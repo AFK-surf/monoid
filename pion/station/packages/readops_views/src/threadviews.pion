@@ -657,6 +657,7 @@ fn shares_of(
       _ => []
     }
     let live : Array[base_codec::Json] = []
+    let mut shown_idle : Option[Double] = None
     for j in 0..<to.length() {
       let t = to[j]
       let ws = match readops_core::jget(Some(t), "workspace") {
@@ -667,7 +668,14 @@ fn shares_of(
         Some(js_json::JValue::Num(u)) => u
         _ => readops_core::num(readops_core::field(r, "at"))
       }
-      if now - used < 6.0 * 3600000.0 {
+      let idle_ms = match readops_core::jget(Some(t), "idleMs") {
+        Some(js_json::JValue::Num(v)) if v >= 0.0 && js_json::is_safe_integer(v) => v
+        _ => 6.0 * 3600000.0
+      }
+      if idle_ms == 0.0 || now - used < idle_ms {
+        if shown_idle.is_none() {
+          shown_idle = Some(idle_ms)
+        }
         let name = match readops_core::jget(Some(t), "name") {
           None => js_json::sanitize_str(ws)
           Some(js_json::JValue::Null) => js_json::sanitize_str(ws)
@@ -690,6 +698,7 @@ fn shares_of(
           ("write", base_codec::json_bool(readops_chats::mb_json_eq(readops_core::field(r, "write"), base_codec::json_num(1.0)))),
           ("by", readops_core::field(r, "by")),
           ("at", readops_core::field(r, "at")),
+          ("idleMs", base_codec::json_num(shown_idle.unwrap_or(6.0 * 3600000.0))),
           // (the one chat it gives, kept with it: share_of_thread shows it on that chat's page alone)
           ("thread", readops_core::field(r, "thread")),
         ]),
@@ -712,7 +721,7 @@ fn share_of_thread(share : Option[base_codec::Json], t : ThreadSummary) -> base_
   match get("thread") {
     base_codec::Json::Num(n, _) =>
     if n == t.thread.id_num {
-      base_codec::json_obj([("to", get("to")), ("write", get("write")), ("by", get("by")), ("at", get("at"))])
+      base_codec::json_obj([("to", get("to")), ("write", get("write")), ("by", get("by")), ("at", get("at")), ("idleMs", get("idleMs"))])
     } else {
       base_codec::json_null()
     }

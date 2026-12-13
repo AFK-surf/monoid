@@ -611,12 +611,12 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual((await quota("ag-d")).windows, [prodWeek, ...q.windows.slice(1)]);
     assert.deepEqual(asked(prodAsked), [["/v1internal:retrieveUserQuotaSummary", { project: "aicode-consumers" }, "antigravity/cli/1.5.15"]]);
 
-    // An account the CLI refuses for its free tier's location: not turned on, said as what it means, nothing asked.
+    // An account the CLI refuses for its location: not turned on, reported concisely, nothing asked.
     const locationErr = "Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.";
     agyKnobs(`export FAKE_AGY_USAGE_ERROR='${locationErr}'\n`);
     reset(dailyAsked, prodAsked);
     const refused = await quota("ag");
-    assert.deepEqual([refused.state, refused.detail], ["unavailable", zh["station.quota.agyLocation"]]);
+    assert.deepEqual([refused.state, refused.detail], ["unavailable", zh["station.quota.agyLocationUnavailable"]]);
     assert.deepEqual(dailyAsked, []);
     // Turned on, a paid tier: its plan and its pools from Google's summary and models (no week anywhere: production's
     // asked, then left out).
@@ -654,10 +654,10 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     agyKnobs("export FAKE_AGY_USAGE_ERROR='Eligibility check failed: Your current account is not eligible for Antigravity. Your administrator has turned it off.'\n");
     assert.ok((await quota("ag-d")).detail.includes("Your administrator has turned it off"));
     assert.ok((await quota("ag")).detail.includes("Your administrator has turned it off"));
-    // Google's API not answering: the CLI's refusal said as what it means.
+    // Google's API not answering: fall back to the concise location refusal.
     agyKnobs(`export FAKE_AGY_USAGE_ERROR='${locationErr}'\n`);
     googleDown = true;
-    assert.equal((await quota("ag-d")).detail, zh["station.quota.agyLocation"]);
+    assert.equal((await quota("ag-d")).detail, zh["station.quota.agyLocationUnavailable"]);
     googleDown = false;
     // A sign-in run out (the CLI asking for an interactive sign-in) is one to sign in again, read without waiting it out.
     agyKnobs("export FAKE_AGY_SIGNED_OUT=1\n");

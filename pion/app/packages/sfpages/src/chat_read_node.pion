@@ -400,8 +400,8 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     }
     if !(collections::ordered_map_get_mapkey(chat_reads, k) is Some(now) && physical_equal(now, a)) {
       chat_reads.set(k, a)
-      a.told_focus = ""
     }
+    a.told_focus = ""
     if place.sight_now() is Some(s) {
       seen(s)
     }

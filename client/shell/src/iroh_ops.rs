@@ -681,17 +681,7 @@ impl Inner {
             _ => return,
         };
         handles.insert(id, gone);
-        Self::release_streams(&mut handles, id);
-    }
-
-    /// Lets go of the streams of connection `id`, each reset for whoever still reads or writes it.
-    fn release_streams(handles: &mut HashMap<u64, Handle>, id: u64) {
-        let streams: Vec<u64> = handles.iter().filter_map(|(k, h)| matches!(h, Handle::IStream(halves) if halves.conn == id).then_some(*k)).collect();
-        for k in streams {
-            if let Some(Handle::IStream(halves)) = handles.remove(&k) {
-                halves.reset.send_replace(Some(0));
-            }
-        }
+        handles.release_streams(id);
     }
 
     async fn bind(self: &Arc<Self>, a: &Value, key: Vec<u8>) -> Done {
@@ -1038,12 +1028,12 @@ impl Inner {
                         None => return Err(format!("no handle {id}")),
                         Some(Handle::Conn(_)) => {
                             let Some(Handle::Conn(conn)) = handles.remove(&id) else { unreachable!() };
-                            Self::release_streams(&mut handles, id);
+                            handles.release_streams(id);
                             conn
                         }
                         Some(Handle::Gone { .. }) => {
                             handles.remove(&id);
-                            Self::release_streams(&mut handles, id);
+                            handles.release_streams(id);
                             return Ok(Answer::json(json!({})));
                         }
                         Some(_) => return Err("not a connection".into()),

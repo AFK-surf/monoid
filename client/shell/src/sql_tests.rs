@@ -617,3 +617,83 @@ fn sql_binary_counts_once_under_the_same_fingerprint() {
         first = Some(counters);
     }
 }
+
+#[test]
+fn sql_exec_drains_incremental_vacuum_pages() {
+    let f = fixture();
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;" })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA auto_vacuum" }))["value"], json!([[2]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA journal_mode" }))["value"], json!([["wal"]]));
+
+    // Populate and delete enough rows to produce 500..=512 freelist pages (default 4 KB page size).
+    assert_eq!(
+        f.ask(
+            "sql.exec",
+            json!({
+                "sql": "CREATE TABLE bloat (id INTEGER PRIMARY KEY, pad BLOB); \
+                        INSERT INTO bloat (pad) \
+                        WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 504) \
+                        SELECT zeroblob(3500) FROM r; \
+                        DELETE FROM bloat;"
+            })
+        ),
+        json!({ "value": null })
+    );
+    let before = f.ask("sql.all", json!({ "sql": "PRAGMA freelist_count" }))["value"][0][0].as_i64().unwrap();
+    assert!((500..=512).contains(&before), "expected 500..=512 freelist pages, got {before}");
+
+    // Single `sql.exec` must drain all 256 pages, not stop after 1 page.
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "PRAGMA incremental_vacuum(256)" })), json!({ "value": null }));
+    let after_one = f.ask("sql.all", json!({ "sql": "PRAGMA freelist_count" }))["value"][0][0].as_i64().unwrap();
+    assert_eq!(after_one, before - 256, "before={before}, after_one={after_one}");
+
+    // Inside a budgeted `sql.begin` / `sql.end(commit=true)` step, one more call drains all remaining pages.
+    assert_eq!(f.ask("sql.begin", json!({ "budget": { "steps": 1_000_000 } })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "PRAGMA incremental_vacuum(256)" })), json!({ "value": null }));
+    let end = f.ask("sql.end", json!({ "commit": true }));
+    assert!(end["value"]["steps"].is_u64(), "{end}");
+    let after_two = f.ask("sql.all", json!({ "sql": "PRAGMA freelist_count" }))["value"][0][0].as_i64().unwrap();
+    assert_eq!(after_two, 0, "before={before}, after_one={after_one}, after_two={after_two}");
+}
+
+#[test]
+fn sql_exec_batch_comments_nul_and_budget_preemption() {
+    let f = fixture();
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;" })), json!({ "value": null }));
+
+    // Multi-statement batch combining DDL, DML and multi-row PRAGMA incremental_vacuum runs to completion.
+    assert_eq!(
+        f.ask(
+            "sql.exec",
+            json!({
+                "sql": "CREATE TABLE batch_t (id INTEGER PRIMARY KEY, pad BLOB); \
+                        INSERT INTO batch_t (pad) VALUES (zeroblob(3500)), (zeroblob(3500)), (zeroblob(3500)), (zeroblob(3500)); \
+                        DELETE FROM batch_t; \
+                        PRAGMA incremental_vacuum(16); \
+                        INSERT INTO batch_t (pad) VALUES (X'0102');"
+            })
+        ),
+        json!({ "value": null })
+    );
+    assert_eq!(f.ask("sql.all", json!({ "sql": "SELECT count(*) FROM batch_t" }))["value"], json!([[1]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA freelist_count" }))["value"], json!([[0]]));
+
+    // Empty string, whitespace, and comment-only inputs succeed cleanly.
+    for noop in ["", "   \n\t  ", "-- noop", "/* block */ -- noop\n"] {
+        assert_eq!(f.ask("sql.exec", json!({ "sql": noop })), json!({ "value": null }), "noop={noop:?}");
+    }
+
+    // Interior NUL byte returns a structured error rather than panicking.
+    let nul = f.ask("sql.exec", json!({ "sql": "SELECT 1\0; SELECT 2" }));
+    assert!(nul["error"].is_string(), "{nul}");
+
+    // Budgeted `sql.begin` running a multi-row `sql.exec` triggers preemption and rolls back cleanly.
+    assert_eq!(f.ask("sql.begin", json!({ "budget": { "steps": 5_000 } })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t (k) VALUES ('in-exec-step')" }))["value"], 1);
+    let out = f.ask("sql.exec", json!({ "sql": "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT x FROM r" }));
+    assert_eq!(out["preempted"]["by"], "steps", "{out}");
+    let end = f.ask("sql.end", json!({ "commit": true }));
+    assert_eq!(end["value"]["preempted"]["by"], "steps", "{end}");
+    assert_eq!(f.count(), 0);
+    assert_eq!(f.ask("sql.inTransaction", json!({}))["value"], false);
+}

@@ -1040,25 +1040,40 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             (dmax(sheet_float_inset, ui::system_bars().bottom) - (ui::system_bars().bottom - bars_under())) * ft
           }
         }
-        let sheet_float_drawn = fn(v : view::View, h : Double, is_ground : Bool) -> view::GroundShape {
+        let sheet_float_drawn = fn(v : view::View, h : Double, is_ground : Bool, bleed_edge : Bool) -> view::GroundShape {
           signals::untracked(fn() {
             let own = dmax(0.0, h - reach.get())
             let float_t = sheet_float_t(v)
             let fb = foot_back(layer.drawn_at(), own)
+            let edge_w = if bleed_edge && !bare && !vanished() && (top().x.solid_sheet || v.glass_solid()) {
+              glass::liquid_overlay_solid_edge().0
+            } else {
+              0.0
+            }
             if float_t <= 0.001 {
               if is_ground {
                 let cover = recede.shown(layer)
                 let dh = -(reach.get() - sheet_under * (1.0 - cover)) - fb * (1.0 - cover)
-                return view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: dh, corners: Option::None }
+                let bleed = edge_w
+                let corners = if bleed > 0.0 {
+                  let r = look_corner(dialog_r) + bleed
+                  Some((r, r, r, r))
+                } else {
+                  Option::None
+                }
+                return view::GroundShape::{ dx: -bleed, dy: 0.0, dw: 2.0 * bleed, dh: dh, corners: corners }
               } else {
                 return view::ground_as_laid
               }
             }
             let inset = sheet_float_inset * float_t
+            let bleed = edge_w * (1.0 - float_t)
+            let dx = inset - bleed
             let foot_clear = sheet_foot_clear(float_t)
             // Keep bottom corners at rigid `dialog_r` (38pt) while floating so they slide smoothly into view from
             // `sheet_under = dialog_r` below the viewport instead of passing through intermediate [22, 34] radii
             // that violate corner concentricity against 36pt footer controls during interactive drag.
+            let top_r = look_corner(dialog_r) + bleed
             let bottom_r = dialog_r
             let dh = if is_ground {
               -(reach.get() - sheet_under * (1.0 - float_t) + foot_clear) - fb
@@ -1066,11 +1081,11 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
               -(reach.get() * float_t + foot_clear) - fb * float_t
             }
             view::GroundShape::{
-              dx: inset,
+              dx: dx,
               dy: 0.0,
-              dw: -2.0 * inset,
+              dw: -2.0 * dx,
               dh: dh,
-              corners: if bare { Some((0.0, 0.0, 0.0, 0.0)) } else { Some((dialog_r, dialog_r, bottom_r, bottom_r)) },
+              corners: if bare { Some((0.0, 0.0, 0.0, 0.0)) } else { Some((top_r, top_r, bottom_r, bottom_r)) },
             }
           })
         }
@@ -1079,18 +1094,27 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             g
             .over(.Is(true), loc="src/controls/sheet_node.pion@ui")
             .radius(.Is(look_corner(dialog_r)), loc="src/controls/sheet_node.pion@ui")
-            .shown_by(sheet, fn(h) { sheet_float_drawn(g, h, true) })
+            .shown_by(sheet, fn(h) { sheet_float_drawn(g, h, true, true) })
             |> ignore
             make(g)
           }, loc="src/controls/sheet_node.pion@ui")
           |> ignore
         }
+        let sheet_solid_ground = fn() -> Int64 {
+          let t = theme()
+          over(over(t.p.bg, alpha(0x000000FFL, 0.28 * live_dim())), alpha(t.p.card, 0.8))
+        }
         if !bare {
+          sheet.lends(sheet_solid_ground_lent, fn() {
+            if top().x.solid_sheet && sheet_float_t(sheet) <= 0.001 {
+              Some(sheet_solid_ground())
+            } else {
+              Option::None
+            }
+          })
+          |> ignore
           ground(fn(g) {
-            glass::liquid_sheet_surface_decorate(g, active=fn() { !vanished() }, solid_panel=fn() { top().x.solid_panel }, solid=fn() {
-              let t = theme()
-              over(over(t.p.bg, alpha(0x000000FFL, 0.28 * live_dim())), alpha(t.p.card, 0.8))
-            }, shadow=glass_overlay_shadow)
+            glass::liquid_sheet_surface_decorate(g, active=fn() { !vanished() }, solid_panel=fn() { top().x.solid_sheet }, solid=sheet_solid_ground, shadow=glass_overlay_shadow)
             |> ignore
           })
         }
@@ -1240,7 +1264,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             (0.0, 0.0, 0.0, reach.get() + foot_clear)
           }), loc="src/controls/sheet_node.pion@ui")
           .radius(.Is(if bare { 0.0 } else { dialog_r }), loc="src/controls/sheet_node.pion@ui")
-          .shown_by(sheet, fn(h) { sheet_float_drawn(cut, h, false) })
+          .shown_by(sheet, fn(h) { sheet_float_drawn(cut, h, false, false) })
           .clips(.Is(true), loc="src/controls/sheet_node.pion@ui")
           |> ignore
           // (what it holds, as tall as the sheet less its foot's room past the window: what is read out as the sheet, a
@@ -1736,7 +1760,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           v
           .over(.Is(true), loc="src/controls/sheet_node.pion@ui")
           .radius(.Is(if bare { 0.0 } else { dialog_r }), loc="src/controls/sheet_node.pion@ui")
-          .shown_by(sheet, fn(h) { sheet_float_drawn(v, h, true) })
+          .shown_by(sheet, fn(h) { sheet_float_drawn(v, h, true, false) })
           // (none of it drawn while it dims nothing)
           .alpha(.By(fn() { if recede.shown(layer) > 0.0 { 1.0 } else { 0.0 } }), loc="src/controls/sheet_node.pion@ui")
           .ground(.By(fn() { ui::alpha(sheet_scrim, recede.shown(layer)) }), loc="src/controls/sheet_node.pion@ui")
@@ -2158,4 +2182,14 @@ fn sheet_bar_row_style(v : view::View, stepped : Bool, has_custom_end : Bool) ->
   let mt_room = room(over)
   let clear_side = sheet_step_key_at + sheet_step_back_side + ui::Space::S2.px()
   ui::style(row=true, w=.Full, align=align, gap=if stepped || has_custom_end { .S2 } else { .S0 }, pl=room(if stepped { sheet_step_key_at } else { clear_side }), pr=room(if has_custom_end { sheet_step_key_at } else { clear_side }), pb=.S3, mt=mt_room)
+}
+
+///|
+/// The reactive opaque ground color of the enclosing `solid_panel` sheet for `v`, or `None` when outside a sheet or
+/// inside a translucent liquid-glass sheet.
+pub fn sheet_solid_ground_of(v : view::View) -> () -> Option[Int64] {
+  match v.lent(sheet_solid_ground_lent) {
+    Some(f) => f
+    Option::None => fn() { Option::None }
+  }
 }

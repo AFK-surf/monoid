@@ -330,20 +330,16 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
       list.push(u)
     }
   }
+  let listed : Map[String, Bool] = Map::new()
+  for i in 0..<list.length() {
+    listed.set(list[i].id, true)
+  }
   // the one coming no longer to be (turned off, past the bound now): its part stops, what came of it kept
   match f.going {
-    Some(g) => {
-      let mut still = false
-      for i in 0..<list.length() {
-        if list[i].id == g.id {
-          still = true
-        }
-      }
-      if !still {
-        match f.stop {
-          Some(s) => s(true)
-          None => ()
-        }
+    Some(g) => if !listed.contains(g.id) {
+      match f.stop {
+        Some(s) => s(true)
+        None => ()
       }
     }
     None => ()
@@ -355,6 +351,7 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
       let b = list[i]
       if a.id != b.id || a.have != b.have || a.wanted != b.wanted {
         moved = true
+        break
       }
     }
   }
@@ -363,23 +360,15 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
     f.list.push(list[i])
   }
   // (how fast each came, and what was told of it, kept only while it is listed)
-  let listed = fn(id : String) -> Bool {
-    for i in 0..<list.length() {
-      if list[i].id == id {
-        return true
-      }
-    }
-    false
-  }
   let flow_ids = f.flows.keys()
   for i in 0..<flow_ids.length() {
-    if !listed(flow_ids[i]) {
+    if !listed.contains(flow_ids[i]) {
       f.flows.remove(flow_ids[i])
     }
   }
   let told_ids = f.told.keys()
   for i in 0..<told_ids.length() {
-    if !listed(told_ids[i]) {
+    if !listed.contains(told_ids[i]) {
       f.told.remove(told_ids[i])
     }
   }
@@ -720,6 +709,7 @@ pub fn ClientCore::fill_bring_now(self : ClientCore, id : String) -> Unit {
   for i in 0..<f.list.length() {
     if f.list[i].id == id {
       found = Some(f.list[i])
+      break
     }
   }
   match found {

@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "connects_proto"
 import "crypto"
@@ -51,8 +52,8 @@ fn group_live_again_ms(w : World) -> Int64 {
 }
 
 fn read_station_lang(data : String) -> String {
-  match read_file_bytes(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(j) => {
         let l1 = j_str(j, "language").trim()
         if l1 != "" { return l1 }

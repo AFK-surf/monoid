@@ -221,6 +221,8 @@ test "parity(mesh-announcements): a newer announcement pulled while another writ
   // Mirrors station/test/mesh-announcements.test.ts "a newer announcement pulled while another writer holds the store
   // is not taken as done, and is kept once the lock is gone": the directory's own pump, plane and replies, a peer's
   // signed announcement pulled, the store's write lock held by another connection as the record is handed over.
+  // Transient SQLITE_BUSY retries silently at 100 ms -> 200 ms; sustained lock contention (>= 3 consecutive retries)
+  // emits a sanitized warning without raw SQLITE_BUSY/"database is locked" text and backs off 1000 ms -> 2000 ms.
   let st = md_station(68, "pulled")
   let st2 = md_station(69, "pulled-p2")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
@@ -229,7 +231,9 @@ test "parity(mesh-announcements): a newer announcement pulled while another writ
   let plane = PlaneInbox::new()
   let dir = md_dir(st.seed, target, plane)
   let theirs = match sign_announcement(sid, other, 1L, md_descriptor(st2.seed, sid, 2234L), st2.seed) { Ok(r) => r; Err(e) => panic(e) }
+  let theirs2 = match sign_announcement(sid, other, 2L, md_descriptor(st2.seed, sid, 2235L), st2.seed) { Ok(r) => r; Err(e) => panic(e) }
   let versions = base_codec::json_obj([(other, base_codec::json_int64(1L))])
+  let versions2 = base_codec::json_obj([(other, base_codec::json_int64(2L))])
   dir.last_rosters = md_rosters([dir.id, other])
   debug_assert(dir.apply_rosters().is_ok(), "rosters applied")
   dir.on_mesh = true
@@ -243,51 +247,116 @@ test "parity(mesh-announcements): a newer announcement pulled while another writ
     if sql == "BEGIN IMMEDIATE" { at_begin.push(locked_busy(target)) }
   }))
 
-  // 1) The first pull: the lock taken as the peer hands the record over. The batch fails at once on SQLite's own
-  //    error, said as this station's own failure, tried again only at 1 s; nothing of it kept as taken.
-  dir.pump(100L)
-  debug_assert(dir.jobs[key].running, "the exchange started")
   let word0 = dir.word(sid)
+
+  // Branch A: 1st transient busy at t=100 -> silent (0 stderr), 100 ms short backoff (due=200), timeout restored.
+  dir.pump(100L)
+  debug_assert(dir.jobs[key].running, "1st exchange started")
   let mut locked = 0
   pulled_round(dir, plane, other, versions, [theirs], 100L, before_records=Some(fn() {
     debug_assert(blocker.exec("BEGIN IMMEDIATE").is_ok(), "another writer holds the store")
     locked += 1
   }))
   debug_assert(locked == 1, "the records were asked for once")
-  debug_assert(locked_ints(at_begin) == "0", "the pulled write began with busy_timeout 0: " + locked_ints(at_begin))
-  let j = dir.jobs[key]
-  debug_assert(!j.running && j.done.is_none(), "not taken as done")
-  debug_assert(j.wait == 1000L && j.due == 1100L, "tried again at 1 s: wait " + j.wait.to_string() + " due " + j.due.to_string())
-  debug_assert(dir.said.length() == said0 + 1 && dir.said[said0].contains("mesh directory update failed") && dir.said[said0].contains("database is locked"), "said: " + dir.said.join(" | "))
-  debug_assert(locked_cached(dir.cache, sid, other) == 0L && dir.word(sid) == word0, "no cache entry and the directory's word unchanged")
+  debug_assert(locked_ints(at_begin) == "0", "1st pulled write began with busy_timeout 0: " + locked_ints(at_begin))
+  let j1 = dir.jobs[key]
+  debug_assert(!j1.running && j1.done.is_none() && j1.busy_streak == 1, "not taken as done after 1st busy")
+  debug_assert(j1.wait == 100L && j1.due == 200L, "1st transient busy retries at 100 ms: wait " + j1.wait.to_string() + " due " + j1.due.to_string())
+  debug_assert(dir.said.length() == said0, "1st transient busy emits no warning: " + dir.said.join(" | "))
+  debug_assert(locked_cached(dir.cache, sid, other) == 0L && dir.word(sid) == word0, "cache and word untouched")
   debug_assert(locked_stored(blocker, sid, other) == 0L, "nothing stored")
   debug_assert(locked_busy(target) == 4321L && target.autocommit(), "timeout restored, no transaction left")
   debug_assert(dir.active == 0, "no exchange counted as under way")
-  debug_assert(blocker.exec("ROLLBACK").is_ok(), "the other writer lets go")
 
-  // 2) Nothing is asked before the pause is over.
-  dir.pump(1099L)
-  debug_assert(!dir.jobs[key].running && pulled_ask(plane).is_none(), "no ask before 1 s")
+  // Nothing is asked before 200 ms.
+  dir.pump(199L)
+  debug_assert(!dir.jobs[key].running && pulled_ask(plane).is_none(), "no ask before 100 ms backoff")
 
-  // 3) At 1 s the same pull again is kept: store and cache at the peer's revision.
+  // Branch A: 2nd consecutive transient busy at t=200 (blocker still holds lock) -> silent (0 stderr), 200 ms backoff (due=400).
   at_begin.clear()
-  dir.pump(1100L)
-  debug_assert(dir.jobs[key].running, "the exchange started again at 1 s")
-  pulled_round(dir, plane, other, versions, [theirs], 1100L)
+  dir.pump(200L)
+  debug_assert(dir.jobs[key].running, "2nd exchange started at 200 ms")
+  pulled_round(dir, plane, other, versions, [theirs], 200L)
+  debug_assert(locked_ints(at_begin) == "0", "2nd pulled write began with busy_timeout 0: " + locked_ints(at_begin))
+  let j2 = dir.jobs[key]
+  debug_assert(!j2.running && j2.done.is_none() && j2.busy_streak == 2, "busy_streak=2 after 2nd busy")
+  debug_assert(j2.wait == 200L && j2.due == 400L, "2nd transient busy retries at 200 ms: wait " + j2.wait.to_string() + " due " + j2.due.to_string())
+  debug_assert(dir.said.length() == said0, "2nd transient busy still emits no warning: " + dir.said.join(" | "))
+  debug_assert(locked_cached(dir.cache, sid, other) == 0L && locked_stored(blocker, sid, other) == 0L, "still untouched")
+  debug_assert(locked_busy(target) == 4321L && target.autocommit(), "timeout restored after 2nd busy")
+
+  // Nothing is asked before 400 ms.
+  dir.pump(399L)
+  debug_assert(!dir.jobs[key].running && pulled_ask(plane).is_none(), "no ask before 200 ms backoff")
+
+  // Branch B: 3rd consecutive busy at t=400 reaches threshold (>= 3) -> sanitized warning, 1000 ms backoff (due=1400).
+  at_begin.clear()
+  dir.pump(400L)
+  debug_assert(dir.jobs[key].running, "3rd exchange started at 400 ms")
+  pulled_round(dir, plane, other, versions, [theirs], 400L)
+  debug_assert(locked_ints(at_begin) == "0", "3rd pulled write began with busy_timeout 0: " + locked_ints(at_begin))
+  let j3 = dir.jobs[key]
+  debug_assert(!j3.running && j3.done.is_none() && j3.busy_streak == 3, "busy_streak=3 after 3rd busy")
+  debug_assert(j3.wait == 1000L && j3.due == 1400L, "3rd busy backs off to 1000 ms: wait " + j3.wait.to_string() + " due " + j3.due.to_string())
+  debug_assert(dir.said.length() == said0 + 1, "3rd busy emits exactly 1 warning: " + dir.said.join(" | "))
+  let warn3 = dir.said[said0]
+  let warn3_l = station_common::ascii_lower(warn3)
+  debug_assert(warn3.contains("mesh directory update failed") && warn3.contains("store write lock busy") && warn3.contains("3 retries"), "sanitized warning: " + warn3)
+  debug_assert(!warn3_l.contains("database is locked") && !warn3_l.contains("sqlite_busy"), "warning must not leak raw SQLite busy string: " + warn3)
+
+  // Nothing is asked before 1400 ms.
+  dir.pump(1399L)
+  debug_assert(!dir.jobs[key].running && pulled_ask(plane).is_none(), "no ask before 1000 ms backoff")
+
+  // Branch B: 4th consecutive busy at t=1400 -> exponential backoff doubles to 2000 ms (due=3400).
+  at_begin.clear()
+  dir.pump(1400L)
+  debug_assert(dir.jobs[key].running, "4th exchange started at 1400 ms")
+  pulled_round(dir, plane, other, versions, [theirs], 1400L)
+  let j4 = dir.jobs[key]
+  debug_assert(!j4.running && j4.done.is_none() && j4.busy_streak == 4, "busy_streak=4 after 4th busy")
+  debug_assert(j4.wait == 2000L && j4.due == 3400L, "4th busy doubles backoff to 2000 ms: wait " + j4.wait.to_string() + " due " + j4.due.to_string())
+  debug_assert(dir.said.length() == said0 + 2 && dir.said[said0 + 1].contains("store write lock busy (4 retries)"), "4th warning: " + dir.said.join(" | "))
+
+  // Release the other writer's lock; nothing asked before 3400 ms.
+  debug_assert(blocker.exec("ROLLBACK").is_ok(), "the other writer lets go")
+  dir.pump(3399L)
+  debug_assert(!dir.jobs[key].running && pulled_ask(plane).is_none(), "no ask before 2000 ms backoff")
+
+  // At t=3400 the same pull succeeds: stored, cached, busy_streak reset to 0, no new warning.
+  at_begin.clear()
+  dir.pump(3400L)
+  debug_assert(dir.jobs[key].running, "exchange started again at 3400 ms")
+  pulled_round(dir, plane, other, versions, [theirs], 3400L)
   debug_assert(locked_ints(at_begin) == "0", "the retried write began with busy_timeout 0: " + locked_ints(at_begin))
   debug_assert(locked_stored(blocker, sid, other) == 1L && locked_cached(dir.cache, sid, other) == 1L, "kept in store and cache")
   debug_assert(locked_busy(target) == 4321L, "timeout restored after the retry")
-  debug_assert(dir.said.length() == said0 + 1, "no failure since: " + dir.said.join(" | "))
+  debug_assert(dir.jobs[key].busy_streak == 0 && dir.jobs[key].wait == 0L, "busy_streak and wait reset on success")
+  debug_assert(dir.said.length() == said0 + 2, "no failure since: " + dir.said.join(" | "))
 
-  // 4) It closes: what this station keeps changed, so one more round finds nothing wanted and nothing to give, and
-  //    then the job is level and nothing more is asked.
-  dir.pump(1200L)
-  pulled_round(dir, plane, other, versions, [], 1200L)
+  // It closes: one more round finds nothing wanted and nothing to give, then the job is level.
+  dir.pump(3500L)
+  pulled_round(dir, plane, other, versions, [], 3500L)
   let done = dir.jobs[key]
-  debug_assert(!done.running && done.done == Some(dir.word(sid)), "level with the peer")
+  debug_assert(!done.running && done.done == Some(dir.word(sid)) && done.busy_streak == 0, "level with the peer")
   dir.pump(5000L)
   debug_assert(!dir.jobs[key].running && pulled_ask(plane).is_none(), "nothing asked once level")
-  debug_assert(dir.said.length() == said0 + 1 && dir.active == 0, "no failure and nothing under way")
+  debug_assert(dir.said.length() == said0 + 2 && dir.active == 0, "no failure and nothing under way")
+
+  // Post-recovery check: a subsequent single transient busy starts fresh silently at 100 ms.
+  dir.jobs[key].done = None
+  dir.pump(6000L)
+  pulled_round(dir, plane, other, versions2, [theirs2], 6000L, before_records=Some(fn() {
+    debug_assert(blocker.exec("BEGIN IMMEDIATE").is_ok(), "re-acquire transient lock")
+  }))
+  let j_post = dir.jobs[key]
+  debug_assert(!j_post.running && j_post.busy_streak == 1 && j_post.wait == 100L && j_post.due == 6100L, "post-recovery transient busy uses fresh 100 ms backoff")
+  debug_assert(dir.said.length() == said0 + 2, "post-recovery single transient busy stays silent")
+  debug_assert(blocker.exec("ROLLBACK").is_ok(), "release transient lock")
+  dir.pump(6100L)
+  pulled_round(dir, plane, other, versions2, [theirs2], 6100L)
+  debug_assert(locked_stored(blocker, sid, other) == 2L && locked_cached(dir.cache, sid, other) == 2L && dir.jobs[key].busy_streak == 0, "rev2 kept after silent 100 ms retry")
+  debug_assert(dir.said.length() == said0 + 2, "still no extra warning after rev2 recovery")
 
   target.set_query_observer(None)
   blocker.close()
@@ -297,4 +366,77 @@ test "parity(mesh-announcements): a newer announcement pulled while another writ
   st.dir.db.close()
   mep_cleanup_md_db("pulled-p2")
   mep_cleanup_md_db("pulled")
+}
+
+test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short backoff before peer warning and non-busy errors warn immediately" {
+  let st = md_station(70, "peer-busy")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let peer = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  let said0 = st.dir.said.length()
+
+  // 1) peer_failed busy streak: 1st (100 ms silent) -> 2nd (200 ms silent) -> 3rd (sanitized peer warning, 5000 ms) -> 4th (10000 ms).
+  let jp = DirJob::{
+    key: sid + ":" + peer, sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
+    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+  }
+
+  st.dir.active = 1
+  st.dir.exchange_failed(jp, "database is locked", true, 1000L)
+  debug_assert(!jp.running && jp.busy_streak == 1 && jp.wait == 100L && jp.due == 1100L, "peer 1st busy: 100 ms")
+  debug_assert(st.dir.said.length() == said0, "peer 1st busy stays silent")
+
+  jp.running = true
+  st.dir.active = 1
+  st.dir.exchange_failed(jp, "SQLITE_BUSY: database table is locked", true, 1100L)
+  debug_assert(!jp.running && jp.busy_streak == 2 && jp.wait == 200L && jp.due == 1300L, "peer 2nd busy: 200 ms")
+  debug_assert(st.dir.said.length() == said0, "peer 2nd busy stays silent")
+
+  jp.running = true
+  st.dir.active = 1
+  st.dir.exchange_failed(jp, "database is locked", true, 1300L)
+  debug_assert(!jp.running && jp.busy_streak == 3 && jp.wait == PEER_RETRY_MS && jp.due == 1300L + PEER_RETRY_MS, "peer 3rd busy: 5000 ms")
+  debug_assert(st.dir.said.length() == said0 + 1, "peer 3rd busy emits 1 warning")
+  let pwarn3 = st.dir.said[said0]
+  let pwarn3_l = station_common::ascii_lower(pwarn3)
+  debug_assert(pwarn3.contains("a station's mesh directory was not brought level") && pwarn3.contains("peer store write lock busy (3 retries)"), "peer 3rd warning text: " + pwarn3)
+  debug_assert(!pwarn3_l.contains("database is locked") && !pwarn3_l.contains("sqlite_busy"), "peer warning must not leak raw SQLite busy text: " + pwarn3)
+
+  jp.running = true
+  st.dir.active = 1
+  st.dir.exchange_failed(jp, "database is locked", true, 6300L)
+  debug_assert(!jp.running && jp.busy_streak == 4 && jp.wait == PEER_RETRY_MS * 2L && jp.due == 6300L + PEER_RETRY_MS * 2L, "peer 4th busy: 10000 ms")
+  debug_assert(st.dir.said.length() == said0 + 2 && st.dir.said[said0 + 1].contains("peer store write lock busy (4 retries)"), "peer 4th warning text")
+
+  // 2) Non-busy own error right after a transient busy warns immediately, resets busy_streak, and jumps to >= 1000 ms backoff.
+  let jo = DirJob::{
+    key: sid + ":own-err", sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
+    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+  }
+  st.dir.active = 1
+  st.dir.exchange_failed(jo, "database is locked", false, 2000L)
+  debug_assert(jo.busy_streak == 1 && jo.wait == 100L && st.dir.said.length() == said0 + 2, "initial own busy silent at 100 ms")
+
+  jo.running = true
+  st.dir.active = 1
+  st.dir.exchange_failed(jo, "disk I/O error", false, 2100L)
+  debug_assert(!jo.running && jo.busy_streak == 0 && jo.wait == 1000L && jo.due == 3100L, "non-busy own error resets busy_streak and uses 1000 ms backoff")
+  debug_assert(st.dir.said.length() == said0 + 3 && st.dir.said[said0 + 2] == "mesh directory update failed: disk I/O error", "non-busy own error warns immediately")
+
+  // 3) Non-busy peer error right after a transient peer busy warns immediately, resets busy_streak, and jumps to PEER_RETRY_MS.
+  let jp2 = DirJob::{
+    key: sid + ":peer-err", sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
+    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+  }
+  st.dir.active = 1
+  st.dir.exchange_failed(jp2, "database is locked", true, 3000L)
+  debug_assert(jp2.busy_streak == 1 && jp2.wait == 100L && st.dir.said.length() == said0 + 3, "initial peer busy silent at 100 ms")
+
+  jp2.running = true
+  st.dir.active = 1
+  st.dir.exchange_failed(jp2, "peer request timed out", true, 3100L)
+  debug_assert(!jp2.running && jp2.busy_streak == 0 && jp2.wait == PEER_RETRY_MS && jp2.due == 3100L + PEER_RETRY_MS, "non-busy peer error resets busy_streak and uses PEER_RETRY_MS")
+  debug_assert(st.dir.said.length() == said0 + 4 && st.dir.said[said0 + 3].contains("peer request timed out"), "non-busy peer error warns immediately")
+
+  st.dir.db.close()
+  mep_cleanup_md_db("peer-busy")
 }

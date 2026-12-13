@@ -4030,7 +4030,7 @@ test("opened chats order failures, needs, running, ended and archived, then newe
   } finally { sql.close(); }
 });
 
-test("workspace attention keeps hidden decisions and failures whatever the badge counts, and filters unread rows with the badge", async () => {
+test("workspace attention keeps hidden decisions, failures and unread rows whatever the badge counts", async () => {
   const { sql, row, call } = await listFixture("attention-badge", ["maple"], 0, 20);
   try {
     const make = (id, i, fields = {}) => {
@@ -4091,17 +4091,17 @@ test("workspace attention keeps hidden decisions and failures whatever the badge
       state = await read();
     };
     await prefs(497, { failsGone: { [workspace]: [old] }, badgeKinds: { done: false } });
-    assert.deepEqual(attention(state).map(i => i[1]), ["login", "new", "hidden", "person"]);
+    assert.deepEqual(attention(state).map(i => i[1]), ["login", "new", "hidden", "person", "agent"]);
     assert.equal(state.badge, 4);
     await update([first, failure("old", 0, 2, false), ...base]);
     state = await read();
-    assert.deepEqual(attention(state).map(i => i[1]), ["login", "old", "new", "hidden", "person"]);
+    assert.deepEqual(attention(state).map(i => i[1]), ["login", "old", "new", "hidden", "person", "agent"]);
     await update([first, make("old", 0, { mine: true }), ...base]);
     state = await read();
-    assert.deepEqual(attention(state).map(i => i[1]), ["login", "new", "hidden", "person"]);
-    // (the badge not counting what went wrong: the app icon's number alone; the failure still listed, marks.ts)
+    assert.deepEqual(attention(state).map(i => i[1]), ["login", "new", "hidden", "person", "agent"]);
+    // (the badge not counting what went wrong or unread: the app icon's number alone; the inbox still lists them, marks.ts)
     await prefs(498, { badgeKinds: { on: true, wait: true, failed: false, done: false, message: false, services: true } });
-    assert.deepEqual(attention(state).map(i => i[1]), ["login", "new", "hidden"]);
+    assert.deepEqual(attention(state).map(i => i[1]), ["login", "new", "hidden", "person", "agent"]);
     assert.equal(state.badge, 2);
 
     const blocked = { ...decision("blocked", 0, "options"), mine: true, unread: true };
@@ -5000,7 +5000,8 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
     const transcriptReads = Object.entries(firstOpen.count.by).filter(([sql]) => /\bFROM\s+transcript\b/i.test(sql));
     if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ label: "pre-bot cold open", bytes: firstOpen.count.bytes, transcriptReads }));
     assert.deepEqual(transcriptReads, [], `cold open must not read transcript rows: ${JSON.stringify(transcriptReads)}`);
-    assert.ok(firstOpen.count.bytes < 60_000, `cold open must not scan 64 KB transcript blobs, read ${firstOpen.count.bytes} B: ${JSON.stringify(firstOpen.count.by)}`);
+    // `sqlite_master` metadata baseline is ~62 KB; scanning 64 KB transcript blobs still exceeds 125 KB.
+    assert.ok(firstOpen.count.bytes < 70_000, `cold open must not scan 64 KB transcript blobs, read ${firstOpen.count.bytes} B: ${JSON.stringify(firstOpen.count.by)}`);
     const missingIdx = upgraded.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('said_station_at', 'said_at', 'slack_said_at')");
     assert.equal(missingIdx.length, 0, `large-table indexes must be deferred off cold open, got ${JSON.stringify(missingIdx)}`);
     const epBefore = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);

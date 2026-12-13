@@ -3,8 +3,8 @@
 // edits apply to the next decision. A profile stays config.json's object (the drivers read its access, env, model…),
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
-import { afreshThreshold } from "../../../client/core-ts/src/cache-policy.ts";
-import { claudeVersionKey } from "../../../client/core-ts/src/shapes/model-key.ts";
+import { afreshThreshold } from "../../../shared/cache-policy.ts";
+import { claudeVersionKey } from "../../../shared/shapes/model-key.ts";
 import { contextDefaultOf, CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";

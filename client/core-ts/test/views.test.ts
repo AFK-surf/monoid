@@ -570,7 +570,7 @@ test("a_hidden_chat_that_needs_the_viewer_remains_in_attention", async () => {
   assert.deepEqual(marks.value.workspaces.ws.items.map((item: J) => [item.kind, item.session]), [["wait", "hidden"]]);
 });
 
-test("待处理_lists_the_unread_the_badge_counts_last_of_all_with_how_far_to_read_them", async () => {
+test("待处理_lists_the_unread_last_of_all_with_how_far_to_read_them_whatever_the_badge_counts", async () => {
   const t = setup();
   const marks = ui();
   t.subscribe(1, { topic: "workspaceMarks" });
@@ -597,10 +597,10 @@ test("待处理_lists_the_unread_the_badge_counts_last_of_all_with_how_far_to_re
   const listed = () => marks.value.workspaces.ws.items.map((i: J) => [i.kind, i.session, i.seq]);
   assert.deepEqual(listed(), [["wait", "k1", 5], ["done", "person", 30], ["done", "agent", 30]]);
   assert.equal(marks.value.badge, listed().length, "every number on the badge can be found in it");
-  // a kind the badge does not count is not listed
+  // a kind the badge does not count is listed all the same: the badge is the app icon's number alone
   t.set(prefs(), { badgeKinds: { on: true, wait: true, failed: true, done: false, message: true, services: true } });
   await t.readAll([[marks, 1]]);
-  assert.deepEqual([listed(), marks.value.badge], [[["wait", "k1", 5], ["done", "person", 30]], 2]);
+  assert.deepEqual([listed(), marks.value.badge], [[["wait", "k1", 5], ["done", "person", 30], ["done", "agent", 30]], 2]);
 });
 
 test("a_chat_silenced_counts_only_what_asks_its_person_by_name", async () => {
@@ -1961,7 +1961,7 @@ test("a_database_from_before_the_rows_part_and_verdicts_is_brought_to_them_and_l
   assert.deepEqual(parts(), ["ws/a object", "ws/b object", "ws/c object"]);
   // (what the chat list reads, and an older core reads, as it was)
   assert.deepEqual(sql.all("SELECT address, part FROM station_part ORDER BY address"), partsBefore);
-  assert.ok(String(sql.all("SELECT sql FROM sqlite_master WHERE name = 'station_part_set'")[0]?.[0]).includes("(address, part, row, chat, formerly, software, connects, settings, origin)"));
+  assert.ok(String(sql.all("SELECT sql FROM sqlite_master WHERE name = 'station_part_set'")[0]?.[0]).includes("(address, part, row, chat, formerly, software, connects, settings, origin, alerts)"));
   assert.ok(String(sql.all("SELECT sql FROM sqlite_master WHERE name = 'station_part_profiles_set'")[0]?.[0]).includes("(address, profiles, profiled)"));
   assert.equal(again.made.overviewsRead, 3, "read only to be judged");
   assert.deepEqual(rowsOf(again.list), rowsOf(first.list));

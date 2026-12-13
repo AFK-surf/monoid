@@ -251,6 +251,7 @@ pub fn ClientCore::answer_chats_topic(
     }),
     out_unknown_runtimes=unknown,
     fails_gone_by_station=self.current_fails_gone_by_station(ws_scope, briefs),
+    paging=self.chats_paging_of(ws_scope, filter, topic),
   ) {
     sql::SqlResult::Ok(j) => {
       let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
@@ -1134,22 +1135,20 @@ pub fn ClientCore::resolve_made_pending_session(self : ClientCore, st : String, 
     match self.local_outbox.pending_of(sess) {
       Some(op) =>
       if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == canon_st {
-        match op.made {
-          Some(m) => return Some(m)
-          None => ()
-        }
+        match op.made { Some(m) => return Some(m); None => () }
       } else {
         return None
       }
       None => ()
     }
-    match self.local_outbox.chat_of_client_key(canon_st, sess) {
-      Some(m) => return Some(m)
-      None =>
-      match self.local_outbox.made_here_target(canon_st, sess) {
-        Some(m) => return Some(m)
-        None => return if canon_st != st { self.local_outbox.chat_of_client_key(st, sess) } else { None }
-      }
+    match self.local_outbox.chat_of_client_key(canon_st, sess) { Some(m) => return Some(m); None => () }
+    match self.local_outbox.made_here_target(canon_st, sess) { Some(m) => return Some(m); None => () }
+    if canon_st != st {
+      match self.local_outbox.chat_of_client_key(st, sess) { Some(m) => return Some(m); None => () }
+    }
+    match self.local_outbox.pending_made_from_db(canon_st, sess) { Some(m) => return Some(m); None => () }
+    if canon_st != st {
+      return self.local_outbox.pending_made_from_db(st, sess)
     }
   }
   None
@@ -1255,14 +1254,15 @@ fn ClientCore::chat_whole_row_shown(
   let from_record = raw.is_none()
   // (`raw`: a row its station said of it, `peekChatRow` of the read's row, unread as it says, `views.ts` `#chatRow`
   // whole: not where the viewer's marks read its thread to; else its record as held)
+  let places = self.xshare_place_roles()
   let made = match raw {
     Some(r) => {
       let said_unread = Some(if present::cj_bool(r, "unread") == Some(true) { 1 } else { 0 })
-      views::project_chat_row_of_record(self.db, final_st, sess, present::cj_string(r, "id").unwrap_or(sess), said_unread, r, briefs, marks, self.rt.now(), self.lang, true, archive_hint=Some(self.current_archive_hint()), fails_gone=self.current_fails_gone_for_station(final_st))
+      views::project_chat_row_of_record(self.db, final_st, sess, present::cj_string(r, "id").unwrap_or(sess), said_unread, r, briefs, marks, self.rt.now(), self.lang, true, archive_hint=Some(self.current_archive_hint()), fails_gone=self.current_fails_gone_for_station(final_st), places~)
     }
     None => views::project_chat_row_with_source(
       self.db, st, sess, briefs, marks, self.rt.now(), self.lang,
-      Some(fn(s : String) -> Bool { self.can_read_station(s) }), true, resolved~, archive_hint=Some(self.current_archive_hint()), fails_gone=Some(fn(s : String) -> Array[String] { self.current_fails_gone_for_station(s) }),
+      Some(fn(s : String) -> Bool { self.can_read_station(s) }), true, resolved~, archive_hint=Some(self.current_archive_hint()), fails_gone=Some(fn(s : String) -> Array[String] { self.current_fails_gone_for_station(s) }), places~,
     )
   }
   match made {

@@ -3,7 +3,7 @@ import "sql"
 // Check names together. Data-derived tables still check the stored trigger definitions
 // and their backfill markers when all objects are present.
 fn schema_objects_sql() -> String {
-  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('md_kept','md_kept_used','md_kept_of','entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','entry_person','chat_row','station_fit','profile_row','usage_rollup','usage_rollup_30','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','usage_rollup_30_put','usage_rollup_30_set','usage_rollup_30_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made')"
+  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('md_kept','md_kept_used','md_kept_of','entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','entry_edit','entry_person','said_drop','chat_row','station_fit','profile_row','usage_rollup','usage_rollup_30','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','usage_rollup_30_put','usage_rollup_30_set','usage_rollup_30_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made')"
 }
 
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
@@ -43,6 +43,14 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     Some(s) => sql_entry_person_current(s)
     None => false
   }
+  let entry_edit_ok = match station_triggers.get("entry_edit") {
+    Some(s) => sql_entry_edit_current(s)
+    None => false
+  }
+  let said_drop_ok = match station_triggers.get("said_drop") {
+    Some(s) => sql_said_drop_current(s)
+    None => false
+  }
   if missing(["said", "said_put", "said_drop"]) ||
   names.get("said_index").is_some() || names.get("said_index_put").is_some() ||
   names.get("said_index_drop").is_some() || names.get("said_index_set").is_some() {
@@ -51,15 +59,21 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   } else {
-    if missing(["entry_edit"]) {
-      if table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1") {
-        let _ = db.exec(sql_entry_edit_index())
-      } else {
-        db.indexes_later.set("entry_edit", true)
-      }
+    if !said_drop_ok {
+      upgrade_said_drop(db)
     }
-    if !entry_person_ok && table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1") {
-      upgrade_entry_person(db)
+    if !entry_edit_ok || !entry_person_ok {
+      let entry_empty = table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1")
+      if !entry_edit_ok {
+        if entry_empty {
+          upgrade_entry_edit(db)
+        } else {
+          db.indexes_later.set("entry_edit", true)
+        }
+      }
+      if !entry_person_ok && entry_empty {
+        upgrade_entry_person(db)
+      }
     }
   }
   if missing(["moved"]) {
@@ -117,12 +131,25 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  if missing(["thread_digest", "thread_digest_drop_ins", "thread_digest_drop_upd", "thread_digest_drop_del"]) {
+    match ensure_thread_digest(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
   if missing(["usage_block", "usage_index_drop", "station_usage_days_kind_address"]) {
     match db.exec(sql_ensure_usage_blocks()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
   }
+  if missing(["profile_pace", "profile_pace_drop"]) {
+    match db.exec(sql_ensure_profile_pace()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  db.verified_tables.set("profile_pace", true)
   if missing(["sync_tag", "sync_tag_usage_put", "sync_tag_usage_set", "sync_tag_usage_drop"]) {
     match ensure_sync_tag(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

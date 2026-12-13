@@ -56,8 +56,8 @@ export function markOf(p: Place | undefined, prefix?: string): { [k: string]: st
   const key = (k: string) => (prefix ? `${prefix}${k[0]!.toUpperCase()}${k.slice(1)}` : k);
   return { ...(p?.emoji ? { [key("emoji")]: p.emoji } : {}), ...(p?.icon ? { [key("icon")]: p.icon } : {}) };
 }
-/// What `chat.xshare` asked: the workspaces to share with, and whether their agents may send.
-export type Asked = { to: string[]; write: boolean };
+/// What `chat.xshare` asked: the workspaces to share with, whether their agents may send, and optional idle expiry.
+export type Asked = { to: string[]; write: boolean; idleMs?: number | null };
 
 const PART = "xshare";
 
@@ -118,15 +118,16 @@ export function places(inner: Inner): Place[] {
   return out;
 }
 
-/// The workspaces a chat's thread says it is shared with (none from a station before sharing), and whether to write.
-function held(thread: J): { to: { workspace: string; name: string }[]; write: boolean } {
+/// The workspaces a chat's thread says it is shared with (none from a station before sharing), whether to write, and idleMs.
+function held(thread: J): { to: { workspace: string; name: string }[]; write: boolean; idleMs?: number } {
   const x = get(thread, "xshare");
   if (!isObject(x)) return { to: [], write: false };
   const to = arr(x.to).flatMap((w) => {
     const workspace = str(get(w, "workspace"));
     return workspace === null ? [] : [{ workspace, name: str(get(w, "name")) ?? workspace }];
   });
-  return { to, write: x.write === true };
+  const idleMs = typeof x.idleMs === "number" && Number.isSafeInteger(x.idleMs) && x.idleMs >= 0 ? x.idleMs : undefined;
+  return { to, write: x.write === true, ...(idleMs !== undefined ? { idleMs } : {}) };
 }
 
 /// The session a chat's sharing is kept by on its station: its thread's own (`home`), else (a Slack thread) its first.
@@ -146,6 +147,7 @@ export function shown(env: { places: Place[]; asked: (session: string) => Asked 
   const asked = env.asked(session);
   const ids = asked ? asked.to : now.to.map((w) => w.workspace);
   const write = asked ? asked.write : now.write;
+  const idleMs = ids.length === 0 ? undefined : asked ? (asked.idleMs !== undefined && asked.idleMs !== null ? asked.idleMs : now.idleMs) : now.idleMs;
   const to = ids.map((id) => ({ workspace: id, name: nameOf(id), ...markOf(others.find((p) => p.id === id)) }));
   const role = env.places.find((p) => p.id === scope)?.role ?? null;
   const starter = env.me !== null && (str(get(get(thread, "creator"), "id")) === env.me || str(thread.createdBy) === env.me);
@@ -159,6 +161,7 @@ export function shown(env: { places: Place[]; asked: (session: string) => Asked 
     write,
     may: starter || role === "owner" || role === "admin",
     places: others.map((p) => ({ workspace: p.id, name: p.name, ...markOf(p), on: ids.includes(p.id) })),
+    ...(idleMs !== undefined ? { idleMs } : {}),
   };
 }
 
@@ -171,7 +174,7 @@ const unreached = (e: CoreError) => e.status === undefined;
 /// their agents may send, what it was before, and (`prefer`) the station of a workspace newly given it to tell first.
 /// `add`: one workspace more, the rest as its station keeps them (`chat.xshareAdd`: a row's word of them may be of
 /// another chat that goes by the same key).
-type Asking = { station: string; session: string; thread: number | null; to: string[]; write: boolean; before: { to: { workspace: string; name: string }[]; write: boolean } | null; prefer: string | null; add?: string };
+type Asking = { station: string; session: string; thread: number | null; to: string[]; write: boolean; idleMs?: number | null; before: { to: { workspace: string; name: string }[]; write: boolean } | null; prefer: string | null; add?: string };
 
 /// Shares a chat with the workspaces asked (with those it is shared with that the viewer is not in, kept): its station
 /// told, then each workspace newly given it told to trust that station, through one of its own that answers (`prefer`
@@ -211,7 +214,7 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
     }
     // (what was asked before it, kept to be put back where this one asks its station nothing)
     const askedBefore = askedOf(inner, station).get(key);
-    askedOf(inner, station).set(key, { to, write: a.write });
+    askedOf(inner, station).set(key, { to, write: a.write, ...(a.idleMs !== undefined && a.idleMs !== null ? { idleMs: a.idleMs } : {}) });
     // Each workspace newly given it trusts the chat's station, told through one of its own that answers (and each its
     // station shares it with that was not told yet: a sharing asked again finishes what one before left). Written down
     // before its station is asked: it may take it and its answer never come.
@@ -222,7 +225,7 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
     const done = yield* Effect.result(
       Effect.gen(function* () {
         // (the conversation shared, so a station refuses where the session's key would give another: 409)
-        const whole = { to: targets, write: a.write, ...(thread !== null ? { thread } : {}) };
+        const whole = { to: targets, write: a.write, ...(thread !== null ? { thread } : {}), ...(a.idleMs !== undefined && a.idleMs !== null ? { idleMs: a.idleMs } : {}) };
         const added = a.add === undefined ? undefined : targets.find((t) => t.workspace === a.add);
         const put = (body: J) => inner.stations.requests.call(addr, "PUT", `/sessions/${encode(a.session)}/xshare`, body, { ctx });
         // One more: as the station keeps the rest, never a list guessed here; a station from before (it asks for `to`)
@@ -362,7 +365,7 @@ export function install(inner: Inner): void {
     return Effect.gen(function* () {
       const addr = yield* Effect.try({ try: () => StationAddr.parse(c.station), catch: (e) => e as CoreError });
       if (c.workspace !== null && c.workspace !== addr.workspace) return yield* Effect.fail(CoreError.invalid(t("core-misc.xshare.workspace")));
-      return yield* share(inner, { station: c.station, session: c.session, thread: c.thread, to: c.to, write: c.write, before: null, prefer: null }, ctx);
+      return yield* share(inner, { station: c.station, session: c.session, thread: c.thread, to: c.to, write: c.write, ...(c.idleMs !== undefined ? { idleMs: c.idleMs } : {}), before: null, prefer: null }, ctx);
     });
   };
   handlers.chatXshareAdd = (_inner, call, _progress, _at, ctx) => {
