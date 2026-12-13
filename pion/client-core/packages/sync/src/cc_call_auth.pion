@@ -260,7 +260,7 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     return call_target(false, match ca_draft_station(params) { Some(st) => Some(ca_of_address(st)); None => None })
     "station.join" | "feedback.dismiss" => return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
     "shareIn.open" => return call_target(true, Some(ca_str(params, "scope").unwrap_or("")))
-    "screen.view" | "terminal.view" | "farview.view" => return call_target(false, ca_station_ws(params))
+    "screen.view" | "terminal.view" | "farview.view" | "session.deletePreview" => return call_target(false, ca_station_ws(params))
     // (read-only: what the workspace's stations say of its policy, asked under its permissions: scheduling.ts)
     "scheduling.policy" | "scheduling.explain" => return call_target(false, ca_stations_ws(params))
     "screen.ack" | "screen.keyframe" | "screen.sound" | "screen.bounds" | "screen.look" => return self.ca_bound_target(false, "screen", params)

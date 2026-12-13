@@ -70,6 +70,8 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
           sfapp::fixture_app(base_mode)
         }
         sffixture::fix_pace_said(arg("MBUI_FIX_PACE"), arg("MBUI_FIX_CORE"))
+        // (what the made-up core says of deleting an archived chat with its sub-chats: settings' fixture_cascade)
+        sffixture::fix_cascade_said(arg("MBUI_FIX_CASCADE"))
         // (a picture of a screen of the film's own: MBUI_SCREEN_JPEG, its size MBUI_SCREEN_SIZE as WxH)
         if arg("MBUI_SCREEN_JPEG") != "" {
           match film::read_file_bytes(arg("MBUI_SCREEN_JPEG")) {

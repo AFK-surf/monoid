@@ -2860,6 +2860,15 @@ pub fn fixture(mode : String) -> sfbase::Source {
         settings::profile_move_fixture_call(params, done)
         return
       }
+      // an archived chat deleted with the chats its agents opened, as the settings' fixture_cascade says (its preview
+      // held unanswered while it says `loading`)
+      if settings::fixture_cascade.v != "" && (name == "session.deletePreview" || (name == "session.delete" && settings::flag(Some(params), "cascade"))) {
+        match settings::fixture_cascade_call(name, params) {
+          Some(r) => done(r)
+          Option::None => ()
+        }
+        return
+      }
       match settings::fixture_call(name, params) {
         Some(r) => {
           done(r)

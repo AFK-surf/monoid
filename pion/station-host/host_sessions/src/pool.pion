@@ -250,6 +250,8 @@ enum Job {
   ClaudeHanded(ClaudeHandedJob)
   ShareUploads(SharedUploadJob)
   DeleteSessionFiles(DeleteSessionFilesJob)
+  DeleteCascadeFiles(DeleteCascadeFilesJob)
+  CascadeSharedUploads(CascadeSharedJob)
   StateWriteRetry(StateWriteRetryJob)
   // A rig's `#remote` jobs' ends, read on a connection of its own (a full station's go on the members' read lane).
   RemoteJobsEnds(RemoteJobsEndsJob)
@@ -585,6 +587,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ClaudeHanded(job)) => job.run(w)
           Some(ShareUploads(job)) => job.run(stop_tok)
           Some(DeleteSessionFiles(job)) => job.run()
+          Some(DeleteCascadeFiles(job)) => job.run()
+          Some(CascadeSharedUploads(job)) => job.run(stop_tok)
           Some(StateWriteRetry(job)) => job.run(w)
           Some(RemoteJobsEnds(job)) => job.run()
         }
@@ -730,6 +734,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     ClaudeHanded(j) => j.refuse()
     ShareUploads(j) => j.finish(said(503,"station stopping"))
     DeleteSessionFiles(j) => j.refuse()
+    DeleteCascadeFiles(j) => j.refuse()
+    CascadeSharedUploads(j) => j.refuse()
     StateWriteRetry(j) => answer(j.rid, Err("station stopping"), j.done)
   }
 }

@@ -233,7 +233,7 @@ fn ClientCore::moving_sessions_named(self : ClientCore, name : String, params : 
   match name {
     "session.stop" | "session.cancelRetry" | "session.retry" | "session.reassign" |
     "session.warm" | "session.evict" | "session.compact" | "session.clear" |
-    "session.delete" | "session.settings" | "widget.setState" => add(cj_string(params, "key"))
+    "session.delete" | "session.deletePreview" | "session.settings" | "widget.setState" => add(cj_string(params, "key"))
     _ => ()
   }
   if name == "move.start" && cj_string(params, "module") == Some("chats") {

@@ -47,6 +47,7 @@ import { install as installScreens, screenViewAuthOf } from "./screens.ts";
 import { install as installTerminals, terminalViewAuthOf } from "./terminals.ts";
 import { install as installFarview, farviewViewAuthOf } from "./farview.ts";
 import { install as installScheduling } from "./scheduling.ts";
+import { install as installSessionDelete } from "./session-delete.ts";
 import { Composers, install as installComposer } from "./composer.ts";
 import { StationsSync } from "./station/sync.ts";
 import { SendTrace } from "./station/send-trace.ts";
@@ -535,6 +536,7 @@ export class Core {
       installTerminals();
       installFarview();
       installScheduling();
+      installSessionDelete();
       inner.composers = new Composers(inner);
       installComposer();
       inner.views = new Views(envOf(inner));
@@ -1570,6 +1572,9 @@ export function callAuthTarget(
     case "scheduling":
       // (read-only: what the workspace's stations say of its policy, asked under its permissions)
       return { protectedWrite: false, workspace: ofAddress(call.call.stations[0]!) };
+    case "sessionDelete":
+      // (the preview reads; deleting with them writes on each station of the chat's workspace)
+      return { protectedWrite: call.call.kind === "cascade", workspace: ofAddress(call.call.station) };
     case "farview": {
       if (call.call.kind === "view") {
         return { protectedWrite: false, workspace: ofAddress(call.call.station) };

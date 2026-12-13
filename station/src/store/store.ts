@@ -2695,6 +2695,26 @@ export class Store {
     return { changed, prev };
   }
 
+  /// Silently unbinds a local child chat from a deleted cross-station parent (`parentUnbind`).
+  /// Only updates rows matching `(child_station = '', child, parent, parent_station = peer OR '')` where `led IS NOT 0`,
+  /// emitting `chatMark` and `session` when changed.
+  unbindOpenedFromParent(child: string, parent: string, parentStation: string): boolean {
+    let changed = false;
+    this.#with((changes) => {
+      const n = this.#run(
+        "UPDATE opened_chats SET led = 0 WHERE child_station = '' AND child = ? AND parent = ? AND (parent_station = ? OR parent_station = '') AND led IS NOT 0",
+        child,
+        parent,
+        parentStation,
+      );
+      if (n > 0) {
+        changed = true;
+        changes.push({ type: "chatMark", thread: null, session: child }, { type: "session", key: child });
+      }
+    });
+    return changed;
+  }
+
   /// Adopts a chat as led by `(parentStation, parent)` (`for: "me"`): updates an existing row preserving
   /// `key`/`title`/`link`/`created_at`, or inserts a new row with `key = "adopt:" + child`.
   adoptOpened(o: { childStation: string; child: string; parentStation: string; parent: string; title: string | null; link: string | null; openerTitle?: string | null }): { changed: boolean; prev: Opened | null } {
@@ -3295,6 +3315,8 @@ export class Store {
       const removed: number[] = [];
       let tails: { entries: number; letters: number } | undefined;
       let reanchored: { sessions: string[]; threads: number[]; newAnchor: string | null } = { sessions: [], threads: [], newAnchor: null };
+      const unboundChildren: string[] = [];
+      const notifiedParents: string[] = [];
       this.#tx(() => {
         const session = this.#one("SELECT ws, conv, created_at FROM sessions WHERE key = ?", key);
         const replay = typeof source === "object" ? source : undefined;
@@ -3341,6 +3363,18 @@ export class Store {
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
         this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
         this.#capAdmittedOf.delete(key);
+        // Unbind surviving led children (never physically DELETE FROM opened_chats) so they become independent.
+        for (const r of this.#all("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ? AND led IS NOT 0 RETURNING child_station, child", key)) {
+          const ch = String(r.child ?? "");
+          if (r.child_station === "" && ch !== "" && ch !== key && this.#one("SELECT 1 FROM sessions WHERE key = ?", ch) !== undefined) {
+            unboundChildren.push(ch);
+          }
+        }
+        // Notify surviving local parent so its opened list / waitingAsync refreshes immediately.
+        for (const r of this.#all("SELECT o.parent FROM opened_chats o JOIN sessions p ON o.parent_station = '' AND p.key = o.parent WHERE o.child_station = '' AND o.child = ?", key)) {
+          const p = String(r.parent ?? "");
+          if (p !== "" && p !== key) notifiedParents.push(p);
+        }
         this.#run("DELETE FROM sessions WHERE key = ?", key);
         this.#wsOf.delete(key);
         for (const [token, of] of this.#tokenKey) if (of === key) this.#tokenKey.delete(token);
@@ -3388,6 +3422,8 @@ export class Store {
       for (const id of kept) changes.push({ type: "thread", id, entries: [] });
       for (const s of reanchored.sessions) changes.push({ type: "session", key: s });
       for (const id of reanchored.threads) changes.push({ type: "thread", id, entries: [] });
+      for (const ch of unboundChildren) changes.push({ type: "chatMark", thread: null, session: ch }, { type: "session", key: ch });
+      for (const p of notifiedParents) changes.push({ type: "session", key: p });
     });
     return [...paths];
   }

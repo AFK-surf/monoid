@@ -1253,7 +1253,7 @@ export const SHARES_OF = "SELECT * FROM chat_shares WHERE session IN (SELECT val
 const OPENERS = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, p.title AS parent_title FROM opened_chats o LEFT JOIN sessions p ON o.parent_station = '' AND p.key = o.parent";
 export const OPENERS_OF = `${OPENERS} WHERE o.child_station = '' AND o.child IN (SELECT value FROM json_each(?))`;
 const OPENED = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child";
-export const OPENED_OF = `${OPENED} WHERE o.parent_station = '' AND o.parent IN (SELECT value FROM json_each(?)) ORDER BY o.created_at, o.rowid`;
+export const OPENED_OF = `${OPENED} WHERE o.parent_station = '' AND (o.child_station <> '' OR c.key IS NOT NULL) AND o.parent IN (SELECT value FROM json_each(?)) ORDER BY o.created_at, o.rowid`;
 
 /// What each chat shared with other workspaces is shared with now (its shares not lapsed, store/rows.ts), by the
 /// session key its link names (none on a database from before the table): of those `sessions` name alone (a sidebar's
@@ -1312,7 +1312,7 @@ export function openers(s: Store, children: string[] | null = null): Map<string,
 export function openedChats(s: Store, parents: string[] | null = null): Map<string, { station: string | null; session: string; title: string | null; led?: true; active?: true; asks?: true }[]> {
   let rows: Json[];
   try {
-    rows = parents === null ? all(s, `${OPENED} WHERE o.parent_station = '' ORDER BY o.created_at, o.rowid`) : all(s, OPENED_OF, JSON.stringify(parents));
+    rows = parents === null ? all(s, `${OPENED} WHERE o.parent_station = '' AND (o.child_station <> '' OR c.key IS NOT NULL) ORDER BY o.created_at, o.rowid`) : all(s, OPENED_OF, JSON.stringify(parents));
   } catch {
     return new Map();
   }
