@@ -654,6 +654,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             // Every enqueued note has a wake. Let peers and the other lanes
             // run between expensive reconnects, even if new notes keep coming.
             let members = MeshTurn::new(clock_monotonic_us())
+            let mut members_drained = false
             while members.next(clock_monotonic_us()) {
               let ask = match remoting.members_in.try_take() {
                 Some(Asked(a)) => a
@@ -700,7 +701,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   remoting.events.tell_told_to(name, data, to_json, key)
                   continue
                 }
-                _ => break
+                _ => { members_drained = true; break }
               }
               if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) {
                 remoting.open_member_events(ask,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
@@ -738,6 +739,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               })
               actor_read_done(owner.data, db, read_mark)
+            }
+            if mesh_turn_needs_rewake(members_drained, remoting.members_in.len()) {
+              sth_push_sys(MESH_WAKE, ptr_null(), 0L)
             }
           }
           Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()

@@ -408,9 +408,10 @@ fn Remoting::pending(self : Remoting, done : (Result[host_mesh::PeerAnswer,Strin
 
 fn Remoting::reply_to(self : Remoting, token : Int64) -> host_mesh::Reply { host_mesh::Reply::{queue:self.peer_out,token:token,wake:MESH_WAKE} }
 
-// Every successful send queues its own MESH_WAKE. Give each queue a turn
-// even when a previous one ran long. Never take the next item to check the
-// budget: it belongs to a later wake. Keep the cap even on a coarse clock.
+// Give each queue a bounded turn so one busy or slow queue cannot starve the others.
+// Never take the next item to check the budget, and keep the item cap even on a coarse clock.
+// If a turn yields early (budget or item cap) while queued items remain, re-emit one MESH_WAKE
+// so remaining items cannot stall even if upstream wakes were coalesced or batched.
 struct MeshTurn {
   until : Int64
   mut taken : Int
@@ -426,6 +427,10 @@ fn MeshTurn::next(self : MeshTurn, now_us : Int64) -> Bool {
   true
 }
 
+fn mesh_turn_needs_rewake(drained : Bool, remaining : Int) -> Bool {
+  !drained && remaining > 0
+}
+
 // What the mesh handed over: answers to this station's asks, then other stations' requests.
 fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, waits : WaitPool, connect_pool : WaitPool) -> Unit {
   let answers = MeshTurn::new(clock_monotonic_us())
@@ -439,11 +444,15 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
     }
   }
   let requests = MeshTurn::new(clock_monotonic_us())
+  let mut requests_drained = false
   while requests.next(clock_monotonic_us()) {
     match self.peer_in.try_take() {
       Some(req) => if req.is_cancelled() { req.discard_spool() } else { self.serve(w,s,engine,owner,waits,connect_pool,req) }
-      None => break
+      None => { requests_drained = true; break }
     }
+  }
+  if mesh_turn_needs_rewake(requests_drained, self.peer_in.len()) {
+    sth_push_sys(MESH_WAKE, ptr_null(), 0L)
   }
   if self.outflow_reads.length() > 0 {
     let cur_home = home_ws_from_disk(self.data)
