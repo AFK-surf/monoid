@@ -160,6 +160,7 @@ fn ClientCore::station_read_k(
   on_headers : Option[(Array[(String, String)]) -> Unit] = None,
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
+  parse_reply : (Int) -> Bool = fn(_status : Int) -> Bool { true },
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -257,6 +258,8 @@ fn ClientCore::station_read_k(
               match on_headers { Some(cb) => cb(reply.headers); None => () }
               if reply.status == 304 {
                 k(StationGot::Answered(304, base_codec::json_null()))
+              } else if !parse_reply(reply.status) {
+                k(StationGot::Answered(reply.status, base_codec::json_null()))
               } else {
                 let raw = bytes_to_str(reply.body)
                 match base_codec::json_parse(raw) {
@@ -678,6 +681,9 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   if !resumed || self.progress_owed_to(st) {
     self.progress_carry(st)
   }
+  if !resumed || self.inbox_owed_to(st) {
+    self.inbox_carry(st)
+  }
   if !resumed || self.board_owed_to(st) {
     self.board_carry(st)
   }
@@ -850,6 +856,10 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (its person's progress choice changed: `views/progress.ts` takes it only where it names the workspace)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.progress_carry(st)
+    }
+  } else if name == "inboxState" {
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.inbox_carry(st)
     }
   } else if name == "boardDrafts" {
     // (its person's drafts of 待派发 changed: `views/board-drafts.ts` likewise)

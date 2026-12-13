@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "host_mesh"
@@ -150,8 +151,8 @@ fn Remoting::places(self : Remoting) -> station_sessions_host::PlacesPort {
 }
 
 fn Remoting::cloud_state(self : Remoting) -> base_codec::Json {
-  match station_sys::read_file_strict(self.data+"/mesh/cloud.json") {
-    Ok(text) => match base_codec::json_parse(text.to_string()) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  match host_native::cloud_snapshot(self.data) {
+    Ok(text) => match base_codec::json_parse(text.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
 }

@@ -250,3 +250,120 @@ test "chat page: empty-opened page recovers when non-contiguous entries arrive w
   b6c2a_cor_must(got_three, "empty page cleared stale first=1 and showed [3], sub=" + sub_after + " emitted_n=" + emitted.length().to_string())
   core.stop()
 }
+
+test "chat page: page_entries fallback resets has_gap on unbounded empty gap and preserves bounded window" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let stream_open : Array[Bool] = [true]
+  let sse_chunk_cb : Array[Option[(Bytes) -> Unit]] = [None]
+  let sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let batch_fn = fn(_path : String, _body : Bytes) -> (Int, Array[(String, String)], Bytes) {
+    (404, [], "".to_bytes())
+  }
+  let (core, db, _emitted) = cobt_setup_stream_core(rt, "cobt-page-entries-gap", st, batch_fn, stream_open, sse_chunk_cb, sse_done_cb, fail_entries=true)
+  core.start()
+  b6c2a_cor_pump(rt, 50)
+  // Seed only entry 3 (entries 1..2 missing).
+  let _ = store::log_put(db, "entry", st, 7, [(3, base_codec::json_stringify(b6c2a_cor_entry_json(7, 3, "msg-3")))])
+
+  // Case 1: unbounded page with first=Some(1) and stale has_gap=true falls back to read_chat_entries and clears has_gap.
+  let p_unbounded = ChatPage::new(false)
+  p_unbounded.first = Some(1)
+  p_unbounded.last = None
+  p_unbounded.has_gap = true
+  match core.page_entries(p_unbounded, st, 7, 50, 1000L) {
+    sql::SqlResult::Ok(raw) => {
+      b6c2a_cor_must(raw.length() == 1 && raw[0].0 == 3, "unbounded fallback returns [3], got len=" + raw.length().to_string())
+      b6c2a_cor_must(!p_unbounded.has_gap, "unbounded fallback must clear has_gap")
+      b6c2a_cor_must(p_unbounded.first == Some(3), "unbounded fallback updates first to Some(3)")
+    }
+    sql::SqlResult::Err(e) => panic("unbounded page_entries failed: " + e.to_string())
+  }
+
+  // Case 2: bounded page [1..2] with entry 3 stored must NOT fall back to [3] or invert first > last.
+  let p_bounded = ChatPage::new(false)
+  p_bounded.first = Some(1)
+  p_bounded.last = Some(2)
+  p_bounded.has_gap = false
+  match core.page_entries(p_bounded, st, 7, 50, 1000L) {
+    sql::SqlResult::Ok(raw) => {
+      b6c2a_cor_must(raw.length() == 0, "bounded [1..2] must stay empty when only entry 3 exists")
+      b6c2a_cor_must(p_bounded.first == Some(1) && p_bounded.last == Some(2), "bounded window bounds must not invert")
+    }
+    sql::SqlResult::Err(e) => panic("bounded page_entries failed: " + e.to_string())
+  }
+
+  // Case 3: direct None branch also clears stale has_gap=true.
+  let p_none = ChatPage::new(false)
+  p_none.first = None
+  p_none.has_gap = true
+  match core.page_entries(p_none, st, 7, 50, 1000L) {
+    sql::SqlResult::Ok(raw) => {
+      b6c2a_cor_must(raw.length() == 1 && raw[0].0 == 3, "None branch returns [3]")
+      b6c2a_cor_must(!p_none.has_gap, "None branch must clear has_gap")
+    }
+    sql::SqlResult::Err(e) => panic("None page_entries failed: " + e.to_string())
+  }
+  core.stop()
+}
+
+test "cold chat open: empty-opened chat does not flash Waiting when summary.last leads held entries" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let stream_open : Array[Bool] = [true]
+  let sse_chunk_cb : Array[Option[(Bytes) -> Unit]] = [None]
+  let sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let batch_reqs : Array[String] = []
+  let batch_fn = fn(_path : String, body : Bytes) -> (Int, Array[(String, String)], Bytes) {
+    batch_reqs.push(bytes_to_str(body))
+    (200, [("content-type", BATCH_LINES)], cobt_batch_lines(bytes_to_str(body), 1))
+  }
+  let (core, _db, _emitted) = cobt_setup_stream_core(rt, "cobt-summary-ahead", st, batch_fn, stream_open, sse_chunk_cb, sse_done_cb)
+  core.start()
+  b6c2a_cor_pump(rt, 100)
+  cobt_seed_chat_row(core, 7, "Done")
+  let _ = core.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 0, 0, 0)])
+  let sub1 = b6c2a_cor_sub_chat(core, 14, st, 7)
+  b6c2a_cor_must(sub1.contains("\"messages\":[]") && !sub1.contains("\"waiting\":true"), "empty thread opens without waiting: " + sub1)
+  // Summary advances to last=1 before entry 1 arrives on disk: must stay open without flashing Waiting.
+  let _ = core.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 1, 1, 0)])
+  let sub2 = b6c2a_cor_sub_chat(core, 15, st, 7)
+  b6c2a_cor_must(!sub2.contains("\"waiting\":true"), "summary ahead of entries must not flash Waiting, got: " + sub2)
+  b6c2a_cor_must(batch_reqs.length() == 0, "summary ahead of entries must not trigger redundant cold batch fetch")
+  core.stop()
+}
+
+test "cold chat open: non-empty outbox opens without waiting while empty [] outbox still waits" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let stream_open : Array[Bool] = [true]
+  let sse_chunk_cb : Array[Option[(Bytes) -> Unit]] = [None]
+  let sse_done_cb : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let batch_reqs : Array[String] = []
+  let batch_fn = fn(_path : String, body : Bytes) -> (Int, Array[(String, String)], Bytes) {
+    let body_s = bytes_to_str(body)
+    batch_reqs.push(body_s)
+    (200, [("content-type", BATCH_LINES)], cobt_batch_lines(body_s, 1))
+  }
+  let (core, db, _emitted) = cobt_setup_stream_core(rt, "cobt-outbox-check", st, batch_fn, stream_open, sse_chunk_cb, sse_done_cb)
+  core.start()
+  b6c2a_cor_pump(rt, 100)
+  cobt_seed_chat_row(core, 7, "Done")
+  // Residual empty outbox array "[]" must NOT be treated as has_outbox=true.
+  let _ = db.run(sql_outbox_put(), params=[base_codec::json_str(st), base_codec::json_int(7), base_codec::json_str("[]")])
+  let sub_empty = b6c2a_cor_sub_chat(core, 16, st, 7)
+  b6c2a_cor_must(sub_empty.contains("\"waiting\":true"), "empty [] outbox must still wait for cold fetch, got: " + sub_empty)
+
+  // Real non-empty outbox opens immediately without Waiting (even when offline).
+  cobt_seed_chat_row(core, 8, "Done")
+  let _ = db.run(sql_outbox_put(), params=[base_codec::json_str(st), base_codec::json_int(8), base_codec::json_str("[{\"idem\":\"m1\",\"text\":\"hello\",\"state\":\"sending\"}]")])
+  stream_open[0] = false
+  match sse_done_cb[0] {
+    Some(done) => done(effect::Exit::Failed(effect::EffectError::IoError("dropped")))
+    None => ()
+  }
+  b6c2a_cor_pump(rt, 20)
+  let sub_real = b6c2a_cor_sub_chat(core, 17, st, 8)
+  b6c2a_cor_must(!sub_real.contains("\"waiting\":true"), "non-empty outbox offline must open without waiting, got: " + sub_real)
+  core.stop()
+}

@@ -274,7 +274,7 @@ while IFS= read -r line; do
   case "$m" in
     initialize) say '{"jsonrpc":"2.0","id":'"$id"',"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"_meta":{"antigravity":{"tier":true,"systemPrompt":{"append":true}}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.9"}}}' ;;
     session/new|session/load)
-      url=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')
+      url=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"name":"stillfail","url":"\\([^"]*\\)".*/\\1/p')
       tok=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"value":"Bearer \\([^"]*\\)".*/\\1/p')
       if [ "$m" = session/new ]; then
         next convs; sid="conv-$pid-$n"; printf 'conversation' > "$convs/$sid.db"

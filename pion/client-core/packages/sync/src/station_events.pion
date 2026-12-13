@@ -807,6 +807,7 @@ pub struct StationEvents {
   mut heard_commit_timer : Option[(() -> Unit) -> (() -> Unit)]
   mut heard_soon_losses : Int64
   mut heard_pending_commit : Bool
+  mirror : MirrorSoon
   // the readings afresh under way, by their epoch: the lists each has yet to read
   heard_readings : Map[Int, Map[String, Bool]]
   // whether a job's card is shown (`Data.jobShown`): one over that was never held is written only then
@@ -966,6 +967,7 @@ pub fn StationEvents::new(
     heard_commit_timer: None,
     heard_soon_losses: db.soon_rollback_count(),
     heard_pending_commit: false,
+    mirror: MirrorSoon::new(db),
     heard_readings: Map::new(),
     job_shown: fn(_st : String, _id : String) -> Bool { false },
     closed_jobs: store::ClosedJobsCount::new(),

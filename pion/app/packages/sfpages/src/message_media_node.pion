@@ -130,7 +130,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       let here = place.here()
       let a = a()
       let shown = key()
-      menu_doing.offered = shown
+      menu_doing.untracked().offered = shown
       let items : Array[Option[sf::MenuItem]] = []
       match quote_of(here, a, owner_of(here, a), by()) {
         Some(q) => items.push(Some(sf::menu_item_of(sf::t("web-main.chat.quote"), q, icon="quote")))
@@ -147,7 +147,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
           items.push(reveal)
         }
         if shown != "" && shown != "!" {
-          items.push(Some(sf::menu_item_of(sf::t("desktop.contextMenu.copyImage"), fn() { menu_doing.image.set(shown) }, icon="copy")))
+          items.push(Some(sf::menu_item_of(sf::t("desktop.contextMenu.copyImage"), fn() { menu_doing.untracked().image.set(shown) }, icon="copy")))
         }
         message_items_after(items, place.share)
         sf::menu(items, from=sf::at_point(x, y))

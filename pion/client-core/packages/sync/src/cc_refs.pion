@@ -255,7 +255,7 @@ fn ClientCore::expand_chat_refs(self : ClientCore, station : String, text : Stri
   if !self.can_read_workspace(ws) { return text }
   let links : Map[String, String] = Map::new()
   for pair in ref_record(self.db, ws) { links.set(pair.0, pair.1) }
-  if links.keys().length() == 0 { return text }
+  if links.length() == 0 { return text }
   let bytes = text.to_bytes()
   let out = StringBuilder::new()
   let mut from = 0

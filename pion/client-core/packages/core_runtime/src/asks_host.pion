@@ -259,3 +259,124 @@ fn dev_account_of(item : base_codec::Json) -> Option[views::StoredAccount] {
     _ => None
   }
 }
+
+/// `client/core-ts/src/core/execute.ts` & `accounts.ts` `migrate`: validates optional `device` (32-byte base64)
+/// and `accounts` (JSON string or array of camelCase account objects), mounts the first account if none is
+/// mounted yet, and migrates remaining accounts under the refresh coordinator; replies `null`.
+fn handle_migrate_call(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
+  let lang = sess_lang(sess)
+  match params {
+    base_codec::Json::Obj(_) | base_codec::Json::Null => ()
+    _ => {
+      emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-misc.params.not_object"))
+      return
+    }
+  }
+  match base_codec::json_get(params, "device") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Str(d)) =>
+    match base_codec::base64_decode_strict(d) {
+      None => {
+        emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-misc.call.base64.device_key"))
+        return
+      }
+      Some(b) => if b.length() != 32 {
+        emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-misc.params.device_key_size"))
+        return
+      }
+    }
+    _ => {
+      emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-misc.params.not_text"))
+      return
+    }
+  }
+  let raw_accounts = match base_codec::json_get(params, "accounts") {
+    None | Some(base_codec::Json::Null) => {
+      emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+      return
+    }
+    Some(base_codec::Json::Str(s)) =>
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => {
+        emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-logic.accounts.invalid_json"))
+        return
+      }
+    }
+    Some(j) => j
+  }
+  let items = match raw_accounts {
+    base_codec::Json::Arr(xs) => xs
+    _ => {
+      emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-logic.accounts.not_array"))
+      return
+    }
+  }
+  let accounts : Array[views::StoredAccount] = []
+  for item in items {
+    match dev_account_of(item) {
+      Some(a) => accounts.push(a)
+      None => ()
+    }
+  }
+  if accounts.length() == 0 {
+    emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+    return
+  }
+  let origin = if sess.origin.length() > 0 { sess.origin } else { sess.core.cloud_origin }
+  let req_login_gen = sess.login_gen
+  let _ = sess.core.rt.fork_quiet_named("runtime:migrate", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    migrate_accounts_step_k(sess, id, req_login_gen, origin, accounts, 0, fk)
+  })
+}
+
+fn migrate_accounts_step_k(
+  sess : RuntimeSession,
+  id : Int64,
+  req_login_gen : Int64,
+  origin : String,
+  accounts : Array[views::StoredAccount],
+  idx : Int,
+  fk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if idx >= accounts.length() {
+    emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+    let _ = drain_and_emit(sess)
+    fk(effect::Exit::Succeeded(()))
+    return
+  }
+  let stored = accounts[idx]
+  if sess.core.db_account_sub.is_none() {
+    let has_more = idx + 1 < accounts.length()
+    finish_verified_auth_complete_k(
+      sess,
+      id,
+      req_login_gen,
+      origin,
+      stored,
+      sync::generate_ulid(pion_core_wall_now_ms(), sess.sh.random(16)),
+      "",
+      fn() -> Unit {
+        let _ = drain_and_emit(sess)
+        fk(effect::Exit::Succeeded(()))
+      },
+      answer_null=!has_more,
+      on_ok=if has_more {
+        Some(fn() -> Unit { migrate_accounts_step_k(sess, id, sess.login_gen, origin, accounts, idx + 1, fk) })
+      } else {
+        None
+      },
+    )
+  } else {
+    dev_migrate_one_k(sess, req_login_gen, stored, fn(r : Result[Unit, (String, String)]) -> Unit {
+      match r {
+        Err((code, msg)) => {
+          emit_call_err(sess, id, code, msg)
+          let _ = drain_and_emit(sess)
+          fk(effect::Exit::Succeeded(()))
+        }
+        Ok(_) => migrate_accounts_step_k(sess, id, req_login_gen, origin, accounts, idx + 1, fk)
+      }
+    })
+  }
+}

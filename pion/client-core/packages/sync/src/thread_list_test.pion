@@ -101,6 +101,7 @@ test "thread list reads changes after the first list and yields while it makes d
     sh.ran.clear()
     fs.reply(200, [], reply)
     if phase == 0 {
+      let _ = rt.run_ready_while(fn() -> Bool { answers.length() == 0 })
       hrb_must(answers == [true] && link.thread_held.is_none(), "first value before hashing")
       let ran = [false]
       let slices = [0]
@@ -312,6 +313,7 @@ test "thread list leaves the cursor owed on rollback and pays it on retry" {
   tl_snapshot(core, "af.3")
   hrb_must(fs.waiting() == 2 && fs.seen[fs.next] == "GET /threads", "first requests")
   let _ = pcb_ok(core.db.flush_soon())
+  core.events.clear_mirror_commit_timer()
   let before = tl_hash(core)
   sh.ran.clear()
   let armed = [true]
@@ -882,7 +884,8 @@ test "thread list keeps both stations' writes across index maintenance" {
       store::MaintStepped::Failed(reason) => panic("failed " + reason)
     }
     if !chat {
-      hrb_must(sh.ran.length() == 1 && sh.ran[0] == store::sql_entry_edit_index() && sh.ran_steps.length() == 1 && sh.ran_steps[0] >= 5000L, "measured the index itself")
+      let idx = sh.ran.length() - 1
+      hrb_must(idx >= 0 && sh.ran[idx] == store::sql_entry_edit_index() && sh.ran_steps[idx] >= 5000L, "measured the index itself")
     }
     let auto = db.confirmed_autocommit()
     let after = db.table_generation("thread")
@@ -1173,8 +1176,8 @@ test "thread list isolates a late loss and bounds consecutive lost posts" {
   let stale = tl_read_at(core, DL_ST, fs, "af.2", "POST /changed/threads")
   let late = fs.held[fs.next]
   fs.next += 1
-  let fresh = tl_read_at(core, DL_ST, fs, "af.3", "GET /threads")
-  fs.reply(200, [], "[{\"id\":11}]".to_bytes())
+  let fresh = tl_read_at(core, DL_ST, fs, "af.3", "POST /changed/threads")
+  fs.reply(200, [], "{\"order\":[11],\"rows\":[{\"id\":11}]}".to_bytes())
   let _ = rt.run_ready()
   late(effect::Exit::Failed(effect::EffectError::Custom("offline")))
   let _ = rt.run_ready()

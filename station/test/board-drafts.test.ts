@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { type KeptDraft, DRAFTS_MOST, DraftRefusal, GONE_DRAFTS_MOST, draftOf, draftTurns, isGoneDraft, mergeDrafts, newerDraft } from "../../client/core-ts/src/board-drafts.ts";
+import { type KeptDraft, DRAFTS_MOST, DraftRefusal, GONE_DRAFTS_MOST, draftOf, draftTurns, isGoneDraft, mergeDrafts, newerDraft } from "../../shared/board-drafts.ts";
 import { BoardDrafts, GONE_FILES_MS } from "../src/sessions/board-drafts.ts";
 import { routes } from "../src/api/routes/board.ts";
 

@@ -72,11 +72,11 @@ pub fn ensure_log_numbers_on_open(db : sql::Sql, names : Map[String, Bool]) -> s
 }
 
 /// Creates or upgrades at most one deferred large-table index starting at `from` (background step after open):
-/// `LOG_NUMBERS` (`entry_n`, `letter_n`, `transcript_n`), then `entry_person`, `said_station_at`, `said_at`, and
+/// `LOG_NUMBERS` (`entry_n`, `letter_n`, `transcript_n`), then `entry_edit`, `entry_person`, `said_station_at`, `said_at`, and
 /// `slack_said_at`. Returns the next slot to check, or `None` once all slots are checked/done.
 pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
   let made = log_numbers()
-  let total = made.length() + 4
+  let total = made.length() + 5
   let mut i = if from < 0 { 0 } else { from }
   while i < total {
     if i < made.length() {
@@ -97,6 +97,24 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
         sql::SqlResult::Err(_) => false
       }
       let needs = if has_entry {
+        match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'") {
+          sql::SqlResult::Ok(rows) => rows.length() == 0 || !sql_entry_edit_current(sql::col_text(rows[0], 0))
+          sql::SqlResult::Err(_) => false
+        }
+      } else {
+        false
+      }
+      if needs {
+        upgrade_entry_edit(db)
+        db.indexes_later.remove("entry_edit")
+        return Some(i + 1)
+      }
+    } else if i == made.length() + 1 {
+      let has_entry = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry'") {
+        sql::SqlResult::Ok(rows) => rows.length() > 0
+        sql::SqlResult::Err(_) => false
+      }
+      let needs = if has_entry {
         match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
           sql::SqlResult::Ok(rows) => rows.length() == 0 || !sql_entry_person_current(sql::col_text(rows[0], 0))
           sql::SqlResult::Err(_) => false
@@ -108,7 +126,7 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
         upgrade_entry_person(db)
         return Some(i + 1)
       }
-    } else if i == made.length() + 1 {
+    } else if i == made.length() + 2 {
       let has_said = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
         sql::SqlResult::Ok(rows) => rows.length() > 0
         sql::SqlResult::Err(_) => false
@@ -117,7 +135,7 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
         let _ = db.exec(sql_said_station_at_index())
         return Some(i + 1)
       }
-    } else if i == made.length() + 2 {
+    } else if i == made.length() + 3 {
       let has_said = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
         sql::SqlResult::Ok(rows) => rows.length() > 0
         sql::SqlResult::Err(_) => false
@@ -126,7 +144,7 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
         let _ = db.exec(sql_said_at_index())
         return Some(i + 1)
       }
-    } else if i == made.length() + 3 {
+    } else if i == made.length() + 4 {
       if has_slack_said(db) && !ss_has_index(db, "slack_said_at") {
         let _ = db.exec(SLACK_SAID_AT_DDL)
         return Some(i + 1)

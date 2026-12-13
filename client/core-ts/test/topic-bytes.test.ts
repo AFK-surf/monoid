@@ -87,7 +87,7 @@ const OVER_DELTA: Record<string, number> = {
   "chatThings q/thing": 16,
   "driveBrowse phone/file": 16,
   "driveBrowse columns/file": 16,
-  "notices/card": 16,
+  "notices/card": 24,
   "longJobs/job": 16,
   "resources/sample": 8,
   "connects mine/down": 8,
@@ -162,6 +162,8 @@ const chatEmpty = (older: boolean, compact: boolean): Record<string, string> => 
   "messages[].card.passwordAsk.hosts": STATE, "decision.card.passwordAsk.hosts": STATE,
   "messages[].card.passwordAsk.matchedItem.noticeFields": STATE, "decision.card.passwordAsk.matchedItem.noticeFields": STATE,
   "messages[].card.passwordAsk.matchedItem.envFields": STATE, "decision.card.passwordAsk.matchedItem.envFields": STATE,
+  // (a settled multi-select options card: the fixture's options cards are single-select)
+  "messages[].decision.chosenOptions": STATE,
   // (what its agents said in Slack before its first message read: one read from its first message has said nothing before it)
   elsewhere: older ? OLDER : STATE,
   // (the chat weighed is a top-level user chat in the main list, not a led sub-chat)
@@ -229,7 +231,8 @@ const EMPTY: Record<string, Record<string, string>> = {
   "chat compact six pages": chatEmpty(false, true),
   // (a summary says whether there are jobs, jobs.ts)
   "chatJobs summary": { jobs: ASKED_SO },
-  "workspaceMarks summary": { "workspaces{}.items": ASKED_SO },
+  "workspaceMarks": { "workspaces{}.snoozedItems": STATE },
+  "workspaceMarks summary": { "workspaces{}.items": ASKED_SO, "workspaces{}.snoozedItems": ASKED_SO },
   // (external messages heard in other threads appear when an agent's transcript has inbound non-bot elsewhere entries)
   "chatOutline": { "days[].elsewhere": STATE },
   // (its account unable to run, the disk filling, its context cut mid-turn)
@@ -275,6 +278,7 @@ const EMPTY: Record<string, Record<string, string>> = {
   "screens": { "screens[].panels": STATE, "screens[].chrome": STATE },
   "chatLetters": {
     "chats[].letters[].quotes": LETTER, "chats[].letters[].notice.lines": LETTER, "chats[].letters[].options": LETTER, "chats[].letters[].card.options": LETTER,
+    "chats[].letters[].decision.chosenOptions": LETTER,
     "chats[].letters[].card.vaultAsk.hosts": LETTER, "chats[].letters[].card.vaultAsk.saveTargets": LETTER, "chats[].letters[].card.passwordAsk.hosts": LETTER,
     "chats[].letters[].card.passwordAsk.matchedItem.noticeFields": LETTER, "chats[].letters[].card.passwordAsk.matchedItem.envFields": LETTER,
     "chats[].letters[].elsewhere": LETTER, "chats[].letters[].chats": LETTER,

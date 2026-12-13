@@ -152,7 +152,7 @@ export function stationHost(answers: Answers) {
     // Supported stations serve preset records and stars even when the person has none.
     if (req.method === "GET" && (path === "/admin/api/presets/kept" || path === "/admin/api/presets/others")) return jsonResponse(200, { records: [] });
     if (req.method === "GET" && path === "/admin/api/stars") return jsonResponse(200, { stars: {} });
-    if (/^\/admin\/api\/(preset-projects|projects\/info|board\/drafts|progress|workspace-settings)$/.test(path)) return jsonResponse(404, { error: `no route ${req.method} ${path.replace("/admin/api", "")}` });
+    if (/^\/admin\/api\/(preset-projects|projects\/info|board\/drafts|progress|workspace-settings|inbox-state)$/.test(path)) return jsonResponse(404, { error: `no route ${req.method} ${path.replace("/admin/api", "")}` });
     return jsonResponse(404, { error: "no" });
   };
   // How its events stream answers: opens, fails (the station is not reached), hangs (a try that takes long), a status

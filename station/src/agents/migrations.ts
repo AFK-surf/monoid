@@ -220,6 +220,7 @@ export const NOTES: [number, string][] = [
   [213, "chat_create and chat_configure accept runtime mar for Monoid Agent Runtime where the station offers it."],
   [214, "In Pi sessions, station-managed, cross-station, and per-session third-party MCP servers are now mounted separately (sf_<server> / sfx_<server>_<hash>) with deferred exposure—discover them via tool_search when needed—while stillfail (mcp__stillfail__…) exposes only native station tools. On a resumed session's first turn after upgrade, any removal notice for third-party tools under stillfail reflects this move: the native stillfail tools remain available and the moved tools are found via tool_search."],
   [215, "Messages can come from Telegram bot chats, via=\"telegram\": a chat's thread is tg_<chat id> twice (a group's id is negative), a forum topic's is tg_<chat id>/tg_<chat id>.t<topic>; options cards show there as buttons (a text card is answered by replying), and attachments appear under Unfetched files for chat_history fetch."],
+  [216, "In Antigravity CLI (agy) sessions, station-managed, cross-station and per-session third-party MCP servers are now mounted separately as sf-<server> (the workspace's plugins as sf_plugins), while stillfail exposes only native station tools. On a resumed session's first turn after upgrade, any removal notice for third-party tools under stillfail reflects this move: use them under sf-<server>."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

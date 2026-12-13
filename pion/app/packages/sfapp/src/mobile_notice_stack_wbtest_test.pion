@@ -874,6 +874,33 @@ test "mobile: notice sheet & side sheet avoid >40% live glass, keep typing/blink
   if lg_notice != 0 {
     panic("expected 0 >40% live glass instances in open_notice_chat_sheet, got \{lg_notice}")
   }
+  // Verify docked solid sheet bleeds its 1pt border outside the viewport edges with zero corner/audit faults.
+  let (g_inst, g_n, _) = t.presented()
+  let mut found_bleed_ground = false
+  let mut gi = 0
+  while gi < g_n {
+    let gb = gi * ui::inst_size
+    let gk = g_inst[gb + 5].to_double()
+    if gk == 0.0 || gk == 1.0 {
+      let gx = g_inst[gb].to_double()
+      let gw = g_inst[gb + 2].to_double()
+      let gh = g_inst[gb + 3].to_double()
+      let gr = g_inst[gb + 4].to_double()
+      if gr >= 20.0 && gh > vh * 0.5 && gx <= -0.9 && gx + gw >= vw + 0.9 {
+        found_bleed_ground = true
+      }
+    }
+    gi += 1
+  }
+  if !found_bleed_ground {
+    panic("expected open_notice_chat_sheet solid ground rect to bleed past viewport edges (x <= -0.9, x+w >= \{vw + 0.9})")
+  }
+  if !(t.corner_faults() == []) {
+    panic("open_notice_chat_sheet corner_faults: " + t.corner_faults().join("; "))
+  }
+  if !(t.audit() == []) {
+    panic("open_notice_chat_sheet audit faults: " + t.audit().join("; "))
+  }
 
   // Focus composer & type 5 chars: no why=5 full-screen damage, dirty area strictly < 35%
   match t.find("发消息") {
@@ -928,5 +955,194 @@ test "mobile: notice sheet & side sheet avoid >40% live glass, keep typing/blink
   let lg_side = mns_large_live_glass(t, vw, vh)
   if lg_side != 0 {
     panic("expected 0 >40% live glass instances in open_side_sheet, got \{lg_side}")
+  }
+}
+
+fn mns_spy_focus(base : sfbase::Source, out : Array[(String, String, String, Option[Bool])]) -> sfbase::Source {
+  sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "client.focus" {
+      let chat = settings::field(Some(params), "chat")
+      if chat is Some(codec::Json::Object(_)) {
+        let end = match settings::field(chat, "end") {
+          Some(codec::Json::True) => Some(true)
+          Some(codec::Json::False) => Some(false)
+          _ => Option::None
+        }
+        out.push(("chat", settings::text(chat, "station"), settings::text(chat, "session"), end))
+      }
+      let left = settings::field(Some(params), "left")
+      if left is Some(codec::Json::Object(_)) {
+        out.push(("left", settings::text(left, "station"), settings::text(left, "session"), Option::None))
+      }
+    }
+    (base.call)(name, params, done)
+  } }
+}
+
+fn mns_spy_cancel(cancelled : Array[String]) -> Unit {
+  let prev = sfbase::notice_host.v
+  sfbase::notice_host.v = sfbase::NoticeHost::{ ..prev, cancel: fn(tag) {
+    cancelled.push(tag)
+    (prev.cancel)(tag)
+  } }
+}
+
+fn mns_has_focus(calls : Array[(String, String, String, Option[Bool])], from : Int, kind : String, station : String, session : String) -> Bool {
+  for i in from..<calls.length() {
+    let c = calls[i]
+    if c.0 == kind && c.1 == station && c.2 == session {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "mobile: opening notice drawer reports client.focus chat and cancels system notice, closing reports client.focus left" {
+  for platform in [1, 2] {
+    new_run()
+    let focus_calls : Array[(String, String, String, Option[Bool])] = []
+    let src = mns_spy_focus(sffixture::fixture("home"), focus_calls)
+    let t = mns_tester(src, platform)
+    let cancelled : Array[String] = []
+    mns_spy_cancel(cancelled)
+
+    let before_open = focus_calls.length()
+    mns_tap_notice(t, "ws1/st1/s-c2", "抽屉焦点测试", "/o/ws1/st1/s-c2\n2")
+
+    if !mns_has_focus(focus_calls, before_open, "chat", "ws1/st1", "s-c2") {
+      panic("platform \{platform}: expected client.focus { chat: ws1/st1/s-c2 } when notice drawer opens")
+    }
+    if !collections::arr_iter(cancelled).any(fn(tag) { tag == "ws1/st1/s-c2" }) {
+      panic("platform \{platform}: expected notice_cancel for ws1/st1/s-c2 when notice drawer opens")
+    }
+
+    let before_close = focus_calls.length()
+    t.back()
+    t.run_for(ui::move_most_ms)
+
+    if notice_drawer_open.v is Some(_) {
+      panic("platform \{platform}: expected notice drawer closed after back")
+    }
+    if !mns_has_focus(focus_calls, before_close, "left", "ws1/st1", "s-c2") {
+      panic("platform \{platform}: expected client.focus { left: ws1/st1/s-c2 } when notice drawer closes")
+    }
+  }
+}
+
+///|
+test "mobile: scrolled-up Chat A covered by notice drawer B reports B focus and cancels B notice, closing B re-reports Chat A focus" {
+  for platform in [1, 2] {
+    new_run()
+    let focus_calls : Array[(String, String, String, Option[Bool])] = []
+    let base = sffixture::fixture("home")
+    let long_a = sffixture::long_chat(40)
+    let with_long_a = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-c1" {
+        return sfbase::Topic::{ value: Some(long_a), error: Option::None, version: 1 }
+      }
+      (base.topic_read)(name, params)
+    } }
+    let src = mns_spy_focus(with_long_a, focus_calls)
+    let t = mns_tester(src, platform)
+    let cancelled : Array[String] = []
+    mns_spy_cancel(cancelled)
+
+    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "一个很长的对话", station_name: "Willow" }
+    sfbase::open_chat(chat_a)
+    t.run_for(ui::move_most_ms)
+
+    // Scroll up away from bottom so Chat A reports end == false
+    t.drag(195.0, 260.0, 195.0, 620.0, steps=6)
+    t.run_for(ui::move_most_ms)
+    let scrolled_up = collections::arr_iter(focus_calls).any(fn(c) { c.0 == "chat" && c.1 == "ws1/st1" && c.2 == "s-c1" && c.3 == Some(false) })
+    if !scrolled_up {
+      panic("platform \{platform}: setup expected scrolled-up Chat A (s-c1) to report end=false")
+    }
+
+    let before_drawer = focus_calls.length()
+    let cancel_before = cancelled.length()
+    mns_tap_notice(t, "ws1/st1/s-c2", "覆盖长对话的通知", "/o/ws1/st1/s-c2\n2")
+
+    match mns_drawer_chat() {
+      Some(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+      _ => panic("platform \{platform}: expected drawer open on s-c2")
+    }
+    if !mns_has_focus(focus_calls, before_drawer, "chat", "ws1/st1", "s-c2") {
+      panic("platform \{platform}: expected drawer B to report client.focus { chat: s-c2 }")
+    }
+    let mut b_cancelled = false
+    for i in cancel_before..<cancelled.length() {
+      if cancelled[i] == "ws1/st1/s-c2" {
+        b_cancelled = true
+      }
+    }
+    if !b_cancelled {
+      panic("platform \{platform}: expected notice_cancel for ws1/st1/s-c2")
+    }
+
+    let before_close = focus_calls.length()
+    t.back()
+    t.run_for(ui::move_most_ms)
+
+    if notice_drawer_open.v is Some(_) {
+      panic("platform \{platform}: expected drawer B closed after back")
+    }
+    if !mns_has_focus(focus_calls, before_close, "left", "ws1/st1", "s-c2") {
+      panic("platform \{platform}: expected client.focus { left: s-c2 } after drawer B closes")
+    }
+    if !mns_has_focus(focus_calls, before_close, "chat", "ws1/st1", "s-c1") {
+      panic("platform \{platform}: expected scrolled-up Chat A (s-c1) to re-report client.focus { chat: s-c1 } after drawer B closes")
+    }
+  }
+}
+
+///|
+test "mobile: Chat Y on top with drawer X open -> chat notice for Y closes drawer X and jumps in Chat Y without switching drawer or duplicating stack" {
+  for platform in [1, 2] {
+    for opens in ["/w/ws1/s/st1/chats/s-c1?message=1", "/o/ws1/st1/s-c1?message=1\n1"] {
+      new_run()
+      let src = sffixture::fixture("home")
+      let t = mns_tester(src, platform)
+      let chat_y = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+      sfbase::open_chat(chat_y)
+      t.run_for(ui::move_most_ms)
+      let depth_before = sfbase::app.nav.depth()
+
+      // Open drawer X (s-c2) over Chat Y (s-c1)
+      mns_tap_notice(t, "mns-x", "抽屉X", "/o/ws1/st1/s-c2\n2")
+      match mns_drawer_chat() {
+        Some(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+        _ => panic("platform \{platform} \{opens}: setup expected drawer X on s-c2")
+      }
+
+      // Now receive a notice for Chat Y while drawer X is open
+      let logs : Array[String] = []
+      let prev_host = hostapi::host()
+      hostapi::set_host(hostapi::Host::{ ..prev_host, log: fn(msg) {
+        logs.push(msg)
+        (prev_host.log)(msg)
+      } })
+      mns_tap_notice(t, "mns-y", "底层对话Y通知", opens)
+      hostapi::set_host(prev_host)
+
+      if notice_drawer_open.v is Some(_) {
+        panic("platform \{platform} \{opens}: expected drawer X closed when receiving notice for top Chat Y")
+      }
+      if signals::untracked(fn() { notice_drawer_chat.get() }) is Some(_) {
+        panic("platform \{platform} \{opens}: expected notice_drawer_chat cleared")
+      }
+      if sfbase::app.nav.depth() != depth_before {
+        panic("platform \{platform} \{opens}: expected nav depth unchanged (\{depth_before}), got \{sfbase::app.nav.depth()}")
+      }
+      match sfbase::app.nav.top() {
+        .Chat(r) if r.station == "ws1/st1" && r.session == "s-c1" => ()
+        _ => panic("platform \{platform} \{opens}: expected Chat Y (s-c1) on top")
+      }
+      let logged = collections::arr_iter(logs).any(fn(s) { s.contains("notice opens ws1/st1|s-c1 at 1") })
+      if !logged {
+        panic("platform \{platform} \{opens}: expected jump log 'notice opens ws1/st1|s-c1 at 1'")
+      }
+    }
   }
 }

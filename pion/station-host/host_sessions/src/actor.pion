@@ -1,3 +1,4 @@
+import "host_native"
 import "station_sys"
 import "host_mesh"
 import "host_upkeep"
@@ -133,7 +134,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
-    link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
+    link_transcripts(data,host_native::station_text(w, data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
     let counter = UsageCounter::new(); let lengths = TranscriptLengthsGatherer::new(); let skills_sync = AgentSkillsSyncer::new()
     let traces_cfg = telemetry_traces_cfg(w, data)
     let traces_enabled = !(traces_cfg is Some(Bool(false)))
@@ -603,8 +604,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           continue
         }
         if cap_delay > 0L && (wait_ms < 0L || cap_delay < wait_ms) { wait_ms = cap_delay }
+        if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
         let mut ev = engine.wait(wait_ms)
+        pion_rt_trim_thread()
         // A sweep may complete many small reads together. Take only ready
         // sessions completions in order. Other lanes and wakes go to the
         // dispatch below, and timers get a turn even under sustained I/O.

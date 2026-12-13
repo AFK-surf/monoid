@@ -1975,6 +1975,8 @@ let md_table_piece_rows : Int = 4
 // origin: markdown_node.mbt:210:1:33:33
 let md_list_piece_items : Int = 3
 
+let md_quote_piece_blocks : Int = 3
+
 // origin: markdown_node.mbt:1760:1:38:38
 fn code_tray_key_look() -> ui::Style {
   css_kept(117, "bg=Surface border=B0_5 border_color=Line")
@@ -3357,7 +3359,7 @@ fn top_share_body() -> ui::Style {
 let panel_list_fade : Double = 24.0
 
 // origin: panel_node.mbt:13:1:49:68
-let presented_popovers : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+let presented_popovers : ui::WindowSlot[collections::OrderedMap[Int, view::View]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
 // origin: panel_node.mbt:514:1:55:55
 let floating_sheet_lent : view::Lent[FloatingSheet] = view::Lent::new()
@@ -4333,13 +4335,13 @@ let window_tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option:
 let foot_fills_lent : view::Lent[Bool] = view::Lent::new()
 
 // origin: presented_rest.mbt:10:1:58:77
-let presented_sheet_rests : collections::OrderedMap[Int, (Bool) -> Double] = collections::ordered_map_new()
+let presented_sheet_rests : ui::WindowSlot[collections::OrderedMap[Int, (Bool) -> Double]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
 // origin: presented_rest.mbt:14:1:39:51
 let presented_sheet_next : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: presented_rest.mbt:20:1:43:55
-let presented_sheet_ended : signals::Ref[Double] = signals::ref_new(-1.0)
+let presented_sheet_ended : ui::WindowSlot[Double] = ui::WindowSlot::new(fn() { -1.0 }, same=fn(a, b) { a == b })
 
 // origin: presenters.mbt:348:1:45:57
 let presented_now : signals::Ref[Array[Presented]] = signals::ref_new([])
@@ -4378,7 +4380,7 @@ let presented_held : signals::Ref[Bool] = signals::ref_new(false)
 let presented_window_of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
 // origin: presenters.mbt:1026:1:33:45
-let panel_body_now : signals::Ref[Int] = signals::ref_new(0)
+let panel_body_now : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
 
 // origin: presenters.mbt:1030:1:36:36
 fn sheet_column_box() -> ui::Style {
@@ -4454,7 +4456,7 @@ pub let sheet_most : Double = 0.94
 let sheet_long_pick : Double = 0.66
 
 // origin: presenters.mbt:2156:1:33:45
-let sheet_win_h : signals::Ref[Double] = signals::ref_new(0.0)
+let sheet_win_h : ui::WindowSlot[Double] = ui::WindowSlot::new(fn() { 0.0 }, same=fn(a, b) { a == b })
 
 // origin: presenters.mbt:2161:1:49:49
 let sheet_win_lent : view::Lent[() -> Double] = view::Lent::new()
@@ -4548,7 +4550,7 @@ let layout_stack : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn
 let layout_open_pending : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
 // origin: reader.mbt:310:1:42:42
-let panels_told : signals::Signal[Int] = signals::signal(0)
+let panels_told : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
 
 // origin: reader.mbt:493:5:36:36
 pub let reader_still_ms : Double = 800.0
@@ -8171,6 +8173,9 @@ fn offers_row_on() -> ui::Style {
   style_kept(436, fn() { offers_row().then(ui::css("bg=Hover")) })
 }
 
+// A row of offers lined up by its first line (offers_node's `first_line`).
+let offers_row_first : ui::Style = ui::style(align=.AFirstLine)
+
 // origin: tokens.mbt:3039:5:33:33
 // origin-probes: mbt_div_probe=3039:59
 pub let row_top_in_y : Double = row_corner - mouse_head_h / 2.0
@@ -8600,7 +8605,10 @@ let init_run_begins : Unit = {
 }
 
 // origin: viewer_host.mbt:72:1:36:55
-let host_told : signals::Ref[Option[ViewerHost]] = signals::ref_new(Option::None)
+let host_told : ui::WindowSlot[Option[ViewerHost]] = ui::WindowSlot::new(fn() { Option::None })
+
+// monoid-process-global: fallback ViewerHost for calls before Tester::new/set_view_app or secondary windows
+let host_told_default : signals::Ref[Option[ViewerHost]] = signals::ref_new(Option::None)
 
 // origin: viewer_steps_node.mbt:6:1:55:55
 let viewer_steps_move_lent : view::Lent[() -> Unit] = view::Lent::new()

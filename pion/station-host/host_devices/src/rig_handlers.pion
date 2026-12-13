@@ -236,9 +236,9 @@ fn reload_one_rig(
   for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
   for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
   let mut state_changed = was_open != rig.open || was_owner_retired != rig.owner_retired || was_held != rig.held || cut_ids.length() > 0 ||
-  was_grant_keys.length() != rig.verified_grants.keys().length() ||
-  was_dev_keys.length() != rig.devices.keys().length() ||
-  changed_targets.keys().length() > 0
+  was_grant_keys.length() != rig.verified_grants.length() ||
+  was_dev_keys.length() != rig.devices.length() ||
+  changed_targets.length() > 0
   if !state_changed {
     for gk in was_grant_keys {
       if !rig.verified_grants.contains(gk) { state_changed = true; break }

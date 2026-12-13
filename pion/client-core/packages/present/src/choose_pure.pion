@@ -1429,34 +1429,31 @@ pub fn frequent_combos(
 /// `offersUltrafast`: whether one of `accounts` (those `allowed`) is a Codex subscription that reported Ultrafast for
 /// model `model_id`, on a station that tells model speeds. Per account: an empty list reported means none.
 pub fn offers_ultrafast(overview : base_codec::Json, model_id : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
-  if !cj_true(overview, "modelSpeeds") {
+  if !cj_true(overview, "modelSpeeds") || accounts.length() == 0 {
     return false
+  }
+  let account_ids : Map[String, Bool] = Map::new()
+  for j in 0..<accounts.length() {
+    match cj_string(accounts[j], "id") {
+      Some(x) => account_ids.set(x, true)
+      None => ()
+    }
+  }
+  let allowed_set : Option[Map[String, Bool]] = match allowed {
+    Some(a) => {
+      let m : Map[String, Bool] = Map::new()
+      for k in 0..<a.length() { m.set(a[k], true) }
+      Some(m)
+    }
+    None => None
   }
   let profiles = cj_arr(overview, "profiles")
   for i in 0..<profiles.length() {
     let p = profiles[i]
-    let pid = cj_string(p, "id")
-    if cj_string(cj_at(p, "access"), "kind") != Some("subscription") {
-      continue
-    }
-    match allowed {
-      Some(a) =>
-      match pid {
-        Some(id) => if !ch_has(a, id) { continue }
-        None => continue
-      }
-      None => ()
-    }
-    let mut on = false
-    for j in 0..<accounts.length() {
-      match (cj_string(accounts[j], "id"), pid) {
-        (Some(x), Some(y)) => if x == y { on = true }
-        _ => ()
-      }
-    }
-    if on && ultrafast_model(model_id, cj_get(cj_at(p, "check"), "codexUltrafastModels")) {
-      return true
-    }
+    if cj_string(cj_at(p, "access"), "kind") != Some("subscription") { continue }
+    let id = match cj_string(p, "id") { Some(x) => x; None => continue }
+    match allowed_set { Some(m) => if !m.contains(id) { continue }; None => () }
+    if account_ids.contains(id) && ultrafast_model(model_id, cj_get(cj_at(p, "check"), "codexUltrafastModels")) { return true }
   }
   false
 }

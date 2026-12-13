@@ -201,3 +201,32 @@ test "完成 past the last on the narrow shell: the chat page going keeps where 
   }
   sfbase::review_reset()
 }
+
+test "narrow chat top ground fade stays at title bar foot when floating review pill is shown (never pulled down by review_room)" {
+  let (t, _) = review_app(1)
+  let stay = signals::untracked(fn() { sfbase::app.nav.top_stay() })
+  let r_room = review_room(stay.0, fn() { stay.1 })
+  if r_room <= 0.0 {
+    panic("expected positive review_room while reviewing, got " + dmath::format_double_shortest(r_room))
+  }
+  // Top ground fade is a full-width top-aligned gradient box covering the title bar; verify no full-width
+  // overlay box at y=0 has height >= bar_foot_at(390) + list_room + review_room - 2.0.
+  let max_fade_h = bar_foot_at(390.0) + list_room + 4.0
+  let min_buggy_h = bar_foot_at(390.0) + list_room + r_room - 2.0
+  let mut saw_top_fade = false
+  for rect in t.drawn_rects() {
+    let (x, y, w, h, _) = rect
+    if x.abs() < 1.0 && y.abs() < 1.0 && (w - 390.0).abs() < 1.0 && h >= bar_foot_at(390.0) && h <= min_buggy_h + 20.0 {
+      if h >= min_buggy_h {
+        panic("top ground fade height " + dmath::format_double_shortest(h) + " was pulled down by review_room (" + dmath::format_double_shortest(r_room) + "); expected <= " + dmath::format_double_shortest(max_fade_h))
+      }
+      if h <= max_fade_h {
+        saw_top_fade = true
+      }
+    }
+  }
+  if !saw_top_fade {
+    panic("did not observe top ground fade box at expected height <= " + dmath::format_double_shortest(max_fade_h))
+  }
+  sfbase::review_reset()
+}

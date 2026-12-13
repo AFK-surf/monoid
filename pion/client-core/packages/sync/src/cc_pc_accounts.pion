@@ -95,6 +95,7 @@ pub struct PcState {
   building : Map[String, String]
   built : Map[String, Bool]
   moved : Map[String, Array[String]]
+  moved_seen : Map[String, Map[String, Bool]]
   mut gen : Int64
   /// Count commits per workspace so a change in one keeps the other lists valid.
   made : Map[String, Int]
@@ -118,6 +119,8 @@ pub struct PcState {
   /// Warm station rows and their per-profile digests, published together after commit.
   station_gens : Map[String, (Int, Int64, Bool)]
   profile_sums : Map[String, Map[String, (base_codec::Json, String)]]
+  /// Per-workspace index of station addresses currently cached in `station_slices` / `station_gens` / `profile_sums`.
+  ws_cached_stations : Map[String, Map[String, Bool]]
   /// How many dirty stations were short-circuited in this run.
   mut slice_skips : Int
 }
@@ -140,6 +143,7 @@ pub fn PcState::new() -> PcState {
     building: Map::new(),
     built: Map::new(),
     moved: Map::new(),
+    moved_seen: Map::new(),
     gen: 0L,
     made: Map::new(),
     whole: Map::new(),
@@ -151,6 +155,7 @@ pub fn PcState::new() -> PcState {
     station_slices: Map::new(),
     station_gens: Map::new(),
     profile_sums: Map::new(),
+    ws_cached_stations: Map::new(),
     slice_skips: 0,
   }
 }
@@ -164,6 +169,19 @@ fn PcState::clear(self : PcState) -> Unit {
   self.building.clear()
   self.built.clear()
   self.moved.clear()
+  self.moved_seen.clear()
+}
+
+fn PcState::note_cached_station(self : PcState, ws : String, address : String) -> Unit {
+  let m = match self.ws_cached_stations.get(ws) {
+    Some(x) => x
+    None => {
+      let x : Map[String, Bool] = Map::new()
+      self.ws_cached_stations.set(ws, x)
+      x
+    }
+  }
+  m.set(address, true)
 }
 
 fn ClientCore::pc_stamp(self : ClientCore, ws : String) -> String {
@@ -174,17 +192,16 @@ fn ClientCore::pc_stamp(self : ClientCore, ws : String) -> String {
 fn PcState::forget_parsed(self : PcState, ws : String) -> Unit {
   self.parsed.remove(ws)
   self.whole.remove(ws)
-  let prefix = ws + "/"
-  for k in self.station_gens.keys() {
-    if k.starts_with(prefix) { self.station_gens.remove(k) }
-  }
-  for k in self.profile_sums.keys() {
-    if k.starts_with(prefix) { self.profile_sums.remove(k) }
-  }
-  for k in self.station_slices.keys() {
-    if k.starts_with(prefix) {
-      self.station_slices.remove(k)
+  match self.ws_cached_stations.get(ws) {
+    Some(stations) => {
+      for k in stations.keys() {
+        self.station_gens.remove(k)
+        self.profile_sums.remove(k)
+        self.station_slices.remove(k)
+      }
+      self.ws_cached_stations.remove(ws)
     }
+    None => ()
   }
 }
 
@@ -195,6 +212,7 @@ fn PcState::forget_parsed_all(self : PcState) -> Unit {
   self.station_slices.clear()
   self.station_gens.clear()
   self.profile_sums.clear()
+  self.ws_cached_stations.clear()
 }
 
 /// Profile `pid` of station `address` as parsed here, none where it is not.
@@ -411,17 +429,40 @@ struct PcTouched {
   allowed : Map[String, Array[String]]
   heads : Map[String, PcStationHead]
   addresses : Array[String]
+  addresses_seen : Map[String, Bool]
   shares : Array[String]
+  shares_seen : Map[String, Bool]
   hosts : Array[String]
+  hosts_seen : Map[String, Bool]
   gone : Array[(String, String)]
   rows : Array[store::PcProfileRow]
   mut changed : Bool
   /// Every account this making touched (`pc_regroup`): was or is of a profile it read again, or a member gone from.
   keys : Array[String]
+  keys_seen : Map[String, Bool]
 }
 
-fn pc_push_new(xs : Array[String], x : String) -> Unit {
-  if !xs.contains(x) {
+fn PcTouched::new(changed : Bool) -> PcTouched {
+  PcTouched::{
+    allowed: Map::new(),
+    heads: Map::new(),
+    addresses: [],
+    addresses_seen: Map::new(),
+    shares: [],
+    shares_seen: Map::new(),
+    hosts: [],
+    hosts_seen: Map::new(),
+    gone: [],
+    rows: [],
+    changed,
+    keys: [],
+    keys_seen: Map::new(),
+  }
+}
+
+fn pc_push_new(xs : Array[String], seen : Map[String, Bool], x : String) -> Unit {
+  if !seen.contains(x) {
+    seen.set(x, true)
     xs.push(x)
   }
 }
@@ -510,14 +551,14 @@ fn ClientCore::pc_materialize(
   if !present::cj_is_obj(ov) {
     // (read no more: all it had is let go of, and all that named it placed again)
     t.changed = true
-    pc_push_new(t.addresses, address)
+    pc_push_new(t.addresses, t.addresses_seen, address)
     match rs {
-      Some(x) => pc_push_new(t.hosts, x.id)
+      Some(x) => pc_push_new(t.hosts, t.hosts_seen, x.id)
       None => ()
     }
     for r in before {
       match r.share_id {
-        Some(s) => pc_push_new(t.shares, s)
+        Some(s) => pc_push_new(t.shares, t.shares_seen, s)
         None => ()
       }
       t.gone.push((r.address, r.pid))
@@ -582,11 +623,11 @@ fn ClientCore::pc_materialize(
       }
       // (its share as it was and as it is: every profile of either is placed again with it)
       match was.get(pid) {
-        Some(w) => match w.share_id { Some(s) => pc_push_new(t.shares, s); None => () }
+        Some(w) => match w.share_id { Some(s) => pc_push_new(t.shares, t.shares_seen, s); None => () }
         None => ()
       }
       match row.share_id {
-        Some(s) => pc_push_new(t.shares, s)
+        Some(s) => pc_push_new(t.shares, t.shares_seen, s)
         None => ()
       }
       t.rows.push(row)
@@ -619,7 +660,7 @@ fn ClientCore::pc_materialize(
   for r in before {
     if now.get(r.pid).is_none() {
       match r.share_id {
-        Some(s) => pc_push_new(t.shares, s)
+        Some(s) => pc_push_new(t.shares, t.shares_seen, s)
         None => ()
       }
       t.gone.push((r.address, r.pid))
@@ -640,9 +681,9 @@ fn ClientCore::pc_materialize(
       // (its head moved, or is kept for the first time: whether it is up and read, and what its accounts' items say
       // of it, so every profile it has and every copy of a share it hosts is placed again)
       t.changed = true
-      pc_push_new(t.addresses, address)
+      pc_push_new(t.addresses, t.addresses_seen, address)
       match rs {
-        Some(x) => pc_push_new(t.hosts, x.id)
+        Some(x) => pc_push_new(t.hosts, t.hosts_seen, x.id)
         None => ()
       }
       match store::pc_put_head(b, ws, address, head) {
@@ -1019,6 +1060,7 @@ fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) ->
   match self.pc.moved.get(ws) {
     Some(xs) => {
       self.pc.moved.remove(ws)
+      self.pc.moved_seen.remove(ws)
       for st in xs {
         if !self.pc_link_differs(st) {
           continue
@@ -1127,10 +1169,23 @@ fn ClientCore::pc_station_written(self : ClientCore, ws : String) -> Unit {
 fn ClientCore::pc_link_moved(self : ClientCore, st : String) -> Unit {
   let ws = self.resolve_station_workspace(st)
   if self.pc.built.get(ws).is_none() && self.pc.building.get(ws).is_none() {
-    match self.pc.moved.get(ws) {
-      Some(xs) => if !xs.contains(st) { xs.push(st) }
-      None => self.pc.moved.set(ws, [st])
+    let xs = match self.pc.moved.get(ws) {
+      Some(arr) => arr
+      None => {
+        let arr : Array[String] = []
+        self.pc.moved.set(ws, arr)
+        arr
+      }
     }
+    let seen = match self.pc.moved_seen.get(ws) {
+      Some(m) => m
+      None => {
+        let m : Map[String, Bool] = Map::new()
+        self.pc.moved_seen.set(ws, m)
+        m
+      }
+    }
+    pc_push_new(xs, seen, st)
     return
   }
   if !self.pc_link_differs(st) {
@@ -1207,7 +1262,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     }
   }
   // (all let go of to be made again, or what is kept as it stood: `changed`)
-  let t = PcTouched::{ allowed: Map::new(), heads: Map::new(), addresses: [], shares: [], hosts: [], gone: [], rows: [], changed: whole_again, keys: [] }
+  let t = PcTouched::new(whole_again)
   // (its view kept whole of this roster already: written again only where a making changed what is kept)
   let view_whole = !whole_again && (match view { Some((_, sig)) => sig == roster.sig; None => false })
   let settled : Array[PcSettled] = []
@@ -1267,18 +1322,34 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     _ => ()
   }
   for item in settled {
+    let mut kept_any = false
     match item.slice {
-      Some(entry) => self.pc.station_slices.set(item.address, entry)
+      Some(entry) => {
+        self.pc.station_slices.set(item.address, entry)
+        kept_any = true
+      }
       None => self.pc.station_slices.remove(item.address)
     }
     match item.generation {
-      Some(entry) => self.pc.station_gens.set(item.address, entry)
+      Some(entry) => {
+        self.pc.station_gens.set(item.address, entry)
+        kept_any = true
+      }
       None => self.pc.station_gens.remove(item.address)
     }
     if item.sums.length() > 0 {
       self.pc.profile_sums.set(item.address, item.sums)
+      kept_any = true
     } else {
       self.pc.profile_sums.remove(item.address)
+    }
+    if kept_any {
+      self.pc.note_cached_station(ws, item.address)
+    } else {
+      match self.pc.ws_cached_stations.get(ws) {
+        Some(m) => m.remove(item.address)
+        None => ()
+      }
     }
   }
   // (what is being made, and of which roster, said only once committed: a making rolled back leaves it as it stood,

@@ -206,7 +206,7 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
     if from_chat { display_call(src, "link.parse", params, parsed) } else { (src.call)("link.parse", params, parsed) }
   }
   // Bind the reply to the first shell's lifetime without showing it.
-  if claimed { in_shell(0, parse) } else { parse() }
+  if claimed { ui::as_window(0, fn() { in_shell(0, parse) }) } else { parse() }
 }
 
 fn mark_notice_immediate_stay() -> Unit {
@@ -246,7 +246,6 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window.
       let made = signals::ref_new(false)
       ui::as_window(current_shell(), fn() { made.v = chat_window_open(src, r, notice=true) })
-      // The host needs an explicit front request even for a new window during MB_OUTSIDE_NOTICE.
       if made.v {
         if chat_window_front_at(r, at) { return true }
         // Give the reader back before the regular route opens it in its workspace.
@@ -609,8 +608,8 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
 /// A notification's chat (`station`, `session`, optional `service`, `has_history`, at `at`) opened over the current
 /// page on a phone's stack without clearing the stack or switching `workspace_in_view`:
 /// - Plain chat notifications (`service is None && !has_history`) open in a bottom sheet drawer (`open_notice_sheet`),
-///   unless that chat is already on top of `app.nav` with no notice drawer open (in which case overlays close and it
-///   only jumps to `at`).
+///   unless that chat is already on top of `app.nav` (in which case overlays—including any open notice drawer—close
+///   and it only jumps to `at`).
 /// - Notifications carrying `service` or `has_history` push directly over the current page via `open_over`.
 /// - Cold start with no workspace in view yet on Home returns false so the regular route selects the target workspace.
 fn notice_over_stack(src : Source, station : String, session : String, service : Option[String], has_history : Bool, at : Option[Double]) -> Bool {
@@ -619,9 +618,8 @@ fn notice_over_stack(src : Source, station : String, session : String, service :
     return false
   }
   let r = chat_ref(station, session)
-  let drawer_open = (shell.v.notice_sheet_open)()
   let (same_top, target_r) = match app.nav.top() {
-    .Chat(open) if !drawer_open && open.station == r.station && (open.session == r.session || works_in(src, open, r.session)) => (true, open)
+    .Chat(open) if open.station == r.station && (open.session == r.session || works_in(src, open, r.session)) => (true, open)
     _ => (false, r)
   }
   let mut jumped = false

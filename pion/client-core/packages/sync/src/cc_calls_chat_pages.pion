@@ -112,8 +112,11 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
     Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok((raw, gap)) => {
-        if raw.length() == 0 && gap {
+        if raw.length() == 0 && gap && p.last.is_none() {
           p.first = None
+          p.has_gap = false
+          p.at = None
+          p.at_offset = None
           store::read_chat_entries(md, th, now, rows=rows, weighted=p.weighted)
         } else {
           p.has_gap = gap
@@ -121,7 +124,10 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
         }
       }
     }
-    None => store::read_chat_entries(md, th, now, rows=rows, weighted=p.weighted)
+    None => {
+      p.has_gap = false
+      store::read_chat_entries(md, th, now, rows=rows, weighted=p.weighted)
+    }
   }
   match result {
     sql::SqlResult::Ok(raw) => {
@@ -166,6 +172,23 @@ fn ClientCore::forget_chat_pages(self : ClientCore, prefix : String) -> Unit {
   for i in 0..<ks.length() {
     if ks[i].starts_with(prefix) {
       self.chat_pages.remove(ks[i])
+    }
+  }
+}
+
+/// Single-pass removal of all moved windows belonging to `ws_prefix` (e.g. `ws + "/"`) or any station in `station_set`.
+fn ClientCore::forget_chat_pages_for_stations(
+  self : ClientCore,
+  ws_prefix : String,
+  station_set : Map[String, Bool],
+  soh_prefixes : Array[String],
+) -> Unit {
+  let ks = self.chat_pages.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    if (ws_prefix.length() > 0 && k.starts_with(ws_prefix)) ||
+    key_matches_station_soh(k, station_set, soh_prefixes) {
+      self.chat_pages.remove(k)
     }
   }
 }

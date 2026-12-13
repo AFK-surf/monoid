@@ -77,7 +77,7 @@ fn transfer_id(t : base_codec::Json) -> Option[String] {
 
 fn ClientCore::push_drive_transfers(self : ClientCore, st : String) -> Unit {
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "driveTransfers" && topic_text(t, "workspace") == ws })
+  self.push_topic_changes_where("driveTransfers", fn(t : protocol::Topic) -> Bool { topic_text(t, "workspace") == ws })
 }
 
 /// One station's transfer as it says it now (`put`): in place, a new one first; `told` by its stream, it is also put

@@ -420,12 +420,8 @@ pub fn profile_usable(h : ProfileHealth, now_ms : Int64) -> Bool {
   !h.spent && signs_in(h) && (quota_within_windows(h.quota, now_ms) || quota_overage_credits(h.quota))
 }
 
-/// Parses a persisted `profile_status.quota_json` string into `ProfileQuota`.
-pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
-  let obj = match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => return None
-  }
+/// Parses a decoded `profile_status.quota_json` object into `ProfileQuota`.
+pub fn parse_profile_quota_json(obj : base_codec::Json) -> Option[ProfileQuota] {
   let state = match station_common::json_str_field(obj, "state") {
     Some(s) => s
     None => return None
@@ -468,6 +464,15 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     detail: station_common::json_str_field(obj, "detail"),
     checked_at: checked_at,
   })
+}
+
+/// Parses a persisted `profile_status.quota_json` string into `ProfileQuota`.
+pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
+  let obj = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  parse_profile_quota_json(obj)
 }
 
 /// Pick the best profile matching `station/src/sessions/pool.ts` `pickProfile`,

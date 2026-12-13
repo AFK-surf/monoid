@@ -10,7 +10,10 @@ import "words"
 /// Accept a page kind from older apps without recording it.
 fn ClientCore::call_client_shown(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   match read_params(self.lang, params, [param("page", ParamKind::Str, ParamMode::Req)]) {
-    Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+    Ok(_) => {
+      self.inbox_check_moments()
+      Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+    }
     Err(e) => Some(protocol::CoreEvent::Err(id, e))
   }
 }

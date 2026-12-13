@@ -35,6 +35,7 @@ fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false) ->
     }
     None => views::marks_prefs_cached(self.db, self.workspace_marks)
   }
+  let need_items_for_inbox = summary && self.any_inbox_state_nonempty()
   match views::project_workspace_marks(
     self.db,
     self.viewer_marks.me,
@@ -47,10 +48,10 @@ fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false) ->
     login_at=fn(st : String, id : String) -> (String, Option[Int64]) {
       self.mark_login(st, id)
     },
-    summary=summary,
+    summary=if need_items_for_inbox { false } else { summary },
     muted=self.notify_muted,
   ) {
-    sql::SqlResult::Ok(j) => Ok(j)
+    sql::SqlResult::Ok(j) => Ok(self.apply_inbox_phase2_marks(j, prefs_opt, summary, need_items_for_inbox))
     sql::SqlResult::Err(e) => Err(e.to_string())
   }
 }

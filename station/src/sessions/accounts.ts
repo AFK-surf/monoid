@@ -1,4 +1,4 @@
-import { ultrafastModel, type ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import { ultrafastModel, type ModelSpeed } from "../../../shared/model-speed.ts";
 // Which account a session runs on (spend, pick, health_of, model_efforts, configure): the
 // pool's choice among the station's profiles, kept while usable, moved off one whose allowance ran out, and changed by
 // hand (profile, model, effort, fast). How profiles are doing comes from outside (the accounts module's checks and

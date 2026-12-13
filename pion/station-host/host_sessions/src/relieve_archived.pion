@@ -1,6 +1,7 @@
 // One ordered sweep for normal expiry and disk relief. One WaitPool turn inspects
 // at most one page and attempts at most one removal, including a failed removal.
 import "base_codec"
+import "host_native"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
@@ -182,8 +183,8 @@ fn archive_conflict(path : String, root : String, missing_workspace~ : Bool = fa
 // A failed read is not the default policy. Only a valid object with no
 // explicit retention value gets the normal seven days.
 fn archive_policy_current(data : String, age : Int64) -> Bool {
-  let bytes = match station_sys::read_file_strict(data + "/config.json") { Ok(b) => b; Err(_) => return false }
-  let cfg = match base_codec::json_parse(bytes.to_string()) { Ok(Obj(fields)) => base_codec::json_obj(fields); _ => return false }
+  let snap = match host_native::config_snapshot(data) { Ok(b) => b; Err(_) => return false }
+  let cfg = match base_codec::json_parse(snap.raw) { Ok(Obj(fields)) => base_codec::json_obj(fields); _ => return false }
   match base_codec::json_get(cfg, "archivedWorkspaceDays") {
     None => age == 7L * 86400000L
     Some(Num(_, _)) => age > 0L && (archived_workspace_days_from_cfg(cfg) * 86400000.0).to_int64() == age

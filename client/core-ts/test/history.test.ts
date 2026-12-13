@@ -261,6 +261,28 @@ test("a_telegram_persons_message_is_said_with_their_name_when_given_and_the_agen
   assert.deepEqual(post.said.map((s: J) => [s.out, s.to, s.text]), [[true, "tg_987654321/tg_987654321", "hi"]]);
 });
 
+test("a_weixin_messages_numeric_id_is_never_scaled_as_epoch_seconds", () => {
+  // WeChat iLink message_id is an opaque 64-bit integer (up to 19 digits; fallback create_time_ms is 13 digits).
+  // Multiplying it by 1000 overflowed i64 / MAX_SAFE_INTEGER and caused sqlite-wasm to return BigInt, crashing sort.
+  const at = "2026-12-13T05:01:37.520Z";
+  const thread = "o9cq80_user@im.wechat/o9cq80_user@im.wechat.wxreg-abcdef1234";
+  for (const ts of ["7210348901234567890", "1797142897520", "1797142897"]) {
+    const heard = readItem(0, {
+      kind: "user",
+      at,
+      text: `<message via="weixin" connect="721034890123456-im-bot" thread="${thread}" from="o9cq80_user@im.wechat" ts="${ts}">\nhello\n</message>`,
+    }) as J;
+    assert.deepEqual(heard.said.map((s: J) => [s.out, s.user, s.to, s.text, s.at]), [[false, "o9cq80_user@im.wechat", thread, "hello", Date.parse(at)]]);
+  }
+  // Even on an unrecognized surface, an 11+ digit numeric ts is never Unix epoch seconds.
+  const huge = readItem(0, {
+    kind: "user",
+    at,
+    text: '<message via="slack" connect="c" thread="C0OPS/1797142897.000100" from="U1" ts="7210348901234567890">\nhi\n</message>',
+  }) as J;
+  assert.equal(huge.said[0].at, Date.parse(at));
+});
+
 test("an_agents_letter_reads_as_markdown_a_persons_words_as_they_wrote_them", () => {
   // station instructions.ts: another agent's message is marked `bot`; a person's name may say "bot" and is not one.
   const [said] = parsePrompt('<message via="web" thread="CHAT/1.0" from="Claude Code" bot ts="1.1">\n**根子**：`moves_in`\n</message>\n<message via="web" thread="CHAT/1.0" from="a bot fan (b@x)" ts="1.2">\n**hi**\n</message>');

@@ -74,15 +74,15 @@ fi
 # three-run mean from 24-slice regression (r=0.918), and scale-reads (25 s) and scale-propagate (20 s) live here.
 # The model files dealt at their core-seconds, not their wall (run-files.mjs leaves them out of its comparison):
 core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
-long="test/mb-reader-usage-page.test.ts:103 test/hub.test.ts:74 test/chat-handover.test.ts:73"
+long="test/hub.test.ts:74 test/chat-handover.test.ts:73"
 long="$long test/memory-sync-random.test.ts:70 test/agy.test.ts:63 test/chat-handover-back.test.ts:63"
 long="$long test/move-accounts.test.ts:63 test/rules-fork.test.ts:60 test/replica-heap-bounded.test.ts:57"
 long="$long test/mb-dirsync.test.ts:56 test/replica-retire.test.ts:55 test/lock-roster4.test.ts:50"
 long="$long test/mb-replica.test.ts:49 test/replica-stations.test.ts:48 test/chat-handover-moves.test.ts:47"
-long="$long test/move-plan-bounded.test.ts:46 test/chat-handover-steps.test.ts:44"
+long="$long test/mb-reader-usage-page-compact.test.ts:46 test/move-plan-bounded.test.ts:46 test/chat-handover-steps.test.ts:44"
 long="$long test/workspace-connects.test.ts:44 test/chat-handover-told.test.ts:42"
 long="$long test/rules-fork-person-c.test.ts:42 test/rules-fork-person-b.test.ts:41"
-long="$long test/mb-reader-timeline.test.ts:40 test/cloud-archive.test.ts:37"
+long="$long test/mb-reader-timeline.test.ts:40 test/mb-reader-usage-page.test.ts:40 test/cloud-archive.test.ts:37"
 long="$long test/rules-fork-person-a.test.ts:37 test/dirsync.test.ts:36 test/mb-legacy.test.ts:35"
 long="$long test/builders-replica.test.ts:34 test/projects-jsonl-and-sync.test.ts:33"
 long="$long test/override-replace.test.ts:28 test/hub-tools.test.ts:27 test/remote.test.ts:26"

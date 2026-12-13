@@ -6,10 +6,119 @@ import "base_codec"
 import "effect"
 import "sql"
 import "store"
+import "wire"
 
 /// `perf.openChat`: `{station, thread, now, rows?, flush?}` → the first view's entries, Markdown trees found and not.
 /// `perf.cacheWritesSoon`: `{workspace, station, thread, letterCount, keepCount, flush?}` → letters & thumbs batched in one soon tx.
+/// `perf.stationEventsSoonBench`: `{workspace, station, sharedCount, letterCount, flush?}` → mixed StationEvents + delta + SSE + thread list + letters.
 fn handle_perf_op(op : String, args : base_codec::Json, world : World) -> Option[String] {
+  if op == "perf.stationEventsSoonBench" {
+    let rt = effect::Runtime::new()
+    let sh = make_real_sqlite_shell(rt, world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    }
+    let ws = j_s(args, "workspace")
+    let station = j_s(args, "station")
+    let shared_count = j_i(args, "sharedCount")
+    let letter_count = j_i(args, "letterCount")
+    let core = sync::ClientCore::new(ws, station, rt, db, make_noop_transport(), fn() -> Unit {})
+    let ev = core.events
+    ev.set_viewer_email("lin@example.com")
+    // 1) apply_marks_to_db (whole viewer marks)
+    let pins : Array[(String, base_codec::Json)] = []
+    let reads : Array[(String, base_codec::Json)] = []
+    for i in 0..<5 {
+      pins.push(("sh-" + i.to_string(), base_codec::json_int(5000 + i)))
+      reads.push(((200 + i).to_string(), base_codec::json_int(3)))
+    }
+    let marks = base_codec::json_obj([
+      ("selves", base_codec::json_arr([])),
+      ("pins", base_codec::json_obj(pins)),
+      ("reads", base_codec::json_obj(reads)),
+      ("hidden", base_codec::json_arr([])),
+      ("muted", base_codec::json_arr([])),
+    ])
+    match ev.apply_marks_to_db(marks, true, shared_fence="bench") {
+      sql::SqlResult::Err(e) => return Some(err_resp("apply_marks_to_db: " + e.to_string()))
+      sql::SqlResult::Ok(_) => ()
+    }
+    // 2) apply_shared_changed_delta (81 shared chats)
+    let delta_rows : Array[base_codec::Json] = []
+    for i in 0..<shared_count {
+      let tid = 200 + i
+      let cid = "sh-" + i.to_string()
+      delta_rows.push(base_codec::json_obj([
+        ("id", base_codec::json_str(cid)),
+        ("thread", base_codec::json_int(tid)),
+        ("title", base_codec::json_str("Shared " + i.to_string())),
+        ("lastActiveAt", base_codec::json_int(10000 + i)),
+        ("digest", base_codec::json_str("dig-" + i.to_string())),
+        ("said", base_codec::json_obj([("last", base_codec::json_int(5)), ("at", base_codec::json_int(10000 + i)), ("by", base_codec::json_str("lin@example.com"))])),
+        ("named", base_codec::json_obj([])),
+      ]))
+    }
+    match ev.apply_shared_changed_delta(delta_rows, [], shared_fence=Some("bench")) {
+      sql::SqlResult::Err(e) => return Some(err_resp("apply_shared_changed_delta: " + e.to_string()))
+      sql::SqlResult::Ok(_) => ()
+    }
+    // 3) 5 SSE bursts (overview, thread+session, 5 chat-shared, overview-patch+job, 3 chat-shared)
+    let b1 = [wire::Event::{ id: Some("ev.1"), name: "overview", data: "{\"name\":\"Bench Station\",\"online\":true}" }]
+    let b2 = [
+      wire::Event::{ id: Some("ev.2"), name: "thread", data: "{\"id\":99,\"entries\":[{\"n\":1,\"thread\":99,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"hello\",\"at\":11000}]}" },
+      wire::Event::{ id: Some("ev.3"), name: "session", data: "{\"key\":\"c-0\",\"process\":\"running\",\"turns\":3,\"pending\":0,\"lastActiveAt\":11000}" },
+    ]
+    let b3 : Array[wire::Event] = []
+    for i in 0..<5 {
+      let tid = 200 + i
+      let cid = "sh-" + i.to_string()
+      let data = "{\"id\":\"" + cid + "\",\"thread\":" + tid.to_string() + ",\"title\":\"Shared Updated " + i.to_string() + "\",\"lastActiveAt\":" + (12000 + i).to_string() + ",\"digest\":\"dig2-" + i.to_string() + "\",\"said\":{\"last\":6,\"at\":" + (12000 + i).to_string() + ",\"by\":\"lin@example.com\"},\"named\":{}}"
+      b3.push(wire::Event::{ id: Some("ev.4." + i.to_string()), name: "chat-shared", data })
+    }
+    let b4 = [
+      wire::Event::{ id: Some("ev.5"), name: "job", data: "{\"id\":\"bench-job\",\"session\":\"c-0\",\"state\":\"running\",\"name\":\"build\"}" },
+    ]
+    let b5 : Array[wire::Event] = []
+    for i in 5..<8 {
+      let tid = 200 + i
+      let cid = "sh-" + i.to_string()
+      let data = "{\"id\":\"" + cid + "\",\"thread\":" + tid.to_string() + ",\"title\":\"Shared Updated2 " + i.to_string() + "\",\"lastActiveAt\":" + (13000 + i).to_string() + ",\"digest\":\"dig3-" + i.to_string() + "\",\"said\":{\"last\":7,\"at\":" + (13000 + i).to_string() + ",\"by\":\"lin@example.com\"},\"named\":{}}"
+      b5.push(wire::Event::{ id: Some("ev.6." + i.to_string()), name: "chat-shared", data })
+    }
+    for batch in [b1, b2, b3, b4, b5] {
+      match ev.apply_sse_batch(batch) {
+        sql::SqlResult::Err(e) => return Some(err_resp("apply_sse_batch: " + e.to_string()))
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    // 4) put_threads_listed (thread list update)
+    let _ = ev.put_threads_listed([
+      base_codec::json_obj([("id", base_codec::json_int(99)), ("last", base_codec::json_int(1)), ("read", base_codec::json_int(1)), ("unread", base_codec::json_int(0))]),
+      base_codec::json_obj([("id", base_codec::json_int(100)), ("last", base_codec::json_int(2)), ("read", base_codec::json_int(0)), ("unread", base_codec::json_int(2))]),
+    ])
+    // 5) letters_told (letter writes)
+    let ls : Array[base_codec::Json] = []
+    for n in 1..=letter_count {
+      ls.push(base_codec::json_obj([
+        ("n", base_codec::json_int(n)),
+        ("from", base_codec::json_str("peer")),
+        ("text", base_codec::json_str("letter " + n.to_string())),
+        ("at", base_codec::json_int(14000 + n)),
+      ]))
+    }
+    core.letters_told(station, base_codec::json_obj([("id", base_codec::json_int(99)), ("letters", base_codec::json_arr(ls))]))
+    if j_b(args, "flush") {
+      match core.db.flush_soon() {
+        sql::SqlResult::Err(e) => return Some(err_resp("flush_soon: " + e.to_string()))
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    return Some(ok_resp(base_codec::json_obj([
+      ("shared", base_codec::json_int(shared_count)),
+      ("letters", base_codec::json_int(letter_count)),
+    ])))
+  }
   if op == "perf.cacheWritesSoon" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)

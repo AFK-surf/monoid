@@ -316,3 +316,45 @@ test "overview-decisions-dedup: manager hits, replacements, deletion, configurat
   ds_must(loads == 8, "each miss rebuilt the view once")
   db.close()
 }
+
+test "overview-decisions-dedup: OverviewDecisions caches checks_stamp across managers and skips it for members" {
+  let db = alb_open_mem()
+  ap_exec(db, "INSERT INTO decision_checks VALUES(1,'s1',100,'{}'),(2,'s2',200,'{}')")
+  ap_exec(db, "INSERT INTO archive_policy VALUES(1,10,'{\"policy\":\"home\"}','{}','h',NULL),(2,10,'{\"policy\":\"w2\"}','{}','j','w2'),(3,10,'{\"policy\":\"w3\"}','{}','k','w3')")
+  let dir = ds_tmp("checks-stamp-cache")
+  let cfg = base_codec::json_obj([])
+  let cloud = base_codec::json_obj([("workspace", base_codec::json_str("h"))])
+  let owner = host_mesh::Viewer::{
+    sub: "u", email: "lin@example.com", name: "Lin", role: "owner", workspace: "h",
+    device: "a", home: true, lock_base: None, lock_proof: None,
+  }
+  let mut checks_queries = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("MAX(id) FROM decision_checks") { checks_queries += 1 }
+  }))
+  let batch = OverviewDecisions::new(cfg)
+  // Member view must not trigger checks_stamp computation.
+  let member = overview_decisions_view_cached(
+    db, dir, Some(host_mesh::Viewer::{ ..owner, role: "viewer" }), cloud, batch, 5000L,
+    fn() -> Array[base_codec::Json] { [] }, fn(msg : String) -> Unit { panic(msg) },
+  )
+  ds_must(prop(member, "canEdit") is Bool(false), "member cannot edit")
+  ds_must(batch.checks_stamp is None && checks_queries == 0, "member view skips checks_stamp SQL")
+  // Multiple manager views in the same OverviewDecisions batch share one checks_stamp SQL query.
+  let _ = overview_decisions_view_cached(
+    db, dir, Some(owner), cloud, batch, 5000L,
+    fn() -> Array[base_codec::Json] { [] }, fn(msg : String) -> Unit { panic(msg) },
+  )
+  let _ = overview_decisions_view_cached(
+    db, dir, Some(host_mesh::Viewer::{ ..owner, home: false, workspace: "w2" }), cloud, batch, 5000L,
+    fn() -> Array[base_codec::Json] { [] }, fn(msg : String) -> Unit { panic(msg) },
+  )
+  let _ = overview_decisions_view_cached(
+    db, dir, Some(host_mesh::Viewer::{ ..owner, home: false, workspace: "w3" }), cloud, batch, 5000L,
+    fn() -> Array[base_codec::Json] { [] }, fn(msg : String) -> Unit { panic(msg) },
+  )
+  ds_must(batch.checks_stamp == Some("2:200") && checks_queries == 1, "three manager views execute decision_checks stamp SQL once")
+  db.set_query_observer(None)
+  ds_rm_rf(dir)
+  db.close()
+}

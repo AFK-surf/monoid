@@ -1,3 +1,4 @@
+import "host_native"
 import "host_http"
 import "host_runtime"
 import "host_upkeep"
@@ -406,8 +407,8 @@ fn job_named(job : station_jobs::JobRecord) -> String {
 }
 
 fn job_service_link(data : String, db : sql_db::Db, job : station_jobs::JobRecord, now_secs : Double) -> Option[base_codec::Json] {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(_) => match session_page_for(data, db, job.session, now_secs) {
         Some(base) => Some(base_codec::json_str(base + "?service=" + readops_core::encode_uri_component(job.id)))
         None => Some(base_codec::json_null())

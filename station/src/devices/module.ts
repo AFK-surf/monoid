@@ -17,7 +17,7 @@ import {
   ANDROID_TV_PROTOCOLS,
   type AirPlayProtocol,
   type AndroidTvProtocol,
-} from "../../../client/core-ts/src/rig-form.ts";
+} from "../../../shared/rig-form.ts";
 import type { Route } from "../api/admin.ts";
 import { type Answer, type Request, codedError, error, json, refusalFields } from "../api/request.ts";
 import { gate } from "../adb/door.ts";

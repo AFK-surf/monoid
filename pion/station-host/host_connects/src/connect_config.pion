@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "connects_proto"
 import "host_runtime"
@@ -93,8 +94,8 @@ pub fn connect_workspace(item : base_codec::Json) -> String {
 /// Reads connects from `<data>/config.json`, distinguishing `ENOENT` (`Ok([])`) from non-`ENOENT`
 /// I/O, permission, or JSON parse errors (`Err(...)`) so callers can fail closed.
 pub fn read_connects_config_path_strict(data : String, include_empty_id : Bool = false) -> Result[Array[LiveConnectConfig], String] {
-  let text = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => b.to_string()
+  let text = match host_native::config_snapshot(data) {
+    Ok(b) => b.raw
     Err(station_sys::StrictReadErr::NotFound) => return Ok([])
     Err(_) => return Err("cannot read config.json")
   }
@@ -555,8 +556,8 @@ pub fn apply_connect_config_patch(
 /// people paired to it.
 fn telegram_shown(data : String, cfg : LiveConnectConfig) -> base_codec::Json {
   let users : Array[base_codec::Json] = []
-  match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(root) => match base_codec::json_get(root, "connects") {
         Some(Arr(items)) => {
           for item in items {

@@ -215,7 +215,7 @@ pub fn WorkspaceReader::new() -> WorkspaceReader {
 
 fn WorkspaceReader::kept(self : WorkspaceReader) -> Int {
   let es = self.entries.lock()
-  let n = es.keys().length()
+  let n = es.length()
   self.entries.unlock()
   n
 }

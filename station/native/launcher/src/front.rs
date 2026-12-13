@@ -95,7 +95,8 @@ pub const STREAMS: u64 = 8;
 /// 18: the Pion runtime reuses slab pages after worker threads exit.
 /// 19: noq-proto drains unanswered client handshakes on local close (zzj3720/noq#7) so fixed-port rebind and shutdown do not stall on unreachable peers.
 /// 20: keeper 15s/60s transport, disabling QAD on keeper/scope/client endpoints, and zzj3720/iroh#39 (QAD observer preservation, per-relay exponential backoff, and classical X25519 TLS for QAD probes).
-pub const GENERATION: u64 = 20;
+/// 21: the Pion runtime supports cross-thread idle memory trimming and allocator diagnostics.
+pub const GENERATION: u64 = 21;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

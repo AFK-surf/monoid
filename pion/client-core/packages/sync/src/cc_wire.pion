@@ -5,6 +5,12 @@ import "outbox"
 import "protocol"
 
 fn ClientCore::set_output_in_view(self : ClientCore, in_view : Bool) -> Unit {
+  if in_view {
+    match self.inbox_wake_at {
+      Some(t) if self.choose_now() >= t => self.inbox_check_moments()
+      _ => ()
+    }
+  }
   for change in self.router.set_in_view(in_view) {
     let (topic, event) = change
     let (json, bytes) = self.encode_sub_event(topic, event)
@@ -39,6 +45,14 @@ pub fn ClientCore::refresh_topic_out(self : ClientCore, name : String, include :
 
 fn ClientCore::push_topic_changes(self : ClientCore, name : String) -> Unit {
   for sent in self.router.refresh_topic_with_topics(name) {
+    let (topic, ev) = sent
+    let (json, bytes) = self.encode_sub_event(topic, ev)
+    self.emit_wire_out(json, bytes=bytes)
+  }
+}
+
+fn ClientCore::push_topic_changes_where(self : ClientCore, name : String, include : (protocol::Topic) -> Bool) -> Unit {
+  for sent in self.router.refresh_topic_with_topics(name, include=include) {
     let (topic, ev) = sent
     let (json, bytes) = self.encode_sub_event(topic, ev)
     self.emit_wire_out(json, bytes=bytes)

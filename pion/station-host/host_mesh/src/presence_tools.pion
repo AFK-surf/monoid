@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "proc"
 import "station_cloud"
@@ -184,7 +185,7 @@ fn signal_proc_group_guarded(pid : Int, kill_mu : Mutex[Bool], sig : Int) -> Uni
 }
 
 fn read_tools_config_json(w : World, data_dir : String) -> base_codec::Json {
-  match fs_read(w, config_path(w, data_dir)) {
+  match host_native::station_text(w, config_path(w, data_dir), config_override=true) {
     Ok(text) => match base_codec::json_parse(text) {
       Ok(j) => j
       Err(_) => base_codec::json_obj([])

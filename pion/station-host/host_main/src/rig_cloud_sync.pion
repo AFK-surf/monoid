@@ -1,11 +1,12 @@
 import "base_codec"
 import "host_devices"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "station_sys"
 
 fn read_optional_snapshot(w : World, path : String) -> Option[String] {
-  match fs_read(w, path) {
+  match host_native::station_text(w, path) {
     Ok(s) => Some(s)
     Err(_) => None
   }

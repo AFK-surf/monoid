@@ -159,7 +159,15 @@ fn ClientCore::fence_station_observations(self : ClientCore, ws : Option[String]
 
 /// Takes due writes on the core turn. Timers own neither the database nor a reference to the core.
 pub fn ClientCore::drain_station_observations(self : ClientCore) -> Unit {
-  let _ = self.db.flush_due_soon()
+  if self.db.flush_due_soon() is sql::SqlResult::Err(_) {
+    self.events.handle_deferred_commit_loss()
+    for st in self.extra_events.keys() {
+      match self.extra_events.get(st) {
+        Some(ev) => ev.handle_deferred_commit_loss()
+        None => ()
+      }
+    }
+  }
   self.drain_profile_pace_writes()
   if self.station_observation_due.length() == 0 && self.station_contact_due.length() == 0 {
     return

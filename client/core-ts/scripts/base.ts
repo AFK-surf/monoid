@@ -65,6 +65,7 @@ const BASE = [
   "src/reactive.ts",
   "src/sync/scheduler.ts",
   "src/sse.ts",
+  "../../shared/sse.ts",
 ];
 
 /// The base's own words, a file a language, beside src/lang.ts, which imports them and no other JSON: every key a

@@ -57,6 +57,21 @@ for part in $parts; do
       cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion -- \
         node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" side/pion-station-*.test.ts
     ) || status=1 ;;
+    # Required on an isolated Linux machine before expanding the Pure Pion rollout.
+    pion-steady) (
+      [ "$(uname -s)" = Linux ] || exit 1
+      (
+        d=$(mktemp -d) || exit 1
+        trap 'rm -rf -- "$d"' EXIT
+        cc -std=c11 -O2 -Wall -Wextra -Werror pion/station-host/host_native/native/snapshot_time_test.c \
+          -o "$d/snapshot_time_test" || exit 1
+        "$d/snapshot_time_test"
+      ) || exit 1
+      node scripts/native.ts run mesh runner launcher station-pion -- sh -ec '
+        export STILLFAIL_MB_STATION_BIN="${STILLFAIL_STATION_PION:?}"
+        node --test --test-concurrency=1 pion/station-host/tests/steady/*.test.ts
+      '
+    ) || status=1 ;;
     # G4 20k-chunk / 5k-file scale latency gate (Node baseline vs Pion), isolated from parallel E2E workers and
     # iOS Simulators so latency budgets measure real contention rather than sibling jobs, using prebuilt
     # `station-pion`, `pion-reader`, `launcher`, and `runner` binaries via scripts/native.ts.

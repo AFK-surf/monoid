@@ -1757,3 +1757,48 @@ test "every new mount carries =: this station's strictly local, another's pinned
   let (_, s2, st2, named2) = parse_mount("winnow")
   debug_assert(s2 == "winnow" && st2 is None && !named2, "bare from before")
 }
+
+test "station_tool with room for no names says how many each server gives, most first, the first eight (mcp.ts groupsOf)" {
+  let rest : Array[ToolDecl] = []
+  for i in 0..<50 { rest.push(make_tool_decl("cft__t" + i.to_string(), "", base_codec::json_obj([]))) }
+  for i in 0..<40 { rest.push(make_tool_decl("github__t" + i.to_string(), "", base_codec::json_obj([]))) }
+  for i in 0..<3 { rest.push(make_tool_decl("station_" + i.to_string(), "", base_codec::json_obj([]))) }
+  for i in 0..<3 { rest.push(make_tool_decl("b__t" + i.to_string(), "", base_codec::json_obj([]))) }
+  let d = indirect_tool(rest, room=0).description
+  if d != "Call a station tool not declared to you (96 of them, including cft: 50, github: 40, b: 3, station: 3), by name. Call it with no name first to list them with what each does, then with only name to read one's description and parameters, then with name and arguments to run it." { panic(d) }
+  let many : Array[ToolDecl] = []
+  for i in 0..<10 { many.push(make_tool_decl("s" + i.to_string() + "__x", "", base_codec::json_obj([]))) }
+  if !indirect_tool(many, room=0).description.contains("(10 of them, including s0: 1, s1: 1, s2: 1, s3: 1, s4: 1, s5: 1, s6: 1, s7: 1, ...)") { panic("eight named") }
+  if !indirect_tool([], room=0).description.contains("(0 of them), by name") { panic("none") }
+}
+
+test "fitted keeps within its budget when fewer tools behind station_tool name a longer ninth server (mcp.ts)" {
+  let t = fn(name : String, bytes : Int) -> ToolDecl {
+    let sb = StringBuilder::new()
+    for _ in 0..<bytes { sb.write_string("x") }
+    make_tool_decl(name, sb.to_string(), base_codec::json_obj([("type", base_codec::json_str("object"))]))
+  }
+  let tools : Array[ToolDecl] = [t("chat_post", 120), t("search", 300), t("chat_list", 300), t("chat_create", 300)]
+  for i in 0..<7 {
+    tools.push(t("s" + i.to_string() + "__a", 4000))
+    tools.push(t("s" + i.to_string() + "__b", 4000))
+  }
+  let zs = StringBuilder::new()
+  for _ in 0..<60 { zs.write_string("z") }
+  tools.push(t(zs.to_string() + "__a", 4000))
+  let not_core : Array[ToolDecl] = []
+  for x in tools { if !is_core(x.name) { not_core.push(x) } }
+  let mut checked = 0
+  for budget in 200..<3000 {
+    let fit = fitted(tools, budget)
+    let mut core = 0
+    for d in fit.declared { if is_core(d.name) { core += tool_weight(d) } }
+    if core + tool_weight(indirect_tool(not_core, room=0)) > budget { continue }
+    checked += 1
+    let mut total = 0
+    for d in fit.declared { total += tool_weight(d) }
+    if fit.indirect.length() > 0 { total += tool_weight(indirect_tool(fit.indirect, room=fit.room)) }
+    if total > budget { panic("budget " + budget.to_string() + ": " + total.to_string() + " B declared") }
+  }
+  if checked <= 100 { panic("checked " + checked.to_string()) }
+}

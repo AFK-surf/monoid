@@ -51,7 +51,7 @@ import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../
 import { tr, stationLang } from "../ops/i18n.ts";
 import { type Coded, code, coded, failedCode, type NoticeCode, render } from "../ops/notice-code.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
-import * as titles from "../../../client/core-ts/src/titles.ts";
+import * as titles from "../../../shared/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
 import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, telegramSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
@@ -123,6 +123,9 @@ export const newChatKey = () => `${CHAT_KEY}:c-${randomBytes(5).toString("hex")}
 
 /// The bearer token a session presents to the MCP endpoint.
 export const newToken = () => randomBytes(24).toString("base64url");
+
+/// A delivery the reader committed, with the workspace it checked.
+export type ServedTarget = { key: string; ws: string | null };
 
 /// Why turns are held. Each is taken back on its own: a station drained for a restart while in no workspace takes no
 /// turns once the drain ends either.
@@ -489,6 +492,8 @@ const REFUSED_TOLD_MOST = 4096;
 /// it is in, so they are out of every device's sight here (replica/retire.ts).
 export const retiredWs = (ws: string) => `retired:${ws}`;
 export { comingWs, handedWs } from "../store/rows.ts";
+const transferredWorkspace = (ws: string | null) =>
+  ws !== null && (ws.startsWith(retiredWs("")) || ws.startsWith(handedWs("")) || ws.startsWith(comingWs("")));
 
 /// How long a wake waits for a platform to say who started its chat (`starterEmail`).
 /// How long a chat a restart cut off is offered again after a later restart (store.ts `cutOffKept`), and how many at
@@ -1153,7 +1158,7 @@ export class Hub {
     const ws = this.store.sessionWs(key);
     if (ws === undefined) return false;
     if (this.heldChats.has(key)) return true;
-    if (ws !== null && (ws.startsWith(retiredWs("")) || ws.startsWith(handedWs("")) || ws.startsWith(comingWs("")))) return true;
+    if (transferredWorkspace(ws)) return true;
     return this.quieted.has(ws ?? this.workspaces()[0] ?? "");
   }
 
@@ -2469,6 +2474,44 @@ export class Hub {
     return { text: [text, ...missing].filter((t) => t !== "").join("\n\n"), attachments };
   }
 
+  /// The reader committed these deliveries with the message. A command is already marked as taken.
+  wakeDelivered(thread: number, n: number, text: string, targets: ServedTarget[]) {
+    if (targets.length === 0) return;
+    const command = threadCommand(text);
+    for (const { key } of targets) this.store.notify(key);
+    const chat = this.store.getThread(thread);
+    if (!chat || chat.hiddenBy === MANUAL) {
+      if (command !== null) log.warn("hub", "saved command lost its chat", { thread, n });
+      return;
+    }
+    const hearing = new Set(this.store.threadSessions(thread).filter((m) => m.leftAt === null).map((m) => m.session));
+    for (const [target, { key, ws }] of targets.entries()) {
+      try {
+        if (command !== null) this.store.told([{ type: "session", key, pending: this.store.pendingCount(key) }]);
+        const row = hearing.has(key) ? this.store.getSession(key) : null;
+        if (!row || row.archivedBy === MANUAL || row.ws !== ws || (command === null ? this.handedOver(key) : transferredWorkspace(ws))) {
+          if (command !== null) log.warn("hub", "saved command lost its target", { thread, n, target });
+          continue;
+        }
+        // A hold delays pending messages. Only the actor can run or refuse a command during the hold.
+        if (command === null) {
+          if (!this.store.deliveryPending(thread, n, key)) continue;
+        } else if (!this.store.wasDelivered(thread, n, key) || this.store.deliveryPending(thread, n, key)) {
+          log.warn("hub", "saved command has no completed delivery", { thread, n, target });
+          continue;
+        }
+        this.runMessage(this.actor(row), command, thread, n);
+      } catch {
+        log.warn("hub", "could not wake a session for a saved message", { thread, n, target });
+      }
+    }
+  }
+
+  private runMessage(actor: Actor, command: ReturnType<typeof threadCommand>, thread: number, n: number) {
+    const action = command === null ? actor.kick() : command === "stop" ? actor.stop() : command === "compact" ? actor.compact(true) : actor.clear(true);
+    void Promise.resolve(action).catch(() => log.warn("hub", "session failed to take a saved message", { thread, n }));
+  }
+
   /// Gives sessions a message they have not had: each runs it, or stops for `-stop`, compacts its
   /// context for `-compact`, clears it for `-clear` (saying in the thread why not, when it cannot now).
   /// A session archived by hand hears nothing until shown again.
@@ -2486,16 +2529,12 @@ export class Hub {
       // Keep external input in deliveries for the destination (or for wakeChat if it stays).
       if (this.store.chatWrites.moving(key)) return;
       const actor = this.actor(row);
-      if (command === null) {
-        void actor.kick();
-        return;
+      if (command !== null) {
+        // Another process can retry the same delivery. Only the one that marks it runs the command.
+        const marked = this.store.markDelivered(key, [{ thread, n, apart: false }]);
+        if (options.workspace !== undefined && marked === 0) return;
       }
-      // Another process can be retrying the same delivery; only the one that marks it runs the command.
-      const marked = this.store.markDelivered(key, [{ thread, n, apart: false }]);
-      if (options.workspace !== undefined && marked === 0) return;
-      if (command === "stop") void actor.stop();
-      else if (command === "compact") void actor.compact(true);
-      else void actor.clear(true);
+      this.runMessage(actor, command, thread, n);
     };
     for (const key of added) give(key);
     // A process may have stopped after queuing a delivery but before waking its actor. Retry only what still waits.

@@ -207,7 +207,10 @@ fn shell_use(id : Int) -> Unit {
 
 ///|
 pub fn chat_display() -> Bool {
-  display_in.v != shell_in.v
+  display_in.v != shell_in.v && match window_here_page(display_in.v) {
+    Some(.Chat(_)) | None => true
+    Some(_) => false
+  }
 }
 
 ///|
@@ -297,7 +300,8 @@ fn shell_gen_of(sid : Int) -> Int {
 /// Window `wid`, opened now from the shell in place for a page alone (open_window), of that shell: what it does to the
 /// app (移回主窗口, a link opened) done to that shell's stack.
 fn window_shell_inherit(wid : Int, page : Page) -> Unit {
-  if wid > 0 && page is .Chat(_) { display_begin(wid) }
+  ignore(page)
+  if wid > 0 { display_begin(wid) }
   if wid > 0 && shell_in.v != 0 {
     window_shells.set(wid, shell_in.v)
   }
@@ -414,10 +418,10 @@ pub fn first_window_closing() -> Bool {
 }
 
 ///|
-/// `f` done in shell `sid` (one open; else in the shell in place): what a window's own act left to be done later (an
-/// answer of the core's) done in the window that asked it, whichever window is in place as it comes.
+/// `f` done in shell/display `sid` (one open; else in the shell in place): what a window's own act left to be done later
+/// (an answer of the core's) done in the window that asked it, whichever window is in place as it comes.
 pub fn in_shell(sid : Int, f : () -> Unit) -> Unit {
-  if display_in.v == sid || !shell_live(sid) {
+  if display_in.v == sid || (!shell_live(sid) && !shell_gens.contains(sid)) {
     f()
     return
   }
@@ -427,21 +431,35 @@ pub fn in_shell(sid : Int, f : () -> Unit) -> Unit {
 }
 
 ///|
-/// `f` to be called later (an answer of the core's, a stream's value) done in the shell in place now, the one that asks.
-/// An answer nobody reads stays as it is (unread_answer); one that comes after the shell that asked it closed is let be
-/// (its window gone: what it would open or move is that window's, never the one in place's), even where another window
-/// of the same id is a shell now (shell_gen_of).
+/// `f` to be called later (an answer of the core's, a stream's value) done in the window and shell/display in place now,
+/// the one that asks. An answer nobody reads stays as it is (unread_answer); one that comes after the window/shell that
+/// asked it closed is let be (its window gone: what it would open or move is that window's, never the one in place's),
+/// even where another window of the same id is open now (shell_gen_of).
 pub fn shell_answer[T](f : (T) -> Unit) -> (T) -> Unit {
+  let did = display_in.v
+  let dgen = shell_gen_of(did)
   let sid = shell_in.v
-  let gen = shell_gen_of(sid)
+  let sgen = shell_gen_of(sid)
+  let wid = if did == 0 && sid == 0 { 0 } else { ui::reactive_window_id() }
   fn(x) {
-    // (asked by a shell closed since, even one whose window's id another window has now: its window gone, nobody reads
-    // it; never done in the shell in place, which did not ask it: a page it opens, a stack it moves, the first window's)
-    guard gen >= 0 && shell_gen_of(sid) == gen else { return }
-    if shell_in.v == sid {
-      f(x)
+    // (asked by a shell/display closed since, even one whose window's id another window has now: its window gone,
+    // nobody reads it; never done in the shell in place, which did not ask it)
+    guard sgen >= 0 && shell_gen_of(sid) == sgen else { return }
+    if wid > 0 {
+      guard dgen >= 0 && shell_gen_of(did) == dgen && ui::window_tree_of(wid) is Some(_) else { return }
+    }
+    let target_did = if dgen >= 0 && shell_gen_of(did) == dgen { did } else { sid }
+    let run = fn() {
+      if display_in.v == target_did {
+        f(x)
+      } else {
+        in_shell(target_did, fn() { f(x) })
+      }
+    }
+    if wid != ui::current_window_id() {
+      ui::as_window(wid, run)
     } else {
-      in_shell(sid, fn() { f(x) })
+      run()
     }
   }
 }
@@ -478,25 +496,36 @@ pub fn shell_answers(src : Source) -> Source {
 /// through every layer of shell_answers. The marker is set only while registering a request, never while
 /// calling user code (including an immediate reply that may start another, unrelated request).
 struct PreviewDisplay {
+  wid : Int
   id : Int
   gen : Int
 }
 
 ///|
 fn preview_display() -> PreviewDisplay {
-  PreviewDisplay::{ id: display_in.v, gen: shell_gen_of(display_in.v) }
+  PreviewDisplay::{ wid: ui::reactive_window_id(), id: display_in.v, gen: shell_gen_of(display_in.v) }
 }
 
 ///|
 fn PreviewDisplay::answer[T](self : PreviewDisplay, f : (T) -> Unit) -> (T) -> Unit {
   fn(x) {
     guard self.gen >= 0 && shell_gen_of(self.id) == self.gen else { return }
-    let was = registering_preview.v
-    registering_preview.v = false
-    let leave = shell_enter(self.id)
-    f(x)
-    leave()
-    registering_preview.v = was
+    if self.wid > 0 {
+      guard ui::window_tree_of(self.wid) is Some(_) else { return }
+    }
+    let run = fn() {
+      let was = registering_preview.v
+      registering_preview.v = false
+      let leave = shell_enter(self.id)
+      f(x)
+      leave()
+      registering_preview.v = was
+    }
+    if self.wid != ui::current_window_id() {
+      ui::as_window(self.wid, run)
+    } else {
+      run()
+    }
   }
 }
 

@@ -39,12 +39,14 @@ pub struct Reader {
   pub data : String
   pub sep : String
   pub state : readops_core::ReaderState
+  pub memory_cache : readops_local::MemoryCache
 }
 
 pub fn Reader::new(
   client : builders_core::ShellClient,
   data : String,
   sep : String,
+  memory_cache : Option[readops_local::MemoryCache] = None,
 ) -> Reader {
   Reader::{
     client: client,
@@ -54,6 +56,10 @@ pub fn Reader::new(
     data: data,
     sep: sep,
     state: readops_core::ReaderState::new(client, sep),
+    memory_cache: match memory_cache {
+      Some(c) => c
+      None => readops_local::MemoryCache::new()
+    },
   }
 }
 
@@ -258,7 +264,7 @@ fn Reader::answer_in(
     "openedChatSaid" => readops_core::opened_chat_said(db, args)
     "widgetState" => readops_core::widget_state(db, args)
     "transcriptFile" => readops_core::transcript_file(db, self.state, self.data, args)
-    "memory" => readops_local::memory(self.client, self.data, self.sep, args)
+    "memory" => readops_local::memory_cached(self.memory_cache, self.client, self.data, self.sep, args)
     "machineSessions" => readops_local::machine_sessions(db, self.client, self.sep, args)
     "machineSession" => readops_local::machine_session(db, self.client, self.sep, args)
     "sessionsAtWork" => readops_core::sessions_at_work(db, args)

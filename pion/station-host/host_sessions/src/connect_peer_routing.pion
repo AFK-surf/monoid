@@ -398,7 +398,7 @@ fn away_told_should_post(key : String, is_mention : Bool) -> Bool {
     if is_mention || m.get(key).is_none() {
       m.set(key, seq)
       should = true
-      if m.keys().length() > AWAY_TOLD_MAX {
+      if m.length() > AWAY_TOLD_MAX {
         let mut oldest = ""
         let mut at = seq
         for k in m.keys() {
@@ -415,7 +415,7 @@ fn away_told_should_post(key : String, is_mention : Bool) -> Bool {
 // How many threads are marked as told.
 fn away_told_count() -> Int {
   let mut n = 0
-  AWAY_TOLD.with_lock(fn(m : Map[String, Int]) -> Unit { n = m.keys().length() })
+  AWAY_TOLD.with_lock(fn(m : Map[String, Int]) -> Unit { n = m.length() })
   n
 }
 

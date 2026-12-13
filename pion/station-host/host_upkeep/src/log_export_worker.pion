@@ -1,3 +1,4 @@
+import "host_native"
 // Background OTLP log export actor and process-wide station log hook (station/src/ops/log-export.ts + log.ts).
 // Network I/O runs exclusively on the dedicated worker thread with CancelToken shutdown budget enforcement;
 // callers of `station_log_*` check `telemetry.logs` on enqueue so lines written while disabled never leak.
@@ -107,8 +108,8 @@ fn doc_logs_enabled(doc : base_codec::Json) -> Bool {
 }
 
 fn config_logs_enabled(data : String) -> Bool {
-  match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(doc) => doc_logs_enabled(doc)
       Err(_) => true
     }
@@ -157,8 +158,8 @@ pub fn refresh_station_log_config(data : String) -> Unit {
 }
 
 fn enrolled_station_id(data : String) -> Option[String] {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(doc) => match base_codec::json_get(doc, "station") {
         Some(base_codec::Json::Str(id)) if id != "" => Some(id)
         _ => None
@@ -202,8 +203,8 @@ pub fn post_cloud_logs_with(
   now_ms : Int64,
   send : (String, String, String) -> Result[Int, String],
 ) -> LogSendResult {
-  let cloud_raw = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => b.to_string()
+  let cloud_raw = match host_native::cloud_snapshot(data) {
+    Ok(b) => b.raw
     Err(_) => return LogSendResult::Retryable("cloud.json not found")
   }
   let cloud_doc = match base_codec::json_parse(cloud_raw) {

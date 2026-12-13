@@ -134,6 +134,33 @@ test("two programs each claim their message 0: each is settled by its own, and t
   await s.close();
 });
 
+test("a failed notification cannot lose a committed claim or repeat it, including an older program's", async () => {
+  const { s, programs, settled } = served();
+  const started = s.start();
+  for (const p of programs) p.listen();
+  await started;
+  s.viewer(7, { email: "lin@example.com" });
+  const p = programs[0]!;
+  const notified: unknown[] = [];
+  s.says!.said = (_thread, _n, _text, _row, targets) => {
+    notified.push(targets);
+    throw new Error("database is locked");
+  };
+  for (const n of [0, 1]) {
+    p.say({ claim: n, conn: 7, path: "/chat", ...(n ? { enqueue: true, candidate: "<@A> -STOP" } : {}) });
+    await turns();
+    assert.deepEqual(p.told.find((m) => m.claimed === n), { claimed: n, ts: "/chat#" + n, ...(n ? { command: true } : {}) });
+    const message = { thread: 8, n, text: "<@A> -STOP", row: {}, ...(n ? { targets: [] } : {}) };
+    const reply = { said: message, of: n, answer: { status: 200, headers: {}, text: "saved" } };
+    p.say(reply);
+    p.say(reply);
+    assert.deepEqual(settled[n], { by: "/chat#" + n, answer: { status: 200, headers: {}, body: Buffer.from("saved") } });
+  }
+  await s.close();
+  assert.deepEqual(notified, [undefined, []]);
+  assert.equal(settled.length, 2);
+});
+
 test("a claim answered after its program ended is let go at once", async () => {
   const { s, programs, settled } = served();
   const started = s.start();

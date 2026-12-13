@@ -478,11 +478,13 @@ pub fn ClientCore::prepare_chat_open_sync(
               sql::SqlResult::Ok(n) => n
               _ => 0
             }
-            let latest = self.chat_latest(st, th)
-            if held_max > 0 || (online && latest > 0) {
+            if held_max > 0 {
               p.first = None
               p.last = None
               p.entries = None
+              p.has_gap = false
+              p.at = None
+              p.at_offset = None
               p.tail_changed = false
               slot.opened = false
             }
@@ -602,7 +604,10 @@ pub fn ClientCore::prepare_chat_open_sync(
     }
     let has_outbox = if !has_span {
       match store::get_outbox(self.db, st, th) {
-        sql::SqlResult::Ok(Some(_)) => true
+        sql::SqlResult::Ok(Some(row)) => match outbox_list_of(row.json) {
+          Some(xs) => xs.length() > 0
+          None => false
+        }
         _ => false
       }
     } else {
