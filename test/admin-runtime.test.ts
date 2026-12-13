@@ -1,100 +1,19 @@
 // The operator's console without the core (web/src/admin/auth.ts, api.ts, store.ts, time.ts): the accounts where the
 // core keeps them, read and written both ways; a token refreshed once at a time and across tabs, a refused one refreshed
 // and the call made again, a session gone signing the account out; what the cloud says changed and what a write
-// changed read again; the console shown at once for one account and put away for one refused; the core's views made
-// as the core sends them; and every word the console says in every language.
+// changed read again; the console shown at once for one account and put away for one refused; whole lists and pages; and every word the console says in every language.
+import "./admin-words.ts";
+import type { Topic } from "../web/src/admin/store.ts";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
+import { FakeDb, FakeIndexedDB, MemoryStorage } from "./admin-storage.ts";
+
 const root = new URL("..", import.meta.url);
-/** A module of the core, untyped here: the core is checked by its own tsconfig (client/core-ts), not this one's. */
-// deno-lint-ignore no-explicit-any
-const core = (path: string): Promise<any> => import(new URL(path, root).href);
-// (the console's build resolves the core's admin views by this name: web/vite.config.ts)
-registerHooks({
-  resolve(specifier, context, next) {
-    if (specifier === "@stillfail/core-ts/admin") return next(new URL("client/core-ts/src/views/admin.ts", root).href, context);
-    return next(specifier, context);
-  },
-});
 
 // ── a browser, as much of one as the console uses ──────────────────────────
-
-class MemoryStorage {
-  map = new Map<string, string>();
-  getItem(k: string): string | null { return this.map.get(k) ?? null; }
-  setItem(k: string, v: string): void { this.map.set(k, v); }
-  removeItem(k: string): void { this.map.delete(k); }
-}
-
-type Handler = ((e?: unknown) => void) | null;
-
-/** IndexedDB as far as the core's web host and the console use it: databases by name and version, stores of values. */
-class FakeIndexedDB {
-  dbs = new Map<string, FakeDb>();
-  open(name: string, version?: number) {
-    const request = { result: null as FakeDb | null, error: null, transaction: null as { abort(): void } | null, onsuccess: null as Handler, onerror: null as Handler, onupgradeneeded: null as Handler };
-    queueMicrotask(() => {
-      const had = this.dbs.get(name);
-      const db = had ?? new FakeDb();
-      const old = had?.version ?? 0;
-      request.result = db;
-      if (version !== undefined && version > old) {
-        let aborted = false;
-        request.transaction = { abort: () => { aborted = true; } };
-        db.version = version;
-        request.onupgradeneeded?.({ oldVersion: old });
-        if (aborted) return request.onerror?.();
-        this.dbs.set(name, db);
-      }
-      request.onsuccess?.();
-    });
-    return request;
-  }
-}
-
-class FakeDb {
-  version = 0;
-  stores = new Map<string, Map<IDBValidKey, unknown>>();
-  objectStoreNames = { contains: (n: string) => this.stores.has(n) };
-  onversionchange: Handler = null;
-  createObjectStore(n: string) { this.stores.set(n, new Map()); }
-  transaction(name: string) {
-    const store = this.stores.get(name)!;
-    let pending = 0;
-    let finished = false;
-    const settled = () => {
-      if (pending > 0 || finished) return;
-      finished = true;
-      queueMicrotask(() => tx.oncomplete?.());
-    };
-    // (as a browser's: it ends once nothing is asked of it as the page goes back to its loop, not at a microtask)
-    const idle = () => setImmediate(settled);
-    const request = <T>(run: () => T) => {
-      if (finished) throw new Error("TransactionInactiveError");
-      pending++;
-      const r = { result: undefined as unknown, onsuccess: null as Handler, onerror: null as Handler };
-      queueMicrotask(() => { r.result = run(); r.onsuccess?.(); pending--; idle(); });
-      return r;
-    };
-    const tx = {
-      oncomplete: null as Handler, onerror: null as Handler, onabort: null as Handler, error: null,
-      abort() { if (finished) return; finished = true; queueMicrotask(() => tx.onabort?.()); },
-      objectStore: () => ({
-        get: (k: IDBValidKey) => request(() => store.get(k)),
-        put: (v: unknown, k: IDBValidKey) => { const value = structuredClone(v); return request(() => { store.set(k, value); }); },
-        delete: (k: IDBValidKey) => request(() => { store.delete(k); }),
-      }),
-    };
-    // (one asked nothing of completes)
-    idle();
-    return tx;
-  }
-  close() {}
-}
 
 type Call = { url: string; method: string; headers: Record<string, string>; body: unknown };
 let calls: Call[] = [];
@@ -144,12 +63,12 @@ after(async () => {
 
 test("accounts are read from and written to the core's stillfail-core values/accounts, the sign-in page's handed on taken in", async () => {
   const { idb, local } = browser();
-  const { WebHost } = await core("client/core-ts/src/hosts/web.ts");
-  const { Accounts } = await core("client/core-ts/src/accounts.ts");
-  const { Effect } = await core("client/core-ts/node_modules/effect/dist/index.js");
-  const host = new WebHost(() => {}, false, () => Promise.reject(new Error("no sqlite")));
-  // What a console that ran on the core left: its accounts, as its web host wrote them.
-  await Effect.runPromise(host.storageSet("accounts", bytes([account()])));
+  const db = new FakeDb();
+  db.version = 2;
+  db.createObjectStore("values");
+  db.createObjectStore("records");
+  db.stores.get("values")!.set("accounts", bytes([account()]));
+  idb.dbs.set("stillfail-core", db);
   // And the sign-in page handed on a new account and a newer session of the one kept.
   local.setItem("stillfail.signedIn", JSON.stringify([
     { sub: "new", email: "new@example.test", name: "New", picture: "", access: "na", refresh: "nr", accessExpires: NOW_S() + 100 },
@@ -166,11 +85,7 @@ test("accounts are read from and written to the core's stillfail-core values/acc
   assert.match(disk[0].session, /^[0-9A-HJKMNP-TV-Z]{26}$/);
   assert.match(disk[1].session, /^[0-9A-HJKMNP-TV-Z]{26}$/);
   assert.deepEqual(Object.keys(disk[1]), ["sub", "email", "name", "picture", "access", "refresh", "access_expires", "session"]);
-  // The core reads what the console wrote.
-  const accounts = await Effect.runPromise(Accounts.load(host));
-  assert.equal(accounts.isUnloaded(), false);
-  assert.deepEqual(accounts.list().map((a: { sub: string }) => a.sub), ["op", "new"]);
-  assert.equal(accounts.stored("op")?.refresh, "r2");
+  assert.deepEqual(disk.map((a: { sub: string }) => a.sub), ["op", "new"]);
 });
 
 test("a database nobody made is made with both of the core's stores", async () => {
@@ -305,24 +220,29 @@ test("what the cloud says changed, and what a write changed, is read again where
   stopCodes();
 });
 
-test("the lists a write changes are the core's", async () => {
-  const { adminListsForWrite: theirs } = await core("client/core-ts/src/sync/cloud.ts");
-  const { adminListsForWrite: mine } = await import("../web/src/admin/store.ts");
-  for (const at of ["/v1/admin/me", "/v1/admin/keys", "/v1/admin/keys/k/revoke", "/v1/admin/keys/scoped", "/v1/admin/hub", "/v1/admin/hub/rotate-key", "/v1/admin/feedback/F1/status",
-    "/v1/admin/invite-codes", "/v1/admin/invite-codes/C/revoke", "/v1/admin/pending", "/v1/admin/pending/remove", "/v1/admin/users/u/beta", "/v1/admin/users/u/may-create",
-    "/v1/admin/users/u/block", "/v1/admin/workspaces", "/v1/admin/workspaces/w/limits", "/v1/admin/workspaces/w/hub", "/v1/admin/relays/put", "/v1/admin/other"]) {
-    assert.deepEqual(mine(at), theirs(at), at);
+test("each write invalidates only its lists, unknown paths invalidate all", async () => {
+  const { adminListsForWrite } = await import("../web/src/admin/store.ts");
+  const groups: [string[], string[]][] = [
+    [[], ["me", "keys", "keys/k/revoke", "keys/scoped", "hub", "hub/rotate-key"]],
+    [["feedback"], ["feedback/F1/status", "feedback/F1/reply"]],
+    [["invite-codes"], ["invite-codes", "invite-codes/C/revoke"]],
+    [["users", "workspaces"], ["pending", "pending/remove", "users/u/may-create"]],
+    [["users"], ["users/u/beta", "users/u/block"]],
+    [["workspaces", "users"], ["workspaces", "workspaces/w/limits", "workspaces/w/hub", "workspaces/w/delete", "workspaces/w/enrollments", "workspaces/w/added/remove", "workspaces/w/owners"]],
+    [["users", "workspaces", "invite-codes", "feedback"], ["relays/put", "relays/remove", "relays/token", "relays/token/revoke", "other"]],
+  ];
+  for (const [expected, paths] of groups) for (const path of paths) {
+    assert.deepEqual(adminListsForWrite("/v1/admin/" + path), expected, path);
   }
 });
 
-test("each write goes where the core's operation sends it (ops.ts), the language with an enrollment, scopes by their own route", async () => {
+test("the console sends each write once, with the cloud's path, method and fields", async () => {
   const { idb } = browser();
   const { auth, api } = await fresh();
   await auth.loadAccounts();
   idb.dbs.get("stillfail-core")!.stores.get("values")!.set("accounts", bytes([account()]));
   auth.resetForTests();
   await auth.loadAccounts();
-  // (every answer whole: what each write's page reads of it there)
   // (each answer as its route gives it: what its page reads of it there)
   const ANSWERS: [RegExp, unknown][] = [
     [/^\/v1\/admin\/invite-codes$/, { code: "C", url: "https://app.example.test/?invite=C" }],
@@ -334,44 +254,51 @@ test("each write goes where the core's operation sends it (ops.ts), the language
     [/^\/v1\/admin\/keys(\/scoped)?$/, { id: "k", key: "sfa_k", origin: "https://admin.example.test", host: "admin.example.test", scopes: ["read"] }],
   ];
   answer = (c) => json(ANSWERS.find(([path]) => path.test(new URL(c.url).pathname))?.[1] ?? { ok: true });
-  const { request } = await core("client/core-ts/src/ops.ts");
   const a = api.admin;
-  const cases: [() => Promise<unknown>, string, Record<string, unknown>][] = [
-    [() => a.createCode("op", "n", 14, true), "admin.createCode", { note: "n", days: 14, beta: true }],
-    [() => a.revokeCode("op", "C 1"), "admin.revokeCode", { code: "C 1" }],
-    [() => a.setBeta("op", "u", true), "admin.setBeta", { user: "u", on: true }],
-    [() => a.setMayCreate("op", "u", false), "admin.setMayCreate", { user: "u", on: false }],
-    [() => a.block("op", "u", true), "admin.block", { user: "u", on: true }],
-    [() => a.setPending("op", "e@x", { beta: true }), "admin.setPending", { email: "e@x", beta: true }],
-    [() => a.removePending("op", "e@x"), "admin.removePending", { email: "e@x" }],
-    [() => a.deleteWorkspace("op", "w"), "admin.deleteWorkspace", { workspace: "w" }],
-    [() => a.createWorkspace("op", { name: "W", owners: ["o@x"], members: 5, stations: 3 }), "admin.createWorkspace", { name: "W", owners: ["o@x"], members: 5, stations: 3 }],
-    [() => a.setLimits("op", "w", { reset: true }), "admin.setLimits", { workspace: "w", reset: true }],
-    [() => a.addOwners("op", "w", ["o@x"]), "admin.addOwners", { workspace: "w", emails: ["o@x"] }],
-    [() => a.removeAdded("op", "w", "o@x"), "admin.removeAdded", { workspace: "w", email: "o@x" }],
-    [() => a.enroll("op", "w", "box"), "admin.enroll", { workspace: "w", name: "box" }],
-    [() => a.feedbackStatus("op", "F1", "fixed"), "admin.feedbackStatus", { id: "F1", status: "fixed" }],
-    [() => a.feedbackReply("op", "F1", "hi"), "admin.feedbackReply", { id: "F1", text: "hi" }],
-    [() => a.relayToken("op", "r", "", "t"), "admin.relayToken", { name: "r", target: "t" }],
-    [() => a.relayTokenRevoke("op", "i"), "admin.relayTokenRevoke", { id: "i" }],
-    [() => a.relayPut("op", "wss://r", "R"), "admin.relayPut", { url: "wss://r", name: "R" }],
-    [() => a.relayRemove("op", "wss://r"), "admin.relayRemove", { url: "wss://r" }],
-    [() => a.createKey("op", "k", 30), "admin.createKey", { name: "k", days: 30 }],
-    [() => a.createKey("op", "k", undefined, ["read"]), "admin.createKey", { name: "k", scopes: ["read"] }],
-    [() => a.revokeKey("op", "k"), "admin.revokeKey", { id: "k" }],
-    [() => a.hubSet("op", { url: "https://hub", mode: "all" }), "admin.hubSet", { url: "https://hub", mode: "all" }],
-    [() => a.hubRotateKey("op"), "admin.hubRotateKey", {}],
-    [() => a.workspaceSetHub("op", "w", true), "admin.workspaceSetHub", { workspace: "w", enabled: true }],
+  const cases: [() => Promise<unknown>, string, unknown][] = [
+    [() => a.createCode("op", "n", 14, true), "invite-codes", { note: "n", days: 14, beta: true }],
+    [() => a.revokeCode("op", "C 1"), "invite-codes/C%201/revoke", null],
+    [() => a.setBeta("op", "u", true), "users/u/beta", { on: true }],
+    [() => a.setMayCreate("op", "u", false), "users/u/may-create", { on: false }],
+    [() => a.block("op", "u", true), "users/u/block", { on: true }],
+    [() => a.setPending("op", "e@x", { beta: true }), "pending", { email: "e@x", beta: true }],
+    [() => a.removePending("op", "e@x"), "pending/remove", { email: "e@x" }],
+    [() => a.deleteWorkspace("op", "w"), "workspaces/w/delete", null],
+    [() => a.createWorkspace("op", { name: "W", owners: ["o@x"], members: 5, stations: 3 }), "workspaces", { name: "W", owners: ["o@x"], members: 5, stations: 3 }],
+    [() => a.setLimits("op", "w", { reset: true }), "workspaces/w/limits", { reset: true }],
+    [() => a.addOwners("op", "w", ["o@x"]), "workspaces/w/owners", { emails: ["o@x"] }],
+    [() => a.removeAdded("op", "w", "o@x"), "workspaces/w/added/remove", { email: "o@x" }],
+    [() => a.enroll("op", "w", "box"), "workspaces/w/enrollments", { name: "box", lang: "zh" }],
+    [() => a.feedbackStatus("op", "F1", "fixed"), "feedback/F1/status", { status: "fixed" }],
+    [() => a.feedbackReply("op", "F1", "hi"), "feedback/F1/reply", { text: "hi" }],
+    [() => a.relayToken("op", "r", "", "t"), "relays/token", { name: "r", target: "t" }],
+    [() => a.relayTokenRevoke("op", "i"), "relays/token/revoke", { id: "i" }],
+    [() => a.relayPut("op", "wss://r", "R"), "relays/put", { url: "wss://r", name: "R" }],
+    [() => a.relayRemove("op", "wss://r"), "relays/remove", { url: "wss://r" }],
+    [() => a.createKey("op", "k", 30), "keys", { name: "k", days: 30 }],
+    [() => a.createKey("op", "k", undefined, ["read"]), "keys/scoped", { name: "k", scopes: ["read"] }],
+    [() => a.revokeKey("op", "k"), "keys/k/revoke", null],
+    [() => a.hubSet("op", { url: "https://hub", mode: "all" }), "hub", { url: "https://hub", mode: "all" }],
+    [() => a.hubRotateKey("op"), "hub/rotate-key", null],
+    [() => a.workspaceSetHub("op", "ws-other", true), "workspaces/ws-other/hub", { enabled: true }],
+    [() => a.createKey("op", "Provision", 30, ["read", "workspaces:provision"]), "keys/scoped", { name: "Provision", days: 30, scopes: ["read", "workspaces:provision"] }],
+    [() => a.createKey("op", "ReadOnly"), "keys", { name: "ReadOnly" }],
   ];
-  for (const [run, name, params] of cases) {
+  for (const [run, path, body] of cases) {
     calls = [];
     await run();
-    const sent = calls.find((c) => c.method !== "GET")!;
-    const op = request(name, { ...params, account: "op" })!;
-    assert.ok(op, name);
-    assert.equal(sent.method, op.method, name);
-    assert.equal(sent.url.replace("https://admin.example.test", ""), op.path, name);
-    assert.deepEqual(sent.body ?? null, op.body ?? null, name);
+    const writes = calls.filter((c) => c.method !== "GET").map((c) => [c.method, c.url, c.body]);
+    assert.deepEqual(writes, [["POST", "https://admin.example.test/v1/admin/" + path, body]], path);
+  }
+  const { setLang } = await import("../web/ui/src/words.ts");
+  try {
+    setLang({ now: () => "ja", use: () => "ja" });
+    calls = [];
+    await a.enroll("op", "w", "mini");
+    assert.deepEqual(calls.filter((c) => c.method === "POST").map((c) => [c.url, c.body]),
+      [["https://admin.example.test/v1/admin/workspaces/w/enrollments", { name: "mini", lang: "ja" }]]);
+  } finally {
+    setLang({ now: () => "zh", use: () => "zh" });
   }
 });
 
@@ -453,19 +380,15 @@ test("/v1/admin/me is asked once for every caller; a 404 is asked of /v1/me befo
   stop();
 });
 
-// ── the core's views, as the core sends them ─────────────────────────────────
+// ── whole lists and pages ─────────────────────────────────
 
-test("every console view is the core's, with its times in words as the core puts them", async () => {
+test("each view falls back to its whole lists on an older cloud", async () => {
   const { idb } = browser();
   const { auth, store } = await fresh();
-  const { holdLanguage } = await core("client/core-ts/src/i18n.ts");
-  holdLanguage();
   await auth.loadAccounts();
   idb.dbs.get("stillfail-core")!.stores.get("values")!.set("accounts", bytes([account()]));
   auth.resetForTests();
   await auth.loadAccounts();
-  const { admin } = await core("client/core-ts/src/views/admin.ts");
-  const { times } = await core("client/core-ts/src/present.ts");
   const S = NOW_S();
   const DAY = 86_400;
   const lists: Record<string, unknown> = {
@@ -475,7 +398,7 @@ test("every console view is the core's, with its times in words as the core puts
     feedback: { feedback: [{ id: "F1", number: 1, channel: "stable", station: null, workspace: null, account: null, title: "t", body: "b", area: "web", reporter: "", context: null, logs: null, status: "new", created_at: S - 60, updated_at: S - 30 }] },
     "feedback/F1": { item: { id: "F1", number: 1, channel: "stable", station: null, workspace: null, account: null, title: "t", body: "b", area: "web", reporter: "", context: null, logs: "x", status: "new", created_at: S - 60, updated_at: S - 30, replies: [] } },
     keys: { keys: [{ id: "k", name: "ci", prefix: "sfa_ab", created_at: S - DAY, last_used_at: S - 60, expires_at: S + DAY, revoked_at: null, scopes: ["read"] }] },
-    audit: { entries: [{ id: "e", kind: "user", action: "beta", target: "a", actor: "op@x", created_at: S - 60 }] },
+    audit: { audit: [{ id: "e", kind: "user", action: "beta", target: "a", actor: "op@x", created_at: S - 60 }] },
     relays: { relays: [], tokens: [] },
     "hub/load": {},
     "client-metrics": {},
@@ -490,36 +413,28 @@ test("every console view is the core's, with its times in words as the core puts
   };
   store.knownOperator("op", "yes");
   await store.reprobe("op", true);
-  const views = [
-    { topic: "adminOverview", account: "op" },
-    { topic: "adminList", account: "op", list: "users", query: "" },
-    { topic: "adminList", account: "op", list: "invite-codes", query: "" },
-    { topic: "adminList", account: "op", list: "keys", query: "" },
-    { topic: "adminList", account: "op", list: "audit", query: "" },
-    { topic: "adminList", account: "op", list: "feedback", query: "", filter: "all", sort: "updated", limit: 50 },
-    { topic: "adminItem", account: "op", list: "users", id: "a" },
-    { topic: "adminItem", account: "op", list: "workspaces", id: "w1" },
-    { topic: "adminItem", account: "op", list: "feedback", id: "F1" },
-    { topic: "adminRelays", account: "op", range: "day" },
-    { topic: "adminHubLoad", account: "op" },
-    { topic: "adminClientMetrics", account: "op" },
-    { topic: "admin", account: "op", list: "hub" },
+  const views: [Topic, string[]][] = [
+    [{ topic: "adminOverview", account: "op" }, ["users", "workspaces", "invite-codes", "feedback"]],
+    ...["users", "workspaces", "invite-codes", "keys", "audit", "feedback"].map((list): [Topic, string[]] =>
+      [{ topic: "adminList", account: "op", list, query: "" }, [list]]),
+    [{ topic: "adminItem", account: "op", list: "users", id: "a" }, ["users", "workspaces", "invite-codes"]],
+    [{ topic: "adminItem", account: "op", list: "workspaces", id: "w1" }, ["workspaces", "users"]],
+    [{ topic: "adminItem", account: "op", list: "feedback", id: "F1" }, ["feedback", "feedback/F1"]],
+    [{ topic: "adminRelays", account: "op", range: "day" }, ["relays"]],
+    [{ topic: "adminHubLoad", account: "op" }, ["hub/load"]],
+    [{ topic: "adminClientMetrics", account: "op" }, ["client-metrics"]],
+    [{ topic: "admin", account: "op", list: "hub" }, ["hub"]],
   ];
-  for (const view of views) {
-    const { sources } = await core("client/core-ts/src/views/admin.ts");
-    const names = view.topic === "admin" ? [String(view.list)] : sources(view).map((s: { list: unknown }) => String(s.list));
-    // (what it reads of a cloud that serves pages, found not to: what the core's views read then)
+  for (const [view, names] of views) {
     for (const list of store.listsOf(view)) await store.read("op", list);
-    assert.deepEqual(store.listsOf(view), names, `${view.topic} ${String(view.list ?? "")} reads the whole lists`);
+    assert.deepEqual(store.listsOf(view), names);
     for (const list of names) await store.read("op", list);
-    const now = Date.now();
-    const offset = -new Date(now).getTimezoneOffset();
-    const read = (_a: string, list: string) => (list in lists ? { ok: lists[list] as never } : undefined);
-    const made = view.topic === "admin" ? { ok: lists.hub as never } : admin(view, read, now, offset);
-    assert.ok(made && "ok" in made, `${view.topic} ${String(view.list ?? "")} made`);
-    const mine = store.viewOf<unknown>(view, now);
-    assert.equal(mine.error, null);
-    assert.deepEqual(mine.value, times(made.ok, { now, offsetMin: offset }), `${view.topic} ${String(view.list ?? "")}`);
+    const { value, error } = store.viewOf<{ id: string; rows: { id: string }[]; stats: { value: number }[] }>(view);
+    assert.equal(error, null);
+    assert.ok(value, view.topic);
+    if (view.topic === "adminItem") assert.equal(value.id, view.id);
+    if (view.topic === "adminList") assert.deepEqual(value.rows.map((r) => r.id), [{ users: "a", workspaces: "w1", "invite-codes": "C1", keys: "k", audit: "e", feedback: "F1" }[String(view.list)]]);
+    if (view.topic === "adminOverview") assert.deepEqual(value.stats.map((s) => s.value), [1, 1, 1, 1]);
   }
   // A list's times in words are there to draw.
   const codes = store.viewOf<{ rows: { time: Record<string, { ago: string; full: string }> }[] }>({ topic: "adminList", account: "op", list: "invite-codes", query: "" }).value!;
@@ -529,9 +444,6 @@ test("every console view is the core's, with its times in words as the core puts
 test("a cloud that serves the console a page at a time: the first page's counts, a list's pages read on as more is shown, an item read alone, each read again as told, a search's answer never another's", async () => {
   const { idb } = browser();
   const { store } = await signedIn(idb, [account()]);
-  const { admin } = await core("client/core-ts/src/views/admin.ts");
-  const { times } = await core("client/core-ts/src/present.ts");
-  const pages = await import("../web/src/admin/pages.ts");
   store.knownOperator("op", "yes");
   const S = NOW_S();
   const DAY = 86_400;
@@ -559,17 +471,18 @@ test("a cloud that serves the console a page at a time: the first page's counts,
     return json({}, 404);
   };
   const now = Date.now();
-  const offset = -new Date(now).getTimezoneOffset();
 
-  // The first page: one read, its counts in the core's words.
+  // The first page: one read, its counts in the console's words.
   const overview = { topic: "adminOverview", account: "op" };
   assert.deepEqual(store.listsOf(overview), ["overview"]);
   const stopOverview = store.show("op", "overview");
   await store.settledForTests();
-  assert.deepEqual(store.viewOf(overview, now).value, times(pages.overviewOf(counts, offset), { now, offsetMin: offset }));
+  const first = store.viewOf<{ stats: { value: number }[]; weeks: { count: number }[] }>(overview, now).value!;
+  assert.deepEqual(first.stats.map((s) => s.value), [120, 100, 4, 5]);
+  assert.deepEqual(first.weeks.map((w) => w.count), counts.weeks.map((w) => w.count));
   assert.deepEqual(calls.map((c) => new URL(c.url).pathname), ["/v1/admin/overview"]);
 
-  // A list's first page (50), more read on from where it ended as more is shown, every row the core's.
+  // A list's first page (50), more read on from where it ended as more is shown, in order.
   const topic = { topic: "adminList", account: "op", list: "users", query: "" };
   const [key] = store.listsOf(topic);
   assert.equal(key, "page:users?");
@@ -583,8 +496,10 @@ test("a cloud that serves the console a page at a time: the first page's counts,
   store.wantRows("op", key!, 100);
   await store.settledForTests();
   assert.deepEqual(calls.map((c) => new URL(c.url).search), ["?limit=50", "?limit=50&cursor=50"]);
-  const made = admin({ ...topic, limit: 100 }, () => ({ ok: { users: users.slice(0, 100), pending: [] } }), now, offset).ok;
-  assert.deepEqual(view(100), times({ ...made, total: 120, found: 120, filters: made.filters.map((f: { id: string }) => ({ ...f, count: f.id === "all" ? 120 : f.id === "active" ? 7 : 0 })), more: true }, { now, offsetMin: offset }));
+  const loaded = view(100);
+  assert.deepEqual(loaded.rows.map((r) => r.id), users.slice(0, 100).map((u) => u.sub));
+  assert.deepEqual([loaded.total, loaded.found, loaded.more], [120, 120, true]);
+  for (const { id, count } of loaded.filters) assert.equal(count, id === "all" ? 120 : id === "active" ? 7 : 0);
   // Told the users changed: what is shown read again from the first, the rows shown in one read.
   calls = [];
   served = [users[119]!, ...users.slice(0, 119)];
@@ -607,14 +522,14 @@ test("a cloud that serves the console a page at a time: the first page's counts,
   assert.equal(store.viewOf({ ...topic, query: "u1" }, now).value, undefined);
   stopFast();
 
-  // An item read alone, as the core makes it of the lists it is in; one not there said as the core says it.
+  // An item read alone, including an item gone.
   const one = { topic: "adminItem", account: "op", list: "users", id: "u3" };
   assert.deepEqual(store.listsOf(one), ["users/u3"]);
   const stopOne = store.show("op", "users/u3");
   const stopGone = store.show("op", "users/gone");
   await store.settledForTests();
-  const lists = pages.userLists(item)!;
-  assert.deepEqual(store.viewOf(one, now).value, times(admin(one, (_: string, l: string) => ({ ok: lists[l as keyof typeof lists] }), now, offset).ok, { now, offsetMin: offset }));
+  const detail = store.viewOf<{ id: string; email: string; seen: number; time: { last_seen: { at: number } } }>(one, now).value!;
+  assert.deepEqual([detail.id, detail.email, detail.time.last_seen.at], ["u3", "u3@x.io", (S - 180) * 1000]);
   const gone = store.viewOf({ ...one, id: "gone" }, now);
   assert.equal(gone.value, undefined);
   assert.equal((gone.error as { status?: number } | null)?.status, 404);
@@ -1262,8 +1177,7 @@ test("every key the console says is in every language's words (as the catalog fa
   const sources = [
     ...files(here("web/src/admin"), (f) => /\.tsx?$/.test(f)),
     ...files(here("web/ui/src"), (f) => /\.tsx?$/.test(f) && !f.endsWith(".css.ts")),
-    ...["web/src/ui.tsx", "web/src/brand.tsx", "web/src/cloud/gate.tsx", "web/src/samples.ts", "client/core-ts/src/format.ts", "client/core-ts/src/error.ts",
-      ...readdirSync(here("client/core-ts/src/views")).filter((f) => f.startsWith("admin")).map((f) => `client/core-ts/src/views/${f}`)].map(here),
+    ...["client/format.ts", "web/src/ui.tsx", "web/src/brand.tsx", "web/src/cloud/gate.tsx", "web/src/samples.ts"].map(here),
   ];
   const codes = sources.map((f) => readFileSync(f, "utf8"));
   const used = keysIn(codes, keys);
@@ -1273,7 +1187,7 @@ test("every key the console says is in every language's words (as the catalog fa
     for (const m of code.matchAll(/\bt\("((?:web-pages|core-views|core-logic|core-misc|common)\.[A-Za-z0-9_.-]+)"/g)) assert.ok(keys.includes(m[1]!), `${m[1]} is in the catalog`);
   }
   assert.ok(used.size > 500, `${used.size} keys`);
-  for (const key of ["web-pages.admin.title", "core-views.admin.stat.users", "core-logic.format.date.today", "common.close", "core-logic.accounts.session_expired", "web-pages.accounts.signOutFailed"]) {
+  for (const key of ["web-pages.admin.title", "core-views.admin.stat.users", "core-logic.format.day.today", "common.close", "core-logic.accounts.session_expired", "web-pages.accounts.signOutFailed"]) {
     assert.ok(used.has(key) || !keys.includes(key), key);
   }
   const missing: string[] = [];
@@ -1780,18 +1694,6 @@ test("a core worker of a build from before is told once this build is newer; whe
   } finally {
     old.close();
     (await import("../web/src/admin/auth.ts")).resetForTests();
-  }
-});
-
-test("the cloud's codes are said as the core says them", async () => {
-  const { CLOUD_WORDS, cloudError } = await import("../web/src/admin/api.ts");
-  const { cloudError: theirs } = await core("client/core-ts/src/cloud.ts");
-  const source = readFileSync(new URL("client/core-ts/src/cloud.ts", root), "utf8");
-  const codes = [...source.slice(source.indexOf("function message(")).matchAll(/^\s+([a-z_0-9]+|\[NOT_BETA\]): "core-misc\.cloud\./gm)].map((m) => (m[1] === "[NOT_BETA]" ? "not_beta" : m[1]!));
-  assert.ok(codes.length > 30);
-  for (const code of [...codes, "invalid_email", "no_such_code"]) {
-    assert.equal(cloudError(code, 400).message.replace("monoid", "still.fail"), theirs(code, 400).message, code);
-    if (code !== "no_such_code") assert.ok(code in CLOUD_WORDS, code);
   }
 });
 

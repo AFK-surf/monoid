@@ -100,7 +100,6 @@ import type { ProgressChoice } from "../progress-prefs.ts";
 import { settingsView } from "./settings.ts";
 import { waysView, type WaysView } from "./ways.ts";
 import { keptWays } from "./ways-stations.ts";
-import { admin, sources as adminSources } from "./admin.ts";
 import { attention, choices, find, models, quotaFor, runnableOn, runtimes, servingIn, stationModels, subsetEfforts } from "./models.ts";
 import { sessionSpeedMarkText } from "../choose.ts";
 import * as brief from "./brief.ts";
@@ -154,7 +153,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -2693,7 +2692,6 @@ export class Views implements Owner {
         return topics;
       }
       default:
-        if (view.topic.startsWith("admin")) return adminSources(view);
         return topics;
     }
     if (view.topic === "chats" || view.topic === "longJobs") topics.push({ topic: "prefs" });
@@ -3800,15 +3798,6 @@ export class Views implements Owner {
             ...(settings ? { agyFileInput: settings.agyFileInput } : {}),
           },
         };
-      }
-      case "adminList":
-      case "adminItem":
-      case "adminOverview":
-      case "adminRelays":
-      case "adminHubLoad":
-      case "adminClientMetrics": {
-        const now = this.#core.host.nowMs();
-        return admin(view, (account, list) => this.value({ topic: "admin", account, list }), now, this.#core.host.utcOffsetMin(now));
       }
       case "usage": {
         const scope = view.scope as string;

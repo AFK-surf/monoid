@@ -9,7 +9,7 @@ import { pageLife } from "../mbui/page-life.ts";
 import { BETA } from "../channel.ts";
 import { applyDelta, type DeltaOp } from "./delta.ts";
 import { t } from "../i18n.ts";
-import { DEVICE_GLOBAL_TOPIC_SET } from "../../../client/core-ts/src/topic-policy.ts";
+import { DEVICE_GLOBAL_TOPIC_SET } from "../../../client/device-topics.ts";
 
 /** What a UI can subscribe to (`Topic` in client/core-ts/src/protocol.ts). */
 export type Topic =
@@ -51,15 +51,6 @@ export type Topic =
   | { topic: "machineLogin"; station: string; id: string }
   | { topic: "machineLoginScreen"; station: string; id: string }
   | { topic: "loginSessions"; account: string }
-  // `feedback`: bug reports about still.fail (a cloud from before has none: an error).
-  | { topic: "admin"; account: string; list: "me" | "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" }
-  | { topic: "adminList"; account: string; list: "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys"; query: string; filter?: string; sort?: string; limit?: number; messages?: number }
-  | { topic: "adminItem"; account: string; list: "users" | "workspaces" | "feedback"; id: string }
-  | { topic: "adminOverview"; account: string }
-  // still.fail's relays and the load on each over the last day or week (a cloud from before has none: a 404).
-  | { topic: "adminRelays"; account: string; range?: "day" | "week" }
-  | { topic: "adminHubLoad"; account: string; range?: "day" | "week" }
-  | { topic: "adminClientMetrics"; account: string; range?: "day" | "week" }
   // Views: put together by the core from the topics above.
   | { topic: "chats"; scope: string; mine: boolean; watching?: boolean }
   // With `drive`: those with a drive, this machine's (`here`) first.
@@ -560,8 +551,7 @@ export class CoreClient {
     if (this.#authConn <= 0 || !this.#needsAuthQueue(name)) return undefined;
     const p = typeof params === "object" && params !== null ? (params as Record<string, unknown>) : null;
     let ws: string | undefined;
-    // (an operator's `admin.*` call names the workspace it changes, not a scope of theirs: client-auth.ts)
-    if (p && !name.startsWith("admin.")) {
+    if (p) {
       if (typeof p.workspace === "string" && p.workspace !== "") ws = p.workspace;
       else if (typeof p.scope === "string" && p.scope !== "") ws = p.scope;
       else if (typeof p.station === "string" && p.station.includes("/")) ws = p.station.slice(0, p.station.indexOf("/"));

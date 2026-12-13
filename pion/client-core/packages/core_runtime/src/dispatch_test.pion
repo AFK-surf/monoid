@@ -172,12 +172,21 @@ test "accounts: 401-rejected tuples never come back" {
   let doc = sync::serialize_stored_accounts([a, b], sessions=Some(sids))
   let rejected : Map[String, (String, String)] = Map::new()
   rejected.set("u-a", ("s-a", "ref-a"))
-  let kept = parse_stored_accounts(filter_rejected_tuples_from_doc(rejected, doc))
+  let kept = match parse_stored_accounts(filter_rejected_tuples_from_doc(rejected, doc)) {
+    AccountsRead::Found(list) => list
+    _ => panic("expected a valid filtered account list")
+  }
   must_hold(kept.length() == 1 && kept[0].sub == "u-b" && kept[0].session == "s-b", "rejected tuple dropped")
-  let exempt = parse_stored_accounts(filter_rejected_tuples_from_doc(rejected, doc, exempt_sub="u-a"))
+  let exempt = match parse_stored_accounts(filter_rejected_tuples_from_doc(rejected, doc, exempt_sub="u-a")) {
+    AccountsRead::Found(list) => list
+    _ => panic("expected a valid filtered account list")
+  }
   must_hold(exempt.length() == 2, "exempt sub kept")
   rejected.set("u-a", ("s-a", "ref-rotated"))
-  let rotated = parse_stored_accounts(filter_rejected_tuples_from_doc(rejected, doc))
+  let rotated = match parse_stored_accounts(filter_rejected_tuples_from_doc(rejected, doc)) {
+    AccountsRead::Found(list) => list
+    _ => panic("expected a valid filtered account list")
+  }
   must_hold(rotated.length() == 2, "a rotated refresh token is not the rejected tuple")
   let empty : Map[String, (String, String)] = Map::new()
   must_hold(base_codec::json_stringify(filter_rejected_tuples_from_doc(empty, doc)) == base_codec::json_stringify(doc), "nothing rejected")

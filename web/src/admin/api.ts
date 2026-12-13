@@ -1,29 +1,14 @@
-// The console's calls to still.fail cloud, made here as the admin's account (the console runs no core): each of the
-// core's admin operations (client/core-ts/src/ops.ts `admin.*`: the same paths, methods and bodies) on this origin's
-// `/v1/admin/*`, a token refreshed and the call made once more where the cloud refused the one it had (auth.ts). After a
-// write the lists it changed are read again before it answers (store.ts `afterWrite`), as the core's cloud sync does.
-import { current, t } from "../../../client/core-ts/src/i18n.ts";
+// The operator's calls go to this origin's /v1/admin/*, refreshing once on refusal. A write waits for
+// new reads of the lists it changed (store.ts afterWrite).
+import { ApiError } from "./error.ts";
+export { ApiError } from "./error.ts";
+import { lang as current, t } from "../../ui/src/words.ts";
 import { NAME } from "../channel.ts";
 import { accessToken, AuthError, sessionOfSub } from "./auth.ts";
 import { afterWrite } from "./store.ts";
 import type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
 
 export type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView };
-
-/** What a call failed with: the cloud's error code (`http_<status>` where it said none), its status; a network's has none. */
-export class ApiError extends Error {
-  readonly code: string;
-  readonly status: number | undefined;
-  data?: unknown;
-  /** How long the cloud said to wait (a 429's `Retry-After`), in ms. */
-  retryAfterMs?: number;
-  constructor(code: string, message: string, status?: number) {
-    super(message);
-    this.name = "ApiError";
-    this.code = code;
-    this.status = status;
-  }
-}
 
 // The cloud's codes said in words, as the core says them (client/core-ts/src/cloud.ts `cloudError`, held to it by
 // test/admin-runtime.test.ts).

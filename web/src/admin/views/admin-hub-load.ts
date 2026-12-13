@@ -1,6 +1,6 @@
-import * as format from "../format.ts";
-import { t } from "../i18n.ts";
-import { arr, get } from "../util.ts";
+import * as format from "../../../../client/format.ts";
+import { t } from "../../../ui/src/words.ts";
+import { arr, get } from "../../../../client/json.ts";
 import { peak, rate, RANGES, ticks, values, type Range } from "./admin-relays.ts";
 
 const word = (key: string) => t(`core-views.admin.hub.load.${key}`);
@@ -57,7 +57,7 @@ export function hubLoad(value: unknown, range: unknown, now: number, offsetMin: 
         state: online ? "online" as const : num(pod, "at") >= now - 300 ? "error" as const : "offline" as const,
         status: word(online ? "online" : num(pod, "at") >= now - 300 ? "unhealthy" : "offline"),
         nats: word(connected ? "natsConnected" : "natsDisconnected"),
-        seen: t("core-views.admin.relay.seen", { when: format.relativeTime(num(pod, "at") * 1000, now * 1000, offsetMin) }),
+        seen: t("core-views.admin.relay.seen", { when: format.relativeTimeIn(t, num(pod, "at") * 1000, now * 1000, offsetMin) }),
         numbers: [
           { label: word("stations"), value: num(pod, "active_stations") },
           { label: word("clients"), value: num(pod, "active_clients") },

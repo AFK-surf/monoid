@@ -53,14 +53,15 @@ function origin(t: TestContext) {
       close() { this.closed = true; }
     }
     const scope = {
-      BUILT_AT: 1, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, setTimeout, clearTimeout,
+      BUILT_AT: 1, CORE_LOCK: coreLock, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, setTimeout, clearTimeout,
       addEventListener() {}, close() {}, onmessage: (_event: { data: unknown }) => {},
       postMessage(message: unknown) { page.push(structuredClone(message)); },
-      startWeb(send: typeof emit) {
+      startPionWeb({ emit: send }: { emit: typeof emit }) {
         emit = send;
         return start.promise.then(() => ({
           connect: () => 1, receive: (_client: number, message: unknown) => received.push(message),
           disconnect: (client: number) => disconnected.push(client),
+          stop: async () => {},
         }));
       },
       navigator: { locks: {

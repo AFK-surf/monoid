@@ -62,7 +62,6 @@ import { ViewCalls } from "./views/calls.ts";
 import { Attend } from "./attend.ts";
 import { Attention } from "./attention.ts";
 import { Pills } from "./pill.ts";
-import { AdminRelays } from "./sync/admin-relays.ts";
 import type { Choose } from "./choose.ts";
 import { installChoose } from "./choose-calls.ts";
 import { install as installShareIn } from "./share-in.ts";
@@ -502,7 +501,6 @@ export class Core {
       store.setShaped((path, error) => console.warn(`[shape] dropped ${path}: ${error}`));
       store.setHeld((topic, forUi) => {
         if (topic.topic === "draft") return inner.composers.readDraft(String(topic.station), String(topic.chat));
-        if (topic.topic === "admin" && inner.cloudSync.adminDenial(String(topic.account))) return undefined;
         return forUi ? inner.data.held(topic) : inner.data.shared(topic);
       }, (topic) => inner.data.release(topic));
       inner.data.onChange((topic) => {
@@ -861,10 +859,6 @@ export class Core {
       inner.router.owners.push(fontFiles);
       handlers.fonts = (_i, call) => fontFiles.run((call as Extract<Call, { kind: "fonts" }>).call);
       hooks.device = (_inner, facts) => inner.changelog.device(facts);
-      const adminRelays = new AdminRelays(inner);
-      inner.router.owners.push(adminRelays);
-      inner.cloudSync.onRelayLoad = (sub) => adminRelays.told(sub);
-      inner.cloudSync.onAdminSubList = (sub, prefix) => adminRelays.told(sub, prefix);
       inner.router.owners.push(new Pills(inner.store, inner.runner, () => inner.host.nowMs(), (station) => inner.views.stationName(station)));
       // The stations every account reaches are linked, as the workspaces say (once a burst of changes settles).
       let reconciling = false;

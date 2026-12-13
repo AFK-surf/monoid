@@ -7,5 +7,4 @@ export const trim = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+
 /// Rust's `trim_start`.
 export const trimStart = (s: string) => s.replace(/^\p{White_Space}+/u, "");
 
-/// Rust's `split_whitespace`.
-export const splitWhitespace = (s: string) => s.split(/\p{White_Space}+/u).filter((w) => w !== "");
+export { splitWhitespace } from "../../whitespace.ts";

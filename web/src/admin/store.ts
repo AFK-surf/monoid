@@ -1,8 +1,7 @@
-/// <reference path="./modules.d.ts" />
 // What the console shows, kept in this tab without the core: each operator list of still.fail cloud
 // (`GET /v1/admin/<list>`) as it last answered, read while a page shows it (once at a time, again after a write that
 // changed it or as the cloud says it changed), its last answer shown while the next is read. The pages' views are the
-// core's own (client/core-ts/src/views/admin.ts: found, filtered, sorted, counted from the lists they name), their times
+// found, filtered, sorted and counted from the lists they name (views/admin.ts), their times
 // in words (time.ts), made again each minute while shown.
 //
 // A cloud that serves them is read a page at a time (pages.ts): the first page's counts (`overview`), a list's pages
@@ -14,23 +13,22 @@
 // and asked for it with it, and an answer to the one before is dropped as it comes.
 //
 // What changed is told on the account's `/v1/events` socket (cloud/src/directory/admin.ts: `{ type: "admin", lists }`,
-// `{ type: "relays" }`), as the core follows it (client/core-ts/src/sync/cloud.ts): nothing is polled; a socket that
+// `{ type: "relays" }`): nothing is polled; a socket that
 // opens reads again what is shown, since nothing is replayed.
 //
 // Whose console it is: `/v1/admin/me`, which the cloud answers 404 to anyone else, and to a token it did not take, a
 // call it limited or an account not let into the test channel too (cloud/src/api.ts): a 404 is asked of `/v1/me`
 // before it is believed, which refreshes a token the cloud no longer takes and fails as what it is otherwise.
 import { useEffect, useMemo, useSyncExternalStore } from "preact/compat";
-import { admin as adminView, sources, type Topic as CoreTopic, type Value } from "@stillfail/core-ts/admin";
+import { admin as adminView, sources, type Topic, type Value } from "./views/admin.ts";
 import { accessToken, accounts, onAccounts } from "./auth.ts";
 import { ApiError, call, passing } from "./api.ts";
 import { decorateTimes } from "./time.ts";
 import { isOverviewCounts, isPage, overviewOf, PAGED, pagedView, pagesValue, userLists, workspaceLists, type OverviewCounts, type Page } from "./pages.ts";
 
-/** A page's topic: one of the core's admin views (`adminList`, `adminItem`, …) or a list as it is (`admin`). */
-export type Topic = { topic: string; account: string; [k: string]: unknown };
+export type { Topic } from "./views/admin.ts";
 
-/** still.fail cloud's operator lists, read whole (client/core-ts/src/sync/cloud.ts ADMIN_LISTS). */
+/** The operator lists the overview reads on clouds without pages. */
 export const ADMIN_LISTS = ["users", "workspaces", "invite-codes", "feedback"];
 /** A list whose refusal to the operator means it may be no longer: any but an item's own (a report's, `feedback/<id>`,
  * which a report gone answers 404 to). */
@@ -40,8 +38,7 @@ const whole = (list: string) => !list.includes("/") || list === "hub/load";
 let begun = 0;
 
 /**
- * Which of an operator's lists a write to `at` changes (client/core-ts/src/sync/cloud.ts `adminListsForWrite`, held to
- * it by test/admin-runtime.test.ts): a report's status its reports; a code its codes; someone pending, or one's leave to
+ * Which of an operator's lists a write to `at` changes (test/admin-runtime.test.ts): a report's status its reports; a code its codes; someone pending, or one's leave to
  * make workspaces, the users and the workspaces; another user's mark the users; a workspace's change the workspaces and
  * the users. A path not known here reads them all.
  */
@@ -313,7 +310,7 @@ export function read(sub: string, list: string): Promise<void> {
         e.asked = true;
         void reprobe(sub);
       }
-      // A whole list that failed for a while is read again while it is shown (sync/admin-relays.ts).
+      // A whole list that failed for a while is read again while it is shown.
       if (kept(list) && passing(err) && e.shown > 0 && !e.retry) {
         // (as long as the cloud said, where it said: a 429's Retry-After)
         const wait = err.retryAfterMs ?? e.wait;
@@ -667,7 +664,7 @@ export function knownOperator(sub: string, answer: Known): void {
 /** A user's or a workspace's own read (`users/<id>`, `workspaces/<id>`). */
 const itemKey = (list: string, id: unknown) => `${list}/${encodeURIComponent(String(id))}`;
 
-/** A view's lists: read a page at a time where the cloud serves it (pages.ts), else the lists the core's views name
+/** A view's lists: read a page at a time where the cloud serves it (pages.ts), else the lists the views name
  * (views/admin.ts `sources`); a list is its own. */
 export function listsOf(topic: Topic): string[] {
   const list = String(topic.list);
@@ -675,10 +672,10 @@ export function listsOf(topic: Topic): string[] {
   if (topic.topic === "adminOverview" && !fromBefore(topic.account, "overview")) return ["overview"];
   if (topic.topic === "adminList" && PAGED[list as keyof typeof PAGED] && !fromBefore(topic.account, "pages")) return [pageKey(list, topic)];
   if (topic.topic === "adminItem" && (list === "users" || list === "workspaces") && !fromBefore(topic.account, "items")) return [itemKey(list, topic.id)];
-  return sources(topic as CoreTopic).map((s) => String(s.list));
+  return sources(topic).map((s) => String(s.list));
 }
 
-/** A view made of what is read a page at a time (pages.ts), as the core makes it of the whole lists; null where the
+/** A view made of what is read a page at a time (pages.ts), as the console makes it of the whole lists; null where the
  * view is not one of these, or its cloud is one from before them. */
 function pagedOf(topic: Topic, nowMs: number, offset: number): Value | undefined | null {
   const [sub, list] = [topic.account, String(topic.list)];
@@ -700,28 +697,28 @@ function pagedOf(topic: Topic, nowMs: number, offset: number): Value | undefined
   if (topic.topic === "adminItem" && key !== undefined && itemOf(key) !== null) {
     const v = valueOf(sub, key);
     if (v === undefined) return undefined;
-    // (one not there: the core says so of lists without it)
+    // (one not there: the detail view says so of lists without it)
     const gone = "err" in v && (v.err.code === "user_not_found" || v.err.code === "workspace_not_found");
     if ("err" in v && !gone) return v;
     const lists: Record<string, unknown> | null = gone
       ? { users: { users: [], pending: [] }, workspaces: { workspaces: [] }, "invite-codes": { codes: [] } }
       : list === "users" ? userLists((v as { ok: unknown }).ok) : workspaceLists((v as { ok: unknown }).ok);
     if (lists === null) return { err: new ApiError("invalid_response", "invalid_response") };
-    return adminView(topic as CoreTopic, (_, l) => (l in lists ? { ok: lists[l] } : undefined), nowMs, offset);
+    return adminView(topic, (_, l) => (l in lists ? { ok: lists[l] } : undefined), nowMs, offset);
   }
   return null;
 }
 
-/** What a view shows now: as the core makes it, its times in words for now. */
+/** What a view shows now: its times in words for now. */
 export function viewOf<T>(topic: Topic, nowMs = Date.now()): { value: T | undefined; error: ApiError | null } {
   const offset = -new Date(nowMs).getTimezoneOffset();
   const paged = topic.topic === "admin" ? null : pagedOf(topic, nowMs, offset);
   const made = topic.topic === "admin"
     ? valueOf(topic.account, String(topic.list))
-    : paged !== null ? paged : adminView(topic as CoreTopic, valueOf, nowMs, offset);
+    : paged !== null ? paged : adminView(topic, valueOf, nowMs, offset);
   if (made === undefined) return { value: undefined, error: null };
   if ("err" in made) {
-    const error = made.err as unknown as ApiError;
+    const error = made.err;
     // (an account not known yet to be the operator: its refusal is not said as a failure, the console says whose it is)
     if ((error.status === 401 || error.status === 403 || error.status === 404) && operator(topic.account) !== "yes") return { value: undefined, error: null };
     return { value: undefined, error };
