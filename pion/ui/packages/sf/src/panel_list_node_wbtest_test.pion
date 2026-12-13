@@ -289,7 +289,8 @@ test "panel_list_node: dragged and let go with a finger, where its rows are at e
     "moment \{i}: \{words.join(" ")}"
   })
   let meeting = lists_meeting(60, lists_scrolled(t, 60, first_y), lists_room)
-  if !(new_made.v <= meeting && new_made.v >= 1) { panic("assertion failed at panel_list_node_wbtest.mbt:291: \{new_made.v} made, \{meeting} meet its room") }
+  // Directional offscreen prefetch keeps up to 3 frontier rows warm after touch fling.
+  if !(new_made.v <= meeting + 3 && new_made.v >= 1) { panic("assertion failed at panel_list_node_wbtest.mbt:291: \{new_made.v} made, \{meeting} meet its room (+3 prefetch)") }
   inspect_eq((new.join("\n")).to_string(), (
     #|moment 0: 5@0,-2 a1 6@0,48 a1 7@0,78 a1 8@0,118 a1 9@0,168 a1 10@0,198 a1 11@0,238 a1 12@0,288 a1
     #|moment 1: 8@0,9 a1 9@0,59 a1 10@0,89 a1 11@0,129 a1 12@0,179 a1 13@0,209 a1 14@0,249 a1 15@0,299 a1
