@@ -140,8 +140,8 @@ async function pion({file, count, mode, role, abort}) {
     check(!r.failures.length && !r.missing.length && step.fetches === 1 && !step.remaining, "unexpected host result");
     check(paths.join() === "/drive-kept.sqlite3" && reserves.length === 0 && info.memoryOpens === 1, "wrong pool reservation");
     check(step.opens.length === 2 && step.opens.every(o => o.value?.id && !o.suspended), "unexpected open");
-    const settings = ["locking_mode", "journal_mode", "synchronous", "cache_size"].map(k => scalar(drive, "PRAGMA " + k));
-    check(settings.join() === "exclusive,truncate,1,-4096", "wrong PRAGMAs: " + settings);
+    const settings = ["locking_mode", "journal_mode", "synchronous", "cache_size", "journal_size_limit"].map(k => scalar(drive, "PRAGMA " + k));
+    check(settings.join() === "exclusive,truncate,1,-16384,4194304", "wrong PRAGMAs: " + settings);
     info.settings = settings;
     check(!scalar(drive, "SELECT count(*) FROM sqlite_schema WHERE name='isolated'"), "memory write escaped");
     const result = inspect(drive, count);

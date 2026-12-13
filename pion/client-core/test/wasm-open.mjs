@@ -176,8 +176,8 @@ export async function openDatabases(core, owner, report, info, store) {
     for (const [i,name] of names.entries()) {
       const id = await acquire(name);
       handles.push(id);
-      const settings = ["locking_mode","journal_mode","synchronous","cache_size"].map(k => read(id, "PRAGMA " + k));
-      check(settings.join() === "exclusive,truncate,1,-4096", "wrong file settings");
+      const settings = ["locking_mode","journal_mode","synchronous","cache_size","journal_size_limit"].map(k => read(id, "PRAGMA " + k));
+      check(settings.join() === "exclusive,truncate,1,-16384,4194304", "wrong file settings");
       if (i < 2) check(read(id) === 10 + i, "missing old data");
       else exec(id, "CREATE TABLE owned(n INTEGER); INSERT INTO owned VALUES(" + (10+i) + ")");
       exec(id, "UPDATE owned SET n=n+10");
