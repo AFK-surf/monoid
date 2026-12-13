@@ -314,10 +314,10 @@ fn vf_native_download(v : Viewer, src : Source, there : Bool) -> Unit {
 // moved to 00_init_order.pion: vf_tabs_item
 
 ///|
-/// What its reader reads it as (@sf.reader's key): the whole window's, or a tab's beside a chat, each its own place in
-/// it and its own panels, the two open at once (全屏 from the tab).
+/// Each full-window reader has its own panels and search even for the same file open in two windows.
+/// The file itself still owns the saved position. A tab beside a chat retains its stable key.
 pub fn Viewer::read_key(self : Viewer) -> String {
-  (if self.beside { "beside\n" } else { "chat\n" }) + self.id()
+  if self.beside { "beside\n" + self.id() } else { "chat\n\{self.serial}\n" + self.id() }
 }
 
 ///|

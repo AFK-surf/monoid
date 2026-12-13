@@ -542,11 +542,11 @@ pub fn viz_open(name : String, station : String, key : String, path : String, se
     return
   }
   // (beside the system's bars, an iPhone Duo's on its side, its own whole window, whose actions are theirs)
-  if beside_room_now.untracked() && !sf::native_on() {
+  if !chat_display() && beside_room_now.untracked() && !sf::native_on() {
     viz_open_side(station, key, path, name, origin, full)
     return
   }
-  viz_close("full/")
+  viz_close(display_prefix("full"))
   viz_full.set(Some(VizFull::{ origin: origin, name: name, station: station, key: key, path: path, session: session, linked: linked }))
 }
 
@@ -590,7 +590,7 @@ fn viz_move_copies(station : String, key : String, path : String, origin : Strin
   let id = viz_id(station, key, path)
   viz_move_viewers(id, origin, next)
   if viz_full.untracked() is Some(f) && f.origin == origin && f.station == station && f.key == key && f.path == path {
-    viz_close_frame("full/" + id)
+    viz_close_frame(display_prefix("full") + id)
     viz_full.set(collections::opt_map(next, fn(to) { VizFull::{ ..f, key: to.0, path: to.1.path } }))
   }
   for side in viz_sides.values() {
@@ -601,9 +601,14 @@ fn viz_move_copies(station : String, key : String, path : String, origin : Strin
 }
 
 ///|
+pub fn viz_full_open() -> Bool {
+  viz_full.untracked() is Some(_)
+}
+
+///|
 pub fn viz_close_full() -> Unit {
   let closed = collections::opt_map(viz_full.untracked(), fn(f) { f.origin })
-  viz_close("full/")
+  viz_close(display_prefix("full"))
   viz_full.set(Option::None)
   if closed is Some(origin) { viz_prune_origin(origin) }
 }
@@ -652,7 +657,7 @@ fn viz_full_node(n : view::View, src : Source, full : VizFull) -> Unit {
 ///|
 /// Visualization `full` read (`html`, what its widget kept: `state`) over the whole window in `n` (viz_full_node's).
 fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, state : Option[codec::Json]) -> Unit {
-  let place = "full/" + full.station + "/" + full.key + "/" + full.path
+  let place = display_prefix("full") + full.station + "/" + full.key + "/" + full.path
   viz_load_of(viz_id(full.station, full.key, full.path)).shown_at(place)
   let hears : VizHears = VizHears::{
     keep: Some(fn(s) { viz_keep(src, full.station, full.key, full.path, s) }),

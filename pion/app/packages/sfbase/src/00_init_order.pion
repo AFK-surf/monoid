@@ -4740,7 +4740,7 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
 let pick_serial : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: pick.mbt:80:5:98:105
-pub let share_offered : signals::Signal[Option[(Double, Double, () -> Unit, String, String, String)]] = signals::signal_by(Option::None, same=fn(a, b) {
+pub let share_offered : ui::WindowSlot[Option[(Double, Double, () -> Unit, String, String, String)]] = ui::WindowSlot::new(fn() { None }, same=fn(a, b) {
   match (a, b) {
     (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1 && a.3 == b.3 && a.4 == b.4 && a.5 == b.5
     (None, None) => true
@@ -4749,10 +4749,10 @@ pub let share_offered : signals::Signal[Option[(Double, Double, () -> Unit, Stri
 })
 
 // origin: pick.mbt:95:5:50:50
-pub let message_menu : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+pub let message_menu : ui::WindowSlot[String] = ui::WindowSlot::new(fn() { "" }, same=fn(a, b) { a == b })
 
 // origin: pick.mbt:102:5:50:50
-pub let message_more : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+pub let message_more : ui::WindowSlot[String] = ui::WindowSlot::new(fn() { "" }, same=fn(a, b) { a == b })
 
 // origin: pick.mbt:184:5:33:33
 pub let picked_alpha : Double = 0.26
@@ -36328,7 +36328,7 @@ pub let viz_ways : ui::Style = ui::css("row w=Full pt=S0_5 h=S6 gap=S0_5 justify
 pub let viz_way : ui::Style = ui::style(w=sf::viz_way_side, h=sf::viz_way_side, radius=.Full, align=.ACenter, justify=.JCenter)
 
 // origin: viz_page.mbt:531:5:48:55
-pub let viz_full : signals::Signal[Option[VizFull]] = signals::signal(Option::None)
+pub let viz_full : ShellSignal[Option[VizFull]] = ShellSignal::new(signals::signal(Option::None))
 
 // origin: viz_page.mbt:804:5:37:37
 pub let viz_full_page : ui::Style = ui::style(w=.Full, h=sf::grow, px=.S3)
@@ -38074,9 +38074,15 @@ let window_attention : collections::OrderedMap[Int, (Bool, Bool, String)] = coll
 let focus_windows : collections::OrderedMap[Int, Source] = collections::ordered_map_new()
 
 // window_shell.pion: what each shell keeps apart, the shell in place, the windows' shells
-let shells_kept : Array[ShellKept] = []
+let navigation : ShellState = ShellState::new()
 
-let shell_slots : collections::OrderedMap[Int, Array[() -> Unit]] = collections::ordered_map_new()
+let preview_state : ShellState = ShellState::new()
+
+let display_in : signals::Ref[Int] = signals::ref_new(0)
+
+let preview_choice : signals::Ref[Int] = signals::ref_new(0)
+
+let registering_preview : signals::Ref[Bool] = signals::ref_new(false)
 
 let shell_in : signals::Ref[Int] = signals::ref_new(0)
 
@@ -38092,7 +38098,7 @@ let shell_enter_first : () -> (() -> Unit) = fn() { shell_enter(0) }
 
 let window_ws_pin : signals::Ref[String] = signals::ref_new("")
 
-// (each open shell's life, by its id, and the count they are numbered by: window_shell_begin)
+// One generation per open workspace or standalone chat window.
 let shell_gens : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
 let shell_gen_count : signals::Ref[Int] = signals::ref_new(0)
@@ -38172,19 +38178,21 @@ let init_window_shell : Unit = {
   })
   // (each window's own list filters: projects.pion)
   shell_kept(list_scope_take, list_scope_fresh)
-  // (each shell's own full-window preview overlay and marking state: viewer.pion, viewer_marks.pion)
   shell_kept_signal(security_return, fn() { signals::signal_ref(Option::None) })
-  shell_kept_signal(viewer, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
-  shell_kept_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })
-  shell_kept_signal(pv_under, fn() { signals::signal_ref(Option::None) })
-  shell_kept_signal(pv_info_open, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
-  shell_kept_ref(pv_info_panel, fn() { 0 })
-  shell_kept_ref(marks_tab, fn() { Option::None })
-  shell_kept_signal(marks_told, fn() { signals::signal(0) })
-  shell_kept_signal(marks_foot_taken, fn() { signals::signal(0.0) })
-  shell_kept(marking_take, marking_fresh)
-  shell_kept(fn() {
+  // A chat window shares navigation with its opener but has its own full-window viewer.
+  preview_state.keep_signal(viz_full, fn() { signals::signal(Option::None) })
+  preview_state.keep_ref(preview_choice, fn() { 0 })
+  preview_state.keep_signal(viewer, fn() { signals::signal_ref(Option::None) })
+  preview_state.keep_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })
+  preview_state.keep_signal(pv_under, fn() { signals::signal_ref(Option::None) })
+  preview_state.keep_signal(pv_info_open, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
+  preview_state.keep_ref(pv_info_panel, fn() { 0 })
+  preview_state.keep_ref(marks_tab, fn() { Option::None })
+  preview_state.keep_signal(marks_told, fn() { signals::signal(0) })
+  preview_state.keep_signal(marks_foot_taken, fn() { signals::signal(0.0) })
+  preview_state.keep(marking_take, marking_fresh)
+  preview_state.keep(fn() {
     let (way, leaving, pinned, near, wheel) = (pv_strip.way, pv_strip.leaving, pv_strip.pinned, pv_strip.near, pv_strip.wheel)
     fn() {
       pv_strip.way = way

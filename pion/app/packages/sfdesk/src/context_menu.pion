@@ -203,7 +203,7 @@ fn context_reset() -> Unit {
   context_menus.v.set([])
   context_menus_gone.clear()
   context_count.v = 0
-  context_copying.set("")
+  context_copying.v.set("")
 }
 
 ///|
@@ -249,7 +249,7 @@ pub fn context_menu_node(v : view::View) -> Unit {
   })
   // (its slots made only once a menu opens or an image is copied in this window: zero nodes at rest on every screen)
   let mounted = signals::ref_new(false)
-  v.reacts(fn() { (!context_menus.v.get().is_empty() || context_copying.get() != "") && context.window == wid }, fn(active) {
+  v.reacts(fn() { (!context_menus.v.get().is_empty() || context_copying.v.get() != "") && context.window == wid }, fn(active) {
     if active && !mounted.v {
       mounted.v = true
       context_menu_slots(v, wid)
@@ -299,8 +299,8 @@ fn context_menu_slots(v : view::View, wid : Int) -> Unit {
     }, gone=fn() { context_menus_gone.set(n, true) }, min_w=context_menu_w)
   }, loc="src/sfdesk/context_menu.pion@stillfail")
   // (复制图片: the image's pixels read, then onto the clipboard as a picture)
-  v.show(at_once=true, fn() { context_copying.get() != "" && context.window == wid }, fn(p) {
-    let image = context_copying.untracked()
+  v.show(at_once=true, fn() { context_copying.v.get() != "" && context.window == wid }, fn(p) {
+    let image = context_copying.v.untracked()
     let pixels = ui::tree_image_pixels(p, image, sfpages::image_copy_px)
     let state = fn() {
       match pixels() {
@@ -317,7 +317,7 @@ fn context_menu_slots(v : view::View, wid : Int) -> Unit {
         Some(ui::ImagePixels::PixelsRead(w, h, rgba)) => ui::clipboard_set_png(pixels::png(w, h, sfpages::unpremultiplied(rgba)))
         _ => ()
       }
-      context_copying.set("")
+      context_copying.v.set("")
     })
   }, loc="src/sfdesk/context_menu.pion@stillfail")
 }
@@ -369,7 +369,7 @@ fn context_items() -> Array[Option[sf::MenuItem]] {
   if context.image != "" {
     group()
     let image = context.image
-    item("desktop.contextMenu.copyImage", "copy", fn() { context_copying.set(image) }, false)
+    item("desktop.contextMenu.copyImage", "copy", fn() { context_copying.v.set(image) }, false)
   }
   let has_selection = context_is_selection()
   if context.field != 0 {
