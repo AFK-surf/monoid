@@ -100,8 +100,44 @@ pub fn managed_mcp_config(raw : base_codec::Json) -> Array[(String, station_tool
   out
 }
 
-fn config_of(w : World, data : String) -> base_codec::Json {
-  match read_json(w, data + "/config.json") { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+fn parse_config_object(path : String, res : Result[base_codec::Json, String]) -> Result[base_codec::Json, String] {
+  match res {
+    Ok(Obj(fs)) => Ok(base_codec::json_obj(fs))
+    Ok(_) => Err("invalid " + path)
+    Err(e) => Err(e)
+  }
+}
+
+fn config_of(w : World, data : String) -> Result[base_codec::Json, String] {
+  let path = data + "/config.json"
+  parse_config_object(path, read_json(w, path))
+}
+
+fn ManagedMcp::held_static_config(self : ManagedMcp) -> Array[(String, station_tools::ManagedServerConfig)] {
+  let out : Array[(String, station_tools::ManagedServerConfig)] = []
+  let held = self.slots.lock()
+  for name in sorted_names(held) {
+    match held.get(name) {
+      Some(slot) if slot.workspace is None => out.push((name, slot.cfg()))
+      _ => ()
+    }
+  }
+  self.slots.unlock()
+  out
+}
+
+fn ManagedMcp::static_config_from(
+  self : ManagedMcp,
+  raw_res : Result[base_codec::Json, String],
+) -> (Array[(String, station_tools::ManagedServerConfig)], Bool) {
+  match raw_res {
+    Ok(raw) => (managed_mcp_config(raw), true)
+    Err(_) => (self.held_static_config(), false)
+  }
+}
+
+fn ManagedMcp::static_config(self : ManagedMcp, w : World) -> (Array[(String, station_tools::ManagedServerConfig)], Bool) {
+  self.static_config_from(config_of(w, self.data))
 }
 
 fn config_key(cfg : station_tools::ManagedServerConfig) -> String { station_tools::canonical_json(station_tools::server_config_to_json(cfg)) }
@@ -220,9 +256,8 @@ fn ManagedMcp::source_of(self : ManagedMcp, ws : String, name : String) -> Strin
   out
 }
 
-// `reload`: a server ("": every one) connected anew, its failures forgotten; shown `connecting` at once.
-pub fn ManagedMcp::reload(self : ManagedMcp, w : World, name : String) -> Unit {
-  let cfg = managed_mcp_config(config_of(w, self.data))
+fn ManagedMcp::reload_with(self : ManagedMcp, raw_res : Result[base_codec::Json, String], name : String) -> Unit {
+  let (cfg, _) = self.static_config_from(raw_res)
   let held = self.slots.lock()
   for kv in cfg {
     let (n, c) = kv
@@ -232,6 +267,11 @@ pub fn ManagedMcp::reload(self : ManagedMcp, w : World, name : String) -> Unit {
   }
   self.slots.unlock()
   let _ = self.input.send(McpTold::Reload(name))
+}
+
+// `reload`: a server ("": every one) connected anew, its failures forgotten; shown `connecting` at once.
+pub fn ManagedMcp::reload(self : ManagedMcp, w : World, name : String) -> Unit {
+  self.reload_with(config_of(w, self.data), name)
 }
 
 fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
@@ -406,10 +446,6 @@ fn ManagedMcp::relist(self : ManagedMcp, w : World, workers : Scope, name : Stri
   }
 }
 
-fn ManagedMcp::effective_entries(self : ManagedMcp, w : World) -> Array[(String, Option[String], station_tools::ManagedServerConfig)] {
-  self.effective_entries_of(managed_mcp_config(config_of(w, self.data)))
-}
-
 // config.json's servers (`static_cfg`) and then the connects' (`setDynamicServer`), each under the name it runs by: one
 // of a name config.json has is left out, one of a name another connect's took told apart by its source's hash.
 fn ManagedMcp::effective_entries_of(self : ManagedMcp, static_cfg : Array[(String, station_tools::ManagedServerConfig)]) -> Array[(String, Option[String], station_tools::ManagedServerConfig)] {
@@ -443,13 +479,20 @@ fn ManagedMcp::effective_entries_of(self : ManagedMcp, static_cfg : Array[(Strin
   out
 }
 
-// `reconcile`: servers no longer configured let go, new ones made (seeded from disk snapshot), changed ones connected
-// anew, and the snapshots of connects no longer configured dropped (`prune_unconfigured_snapshots`).
-fn ManagedMcp::reconcile(self : ManagedMcp, w : World, workers : Scope) -> Unit {
-  // (the kept snapshots of connects config.json no longer has dropped, at start too: one deleted while the station was
-  // down; never on a config.json that could not be read)
-  match read_json(w, self.data + "/config.json") { Ok(raw) => { let _ = self.prune_unconfigured_snapshots(raw) }; Err(_) => () }
-  let cfg = self.effective_entries(w)
+fn ManagedMcp::reconcile_with(
+  self : ManagedMcp,
+  raw_res : Result[base_codec::Json, String],
+  on_connect : (Slot) -> Slot,
+  on_close : (Array[HttpMcp]) -> Unit,
+) -> Unit {
+  let (static_cfg, config_ok) = match raw_res {
+    Ok(raw) => {
+      let _ = self.prune_unconfigured_snapshots(raw)
+      (managed_mcp_config(raw), true)
+    }
+    Err(_) => (self.held_static_config(), false)
+  }
+  let cfg = self.effective_entries_of(static_cfg)
   let closing : Array[HttpMcp] = []
   let mut snapshot_changed = false
   let snaps = self.local_snapshots.lock()
@@ -460,15 +503,17 @@ fn ManagedMcp::reconcile(self : ManagedMcp, w : World, workers : Scope) -> Unit 
     if !kept {
       match held.get(name) { Some(slot) => { let _ = self.teardown(slot, closing, clear_tools=true) }; None => () }
       let _ = held.remove(name)
-      if snaps.contains(name) { let _ = snaps.remove(name); snapshot_changed = true }
+      if config_ok && snaps.contains(name) { let _ = snaps.remove(name); snapshot_changed = true }
     }
   }
-  let snap_keys : Array[String] = []
-  for k in snaps.keys() { snap_keys.push(k) }
-  for name in snap_keys {
-    let mut active = false
-    for kv in cfg { if kv.0 == name && kv.2.enabled { active = true } }
-    if !active { let _ = snaps.remove(name); snapshot_changed = true }
+  if config_ok {
+    let snap_keys : Array[String] = []
+    for k in snaps.keys() { snap_keys.push(k) }
+    for name in snap_keys {
+      let mut active = false
+      for kv in cfg { if kv.0 == name && kv.2.enabled { active = true } }
+      if !active { let _ = snaps.remove(name); snapshot_changed = true }
+    }
   }
   for kv in cfg {
     let (name, ws_scope, c) = kv
@@ -483,23 +528,35 @@ fn ManagedMcp::reconcile(self : ManagedMcp, w : World, workers : Scope) -> Unit 
           }
         } else { ("[]", false) }
         let slot = Slot::{ name: name, cfg_raw: raw, workspace: ws_scope, enabled: c.enabled, shared: c.shared, key: key, status: if c.enabled { "stopped" } else { "disabled" }, tools_raw: seeded, tools_truncated: seeded_truncated, error: None, failures: 0, connected_at: 0L, gen: 0, retry_at: 0L, stdio: None, http: None, sse: None }
-        held.set(name, if c.enabled { self.connect(w, workers, slot) } else { slot })
+        held.set(name, if c.enabled { on_connect(slot) } else { slot })
       }
       Some(slot) if slot.key != key => {
         if !c.enabled && snaps.contains(name) { let _ = snaps.remove(name); snapshot_changed = true }
         let reset = self.teardown(Slot::{ ..slot, cfg_raw: raw, workspace: ws_scope, enabled: c.enabled, shared: c.shared, key: key, failures: 0, error: None }, closing, clear_tools=!c.enabled)
-        held.set(name, if !c.enabled { Slot::{ ..reset, status: "disabled" } } else if self.running.load() != 0 { self.connect(w, workers, reset) } else { Slot::{ ..reset, status: "stopped" } })
+        held.set(name, if !c.enabled { Slot::{ ..reset, status: "disabled" } } else if self.running.load() != 0 { on_connect(reset) } else { Slot::{ ..reset, status: "stopped" } })
       }
       Some(slot) => {
         let updated = Slot::{ ..slot, workspace: ws_scope }
-        held.set(name, if c.enabled && updated.status == "stopped" { self.connect(w, workers, updated) } else { updated })
+        held.set(name, if c.enabled && updated.status == "stopped" { on_connect(updated) } else { updated })
       }
     }
   }
   self.slots.unlock()
   self.local_snapshots.unlock()
   if snapshot_changed { self.persist_catalog() }
-  self.close_apart(w, workers, closing)
+  on_close(closing)
+}
+
+// `reconcile`: servers no longer configured let go, new ones made (seeded from disk snapshot), changed ones connected
+// anew, and the snapshots of connects no longer configured dropped (`prune_unconfigured_snapshots`).
+fn ManagedMcp::reconcile(self : ManagedMcp, w : World, workers : Scope) -> Unit {
+  // (the kept snapshots of connects config.json no longer has dropped, at start too: one deleted while the station was
+  // down; never on a config.json that could not be read)
+  self.reconcile_with(
+    config_of(w, self.data),
+    fn(slot : Slot) -> Slot { self.connect(w, workers, slot) },
+    fn(closing : Array[HttpMcp]) -> Unit { self.close_apart(w, workers, closing) },
+  )
 }
 
 fn ManagedMcp::reconnect(self : ManagedMcp, w : World, workers : Scope, name : String) -> Unit {
@@ -551,7 +608,8 @@ fn ManagedMcp::retry_due(self : ManagedMcp, w : World, workers : Scope) -> Unit 
 
 // `view`: config.json's servers, masked, with how each is now (`GET /mcp-servers`, the overview's).
 pub fn ManagedMcp::view(self : ManagedMcp, w : World) -> Array[base_codec::Json] {
-  self.view_of(managed_mcp_config(config_of(w, self.data)))
+  let (cfg, _) = self.static_config(w)
+  self.view_of(cfg)
 }
 
 // config.json's servers `cfg` alone, never a connect's, with how each runs now.
