@@ -462,7 +462,7 @@ fn ClientCore::inbox_system_items(
           out.push(inbox_mk_system_item(
             "alert", "station_trouble", ws, addr, sname, sname, reason,
             "trouble:" + addr + "@" + since.to_string(),
-            "station", addr, "", if since > 0L { since } else { now },
+            "station", addr, "", since,
           ))
         }
         match store::station_part_source(self.db, addr, "alerts") {
@@ -477,9 +477,10 @@ fn ClientCore::inbox_system_items(
               }
               let pstate = im_str(p, "state")
               let runtime = im_str(p, "runtime")
-              let checked_at = match base_codec::json_get(p, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+              // When the station last checked it (`check.checkedAt`): never now, which would show "just now" on every read.
+              let checked_at = inbox_to_ms(p, "at", 0L)
               let reauth_at = match base_codec::json_get(p, "reauthAt") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
-              let at_ts = if checked_at > 0L { checked_at } else { now }
+              let at_ts = checked_at
               if pstate == "login" {
                 out.push(inbox_mk_system_item(
                   "alert", "profile", ws, addr, sname, pname,

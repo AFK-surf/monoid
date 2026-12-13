@@ -107,11 +107,17 @@ fn part_of(column : String, j : String) -> String {
     "            'name', p.value -> '$.name',\n" +
     "            'runtime', p.value -> '$.runtime',\n" +
     "            'state', p.value -> '$.check.state',\n" +
-    "            'at', p.value -> '$.check.at',\n" +
+    "            'at', CASE WHEN json_type(p.value, '$.check.checkedAt') IN ('integer', 'real') THEN p.value -> '$.check.checkedAt' ELSE p.value -> '$.check.at' END,\n" +
     "            'reauthAt', CASE WHEN json_type(p.value, '$.check.reauthAt') IN ('integer', 'real') THEN p.value -> '$.check.reauthAt' ELSE p.value -> '$.reauthAt' END)\n" +
     "          ORDER BY p.key)\n" +
     "          FROM json_each(" + j + ", '$.profiles') AS p\n" +
     "          WHERE p.type = 'object'\n" +
+    "            AND coalesce(p.value ->> '$.share.role', '') <> 'user'\n" +
+    "            AND coalesce(json_type(p.value, '$.enabled'), 'true') <> 'false'\n" +
+    "            AND coalesce(json_type(p.value, '$.machine'), 'false') <> 'true'\n" +
+    "            AND (coalesce(json_type(p.value, '$.access'), '') <> 'object'\n" +
+    "              OR (p.value ->> '$.access.kind') IN ('subscription', 'service')\n" +
+    "              OR json_type(p.value, '$.access.login') = 'true')\n" +
     "            AND ((p.value ->> '$.check.state') = 'login'\n" +
     "              OR json_type(p.value, '$.check.reauthAt') IN ('integer', 'real')\n" +
     "              OR json_type(p.value, '$.reauthAt') IN ('integer', 'real'))))\n" +
