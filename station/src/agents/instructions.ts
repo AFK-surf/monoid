@@ -55,6 +55,7 @@ This machine:
 - Shared repository cache: ${repos_dir}: canonical clones; never edit them directly. To edit or build, create a CoW worktree with \`stillfail -C ${repos_dir}/<repo> worktree add --detach <workspace>/<name> origin/main\`.
 - A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.
 - This workspace's project and machine skills can be read here (skill_read, or search with kinds=["skill"]). They are read-only for you: never write this workspace's memory or skills.
+- A station or MCP tool you expect but do not see in your tool list may only be undeclared: call station_tool with no name to list those it reaches, then call one through it.
 - End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.`;
 }
 

@@ -12,7 +12,7 @@ import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopened
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
-import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS } from "../src/agents/acp.ts";
+import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS, MCP_SCOPE_HEADER, splitMcpServers } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
@@ -160,6 +160,43 @@ test("a Gemini key runs the Antigravity CLI in its profile's files, with the sta
   await until(() => ended(events).length === 1);
   assert.doesNotMatch(readFileSync(path, "utf8"), /past replay/);
   await resumed.dispose();
+});
+
+test("each third-party server an Antigravity session is given is its own MCP server beside stillfail, on session/new and session/load alike", async () => {
+  const { options, events, driver, dump } = setup();
+  const servers = ["cft=cft", "github", "a b=open loop@st1", "cft=other"];
+  const session = await driver.open({ ...options, mcpServers: servers }, (e) => events.push(e));
+  const auth = [{ name: "Authorization", value: "Bearer test-token" }];
+  const want = [
+    { type: "http", name: "stillfail", url: "http://127.0.0.1:12345/mcp/core", headers: auth },
+    { type: "http", name: "sf-cft", url: "http://127.0.0.1:12345/mcp/x/cft%3Dcft", headers: auth },
+    { type: "http", name: "sf-github", url: "http://127.0.0.1:12345/mcp/x/github", headers: auth },
+    { type: "http", name: "sf-a b", url: "http://127.0.0.1:12345/mcp/x/a%20b%3Dopen%20loop%40st1", headers: auth },
+  ];
+  assert.deepEqual(rpc(dump).find((m) => m.method === "session/new").params.mcpServers, want);
+  const id = session.id();
+  await session.dispose();
+  const resumed = await driver.open({ ...options, mcpServers: servers, resume: id }, (e) => events.push(e));
+  assert.deepEqual(rpc(dump).filter((m) => m.method === "session/load").at(-1).params.mcpServers, want);
+  await resumed.dispose();
+  // A session given no local tools mounts no server but the station's own.
+  const bare = await driver.open({ ...options, mcpServers: servers, noLocalTools: true }, (e) => events.push(e));
+  assert.deepEqual(rpc(dump).filter((m) => m.method === "session/new").at(-1).params.mcpServers, [want[0]]);
+  await bare.dispose();
+});
+
+test("over unix:// every mount keeps the socket's URL and names its scope in X-Stillfail-Mcp-Scope", () => {
+  const url = "unix:///data/run/mcp.sock";
+  const got = splitMcpServers(url, "tok", ["cft=cft", "a b@st1"]);
+  const auth = { name: "Authorization", value: "Bearer tok" };
+  assert.deepEqual(got, [
+    { type: "http", name: "stillfail", url, headers: [auth, { name: MCP_SCOPE_HEADER, value: "core" }] },
+    { type: "http", name: "sf-cft", url, headers: [auth, { name: MCP_SCOPE_HEADER, value: "x:cft%3Dcft" }] },
+    { type: "http", name: "sf-a b", url, headers: [auth, { name: MCP_SCOPE_HEADER, value: "x:a%20b%40st1" }] },
+  ]);
+  assert.ok(got.every((m) => m.url.startsWith("unix://")), "no mount falls back to HTTP");
+  // (an address already at `/mcp/core` is the same door)
+  assert.equal(splitMcpServers("http://127.0.0.1:1/mcp/core", "tok", [])[0].url, "http://127.0.0.1:1/mcp/core");
 });
 
 test("a conversation the station kept but its CLI does not is not taken up: failed before anything starts, so the session goes on afresh; one another home of the station keeps is brought in and taken up", async () => {
@@ -4941,7 +4978,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
   assert.equal(startNoSock.agyProxyUrl, null, "proxy must stay off when <data>/run/mcp.sock is not listening");
   assert.equal(startNoSock.nodeDebug, "http", "diagnostic env preserved when proxy is inactive");
   const openNoSock = readFileSync(`${noSockSub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-  assert.equal(openNoSock?.params?.mcpServers?.[0]?.url, noSockSub.options.mcpUrl);
+  assert.equal(openNoSock?.params?.mcpServers?.[0]?.url, `${noSockSub.options.mcpUrl}/core`);
   await sNoSock.dispose();
 
   if (process.platform !== "win32") {
@@ -4989,7 +5026,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     assert.equal(startNoBin.nodeDebug, "http", "diagnostic env preserved when binary is absent");
     assert.equal(existsSync(`${noBinSub.dump}.version`), false, "agy --version must NOT be probed when binary is absent");
     const openNoBin = readFileSync(`${noBinSub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-    assert.equal(openNoBin?.params?.mcpServers?.[0]?.url, noBinSub.options.mcpUrl, "fail-open keeps HTTP MCP URL");
+    assert.equal(openNoBin?.params?.mcpServers?.[0]?.url, `${noBinSub.options.mcpUrl}/core`, "fail-open keeps HTTP MCP URL");
     await sNoBin.dispose();
 
     const proxyDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
@@ -5008,7 +5045,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     assert.equal(existsSync(`${defaultOff.dump}.version`), false, "agy --version must NOT be probed when agyFastReset is unset");
     assert.equal(existsSync(join(data, "run", "agy-state", runnerId("agy", defaultOff.options.key))), false, "direct launch must not eagerly mkdir proxy stateDir");
     const openDefaultOff = readFileSync(`${defaultOff.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-    assert.equal(openDefaultOff?.params?.mcpServers?.[0]?.url, defaultOff.options.mcpUrl, "default off keeps HTTP MCP URL");
+    assert.equal(openDefaultOff?.params?.mcpServers?.[0]?.url, `${defaultOff.options.mcpUrl}/core`, "default off keeps HTTP MCP URL");
     await sDefaultOff.dispose();
 
     // 1. Turned on (`agyFastReset: true`): consumer subscription wraps with `stillfail-station-pion agy-upstream-proxy`,
@@ -5040,6 +5077,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       const rpcs = readFileSync(`${sub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
       const openRpc = rpcs.find((r) => r.method === "session/new");
       assert.equal(openRpc?.params?.mcpServers?.[0]?.url, expectedUnixUrl, "session/new must route station MCP over unix://<data>/run/mcp.sock");
+      assert.deepEqual(openRpc?.params?.mcpServers?.[0]?.headers?.[1], { name: MCP_SCOPE_HEADER, value: "core" }, "stillfail names its scope over unix://");
       assert.equal(statSync(mcpSocket(data)).mode & 0o777, 0o600);
       assert.equal(s1.toolsUrl, sub.options.mcpUrl, "toolsUrl continues tracking the station HTTP MCP URL");
       const sid1 = s1.id();
@@ -5092,7 +5130,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       assert.equal(startToggledOff.nodeDebug, "http", "diagnostic env preserved when agyFastReset is toggled off");
       assert.equal(existsSync(`${toggledOff.dump}.version`), false, "agy --version must NOT be probed when agyFastReset is false");
       const openToggledOff = readFileSync(`${toggledOff.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-      assert.equal(openToggledOff?.params?.mcpServers?.[0]?.url, toggledOff.options.mcpUrl, "toggled off restores HTTP MCP URL");
+      assert.equal(openToggledOff?.params?.mcpServers?.[0]?.url, `${toggledOff.options.mcpUrl}/core`, "toggled off restores HTTP MCP URL");
       await sToggledOff.dispose();
     } else {
       assert.equal(start1.agyProxyUrl, null, "Windows falls back directly to agy");
@@ -5107,7 +5145,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       assert.equal(startU.agyProxyUrl, null, `unverified agy version ${ver} must skip proxy`);
       assert.equal(startU.nodeDebug, "http", `diagnostic env must stay intact when proxy is inactive (${ver})`);
       const openU = readFileSync(`${unver.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-      assert.equal(openU?.params?.mcpServers?.[0]?.url, unver.options.mcpUrl, "direct agy uses station HTTP MCP URL");
+      assert.equal(openU?.params?.mcpServers?.[0]?.url, `${unver.options.mcpUrl}/core`, "direct agy uses station HTTP MCP URL");
       await su.dispose();
     }
 

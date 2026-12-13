@@ -890,6 +890,10 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
   return personTag(by) === "" ? "" : by.toLowerCase();
 }
 
+/// The runtimes that mount each third-party server apart from `stillfail` (`/mcp/core`): one budget, `stillfail`'s, no
+/// longer pushes a server's tools behind `station_tool` (Pion `turns.pion` `mounts_apart`).
+export const MOUNTS_APART: ReadonlySet<string> = new Set(["claude", "pi", "agy"]);
+
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
 export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
@@ -930,8 +934,8 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,
     mcpUrl: deps.mcpUrl(),
-    // (Claude Code and Pi mount each third-party server apart from `stillfail`: claude.ts `mcpMounts`)
-    ...((runtimeKind(row.runtime) === "claude" || runtimeKind(row.runtime) === "pi") && deps.mcpServersFor !== undefined
+    // (Claude Code, Pi and Antigravity CLI mount each third-party server apart from `stillfail`: claude.ts `mcpMounts`)
+    ...(MOUNTS_APART.has(runtimeKind(row.runtime) ?? "") && deps.mcpServersFor !== undefined
       ? { mcpServers: await Promise.resolve(deps.mcpServersFor(row.key)).catch(() => []) }
       : {}),
     route: row.key,
