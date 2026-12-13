@@ -54,8 +54,7 @@ fn StationEvents::put_thread_changes(
   let st = self.station
   let station = base_codec::json_str(st)
   let due : Array[Int] = []
-  let burst = sql::Burst::new(self.db)
-  let result = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let result = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let existing : Map[Int, (Option[Int64], Option[Int64], Option[Int64], String)] = Map::new()
     let listed : Map[Int, Bool] = Map::new()
     if held.is_none() {

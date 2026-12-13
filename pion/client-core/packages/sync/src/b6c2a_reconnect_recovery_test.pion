@@ -235,6 +235,7 @@ fn b6c2a_rr_run_sqlite_failure_stage(stage : String) -> Unit {
   }
 
   push_ev(4)
+  let _ = db.flush_soon()
   b6c2a_rr_must(fdb.inner.entry_count(st, 7) == 1, stage + ": entry 4 committed")
   b6c2a_rr_must(store::heard_read(db, "ws", st) == Some("abcdef.4"), stage + ": heard == abcdef.4")
 
@@ -242,6 +243,11 @@ fn b6c2a_rr_run_sqlite_failure_stage(stage : String) -> Unit {
   fdb.failure_stage = stage
   fdb.full = true
   push_ev(5)
+  if stage == "COMMIT" {
+    b6c2a_rr_pump(rt, 250, step=50)
+    core.drain_station_observations()
+    let _ = rt.run_ready()
+  }
   b6c2a_rr_must(fdb.rejected > 0, stage + ": SQLite failure injected")
   b6c2a_rr_must(fdb.inner.entry_count(st, 7) == 1, stage + ": entry 5 rolled back")
   b6c2a_rr_must(store::heard_read(db, "ws", st) == Some("abcdef.4"), stage + ": heard stayed abcdef.4")
@@ -320,6 +326,7 @@ test "b6c2a reconnect-recovery [2]: a replay that fills SQLite again backs off (
     None => ()
   }
   b6c2a_rr_pump(rt, 20, step=10)
+  let _ = db.flush_soon()
   let before = stream_paths.length()
 
   // Small `can_commit_sql` probe (~100B) succeeds, while a large 16 KiB message overflows `max_param_bytes = 4096`!
@@ -435,6 +442,9 @@ test "b6c2a reconnect-recovery [3]: a snapshot held open before a rollback does 
     None => ()
   }
   b6c2a_rr_pump(rt, 20, step=10)
+  b6c2a_rr_pump(rt, 250, step=50)
+  core.drain_station_observations()
+  let _ = rt.run_ready()
   fdb.full = false
   let count_before = stream_paths.length()
 

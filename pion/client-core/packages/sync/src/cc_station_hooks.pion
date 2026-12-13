@@ -430,6 +430,8 @@ fn ClientCore::wire_station_hooks(
   let chat_gen_cell = self.station_searches.chat_table_gen
   events.chat_gen_of = Some(fn() -> Int64 { chat_gen_cell.gen })
   events.set_heard_commit_timer(heard_commit_timer(self.rt))
+  events.set_mirror_commit_timer(mirror_commit_timer(self.rt))
+  events.set_should_flush_soon(fn() -> Bool { self.local_outbox.has_staged_pending() })
   // A workspace reset can replace the memo while the stream stays open.
   events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings

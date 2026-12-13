@@ -644,3 +644,31 @@ test("letters_told (200 letters) + keep_file (10 thumbs) batch into a single soo
   assert.deepEqual(sql.all("SELECT json_extract(json, '$.lettersLast') FROM thread WHERE station = ? AND id = 99", [station]), [[200]]);
   assert.deepEqual(sql.all("SELECT count(*) FROM file_kept WHERE station = ? AND session = 'c-0' AND name LIKE 'perf-thumb-%'", [station]), [[10]]);
 });
+
+test("StationEvents mixed bursts (81 shared delta + 5 SSE + thread list + letters) coalesce into 1 COMMIT with <= 4 shared_mark queries", async () => {
+  const { sql, stations } = dbs[1];
+  const station = stations[0].address;
+  sql.run(
+    "INSERT OR REPLACE INTO thread (station,id,listed,json,last,read,unread) VALUES (?,99,1,?,0,0,0)",
+    [station, JSON.stringify({ id: 99, letters: 0, lettersLast: 0 })],
+  );
+  let sharedMarkSelects = 0;
+  const origAll = sql.all;
+  sql.all = (s, p) => {
+    if (/SELECT\b[\s\S]*\bFROM\s+shared_mark\b/i.test(s)) sharedMarkSelects += 1;
+    return origAll(s, p);
+  };
+  try {
+    const { ok, count } = await pion.call(
+      sql,
+      "perf.stationEventsSoonBench",
+      { workspace: WS, station, sharedCount: 81, letterCount: 20, flush: true },
+    );
+    assert.deepEqual(ok, { shared: 81, letters: 20 });
+    assert.equal(count.transactions, 1, `expected 1 COMMIT for all StationEvents + delta + SSE + thread list + letters, got ${JSON.stringify(count)}`);
+    assert.ok(sharedMarkSelects <= 4, `expected <= 4 SELECT FROM shared_mark across marks + 81 delta + 2 SSE bursts, got ${sharedMarkSelects}`);
+    assert.deepEqual(sql.all("SELECT count(*) FROM chat WHERE station = ? AND id LIKE 'sh-%'", [station]), [[81]]);
+  } finally {
+    sql.all = origAll;
+  }
+});

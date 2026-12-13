@@ -169,11 +169,15 @@ test "overview work: commit and roll back the prepared rows and account digests"
   let _ = pcb_ok(db.run("INSERT OR IGNORE INTO pc_dirty(address) VALUES (?)",params=[base_codec::json_str(DL_ST)]))
   core.pc_settle(OPS_WS)
   pcs_must(core.pc.slice_skips == before + 1,"generation hit")
+  let _ = db.flush_soon()
   s.fail_commits = 1
   let event = wire::Event::{id:None,name:"overview-patch",data:"{\"set\":{\"sharing\":false}}"}
-  pcs_must(core.events.apply_sse_batch([event]) is sql::SqlResult::Err(_),"write rolled back")
+  let _ = core.events.apply_sse_batch([event])
+  pcs_must(db.flush_soon() is sql::SqlResult::Err(_),"write rolled back")
+  core.events.handle_deferred_commit_loss()
   pcs_must(core.events.rd.prepared.is_none() && core.warm_overview_fields(DL_ST).is_none(),"no uncommitted row")
   or_patch(core,[("sharing",base_codec::json_bool(false))])
+  let _ = db.flush_soon()
   s.fail_commits = 1
   core.pc_settle(OPS_WS)
   pcs_must(!core.pc.station_gens.contains(DL_ST) && !core.pc.profile_sums.contains(DL_ST),"settle rolled back")

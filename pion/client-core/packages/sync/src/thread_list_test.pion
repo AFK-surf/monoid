@@ -312,6 +312,7 @@ test "thread list leaves the cursor owed on rollback and pays it on retry" {
   tl_snapshot(core, "af.3")
   hrb_must(fs.waiting() == 2 && fs.seen[fs.next] == "GET /threads", "first requests")
   let _ = pcb_ok(core.db.flush_soon())
+  core.events.clear_mirror_commit_timer()
   let before = tl_hash(core)
   sh.ran.clear()
   let armed = [true]

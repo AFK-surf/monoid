@@ -132,10 +132,13 @@ test "station parts: patches, held readings, partial rows and rollback" {
   check("replace and delete")
   ce_send(core, OR_ST, "overview-patch", "{\"set\":{\"weixin\":true}}")
   check("weixin")
+  let _ = db.flush_soon()
   let old = base_codec::json_stringify(or_kept(core))
   s.fail_commits = 1
   let patch = "{\"set\":{\"counts\":{\"running\":9},\"profiles\":[]}}"
-  let result = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: patch }])
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: patch }])
+  let result = db.flush_soon()
+  core.events.handle_deferred_commit_loss()
   ch_must(result is sql::SqlResult::Err(_) && s.fail_commits == 0, "commit refused")
   ch_must(base_codec::json_stringify(or_kept(core)) == old, "station rolled back")
   parts_match(db, "rollback")

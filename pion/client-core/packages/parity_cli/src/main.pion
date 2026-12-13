@@ -212,7 +212,11 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
     Some(r) => return r
     None => ()
   }
-  if op.starts_with("budget.") { return budget_call(op, args, sess, world) }
+  if op.starts_with("budget.") {
+    let resp = budget_call(op, args, sess, world)
+    if !sess.db.is_closed() { let _ = sess.db.flush_soon() }
+    return resp
+  }
   if op.starts_with("viewwork.") {
     match vw.direct_sql {
       Some(ds) => ds.reset_counts()
