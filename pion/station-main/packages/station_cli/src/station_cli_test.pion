@@ -134,6 +134,7 @@ fn make_test_ports(
     clone_tree: None,
     is_executable: None,
     warm_os: None,
+    with_worktree_lock: None,
   }
 }
 
@@ -1537,6 +1538,85 @@ test "worktree: skip-worktree strip failure prevents promoting dirty generation"
     Err(_) => []
   }
   assert_eq(cow_entries.length(), 0)
+}
+
+fn wt_lock_test_ports(mem : MemFs, events : Array[String], lock_err : Option[String]) -> CliPorts {
+  let base_ports = make_test_ports(mem, dummy_http, fn() -> Int64 { 1800000000000L })
+  let _ = (base_ports.fs.mkdir_p)("/repo")
+  let oid = "0123456789abcdef0123456789abcdef01234567"
+  CliPorts::{
+    ..base_ports,
+    caller_cwd: "/outside",
+    same_cloneable_volume: Some(fn(_a : String, _b : String) -> Bool { true }),
+    clone_tree: Some(fn(_src : String, dst : String) -> Result[Unit, String] {
+      let _ = (base_ports.fs.mkdir_p)(dst)
+      Ok(())
+    }),
+    with_worktree_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] {
+      events.push("lock " + path)
+      match lock_err {
+        Some(e) => return Err(e)
+        None => ()
+      }
+      let r = f()
+      events.push("unlock")
+      r
+    }),
+    run_git: Some(
+      fn(
+        _cwd : String,
+        args : Array[String],
+        _extra : Option[Map[String, String]],
+        _stdin : Option[Bytes],
+      ) -> Result[GitExecResult, String] {
+        let joined = station_common::join_strings(args, " ")
+        if joined.contains("--git-common-dir") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("--verify") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("config --get") {
+          return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+        }
+        if joined.contains("var GIT_ATTR_") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("--absolute-git-dir") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git/worktrees/wt1\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("worktree add") {
+          events.push("git worktree add")
+        } else if joined.contains("reset --hard") || joined.contains("checkout -f") {
+          events.push("git checkout")
+        }
+        Ok(GitExecResult::{ exit_code: 0, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+      },
+    ),
+  }
+}
+
+test "worktree: git worktree add runs inside with_worktree_lock on the common git dir, checkout outside it" {
+  let mem = MemFs::new()
+  let _ = mem.put_text("/repo/.git/HEAD", "ref: refs/heads/main\n")
+  let events : Array[String] = []
+  let ports = wt_lock_test_ports(mem, events, None)
+  let out = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "--detach", "rel/wt1", "HEAD"], empty_env(), ports)
+  assert_eq(out.result.exit_code, 0)
+  assert_true(out.used_cow)
+  assert_eq(events.length(), 4)
+  assert_eq(events[0], "lock /repo/.git/stillfail-worktree-add.lock")
+  assert_eq(events[1], "git worktree add")
+  assert_eq(events[2], "unlock")
+  assert_eq(events[3], "git checkout")
+
+  let refused : Array[String] = []
+  let refused_ports = wt_lock_test_ports(MemFs::new(), refused, Some("timed out acquiring lock /repo/.git/stillfail-worktree-add.lock"))
+  let _ = (refused_ports.fs.mkdir_p)("/repo/.git")
+  let out2 = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "--detach", "rel/wt1", "HEAD"], empty_env(), refused_ports)
+  assert_eq(out2.result.exit_code, 1)
+  assert_true(out2.result.stderr.contains("timed out acquiring lock"))
+  assert_eq(refused.length(), 1)
 }
 
 test "worktree: configured filter driver bypasses CoW while unconfigured filter=lfs uses CoW" {
