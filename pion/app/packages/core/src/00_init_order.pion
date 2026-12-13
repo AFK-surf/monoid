@@ -118,8 +118,11 @@ let wire_moving_ms : Double = 100.0
 
 // drag_defer.pion: drag_defer_cap_ms
 /// The longest a subscription's messages wait while a finger keeps dragging, in milliseconds on decode_now_ms's clock:
-/// a drag longer than this takes them whole then, so a prefetch it set off is never kept waiting by the drag.
-let drag_defer_cap_ms : Double = 1000.0
+/// a drag longer than this takes them whole then, so what waits is never starved by a drag that does not end. It is
+/// long enough that a long scroll is not broken each second by a chat's whole value parsed and laid out under the
+/// finger (a 21 s drag took a 194 KB `chat` 14 times, each a dropped frame); a finger that rests or lifts takes them
+/// within `wire_moving_ms` as before, so only a drag kept moving this long waits for them.
+let drag_defer_cap_ms : Double = 5000.0
 
 // drag_defer.pion: drag_defer_since
 /// When the first of the messages waiting now began to wait (decode_now_ms's clock); -1 none waits.
