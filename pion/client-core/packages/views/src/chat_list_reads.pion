@@ -43,6 +43,12 @@ struct ListReads {
   mut open_chat_station : String
   mut open_chat_thread : Option[Int]
   mut open_chat_session : Option[String]
+  /// What the chat open made of the body held (`OpenShown`, `ListReads::open_holds`): its row read apart from the
+  /// window's (`open_extra`), put in a group (`open_injected`), the rows a group shown does not show (`open_hidden`).
+  mut open_extra : Bool
+  mut open_injected : Bool
+  mut open_hidden : Array[base_codec::Json]
+  mut open_read : Option[OpenRead]
   slack_users : Map[String, Array[String]]
   /// What `body` was made of, for a list asked again with no rows told (`ListMade`).
   mut made : Option[ListMade]
@@ -80,6 +86,10 @@ fn ListReads::new() -> ListReads {
     open_chat_station: "",
     open_chat_thread: None,
     open_chat_session: None,
+    open_extra: false,
+    open_injected: false,
+    open_hidden: [],
+    open_read: None,
     slack_users: Map::new(),
     made: None,
   }
@@ -214,6 +224,11 @@ fn RowsMemo::list_for(self : RowsMemo, key : String) -> ListReads {
   list
 }
 
+/// How many lists' reads are held (at most eight, `list_for`).
+pub fn RowsMemo::lists_held(self : RowsMemo) -> Int {
+  self.list_keys.length()
+}
+
 /// Check the at most eight list caches once per station burst. Even a
 /// cached zero needs the next insertion to bring the station into the window.
 pub fn RowsMemo::has_list_counts(self : RowsMemo, station : String) -> Bool {
@@ -280,6 +295,8 @@ fn ListReads::drop_window(self : ListReads) -> Unit {
   self.body = None
   self.window = None
   self.window_gen = -1L
+  self.open_read = None
+  self.open_hidden = []
   self.clear_told()
 }
 
@@ -291,6 +308,10 @@ fn ListReads::drop_reads(self : ListReads) -> Unit {
   self.open_chat_station = ""
   self.open_chat_thread = None
   self.open_chat_session = None
+  self.open_extra = false
+  self.open_injected = false
+  self.open_hidden = []
+  self.open_read = None
 }
 
 fn ListReads::drop_counts(self : ListReads) -> Unit {
@@ -951,7 +972,7 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
 }
 
 fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter, mine : Bool, hidden : Int, watching : Bool, limit : Int, day : Int64, paging_key~ : String = "") -> String {
-  // (`paging_key`: the groups collapsed, the chat open in one and each group's rows told, `GroupPaging`)
+  // (`paging_key`: the groups collapsed and each group's rows told (the chat open is not: `ListReads::open_holds`), `GroupPaging`)
   let parts = [base_codec::json_str(ws_key),base_codec::json_str(paging_key),base_codec::json_bool(f.unread),base_codec::json_bool(f.unclassified),base_codec::json_bool(f.group_by_project),
     base_codec::json_bool(mine),base_codec::json_bool(watching),base_codec::json_int(hidden),base_codec::json_int(limit),base_codec::json_int64(day)]
   for value in [f.project,f.tag] { parts.push(match value { Some(x) => base_codec::json_str(x); None => base_codec::Json::Null }) }
