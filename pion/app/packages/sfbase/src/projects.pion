@@ -1808,6 +1808,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
   let note_buf = StringBuilder()
   let refs : Array[String] = []
   let mut updated_at : Option[Double] = Option::None
+  let mut shown = self.name
   let mut first_rev = ""
   let mut rev_ok = true
   let mut all_live = true
@@ -1835,6 +1836,9 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
       Option::Some(_) => { let v = subject; {
         let rev = settings::text(v, "infoRevision")
         if i == 0 {
+          // The subscription follows a pending move. Its key stays on the original route.
+          let current = settings::text(v, "name")
+          if current != "" { shown = current }
           first_rev = rev
           updated_at = opt_number(v, "updatedAt")
           chat_count = settings::number(v, "chatCount").to_int()
@@ -1901,7 +1905,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
   first_rev != ""
   let editable = complete && all_live
   ProjectDetail::{
-    name: self.name,
+    name: shown,
     note: note_buf.to_string(),
     refs: refs,
     updated_at: updated_at,
@@ -2465,11 +2469,48 @@ pub fn preset_set_project(src : Source, scope_ : String, preset_id : String, pro
 }
 
 ///|
+/// A read after a reply with no project data can have the same revision as the preview.
+pub fn ProjectDetailChain::first_version(self : ProjectDetailChain, src : Source) -> Int {
+  src.topic("project", self.page_params(Option::None)).get().version
+}
+
+/// The station returns its whole map. No map calls for a read. A name absent from a map has no fields.
+fn project_receipt(raw : codec::Json, name : String) -> Option[(String, Array[String])] {
+  let projects = settings::field(Some(raw), "projects")
+  guard projects is Some(codec::Json::Object(_)) else { return Option::None }
+  let entry = settings::field(projects, name)
+  match entry {
+    Option::None => return Some(("", []))
+    Some(codec::Json::Object(_)) => ()
+    _ => return Option::None
+  }
+  let note = match settings::field(entry, "note") {
+    Some(codec::Json::String(n)) => n.trim()
+    Some(codec::Json::Null) | Option::None => ""
+    _ => return Option::None
+  }
+  let refs : Array[String] = []
+  match settings::field(entry, "refs") {
+    Some(codec::Json::Array(xs)) => { for x in xs {
+      match x {
+        codec::Json::String(r) => {
+          let t = r.trim()
+          if t != "" && !refs.contains(t) { refs.push(t) }
+        }
+        _ => return Option::None
+      }
+    } }
+    Some(codec::Json::Null) | Option::None => ()
+    _ => return Option::None
+  }
+  Some((note, refs))
+}
+
 /// Update project metadata (`note` and/or `refs`) in workspace `scope`.
 /// Sends ONLY changed fields (`Some(...)` writes the field; `None` omits it so concurrent edits to the other field
 /// are preserved). Explicit `Some("")` / `Some([])` clears the respective field.
 /// Callers MUST ensure `ProjectDetail.complete == true` before saving to avoid overwriting truncated content.
-pub fn project_update_info(src : Source, scope_ : String, name : String, note? : Option[String], refs? : Option[Array[String]], on_done? : (Result[Unit, String]) -> Unit) -> Unit {
+pub fn project_update_info(src : Source, scope_ : String, name : String, note? : Option[String], refs? : Option[Array[String]], on_done? : (Result[Option[(String, Array[String])], String]) -> Unit) -> Unit {
   let note = match note { Some(x) => x, None => Option::None }
   let refs = match refs { Some(x) => x, None => Option::None }
   let on_done = match on_done { Some(x) => x, None => fn(_) { } }
@@ -2492,7 +2533,7 @@ pub fn project_update_info(src : Source, scope_ : String, name : String, note? :
   }
   (src.call)("project.updateInfo", codec::Json::Object(body), fn(res) {
     match res {
-      Ok(_) => on_done(Ok(()))
+      Ok(raw) => on_done(Ok(project_receipt(raw, valid_name)))
       Err(e) => {
         let msg = settings::text(Some(e), "message")
         on_done(Err(if msg != "" { msg } else { sf::t("web-main.projects.save_failed") }))

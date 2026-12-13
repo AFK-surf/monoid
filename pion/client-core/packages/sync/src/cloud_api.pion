@@ -464,6 +464,11 @@ pub fn try_list_workspace_stations(db : sql::Sql, ws_id : String) -> Option[Arra
     }
     _ => return None
   }
+  stations_from_workspace_doc(ws_id, j)
+}
+
+/// Check every station before using any of the names in this record.
+fn stations_from_workspace_doc(ws_id : String, j : base_codec::Json) -> Option[Array[CloudStation]] {
   match j {
     base_codec::Json::Obj(_) => ()
     _ => return None

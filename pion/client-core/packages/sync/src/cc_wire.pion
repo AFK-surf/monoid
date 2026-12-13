@@ -327,7 +327,9 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
   // 1a. What turning a lock on would sign, read under the authorization before: read again as it is next shown.
   match source {
     AuthBoundaryEvent::Global(_, _) => {
+      self.puts_let_go(self.drop_project_lanes(None))
       self.station_searches.clear()
+      self.station_searches.workspace_docs.clear()
       self.archive_forget_where(fn(_station : String) -> Bool { true })
       self.fence_station_observations(None)
       self.workspace_marks.clear()
@@ -339,6 +341,14 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.station_memory_forget_kept(None)
     }
     AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {
+      self.puts_let_go(self.drop_project_lanes(Some(ws)))
+      match self.station_searches.workspace_docs.get(ws) {
+        Some(record) => {
+          record.project_roster = None
+          record.display_names = None
+        }
+        None => ()
+      }
       // (its kept profiles as parsed here: read again under the authorization now)
       self.pc.forget_parsed(ws)
       self.archive_forget_where(fn(st : String) -> Bool { self.membership.station_workspace(st, fallback_ws=self.workspace) == ws })

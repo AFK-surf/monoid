@@ -213,3 +213,21 @@ fn Slice1Router::shared_first_read(self : Slice1Router, id : Int64, topic : Topi
   }
   None
 }
+
+/// Whether every selected subscription still holds a completed read under its current generations.
+/// Waiting can keep a diff base even though it invalidates that read.
+pub fn Slice1Router::projections_current(self : Slice1Router, names : Array[String], include : (Topic) -> Bool) -> Bool {
+  if self.db.is_closed() { return false }
+  let generation = self.db.write_generation()
+  let stale = fn(sub : ActiveSub) -> Bool {
+    if !include(sub.topic) { return false }
+    if sub.projected_at != generation || sub.unseen_change || sub.asked.is_some() ||
+    sub.last_error.is_some() || sub.last_source.is_none() || sub.last_value.is_none() { return true }
+    let (ag, vg) = self.gens(sub.topic)
+    sub.auth_gen != ag || sub.vault_gen != vg
+  }
+  for name in names {
+    if self.subs.any_named(name, stale) { return false }
+  }
+  true
+}

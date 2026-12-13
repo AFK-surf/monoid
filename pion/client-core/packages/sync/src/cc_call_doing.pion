@@ -1,7 +1,7 @@
 // The `doing` topic's one way in and one way out for every call, 1:1 with `client/core-ts/src/core.ts` `#call` (one
 // `doing.start` as a call begins, settled as it is answered: ended, or failed and kept `FAILED_SHOWN_MS`) and
 // `core/calls.ts` `counts` (which calls a person does and waits on). What a call is shown as is decided here alone,
-// off `client/core-ts/src/write-classes.json` (`scripts/check-structure.mjs` rule 9 holds the two together):
+// off `client/core-ts/src/write-classes.json` (`scripts/check-structure.mjs` rule 10 holds the two together):
 //
 // - `TrackInFlight`: under way from the press till its answer (`begin_call_doing` in `handle_call`, `finish_call` on
 //   every way a call is answered: at once, `reply_later`, the vault's answer, the runtime's `emit_reply`).
@@ -46,7 +46,7 @@ struct CoalescedAsk {
 /// How each write of `write-classes.json` is shown: every `server`, `overlay`, `carried` and `outbox` write under way,
 /// but the quiet and heavy (`doing_quiet`, `doing_is_heavy`) and the actions of a call that only read
 /// (`connect.hubAdmin`, `password.lock`, `password.signinFill`, as `calls.ts` `counts` leaves them out); every `put`
-/// and `workspace.rename` shown at once by their own engine. None for what is no write there.
+/// and the workspace and project edits shown at once by their own engine. None for what is no write there.
 fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
   match name {
     "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.grant" | "adb.pair" |
@@ -114,7 +114,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "archiving.save" | "autoChats.save" | "automaticDecisions.save" | "connect.put" | "context.setAfresh" |
     "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.put" |
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
-    "software.auto" | "software.channel" | "workspace.rename" => Some(CallDoingPolicy::OptimisticFailOnly)
+    "software.auto" | "software.channel" | "workspace.rename" | "project.merge" | "project.rename" | "project.updateInfo" => Some(CallDoingPolicy::OptimisticFailOnly)
     "adb.decide" | "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" |
     "adb.personalRestart" | "adb.revoke" | "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
     "lock.pair" | "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |

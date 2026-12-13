@@ -944,7 +944,14 @@ test "project detail blocks rename while unsaved draft is dirty or info save is 
   if !(rename_calls.v == 0) { panic("assert_eq failed at projects_wbtest.mbt:1198") }
   // 3. Complete save -> now 项目名称 opens rename dialog cleanly
   match held_save.v {
-    Some(done) => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
+    Some(done) => {
+      let entry = codec::Json::Object(collections::ordered_map_from_array([
+        ("note", codec::Json::String("Initial note")),
+        ("refs", codec::Json::Array([codec::Json::String("https://github.com/AFK-surf/monoid"), codec::Json::String("https://example.com/new")])),
+      ]))
+      let projects = codec::Json::Object(collections::ordered_map_from_array([("monoid", entry)]))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("projects", projects)]))))
+    }
     Option::None => ()
   }
   t.run_for(ui::move_most_ms)
