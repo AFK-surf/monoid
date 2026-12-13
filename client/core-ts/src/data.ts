@@ -10,7 +10,7 @@ import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } 
 import { usageDetails } from "./db/usage-days.ts";
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { Maint, type MaintEvent, type Quiet, type Task, errorKind, keptKey, keptOf, specOf } from "./db/maintenance.ts";
-import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
+import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type ProfilePaceRecord, type RowChange, frozen } from "./db/account.ts";
 import {
   chatFindOutsideFallback,
   chatFindRankedFallback,
@@ -2388,6 +2388,18 @@ export class Data {
     return this.of(station)?.stationDoc(station, `${MEMORY}${key}`);
   }
 
+  profilePace(station: string): ProfilePaceRecord | undefined {
+    return this.of(station)?.profilePace(station);
+  }
+
+  putProfilePace(station: string, rec: ProfilePaceRecord, dropLegacy = false): void {
+    this.of(station)?.putProfilePace(station, rec, dropLegacy);
+  }
+
+  dropProfilePace(station: string): void {
+    this.of(station)?.dropProfilePace(station);
+  }
+
   preloadStationMemory(workspace: string, key: string, addresses: readonly string[]): void {
     if (addresses.length === 0) return;
     this.of(workspace)?.preloadWorkspaceStationDocs(workspace, `${MEMORY}${key}`, addresses);
@@ -2455,10 +2467,12 @@ export class Data {
 
   /// Best-effort cleanup of persisted station memory entries matching any of `prefixes` across `ws` (or all workspaces when `ws === null`).
   clearStationMemory(ws: string | null, prefixes: readonly string[]): void {
+    const clearPace = prefixes.some((p) => p === "" || "profilePace".startsWith(p));
     for (const db of this.#dbs.values()) {
       for (const prefix of prefixes) {
         db.dropWorkspaceStationDocs(ws, `${MEMORY}${prefix}`);
       }
+      if (clearPace) db.dropWorkspaceProfilePace(ws);
     }
     // (the windows found nearest gone with what they were found of)
     if (prefixes.some((p) => "workload\n".startsWith(p) || p.startsWith("workload"))) {

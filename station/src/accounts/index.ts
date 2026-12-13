@@ -49,7 +49,8 @@ import { key as modelKey } from "../../../client/core-ts/src/shapes/model-key.ts
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import { profileQuotaHour, type Store } from "../store/store.ts";
-import { cacheSees, hashPaceV2, paceView, paceViewV2, sameCacheBuckets, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
+import { cacheSees, encodePaceCompact, hashPaceV2, paceCompactFull, paceLogicalCompactJson, paceView, paceViewV2, sameCacheBuckets, sameQuotaHours, sameSpeedQuarters, sameSpendHours, slicePaceTail, type PaceCompactFull, type PaceCompactLogical, type PaceCompactTail, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
+import { matchesIfNoneMatch, s1aTag, viewerScopeOf } from "../api/s1a-tag.ts";
 import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type CacheBucket, type ProfileHoursReadRequest, type ProfileHoursReadResult, type QuotaHour, type SpeedQuarter, type SpendHour } from "../store/profile-hours.ts";
 import { joinPath } from "../ops/paths.ts";
 import { modelName } from "../ops/model-name.ts";
@@ -3766,6 +3767,51 @@ export class Accounts {
     return this.#paceResponseFromCache(viewer, opts);
   }
 
+  /// HTTP GET /profiles/pace entrypoint supporting conditional ETag/304, compact tuple format (`compact=1`),
+  /// cryptographically verified tail increment (`fromHour`/`sinceHour`/`sinceQuarter`/`prefix`), and full legacy
+  /// `v=1`/`v=2`/`sinceRev` compatibility.
+  async paceHttpResponseAsync(
+    viewer: Viewer | undefined,
+    headers: Record<string, string>,
+    opts?: { v?: string; sinceRev?: string; compact?: string; fromHour?: string; sinceHour?: string; sinceQuarter?: string; prefix?: string },
+  ): Promise<{ status: number; headers: Record<string, string>; body: PaceView | PaceResponseV2 | PaceCompactFull | PaceCompactTail | null }> {
+    await this.#refreshPaceReadAsync();
+    const scope = this.#paceScope(viewer);
+    const etag = this.#paceEtag(scope, viewer);
+    const nowAt = this.deps.store.now();
+    if (matchesIfNoneMatch(headers, etag)) {
+      return { status: 304, headers: { etag, "x-stillfail-now-at": String(nowAt) }, body: null };
+    }
+    if (opts?.compact === "1") {
+      const rev = etag.slice(1, -1);
+      const parseIntParam = (s: string | undefined): number | null => {
+        if (s === undefined || !/^-?\d+$/.test(s)) return null;
+        const n = Number(s);
+        return Number.isSafeInteger(n) ? n : null;
+      };
+      const reqFromHour = parseIntParam(opts.fromHour);
+      const reqSinceHour = parseIntParam(opts.sinceHour);
+      const reqSinceQuarter = parseIntParam(opts.sinceQuarter);
+      if (reqFromHour !== null && reqSinceHour !== null && reqSinceQuarter !== null && typeof opts.prefix === "string") {
+        const tail = slicePaceTail(scope.compact, rev, nowAt, reqFromHour, reqSinceHour, reqSinceQuarter, opts.prefix);
+        if (tail !== null) return { status: 200, headers: { etag }, body: tail };
+      }
+      return { status: 200, headers: { etag }, body: paceCompactFull(scope.compact, rev, nowAt) };
+    }
+    return { status: 200, headers: { etag }, body: this.#paceResponseFromCache(viewer, opts) };
+  }
+
+  #paceEtag(scope: { logicalJson: string; etags: Map<string, string> }, viewer?: Viewer): string {
+    const v = viewer ?? {};
+    const key = viewerScopeOf(v);
+    const cached = scope.etags.get(key);
+    if (cached !== undefined) return cached;
+    const tag = s1aTag("pace", v, "v2", scope.logicalJson);
+    scope.etags.set(key, tag);
+    while (scope.etags.size > 16) scope.etags.delete(scope.etags.keys().next().value!);
+    return tag;
+  }
+
   #paceViewFromCache(viewer?: Viewer): PaceView {
     const joined = viewer !== undefined && viewer.home === false ? viewer.workspace : null;
     const home = this.deps.workspaces?.()[0] ?? null;
@@ -4000,6 +4046,9 @@ export class Accounts {
     catalogVersion: number;
     servesSig: string;
     v2: PaceViewV2;
+    compact: PaceCompactLogical;
+    logicalJson: string;
+    etags: Map<string, string>;
     current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; cacheHoursHash: string; cacheQuartersHash: string; fromHour: number };
     history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; cacheHoursHash: string; cacheQuartersHash: string; fromHour: number }>;
   } {
@@ -4053,11 +4102,13 @@ export class Accounts {
     const seq = ++this.#paceSeq;
     const rev = `${this.#paceBootEpoch}:${scopeHash}:${seq}`;
     const v2: PaceViewV2 = { ...v2Base, rev };
+    const compact = encodePaceCompact(v2);
+    const logicalJson = paceLogicalCompactJson(compact);
     const snap = { rev, ...hashes, fromHour: v1.fromHour };
     const history = existing?.history ?? new Map();
     history.set(rev, snap);
     while (history.size > 16) history.delete(history.keys().next().value!);
-    const entry = { scopeHash, dataVersion: this.#paceDataVersion, catalogVersion, servesSig, v2, current: snap, history };
+    const entry = { scopeHash, dataVersion: this.#paceDataVersion, catalogVersion, servesSig, v2, compact, logicalJson, etags: new Map<string, string>(), current: snap, history };
     this.#paceScopes.delete(workspaceKey);
     this.#paceScopes.set(workspaceKey, entry);
     while (this.#paceScopes.size > 16) this.#paceScopes.delete(this.#paceScopes.keys().next().value!);
@@ -4089,6 +4140,9 @@ export class Accounts {
     catalogVersion: number;
     servesSig: string;
     v2: PaceViewV2;
+    compact: PaceCompactLogical;
+    logicalJson: string;
+    etags: Map<string, string>;
     current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; cacheHoursHash: string; cacheQuartersHash: string; fromHour: number };
     history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; cacheHoursHash: string; cacheQuartersHash: string; fromHour: number }>;
   }>();
