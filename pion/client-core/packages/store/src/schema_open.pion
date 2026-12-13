@@ -33,6 +33,10 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if names.contains("entry_things") {
     db.verified_tables.set(ENTRY_THINGS_SEEN, true)
   }
+  // (made by `migrate` before: the new chats' list reads it, `list_pending_for_stations`)
+  if names.contains("pending_unlisted") {
+    db.verified_tables.set("pending_unlisted", true)
+  }
   // An optional table that could not be installed this open is retried on the next.
   let _ = entry_thing_open(db, station_triggers, names.contains(ENTRY_THING_FILL_KEY), true)
   let entry_person_ok = match station_triggers.get("entry_person") {

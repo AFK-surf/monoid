@@ -8,6 +8,7 @@ import { backup } from "node:sqlite";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { assertCorpusShape, buildPion, coldRuntime, nodeSql } from "./parity-b6d2-budgets-support.mjs";
+import { PENDING_UNLISTED } from "../../../client/core-ts/src/db/schema.ts";
 
 const workspace = "ws";
 const station = "ws/maple";
@@ -2691,6 +2692,56 @@ test("the chat list distinguishes Comma Tasks and sorts pinned chats by pin time
     ]);
     assert.deepEqual([rows[2].originKind, rows[2].originText], ["comma", "Comma"]);
     assert.deepEqual([rows[3].originKind, rows[3].originText], [undefined, undefined]);
+  } finally { sql.close(); }
+});
+
+// The chats asked for here stay in `pending` once listed, one for each: the list reads those not listed yet alone
+// (`pending_unlisted`), and those it shows no row of (listed, an empty `chat.create` not sent) keep no change of one
+// chat from being taken in alone, however many there are.
+test("chats asked for here and listed long since are not read, and keep a change of one chat taken in alone", async () => {
+  const { sql, row } = await listFixture("pending-listed", ["maple", "b"], 40, 20);
+  try {
+    assert.equal(String(sql.all("SELECT sql FROM sqlite_master WHERE name = 'pending_unlisted'")[0]?.[0]), PENDING_UNLISTED.replace(" IF NOT EXISTS", ""), "made as the TypeScript core makes it");
+    const ids = value => listItems(value).map(item => item.id);
+    const put = sql.raw.prepare("INSERT INTO pending(key, station, json) VALUES (?, ?, ?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 200; i++) put.run("listed-" + i, i % 2 ? station : workspace + "/b", JSON.stringify({ title: "Asked " + i, at: now - i, listed: true }));
+    put.run("draft", station, JSON.stringify({ ask: { project: null }, queue: [], at: now }));
+    sql.exec("COMMIT");
+    const tick = async (r) => {
+      const windows = [], pendings = [];
+      const observed = { ...sql, all(q, args) {
+        const found = sql.all(q, args);
+        if (/^SELECT station, *archived, *id, *pinned_at/.test(q.replaceAll("c.", ""))) windows.push(q);
+        if (/FROM pending\b/.test(q)) pendings.push([q, args ?? [], found.map(f => f[0])]);
+        return found;
+      } };
+      if (r) await pion.call(observed, "budget.snapshot", { chats: [r] });
+      const result = (await pion.call(observed, "budget.listTick", { topic: listTopic, now, first: !r })).ok;
+      return { ...result, windows, pendings };
+    };
+    const first = await tick();
+    assert.equal(ids(first.value).length, 20);
+    const [[q, args, keys]] = first.pendings;
+    assert.deepEqual(keys, ["draft"], "the 200 listed are not read");
+    const plan = sql.all("EXPLAIN QUERY PLAN " + q, args).map(r => String(r[3]));
+    assert.deepEqual(plan, ["SEARCH pending USING INDEX pending_unlisted (station>?)"], plan.join(" | "));
+    // A chat changed off the window: taken in alone, no window read again.
+    const far = await tick({ ...row(39), title: "Changed off screen" });
+    assert.equal(far.windows.length, 0, "the window not read again");
+    assert.deepEqual(ids(far.value), ids(first.value));
+    // What is not listed is read: one that is not JSON, one listed `1` (not JSON's true), one asked for.
+    sql.exec("BEGIN");
+    put.run("broken", station, "{");
+    put.run("one", station, JSON.stringify({ title: "Listed as one", at: now, listed: 1 }));
+    put.run("asked", workspace + "/b", JSON.stringify({ title: "Asked now", at: now, listed: false }));
+    sql.exec("COMMIT");
+    assert.deepEqual(sql.all(q, args).map(r => r[0]).sort(), ["asked", "broken", "draft", "one"]);
+    const shown = await tick({ ...row(38), title: "Changed again" });
+    assert.ok(shown.pendings[0][2].includes("asked"));
+    const next = await tick({ ...row(37), title: "And again" });
+    assert.deepEqual(listItems(next.value).filter(i => i.pending).map(i => i.id).sort(), ["asked", "broken", "one"], "those not listed shown, the empty draft and the listed not");
+    assert.ok(listItems(next.value).some(i => i.id === row(0).id));
   } finally { sql.close(); }
 });
 
