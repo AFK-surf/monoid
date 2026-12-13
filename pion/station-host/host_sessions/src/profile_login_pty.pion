@@ -2,6 +2,7 @@ import "base_codec"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
+import "jscase"
 import "sql_db"
 import "station_common"
 import "station_devices"
@@ -204,6 +205,30 @@ fn kiro_handle_output(p : ProfileLogin, clean : String, words : host_upkeep::Wor
   None
 }
 
+// Whether it shows its unified sign-in: its title and either choice (login.ts `agyUnifiedMenu`).
+fn agy_unified_menu(said : String) -> Bool {
+  said.contains("Sign in to your account") && (said.contains("Continue with Google") || said.contains("Use enterprise SSO"))
+}
+
+// What it shows last (login.ts `agyScreen`): its last 4 lines with a letter or a number, each one's runs of white space
+// one space, joined by " / ", kept to the last 300 code points with a leading "…".
+fn agy_screen(output : String) -> String {
+  let lines : Array[String] = []
+  for raw in output.split("\n") {
+    let parts : Array[String] = []
+    for w in jscase::split_by(raw, jscase::is_space) { if w != "" { parts.push(w) } }
+    let line = parts.join(" ")
+    let mut worded = false
+    for w in jscase::split_by(line, fn(c : Int) -> Bool { !jscase::is_word_point(c) }) { if w != "" { worded = true } }
+    if worded { lines.push(line) }
+  }
+  let kept : Array[String] = []
+  let from = if lines.length() > 4 { lines.length() - 4 } else { 0 }
+  for i in from..<lines.length() { kept.push(lines[i]) }
+  let said = kept.join(" / ")
+  if station_common::utf8_char_count(said) > 300 { "…" + station_common::utf8_tail_chars(said, 300) } else { said }
+}
+
 fn agy_handle_output(p : ProfileLogin, raw_chunk : String, clean : String, words : host_upkeep::Words) -> (Bool, Option[String]) {
   let st = match p.agy { Some(a) => a; None => return (false, None) }
   let send = fn(s : String) -> Unit {
@@ -212,6 +237,11 @@ fn agy_handle_output(p : ProfileLogin, raw_chunk : String, clean : String, words
   if p.state == "starting" && !st.chose && !st.terminal_answered && p.raw_output.contains("\x1b[c") {
     st.terminal_answered = true
     send("\x1b[?1;2c\x1b[>0;276;0c")
+  }
+  // Its unified menu (what it shows where `AGY_UNIFIED_LOGIN=0` is not heeded) is none this station answers: said at once,
+  // not left to wait out `AGY_VERIFY_WAIT_MS` (login.ts `agyUnifiedMenu`).
+  if p.state == "starting" && !st.chose && !clean.contains("Select login method") && agy_unified_menu(clean) {
+    return (false, Some(words.tr("station.login.agyUnsupportedMenu", [("screen", agy_screen(clean))])))
   }
   if p.state == "starting" && !st.chose && clean.contains("Select login method") {
     st.chose = true
@@ -239,6 +269,10 @@ fn agy_handle_output(p : ProfileLogin, raw_chunk : String, clean : String, words
             return (false, Some(words.tr("station.login.agyFailed", [("error", clipped)])))
           }
         }
+      }
+      // A plan to pick once its code went in (the unified sign-in's) is none this station answers either.
+      if (p.state == "verifying" || p.state == "needs_project") && (said.contains("Select a plan:") || said.contains("Select a plan for ")) {
+        return (false, Some(words.tr("station.login.agyUnsupportedMenu", [("screen", agy_screen(said))])))
       }
       for marker in ["Select billing model", "Pay only for the tokens you use", "Fetching licenses", "Can't find your subscription?", "Provide Google Cloud project", "Choose region:", "No license available for this project and location"] {
         if said.contains(marker) { st.accepted = true }
@@ -569,7 +603,7 @@ fn profile_login_tick_agy(p : ProfileLogin, now : Int64) -> (Bool, Bool) {
     }
   }
   if st.verify_deadline > 0L && now >= st.verify_deadline {
-    let msg = if st.accepted { p.words.tr("station.login.agyStopped", [("screen", p.output.trim())]) } else { p.words.tr("station.login.agyCodeRefused", []) }
+    let msg = if st.accepted { p.words.tr("station.login.agyStopped", [("screen", agy_screen(p.output))]) } else { p.words.tr("station.login.agyCodeRefused", []) }
     p.state = "failed"; p.error = Some(msg)
     match p.child { Some(ch) => { let _ = ch.kill(station_sys::SIG_KILL, true); ch.close(); p.child = None }; None => () }
     profile_login_finalize_pty(p, false)

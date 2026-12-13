@@ -229,7 +229,7 @@ pub fn truncate_utf16(s : String, max_units : Int) -> String {
   if i == n { s } else { slice_bytes_str(raw, 0, i) }
 }
 
-fn utf8_char_count(s : String) -> Int {
+pub fn utf8_char_count(s : String) -> Int {
   let raw = s.to_bytes()
   let mut count = 0
   for i in 0..<raw.length() {
@@ -240,7 +240,7 @@ fn utf8_char_count(s : String) -> Int {
   count
 }
 
-fn utf8_tail_chars(s : String, max_chars : Int) -> String {
+pub fn utf8_tail_chars(s : String, max_chars : Int) -> String {
   if max_chars <= 0 { return "" }
   let raw = s.to_bytes()
   let mut seen = 0
