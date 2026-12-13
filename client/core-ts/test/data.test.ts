@@ -494,6 +494,46 @@ test("the_sessions_to_refresh_match_their_held_turns_including_unusual_values", 
   runner.shutdown();
 });
 
+// Asked for some keys, each is sought by the primary key, never by walking `session_listed` (every listed session of
+// the station in `ord`), which the planner chose without `ANALYZE`'s statistics; sessions alike in `ord` keep the whole
+// list's order.
+test("the_sessions_to_read_asked_by_key_are_sought_by_key_in_the_lists_order", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  class Asked extends Counted {
+    asked: [string, readonly SqlValue[]][] = [];
+    override all(sql: string, params?: readonly SqlValue[]): SqlRow[] {
+      this.asked.push([sql, params ?? []]);
+      return super.all(sql, params);
+    }
+  }
+  const sql = new Asked(new NodeSql(new DatabaseSync(":memory:"), true));
+  host.openDbHook = () => sql;
+  const data = new Data(host, runner, { owner: () => "s1" });
+  await run(data.open(["s1"]));
+  const last = { kind: "chat", outcome: "done", startedAt: 7, endedAt: 8 };
+  for (let i = 0; i < 400; i++) {
+    const key = `k${String((i * 37) % 400).padStart(3, "0")}`;
+    sql.run("INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, ?, 1, ?, ?, ?)", ["w/a", key, Math.floor(i / 4), JSON.stringify({ turns: 1, lastTurn: last }), i % 3 === 0 ? null : JSON.stringify({ turns: [last] })]);
+  }
+  sql.run("INSERT INTO session (station, key, listed, ord) VALUES ('w/b', 'k001', 1, 0), ('w/a', 'gone', 0, 0)");
+  const keys = ["k399", "k000", "k037", "k074", "k111", "k148", "k001", "gone", "nothing"];
+  const whole = data.sessionsToRead("w/a");
+  const want = whole.filter(([k]) => keys.includes(k));
+  assert.equal(want.length, 7);
+  for (const stats of [false, true]) {
+    if (stats) sql.exec("ANALYZE");
+    sql.asked = [];
+    assert.deepEqual(data.sessionsToRead("w/a", keys), want, `ANALYZE ${stats}`);
+    const [q, params] = sql.asked.find(([s]) => s.includes("FROM session s"))!;
+    const plan = sql.all(`EXPLAIN QUERY PLAN ${q}`, params).map((r) => String(r[3]));
+    assert.ok(plan.some((d) => /^SEARCH s USING (INDEX sqlite_autoindex_session_1|PRIMARY KEY) \(station=\? AND key=\?\)$/.test(d)), plan.join(" | "));
+    assert.ok(plan.every((d) => !d.includes("session_listed")), plan.join(" | "));
+    assert.deepEqual(data.sessionsToRead("w/a"), whole, `the whole list, ANALYZE ${stats}`);
+  }
+  runner.shutdown();
+});
+
 test("a_sessions_detail_says_its_summary_as_the_station_last_said_it_in_its_list_too", async () => {
   const { data, open, again, runner } = fresh();
   await open();

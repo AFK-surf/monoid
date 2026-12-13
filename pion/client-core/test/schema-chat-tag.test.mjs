@@ -791,6 +791,52 @@ test("the history's reads: the same threads, sessions and details whichever core
   sql.close();
 });
 
+// Asked for some keys, both cores seek each by the primary key, never walking `session_listed` (every listed session of
+// the station in `ord`), which the planner chose without `ANALYZE`'s statistics to avoid sorting. The order stays that
+// of the whole list, sessions alike in `ord` by rowid, before `ANALYZE` and after.
+test("the sessions to read again, asked by key, are sought by key and come in the list's order", async () => {
+  const { SessionsThreadsStore } = await import("../../../client/core-ts/src/db/sessions-threads.ts");
+  const sql = nodeSql(path.join(dir, "sessions-by-key.db"));
+  await pion.open(sql);
+  const asked = [];
+  const told = new Proxy(sql, { get: (t, k) => (k === "all" ? (q, p) => (asked.push(q), t.all(q, p)) : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  const ts = new SessionsThreadsStore({ sql: told }, {});
+  const st = "w/a";
+  const turn = { kind: "chat", outcome: "done", startedAt: 1, endedAt: 2 };
+  seedRows(sql, () => {
+    for (let i = 0; i < 400; i++) {
+      // (every fourth alike in `ord`; inserted in an order that is not the keys')
+      const key = `k${String((i * 37) % 400).padStart(3, "0")}`;
+      sql.run("INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, ?, 1, ?, ?, ?)", [st, key, Math.floor(i / 4), JSON.stringify({ turns: 1, lastTurn: turn }), i % 3 === 0 ? null : JSON.stringify({ turns: [turn] })]);
+    }
+    sql.run("INSERT INTO session (station, key, listed, ord) VALUES ('w/b', 'k001', 1, 0), (?, 'gone', 0, 0)", [st]);
+  });
+  const keys = ["k399", "k000", "k037", "k074", "k111", "k148", "k001", "gone", "nothing"];
+  const whole = ts.sessionsToRead(st);
+  const want = whole.filter(([k]) => keys.includes(k));
+  assert.equal(want.length, 7);
+  const seeks = (q, params) => {
+    const plan = sql.all(`EXPLAIN QUERY PLAN ${q}`, params).map((r) => String(r[3]));
+    assert.ok(plan.some((d) => /^SEARCH s USING (INDEX sqlite_autoindex_session_1|PRIMARY KEY) \(station=\? AND key=\?\)$/.test(d)), plan.join(" | "));
+    assert.ok(plan.every((d) => !d.includes("session_listed")), plan.join(" | "));
+  };
+  for (const stats of [false, true]) {
+    if (stats) sql.exec("ANALYZE");
+    asked.length = 0;
+    assert.deepEqual(ts.sessionsToRead(st, keys), want, `TypeScript, ANALYZE ${stats}`);
+    assert.equal(asked.length, 1);
+    seeks(asked[0], [st, ...keys]);
+    pion.ran = [];
+    assert.deepEqual(await pion.call(sql, "l5real.history", { what: "sessionsToRead", station: st, keys }), want, `Pion, ANALYZE ${stats}`);
+    const pionAsked = pion.ran.filter((q) => q.includes("FROM session s"));
+    assert.equal(pionAsked.length, 1);
+    assert.equal(spaced(pionAsked[0]), spaced(asked[0]), "the same statement whichever core asks");
+    seeks(pionAsked[0], [st, ...keys]);
+    assert.deepEqual(ts.sessionsToRead(st), whole, `the whole list, ANALYZE ${stats}`);
+  }
+  sql.close();
+});
+
 // ── what agents said in Slack (`slack_said`, `slack_who`): `store`'s `slack_said.pion` against `slack-said.ts` ──
 
 const SLACK_NAMES = ["slack_said", "slack_who", "slack_said_user"];

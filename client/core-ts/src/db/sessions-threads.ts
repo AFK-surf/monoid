@@ -355,7 +355,12 @@ export class SessionsThreadsStore {
   /// Only the last turn matters; earlier turns and the rest of each detail stay in the database.
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] {
     if (keys?.length === 0) return [];
+    // With keys, `+listed` keeps the planner off `session_listed` (walking every listed session of the station in
+    // `ord`, chosen to save a sort) and on the primary key's seek for each key; `rowid` orders ties in `ord` as that
+    // index does, so the keys come in the whole list's order.
     const only = keys === undefined ? "" : ` AND s.key IN (${keys.map(() => "?").join(", ")})`;
+    const listed = keys === undefined ? "s.listed = 1" : "+s.listed = 1";
+    const order = keys === undefined ? "s.ord" : "s.ord, s.rowid";
     const join = this.#detailTable ? " LEFT JOIN session_detail d ON d.station = s.station AND d.key = s.key" : "";
     const detailExpr = this.#detailTable ? "coalesce(s.detail, d.detail)" : "s.detail";
     return this.#env.sql.all(
@@ -363,7 +368,7 @@ export class SessionsThreadsStore {
          CASE WHEN json_type(${detailExpr}, '$.turns') = 'array' THEN json_array_length(${detailExpr}, '$.turns') ELSE 0 END,
          CASE WHEN json_type(${detailExpr}, '$.turns') = 'array' AND json_array_length(${detailExpr}, '$.turns') > 0
               THEN json_quote(json_extract(${detailExpr}, '$.turns[#-1]')) END
-       FROM session s${join} WHERE s.station = ? AND s.listed = 1${only} ORDER BY s.ord`,
+       FROM session s${join} WHERE s.station = ? AND ${listed}${only} ORDER BY ${order}`,
       [station, ...(keys ?? [])],
     ).map((r) => {
       const summary = parse(r[1]);
