@@ -71,6 +71,19 @@ fn part_connects(v : base_codec::Json) -> base_codec::Json {
   ])
 }
 
+// Whether the accounts page would ask to sign `p` in on its station (pion/app sfpages accounts.pion `profile_keys`), as
+// schema.ts overviewAlertsOf's WHERE says it: never another station's copy (`share.role` `user`, a pool's included),
+// one turned off, a machine's, or a key alone.
+fn part_alerts_signs_in_here(p : base_codec::Json) -> Bool {
+  if part_get(part_get(p, "share"), "role") is base_codec::Json::Str("user") { return false }
+  if part_get(p, "enabled") is base_codec::Json::Bool(false) { return false }
+  if part_get(p, "machine") is base_codec::Json::Bool(true) { return false }
+  let access = part_get(p, "access")
+  if !(access is base_codec::Json::Obj(_)) { return true }
+  let kind = part_get(access, "kind")
+  kind is base_codec::Json::Str("subscription") || kind is base_codec::Json::Str("service") || part_get(access, "login") is base_codec::Json::Bool(true)
+}
+
 fn part_alerts(v : base_codec::Json) -> base_codec::Json {
   let connects : Array[base_codec::Json] = []
   for c in part_array(part_get(v, "connects")) {
@@ -100,6 +113,7 @@ fn part_alerts(v : base_codec::Json) -> base_codec::Json {
   let profiles : Array[base_codec::Json] = []
   for p in part_array(part_get(v, "profiles")) {
     if !(p is base_codec::Json::Obj(_)) { continue }
+    if !part_alerts_signs_in_here(p) { continue }
     let chk = part_get(p, "check")
     let st = match part_get(chk, "state") {
       base_codec::Json::Str(s) => s
@@ -116,7 +130,7 @@ fn part_alerts(v : base_codec::Json) -> base_codec::Json {
       ("name", part_get(p, "name")),
       ("runtime", part_get(p, "runtime")),
       ("state", part_get(chk, "state")),
-      ("at", part_get(chk, "at")),
+      ("at", if part_get(chk, "checkedAt") is base_codec::Json::Num(_, _) { part_get(chk, "checkedAt") } else { part_get(chk, "at") }),
       ("reauthAt", reauth),
     ]))
   }

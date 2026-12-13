@@ -198,7 +198,8 @@ export function collectSystemInboxItems(inp: SystemInboxInputs): J[] {
         if (pid === null) continue;
         const pState = str(p.state);
         const reauthAt = typeof p.reauthAt === "number" && Number.isFinite(p.reauthAt) ? p.reauthAt : 0;
-        const checkedAt = typeof p.at === "number" && Number.isFinite(p.at) ? Math.trunc(p.at) : 0;
+        // When the station last checked it (`check.checkedAt`): never now, which would show "just now" on every read.
+        const checkedAt = toMs(p.at, 0);
         const pname = str(p.name) ?? pid;
         if (pState === "login") {
           out.push({
@@ -211,7 +212,7 @@ export function collectSystemInboxItems(inp: SystemInboxInputs): J[] {
             what: str(p.runtime) ?? "login",
             dismissKey: `profile:${s.address}:${pid}@${checkedAt}`,
             target: { route: "profile", station: s.address, id: pid },
-            at: checkedAt > 0 ? checkedAt : now,
+            at: checkedAt,
           });
         } else if (reauthAt > 0 && reauthAt <= now + REAUTH_WINDOW_MS) {
           out.push({
@@ -224,7 +225,7 @@ export function collectSystemInboxItems(inp: SystemInboxInputs): J[] {
             what: str(p.runtime) ?? "reauth",
             dismissKey: `profile:${s.address}:${pid}@reauth:${Math.trunc(reauthAt)}`,
             target: { route: "profile", station: s.address, id: pid },
-            at: checkedAt > 0 ? checkedAt : now,
+            at: checkedAt,
           });
         }
       }
@@ -259,7 +260,7 @@ export function collectSystemInboxItems(inp: SystemInboxInputs): J[] {
         what: s.troubleReason,
         dismissKey: `trouble:${s.address}@${since}`,
         target: { route: "station", station: s.address },
-        at: since > 0 ? since : now,
+        at: since,
       });
     }
   }

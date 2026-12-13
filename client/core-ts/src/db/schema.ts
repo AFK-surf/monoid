@@ -620,6 +620,9 @@ export const overviewOriginOf = (j: string) => `CASE WHEN json_type(${j}, '$.mes
 
 /// Lightweight summary of station-level system alerts (errored connects + login-expired or reauth-expiring profiles)
 /// kept in `station_part.alerts` so `workspaceMarks` never reads `station_part_profiles` or full overviews on cold open.
+/// Only profiles the accounts page would ask to sign in here count (pion/app sfpages accounts.pion `profile_keys`): never
+/// another station's copy (`share.role` `user`, a pool's included), one turned off, a machine's, or a key alone. `at` is
+/// when the check was read (`check.checkedAt`, the station's `ProfileCheck`), never now.
 export const overviewAlertsOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
     THEN json_object(
       'connects', CASE WHEN json_type(${j}, '$.connects') = 'array'
@@ -643,11 +646,17 @@ export const overviewAlertsOf = (j: string) => `CASE WHEN json_type(${j}) = 'obj
             'name', p.value -> '$.name',
             'runtime', p.value -> '$.runtime',
             'state', p.value -> '$.check.state',
-            'at', p.value -> '$.check.at',
+            'at', CASE WHEN json_type(p.value, '$.check.checkedAt') IN ('integer', 'real') THEN p.value -> '$.check.checkedAt' ELSE p.value -> '$.check.at' END,
             'reauthAt', CASE WHEN json_type(p.value, '$.check.reauthAt') IN ('integer', 'real') THEN p.value -> '$.check.reauthAt' ELSE p.value -> '$.reauthAt' END)
           ORDER BY p.key)
           FROM json_each(${j}, '$.profiles') AS p
           WHERE p.type = 'object'
+            AND coalesce(p.value ->> '$.share.role', '') <> 'user'
+            AND coalesce(json_type(p.value, '$.enabled'), 'true') <> 'false'
+            AND coalesce(json_type(p.value, '$.machine'), 'false') <> 'true'
+            AND (coalesce(json_type(p.value, '$.access'), '') <> 'object'
+              OR (p.value ->> '$.access.kind') IN ('subscription', 'service')
+              OR json_type(p.value, '$.access.login') = 'true')
             AND ((p.value ->> '$.check.state') = 'login'
               OR json_type(p.value, '$.check.reauthAt') IN ('integer', 'real')
               OR json_type(p.value, '$.reauthAt') IN ('integer', 'real'))))

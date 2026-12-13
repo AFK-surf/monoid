@@ -882,7 +882,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
         |> ignore
         let has_time = fn() {
           match now_at {
-            Some(_) => settings::field(v(), "at") is Some(codec::Json::Number(_, _))
+            Some(_) => attention_timed(v())
             Option::None => false
           }
         }
@@ -907,7 +907,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
           }, loc="src/sfdesk/attention.pion@stillfail")
           match now_at {
             Some(at_now) =>
-            meta.show(at_once=true, fn() { settings::field(v(), "at") is Some(codec::Json::Number(_, _)) }, fn(t) {
+            meta.show(at_once=true, fn() { attention_timed(v()) }, fn(t) {
               sf::words_node(t, fn() { attention_ago(settings::number(v(), "at"), at_now()) }, fn() { att_time_words }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
             }, loc="src/sfdesk/attention.pion@stillfail")
             Option::None => ()
@@ -1193,15 +1193,57 @@ fn attention_link_node(parent : view::View, label : () -> String, press : () -> 
 /// A wanting chat's line without its lead (the core's `what`: 要你帮忙：, 出问题：, 待处理 · taken off; the dot before it
 /// says that), else its station's name.
 /// A login's (`loginEnds`: when it runs out of time) with how long is left as of `now`: 需要你登录 gh · 剩 12 分钟.
+/// An account's says what is wrong, its runtime and its station (登录已过期 · agy · pvg-office-1); a connect's its error
+/// and its station: the same account or connect on many stations is told apart by where it is.
 fn attention_line(v : Option[codec::Json], now : Double) -> String {
-  let line = match settings::text(v, "what") {
-    "" => settings::text(v, "stationName")
-    s => s
+  let line = match settings::text(v, "source") {
+    "profile" => attention_profile_line(v)
+    "connect" => attention_joined([settings::text(v, "what"), settings::text(v, "stationName")])
+    _ =>
+    match settings::text(v, "what") {
+      "" => settings::text(v, "stationName")
+      s => s
+    }
   }
   match attention_left(v, now) {
     "" => line
     left => line + " · " + left
   }
+}
+
+///|
+/// Whether a row says when it came: the core's `at` is 0 where it knows no time (an account never checked, a station
+/// down since no time it said), and that row shows none rather than 刚刚 (a time before the clock's 0, as a made-up
+/// core's clock may say, is still one).
+fn attention_timed(v : Option[codec::Json]) -> Bool {
+  settings::number(v, "at") != 0.0
+}
+
+///|
+/// An account's line in 待处理 (the core's `source` `profile`): why (its sign-in gone, `kind` `alert`, or about to go,
+/// `wait`), its runtime where the core named one (`what`, else `login` or `reauth`, which the reason already says), and
+/// its station.
+fn attention_profile_line(v : Option[codec::Json]) -> String {
+  let reason = if settings::text(v, "kind") == "wait" {
+    sf::t("web-main.attention.sys.profileReauth")
+  } else {
+    sf::t("web-main.attention.sys.profileLogin")
+  }
+  let runtime = match settings::text(v, "what") {
+    "login" | "reauth" => ""
+    s => s
+  }
+  attention_joined([reason, runtime, settings::text(v, "stationName")])
+}
+
+///|
+/// The parts that say something, joined by ` · `.
+fn attention_joined(parts : Array[String]) -> String {
+  let out : Array[String] = []
+  for p in parts {
+    if p != "" { out.push(p) }
+  }
+  out.join(" · ")
 }
 
 ///|
