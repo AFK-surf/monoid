@@ -1,8 +1,9 @@
-// Five canonical `monoid-bench` scenarios (S1–S5), supporting deterministic `fake` mode,
+// Canonical `monoid-bench` scenarios (S1–S5, S2 also in the dark), supporting deterministic `fake` mode,
 // real platform text-shaping `native` mode, and optional `MBFB1` frame-buffer recording.
 
 import "codec"
 import "collections"
+import "damage"
 import "film"
 import "host"
 import "hostapi"
@@ -37,11 +38,15 @@ struct Recorder {
   mut dirty_n : Int
   dirty_rects : FixedArray[Double]
   mut frames_dumped : Int
+  // The groups the host keeps (`group_set` / `group_drop`), so each frame is written with its headers (kind 13) drawn
+  // out as the native renderers draw them: a replay in another process keeps none.
+  grps : damage::Groups
 }
 
-fn recorder_new(path : String, w : Double, h : Double, scale : Double) -> Recorder {
+fn recorder_new(path : String, w : Double, h : Double, scale : Double, dark? : Bool) -> Recorder {
+  let flags = if dark.unwrap_or(false) { 1 } else { 0 }
   let hdl = if path != "" {
-    mbfb_open_write(path, ui::inst_size, w, h, scale, 0)
+    mbfb_open_write(path, ui::inst_size, w, h, scale, flags)
   } else {
     0L
   }
@@ -52,7 +57,15 @@ fn recorder_new(path : String, w : Double, h : Double, scale : Double) -> Record
     dirty_n: 0,
     dirty_rects: FixedArray::make(32, 0.0),
     frames_dumped: 0,
+    grps: damage::Groups::new(),
   }
+}
+
+/// Frame `inst` (`count` instances) written with its group headers drawn out.
+fn recorder_write(rec : Recorder, inst : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Bool {
+  let flat = rec.grps.draw_out(inst, count)
+  let whole = rec.dirty_whole || rec.dirty_n == 0
+  mbfb_write_frame(rec.handle, r, g, b, flat, count, whole, rec.dirty_n, rec.dirty_rects)
 }
 
 fn recorder_close(rec : Recorder) -> Unit {
@@ -104,6 +117,17 @@ fn patch_host_for_bench(
     ext.atlas_pages = native_ext.atlas_pages
   }
   if rec.handle != 0L {
+    // (after the native host's group calls are in place: those are what the tree calls)
+    let prev_group_set = cur.group_set
+    cur.group_set = fn(id : Int, inst : FixedArray[Float], moves : FixedArray[Double], n : Int) -> Unit {
+      prev_group_set(id, inst, moves, n)
+      rec.grps.set(id, inst, moves, n)
+    }
+    let prev_group_drop = cur.group_drop
+    cur.group_drop = fn(id : Int) -> Unit {
+      prev_group_drop(id)
+      rec.grps.drop(id)
+    }
     let prev_dirty = cur.rn_dirty
     cur.rn_dirty = fn(x : Double, y : Double, rw : Double, rh : Double) -> Unit {
       prev_dirty(x, y, rw, rh)
@@ -125,8 +149,7 @@ fn patch_host_for_bench(
     cur.present = fn(inst : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Unit {
       prev_present(inst, count, r, g, b)
       if rec.active && rec.handle != 0L {
-        let whole = rec.dirty_whole || rec.dirty_n == 0
-        ignore(mbfb_write_frame(rec.handle, r, g, b, inst, count, whole, rec.dirty_n, rec.dirty_rects))
+        ignore(recorder_write(rec, inst, count, r, g, b))
         rec.frames_dumped += 1
         rec.dirty_whole = false
         rec.dirty_n = 0
@@ -412,7 +435,16 @@ pub fn run_s1_mobile_home_scroll(opts : RunOptions) -> ScenarioResult {
 /// S2_mobile_chat_scroll: 351x805 @ 3.25x, platform=1, 120fps,
 /// 100-turn rich Markdown long chat, 10 consecutive flings entering unmeasured messages.
 pub fn run_s2_mobile_chat_scroll(opts : RunOptions) -> ScenarioResult {
-  let name = "S2_mobile_chat_scroll"
+  run_s2_chat_scroll(opts, false)
+}
+
+/// S2_mobile_chat_scroll_dark: S2 in the system dark (its recording's `flags` bit 0 set).
+pub fn run_s2_mobile_chat_scroll_dark(opts : RunOptions) -> ScenarioResult {
+  run_s2_chat_scroll(opts, true)
+}
+
+fn run_s2_chat_scroll(opts : RunOptions, dark : Bool) -> ScenarioResult {
+  let name = if dark { "S2_mobile_chat_scroll_dark" } else { "S2_mobile_chat_scroll" }
   let w = 351.0
   let h = 805.0
   let scale = 3.25
@@ -420,7 +452,7 @@ pub fn run_s2_mobile_chat_scroll(opts : RunOptions) -> ScenarioResult {
   let fps = 120.0
   let use_native = opts.mode == "native"
   let fbuf_path = fbuf_file_for(opts, name)
-  let rec = recorder_new(fbuf_path, w, h, scale)
+  let rec = recorder_new(fbuf_path, w, h, scale, dark=dark)
 
   sfapp::new_run()
   let base = sffixture::fixture("chat")
@@ -430,6 +462,9 @@ pub fn run_s2_mobile_chat_scroll(opts : RunOptions) -> ScenarioResult {
     topic_read: fn(tname, params) {
       if tname == "chat" {
         sfbase::Topic::{ value: Some(chat_payload), error: Option::None, version: 1 }
+      } else if dark && tname == "prefs" {
+        // (the made-up core's prefs say light: the dark run's say dark, as a person who chose it)
+        prefs_dark(base.topic(tname, params).get().snapshot())
       } else {
         base.topic(tname, params).get().snapshot()
       }
@@ -441,6 +476,7 @@ pub fn run_s2_mobile_chat_scroll(opts : RunOptions) -> ScenarioResult {
     tree=sfapp::app_tree(src),
     w=w,
     h=h,
+    dark=dark,
     scale=scale,
     platform=platform,
     corners_held=false,
@@ -484,6 +520,18 @@ pub fn run_s2_mobile_chat_scroll(opts : RunOptions) -> ScenarioResult {
   }
   recorder_close(rec)
   summarize_samples(name, opts.mode, w, h, scale, platform, fps, samples, fbuf_path, [])
+}
+
+/// `top` with its prefs' appearance dark.
+fn prefs_dark(top : sfbase::Topic) -> sfbase::Topic {
+  match top.value {
+    Some(codec::Json::Object(o)) => {
+      let p = o.copy()
+      p.set("appearance", codec::Json::String("dark"))
+      sfbase::Topic::{ ..top, value: Some(codec::Json::Object(p)) }
+    }
+    _ => top
+  }
 }
 
 fn step_measured_frame(
@@ -825,6 +873,7 @@ pub fn all_scenario_names() -> Array[String] {
   [
     "S1_mobile_home_scroll",
     "S2_mobile_chat_scroll",
+    "S2_mobile_chat_scroll_dark",
     "S3_mobile_ime_open",
     "S4_desktop_history_toggle",
     "S5_desktop_chat_history_stream",
@@ -835,6 +884,7 @@ pub fn run_named_scenario(name : String, opts : RunOptions) -> Option[ScenarioRe
   match name {
     "S1_mobile_home_scroll" => Some(run_s1_mobile_home_scroll(opts))
     "S2_mobile_chat_scroll" => Some(run_s2_mobile_chat_scroll(opts))
+    "S2_mobile_chat_scroll_dark" => Some(run_s2_mobile_chat_scroll_dark(opts))
     "S3_mobile_ime_open" => Some(run_s3_mobile_ime_open(opts))
     "S4_desktop_history_toggle" => Some(run_s4_desktop_history_toggle(opts))
     "S5_desktop_chat_history_stream" => Some(run_s5_desktop_chat_history_stream(opts))
