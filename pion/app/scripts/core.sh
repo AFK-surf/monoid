@@ -423,7 +423,7 @@ hermes_apple() {
   if [ ! -f $cache/destroot/include/hermes/hermes.h ]; then
     mkdir -p "$(dirname $cache)"
     local tmp=$(mktemp -d "$cache.XXXXXX")
-    curl -fsSL --retry 3 -o $tmp/hermes.tgz $HERMES_APPLE_URL || { rm -rf $tmp; echo "hermes-apple: download failed"; return 1; }
+    curl -fsSL --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors -o "$tmp/hermes.tgz" "$HERMES_APPLE_URL" || { rm -rf "$tmp"; echo "hermes-apple: download failed"; return 1; }
     local sum=$(shasum -a 256 $tmp/hermes.tgz | cut -d' ' -f1)
     [ "$sum" = $HERMES_APPLE_SHA256 ] || { rm -rf $tmp; echo "hermes-apple: sha256 $sum, not $HERMES_APPLE_SHA256"; return 1; }
     tar -xzf $tmp/hermes.tgz -C $tmp && rm $tmp/hermes.tgz

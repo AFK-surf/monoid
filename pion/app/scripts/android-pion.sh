@@ -125,15 +125,25 @@ if [ "$STAGE_ONLY" != 1 ]; then
 # and backings; pion_ptr_alloc/pion_ptr_free and libc's own buffers stay libc's, as C on either side frees them). No
 # override of malloc: the JVM, the shell and the host's C keep scudo, and mimalloc's symbols stay hidden.
 MI_VERSION=2.1.7
-MI=$OUT/mimalloc-$MI_VERSION
+MI=${STILLFAIL_BUILD_CACHE:-$HOME/Library/Caches/stillfail-build}/mimalloc-$MI_VERSION
 if [ ! -f "$MI/src/static.c" ]; then
-  rm -rf "$OUT/mimalloc-tmp" && mkdir -p "$OUT/mimalloc-tmp"
-  curl -fsSL --retry 3 -o "$OUT/mimalloc-tmp/mimalloc.tar.gz" \
+  mkdir -p "$(dirname "$MI")"
+  mi_tmp=$(mktemp -d "$MI.XXXXXX")
+  trap 'rm -rf "$mi_tmp"' EXIT
+  curl -fsSL --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors -o "$mi_tmp/mimalloc.tar.gz" \
     "https://github.com/microsoft/mimalloc/archive/refs/tags/v$MI_VERSION.tar.gz"
-  [ "$(shasum -a 256 "$OUT/mimalloc-tmp/mimalloc.tar.gz" | awk '{print $1}')" = 0eed39319f139afde8515010ff59baf24de9e47ea316a315398e8027d198202d ] \
+  [ "$(shasum -a 256 "$mi_tmp/mimalloc.tar.gz" | awk '{print $1}')" = 0eed39319f139afde8515010ff59baf24de9e47ea316a315398e8027d198202d ] \
     || { echo "android-pion.sh: mimalloc: not the release asked for" >&2; exit 1; }
-  tar xzf "$OUT/mimalloc-tmp/mimalloc.tar.gz" -C "$OUT/mimalloc-tmp"
-  rm -rf "$MI" && mv "$OUT/mimalloc-tmp/mimalloc-$MI_VERSION" "$MI" && rm -rf "$OUT/mimalloc-tmp"
+  tar xzf "$mi_tmp/mimalloc.tar.gz" -C "$mi_tmp"
+  # (another build may have put it there meanwhile: theirs kept)
+  if [ -d "$MI" ]; then
+    rm -rf "$mi_tmp"
+  else
+    mv "$mi_tmp/mimalloc-$MI_VERSION" "$MI" 2>/dev/null || true
+    rm -rf "$mi_tmp"
+  fi
+  [ -f "$MI/src/static.c" ] || { echo "android-pion.sh: mimalloc: cache publish failed at $MI" >&2; exit 1; }
+  trap - EXIT
 fi
 "$CC" -O3 -fPIC -DNDEBUG -DMI_SECURE=0 -fvisibility=hidden -I"$MI/include" -I"$MI/src" \
   -c "$A/android/mimalloc_android.c" -o "$OUT/mimalloc.o"
