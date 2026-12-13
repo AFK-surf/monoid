@@ -228,7 +228,7 @@ fn StationEvents::shared_identity_changed(self : StationEvents, b : sql::Burst, 
 }
 
 fn StationEvents::retold_shared_rows(self : StationEvents, rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  if self.shared_events.keys().length() == 0 { return rows }
+  if self.shared_events.length() == 0 { return rows }
   let out : Array[base_codec::Json] = []
   let seen : Map[String, Bool] = Map::new()
   for row in rows {

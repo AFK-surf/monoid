@@ -98,7 +98,7 @@ fn filter_rejected_tuples_from_doc(
   doc : base_codec::Json,
   exempt_sub : String = "",
 ) -> base_codec::Json {
-  if rejected.keys().length() == 0 {
+  if rejected.length() == 0 {
     return doc
   }
   match sync::parse_stored_accounts_strict(doc) {

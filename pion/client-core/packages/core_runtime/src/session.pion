@@ -349,7 +349,7 @@ fn close_sign_out_routes(sess : RuntimeSession, epoch : Int64) -> Unit {
 /// A slot let go of whose last withdrawal's routes closed no longer held among those leaving (`retire_slot`): nothing
 /// of it kept past its last answer.
 fn slot_left(sess : RuntimeSession) -> Unit {
-  if !sess.stopped || sess.sign_out_routes.keys().length() > 0 {
+  if !sess.stopped || sess.sign_out_routes.length() > 0 {
     return
   }
   let leaving = sess.slots.leaving
