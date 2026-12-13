@@ -416,7 +416,7 @@ pub fn chat_page(
     )
   }
   if table == "usage" {
-    let (at, id) = cursor_i64_str(after_cursor, -9007199254740991.to_int64())
+    let (at, id) = cursor_i64_str(after_cursor, -9007199254740991L)
     let have = match table_columns(db, "usage") { Ok(c) => c, Err(e) => return Err(e) }
     let want = usage_columns()
     let sb = StringBuilder::new()
