@@ -271,8 +271,9 @@ fn local_shared_thread(db : sql_db::Db, key : String, caller_ws : String, target
       Ok(Some(t.id))
     }
     _ => {
-      if station_store::chat_share_lapsed(db, key, Some([caller_ws]), now).unwrap_or(false) {
-        return Err(reject(station_store::LAPSED))
+      match station_store::chat_share_lapsed_idle_ms(db, key, Some([caller_ws]), now).unwrap_or(None) {
+        Some(idle) => return Err(reject(station_store::lapsed_message(idle)))
+        None => ()
       }
       Ok(None)
     }

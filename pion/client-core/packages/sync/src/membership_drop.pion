@@ -40,6 +40,7 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "shared_mark",
     "sync_tag",
     "letter",
+    "profile_pace",
   ]
 }
 
@@ -67,10 +68,13 @@ pub fn drop_workspace_sql_plan(
   let tables = drop_workspace_station_tables()
   let opt_station_tables : Array[String] = []
   let mut has_moved = false
+  let mut has_profile_pace = false
   for i in 0..<optional_tables.length() {
     let ot = optional_tables[i]
     if ot == "moved" {
       has_moved = true
+    } else if ot == "profile_pace" {
+      has_profile_pace = true
     } else if ot == "file_kept" || ot == "md_kept" || ot == "log_use" ||
     ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" ||
     ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" {
@@ -121,11 +125,20 @@ pub fn drop_workspace_sql_plan(
       [base_codec::json_str(prefix), base_codec::json_str(prefix)],
     ))
   }
+  if has_profile_pace {
+    plan.push((
+      "DELETE FROM profile_pace WHERE substr(address, 1, length(?)) = ?",
+      [base_codec::json_str(prefix), base_codec::json_str(prefix)],
+    ))
+  }
 
   for si in 0..<dedup_stations.length() {
     append_station_drop(plan, dedup_stations[si], tables, opt_station_tables)
     if has_moved {
       plan.push(("DELETE FROM moved WHERE station = ?", [base_codec::json_str(dedup_stations[si])]))
+    }
+    if has_profile_pace {
+      plan.push(("DELETE FROM profile_pace WHERE address = ?", [base_codec::json_str(dedup_stations[si])]))
     }
   }
   plan
@@ -136,7 +149,13 @@ fn append_station_drop(plan : Array[(String, Array[base_codec::Json])], station 
   let value = [base_codec::json_str(station)]
   plan.push(("DELETE FROM station WHERE address = ?", value))
   for table in tables { plan.push(("DELETE FROM " + table + " WHERE station = ?", value)) }
-  for table in optional_tables { plan.push(("DELETE FROM " + table + " WHERE station = ?", value)) }
+  for table in optional_tables {
+    if table == "profile_pace" {
+      plan.push(("DELETE FROM profile_pace WHERE address = ?", value))
+    } else {
+      plan.push(("DELETE FROM " + table + " WHERE station = ?", value))
+    }
+  }
 }
 
 fn forget_stations_in_burst(b : sql::Burst, stations : Array[String], optional_tables : Array[String]) -> sql::SqlResult[Unit] {

@@ -2034,3 +2034,66 @@ test("a pool.json's managers' hosts from before records outlive a config written
   assert.deepEqual((seventh as any).pool.records[CUST].member.hosts.map((h: any) => h.station), [A], "the one of a known workspace made a record");
   assert.deepEqual((seventh as any).pool.legacyHosts.map((h: any) => h.station), [E], "the one of no workspace known kept aside");
 });
+
+test("poolGone waits for profileGone retirement after writing config.json before confirming heard", async () => {
+  all.clear();
+  const pool = station(A, [SUB]);
+  const calls: { id: string; workspaces?: readonly string[]; stillInConfig: boolean }[] = [];
+  let releaseRetire!: () => void;
+  const retireGate = new Promise<void>((r) => { releaseRetire = r; });
+  let consumer!: Station;
+  consumer = station(C, [], undefined, {
+    profileGone: async (id, workspaces) => {
+      const stillInConfig = (consumer.config.raw()?.profiles ?? []).some((p: any) => p.id === id);
+      calls.push({ id, workspaces, stillInConfig });
+      await retireGate;
+    },
+  });
+  await consumer.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "consumer", trusted_hosts: [{ station: A, workspace: POOL, name: "Pool" }] }));
+  await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, share_id: "sh-retire000001", targets: [{ workspace: CUST, station: C }] }] }));
+  await settle(pool, consumer);
+  assert.equal((consumer.config.raw()?.profiles ?? []).length, 1, "borrowed copy placed");
+
+  // Send poolGone directly and verify it waits on profileGone before resolving { heard: true }.
+  let answered = false;
+  const goneP = consumer.sharing.handleOutside(A, { method: "share.changed", id: "sh-retire000001", gone: true, from: POOL, pool: true }, CUST).then((res) => {
+    answered = true;
+    return res;
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(calls.length, 1, "profileGone invoked");
+  assert.equal(calls[0]!.stillInConfig, false, "config.json already updated before retirement");
+  assert.equal(answered, false, "poolGone does not confirm heard before retirement completes");
+  releaseRetire();
+  const res = await goneP;
+  assert.deepEqual(res, { heard: true });
+});
+
+test("poolState reports sorted deduped pending_revocations even when role is none, omits when empty, and trims display fields first", async () => {
+  all.clear();
+  const pool = station(A, [SUB]);
+  const s0 = await pool.sharing.poolState();
+  assert.equal("pending_revocations" in s0, false, "omitted when empty");
+
+  // Populate owed directly while role is "none".
+  (pool.sharing as any).pool.role = "none";
+  (pool.sharing as any).pool.owed = {
+    "sh-bbbbbbbbbbbb": [`${OTHER}/${D}`, `${CUST}/${C}`, `${CUST}/${C}`],
+    "sh-aaaaaaaaaaaa": [`${OTHER}/${D}`, `${CUST}/${C}`],
+  };
+  const s1 = await pool.sharing.poolState();
+  assert.deepEqual(s1.pending_revocations, [
+    { share_id: "sh-aaaaaaaaaaaa", workspace: CUST, station: C },
+    { share_id: "sh-aaaaaaaaaaaa", workspace: OTHER, station: D },
+    { share_id: "sh-bbbbbbbbbbbb", workspace: CUST, station: C },
+    { share_id: "sh-bbbbbbbbbbbb", workspace: OTHER, station: D },
+  ]);
+
+  // Budget enforcement: trims display fields (check_text) before pending_revocations.
+  const acct = { label: "x", check_text: "y".repeat(500_000), active_targets: [] };
+  const out: any = { role: "pool", accounts: [acct], borrowed_leases: [], pending_revocations: [...s1.pending_revocations] };
+  poolStateWithin(out, new Map());
+  assert.ok(Buffer.byteLength(JSON.stringify(out)) <= POOL_STATE_BUDGET);
+  assert.equal(acct.check_text, null, "display field trimmed first");
+  assert.equal(out.pending_revocations.length, 4, "pending_revocations preserved over display fields");
+});

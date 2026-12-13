@@ -215,6 +215,8 @@ pub struct ClientCore {
   station_contacts : Map[String, StationContact]
   software_batches : Map[String, SoftwareBatch]
   profile_pace : Map[String, PaceHeld]
+  pace_slots : ReadSlots
+  pace_write_due : Array[(String, Int64)]
   profiles_overview : present::ProfilesOverviewMemo
   profile_rows_memo : Map[String, ProfileRowsKept]
   profiles_overview_rows_memo : Map[String, ProfileRowsKept]
@@ -678,6 +680,8 @@ pub fn ClientCore::new(
     station_contacts: Map::new(),
     software_batches: Map::new(),
     profile_pace: Map::new(),
+    pace_slots: ReadSlots::new(MAX_CONCURRENT_PACE),
+    pace_write_due: [],
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),

@@ -88,26 +88,49 @@ export function optionsShown(options: J, card?: J): J[] {
 /// The most answers, and the longest one, a card may have to be answered in 待处理's row (`quickOptions`).
 export const QUICK_MOST = 4;
 export const QUICK_LONGEST = 24;
+/// The longest an answer's `detail` is said in 待处理's row (`quickOptions`' `details`), in UTF-16 units: what it would do,
+/// read before it is pressed there; whole on the card, in its chat.
+export const QUICK_DETAIL = 60;
 /// How many of a workspace's 待处理 carry their answers, the first as it lists them: what a page of it shows, the rest
-/// answered as they come up or in their chat, so the marks the app holds whole keep to their bar.
-export const QUICK_ITEMS = 8;
+/// answered as they come up or in their chat, so the marks the app holds whole keep to their bar (each answer's
+/// detail beside it at most `QUICK_DETAIL`: 6 × 4 × 60 units at most).
+export const QUICK_ITEMS = 6;
+
+/// A detail as 待处理's row says it: at most `QUICK_DETAIL` UTF-16 units, cut short with "…" and never between the two
+/// halves of a character (pion `quick_detail`).
+export function quickDetail(detail: string): string {
+  if (detail.length <= QUICK_DETAIL) return detail;
+  let end = QUICK_DETAIL - 1;
+  const c = detail.charCodeAt(end - 1);
+  if (c >= 0xd800 && c <= 0xdbff) end--;
+  return detail.slice(0, end) + "…";
+}
+
+/// A card's answers in 待处理's row (`quickOptions`) and, where any says more of itself, each one's detail.
+export type Quick = { labels: string[]; details?: string[] };
 
 /// A card's answers as 待处理 offers them in its row (`MarkItem.options`), or null where it is answered in its chat: an
 /// agent's own options card (none of a station's approvals, nor an ask of a vault item, a password, a sign-in, a phone,
-/// a rig or a plugin) of 1 to `QUICK_MOST` labelled answers each at most `QUICK_LONGEST` long and none saying more of
-/// itself (a `detail`: what it would do is read on the card, in its chat), as its chat shows them (`optionsShown`: the
-/// recommended last).
-export function quickOptions(card: J): string[] | null {
+/// a rig or a plugin) of 1 to `QUICK_MOST` labelled answers each at most `QUICK_LONGEST` long, as its chat shows them
+/// (`optionsShown`: the recommended last). Where any says more of itself (a `detail`: what it would do), `details`
+/// says each one's (`quickDetail`, "" for one that says none), so it is read before it is pressed
+/// (`MarkItem.optionDetails`).
+export function quickOptions(card: J): Quick | null {
   if (kind(card) !== "options" || systemCardKind(card) !== null) return null;
   for (const ask of ["vault", "password", "signin", "adb", "rig", "plugin"]) if (isObject(get(card, ask))) return null;
   const shown = optionsShown(get(card, "options"));
   if (shown.length === 0 || shown.length > QUICK_MOST) return null;
   const labels: string[] = [];
+  const details: string[] = [];
+  let said = false;
   for (const o of shown) {
-    if (o.label.length > QUICK_LONGEST || o.detail !== undefined) return null;
+    if (o.label.length > QUICK_LONGEST) return null;
     labels.push(o.label);
+    const detail = typeof o.detail === "string" ? quickDetail(o.detail) : "";
+    if (detail !== "") said = true;
+    details.push(detail);
   }
-  return labels;
+  return said ? { labels, details } : { labels };
 }
 
 export function kind(card: J): string {

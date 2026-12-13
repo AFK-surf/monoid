@@ -105,7 +105,7 @@ fn sidebar_drawn_in(file_part : String) -> Array[view::Drawn] {
 test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges, tracks open<->floating clip without drawn_off drift, and clears rail badge rings" {
   let t = wide_tester([], mode="chat", window_corner=16.0, window_inset=true)
   let side_scrims = fn() {
-    collections::arr_filter(t.drawn_instances(), fn(a) { a[0] < 180.0 && a[2] > 100.0 && a[1] < 45.0 && a[3] < 200.0 && a[5] == 0.0 && a[55] > 0.0 && a[55] <= 14.0 })
+    collections::arr_filter(t.drawn_instances(), fn(a) { a[0] < 180.0 && a[2] > 100.0 && a[1] < 45.0 && a[3] < 200.0 && a[5] == 0.0 && a[55] != 0.0 && a[55].abs() <= 14.0 })
   }
   let drawer_glass = fn() {
     collections::arr_filter(sidebar_drawn_in("sfdesk/frame.pion"), fn(d) { d.glass is Some(_) && d.h > 400.0 })
@@ -123,6 +123,7 @@ test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges,
   if !(side_scrims().length() >= 1) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:109: docked open sidebar should keep its top scroll-edge scrim") }
   let title = collections::opt_unwrap(t.rect_of(sf::t("web-main.sidebar.newChat")))
   let band = side_scrims()[0]
+  if band[55] >= 0.0 { panic("docked sidebar scrim must use smoothstep") }
   let alpha = title_band_alpha(band, title.1 + title.3)
   if alpha < 0.9 { panic("sidebar title at y=\{title.1} h=\{title.3} has alpha \{alpha} on band y=\{band[1]} h=\{band[3]} foot=\{band[54]} fade=\{band[55]} opacity=\{band[11]}") }
   if !(drawer_glass().length() == 0) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:110: docked open sidebar must not emit liquid drawer glass") }
@@ -234,10 +235,12 @@ test "a sidebar with running jobs removes its foot ground throughout the glass d
   let t = wide_tester([], mode="home-foot", window_corner=16.0, window_inset=true)
   let has_ground = fn() {
     collections::arr_iter(t.drawn_instances()).any(fn(a) {
-      a[5] == 0.0 && a[11] > 0.0 && a[53] == 14.0 && a[0] < 250.0 && a[1] > 300.0 && a[2] > 100.0
+      a[5] == 0.0 && a[11] > 0.0 && a[53] != 0.0 && a[0] < 250.0 && a[1] > 300.0 && a[2] > 100.0
     })
   }
-  if !has_ground() { panic("docked status strip did not draw its fade") }
+  if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+    a[5] == 0.0 && a[11] > 0.0 && a[53] == -14.0 && a[0] < 250.0 && a[1] > 300.0 && a[2] > 100.0
+  }) { panic("docked status strip did not draw its smoothstep fade") }
   let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="对话")).rect
   t.tap(x + w / 2.0, y + h / 2.0)
   let start = t.time()

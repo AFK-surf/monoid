@@ -129,6 +129,16 @@ pub fn choice_mark_node(parent : view::View, m : ChoiceMark, size : Double, loc~
 }
 
 ///|
+/// Stable identity of an optional `ChoiceMark` for reactive menu rows.
+fn choice_mark_key(m : Option[ChoiceMark]) -> String {
+  match m {
+    Option::None => ""
+    Some(.OfStation(emoji, icon, here, _)) => "s:" + emoji + "\u{1}" + icon + "\u{1}" + (if here { "1" } else { "0" })
+    Some(.Drawn(name)) => "d:" + name
+  }
+}
+
+///|
 pub fn choice(key : String, label : String, note? : String, value? : String, icon? : String, mark? : ChoiceMark, disabled? : Bool) -> Choice {
   let note = match note { Some(v) => v, None => "" }
   let value = match value { Some(v) => v, None => "" }
@@ -316,7 +326,7 @@ fn presented_said_new() -> signals::Signal[Array[(Int, Bool, Bool)]] {
 ///|
 /// How `items` show, compared as they are given anew (presented_changed).
 fn items_shown(items : Array[Option[MenuItem]]) -> Array[Option[(String, String, Bool, Bool, Option[Bool], Bool)]] {
-  collections::arr_map(items, fn(x) { collections::opt_map(x, fn(m) { (m.label, m.icon, m.danger, m.disabled, m.chosen, m.heading) }) })
+  collections::arr_map(items, fn(x) { collections::opt_map(x, fn(m) { (m.label, m.icon + "\u{2}" + choice_mark_key(m.mark), m.danger, m.disabled, m.chosen, m.heading) }) })
 }
 
 ///|
@@ -401,6 +411,8 @@ pub fn presenters_reset() -> Unit {
   presented_items_said.clear()
   presented_said.v.set([])
   presented_count.v = 0
+  opaque_layer_stacks.set([])
+  opaque_layer_stacks.dispose()
   presented_last.v = 0
   presented_alone.v = false
   presented_how.clear()
@@ -414,6 +426,58 @@ pub fn presenters_reset() -> Unit {
   sheet_foot_covers.clear()
   sheet_foot_next.v = 0
   sheet_foot_ver.v.set(0)
+}
+
+///|
+/// Claims the next monotonic overlay stack order for this window, shared with `present()`'s serial sequence so
+/// fullscreen overlays, context menus, reader layout panels, and presenters interleave strictly by open order.
+pub fn claim_layer_stack() -> Int {
+  presented_count.v += 1
+  presented_count.v
+}
+
+///|
+/// Records an active opaque fullscreen layer at `stack` so presenters opened above it own their own scrim instead
+/// of yielding scrim ownership to a sheet or dialog hidden underneath.
+pub fn opaque_layer_enter(stack : Int) -> Unit {
+  if stack <= 0 {
+    return
+  }
+  let cur = opaque_layer_stacks.untracked()
+  if cur.contains(stack) {
+    return
+  }
+  let next : Array[Int] = []
+  for s in cur {
+    next.push(s)
+  }
+  next.push(stack)
+  opaque_layer_stacks.set(next)
+}
+
+///|
+/// Removes an opaque fullscreen layer at `stack` when it begins leaving or unmounts.
+pub fn opaque_layer_leave(stack : Int) -> Unit {
+  if stack <= 0 {
+    return
+  }
+  let cur = opaque_layer_stacks.untracked()
+  if !cur.contains(stack) {
+    return
+  }
+  opaque_layer_stacks.set(collections::arr_filter(cur, fn(s) { s != stack }))
+}
+
+///|
+fn opaque_layer_top() -> Int {
+  let stacks = opaque_layer_stacks.get()
+  let mut top = 0
+  for s in stacks {
+    if s > top {
+      top = s
+    }
+  }
+  top
 }
 
 ///|
@@ -1526,14 +1590,15 @@ fn scrim_owner(sheet : Bool) -> Int {
       _ => presented_how_of(p, sheet) != AsPopover
     }
   }
+  let opaque_top = opaque_layer_top()
   for p in presented_now.v {
-    if p.open && dims(p) {
+    if p.serial > opaque_top && p.open && dims(p) {
       return p.serial
     }
   }
   for p in presented_now.v {
     // (still drawn: told as it is let go)
-    if dims(p) && presented_drawn_said.v.has(p.serial) {
+    if p.serial > opaque_top && dims(p) && presented_drawn_said.v.has(p.serial) {
       return p.serial
     }
   }
@@ -1794,17 +1859,47 @@ fn presented_how_of(p : Presented, sheet : Bool) -> How {
 /// What a pick's list holds at most before it scrolls in a small panel (the web's chooser: 320).
 // moved to 00_init_order.pion: pick_list_most
 
-///|
-/// The choices whose words or note hold every word of `query` (case aside), in their order; all of them for none.
-fn pick_found(choices : Array[Choice], query : String) -> Array[Choice] {
-  let words = (collections::arr_map(collections::arr_filter(query.split(" "), fn(w) { !utf16::str_is_empty(w) }), fn(w) { w }))
+struct PickEntry {
+  choice : Choice
+  hay : String
+}
+
+fn pick_index(choices : Array[Choice]) -> Array[PickEntry] {
+  collections::arr_map(choices, fn(x) {
+    PickEntry::{ choice: x, hay: utf16::to_lower(x.label + "\n" + x.note + "\n" + x.value) }
+  })
+}
+
+fn pick_found_indexed(choices : Array[Choice], index : Array[PickEntry], query : String) -> Array[Choice] {
+  let words : Array[String] = []
+  for w in utf16::to_lower(query).split(" ") {
+    if !utf16::str_is_empty(w) {
+      words.push(w)
+    }
+  }
   if words.is_empty() {
     return choices
   }
-  collections::arr_filter(choices, fn(x) {
-    let hay = utf16::to_lower((x.label + "\n" + x.note + "\n" + x.value))
-    collections::arr_iter(words).all(fn(w) { hay.contains(utf16::to_lower(w)) })
-  })
+  let out : Array[Choice] = []
+  for entry in index {
+    let mut ok = true
+    for w in words {
+      if !entry.hay.contains(w) {
+        ok = false
+        break
+      }
+    }
+    if ok {
+      out.push(entry.choice)
+    }
+  }
+  out
+}
+
+///|
+/// The choices whose words or note hold every word of `query` (case aside), in their order; all of them for none.
+fn pick_found(choices : Array[Choice], query : String) -> Array[Choice] {
+  pick_found_indexed(choices, pick_index(choices), query)
 }
 
 // ---------------------------------------------------------------------------
