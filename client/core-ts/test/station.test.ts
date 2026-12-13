@@ -595,8 +595,8 @@ test("a_quoted_message_is_found_by_its_time_and_its_chat_s_window_goes_about_it_
   call(core, ui, 2, "chat.around", { station: "ws/st", thread: 7, ts: "280.0" });
   await host.settle();
   assert.deepEqual(answered(host.emitted.slice(), 2)?.ok, { seq: 280 });
-  // One not on the device: the rest read onto it, then the window about it.
-  for (let from = 201; from >= 1; from -= 50) answers[`GET /threads/7/entries?from=${from}&to=${from + 49}`] = { last: 300, entries: entries(from, from + 49) };
+  // A station before aroundTs gives the page asked for. The remaining pages follow as before.
+  for (let from = 201; from >= 1; from -= 50) answers[`GET /threads/7/entries?from=${from}&to=${from + 49}${from === 201 ? "&aroundTs=27.0" : ""}`] = { last: 300, entries: entries(from, from + 49) };
   call(core, ui, 3, "chat.around", { station: "ws/st", thread: 7, ts: "27.0" });
   await host.time.pass(500);
   assert.deepEqual(answered(host.emitted.slice(), 3)?.ok, { seq: 27 });

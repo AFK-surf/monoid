@@ -9,12 +9,9 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
                        tests + sf motion, wasm32)
   ui_suites            9 pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins' protocol and
                        registry, which settings links, are theirs)
-  host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + stillfail_host_dual link +
-                       Android arm64)
-  host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host + x64 TS UI link + the
+  host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
+  host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links + iOS's
                        dual-core switch's and host's C)
-  ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules, the plugins'
-                       protocol and registry as ui_suites)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station)
   fullstack            pion-app-sfapp-smoke's full-stack step (`pion/fullstack`: the app over the real core
@@ -49,7 +46,6 @@ ALL_KEYS = (
     "ui_suites",
     "host",
     "host_win",
-    "ui_win",
     "client_core_test",
     "client_core_contract",
     "fullstack",
@@ -110,7 +106,6 @@ CONTRACT_PREFIXES = (
     "client/core-ts/src/",
     "client/i18n/",
     "shared/",
-    "rules/js/",
 )
 
 CONTRACT_EXACT = frozenset({
@@ -143,11 +138,11 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # (what the app's UI links itself whatever the core: its words and their JSON, and their workspaces' manifests)
     (("pion/client-core/packages/i18n/", "pion/client-core/packages/words/", "pion/base/packages/base_codec/",
       "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock"),
-     ("ui_suites", "ui_win")),
+     ("ui_suites",)),
     # (the manifests of the plugins' workspaces, which their packages above take their dependencies from)
     (("pion/plugin_registry/pion.toml", "pion/plugin_registry/pion.lock", "pion/plugin_sdk/pion.toml",
       "pion/plugin_sdk/pion.lock"),
-     ("ui_check", "ui_suites", "host", "host_win", "ui_win", "client_core_test", "client_core_contract", "fullstack")),
+     ("ui_check", "ui_suites", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
     # (the full-stack journeys: run by the sharded runner, over the UI's workspace)
     (("pion/app/scripts/ci_run_sharded_tests.py", "pion/ui/pion.toml", "pion/ui/pion.lock"), ("fullstack",)),
     (("pion/station/pion.toml", "pion/station/pion.lock"), ("client_core_test", "client_core_contract", "fullstack")),
@@ -155,14 +150,14 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # (the Node of every job that builds the app or runs the cores' node tests, and scripts/native.ts, which
     # link-stillfail.sh fetches libghostty-vt with and the web build ghostty-vt.wasm)
     ((".node-version", ".github/actions/node/", "scripts/native.ts"),
-     ("ui_suites", "host", "host_win", "ui_win", "client_core_test", "client_core_contract")),
+     ("ui_suites", "host", "host_win", "client_core_test", "client_core_contract")),
     # (pion-ui-check's test of this planner reads native.ts's shell)
     (("scripts/native.ts",), ("ui_check",)),
-    ((".github/ensure-win-unzip.sh",), ("host_win", "ui_win")),
+    ((".github/ensure-win-unzip.sh",), ("host_win",)),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
-    # (the Windows host's git checkouts cache, pruned before it is saved)
-    (("pion/app/scripts/prune_pion_git_cache.py",), ("host_win",)),
+    # The Windows host and client-core tests prune their Git caches before each save.
+    (("pion/app/scripts/prune_pion_git_cache.py",), ("host_win", "client_core_test")),
     # (the contract's own action, what its pnpm-workspace.yaml links, and what the live contract reads beside the API)
     ((".github/actions/setup/", "client/core-ts/pnpm-workspace.yaml", "client/core-ts/no-cssom/",
       "client/core-ts/no-default-font/", "station/src/mesh/serve.ts",
@@ -202,7 +197,6 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False) ->
             out["ui_suites"] = True
             out["host"] = True
             out["host_win"] = True
-            out["ui_win"] = True
             out["client_core_test"] = True
         elif p.startswith("pion/app/android/"):
             out["host"] = True
@@ -230,7 +224,6 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False) ->
             out["ui_suites"] = True
             out["host"] = True
             out["host_win"] = True
-            out["ui_win"] = True
             if p.startswith(APP_RECORDINGS):
                 # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
                 out["client_core_contract"] = True
@@ -251,7 +244,6 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False) ->
             out["client_core_contract"] = True
             if p.startswith(APP_PLUGIN_PREFIXES):
                 out["ui_suites"] = True
-                out["ui_win"] = True
         elif p.startswith(SCHED_INPUTS) or p == "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json":
             # (the scheduler's own workspace, and what its sched_plugin links and loads beside pion/wasm_vm, above:
             # no UI, host or contract depends on them)
@@ -260,14 +252,12 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False) ->
             out["ui_check"] = True
             out["host"] = True
             out["host_win"] = True
-            out["ui_win"] = True
             out["client_core_contract"] = True
         elif p == "bin/stillfail.ps1" or p == ".github/test_win_warm.py":
             out["ui_check"] = True
         elif p == ".github/win-warm.py":
             out["ui_check"] = True
             out["host_win"] = True
-            out["ui_win"] = True
         elif p.startswith(".github/actions/apt/"):
             out["host"] = True
         elif p.startswith(".github/actions/node/"):
@@ -338,7 +328,6 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "host": {"pion-app-host-build": ()},
     "host_win": {"pion-app-host-windows": (), "pion-app-host-windows-arm64": ()},
-    "ui_win": {"pion-app-ui-windows-arm64": ()},
     "client_core_test": {"pion-client-core-test": ()},
     "client_core_contract": {"pion-client-core-contract": ()},
     "fullstack": {"pion-app-sfapp-smoke": SMOKE_FULLSTACK_STEPS},

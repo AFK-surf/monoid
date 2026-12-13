@@ -235,6 +235,19 @@ fn DriveTransfers::run_one_with_prot(self : DriveTransfers, prot : Array[String]
   }
 }
 
+// Account for each item once, before publishing the list to progress readers.
+fn DriveTransfer::walked(self : DriveTransfer, items : Array[TransferItem]) -> Unit {
+  let mut total = 0L
+  let mut files = 0
+  for i in items {
+    total = total + i.size
+    if !i.dir { files = files + 1 }
+  }
+  self.items = items
+  self.total = total
+  self.files = files
+}
+
 fn DriveTransfers::run_steps_with_prot(self : DriveTransfers, prot : Array[String], trash_dir : TrashHome, at : TransferPlace, t : DriveTransfer, viewer : DriveViewer, list : DriveLister, source : TransferSource, stopped : () -> Bool) -> Result[Unit, TransferFail] {
   if t.from_station.is_none() { said(separate_with_prot(at.data, prot, t, viewer))? }
   if stopped() { return Ok(()) }
@@ -247,10 +260,7 @@ fn DriveTransfers::run_steps_with_prot(self : DriveTransfers, prot : Array[Strin
     if stopped() { return Ok(()) }
     said(place_with_prot(at.data, prot, trash_dir, t, viewer, list, items, stopped, (at.now)()))?
     if stopped() { return Ok(()) }
-    t.items = items
-    let mut total = 0L
-    for i in items { total = total + i.size }
-    t.total = total
+    t.walked(items)
     t.state = "copying"
     let _ = self.keep(t, false)
   }

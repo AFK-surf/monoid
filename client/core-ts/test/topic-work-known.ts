@@ -36,10 +36,7 @@ export const KNOWN_RUN: Record<string, number> = {
   "card held | stations | 052c602da72bae3b | calls": 3,
   "card held | stations | 0a4a29f1cd2a419b | calls": 6,
   "card held | stations | 270f5ee6e798f990 | new": 13,
-  "card held | stations | 33d67b9b6a141e2b | new": 1655,
   "card held | stations | 92389d1ea869911c | calls": 3,
-  "card held | stations | bda3ca6623ec9530 | steps": 2752,
-  "card held | stations | bda3ca6623ec9530 | stepsMax": 2752,
   "chat compact six pages | stations | 5306d5b9a61ceec4 | calls": 14,
   "chat compact | stations | 5306d5b9a61ceec4 | calls": 14,
   "chat six pages | stations | 5306d5b9a61ceec4 | calls": 14,
@@ -50,12 +47,10 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatThings q | stations | 5306d5b9a61ceec4 | calls": 14,
   "chatThings | stations | 5306d5b9a61ceec4 | calls": 14,
   "chats grouped again | stations | 7a38cfa86c5761eb | calls": 15,
-  "chats grouped | stations | 3d8d745863db09bf | calls": 15,
+  "chats grouped | stations | 76e1f09bac7a53fb | calls": 15,
   "chats grouped | stations | 7a38cfa86c5761eb | calls": 15,
-  "chats grouped | stations | cbf769503e95152e | calls": 15,
   "chats mine | stations | * | perOutCalls": 49,
-  "chats | stations | 3d8d745863db09bf | calls": 15,
-  "chats | stations | cbf769503e95152e | calls": 15,
+  "chats | stations | 76e1f09bac7a53fb | calls": 15,
   "connect | chats | 0afb6b147c2173b9 | steps": 1823,
   "connect | chats | 0afb6b147c2173b9 | stepsMax": 1823,
   "connect | chats | b8cd094e383efc49 | steps": 1804,
@@ -123,8 +118,6 @@ export const KNOWN_RUN: Record<string, number> = {
   "projects | stations | cbf769503e95152e | calls": 15,
   "quota held | stations | 0a4a29f1cd2a419b | calls": 9,
   "renamed held | stations | 0a4a29f1cd2a419b | calls": 6,
-  "renamed held | stations | bda3ca6623ec9530 | steps": 2721,
-  "renamed held | stations | bda3ca6623ec9530 | stepsMax": 2721,
   "said held | messages | 02cbda330df041fe | steps": 37601,
   "said held | messages | 02cbda330df041fe | stepsMax": 37601,
   "said held | stations | 0a4a29f1cd2a419b | calls": 12,
@@ -160,12 +153,10 @@ export const KNOWN_RUN: Record<string, number> = {
   "switch 大屏 to a chat/waited | stations | * | perOutSteps": 45502,
   "switch 大屏 to 新对话/idle | chats | 270f5ee6e798f990 | calls": 13,
   "switch 大屏 to 新对话/idle | stations | * | perOutCalls": 224,
-  "switch 大屏 to 新对话/idle | stations | * | perOutSteps": 45308,
   "switch 大屏 to 新对话/waited | chats | 270f5ee6e798f990 | calls": 13,
   "switch 大屏 to 新对话/waited | stations | * | perOutCalls": 208,
   "switch 小屏/idle | chats | 270f5ee6e798f990 | calls": 13,
   "switch 小屏/idle | stations | * | perOutCalls": 232,
-  "switch 小屏/idle | stations | * | perOutSteps": 45452,
   "switch 小屏/waited | chats | 270f5ee6e798f990 | calls": 13,
   "switch 小屏/waited | stations | * | perOutCalls": 170,
   "tags again | chats | c43da52527c35775 | stepsMax": 195,
@@ -236,7 +227,6 @@ export const KNOWN_TEN: Record<string, number> = {
   "card held | chats | b08382725f9a0cbd | steps": 4183,
   "card held | chats | b08382725f9a0cbd | stepsMax": 4183,
   "card held | stations | 0a4a29f1cd2a419b | calls": 6,
-  "card held | stations | bdbc83913b3f6e8d | stepsMax": 169,
   "chat compact six pages | stations | 5306d5b9a61ceec4 | calls": 49,
   "chat compact | stations | 5306d5b9a61ceec4 | calls": 49,
   "chat six pages | stations | 5306d5b9a61ceec4 | calls": 49,
@@ -415,13 +405,6 @@ export const KNOWN_TEN: Record<string, number> = {
   "renamed alone | chats | 208b8ef6726d7642 | new": 12,
   "renamed alone | chats | 3d8d745863db09bf | new": 13,
   "renamed held | stations | 0a4a29f1cd2a419b | calls": 6,
-  "renamed held | stations | 2012af066aeb00bd | steps": 231,
-  "renamed held | stations | 2012af066aeb00bd | stepsMax": 231,
-  "renamed held | stations | ba902e4033e13c6b | steps": 215,
-  "renamed held | stations | ba902e4033e13c6b | stepsMax": 215,
-  "renamed held | stations | bdbc83913b3f6e8d | stepsMax": 169,
-  "renamed held | stations | d176f615f68239c2 | steps": 1915,
-  "renamed held | stations | d176f615f68239c2 | stepsMax": 1915,
   "said held | messages | 02cbda330df041fe | steps": 124901,
   "said held | messages | 02cbda330df041fe | stepsMax": 124901,
   "said held | stations | 0a4a29f1cd2a419b | calls": 12,
@@ -462,13 +445,11 @@ export const KNOWN_TEN: Record<string, number> = {
   "switch 大屏 to 新对话/idle | stations | * | perOutSteps": 144960,
   "switch 大屏 to 新对话/waited | chats | 270f5ee6e798f990 | calls": 15,
   "switch 大屏 to 新对话/waited | stations | * | perOutCalls": 642,
-  "switch 大屏 to 新对话/waited | stations | * | perOutSteps": 144295,
   "switch 小屏/idle | chats | 270f5ee6e798f990 | calls": 15,
   "switch 小屏/idle | stations | * | perOutCalls": 736,
   "switch 小屏/idle | stations | * | perOutSteps": 145664,
   "switch 小屏/waited | chats | 270f5ee6e798f990 | calls": 15,
   "switch 小屏/waited | stations | * | perOutCalls": 534,
-  "switch 小屏/waited | stations | * | perOutSteps": 142884,
   "tags again | chats | c43da52527c35775 | steps": 344,
   "tags again | chats | c43da52527c35775 | stepsMax": 411,
   "tags again | stations | c43da52527c35775 | calls": 50,
@@ -520,8 +501,6 @@ export const WHY: Record<string, string> = {
     "Run once a station: the archive's tags' counts (chat_tag_archive), read again for each of the workspace's stations, so its runs grow with them. Ten times (archive, its places, archived held; chats): a run's steps (65 → 206, 89 → 227) are the count over every archived chat of the station, under STEP_FREE at three times. Mender: the database performance line.",
   "1fd5408d7b1781d3":
     "Run once a station: a station's software part (station_part.software), read again for each of the workspace's stations, so its runs grow with them." + " " + CACHE_TEN,
-  "2012af066aeb00bd":
-    "A rename refreshes search results outside the current chat. The gram lookup checks the station list, which grows from 5 to 50 entries. SQLite adds three VM steps per extra station (96 to 231). Mender: the database performance line.",
   "208b8ef6726d7642":
     "A workspace preference by its key (workspace_pref). A core started anew reads it once, in the first cause that needs it, and that cause moves with the size: `message alone` at one time the chats or stations, `renamed alone` (station-os.ts `keptOs` from `Views.stations`) at ten." + " " + CACHE_TEN,
   "21219dfaf387c139":
@@ -532,8 +511,6 @@ export const WHY: Record<string, string> = {
     "Run once a station: a station's profiles part (station_part_profiles), read again for each of the workspace's stations, so its runs grow with them." + " " + CACHE_TEN,
   "2ee63f4775ee5054":
     "The workspace's cloud document by its id (workspace). A core started anew reads it once, in the first cause that needs it, and that cause moves with the size: `message alone` at one time the chats or stations, `card alone` (the rig's `Notices` `members`, `Data.shared`) at ten." + " " + CACHE_TEN,
-  "33d67b9b6a141e2b":
-    "A card held with more stations reads the chats of mine (chat_mine) it did not read with fewer: a read the stations' count turns on. Mender: the database performance line, ordering it by what core.held shows in use.",
   "37ed834d3974d7ca":
     "A session's summary by its key (session)." + " " + CACHE_TEN,
   "3d8d745863db09bf":
@@ -550,6 +527,8 @@ export const WHY: Record<string, string> = {
     "An archive change held reads a station's archived chats whole (id, ord, json, unread): linear in the archived chats. Mender: the database performance line, ordering it by what core.held shows in use.",
   "63a6c264b20d9292":
     "The archive's count of archived chats of a station, filtered per row (instr over the thread list). Counted as read: a count or group over every chat of the station, by a covering index, so linear in that station's chats; to become a count kept as rows are written. Mender: the database performance line, ordering it by what core.held shows in use.",
+  "76e1f09bac7a53fb":
+    "Cold chats need both the list marker and the station part. One joined point read per station replaces two reads (cbf769503e95152e and 3d8d745863db09bf), cutting 30 calls to 15 and 26 steps per station to 20." + " " + CACHE_TEN,
   "797f48c45b9ca0de":
     "Threads' ids by the ids a list gives, in order (thread by json_each)." + " " + CACHE_TEN,
   "7a38cfa86c5761eb":
@@ -576,10 +555,6 @@ export const WHY: Record<string, string> = {
     "Run once a station: a station's origin part (station_part.origin), read again for each of the workspace's stations, so its runs grow with them." + " " + CACHE_TEN,
   "b8cd094e383efc49":
     "connect's cold read takes a station's whole thread list (id, sort_at) and uses part of it: linear in the chats. Mender: the database performance line, ordering it by what core.held shows in use.",
-  "ba902e4033e13c6b":
-    "A rename refreshes the title matches in the gram index. The station filter adds three VM steps per extra station (80 to 215 for 5 to 50 stations). Mender: the database performance line.",
-  "bda3ca6623ec9530":
-    "The search reads recent matches outside the current chat. It filters non-title matches before LIMIT when the gram index gives no selective starting point. Mender: the database performance line.",
   "bdbc83913b3f6e8d":
     "Whether any of the stations asked has a row of chat_find (chat-find.ts `chatFindHasAny`): SQLite makes the IN list of every station named before its LIMIT, so a run's steps grow with the workspace's stations (34 → 169 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "c14fb781a9157e72":
@@ -592,8 +567,6 @@ export const WHY: Record<string, string> = {
     "Run once a station: whether a station's list is kept (list), read again for each of the workspace's stations, so its runs grow with them." + " " + CACHE_TEN,
   "cf97499dd924727e":
     "connect's cold read takes a station's whole thread list (listed) and uses part of it: linear in the chats while what it sends stays. Mender: the database performance line, ordering it by what core.held shows in use.",
-  "d176f615f68239c2":
-    "The chat_find_recent fallback for non-title matches checks +f.station IN (?+). Its station list grows from 5 to 50, as in 2012af066aeb00bd, ba902e4033e13c6b, and bdbc83913b3f6e8d. With SQLite 3.54.1 (#11885), VM steps grow from 1680 to 1915, two above the limit of 1913 (Math.ceil(1680 * 1.1) + 64). Mender: the database performance line.",
   "d4fd80dfd7816815":
     "A station's connects part (station_part.connects)." + " " + CACHE_TEN,
   "dd17ec1ecdc359ec":

@@ -1171,6 +1171,26 @@ test("a_connect_says_where_it_is_reached_how_it_runs_and_what_switching_it_does"
   assert.equal(p.modeChanges({ ...base, kind: "slack", feishu: undefined }, 0).length, 3);
 });
 
+test("a_telegram_connects_mode_changes_are_said_in_its_own_words", () => {
+  const base: J = { id: "t1", name: "助手", kind: "telegram", mode: "multi-session", requireMention: true, telegram: { botId: "1", username: "my_bot" }, bind: { runtime: "claude" } };
+  const slack: J = { ...base, kind: "slack", telegram: undefined };
+  const effects = (c: J, mode: string, mention: boolean) => p.modeChanges(c, 0).find((x: J) => x.mode === mode && x.requireMention === mention).effects;
+  // one each to one shared: where its chats are private chats, groups and topics, not Slack's threads and channels
+  assert.deepEqual(effects(base, "single-session", true).slice(0, 1), ["此后所有 Telegram 消息都将进入同一个会话；现有各私聊、群和话题的会话不再接收新消息，包括其中的回复。记录会保留。"]);
+  // every message answered: Group Privacy, not Slack's channels and DMs
+  assert.equal(effects(base, "single-session", false)[2], "无需 @：机器人在 Telegram 里收到的每条消息都会发送给 agent（群里须在 @BotFather 中关闭 Group Privacy），用量会明显增加。");
+  // back to one each, and what it takes to go on in a chat
+  const single = { ...base, mode: "single-session", session: "s1" };
+  assert.deepEqual(effects(single, "multi-session", true).slice(0, 2), [
+    "当前绑定的会话将不再接收新消息。此后每个私聊、群或话题在给机器人发消息（群里 @ 它）时各开启一个新会话。",
+    "在单会话中进行过的对话，如需继续须重新给机器人发消息（群里需 @ 它），这将开启一个新会话，不含之前的上下文。",
+  ]);
+  // only an @ needed again (a one-session connect taking mentions on)
+  assert.equal(effects({ ...single, requireMention: false }, "single-session", true)[0], "此后群或话题里只有在机器人被 @ 或被回复后才会进入会话；已进入会话的对话仍会送达。私聊的每条消息都会进入会话。");
+  // Slack's stay Slack's
+  assert.ok(effects(slack, "single-session", true)[0].includes("thread"));
+});
+
 test("a_slack_apps_permissions_are_said_in_sections_those_only_admins_allow_marked", () => {
   const sections = p.slackSections();
   assert.deepEqual(sections.map((s: J) => s.title)[0], "消息");

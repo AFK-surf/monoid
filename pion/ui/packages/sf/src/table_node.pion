@@ -298,21 +298,32 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
       let rows = [t.head]
       rows.extend(t.rows)
 
+      // Read these once per conversion, only if a cell needs words.
+      let mut looks : Option[(view::WordsLook, view::WordsLook, view::RunsLook)] = Option::None
       collections::arr_mapi(rows, fn(r, row) {
         collections::arr_map(row, fn(cell) -> view::TrackCell {
           match collections::opt_bind(cell_images, fn(f) { f(cell) }) {
             // (a cell of images as wide as their row: Md::table's)
-            // (a cell of images as wide as their row: Md::table's)
             Some(images) => view::TrackCell::Wide(cell_images_node_width(images))
-            None => {
-              let ty = match typography {
-                Some(f) => f()
-                Option::None => md_typography_default
+            None =>
+            match looks {
+              Some((head, body, runs_look)) => .Said(cell_runs(cell, r == 0), if r == 0 { head } else { body }, runs_look)
+              Option::None => {
+                let ty = match typography {
+                  Some(f) => f()
+                  Option::None => md_typography_default
+                }
+                let runs = cell_runs(cell, r == 0)
+                let share = match line_share {
+                  Some(f) => f()
+                  Option::None => 0.0
+                }
+                let head = table_words_look_line(true, ty.prose_scale, share, line_scale=ty.line_scale)
+                let body = table_words_look_line(false, ty.prose_scale, share, line_scale=ty.line_scale)
+                let runs_look = table_runs_look(code_scale=ty.code_scale, cjk=ty.text_cjk, code_cjk=ty.code_cjk)
+                looks = Some((head, body, runs_look))
+                view::TrackCell::Said(runs, if r == 0 { head } else { body }, runs_look)
               }
-              .Said(cell_runs(cell, r == 0), table_words_look_line(r == 0, ty.prose_scale, match line_share {
-                Some(f) => f()
-                Option::None => 0.0
-              }, line_scale=ty.line_scale), table_runs_look(code_scale=ty.code_scale, cjk=ty.text_cjk, code_cjk=ty.code_cjk))
             }
           }
         })

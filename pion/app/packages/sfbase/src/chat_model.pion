@@ -512,6 +512,7 @@ pub struct Message {
   pub ending : String
   pub elsewhere : Array[Elsewhere]
   pub placed : Array[String]
+  preview_versions : Array[String]
   pub said : Bool
   pub outgoing : String
   pub reportable : Bool
@@ -528,6 +529,7 @@ pub struct Message {
   pub notice_detail : String
   pub notice_count : Int
   pub notice_last_seq : Double
+  pub notice_opened_chat : Bool
   pub notice_short : String
   pub notice_lines : Array[String]
   pub notice_sides : Option[RunSides]
@@ -788,6 +790,7 @@ pub fn message_of(m : codec::Json) -> Message {
     asked: settings::flag(s, "asked"),
     ending: settings::text(s, "ending"),
     elsewhere: collections::arr_map(settings::items(s, "elsewhere"), elsewhere_of),
+    preview_versions: collections::arr_map(settings::items(s, "attachments"), fn(a) { settings::text(Some(a), "pv") }),
     placed: collections::arr_map(settings::items(s, "placed"), fn(n) {
       match n {
         codec::Json::String(x) => x
@@ -822,6 +825,7 @@ pub fn message_of(m : codec::Json) -> Message {
       Some(n) => n
       Option::None => settings::number(s, "seq")
     },
+    notice_opened_chat: settings::flag(settings::field(s, "notice"), "openedChat"),
     notice_short: settings::text(settings::field(s, "notice"), "short"),
     notice_lines: collections::arr_filter_map(settings::items(settings::field(s, "notice"), "lines"), fn(l) {
       match l {

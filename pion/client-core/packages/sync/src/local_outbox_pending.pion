@@ -364,6 +364,11 @@ fn LocalOutbox::stage_entry_reconcile_in_burst(
   sql::SqlResult::Ok(())
 }
 
+/// Whether the current transaction staged any pending-chat or entry reconciliation updates.
+pub fn LocalOutbox::has_staged_pending(self : LocalOutbox) -> Bool {
+  !self.staged.pending.is_empty() || !self.staged.entries.is_empty()
+}
+
 /// Apply staged `reconcile_pending_chat_in_burst` and `reconcile_entry_in_burst` memory updates ONLY after `Burst.in_tx` commits.
 pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect::Runtime] = None) -> Unit {
   let stage = self.staged

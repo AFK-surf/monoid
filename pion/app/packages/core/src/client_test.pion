@@ -564,7 +564,7 @@ test "a call still answering keeps its name as the record forgets the others: it
 }
 
 ///|
-test "a value or a delta for an id nothing holds is told from its head, unread, and counted by what the id was" {
+test "a value or a delta for an id nothing holds is told from its head, unread" {
   let (c, sent) = recorder()
   let stations = c.subscribe("stations")
   let view = c.stream("screen.view", on_value=fn(_, _) { })
@@ -581,7 +581,7 @@ test "a value or a delta for an id nothing holds is told from its head, unread, 
   if !(c.unheld("{\"id\":\{stations.id},\"value\":{never read")) { panic("assertion failed at client_test.mbt:643: expected true") }
   if !(c.unheld("{\"id\":\{stations.id},\"delta\":[never read")) { panic("assertion failed at client_test.mbt:644: expected true") }
   if !(c.unheld("{\"id\":\{view},\"value\":{never read")) { panic("assertion failed at client_test.mbt:645: expected true") }
-  // an id never let go of here: `?`
+  // an id never held here
   if !(c.unheld("{\"id\":77,\"value\":1}")) { panic("assertion failed at client_test.mbt:647: expected true") }
   // not written as a value or a delta at its head: read whole, as ever (an answer, a fatal, what is no message)
   if c.unheld("{\"id\":77,\"ok\":1}") { panic("assertion failed at client_test.mbt:649: expected false") }
@@ -593,9 +593,6 @@ test "a value or a delta for an id nothing holds is told from its head, unread, 
   if c.unheld("{\"id\":12345678901,\"value\":1}") { panic("assertion failed at client_test.mbt:655: expected false") }
   if c.unheld("not json") { panic("assertion failed at client_test.mbt:656: expected false") }
   if c.unheld("") { panic("assertion failed at client_test.mbt:657: expected false") }
-  if !(c.unheld_said() == [("topic stations", 2, 54), ("?", 1, 19), ("call screen.view", 1, 27)]) { panic("assert_eq failed at client_test.mbt:658") }
-  // (begun again)
-  if !(c.unheld_said() == []) { panic("assert_eq failed at client_test.mbt:660") }
 }
 
 ///|
@@ -609,17 +606,14 @@ test "a list's page asked from the one shown: that one is held till the page com
   if c.unheld("{\"id\":1,\"delta\":[]}") { panic("assertion failed at client_test.mbt:671: expected false") }
   if !(c.receive("{\"id\":2,\"delta\":[],\"from\":1}")) { panic("assertion failed at client_test.mbt:672: expected true") }
   if !(c.unheld("{\"id\":1,\"delta\":[]}")) { panic("assertion failed at client_test.mbt:673: expected true") }
-  if !(c.unheld_said() == [("topic chatRows", 1, 19)]) { panic("assert_eq failed at client_test.mbt:674") }
 }
 
 ///|
 test "what the core says to an id nothing holds is taken as it comes, and as a frame is built, unread" {
-  unheld_said() |> ignore
   // (as it comes: taken, nothing left for the frame to build for; not JSON past its head: never parsed)
   if !(receive_said("{\"id\":424242,\"value\":{never read", Option::None)) { panic("assertion failed at client_test.mbt:681: expected true") }
   // (after one left for the frame, handed straight to `receive`)
   receive("{\"id\":424242,\"delta\":[never read", Option::None)
-  if !(unheld_said() == [("?", 2, 64)]) { panic("assert_eq failed at client_test.mbt:684") }
 }
 
 ///|
@@ -1134,7 +1128,6 @@ test "what the core says to one let go of is taken as it comes, and as a frame i
   receive("{\"id\":\{more.id},\"delta\":[],\"from\":\{first.id}}", Option::None)
   if !(collections::opt_unwrap(more.value).stringify() == "{\"items\":[{\"id\":\"a\"},{\"id\":\"b\"}]}") { panic("assert_eq failed at client_test.mbt:1137") }
   unsubscribe(more)
-  unheld_said() |> ignore
 }
 
 ///|

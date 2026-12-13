@@ -814,6 +814,13 @@ pub fn fix_clock_set(clock : signals::Ref[Double], ms : Double) -> Unit {
 // moved to 00_init_order.pion: fix_station_for
 
 ///|
+/// What the made-up core says of deleting the archived 整理上个月的发票 with the chats its agents opened (sffilm's
+/// MBUI_FIX_CASCADE: settings' fixture_cascade_call); "" none, as ever.
+pub fn fix_cascade_said(mode : String) -> Unit {
+  settings::fixture_cascade.v = mode
+}
+
+///|
 /// The pace a fixture's program was given (MBUI_FIX_PACE's "DELIVER,ANSWER,END[,FILE]" ms: fix_pace, fix_station_for; MBUI_FIX_CORE's ms:
 /// fix_core_for), set once its fixture is made; what is not said, or not numbers, left as the fixture has it. Read by
 /// the fixture's programs alone (sffix, sfbench, a film's scene), never by the app; a run given one says so in what

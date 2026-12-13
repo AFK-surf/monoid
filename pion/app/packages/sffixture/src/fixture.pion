@@ -32,6 +32,8 @@ pub struct Fixture {
   pub mut haptics : String
   pub mut swipe_archive : String
   pub mut ground_tint : String
+  pub mut notice_window : String
+  pub mut notice_window_on_top : String
   pub mut app_update : String
   pub mut send_key : String
   // (each account's built-in browser's store's name, the prefs' webPartitions: kept as the core's prefs.ts keeps a map)
@@ -1045,9 +1047,10 @@ fn fixture_chat_row(f : Fixture, params : collections::OrderedMap[String, codec:
   let rows = collections::arr_flatten(collections::arr_map(fixture_days_head(f), fn(d) { settings::items(Some(d), "items") }))
   let hide = f.mode == "home-hide"
   for hidden in [false, true] {
-    for r in rows {
+    for idx, r in rows {
       if (!hide || settings::flag(Some(r), "hidden") == hidden) && asked(r) {
-        return Some(r)
+        // A menu reads chatRow. Give it the same project and tags as the list.
+        return Some(if fx_projects_on.v { fx_decorate_chat_item(r, idx) } else { r })
       }
     }
     if !hide {
@@ -1761,6 +1764,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       })])
       // the board's (board_fixture.mbt)
       board_prefs_into(o)
+      if f.notice_window != "" { o.set("noticeWindow", codec::Json::String(f.notice_window)) }
+      if f.notice_window_on_top != "" { o.set("noticeWindowOnTop", codec::Json::String(f.notice_window_on_top)) }
       let chosen_lang = f_language(f)
       if chosen_lang != "" {
         o.set("language", codec::Json::String(chosen_lang))
@@ -2545,6 +2550,8 @@ fn made_fixture(mode : String) -> Fixture {
     haptics: "",
     swipe_archive: "",
     ground_tint: "",
+    notice_window: "",
+    notice_window_on_top: "",
     app_update: "",
     send_key: "",
     web_partitions: collections::ordered_map_new(),
@@ -2637,6 +2644,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
     // the workspace changing on its own: a person and a station come at 2 s, one of each goes at 3.6 s
     fix_later(2000.0, fn() { settings::fixture_motion(1) })
     fix_later(3600.0, fn() { settings::fixture_motion(2) })
+  }
+  if f.mode == "settings-new-connect-telegram-pair-paired" {
+    // the code used soon after the step is drawn: the station lets it go and says who paired
+    fix_later(500.0, fn() { settings::fixture_telegram_paired() })
   }
   // A move from the row can land before a single progress update reaches the phone.
   if f.mode == "home-move-held" {
@@ -2851,6 +2862,15 @@ pub fn fixture(mode : String) -> sfbase::Source {
       // an account moved to Maple, its answer held where a test says so (the settings' fixture_profile_move.pion)
       if name == "profile.move" {
         settings::profile_move_fixture_call(params, done)
+        return
+      }
+      // an archived chat deleted with the chats its agents opened, as the settings' fixture_cascade says (its preview
+      // held unanswered while it says `loading`)
+      if settings::fixture_cascade.v != "" && (name == "session.deletePreview" || (name == "session.delete" && settings::flag(Some(params), "cascade"))) {
+        match settings::fixture_cascade_call(name, params) {
+          Some(r) => done(r)
+          Option::None => ()
+        }
         return
       }
       match settings::fixture_call(name, params) {
@@ -3135,6 +3155,16 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "groundTint") {
             Some(codec::Json::String(g)) => f.ground_tint = g
             Some(codec::Json::Null) => f.ground_tint = ""
+            _ => ()
+          }
+          match settings::field(Some(params), "noticeWindow") {
+            Some(codec::Json::String(value)) => f.notice_window = value
+            Some(codec::Json::Null) => f.notice_window = ""
+            _ => ()
+          }
+          match settings::field(Some(params), "noticeWindowOnTop") {
+            Some(codec::Json::String(value)) => f.notice_window_on_top = value
+            Some(codec::Json::Null) => f.notice_window_on_top = ""
             _ => ()
           }
           match settings::field(Some(params), "appUpdate") {

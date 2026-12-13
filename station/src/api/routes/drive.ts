@@ -193,23 +193,16 @@ export function routes({ drive: whole, config, home = homedir(), changed, stage 
       }),
     },
     {
-      // Asked as events: a `changed` event each time something in the folder changes, for the client to read it again,
-      // while the stream is open (../../drive/watch.ts). A client from before asks it again and again: answered once
-      // something changes (`{changed: true}`), else after a while (`false`); `id`, its own asking, kept between them.
       method: "GET",
       pattern: /^\/drive\/watch$/,
       handle: async (r: Request): Promise<Answer> => {
-        if ((r.headers["accept"] ?? "").includes("text/event-stream")) {
-          try {
-            return followed(watches, await driveOf(whole, r).folderToWatch(at(r).root, at(r).path, anywhere(r)));
-          } catch (e) {
-            return refused(e, r.lang);
-          }
-        }
-        return answer(async (r) => {
+        try {
           const dir = await driveOf(whole, r).folderToWatch(at(r).root, at(r).path, anywhere(r));
-          return { changed: await watches.changed(dir, param(r, "id") ?? "") };
-        })(r);
+          if (!r.headers.accept?.includes("text/event-stream")) throw new DriveError("invalid_request", "use Accept: text/event-stream");
+          return followed(watches, dir);
+        } catch (e) {
+          return refused(e, r.lang);
+        }
       },
     },
     ...(stage

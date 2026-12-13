@@ -243,6 +243,12 @@ test("keeps_what_is_under_way_with_its_plain_params", () => {
   assert.deepEqual(doing.value(() => false), { doing: [] });
 });
 
+test("keeps_a_bot_token_out_of_what_is_under_way", () => {
+  const doing = new Doing();
+  doing.start("telegram.setToken", { station: "w/s", id: "b", botToken: "123456:secret" }, 1000);
+  assert.deepEqual(doing.value(() => false), { doing: [{ call: "telegram.setToken", params: { station: "w/s", id: "b" }, since: 1000, stage: "running" }] });
+});
+
 // views/marks.rs
 const agentIn = (status: string): J => (status === "running" ? { key: "k", process: "running" } : status === "blocked" ? { key: "k", lastTurn: { declared: "block" } } : { key: "k" });
 

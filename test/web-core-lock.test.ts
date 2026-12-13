@@ -5,26 +5,32 @@ import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 
 // Run the worker in a separate realm per tab. Supply its imports and Vite's build flags here.
-const worker = stripTypeScriptTypes(readFileSync(new URL("../web/src/core/worker.ts", import.meta.url), "utf8")
+const source = (name: string) => readFileSync(new URL(`../web/src/core/${name}.ts`, import.meta.url), "utf8");
+const worker = stripTypeScriptTypes(source("worker")
+  .replace(/^import .* from "\.\/worker-page\.ts";$/m, () => source("worker-page").replaceAll("export ", ""))
   .replace(/^import .*$/gm, "").replaceAll("import.meta.env.DEV", "false"));
 const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
 const coreLock = "stillfail-core";
 const guardLock = "stillfail-core-takeover";
 
 function origin(t: TestContext) {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const steals: string[] = [];
   const tabs = new Map<string, Promise<void>>();
+  const probes: { name: string; data: unknown; answer: (data: unknown) => void; closed: boolean }[] = [];
   const locks = {
+    markers: new Map<string, string>(), grants: [] as string[],
+    marker: undefined as Promise<void> | undefined, denyMarker: false,
     holder: "frozen",
     guards: new Map<string, string>(), attempts: [] as string[], queued: [] as string[],
     get checks() { return this.attempts.length; },
-    get busy() { return this.guards.size !== 0; },
+    get busy() { return this.guards.size + this.markers.size !== 0; },
     refuse: false, permit: undefined as Promise<void> | undefined,
     query: (): unknown => ({ held: [
       { name: coreLock, clientId: locks.holder },
       ...Array.from(locks.guards, ([name, clientId]) => ({ name, clientId })),
-      ...Array.from(tabs.keys(), (name) => ({ name, clientId: name })),
+      ...Array.from(locks.markers, ([name, clientId]) => ({ name, clientId })),
+      ...Array.from(tabs.keys(), (name) => ({ name, clientId: name.slice("stillfail-tab-".length) })),
     ] }),
   };
   function open(id: string, delayTab = false) {
@@ -35,12 +41,19 @@ function origin(t: TestContext) {
     const channels = new Map<string, Channel>();
     class Channel {
       onmessage!: (event: { data: unknown }) => void;
-      constructor(name: string) { channels.set(name, this); }
-      postMessage(message: unknown) { sent.push(structuredClone(message)); }
-      close() {}
+      name: string;
+      closed = false;
+      constructor(name: string) { this.name = name; channels.set(name, this); }
+      postMessage(message: unknown) {
+        if (!this.name.startsWith("stillfail-page-")) return void sent.push(structuredClone(message));
+        const channel = this;
+        probes.push({ name: this.name, data: structuredClone(message), get closed() { return channel.closed; },
+          answer: (data) => this.onmessage?.({ data }) });
+      }
+      close() { this.closed = true; }
     }
     const scope = {
-      BUILT_AT: 1, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, setTimeout, clearTimeout,
+      BUILT_AT: 1, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, setTimeout, clearTimeout,
       addEventListener() {}, close() {}, onmessage: (_event: { data: unknown }) => {},
       postMessage(message: unknown) { page.push(structuredClone(message)); },
       startWeb(send: typeof emit) {
@@ -79,6 +92,14 @@ function origin(t: TestContext) {
             return lifetime.promise;
           }
           assert.ok(typeof options === "object" && options.ifAvailable);
+          if (name.startsWith("stillfail-attempt-")) {
+            locks.grants.push(name);
+            if (locks.marker) await locks.marker;
+            if (locks.denyMarker) throw new Error("marker refused");
+            if (locks.markers.has(name)) return run(null);
+            locks.markers.set(name, id);
+            try { return await run({ name }); } finally { locks.markers.delete(name); }
+          }
           locks.attempts.push(name);
           if (locks.permit) await locks.permit;
           if (locks.refuse) throw new Error("unavailable");
@@ -119,7 +140,7 @@ function origin(t: TestContext) {
     assert.equal(locks.checks, checks);
     assert.deepEqual(steals, [id]);
   }
-  return { locks, open, steals, tick, checkWinner };
+  return { locks, open, steals, tick, checkWinner, probes };
 }
 
 test("a tab holds its own lock before the leader can watch it leave", async (t) => {
@@ -216,7 +237,7 @@ test("hellos before the grant and a late hello keep one slow core and preserve m
   b.ready();
   await settled();
   c.send(b.sent.at(-1));
-  assert.deepEqual(b.page, [{ rejoin: true }]);
+  assert.deepEqual(b.page, [{ coreHolder: "b" }, { rejoin: true }]);
   assert.deepEqual(c.page, [{ rejoin: true }]);
   assert.deepEqual(c.sent.at(-1), { from: "c", to: "b", up: { join: true } });
 });
@@ -296,7 +317,7 @@ test("only one waiter takes a frozen lock, even before the new holder can speak"
   a.ready();
   await settled();
   assert.deepEqual(a.sent.at(-1), { holder: "a" });
-  assert.deepEqual(a.page, [{ fatal: "core lock taken by another tab" }]);
+  assert.deepEqual(a.page, [{ coreHolder: "a" }, { fatal: "core lock taken by another tab" }]);
 });
 
 test("a different holder gets a hello and its own time to answer", async (t) => {
@@ -422,3 +443,201 @@ test("a delayed query cannot start another takeover after the deadline", async (
   assert.deepEqual(steals, ["a"]);
   assert.deepEqual(a.sent, [{ built: 1 }, { hello: "a" }]);
 });
+
+test("a worker releases and takes the same guard while a later waiter skips it", async (t) => {
+  const { locks, open, tick, steals, checkWinner } = origin(t);
+  const snapshot = locks.query, hold = Promise.withResolvers<void>();
+  let queries = 0;
+  locks.query = () => ++queries === 2 ? hold.promise.then(snapshot) : snapshot();
+  const first = open("first");
+  await tick();
+  assert.equal(locks.guards.get(guardLock), "first");
+  locks.holder = "changed";
+  // The later worker sees the first grant. Its second snapshot arrives after the same worker gets the guard again.
+  let laterQueries = 0;
+  locks.query = () => ++laterQueries === 1 ? snapshot() : Promise.resolve().then(snapshot);
+  const late = open("late");
+  hold.resolve();
+  await settled();
+  assert.equal(locks.busy, false);
+  assert.deepEqual(steals, []);
+  await tick(2999);
+  assert.deepEqual(steals, []);
+  await tick(1);
+  assert.deepEqual(locks.attempts, [guardLock, guardLock + "-1", guardLock]);
+  await checkWinner(first, late);
+  assert.equal(new Set(locks.grants).size, 3);
+  assert.equal(locks.busy, false);
+});
+
+for (const failure of ["refused", "delayed", "answered"]) {
+  test(`the guard marker cannot start two takeovers (${failure})`, async (t) => {
+    const { locks, open, tick, steals } = origin(t);
+    const pending = Promise.withResolvers<void>();
+    if (failure === "refused") locks.denyMarker = true;
+    else locks.marker = pending.promise;
+    const a = open("a");
+    await tick();
+    assert.equal(locks.checks, 0);
+    assert.deepEqual(steals, []);
+    if (failure === "answered") a.send({ holder: "frozen" });
+    await tick();
+    pending.resolve();
+    await settled();
+    assert.equal(locks.checks, 0);
+    assert.equal(locks.busy, false);
+    if (failure === "answered") {
+      assert.deepEqual(steals, []);
+      await tick();
+    }
+    assert.deepEqual(steals, ["a"]);
+  });
+}
+
+function busy(t: TestContext) {
+  const world = origin(t);
+  const holder = world.open("owner");
+  holder.grant();
+  const waiter = world.open("waiter");
+  const answer = async () => {
+    await settled();
+    const probe = world.probes.at(-1)!;
+    assert.equal(probe.name, "stillfail-page-1-owner");
+    const { ask } = probe.data as { ask: string };
+    assert.equal(typeof ask, "string");
+    probe.answer({ reply: ask });
+    return probe;
+  };
+  return { ...world, holder, waiter, answer };
+}
+
+test("a responsive page buys a silent worker at most fifteen seconds in all", async (t) => {
+  const { holder, probes, waiter, answer, steals, tick } = busy(t);
+  assert.deepEqual(holder.page, [{ coreHolder: "owner" }]);
+  waiter.post("pending");
+  for (let i = 0; i < 5; i++) {
+    await answer();
+    await tick(2999);
+    assert.deepEqual(steals, []);
+    assert.deepEqual(waiter.page, []);
+    assert.ok(waiter.sent.every((m) => !("up" in (m as object))));
+    await tick(1);
+  }
+  assert.deepEqual(steals, ["waiter"]);
+  assert.equal(new Set(probes.map((p) => JSON.stringify(p.data))).size, 5);
+  assert.ok(probes.every((p) => p.closed));
+});
+
+test("a busy worker can finish before the limit and receive the queued subscriptions", async (t) => {
+  const { holder, waiter, answer, tick, steals, probes } = busy(t);
+  for (let i = 0; i < 4; i++) {
+    waiter.post(i);
+    await settled();
+    if (probes.length) await answer();
+    await tick();
+  }
+  assert.deepEqual(steals, []);
+  holder.ready();
+  await settled();
+  waiter.send(holder.sent.at(-1));
+  for (const up of waiter.sent.slice(-4)) holder.send(up);
+  await settled();
+  assert.deepEqual(holder.received, [0, 1, 2, 3]);
+  assert.ok(probes.every((p) => p.closed));
+  await tick(15000);
+  assert.deepEqual(steals, []);
+});
+
+test("an old page reply cannot help a frozen page in the next window", async (t) => {
+  const { answer, probes, steals, tick } = busy(t);
+  const first = await answer();
+  await tick();
+  assert.deepEqual(steals, []);
+  assert.equal(first.closed, true);
+  const stale = { reply: (first.data as { ask: string }).ask };
+  first.answer(stale);
+  probes.at(-1)!.answer(stale);
+  await tick();
+  assert.deepEqual(steals, ["waiter"]);
+});
+
+test("a sibling without the core cannot extend a silent window", async (t) => {
+  const { open, tick, steals, probes } = origin(t);
+  const sibling = open("sibling");
+  sibling.send({ leader: "frozen" });
+  open("waiter");
+  await tick();
+  assert.deepEqual(probes, []);
+  assert.deepEqual(steals, ["waiter"]);
+});
+
+for (const change of ["holder", "replacement"]) {
+  test(`a ${change} starts a new silence budget`, async (t) => {
+    const { answer, probes, waiter, locks, open, tick, steals } = busy(t);
+    for (let i = 0; i < 4; i++) { await answer(); await tick(); }
+    const last = await answer();
+    if (change === "holder") waiter.send({ holder: "owner", to: "waiter" });
+    else open("other").grant();
+    await tick();
+    assert.deepEqual(steals, []);
+    const fresh = probes.at(-1)!;
+    assert.equal(fresh.name, change === "holder" ? last.name : "stillfail-page-1-other");
+    fresh.answer({ reply: (fresh.data as { ask: string }).ask });
+    await tick();
+    assert.deepEqual(steals, []);
+    assert.equal(locks.busy, false);
+    await tick();
+    assert.deepEqual(steals, ["waiter"]);
+  });
+}
+
+test("the waiting worker closes the probe when a leader answers before the deadline", async (t) => {
+  const { waiter, probes, tick, steals, locks } = busy(t);
+  await settled();
+  assert.equal(probes.length, 1);
+  waiter.send({ leader: "owner" });
+  assert.equal(probes[0]!.closed, true);
+  await tick(18000);
+  assert.equal(probes.length, 1);
+  assert.equal(locks.checks, 0);
+  assert.deepEqual(steals, []);
+});
+
+test("several frozen guards can keep their markers while a waiter takes over", async (t) => {
+  const { locks, open, tick, checkWinner } = origin(t);
+  for (const [name, owner] of [[guardLock, "x"], [guardLock + "-1", "y"]] as const) {
+    locks.guards.set(name, owner);
+    locks.markers.set(`stillfail-attempt-${owner}-1`, owner);
+  }
+  const a = open("a"), b = open("b");
+  await tick();
+  await checkWinner(a, b);
+  assert.equal(locks.markers.size, 2);
+});
+
+for (const failure of ["refused", "stalled"]) {
+  test(`a page reply keeps the waiter out of arbitration when the marker is ${failure}`, async (t) => {
+    const { locks, tick, answer, steals, probes } = busy(t);
+    const pending = Promise.withResolvers<void>();
+    if (failure === "refused") locks.denyMarker = true;
+    else locks.marker = pending.promise;
+    for (let i = 0; i < 4; i++) {
+      await answer();
+      await tick();
+      assert.deepEqual(steals, []);
+    }
+    assert.equal(probes.length, 5);
+    assert.deepEqual(locks.grants, []);
+    assert.deepEqual(locks.attempts, []);
+    // The page freezes. The next silent window permits a single takeover.
+    locks.denyMarker = false;
+    pending.resolve();
+    await tick(2999);
+    assert.deepEqual(steals, []);
+    await tick(1);
+    assert.deepEqual(steals, ["waiter"]);
+    assert.equal(locks.grants.length, 1);
+    assert.deepEqual(locks.attempts, [guardLock]);
+    assert.equal(locks.busy, false);
+  });
+}

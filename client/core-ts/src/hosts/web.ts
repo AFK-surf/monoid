@@ -33,13 +33,11 @@ const RECORDS = "records";
 export type IrohModule = { bind(options: { secretKey: Uint8Array; relayUrls: string[]; relayEntries?: { entry: string; relay: string }[]; relayAllowlist?: string[]; relayToken?: string; backupKeepAliveMs?: number; backupIdleMs?: number }): Promise<unknown> };
 
 export type WasmSqlite = {
-  /// A database file in the pool by its path, made if it is not there.
-  open(path: string): WasmDb;
+  /// Open the database with room for its journal in the pool.
+  open(path: string): Promise<WasmDb>;
   memory(): WasmDb;
   /// A file of the pool gone (false: it was not there).
   unlink(path: string): boolean;
-  /// Room in the pool for this many files more than it holds.
-  reserve(files: number): Promise<void>;
   capi?: WasmCapi;
 };
 
@@ -384,8 +382,7 @@ export class WebHost implements Host {
     return Effect.tryPromise({
       try: async () => {
         const sqlite = await this.#load();
-        await sqlite.reserve(2);
-        const db = sqlite.open(`/${name}.sqlite3`);
+        const db = await sqlite.open(`/${name}.sqlite3`);
         try {
           // One worker holds the pool's files (worker.ts): the lock is ours alone; no WAL (no shared memory here).
           // Cap page cache to 4 MiB so WASM linear memory stays bounded.

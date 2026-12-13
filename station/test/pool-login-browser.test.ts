@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { duplexPair } from "node:stream";
 import { test } from "node:test";
 import { statusServer } from "../src/api/status.ts";
 import { Fibers } from "../src/ops/fibers.ts";
@@ -11,6 +12,7 @@ import { PoolBrowserKind as Kind, poolBrowserAction, poolBrowserFrame, poolBrows
 import { poolCallbackPort, poolRequestAllowed, poolTabUrl } from "../src/browser/pool-navigation.ts";
 
 import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
+import { servePoolBrowser } from "../src/browser/pool-browser-stream.ts";
 import { PoolBrowser } from "../src/browser/pool-browser.ts";
 import { Tabs } from "../src/browser/tabs.ts";
 import { makeScreens } from "../src/screens/source.ts";
@@ -155,6 +157,14 @@ test("only the pool browser sees its tabs and all tab requests are checked", asy
     assert.equal(cdp.sent.some((call) => call.method === "Target.closeTarget"), false);
     browser.switchTab("popup");
     assert.equal(browser.tabs().active, "popup");
+    const selections: string[] = [];
+    browser.watch({ changed: () => selections.push(browser.tabs().active), ended() {} });
+    cdp.respond = (method, params) => {
+      if (method === "Target.closeTarget" && params.targetId === "popup") {
+        assert.equal(browser.tabs().active, primary);
+        assert.deepEqual(selections, [primary]);
+      }
+    };
     await browser.closeTab("popup");
     assert.equal(browser.tabs().active, primary);
     for (let i = 0; i < 6; i++) cdp.page(`popup-${i}`, "pool-context");
@@ -163,6 +173,112 @@ test("only the pool browser sees its tabs and all tab requests are checked", asy
     cdp.emit("Target.targetDestroyed", { targetId: primary });
     assert.equal(browser.open, false);
     assert.equal(disposed(), 1);
+  } finally {
+    browser.close("cancelled");
+    browser.detach();
+    tabs.close();
+  }
+});
+
+test("a self-closing pool tab can lose its view before the browser sees the target close", { timeout: 5000 }, async () => {
+  const childView = new BrowserFixture();
+  const primaryView = new BrowserFixture();
+  const childPicture = Buffer.from([255, 216, 1, 255, 217]);
+  const primaryPicture = Buffer.from([255, 216, 2, 255, 217]);
+  for (const [view, sessionId, picture] of [[childView, "child-view", childPicture], [primaryView, "primary-view", primaryPicture]] as const) {
+    view.respond = (method) => {
+      if (method === "Target.attachToTarget") return Promise.resolve({ sessionId });
+      if (method === "Page.startScreencast") {
+        view.emit("Page.screencastFrame", { sessionId: 1, data: picture.toString("base64") }, sessionId);
+      }
+    };
+  }
+  let views = 0;
+  const { cdp, browser, tabs, primary } = await poolFixture(() => views++ === 0 ? childView : primaryView);
+  cdp.page("popup", "pool-context");
+  browser.switchTab("popup");
+  const [client, server] = duplexPair();
+  const serving = servePoolBrowser(server, Buffer.alloc(0), browser, () => true);
+  const chunks = client[Symbol.asyncIterator]();
+  const frames = poolBrowserRead(async () => {
+    const next = await chunks.next();
+    return next.done ? null : Buffer.from(next.value);
+  }, Buffer.alloc(0));
+  try {
+    let frame = false;
+    let state = false;
+    while (!frame || !state) {
+      const next = await frames.next();
+      assert.ok(next);
+      assert.notEqual(next.kind, Kind.ended, next.payload.toString());
+      if (next.kind === Kind.frame) {
+        assert.deepEqual(next.payload, childPicture);
+        frame = true;
+        client.write(poolBrowserFrame(Kind.ack, Buffer.alloc(0)));
+      }
+      if (next.kind === Kind.state) {
+        assert.equal(JSON.parse(next.payload.toString()).tabId, "popup");
+        state = true;
+      }
+    }
+    cdp.respond = (method) => {
+      if (method === "Page.getNavigationHistory" && browser.tabs().active === "popup") {
+        cdp.emit("Target.targetDestroyed", { targetId: "popup" });
+        return Promise.reject(new Error("the popup session is gone"));
+      }
+    };
+    childView.emit("Target.detachedFromTarget", { sessionId: "child-view" });
+    assert.equal(browser.tabs().active, "popup");
+
+    let switched = false;
+    for (;;) {
+      const next = await frames.next();
+      assert.ok(next);
+      assert.notEqual(next.kind, Kind.ended, next.payload.toString());
+      if (next.kind === Kind.tabs) {
+        const snapshot = JSON.parse(next.payload.toString());
+        assert.equal(snapshot.active, primary);
+        assert.deepEqual(snapshot.tabs.map((tab: { id: string }) => tab.id), [primary]);
+        switched = true;
+      }
+      if (next.kind === Kind.frame) {
+        assert.equal(switched, true);
+        assert.deepEqual(next.payload, primaryPicture);
+        assert.equal(views, 2);
+        break;
+      }
+    }
+  } finally {
+    client.destroy();
+    server.destroy();
+    await serving;
+    childView.close();
+    browser.close("cancelled");
+    browser.detach();
+    tabs.close();
+  }
+});
+
+test("pool tabs open in their own window and are brought forward before they are cast", async () => {
+  const views: BrowserFixture[] = [];
+  const { cdp, browser, primary, tabs } = await poolFixture(() => { const view = new BrowserFixture(); views.push(view); return view; });
+  try {
+    await browser.openTab("https://93.184.215.14/magic", () => true);
+    const created = cdp.sent.filter((call) => call.method === "Target.createTarget").map((call) => call.params);
+    assert.deepEqual(created, [
+      { url: "about:blank", browserContextId: "pool-context", newWindow: true, background: true },
+      { url: "about:blank", browserContextId: "pool-context", newWindow: true, background: true },
+    ]);
+    const second = browser.tabs().active;
+    assert.notEqual(second, primary);
+    for (const id of [second, primary]) {
+      const view = await browser.view(id, { width: 640, height: 480, scale: 1 });
+      view.close();
+      const methods = views.at(-1)!.sent.map((call) => call.method);
+      const activated = views.at(-1)!.sent.find((call) => call.method === "Target.activateTarget");
+      assert.deepEqual(activated?.params, { targetId: id });
+      assert.ok(methods.indexOf("Target.activateTarget") < methods.indexOf("Page.startScreencast"), methods.join());
+    }
   } finally {
     browser.close("cancelled");
     browser.detach();

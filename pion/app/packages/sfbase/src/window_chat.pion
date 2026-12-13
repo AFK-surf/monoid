@@ -48,11 +48,36 @@ pub fn window_has_chat(station : String, session : String) -> Bool {
   chat_window_of(station, session) is Some(_)
 }
 
+fn chat_window_named(r : ChatRef) -> Bool {
+  r.station != "" && r.session != ""
+}
+
+///|
+/// The first window's bar can be built while another window delivers an update. A press still checks its own window.
+pub fn chat_window_opens_from_first(r : ChatRef) -> Bool {
+  chat_window_named(r) && window_opens_from_first(.Chat(r))
+}
+
 ///|
 /// Whether chat `r` can go to a window of its own here (window_opens_for): a desktop's app whose windows open in this
 /// run, from its first window.
 pub fn chat_window_opens(r : ChatRef) -> Bool {
-  r.station != "" && r.session != "" && window_opens_for(.Chat(r))
+  chat_window_named(r) && window_opens_for(.Chat(r))
+}
+
+/// The level belongs to a live window instance. The preference only seeds a new notification window.
+let chat_floating : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false }, same=fn(a, b) { a == b })
+
+pub fn chat_window_floating() -> Bool {
+  chat_floating.get()
+}
+
+pub fn chat_window_set_floating(wid : Int, on : Bool) -> Unit {
+  guard wid > 0 && window_here_page(wid) is Some(.Chat(_)) && ui::window_level_supported() else { return }
+  ui::as_window(wid, fn() {
+    ui::window_set_level(wid, if on { .Floating } else { .Normal })
+    chat_floating.set(on)
+  })
 }
 
 ///|
@@ -72,7 +97,11 @@ pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool) -> Bool {
     return true
   }
   let previous = if src.read_only { Option::None } else { chat_window_reader(src, r) }
-  guard open_window(.Chat(r), notice?=notice) else { return false }
+  let floating = notice.unwrap_or(false) && ui::window_level_supported() && signals::untracked(fn() {
+    let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+    prefs is Some(_) && settings::pref_from(prefs, "noticeWindowOnTop") != "off"
+  })
+  guard open_window(.Chat(r), notice?=notice, floating=floating) else { return false }
   match previous {
     Some((wid, v)) => focus_said_of(src, wid, collections::ordered_map_from_array([("left", focus_chat(r, v, Option::None))]))
     None => ()

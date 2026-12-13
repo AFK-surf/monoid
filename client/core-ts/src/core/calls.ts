@@ -9,6 +9,7 @@ import { parseScreen, type ScreenCall } from "../screens.ts";
 import { parseTerminal, type TerminalCall } from "../terminals.ts";
 import { parseFarview, type FarviewCall } from "../farview.ts";
 import { parseScheduling, type SchedulingCall } from "../scheduling.ts";
+import { parseSessionDelete, type SessionDeleteCall } from "../session-delete.ts";
 import type { FontsCall } from "../font-files.ts";
 import { parseComposer, type ComposerAct } from "../composer.ts";
 import { FileSource, isBlob } from "../file-source.ts";
@@ -211,6 +212,8 @@ export type Call =
   | { kind: "farview"; call: FarviewCall }
   /// The workspace's scheduling policy read, and what it would decide asked, of its stations up (scheduling.ts).
   | { kind: "scheduling"; call: SchedulingCall }
+  /// What deleting a chat would take with it, and it deleted with the sub-chats it leads (session-delete.ts).
+  | { kind: "sessionDelete"; call: SessionDeleteCall }
   /// The workspace lock (views/lock.ts): `lock.<name>` on a workspace, with what it takes.
   | { kind: "lock"; name: string; workspace: string; params: Record<string, unknown> }
   | { kind: "lockPrompt"; name: string; params: Record<string, unknown> }
@@ -261,6 +264,7 @@ function fromOf(params: unknown): { from?: unknown } {
 /// those that hand it what they read as it comes (`stream`: a player's part of a file, let go of as it seeks elsewhere
 /// or closes), so that nothing no page waits for any more goes on coming over the network.
 export function cancellable(call: Call): boolean {
+  if (call.kind === "chatAround") return call.seq === null;
   return ((call.kind === "stationPreview" || call.kind === "stationFilePart" || call.kind === "driveRead") && call.stream) || call.kind === "previewSocket" || (call.kind === "screen" && call.call.kind === "view") || (call.kind === "terminal" && call.call.kind === "view") || (call.kind === "farview" && call.call.kind === "view");
 }
 
@@ -296,6 +300,8 @@ export function callStation(call: Call): string | null {
       return call.call.kind === "view" ? call.call.station : null;
     case "scheduling":
       return call.call.stations[0] ?? null;
+    case "sessionDelete":
+      return call.call.station;
     case "decisionForm":
     case "policyForm":
     case "agentEnvForm":
@@ -320,7 +326,7 @@ export function counts(call: Call, name: string): boolean {
     case "profileFlow":
       return call.action === "submit";
     case "connectFlow":
-      return ["config", "make", "verify", "register", "create"].includes(call.action);
+      return ["config", "make", "verify", "register", "create", "pair"].includes(call.action);
     case "slackTokens":
       return call.action === "verify";
     case "profileModels":
@@ -328,6 +334,9 @@ export function counts(call: Call, name: string): boolean {
       return true;
     case "op":
       return call.op.method !== "GET" && !ops.QUIET_WRITES.includes(name);
+    // (deleting with its sub-chats shown under way as deleting alone is; what would go with it read quietly)
+    case "sessionDelete":
+      return call.call.kind === "cascade";
     case "chatArchive":
     case "chatChange":
     case "chatXshare":
@@ -557,7 +566,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     ["automaticDecisions.policy.", ["open", "edit", "save", "drop"], "policyForm", "policyForm"],
     ["agentEnv.form.", ["open", "edit", "save", "drop"], "agentEnvForm", "agentEnvForm"],
     ["profile.flow.", ["open", "edit", "submit", "drop"], "profileFlow", "profileFlow"],
-    ["connect.flow.", ["open", "edit", "go", "config", "make", "verify", "register", "create", "drop"], "connectFlow", "connectFlow"],
+    ["connect.flow.", ["open", "edit", "go", "config", "make", "verify", "register", "create", "pair", "drop"], "connectFlow", "connectFlow"],
     ["slack.tokens.", ["edit", "verify", "drop"], "slackTokens", "slackTokens"],
   ];
   for (const [prefix, actions, kind, topicName] of flows) {
@@ -747,10 +756,10 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       }
       return { kind: "clientMetric", metricKind: metricKind as MetricKind, durationMs, attrs };
     }
-    // whether what people use is counted and sent from this device (use-counts.ts), as the app's settings say
+    // Whether the device sends traces, as the app settings say.
     case "client.reports":
       return { kind: "clientReports", on: read(params, [["on", "bool", "req"]]).on as boolean };
-    // a page the app shows, by its kind alone (use-counts.ts)
+    // Accept the page kind from older apps without recording it.
     case "client.shown":
       return { kind: "clientShown", page: read(params, [["page", S, "req"]]).page as string };
     // whether the device's default network is cellular (taken and let be: no transcript is read but those shown on any)
@@ -1753,6 +1762,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   if (farview) return { kind: "farview", call: farview };
   const scheduling = parseScheduling(name, p);
   if (scheduling) return { kind: "scheduling", call: scheduling };
+  const sessionDelete = parseSessionDelete(name, p);
+  if (sessionDelete) return { kind: "sessionDelete", call: sessionDelete };
   const ask = parseAsk(name, p);
   if (ask) return { kind: "ask", ask };
   const op = ops.request(name, p);

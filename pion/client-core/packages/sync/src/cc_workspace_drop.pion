@@ -56,6 +56,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.router.forget_retained_where(fn(t : protocol::Topic) -> Bool { protocol::topic_workspace(t) == Some(ws) })
   self.forget_profile_rows_workspace(ws, stations=stations, drop_parts=true)
   self.pc.forget_parsed(ws)
+  self.pc.made.remove(ws)
   self.search_stamps.clear()
   self.workspace_marks.forget_workspace(ws, stations)
   // Invalidate before stopping streams. Their final callbacks may still hold the contact or batch.
@@ -117,6 +118,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)
   self.search_drop_workspace(ws)
+  self.puts_let_go(self.drop_project_lanes(Some(ws)))
   self.projects_info.remove(ws)
   // (what was said of its stations' screens and terminals, held or kept, let go of with it; and the words of the
   // messages sent to them as files, and which of them carried its settings this run)
@@ -131,6 +133,20 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (its chats' copying to threads ticked, and its lists' windows, let go of with it)
   self.cc_drop_workspace(ws, stations)
   self.station_usage.drop_workspace(ws, stations)
+  // (its stations' `/usage` places let go of, out or waiting: the places free go to those after them)
+  let prefix = ws + "/"
+  self.station_usage.places.forget_where(fn(k : String) -> Bool {
+    if ws.length() > 0 && k.starts_with(prefix) {
+      return true
+    }
+    for s in stations {
+      if s == k {
+        return true
+      }
+    }
+    false
+  })
+  self.usage_pump()
   self.usage_memo.drop_workspace(ws, stations)
   self.composers.clear_station(ws)
   // The workspace drop transaction deletes the overview tags for all its stations.
@@ -207,7 +223,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   self.rows_memo = views::RowsMemo::new()
-  self.pending_dirty_rows.clear()
+  self.clear_dirty_rows()
   self.downloads_drop_workspace(stations)
   self.plugin_modules_drop_workspace(ws)
   self.fill_drop_stations(stations)

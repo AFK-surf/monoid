@@ -114,11 +114,17 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
     CoreEvent::ChatsChanged(st, ids) | CoreEvent::RowsCommitted(st, ids, _) => {
       t.search_stations.set(st, true)
       t.commit = true
+      let hook_ran = match ev {
+        CoreEvent::RowsCommitted(_, _, commit) => commit.changed.is_some()
+        _ => false
+      }
       let sc = self.event_chat_scope(ev, st, ids)
-      self.workspace_marks_changed(st, ids)
-      // (what was classified from here and is done: shown as the station says it from now on;
-      // `local_outbox.settle_rows_changed` advances exclusively in `StationEvents`'s authoritative row-commit hook)
-      self.classify_rows_changed(st)
+      if !hook_ran {
+        self.workspace_marks_changed(st, ids)
+        // (what was classified from here and is done: shown as the station says it from now on;
+        // `local_outbox.settle_rows_changed` advances exclusively in `StationEvents`'s authoritative row-commit hook)
+        self.classify_rows_changed(st)
+      }
       t.chats = true
       t.rows_meta = true
       // (a chat's page says what its row's agents' last turns offer on the notices they name)
@@ -189,10 +195,14 @@ pub fn ClientCore::chat_tally_refresh(
   chat_subs : Array[(Int64, protocol::Topic)],
   pending_made : Bool,
   jobs : Bool,
+  skip_chat_row_all : Bool = false,
+  skip_chat_row_stations : Array[String] = [],
+  skip_chat_watch : Bool = false,
+  skip_chat_jobs : Bool = false,
 ) -> Array[ChatRefresh] {
   let out : Array[ChatRefresh] = []
   // (the searches held here of what was said; a station's own are asked again by its events, `on_searched`)
-  self.search_entries_changed(t.search_stations.keys())
+  self.search_entries_changed(t.search_stations.keys(), push=!t.chats)
   if t.chat {
     let mut unresolved : Option[Map[Int64, Bool]] = None
     if !t.chat_all && t.scopes.length() > 0 {
@@ -245,17 +255,62 @@ pub fn ClientCore::chat_tally_refresh(
       }))
     }
     // (what the chats are filed under and tagged with, counted from them)
-    for name in ["shareIn", "projects", "project", "tags", "chatSearch", "search"] {
+    for name in ["shareIn", "projects", "project", "tags"] {
       out.push(ChatRefresh::Topic(name, fn(_topic : protocol::Topic) -> Bool { true }))
     }
+    let search_only : (protocol::Topic) -> Bool = if t.all_dirty {
+      fn(_topic : protocol::Topic) -> Bool { true }
+    } else {
+      let stations : Array[String] = []
+      let seen : Map[String, Bool] = Map::new()
+      for st in t.search_stations.keys() {
+        if !seen.contains(st) {
+          seen.set(st, true)
+          stations.push(st)
+        }
+      }
+      for key in t.keys {
+        if !seen.contains(key.0) {
+          seen.set(key.0, true)
+          stations.push(key.0)
+        }
+      }
+      if stations.length() == 0 {
+        fn(_topic : protocol::Topic) -> Bool { true }
+      } else {
+        fn(topic : protocol::Topic) -> Bool {
+          for st in stations {
+            if self.search_matches_station(topic, st) {
+              return true
+            }
+          }
+          false
+        }
+      }
+    }
+    out.push(ChatRefresh::Topic("chatSearch", search_only))
+    out.push(ChatRefresh::Topic("search", search_only))
   }
   if t.rows_meta && !pending_made {
-    out.push(ChatRefresh::Made(self.refresh_indexed_chat_rows(t.all_dirty || t.keys.length() == 0, t.keys, t.row_ids)))
+    out.push(ChatRefresh::Made(self.refresh_indexed_chat_rows(
+      t.all_dirty || t.keys.length() == 0,
+      t.keys,
+      t.row_ids,
+      skip_chat_row_all=skip_chat_row_all,
+      skip_chat_row_stations=skip_chat_row_stations,
+      skip_chat_watch=skip_chat_watch,
+      skip_chat_jobs=skip_chat_jobs,
+    )))
   }
   if t.commit {
     let covered = [
       "chats", "chat", "chatSubchats", "shareIn", "projects", "project", "tags", "agentCard", "pick", "workspaceMarks",
     ]
+    if t.chats {
+      for name in ["chatSearch", "search", "profileDetail"] {
+        covered.push(name)
+      }
+    }
     for name in chat_page_topic_names() { covered.push(name) }
     if jobs {
       covered.push("fleet")
@@ -264,6 +319,25 @@ pub fn ClientCore::chat_tally_refresh(
       for name in ["chatRow", "chatWatch", "chatPeek", "chatJobs"] {
         covered.push(name)
       }
+    }
+    for name in self.router.lazy_chat_read_names(covered) {
+      covered.push(name)
+      let only : (protocol::Topic) -> Bool = if (name == "fleet" || name == "agentRates") && !t.all_dirty && t.scopes.length() > 0 {
+        let scopes = t.scopes
+        fn(topic : protocol::Topic) -> Bool {
+          let sc = topic_text(topic, "scope")
+          let eff = if sc.length() > 0 { sc } else { self.workspace }
+          for s in scopes {
+            if eff.length() == 0 || s.st_ws.length() == 0 || eff == s.st_ws {
+              return true
+            }
+          }
+          false
+        }
+      } else {
+        fn(_topic : protocol::Topic) -> Bool { true }
+      }
+      out.push(ChatRefresh::Topic(name, only))
     }
     out.push(ChatRefresh::Made(self.router.refresh_chat_reads(covered)))
   }

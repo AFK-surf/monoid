@@ -18,6 +18,7 @@ let LETTER_FILES_MOST : Int = 10
 // the uploads of the chat's first agent on a wait pool thread, never the sessions actor's; the letter then kept by the
 // actor, the store's one writer (`Request::LetterFiled`).
 struct LetterFilesJob {
+  flight : PosterFlight
   data : String
   sender : String
   to : String
@@ -142,6 +143,13 @@ fn copy_attachments(room : String, uploads : String, paths : Array[String], now 
     }
     made.push(copy)
     let fields = [("name", base_codec::json_str(name)), ("path", base_codec::json_str(copy)), ("size", base_codec::json_int64(size))]
+    match station_sys::file_open_ro_under_nofollow(uploads, nodepath::basename(sep, copy)) {
+      Ok(ro) => {
+        add_upload_facts(fields, upload_facts(ro))
+        let _ = ro.close()
+      }
+      Err(_) => ()
+    }
     // Read only the new upload. A missing, changed or non-text copy still has an ordinary file link.
     if size > 0L && size <= left.to_int64() && readops_core::preview_file(name) {
       match station_sys::read_file_under_nofollow_capped(uploads, nodepath::basename(sep, copy), size) {
@@ -165,7 +173,15 @@ fn LetterFilesJob::run(self : LetterFilesJob, w : World, stop : host_runtime::Ca
     Some(up) => {
       if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { Err("cannot open the chat's uploads") } else {
         match uploads_of_session(self.data, self.to, self.dest) {
-          Some(real) => match copy_attachments(self.room,real,self.paths,host_shim::wall_ms(),places) { Ok(made) => Ok(base_codec::json_stringify(base_codec::json_arr(made))); Err(e) => Err(e) }
+          Some(real) => match copy_attachments(self.room,real,self.paths,host_shim::wall_ms(),places) {
+            Ok(made) => {
+              let token = match self.done.cancel_token() { Some(c) => host_runtime::CancelToken::any(stop, c); None => stop }
+              let work = poster_work(w, token, self.flight, clock_monotonic_us() + POST_VIDEO_US)
+              prepare_video_posts(self.data, made, Some(work), true)
+              Ok(base_codec::json_stringify(base_codec::json_arr(made)))
+            }
+            Err(e) => Err(e)
+          }
           None => Err("cannot open the chat's uploads")
         }
       }
@@ -174,7 +190,7 @@ fn LetterFilesJob::run(self : LetterFilesJob, w : World, stop : host_runtime::Ca
   let (made,why) = match files { Ok(m) => (m,""); Err(e) => ("",e) }
   let filed = LetterFiled::{sender:self.sender,to:self.to,text:self.text,caller_ws:self.caller_ws,target_ws:self.target_ws,home_ws:self.home_ws,made:made,why:why,rid:self.rid,done:self.done}
   if self.box.try_send(Request::LetterFiled(filed)) { wake() } else {
-    let_copies_go(filed.made)
+    let_copies_go(filed.made, data=self.data)
     answer(filed.rid,Err("the station is busy or stopping; try again shortly"),filed.done)
   }
 }
@@ -192,18 +208,18 @@ fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : hos
     Ok(None) => return Some("unknown chat")
     Err(e) => return Some(e.message)
   }
-  let job = LetterFilesJob::{data:data,sender:sender,to:to,text:text,caller_ws:caller_ws,target_ws:target_ws,home_ws:home_ws,room:text_column(row,"room"),dest:dest,paths:paths,rid:rid,done:done,box:box,drive_state:drive_state}
+  let job = LetterFilesJob::{flight:waits.poster_flight,data:data,sender:sender,to:to,text:text,caller_ws:caller_ws,target_ws:target_ws,home_ws:home_ws,room:text_column(row,"room"),dest:dest,paths:paths,rid:rid,done:done,box:box,drive_state:drive_state}
   if waits.submit(Job::LetterFiles(job)) { None } else { Some("the station is busy; ask again shortly") }
 }
 
 // What the wait pool copied, kept with its letter here (letter_here); the copies let go if it is not.
-fn letter_filed(w : World, db : sql_db::Db, filed : LetterFiled) -> Unit {
+fn letter_filed(w : World, db : sql_db::Db, filed : LetterFiled, data : String = "") -> Unit {
   if filed.why != "" { answer(filed.rid,Err(filed.why),filed.done); return }
   let made = filed.made
   match letter_here(db,filed.sender,filed.to,filed.text,clock_now_ms(w),base_codec::json_str(made),caller_ws=filed.caller_ws,target_ws=filed.target_ws,home_ws=filed.home_ws) {
     Ok(said) => answer(filed.rid,Ok(said),filed.done)
     Err(e) => {
-      let_copies_go(made)
+      let_copies_go(made, data=data)
       answer(filed.rid,Err(e.message),filed.done)
     }
   }
@@ -213,7 +229,10 @@ fn let_copies_go(made : String, data : String = "") -> Unit {
   let files = match base_codec::json_parse(made) { Ok(Arr(fs)) => fs; _ => return }
   for f in files {
     let path = field(f, "path")
-    if data != "" && wanted_poster(path) { discard_posters(path, data + "/thumbs") }
+    if data != "" {
+      if wanted_poster(path) { discard_posters(path, data + "/thumbs") }
+      if wanted_image_thumb(path) { discard_image_thumbs(path, data + "/thumbs") }
+    }
     let _ = station_sys::unlink(path)
   }
 }

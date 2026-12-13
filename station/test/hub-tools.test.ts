@@ -905,6 +905,19 @@ test("inline preview travels with the web post in the thread event and the entri
 
     // Old attachments and invalid optional fields still have a usable file in both views.
     const old = { name: "old.htm", path: "old.htm", size: 3 };
+    // An old row can still have source after the attachment lost its path.
+    const detached = { name: "gone.html", size: 3, width: 20 };
+    const valid = { ...old, inlinePreview: "abc" };
+    const checkPaths = async (n: number, path: unknown, expected: Json[]) => {
+      const files = [{ ...detached, path, inlinePreview: "xyz" }, valid];
+      r.store.db.prepare("UPDATE entries SET attachments=? WHERE thread=? AND n=?").run(JSON.stringify(files), thread.id, n);
+      const node = entryViews(api, thread.id, r.store.entriesBefore(thread.id, null, 1))[0].attachments;
+      const pion = (await page()).attachments;
+      assert.deepEqual({ node, pion }, { node: expected, pion: expected });
+    };
+    for (const path of ["", undefined]) await checkPaths(posted.n, path, [{ ...detached, path: "" }, valid]);
+    for (const path of [null, 42, []]) await checkPaths(posted.n, path, []);
+
     const broken = [old, ...[42, "a", "a\0b", "a\x01b", "\ud800"].map((inlinePreview) => ({ ...old, inlinePreview }))];
     r.store.db.prepare("UPDATE entries SET attachments=? WHERE thread=? AND n=?").run(JSON.stringify(broken), thread.id, posted.n);
     const kept = r.store.entriesBefore(thread.id, null, 1);
@@ -915,6 +928,9 @@ test("inline preview travels with the web post in the thread event and the entri
     const { name, path, size } = posted.attachments[6];
     assert.deepEqual((await page()).attachments, [{ name, path, size }]);
     assert.deepEqual(entryViews(api, thread.id, r.store.entriesBefore(thread.id, null, 1))[0].attachments, [{ name, path, size }]);
+    const person = (await page()).n;
+    await checkPaths(person, undefined, []);
+    await checkPaths(person, "", [{ ...detached, path: "" }, old]);
   } finally {
     readers.close();
     await r.close();

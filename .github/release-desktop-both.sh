@@ -7,7 +7,7 @@
 #   sh .github/release-desktop-both.sh STILLFAIL_OUT MONOID_OUT
 # still.fail's failing fails this. monoid's warns, its log printed and MONOID_OUT removed, never holding still.fail's
 # back (as desktop-win's). monoid's shares none of still.fail's files: its own MBUI_CACHE (beta.sh's logs) and
-# MBUI_MAC_OUT (mac-app.sh's bundle, entitlements, DMG background), never still.fail's PostHog key.
+# MBUI_MAC_OUT (mac-app.sh's bundle, entitlements, DMG background).
 # monoid's is waited for MONOID_BUDGET_S (210) from the start at most, and MONOID_GRACE_S (75) after still.fail's is
 # done: past that (Apple's notary slow for it) every process of it is stopped, so the job's 5 minutes still leave
 # still.fail's put and hand theirs. Its log (its notary submission's id among it, `notarytool: submitted <id>`) is in
@@ -25,7 +25,7 @@ monoid=
 if [ "${MONOID_CI:-}" = on ]; then
   (
     (
-      unset POSTHOG_JSON STILLFAIL_POSTHOG MBUI_MAC_CACHE
+      unset MBUI_MAC_CACHE
       export MBUI_CACHE="$tmp/mbui-cache-monoid" MBUI_MAC_OUT="$tmp/mac-monoid"
       exec sh .github/release-desktop.sh --product monoid --out "$monoid_out"
     ) > "$log" 2>&1

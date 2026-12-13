@@ -684,7 +684,7 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   v.box(fn(row) {
     fold_goes.parts.clear()
     fold_goes.parts.push(row)
-    row.row(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
+    row.row(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
     // the rail and the sidebar's column: what the block takes of the row, open or folded, where its move has got
     row.box(fn(col) {
       fold_goes.parts.push(col)
@@ -709,6 +709,9 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       let pane_clips = fn() { pane_fold_locked(fold_drawn_at(pane)) }
       pane
       .grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail")
       .ground(.By(fn() { if pane_clips() { sf::theme().p.bg } else { 0L } }), loc="src/sfdesk/pane_view.pion@stillfail")
       .clips(.By(pane_clips), loc="src/sfdesk/pane_view.pion@stillfail")
       .bounds_input(.By(pane_clips), loc="src/sfdesk/pane_view.pion@stillfail")

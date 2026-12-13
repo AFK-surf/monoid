@@ -1,17 +1,15 @@
 #!/bin/sh
-# Link the pure-Pion still.fail UI (`STILLFAIL_CORE=ts`, `packages/stillfail_host_ts`, `STILLFAIL_CORE=pion`,
-# `packages/stillfail_host`, or `STILLFAIL_CORE=dual`, `packages/stillfail_host_dual`) into an app's program
-# or Android JNI library: what
-# `scripts/{mac-app,ios,linux,win,android-pion}.sh` run. It builds the
-# static library (`build-stillfail.sh`), holds `STILLFAIL_CORE=ts` to the symbol gate (`check-ui-ts-symbols.sh`),
-# builds Pion's runtime for the target and links the three with the system libraries the native code takes and the
-# core's own parts, given after the output path as the linker takes them (for `ts`: the core's objects and archives,
-# Hermes, the shell, rpaths; for `pion`: `-lstillfail_shell` and allocator object; for `dual`: `ts`'s, its Hermes core
-# built `-DSTILLFAIL_CORE_DUAL`). The link leaves no symbol unresolved, or fails.
+# Link the pure-Pion still.fail UI (`STILLFAIL_CORE=pion`, `packages/stillfail_host`, or, on iOS alone,
+# `STILLFAIL_CORE=dual`, `packages/stillfail_host_dual`) into an app's program or Android JNI library: what
+# `scripts/{mac-app,ios,linux,win,android-pion}.sh` run. It builds the static library (`build-stillfail.sh`), builds
+# Pion's runtime for the target and links the two with the system libraries the native code takes and the core's own
+# parts, given after the output path as the linker takes them (for `pion`: `-lstillfail_shell`, rpaths and an
+# allocator's object; for `dual`: the Hermes core built `-DSTILLFAIL_CORE_DUAL`, its engine and the shell). The link
+# leaves no symbol unresolved, or fails.
 #
 # The system libraries are read, never written here: every `[link]`, `[link.<os>]` and `[link.<target>]` (`libs`,
-# `frameworks`, `objects`, `flags`, `search_paths`, `rpaths`) of the host package (`stillfail_host_ts`,
-# `stillfail_host` or `stillfail_host_dual`) and the packages it depends on (`[dependencies]`, as `pionc fetch pion/app` resolves them: invar's
+# `frameworks`, `objects`, `flags`, `search_paths`, `rpaths`) of the host package
+# (`stillfail_host` or `stillfail_host_dual`) and the packages it depends on (`[dependencies]`, as `pionc fetch pion/app` resolves them: invar's
 # `packages/host` at the pinned rev among them), the very lists pionc compiled the library's C for. Only what is the
 # platform's own way of linking is said below (macOS's weak MetricKit, GNU ld's archive group, Windows' stack,
 # Android's JNI library).
@@ -26,13 +24,13 @@
 #   sh pion/app/scripts/link-stillfail.sh <macos|ios-sim|ios|linux|windows|android> <out_program> [core link args...]
 #
 # android links a JNI library (`libinvar_android.so`: invar's `dev.invar.Native` loads it) for arm64-v8a, whole: the
-# library, Pion's runtime, the core's parts given (`android_core.c` + `-lstillfail_hermes` for `ts`,
-# `-lstillfail_shell` for `pion`, both with `android_core.c` built `-DSTILLFAIL_CORE_DUAL` for `dual`), with
+# library, Pion's runtime, the core's parts given (`-lstillfail_shell`), with
 # `-Bsymbolic` (QBE addresses Pion's globals PC-relatively) and `--no-undefined`.
 #
 # Environment:
-#   STILLFAIL_CORE     ts (default, matching link-stillfail-ts.sh), pion (pure-Pion client core, zero Hermes) or dual
-#                      (both cores, one chosen a process)
+#   STILLFAIL_CORE     pion (default: the pure-Pion client core, zero Hermes) or dual (iOS alone: both cores, one
+#                      chosen a process)
+#   STILLFAIL_RERECORD 1 with pion on Linux: the recording app (`packages/stillfail_host_rerecord`, build-stillfail.sh's)
 #   PIONC              pionc (as build-stillfail.sh)
 #   STILLFAIL_UI_LIB   the static library already built for this platform (default: built in STILLFAIL_UI_WORK)
 #   STILLFAIL_UI_WORK  where the static library and the runtime are built (default: beside the program; an app bundle's
@@ -60,27 +58,26 @@ PLATFORM="$1"
 OUT="$2"
 shift 2
 
-STILLFAIL_CORE="${STILLFAIL_CORE:-ts}"
+STILLFAIL_CORE="${STILLFAIL_CORE:-pion}"
 case "$STILLFAIL_CORE" in
-  ts)
-    HOST_PKG="$APP_DIR/packages/stillfail_host_ts"
-    LIB_TAG="_ui_ts"
-    # (STILLFAIL_RERECORD=1: the recording app, build-stillfail.sh's)
-    if [ "${STILLFAIL_RERECORD:-}" = 1 ]; then HOST_PKG="$APP_DIR/packages/stillfail_host_rerecord"; LIB_TAG="_ui_rerecord"; fi
-    CORE_DESC="its core_api.h core (STILLFAIL_UI=pion, STILLFAIL_CORE=ts)"
-    ;;
   pion)
     HOST_PKG="$APP_DIR/packages/stillfail_host"
     LIB_TAG=""
+    # (STILLFAIL_RERECORD=1: the recording app, build-stillfail.sh's)
+    if [ "${STILLFAIL_RERECORD:-}" = 1 ]; then HOST_PKG="$APP_DIR/packages/stillfail_host_rerecord"; LIB_TAG="_ui_rerecord"; fi
     CORE_DESC="pion/client-core (STILLFAIL_UI=pion, STILLFAIL_CORE=pion)"
     ;;
   dual)
+    case "$PLATFORM" in
+      ios|ios-sim) ;;
+      *) echo "link-stillfail.sh: STILLFAIL_CORE=dual is iOS's alone, not $PLATFORM's" >&2; exit 2 ;;
+    esac
     HOST_PKG="$APP_DIR/packages/stillfail_host_dual"
     LIB_TAG="_ui_dual"
     CORE_DESC="both pion/client-core and its core_api.h core in Hermes (STILLFAIL_UI=pion, STILLFAIL_CORE=dual)"
     ;;
   *)
-    echo "link-stillfail.sh: STILLFAIL_CORE must be ts, pion or dual, not $STILLFAIL_CORE" >&2
+    echo "link-stillfail.sh: STILLFAIL_CORE must be pion or dual (iOS), not $STILLFAIL_CORE" >&2
     exit 2
     ;;
 esac
@@ -127,7 +124,7 @@ case "$PLATFORM" in
     case "${MBUI_WIN_ARCH:-x64}" in
       x64) WIN_ARCH=x64 WIN_TRIPLE=x86_64 TARGET=amd64_win ;;
       arm64) WIN_ARCH=arm64 WIN_TRIPLE=aarch64 TARGET=arm64_win ;;
-      *) echo "link-stillfail-ts.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+      *) echo "link-stillfail.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
     esac
     OS=windows
     export CC="${CC:-clang}" CXX="${CXX:-clang++}"
@@ -138,7 +135,7 @@ case "$PLATFORM" in
       tool_machine="$("$tool_cmd" -dumpmachine 2>/dev/null | tr -d '\r' || true)"
       case "$tool_machine" in
         "$WIN_TRIPLE"-*-windows-msvc) ;;
-        *) echo "link-stillfail-ts.sh: MBUI_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not $tool=$tool_cmd (${tool_machine:-no -dumpmachine})" >&2; exit 2 ;;
+        *) echo "link-stillfail.sh: MBUI_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not $tool=$tool_cmd (${tool_machine:-no -dumpmachine})" >&2; exit 2 ;;
       esac
     done
     CC_CMD="$CC"
@@ -184,13 +181,12 @@ for f in "$GVT/include/ghostty/vt.h" "$GVT_LIB"; do
 done
 
 # Pion's runtime, built for this target (and this macOS) from its source when there is one.
-# Start compiling it in the background beside build-stillfail.sh, check-ui-ts-symbols.sh and `pionc fetch`
+# Start compiling it in the background beside build-stillfail.sh and `pionc fetch`
 # since pion_rt.c has no dependency on the UI staticlib (~15-25 s saved on Windows).
 RT="${PION_RT_LIB:-}"
 PID_RT=""
 PID_FETCH=""
-PID_SYM=""
-trap 'kill ${PID_RT:+"$PID_RT"} ${PID_FETCH:+"$PID_FETCH"} ${PID_SYM:+"$PID_SYM"} 2>/dev/null || true' INT TERM
+trap 'kill ${PID_RT:+"$PID_RT"} ${PID_FETCH:+"$PID_FETCH"} 2>/dev/null || true' INT TERM
 if [ -z "$RT" ]; then
   PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_BIN")" && pwd)"
   # (a bootstrapped pionc keeps its libpionrt.a beside it, where a link such as ~/.pion/bin/pionc points)
@@ -220,7 +216,7 @@ if [ -z "$RT" ]; then
   fi
 fi
 
-# The static library (for ts, held to its symbol gate: it leaves the core's names alone to the core passed below).
+# The static library.
 LIB="${STILLFAIL_UI_LIB:-}"
 RC_BUILD=0
 if [ -z "$LIB" ]; then
@@ -238,20 +234,10 @@ if [ "$RC_BUILD" -ne 0 ]; then
   exit "$RC_BUILD"
 fi
 
-# Run the symbol gate and `pionc fetch pion/app` in parallel (and overlapped with pion_rt.c above).
+# `pionc fetch pion/app` (overlapped with pion_rt.c above).
 FETCH="$WORK/link-fetch.json"
 (cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH" 2> "$WORK/link-fetch.err" &
 PID_FETCH=$!
-PID_SYM=""
-if [ "$STILLFAIL_CORE" = ts ]; then
-  sh "$SCRIPT_DIR/check-ui-ts-symbols.sh" "$LIB" "$NM" > "$WORK/ui-ts-syms.log" 2>&1 &
-  PID_SYM=$!
-fi
-RC_SYM=0
-if [ -n "$PID_SYM" ]; then
-  wait "$PID_SYM" || RC_SYM=$?
-  cat "$WORK/ui-ts-syms.log"
-fi
 RC_RT=0
 if [ -n "$PID_RT" ]; then
   wait "$PID_RT" || RC_RT=$?
@@ -263,7 +249,6 @@ trap - INT TERM
 if [ -s "$WORK/link-fetch.err" ]; then
   cat "$WORK/link-fetch.err" >&2
 fi
-[ "$RC_SYM" -eq 0 ] || exit "$RC_SYM"
 [ "$RC_RT" -eq 0 ] || exit "$RC_RT"
 [ "$RC_FETCH" -eq 0 ] || exit "$RC_FETCH"
 
@@ -414,20 +399,16 @@ case "$PLATFORM" in
     "$CXX" -fuse-ld=lld -o "$OUT" "$RT" "$LIB" "$@" -Wl,/STACK:16777216
     ;;
   android)
-    # (over the Pion core: core_runtime's initializer named as stillfail_host_android.c calls it, core-init-sym.sh)
-    if [ "$STILLFAIL_CORE" != ts ]; then
-      set -- "$@" "$(sh "$SCRIPT_DIR/core-init-sym.sh" "$NM" "$LIB")"
-    fi
+    # (core_runtime's initializer named as stillfail_host_android.c calls it, core-init-sym.sh)
+    set -- "$@" "$(sh "$SCRIPT_DIR/core-init-sym.sh" "$NM" "$LIB")"
     # The JNI library whole (invar's android_host.c's Java_dev_invar_* are reached only from Java), bound to its own
     # definitions (QBE addresses Pion's own globals PC-relatively), with no symbol left for the loader to find.
     # shellcheck disable=SC2086
     $CC_CMD -shared -o "$OUT" -Wl,-soname,"$(basename "$OUT")" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--gc-sections \
       -Wl,--whole-archive "$LIB" -Wl,--no-whole-archive "$RT" "$@"
     "$NM" -D --defined-only "$OUT" | awk '{print $NF}' > "$WORK/dynsym.txt"
-    # (over the Pion core, and both, CoreHost's and AdbCore's natives too: a push's core, the core started ahead,
-    # 共享调试's own client; android_core.c alone registers its own)
-    jni="JNI_OnLoad Java_dev_invar_Native_start invar_main"
-    [ "$STILLFAIL_CORE" = ts ] || jni="$jni Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone \
+    # (CoreHost's and AdbCore's natives too: a push's core, the core started ahead, 共享调试's own client)
+    jni="JNI_OnLoad Java_dev_invar_Native_start invar_main Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone \
 Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone \
 Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send"
     for sym in $jni; do

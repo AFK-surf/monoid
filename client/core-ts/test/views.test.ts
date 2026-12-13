@@ -3657,6 +3657,61 @@ test("only the notice of a failed turn still where its agent stands offers 重�
   assert.equal(u.value.messages[2].notice.againSession, undefined);
 });
 
+test("only the current queued turn's coded account choice offers both retry and switching", async () => {
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, chatTopic("ws/st", 7));
+  const chat = thread(7, ["k"], t.host.nowMs());
+  t.set(workspace(), oneStation());
+  t.set(threads("ws/st"), [chat]);
+  const args = { profile: "Work", active: 8, cap: 8 };
+  const offer = { key: "station.notice.accountCapChoice", args };
+  const message = (n: number, noticeCode: J) => ({
+    ...entry(n, words(offer.key, args)), authorKind: "station", author: "station", noticeCode,
+  });
+  const entries = [
+    message(1, offer), message(2, offer),
+    message(3, { ...offer, key: "station.notice.accountCapProtectionChoice" }),
+    message(4, { ...offer, key: "station.notice.accountCapPaused" }),
+    message(5, { ...offer, key: "station.notice.accountCapProtectionPaused" }),
+    message(6, { ...offer, args: { profile: "Work", active: 8 } }),
+    message(7, undefined), { ...entry(8, "queued"), noticeCode: offer },
+    message(9, offer), { ...entry(10, "changed"), kind: "edit", target: 9 },
+    message(11, { key: "station.notice.accountCapChoiceUnavailable" }),
+  ];
+  t.set(pageOf("ws/st", 7), { first: 1, last: 11, entries, end: false, thread: chat });
+  const show = async (seq: number, patch: J = {}, state: J = {}) => {
+    const lastTurn = { kind: "input", outcome: "failed", declared: null, detail: "other: session_cap",
+      about: { thread: 7, seq, ts: `${seq}.0` }, startedAt: 10, endedAt: 11, ...patch };
+    t.set(sessionOf("ws/st", "k"), { session: fullSession("k", { lastTurn, ...state }), threads: [chat], turns: [] });
+    await t.read(u, 1);
+    const ms: J[] = u.value.messages;
+    for (const m of ms) {
+      assert.equal(m.noticeCode, undefined);
+      if (m.seq !== seq) assert.equal(m.notice?.reassignSession, undefined);
+    }
+    const m = ms.find((m) => m.seq === seq);
+    assert.equal(m.reportable, undefined);
+    return [m.notice?.againSession, m.notice?.reassignSession];
+  };
+  t.set(link("ws/st"), { state: "offline" });
+  assert.deepEqual(await show(2), ["k", "k"]);
+  assert.equal(u.value.offline, true);
+  assert.equal(u.value.messages[1].notice.short, "⏳ 排队中 · 并发已满（8/8）");
+  assert.match(u.value.messages[1].notice.lines[0], /补充消息会一起排队/);
+  t.set(link("ws/st"), { state: "online" });
+  assert.deepEqual(await show(2, {}, { pending: 2 }), ["k", "k"]);
+  assert.equal(u.value.offline, false);
+  assert.deepEqual(await show(3), ["k", "k"]);
+  for (const n of [4, 5, 6, 7, 9, 11]) assert.deepEqual(await show(n), ["k", undefined]);
+  assert.deepEqual(await show(8), [undefined, undefined]);
+  for (const about of [{ thread: 8, seq: 2, ts: "2.0" }, { thread: 7, seq: 1, ts: "2.0" }, { thread: 7, seq: 2, ts: "1.0" }]) {
+    assert.deepEqual(await show(2, { about }), [undefined, undefined]);
+  }
+  assert.deepEqual(await show(2, { detail: "other: different" }), ["k", undefined]);
+  assert.deepEqual(await show(2, {}, { process: "running" }), [undefined, undefined]);
+});
+
 test("chats view aggregates online stations' restart-interrupted summaries and omits the field when empty", async () => {
   const t = setup();
   const u = ui();
@@ -4761,7 +4816,7 @@ test("an_agent_only_in_slack_shows_what_was_said_there_on_its_page", async () =>
     [0, { at: "1970-01-01T00:00:01Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="Mia (U9)" ts="1.5">看看项目\n\nAttached files:\n- /ws/k/uploads/shot.png (shot.png, 13 bytes)</message>' }],
     [1, call("mcp__stillfail__chat_post", { to: "C0OPS/1.5", text: "*看了*" }, "1970-01-01T00:00:03Z", "c1")],
     [2, { at: "1970-01-01T00:00:03Z", kind: "tool_result", text: "posted", ok: true, callId: "c1" }],
-    [3, { at: "1970-01-01T00:00:04Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="GPT-Ember (<@UB2>)" ts="4.0">也看了\n\nAttached files:\n- /ws/j/uploads/pic.png (pic.png, 7 bytes)</message>' }],
+    [3, { at: "1970-01-01T00:00:04Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="GPT-Ember (<@UB2>)" ts="4.0">也看了\n\nAttached files:\n- /ws/j/uploads/pic.png (pic.png, 7 bytes)\n- /data/session-uploads/189f40034be7a199f1fa9891/pic.png (pic.png, 9 bytes)</message>' }],
     [4, { at: "1970-01-01T00:00:05Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="Mia (U9)" ts="5.0"><@UB2> 继续</message>' }],
     [5, { at: "1970-01-01T00:00:06Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="Mia (U9)" ts="6.0">还有提醒\n\nUnfetched files (call chat_history with to="C0OPS/1.5" and fetch=["<id>"] to download what you need):\n- id=F0DEF1 (CleanShot.png, 107978 bytes)</message>' }],
   ]);
@@ -4787,7 +4842,10 @@ test("an_agent_only_in_slack_shows_what_was_said_there_on_its_page", async () =>
   assert.deepEqual(v.elsewhere.map((s: J) => s.attachments ?? []), [
     [{ name: "shot.png", path: "/ws/k/uploads/shot.png", size: 13, owner: "k" }],
     [],
-    [{ name: "pic.png", path: "/ws/j/uploads/pic.png", size: 7, owner: "j" }],
+    [
+      { name: "pic.png", path: "/ws/j/uploads/pic.png", size: 7, owner: "j" },
+      { name: "pic.png", path: "/data/session-uploads/189f40034be7a199f1fa9891/pic.png", size: 9, owner: "j" },
+    ],
     [],
     [{ name: "CleanShot.png", path: "F0DEF1-CleanShot.png", size: 107978, owner: "k" }],
   ]);
@@ -5811,4 +5869,204 @@ test("Hub model candidates follow the live route, bound accounts and permission 
   admin.set(false);
   await t.read(choices, 2);
   assert.equal(choices.value.hubModels, undefined);
+});
+
+test("stationPart checks the current roster, authorization and pending edits on every read", async () => {
+  const t = setup({ all: true });
+  const part: Topic = { topic: "stationPart", scope: "ws", station: "ws/a", part: "profiles" };
+  const u = ui();
+  const listed = { id: "ws", stations: [{ id: 1 }, {}, { id: "a" }, { id: "a" }] };
+  const raw = overviewOf([], [profile("p", { models: ["a", "b", "c"], named: ["a", "b"] })]);
+  t.set(workspace(), listed);
+  t.subscribe(1, part);
+  await t.read(u, 1);
+  const withoutOverview = u.value;
+  assert.equal(withoutOverview, null, "no overview");
+  t.set(overview("ws/a"), raw);
+  await t.read(u, 1);
+  assert.equal(u.value[0].id, "p");
+  t.data.beginModels("ws/a", "p", ["a"]);
+  t.data.beginModels("ws/a", "p", undefined, ["c"]);
+  await t.read(u, 1);
+  assert.deepEqual(u.value[0].modelsSaving, ["b", "c"]);
+  t.set(workspace(), { id: "ws", stations: [{ id: "b" }] });
+  await t.read(u, 1);
+  const afterRemoval = u.value;
+  assert.equal(afterRemoval, null, "removed while the overview remains");
+  t.set(workspace(), listed);
+  await t.read(u, 1);
+  assert.equal(u.value[0].id, "p");
+  t.store.setAuthorize((topic) => topic.topic !== "workspace");
+  t.store.authGen.bumpWorkspace("ws");
+  assert.equal(t.views.compute(part), undefined, "a warm index grants no access");
+  t.store.setAuthorize(null);
+  t.store.changed(workspace());
+  await t.read(u, 1);
+  assert.equal(u.value[0].id, "p");
+  t.set(overview("ws/a"), { ...raw, viewer: 12345 });
+  await t.read(u, 1);
+  assert.equal(u.value, null, "unreadable");
+  t.fail(workspace(), new CoreError("not_found", "gone"));
+  await t.read(u, 1);
+  assert.equal(u.error.code, "not_found");
+});
+
+test("stationPart compares whole addresses on each published roster", () => {
+  const t = setup({ all: true });
+  t.set(workspace(), { id: "ws", stations: [{ id: "a" }] });
+  const shown = (station: string, scope = "ws") => {
+    const part: Topic = { topic: "stationPart", scope, station, part: "profiles" };
+    t.views.start(part);
+    const value = t.views.compute(part);
+    t.views.stop(part);
+    assert.ok(value && "ok" in value);
+    return value.ok;
+  };
+  for (const station of ["ws/a", "ws/", "ws/x/a", "ws/1"]) t.set(overview(station), overviewOf([], [profile("p")]));
+  assert.ok(Array.isArray(shown("ws/a")));
+  t.set(workspace(), { id: "ws", stations: [{ id: "b" }] });
+  assert.equal(shown("ws/a"), null);
+  t.set(workspace(), { id: "ws", stations: [{ id: "" }, { id: "x/a" }, { id: 1 }] });
+  t.set({ topic: "workspace", workspace: "ws/x" }, { id: "ws/x", stations: [{ id: "x/a" }] });
+  assert.ok(Array.isArray(shown("ws/")));
+  assert.ok(Array.isArray(shown("ws/x/a")));
+  assert.equal(shown("ws/x/a", "ws/x"), null);
+  assert.equal(shown("ws/1"), null);
+  assert.equal(shown("ws/a"), null);
+});
+
+test("newChat follows policy and profiles as the preferred pool changes", async () => {
+  const t = setup({ all: true, owners: ({ host, store, data }) => [new Choose({ store, data, now: () => host.nowMs(), agent: () => null })] });
+  const u = ui();
+  t.subscribe(1, { topic: "newChat", scope: "ws" });
+  await allUp(t, ["a", "b"]);
+  await t.read(u, 1);
+  assert.equal(u.value.autoStation, false);
+  t.set(overview("ws/b"), { ...busyOverview(20, false), schedulingEnforced: true });
+  await t.read(u, 1);
+  assert.deepEqual([u.value.autoStation, u.value.autoPoolCount], [true, 2]);
+  t.set(overview("ws/a"), overviewOf([], []));
+  await t.read(u, 1);
+  assert.deepEqual([u.value.autoPoolCount, u.value.station.id], [1, "b"]);
+  t.set(overview("ws/a"), busyOverview(20, false));
+  await t.read(u, 1);
+  assert.deepEqual([u.value.autoPoolCount, u.value.station.id], [2, "b"], "keep the current winner on a tie");
+  t.set(overview("ws/b"), busyOverview(20, false));
+  await t.read(u, 1);
+  assert.deepEqual([u.value.autoStation, u.value.autoPoolCount], [false, 0]);
+});
+
+test("stationPart watches just its listed link and follows it through reconnect and release", async () => {
+  const t = setup({ all: true });
+  const part: Topic = { topic: "stationPart", scope: "ws", station: "ws/a", part: "profiles" };
+  const a = link("ws/a");
+  const profiles = overview("ws/a");
+  const listed = { id: "ws", stations: [{ id: "b" }, { id: "a" }, { id: "a" }] };
+  const u = ui();
+  t.subscribe(1, part);
+  await t.read(u, 1);
+  assert.equal(u.messages, 0);
+  sameTopics(t.started(), [workspace()]);
+  t.set(workspace(), listed);
+  await t.read(u, 1);
+  sameTopics(t.started(), [a, profiles]);
+  assert.equal(t.store.watched(a), true);
+  assert.equal(t.store.inUse(link("ws/b")), false);
+  t.set(a, { state: "offline", message: "away" });
+  await t.read(u, 1);
+  assert.equal(t.store.watched(profiles), false);
+  t.set(a, { state: "online" });
+  await t.read(u, 1);
+  assert.equal(t.store.watched(profiles), true);
+  t.set(profiles, overviewOf([], [profile("p")]));
+  await t.read(u, 1);
+  assert.equal(u.value[0].id, "p");
+  t.set(a, { state: "connecting", last: "offline" });
+  await t.read(u, 1);
+  assert.equal(t.store.watched(profiles), false);
+  assert.equal(u.value[0].id, "p", "keep the held part while down");
+  t.set(a, { state: "online" });
+  await t.read(u, 1);
+  assert.equal(t.store.watched(profiles), true);
+  t.set(workspace(), { id: "ws", stations: [{ id: "b" }] });
+  await t.read(u, 1);
+  const afterRemoval = u.value;
+  assert.equal(afterRemoval, null);
+  assert.equal(t.store.inUse(a), false);
+  assert.equal(t.store.watched(profiles), false);
+  t.set(workspace(), listed);
+  await t.read(u, 1);
+  assert.equal(u.value[0].id, "p");
+  assert.equal(t.store.watched(a) && t.store.watched(profiles), true);
+  t.subscribe(2, part);
+  t.store.unsubscribe(1, 1);
+  await t.read(u, 2);
+  assert.equal(t.store.watched(a), true);
+  t.store.unsubscribe(1, 2);
+  // The view and then its sources each get their eviction grace.
+  await t.host.time.pass((EVICT_AFTER_MS * 5) / 2, 1000);
+  assert.equal(t.store.inUse(a), false);
+  sameTopics(t.stopped().filter((s) => s.topic === "link"), [a]);
+
+  const list = setup({ all: true });
+  list.set(workspace(), stations(list.nowS()));
+  list.subscribe(1, { topic: "stations", scope: "ws" });
+  await list.read(ui(), 1);
+  sameTopics(list.started().filter((s) => s.topic === "link"), ["a", "b", "c"].map((id) => link("ws/" + id)));
+});
+
+test("stationPart waits for a known offline link before watching the overview", async () => {
+  const t = setup({ all: true });
+  const a = link("ws/a");
+  const keep = t.store.watch(a, () => {});
+  t.set(a, { state: "offline", message: "away" });
+  t.subscribe(1, { topic: "stationPart", scope: "ws", station: "ws/a", part: "profiles" });
+  const u = ui();
+  await t.read(u, 1);
+  t.set(workspace(), stations(t.nowS()));
+  await t.read(u, 1);
+  keep.drop();
+  assert.equal(t.store.watched(a), true);
+  assert.equal(t.store.watched(overview("ws/a")), false);
+  t.set(a, { state: "online" });
+  await t.read(u, 1);
+  assert.equal(t.store.watched(overview("ws/a")), true);
+  sameTopics(t.started().filter((s) => s.topic === "link"), [a]);
+});
+
+test("an outline, its search and the chat resolve external messages in each agent's own threads", async () => {
+  const t = setup();
+  const u = ui();
+  const st = "ws/a";
+  const now = t.host.nowMs();
+  const agents = ["a", "b"].map((key) => fullSession(key, { connect: "ember" }));
+  const home = thread(7, ["a", "b"], now);
+  const source = (id: number, key: string, name: string) => ({ ...slackThread(id), channelName: name, sessions: [member(id, key, "ember")] });
+  const a = source(8, "a", "alpha");
+  const b = source(9, "b", "beta");
+  const other = { ...source(10, "a", "other"), threadTs: "2.0" };
+  t.subscribe(1, chatTopic(st, 7));
+  t.set(sessions(st), agents);
+  t.set(threads(st), [home, a, b, other]);
+  t.set(sessionOf(st, "a"), { session: agents[0], threads: [a, other], turns: [] });
+  t.set(sessionOf(st, "b"), { session: agents[1], threads: [b], turns: [] });
+  t.set(pageOf(st, 7), { first: 1, last: 1, entries: [{ ...entry(1, "start"), at: 1000 }], thread: null });
+  const heard = (to: string, at: number) => ({ kind: "user", at: "1970-01-01T00:00:02Z", text: `<message via="slack" thread="${to}" from="Lin (U9)" ts="${at}.0">needle ${at}</message>` });
+  t.data.putItems("transcript", st, "a", [[0, heard("C1/1.0", 2)], [1, heard("C1/2.0", 4)], [2, heard("C1/1.0", 5)]]);
+  t.data.putItems("transcript", st, "b", [[0, heard("C1/1.0", 3)]]);
+  await t.read(u, 1);
+  const names = (rows: J[]) => rows.map((r) => r.place.name);
+  const expected = ["#alpha", "#beta", "#other", "#alpha"];
+  assert.deepEqual(names([...u.value.elsewhere, ...u.value.messages.flatMap((m: J) => m.elsewhere ?? [])]), expected);
+  const found = (word: string) => t.views.outlineFound(st, 7, { words: [word], found: [], held: 1, of: 1, whole: true }).days.flatMap((d: J) => d.items);
+  assert.deepEqual(found("absent"), []);
+  const hits = found("needle");
+  assert.deepEqual(names(hits), expected);
+  const rows = () => t.views.outlineRows(st, 7, [], hits.map((r: J) => r.key)).rows;
+  const before = rows();
+  assert.deepEqual(names(before), expected);
+  assert.deepEqual(rows(), before);
+  t.set(threads(st), [home, { ...a, channelName: "renamed" }, b, other]);
+  assert.deepEqual(names(rows()), ["#renamed", "#beta", "#other", "#renamed"]);
+  assert.deepEqual(names(before), expected);
 });

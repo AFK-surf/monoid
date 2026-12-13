@@ -1,3 +1,4 @@
+import { copyMdPart, mdLayout, MD_LAYOUT } from "./md-layout.ts";
 import { ENTRY_THING_FILL_KEY, entryThingStep, openEntryThings } from "./entry-things.ts";
 // One signed-in account's database: the tables of db/schema.ts, read by indexed queries, written by
 // one writer. Everything here is synchronous (the host's SQLite is), on the core's one thread.
@@ -53,14 +54,15 @@ import {
   parse,
   placesFor,
 } from "./collection.ts";
+import { ensureUsageBlocks } from "./schema.ts";
 import { DocsStore, type SyncTagRecord, type UsageDocMeta } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
-import { KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
+import { type KeptHost, KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
 import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, chatFindFillPart, ensureChatFind } from "./chat-find.ts";
 import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
 import { CHAT_COUNTS_REMAKE } from "./chat-counts.ts";
-import { type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureThreadUnreadOnOpen, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
+import { CreatingAccount, type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, dropLogCountCursor, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureMdKeptBytes, ensureThreadUnreadOnOpen, mdKeptTriggers, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
 import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
@@ -106,6 +108,8 @@ export class AccountDb {
   /// Whether `chat_find` and `chat_find_gram` were verified/created at open (false when read-only or disk-full rollback).
   readonly chatFindVerified: boolean = false;
   readonly #runner: Runner;
+  /// The connection stores and kept values use: while a fresh account is created, its one transaction (`CreatingAccount`).
+  #using: Sql;
   #inTx = false;
   /// The stations whose events wrote in this transaction. A write outside an event has no known station.
   #fromStation: string | null = null;
@@ -166,6 +170,10 @@ export class AccountDb {
   readonly #derive: Derive;
   /// The chat indexes of `#pendingChat` not made yet: reads naming them run without (schema.ts `asBuilt`).
   readonly #unbuilt = new Set<string>();
+
+  chatIndexReady(index: string): boolean {
+    return this.chatColumnsMade !== null && !this.#unbuilt.has(index);
+  }
   /// What each step of this database's open took, ms (`Data` `OpenTiming`): zero where not timed (no `now`).
   readonly openSteps: Record<string, number> = {};
   /// Whether a resumable background `slack_said` `bot`/`group`/`comma` backfill is pending (`meta`).
@@ -176,6 +184,7 @@ export class AccountDb {
   /// Whether a resumable background `said.fill` backfill is pending (`meta`).
   #pendingSaidFill = false;
   #pendingEntryThings = false;
+  #pendingMd: ReturnType<typeof mdLayout> = null;
   #legacyEntryThings = false;
 
   constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive, now?: () => number) {
@@ -191,11 +200,15 @@ export class AccountDb {
     this.sub = sub;
     this.name = name;
     this.sql = sql;
+    this.#using = sql;
     this.#runner = runner;
     this.#derive = derive;
     this.found = versionOf(sql);
-    this.kept = new KeptValues({
-      sql,
+    const using = () => this.#using;
+    const keptHost = {
+      get sql() {
+        return using();
+      },
       write: (fn) => this.#write(fn),
       run: (q, params) => void this.#run(q, params),
       cache: this.#cache,
@@ -204,56 +217,94 @@ export class AccountDb {
         return v === null ? undefined : v;
       },
       record: (d, owner) => (d.source.table === "chat" ? this.chat(owner[0], owner[1]) : d.source.table === "station" ? this.stationDoc(owner[0], d.source.kind ?? "overview") : this.overviewProfiled(owner[0])),
-    });
-    this.readOnly = !timed("migrate", () => migrate(sql));
+    } satisfies KeptHost;
+    this.kept = new KeptValues(keptHost);
 
-    const env: DbEnv = {
-      sql,
-      readOnly: this.readOnly,
-      kept: this.kept,
-      cache: this.#cache,
-      derive,
-      unbuilt: this.#unbuilt,
-      full: () => this.#full,
-      failed: () => this.#failed !== null,
-      write: (fn) => this.#write(fn),
-      run: (q, params) => this.#run(q, params),
-      tell: (topic) => this.#tell(topic),
-      tellChat: (station, id, before, after) => this.#tellChat(station, id, before, after),
-      tellChatRead: (station, archived, id, before, after, ordBefore, ordAfter) => this.#tellChatRead(station, archived, id, before, after, ordBefore, ordAfter),
-      tellLogChange: (key, entry) => void this.#changes.logs.set(key, entry),
-      tellFreed: (station, session) => void this.#changes.freed.push([station, session]),
-      tellCame: (station, session) => void this.#changes.came.push([station, session]),
-      listed: (station, list) => this.listed(station, list),
-      markListed: (station, list, confirmed, changed) => this.#markListed(station, list, confirmed, changed),
-      bumpRev: (station, list) => this.#bumpRev(station, list),
-      loadedList: (station, kind) => this.#loadedList(station, kind),
-      byKey: (found, all, byKey, keyOf, make) => this.#byKey(found, all, byKey, keyOf, make),
-      cached: (key, json, make, read) => this.#cached(key, json, make, read),
-    };
+    const fresh = this.found === 0 && sql.all("SELECT 1 FROM sqlite_master LIMIT 1").length === 0;
+    if (fresh) sql.exec("BEGIN IMMEDIATE");
+    try {
+      const opening = fresh ? new CreatingAccount(sql) : sql;
+      this.readOnly = !timed("migrate", () => migrate(opening));
 
-    this.#docs = new DocsStore(env);
-    this.#slack = new SlackSaidStore(env);
-    this.#logs = new LogsStore(env, this.#slack);
-    this.#keptCache = new KeptCacheStore(env, this.#logs);
-    this.#jobs = new JobsStore(env);
-    this.#chats = new ChatsStore(env, (station, key) => this.#sessions.summary(station, key));
-    this.#sessions = new SessionsThreadsStore(env, {
-      summaryCame: (station, key, summary) => this.#chats.summaryCame(station, key, summary),
-      readRows: (station, thread, n) => this.#chats.readRows(station, thread, n),
-      tellLog: (table, station, id, put) => this.#logs.tellLog(table, station, id, put),
-      forgetEntries: (station, thread) => this.#logs.forgetEntries(station, thread),
-    });
+      const env = {
+        get sql() {
+          return using();
+        },
+        readOnly: this.readOnly,
+        kept: this.kept,
+        cache: this.#cache,
+        derive,
+        unbuilt: this.#unbuilt,
+        full: () => this.#full,
+        failed: () => this.#failed !== null,
+        write: (fn) => this.#write(fn),
+        run: (q, params) => this.#run(q, params),
+        tell: (topic) => this.#tell(topic),
+        tellChat: (station, id, before, after) => this.#tellChat(station, id, before, after),
+        tellChatRead: (station, archived, id, before, after, ordBefore, ordAfter) => this.#tellChatRead(station, archived, id, before, after, ordBefore, ordAfter),
+        tellLogChange: (key, entry) => void this.#changes.logs.set(key, entry),
+        tellFreed: (station, session) => void this.#changes.freed.push([station, session]),
+        tellCame: (station, session) => void this.#changes.came.push([station, session]),
+        listed: (station, list) => this.listed(station, list),
+        markListed: (station, list, confirmed, changed) => this.#markListed(station, list, confirmed, changed),
+        bumpRev: (station, list) => this.#bumpRev(station, list),
+        loadedList: (station, kind) => this.#loadedList(station, kind),
+        byKey: (found, all, byKey, keyOf, make) => this.#byKey(found, all, byKey, keyOf, make),
+        cached: (key, json, make, read) => this.#cached(key, json, make, read),
+      } satisfies DbEnv;
 
+      this.#docs = new DocsStore(env);
+      this.#slack = new SlackSaidStore(env);
+      this.#logs = new LogsStore(env, this.#slack);
+      this.#keptCache = new KeptCacheStore(env, this.#logs);
+      this.#jobs = new JobsStore(env);
+      this.#chats = new ChatsStore(env, (station, key) => this.#sessions.summary(station, key));
+      this.#sessions = new SessionsThreadsStore(env, {
+        summaryCame: (station, key, summary) => this.#chats.summaryCame(station, key, summary),
+        readRows: (station, thread, n) => this.#chats.readRows(station, thread, n),
+        tellLog: (table, station, id, put) => this.#logs.tellLog(table, station, id, put),
+        forgetEntries: (station, thread) => this.#logs.forgetEntries(station, thread),
+        forgetRevisions: (station, thread) => {
+          this.dropStationDoc(station, `memory\nattachmentRevision/${thread}`, null);
+          this.dropStationDoc(station, `memory\nattachmentPending/${thread}`, null);
+        },
+      });
+
+      this.#using = opening;
+      this.chatFindVerified = this.#open(opening, derive, timed);
+      if (fresh) opening.exec("COMMIT");
+      this.#using = sql;
+    } catch (error) {
+      this.#using = sql;
+      if (fresh) {
+        try {
+          sql.exec("ROLLBACK");
+        } catch {
+          // SQLite already rolled back.
+        }
+      }
+      throw error;
+    }
+    this.#bursts = Effect.runSync(Queue.unbounded<void>());
+    // The one write fiber: a burst is committed once what started it has run.
+    this.#writer = runner.fork(Effect.forever(Effect.andThen(Queue.take(this.#bursts), Effect.andThen(Effect.yieldNow, Effect.sync(() => this.#commit())))));
+  }
+
+  #open(sql: Sql, derive: Derive, timed: <T>(step: string, f: () => T) => T): boolean {
+    let verified = false;
     const snapshot = timed("readSchemaSnapshot", () => readSchemaSnapshot(sql));
     this.#legacyEntryThings = snapshot.indexes.has("entry_things");
+    let keptMakings: Map<string, unknown> | undefined;
     if (!this.readOnly) {
       try {
-        this.sql.exec("PRAGMA journal_size_limit = 8388608");
+        sql.exec("PRAGMA journal_size_limit = 8388608");
       } catch {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
-      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+      ensureUsageBlocks(sql, snapshot);
+      // (what is kept beside records, as each was made: `kept <table>`, read here for `kept.open`)
+      const keptKeys = KEPT_ALL.map((d) => `kept ${d.table}`);
+      const metaKeys = [
         SLACK_SAID_BOT_BACKFILL_KEY,
         CHAT_REMAKE,
         CHAT_COUNTS_REMAKE,
@@ -263,7 +314,10 @@ export class AccountDb {
         SLACK_FILL_KEY,
         SLACK_WHO_FILL_KEY,
         SLACK_IDENTITY_FILL_KEY,
-      ]);
+        ...keptKeys,
+      ];
+      const metaRows = sql.all(`SELECT key, value FROM meta WHERE key IN ('account', ${metaKeys.map(() => "?").join(", ")})`, metaKeys);
+      keptMakings = new Map(metaRows.filter((r) => keptKeys.includes(String(r[0]))).map((r) => [String(r[0]), r[1]]));
       let hadAccount = false;
       let botBackfillDone = false;
       let chatRemake = false;
@@ -282,7 +336,7 @@ export class AccountDb {
         else if (r[0] === SLACK_WHO_FILL_KEY) slackWhoPending = true;
         else if (r[0] === SLACK_IDENTITY_FILL_KEY) slackIdentityPending = true;
       }
-      if (!hadAccount) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
+      if (!hadAccount) sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [this.sub]);
       timed("ensureLetters", () => ensureLetters(sql, snapshot));
       try {
         this.#pendingLogNumbers = timed("ensureLogNumbersOnOpen", () => ensureLogNumbersOnOpen(sql, snapshot));
@@ -315,11 +369,11 @@ export class AccountDb {
         // No room to make it: the first threads are found by FIRST this time.
       }
       // (after the tables they are kept beside, station_part's: ensureOverviewParts)
-      timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot));
+      timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot, keptMakings));
       try {
         // (what finds each chat, beside it: made by the Pion core, kept by the triggers here: chat-find.ts)
         timed("ensureChatFind", () => ensureChatFind(sql, snapshot));
-        this.chatFindVerified = true;
+        verified = true;
       } catch {
         // No room to make it: fall back cleanly without touching `chat_find` / `chat_find_gram`.
       }
@@ -354,6 +408,7 @@ export class AccountDb {
       this.#pendingSlackIdentity = slackIdentityPending || slackOpened.backfillIdentity;
       timed("openEvicted", () => this.#logs.openEvicted(snapshot));
       timed("openLogBytes", () => this.#keptCache.openLogBytes(snapshot));
+      this.#pendingMd = mdLayout(snapshot.tables, snapshot.indexes);
       timed("openMediaTables", () => this.#keptCache.openMediaTables(snapshot));
     } else {
       if (snapshot.tables.has("meta")) {
@@ -376,9 +431,7 @@ export class AccountDb {
       this.#sessions.openDetail(true, snapshot);
       if (threadUnreadMade(this.sql, snapshot) && snapshot.indexes.has("chat_recent")) this.#sessions.firstFound();
     }
-    this.#bursts = Effect.runSync(Queue.unbounded<void>());
-    // The one write fiber: a burst is committed once what started it has run.
-    this.#writer = runner.fork(Effect.forever(Effect.andThen(Queue.take(this.#bursts), Effect.andThen(Effect.yieldNow, Effect.sync(() => this.#commit())))));
+    return verified;
   }
 
   // ── writing ──
@@ -773,6 +826,22 @@ export class AccountDb {
       return { more: w.done };
     } });
     this.#pendingEntryThings = false;
+    const layout = this.#pendingMd;
+    this.#pendingMd = null;
+    if (layout === "copy") out.push({ name: "md.copy", step: (ctx) => {
+      const w = ctx.within(() => copyMdPart(this.sql, ctx.n, () => this.#switchMd(true)));
+      if (!("done" in w)) return w;
+      return { more: w.done };
+    } });
+    if (layout) out.push({ name: "md.swap", step: (ctx) => {
+      const w = ctx.within(() => {
+        if (layout === "index") this.sql.exec(MD_LAYOUT.MD_REINDEX);
+        // A failed or refused copy can also release the dependency. Only a committed end marker permits the switch.
+        else if (this.sql.all(MD_LAYOUT.MD_CURSOR)[0]?.[0] === 1) this.#switchMd(false);
+      });
+      if (!("done" in w)) return w;
+      return { more: false };
+    } });
     if (this.#pendingSaidFill) out.push({ name: "said.fill", step: (ctx) => this.#saidFillStep(ctx) });
     if (this.#pendingSlackFill) out.push({ name: "slack.fill", step: (ctx) => this.#slackFillStep(ctx) });
     if (this.#pendingSlackWho) out.push({ name: "slack.who", step: (ctx) => this.#slackWhoStep(ctx) });
@@ -1025,6 +1094,24 @@ export class AccountDb {
     return { more: res.status === "more" };
   }
 
+  // The old table is the sole source of counts until this transaction. A completed count stays
+  // exact across the switch. A partial one loses its cursor and starts over under log.bytes.
+  // Where the counts' tables could not be made (openLogBytes), only the table moves.
+  #switchMd(empty: boolean): void {
+    const sql = this.sql;
+    const counts = sql.all(MD_LAYOUT.MD_COUNTS)[0]?.[0] === 2;
+    const counted = counts && !empty && sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = 'md_kept' AND station = ''").length > 0;
+    dropLogCountCursor(sql, "md_kept");
+    sql.exec(empty ? "DROP TABLE md_kept; " + MD_LAYOUT.MD_TABLE : MD_LAYOUT.MD_SWITCH);
+    if (!counts) return;
+    if (counted) {
+      for (const [, stmt] of mdKeptTriggers()) sql.exec(stmt);
+    } else {
+      ensureMdKeptBytes(sql, new Map());
+      this.#keptCache.forgetMdCount();
+    }
+  }
+
   /// The logs not counted yet counted, `n` rows of one station's a step (kept-cache.ts `countLogsStep`).
   logBytesTask(): Task | null {
     if (this.readOnly || this.#closed || !this.#keptCache.logsToCount()) return null;
@@ -1064,7 +1151,8 @@ export class AccountDb {
     return out;
   }
 
-  /// Background backfill of missing `usage_rollup` rows on upgraded or timezone-changed DBs, 1 station per step.
+  /// Background backfill of missing `usage_rollup` / `usage_rollup_30` rows on upgraded or timezone-changed DBs, 1 station
+  /// per step.
   usageRollupTask(
     onStationDone?: (address: string, fallback: boolean) => void,
     validate?: (built: J) => boolean,
@@ -1075,12 +1163,13 @@ export class AccountDb {
     return {
       name: "usage.rollup",
       step: () => {
-        const curKey = this.kept.makerKeyOf(KEPT.usageRollup) ?? "";
+        const curKey = `${this.kept.makerKeyOf(KEPT.usageRollup) ?? ""}\u0001${this.kept.makerKeyOf(KEPT.usageRollup30) ?? ""}`;
         if (curKey !== lastKey) {
           lastKey = curKey;
           after = "";
         }
-        const res = this.kept.backfillOne(KEPT.usageRollup, ([addr]) => this.stationDoc(addr, "usage"), after, validate);
+        // (a station's 7- and 30-day rollups made of its 60 days read once)
+        const res = this.kept.backfillSome([KEPT.usageRollup, KEPT.usageRollup30], ([addr]) => this.stationDoc(addr, "usage"), after, validate);
         after = res.nextAfter;
         if (res.addr !== undefined) onStationDone?.(res.addr, res.fallback === true);
         return { more: res.more };
@@ -1187,6 +1276,7 @@ export class AccountDb {
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }
   stationDoc(station: string, kind: string): J { return this.#docs.stationDoc(station, kind); }
   preloadWorkspaceStationDocs(workspace: string, kind: string, addresses: readonly string[]): void { this.#docs.preloadWorkspaceStationDocs(workspace, kind, addresses); }
+  nearestWindowDocs(addresses: readonly string[], prefix: string, from: number, to: number, stepMs: number): Map<string, J> { return this.#docs.nearestWindowDocs(addresses, prefix, from, to, stepMs); }
   stationConfirmed(station: string, kind: string): number | null { return this.#docs.stationConfirmed(station, kind); }
   allStationsWithUsage(): string[] {
     const rows = this.sql.all("SELECT address FROM station WHERE kind = 'usage'", []);
@@ -1195,6 +1285,7 @@ export class AccountDb {
     return out;
   }
   stationUsageMeta(station: string): UsageDocMeta | null { return this.#docs.stationUsageMeta(station); }
+  usageConfirmedWhole(station: string, heldFrom: number | null): { confirmed: number | null; wholeAt: number | null; tz: number | null } { return this.#docs.usageConfirmedWhole(station, heldFrom); }
   usageDocRev(station: string): number { return this.#docs.usageDocRev(station); }
   touchStationConfirmed(station: string, kind: "overview" | "usage", confirmed: number, tag?: SyncTagRecord | null): void { this.#docs.touchStationConfirmed(station, kind, confirmed, tag); }
   touchStationConfirmedIfTagMatches(station: string, kind: "overview" | "usage", confirmed: number, sentEtag: string, sentScope: string) {
@@ -1236,12 +1327,34 @@ export class AccountDb {
   // ── lists ──
 
   /// Whether a station's list has been read (else it is not known: undefined, not empty).
-  listed(station: string, list: ListKind): boolean {
+  listed(station: string, list: ListKind, withPart = false): boolean {
+    return this.#hasList(station, list, withPart);
+  }
+
+  #hasList(station: string, list: ListKind | "attachmentRevisions", withPart = false): boolean {
     const key = K("listed", station, list);
     if (this.#cache.has(key)) return this.#cache.get(key) === true;
-    const known = this.sql.all("SELECT 1 FROM list WHERE station = ? AND list = ?", [station, list]).length > 0;
+    const joined = withPart && list === "chats" ? this.#docs.chatListWithPart(station) : undefined;
+    const known = joined ?? this.sql.all("SELECT 1 FROM list WHERE station = ? AND list = ?", [station, list]).length > 0;
     this.#cache.set(key, known);
     return known;
+  }
+
+  /// A core that kept a cursor before it knew about attachment revisions could already
+  /// have acknowledged a correction. Only a station with cached messages needs a check.
+  needsAttachmentCheck(station: string): boolean {
+    return this.listed(station, "threads") && !this.#hasList(station, "attachmentRevisions") &&
+      (this.sql.all("SELECT 1 FROM entry WHERE station = ? LIMIT 1", [station]).length > 0 ||
+       this.sql.all("SELECT 1 FROM letter WHERE station = ? LIMIT 1", [station]).length > 0);
+  }
+
+  /// Keep this with the list's pending revisions, without announcing a new list to views.
+  checkedAttachments(station: string): void {
+    if (this.#lost.has(null) || this.#lost.has(station) || this.#hasList(station, "attachmentRevisions")) return;
+    this.#write(() => {
+      this.#run("INSERT INTO list (station, list) VALUES (?, 'attachmentRevisions')", [station]);
+      this.#cache.set(K("listed", station, "attachmentRevisions"), true);
+    });
   }
 
   /// How often a station's sidebar rows changed (what a change made here waits on: views/local.ts).
@@ -1522,7 +1635,11 @@ export class AccountDb {
   logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined { return this.#logs.logSpanKept(table, station, id); }
   entryPresent(station: string, id: string, from: number, to: number): boolean { return this.#logs.entryPresent(station, id, from, to); }
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number { return this.#logs.logCount(table, station, id, from, to); }
-  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void { this.#logs.putLog(table, station, id, items, cutAfter, keep); }
+  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false, replaced?: (n: number) => void): void { this.#logs.putLog(table, station, id, items, cutAfter, keep, false, replaced); }
+  rewriteOf(table: string, station: string, id: string): number { return this.#logs.rewriteOf(table, station, id); }
+  reviseHeld(table: "entry" | "letter", station: string, id: string, items: [number, J][]): void {
+    this.#logs.putLog(table, station, id, items, null, false, true);
+  }
   /// As `putLog`, its commit waiting up to `ms` (`soon`).
   putLogSoon(ms: number, table: LogTable, station: string, id: string, items: [number, J][]): void { this.soon(ms, () => this.#logs.putLog(table, station, id, items, null)); }
   discardTranscriptFrom(ms: number, station: string, id: string, start: number): void {

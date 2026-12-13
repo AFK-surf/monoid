@@ -7,6 +7,7 @@
 // stream's cursor as it ends, resumes and goes quiet; another workspace beside. Where the cores are known to say
 // something apart, the test says what and why, and holds both to it.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,7 +18,7 @@ import { pathToFileURL } from "node:url";
 import { buildPion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
 import { unpackChatFrame } from "../../../client/core-ts/test/inline-preview-wire.ts";
 import { setCurrent } from "../../../client/core-ts/src/i18n.ts";
-import { MARKS, base, chatsOf, started, stationHost, stationReplies, status, threadView } from "../../../client/core-ts/test/station-fixture.ts";
+import { MARKS, base, chatsOf, started, stationHost, stationLater, stationReplies, status, threadView } from "../../../client/core-ts/test/station-fixture.ts";
 import { apply as applyOps } from "../../../client/core-ts/src/delta.ts";
 
 // (the TypeScript core's own Effect, from its packages)
@@ -105,14 +106,14 @@ const FIRST = `retry: 3000\n\nevent: made\ndata: ${JSON.stringify({ rows: true, 
 /// own copy, and every step done to both: what the page asks, what the station tells, the clock passing.
 class Pair {
   /// `answers`: what each core's station answers (made once for each: a station changes its own as it is written to);
-  /// `setup(s, answers)`: anything more of each.
-  static async of(name, answersOf, setup, more = []) {
+  /// `setup(s, answers)`: anything more of each; `sample`: the TypeScript core's spans sampled (its traces read).
+  static async of(name, answersOf, setup, more = [], sample = 0) {
     // (the TypeScript core's words are in one language for the process: each pair starts in Chinese)
     setCurrent("zh");
     const tsAnswers = answersOf();
     const piAnswers = answersOf();
     const p = new Pair();
-    p.ts = await started(tsAnswers, 0, undefined, (st) => {
+    p.ts = await started(tsAnswers, sample, undefined, (st) => {
       if (more.length > 0) st.cloud.more = more;
       setup?.(st, tsAnswers);
     });
@@ -232,6 +233,23 @@ function same(pair, id, what, pick = (v) => v) {
 }
 
 const said = (n, at = n) => ({ thread: 7, n, kind: "message", ts: `${n}.0`, authorKind: "agent", author: "k1", authorName: null, text: `好 ${n}`, at });
+
+test("other presets: both cores ask only on press and never fall back to the station list", async () => {
+  const pair = await Pair.of("other-presets", () => ({
+    ...base(),
+    "GET /presets/others": status(404, { error: "no route GET /presets/others" }),
+  }));
+  try {
+    assert.deepEqual(pair.asked(/^GET \/presets\/others$/), [0, 0]);
+    const lists = pair.asked(/^GET \/presets$/);
+    await pair.say({ id: 1, subscribe: { topic: "otherPresets", scope: "ws" } });
+    assert.deepEqual(pair.asked(/^GET \/presets\/others$/), [1, 1]);
+    assert.deepEqual(pair.asked(/^GET \/presets$/), lists);
+    assert.deepEqual(same(pair, 1, "no route"), { reading: false, presets: [] });
+  } finally {
+    pair.close();
+  }
+});
 
 test("unreadLine: as the chat opens, as it is shown, read with its end in view, and opened again", async () => {
   const pair = await Pair.of("unread", () => ({
@@ -483,7 +501,7 @@ test("another workspace beside: what each says stays its own, as the one in view
   }
 });
 
-// (the jobs' chats as each core finds them, `data.ts` `chatOfJob`, `cc_job_chats.pion`: a job's session a chat's id,
+// (the jobs' chats as each core finds them, `data.ts` `chatsOfJobs`, `cc_job_chats.pion`: a job's session a chat's id,
 // listed or archived; a chat's own session; a sub-agent's, among a chat's agents alone; one no chat has; one that is an
 // archived chat's id and a listed chat's session at once, where the listed one comes first; a job that names its chat)
 test("jobs' chats: by a chat's id listed or archived, its session, a sub-agent's, none, and a listed one before an archived one", async () => {
@@ -540,6 +558,7 @@ test("jobs' chats: by a chat's id listed or archived, its session, a sub-agent's
   }
 });
 
+const version = (text) => createHash("sha256").update(text).digest().subarray(0, 8).toString("base64").slice(0, 11);
 const preview = (name, inlinePreview, path = "/w/" + name) => ({ name, path, size: Buffer.byteLength(inlinePreview), inlinePreview });
 const placed = (n, ...attachments) => ({ ...said(n), text: attachments.map((a) => "[看](" + a.name + ")").join("\n\n"), attachments });
 const chat = { topic: "chat", station: "ws/st", thread: 7 };
@@ -565,6 +584,8 @@ test("inline previews in chat and compact chat: first page, addition and removal
     function check(id, stage, sources, bytes, delta) {
       const { inlinePreviews, ...rest } = same(pair, id, stage);
       assert.deepEqual(inlinePreviews, sources);
+      assert.deepEqual(rest.messages[2].attachments.map((f) => f.pv), sources ? [version(a.inlinePreview), version(b.inlinePreview)] : []);
+      assert.deepEqual(rest.messages[3]?.attachments[0]?.pv, stage === "append" ? version(c.inlinePreview) : undefined);
       assert.doesNotMatch(JSON.stringify(rest), /inlinePreview|检查完成|明日发布|<p>你好/);
       for (const core of ["ts", "pion"]) {
         const frames = pair.wire.filter((f) => f.core === core && f.id === id && f.sideBytes);
@@ -638,7 +659,7 @@ test("inline previews: the full side buffer is delivered once on open or append,
 });
 
 test("inline previews: missing and invalid sources, duplicate, quoted, unplaced and other authors", async () => {
-  const f = preview("a.HTM", "秘密");
+  const f = { ...preview("a.HTM", "秘密"), pv: "AAAAAAAAAAA" };
   const pair = await previewPair("invalid", [
     placed(1, { ...f, inlinePreview: undefined }),
     placed(2, { ...f, inlinePreview: 42 }),
@@ -652,7 +673,7 @@ test("inline previews: missing and invalid sources, duplicate, quoted, unplaced 
     await pair.say({ id: 1, subscribe: chat });
     const v = same(pair, 1, "no sources");
     assert.equal(v.messages.length, 7);
-    assert.doesNotMatch(JSON.stringify(v), /inlinePreview|秘密/);
+    assert.doesNotMatch(JSON.stringify(v), /inlinePreview|"pv"|秘密/);
     assert.ok(pair.wire.every((f) => !f.sideBytes));
   } finally {
     pair.close();
@@ -666,6 +687,7 @@ test("inline previews: last four by default, from the first unread forward then 
     try {
       await pair.say({ id: 1, subscribe: chat });
       const v = same(pair, 1, "read " + read);
+      assert.deepEqual(v.messages.map((m) => m.attachments[0]?.pv), entries.map((_, i) => version(String(i))));
       assert.equal(v.at, read === 6 ? undefined : read + 1);
       assert.deepEqual(v.inlinePreviews, Object.fromEntries(order.map((i) => ["/w/" + i, String(i)])));
     } finally {
@@ -712,7 +734,7 @@ test("inline previews stay out of both cores' stored thread summaries on message
       };
       for (const rows of [ts, pion]) {
         assert.equal(rows.length, 1);
-        assert.doesNotMatch(rows[0][0], /inlinePreview/);
+        assert.doesNotMatch(rows[0][0], /inlinePreview|"pv"/);
         assert.deepEqual(JSON.parse(rows[0][0]).lastMessage, expected);
       }
     }
@@ -737,7 +759,10 @@ test("inline previews: 50 uploads read only the chosen source, ordinary appends 
       return got;
     });
     await pair.say({ id: 1, subscribe: chat });
-    assert.deepEqual(same(pair, 1, "full window").inlinePreviews, { "/w/49": files[49].inlinePreview });
+    const full = same(pair, 1, "full window");
+    assert.deepEqual(full.inlinePreviews, { "/w/49": files[49].inlinePreview });
+    const versions = files.map((f) => version(f.inlinePreview));
+    assert.deepEqual(full.messages.map((m) => m.attachments[0]?.pv), versions);
     for (const got of reads) {
       assert.equal(got.length, 1, "one batch of chosen originals");
       assert.equal(got[0].length, 1);
@@ -745,7 +770,9 @@ test("inline previews: 50 uploads read only the chosen source, ordinary appends 
       got.length = 0;
     }
     await pair.tell("thread", { id: 7, entries: [said(51)] });
-    assert.deepEqual(same(pair, 1, "plain append").inlinePreviews, { "/w/49": files[49].inlinePreview });
+    const appended = same(pair, 1, "plain append");
+    assert.deepEqual(appended.inlinePreviews, { "/w/49": files[49].inlinePreview });
+    assert.deepEqual(appended.messages.map((m) => m.attachments[0]?.pv), [...versions, undefined]);
     assert.deepEqual(reads, [[], []]);
     await Effect.runPromise(pair.ts.core.inner.data.written);
     for (const db of dbs) {
@@ -764,15 +791,120 @@ test("inline previews: replacing a source of equal length, editing and removing 
   const pair = await previewPair("replace-source", [page(1, "old")]);
   try {
     await pair.say({ id: 1, subscribe: chat });
+    const check = (text) => {
+      const v = same(pair, 1, text);
+      assert.deepEqual(v.inlinePreviews, { "/w/a.html": text });
+      assert.deepEqual(v.messages[0].attachments[0].pv, version(text));
+    };
+    check("old");
     for (const text of ["new", "new", "end"]) {
       await pair.tell("thread", { id: 7, entries: [page(1, text)] });
-      assert.deepEqual(same(pair, 1, text).inlinePreviews, { "/w/a.html": text });
+      check(text);
     }
     await pair.tell("thread", { id: 7, entries: [{ ...page(2, "now"), kind: "edit", target: 1 }] });
-    assert.deepEqual(same(pair, 1, "edited").inlinePreviews, { "/w/a.html": "now" });
+    check("now");
     await pair.tell("thread", { id: 7, entries: [{ ...page(3, "bad"), kind: "edit", target: 1,
       attachments: [{ ...preview("a.html", "bad"), inlinePreview: [2, "a".repeat(64)] }] }] });
-    assert.equal(same(pair, 1, "invalid").inlinePreviews, undefined);
+    assert.doesNotMatch(JSON.stringify(same(pair, 1, "invalid")), /inlinePreview|"pv"/);
+  } finally {
+    pair.close();
+  }
+});
+
+test("inline previews: versions follow attachment ordinals across path reuse and budget eviction", async () => {
+  const file = preview("a.html", "old");
+  const pair = await previewPair("versions", [
+    placed(1, file),
+    placed(2, preview("skip.txt", "skip"), file, { ...file, path: "/w/other" }, preview("b.htm", "new", file.path)),
+    placed(3, ...["", "constructor", "prototype", "__proto__"].map((path, i) => preview(i + ".html", "bad", path))),
+  ]);
+  try {
+    await pair.say({ id: 1, subscribe: chat });
+    const first = same(pair, 1, "placed");
+    assert.deepEqual(first.inlinePreviews, { [file.path]: "old" });
+    const versions = [[version("old")], [undefined, version("old"), undefined, version("new")], Array(4).fill(undefined)];
+    assert.deepEqual(first.messages.map((m) => m.attachments.map((f) => f.pv)), versions);
+    const large = preview("big.mbui", "x".repeat(16384));
+    await pair.tell("thread", { id: 7, entries: [placed(4, large)] });
+    const next = same(pair, 1, "evicted");
+    assert.deepEqual(next.inlinePreviews, { [large.path]: large.inlinePreview });
+    assert.deepEqual(next.messages.map((m) => m.attachments.map((f) => f.pv)), [...versions, [version(large.inlinePreview)]]);
+  } finally {
+    pair.close();
+  }
+});
+
+test("inline previews: a placed file without a version is given none, and another owner's original is carried for its own", async () => {
+  const x = preview("x.html", "one", "/shared/x");
+  const y = preview("y.html", "two", "/shared/y");
+  const z = preview("z.html", "old", "/shared/z");
+  const w = preview("w.html", "own"); // Both authors' /w files resolve to k1.
+  const bare = ({ name, path, size }) => ({ name, path, size });
+  for (const reverse of [false, true]) {
+    const other = { ...placed(reverse ? 8 : 1, bare(x)), author: "k2" };
+    const source = placed(reverse ? 1 : 8, x, y, z, w);
+    const entries = [
+      reverse ? source : other,
+      { ...placed(2, bare(y)), author: "k2", text: "not placed" },
+      { ...placed(3, bare(y)), author: "k2", quotes: [{ file: y.name, author: "k1", text: "quoted", comment: "look" }] },
+      { ...placed(4, { ...z, inlinePreview: "new" }), author: "k2" },
+      { ...placed(5, bare(w)), author: "k2" },
+      placed(6, bare(y)),
+      placed(7, bare(x)),
+      reverse ? other : source,
+    ];
+    const pair = await previewPair("owner-" + reverse, entries);
+    try {
+      const reads = [pair.ts.core.inner.data.of(chat.station).sql, pair.sql].map((db) => {
+        const all = db.all.bind(db);
+        const keys = [];
+        db.all = (stmt, args) => {
+          if (/\bentry_preview\b/.test(stmt)) keys.push(...JSON.parse(args[0]));
+          return all(stmt, args);
+        };
+        return keys;
+      });
+      for (const id of [1, 2]) {
+        await pair.say({ id, subscribe: id === 1 ? chat : { ...chat, compact: true } });
+        const page = same(pair, id, "overlap " + reverse);
+        assert.equal(page.messages[other.n - 1].attachments[0].owner, "k2");
+        assert.equal(page.messages[other.n - 1].attachments[0].pv, undefined);
+        assert.equal(page.messages[4].attachments[0].owner, "k1");
+        assert.deepEqual(page.messages[source.n - 1].attachments.map((f) => f.pv), [x, y, z, w].map((f) => version(f.inlinePreview)));
+        assert.equal(page.messages[3].attachments[0].pv, version("new"));
+        // (the app takes text by a placement's version alone: the unversioned placements of these paths read their files)
+        assert.deepEqual(page.inlinePreviews, { [x.path]: "one", [y.path]: "two", [z.path]: reverse ? "new" : "old", [w.path]: "own" });
+      }
+      for (const keys of reads) assert.ok(keys.length > 0);
+    } finally {
+      pair.close();
+    }
+  }
+});
+
+test("inline previews: a page still carrying the original agrees with a split entry", async () => {
+  const file = preview("a.html", "<p>例🌊</p>");
+  const pair = await previewPair("unsplit", [placed(1, file)]);
+  try {
+    // Let Pion see the page as it was before separation. TS reads the local marker and its original.
+    const marker = JSON.stringify([1, createHash("sha256").update(file.inlinePreview).digest("hex")]);
+    const all = pair.sql.all;
+    let restored = false;
+    pair.sql.all = (query, params) => {
+      const rows = all(query, params);
+      if (!/\bentry\b/.test(query)) return rows;
+      return rows.map((row) => row.map((v) => {
+        if (typeof v !== "string" || !v.includes(marker)) return v;
+        restored = true;
+        return v.replace(marker, JSON.stringify(file.inlinePreview));
+      }));
+    };
+    await pair.say({ id: 1, subscribe: chat });
+    assert.ok(restored);
+    const expected = version(file.inlinePreview);
+    assert.deepEqual(same(pair, 1, "original").messages[0].attachments[0].pv, expected);
+    await pair.tell("thread", { id: 7, entries: [said(2)] });
+    assert.deepEqual(same(pair, 1, "append").messages[0].attachments[0].pv, expected);
   } finally {
     pair.close();
   }
@@ -799,9 +931,213 @@ test("inline previews by session: missing, malformed or unreadable originals lea
       assert.deepEqual(reads.map((n) => n() > 0), [true, true]);
       assert.equal(value.inlinePreviews, undefined);
       assert.deepEqual(value.messages[0].placed, [file.name]);
+      assert.deepEqual(value.messages[0].attachments[0].pv, version(file.inlinePreview));
       assert.equal(value.messages[0].attachments[0].path, file.path);
     } finally {
       pair.close();
     }
   }
 });
+
+/// How each send said since ended, as both cores' `chat.send.e2e` spans say it: its outcome, where it failed (its
+/// `error.type`, none where it says none) and whether it is failed.
+async function sendEnds(pair, bodies) {
+  // (both clocks on together, only so the TypeScript core's batch goes out: `Pair.pass`)
+  await pair.pass(10_000);
+  const spans = bodies.splice(0).flatMap((b) => b.resourceSpans.flatMap((r) => r.scopeSpans.flatMap((x) => x.spans))).filter((x) => x.name === "chat.send.e2e");
+  const attr = (x, k) => x.attributes.find((a) => a.key === k)?.value.stringValue ?? null;
+  const ts = spans.map((x) => ({ outcome: attr(x, "stillfail.outcome"), why: attr(x, "error.type"), failed: x.status.code === 2 }));
+  const pi = await pair.pi.call("stateful.sends", {});
+  return [ts, pi];
+}
+
+test("a send that failed: both cores say it failed, and where, in the same word, of the same station's answers", async () => {
+  // refused: the station answers the POST 503; moving: 409 as its chat is being moved (kept for the person to send
+  // again, never sent again by itself); unanswered: the station is not reached for it; answered: acknowledged, then
+  // nothing heard for 30 s (no error.type)
+  for (const mode of ["refused", "moving", "unanswered", "answered"]) {
+    const pair = await Pair.of(`send-fails-${mode}`, () => ({
+      ...base(),
+      "POST /threads/7/messages": mode === "refused" ? status(503, { error: "secret words", code: "secret_code" })
+        : mode === "moving" ? status(409, { error: "moving", errorCode: { key: "station.refused.chat.moving" } })
+          : { n: 4 },
+    }), (st) => {
+      if (mode === "unanswered") stationLater(st.host, (req) => req.method === "POST" && req.url.endsWith("/threads/7/messages") ? Promise.reject(new Error("secret transport words")) : undefined);
+    }, [], 1);
+    try {
+      const bodies = [];
+      pair.ts.core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(JSON.parse(new TextDecoder().decode(b)))));
+      await pair.say({ id: 1, call: "client.reports", params: { on: true } });
+      const [tsBefore, piBefore] = await sendEnds(pair, bodies);
+      assert.deepEqual([tsBefore, piBefore], [[], []], `${mode}: no send before it is sent`);
+      await pair.say({ id: 2, call: "chat.send", params: { station: "ws/st", thread: 7, text: "hello private message" } });
+      if (mode === "answered") await pair.pass(30_000);
+      const [ts, pi] = await sendEnds(pair, bodies);
+      const want = mode === "refused" || mode === "moving" ? [{ outcome: "failed", why: "post_refused", failed: true }]
+        : mode === "unanswered" ? [{ outcome: "failed", why: "post_failed", failed: true }]
+          : [{ outcome: "timeout", why: null, failed: false }];
+      assert.equal(ts.length, 1, `${mode}: one send ended, once: ${JSON.stringify(ts)}`);
+      assert.equal(pi.length, 1, `${mode}: one send ended, once: ${JSON.stringify(pi)}`);
+      assert.deepEqual(ts, want, `${mode}: the TypeScript core`);
+      assert.deepEqual(pi, want, `${mode}: the Pion core says otherwise`);
+      // (a refusal is never sent again by itself: one POST each)
+      if (mode === "refused" || mode === "moving") assert.deepEqual(pair.asked(/^POST \/threads\/7\/messages$/), [1, 1], `${mode}: each core POSTed it once`);
+    } finally {
+      pair.close();
+    }
+  }
+});
+
+// A shared upload can change in place. The normal history stays at its original, closed
+// span throughout: only the revision reads can give a client the corrected attachments.
+const reportFile = preview("report.html", "old");
+const noteFile = { name: "note.txt", size: 3, path: "/w/note.txt" };
+const memo = (file) => ({
+  ...said(1), ts: "l1", text: "发给 [记录](https://example.com/o/w/s/chat)：\n\n记录",
+  letter: { way: "out", title: "记录", link: "https://example.com/o/w/s/chat" }, attachments: [file],
+});
+const revisionPages = [chat, { ...chat, compact: true }, { topic: "chat", station: chat.station, session: "k1" }];
+function revisionStation() {
+  const thread = { ...threadView(7, 3), letters: 1, lettersLast: 1 };
+  const page = { first: 1, last: 3, entries: [said(1), placed(2, reportFile), said(3)] };
+  return {
+    ...base(), "GET /threads": [thread], "GET /threads/7": thread,
+    "GET /threads/7/entries?limit=50": page, "GET /threads/7/entries?from=1&to=3": page,
+    "GET /threads/7/entries?after=3&limit=50": { last: 3, entries: [] },
+    "GET /threads/7/letters?from=1&to=1": { last: 1, letters: [memo(noteFile)] },
+    "GET /threads/7/letters?after=1&limit=50": { last: 1, letters: [] },
+    reads: [],
+  };
+}
+
+function revisionReads(s, answers) {
+  s.gate.resumes = s.gate.marks = true;
+  // Include individual reads inside /batch as well as requests sent alone.
+  stationReplies(s.host, (req) => {
+    const path = req.url.replace(ORIGIN, "");
+    if (!/^\/(?:changed\/threads|threads|sessions\/[^/]+\/(?:files|parts|peek|open))\b/.test(path)) return;
+    const body = answers[req.method + " " + path];
+    const rows = body?.entries ?? body?.letters;
+    answers.reads.push({ path, ...(Array.isArray(rows) ? { rows: rows.map((r) => r.n), bytes: Buffer.byteLength(JSON.stringify(body)) } : {}) });
+  });
+}
+
+async function revisionView(pair, counts, stage, file, letter, expected, writes) {
+  await Effect.runPromise(pair.ts.core.inner.data.written);
+  const dbs = [pair.ts.core.inner.data.of(chat.station).sql, pair.sql];
+  const stored = dbs.map((db) => {
+    const rows = (table) => db.all(`SELECT n, json FROM ${table} WHERE station = 'ws/st' AND thread = 7 ORDER BY n`).map(([n, json]) => [n, JSON.parse(json)]);
+    const entries = rows("entry");
+    assert.deepEqual(entries.map(([n]) => n), [1, 2, 3]);
+    assert.deepEqual([entries[0][1].text, entries[2][1].text], [said(1).text, said(3).text]);
+    return { file: entries[1][1].attachments[0], previews: rows("entry_preview"), letter: rows("letter")[0][1].attachments[0] };
+  });
+  const pages = revisionPages.map((_, i) => pair.values(i + 1).map((v) => ({
+    files: v.messages[1].attachments, sources: v.inlinePreviews,
+  })));
+  const letters = pair.values(4).map((v) => v.chats[0].letters[0].attachments[0].path);
+  const reads = pair.answers.map((a) => a.reads.splice(0));
+  console.log(stage, JSON.stringify({ reads, pages, letters, stored }));
+  for (const [i, requests] of reads.entries()) {
+    assert.deepEqual(requests.filter((r) => r.path.includes("revisedAfter")).map((r) => [r.path, r.rows]).sort(), expected);
+    if (writes) {
+      const changed = dbs[i].all("SELECT DISTINCT log, n FROM touched ORDER BY log, n");
+      assert.deepEqual(changed, writes, stage);
+      dbs[i].exec("DELETE FROM touched");
+      for (const r of requests) if (/\/(entries|letters)\b/.test(r.path) && !r.path.includes("revisedAfter")) assert.deepEqual(r.rows, [], r.path);
+    }
+  }
+  assert.deepEqual(pair.asked(/\/sessions\/[^/]+\/(files|parts|peek|open)\b|^PUT .*\/read\b|^POST .*\/messages\b/), [0, 0]);
+  const { inlinePreview: text, ...meta } = file;
+  const hash = text && (await import("node:crypto")).createHash("sha256").update(text).digest("hex");
+  for (const data of stored) {
+    assert.deepEqual(data, {
+      file: text ? { ...meta, inlinePreview: [2, hash] } : meta,
+      previews: text ? [[2, { 0: text }]] : [],
+      letter,
+    });
+  }
+  for (const [i] of revisionPages.entries()) {
+    // The chat's letter count can be absent on one core. Neither count may change.
+    const page = same(pair, i + 1, stage, ({ letters, ...rest }) => rest);
+    assert.deepEqual(pair.values(i + 1).map((v) => v.letters), counts[i], stage);
+    assert.deepEqual(page.messages.map((m) => [m.seq, m.text, !!m.said]), [said(1), placed(2, reportFile), said(3)].map((e) => [e.n, e.text, false]));
+    assert.deepEqual([page.firstEntry, page.lastEntry, page.thread.unread, page.unreadLine], [1, 3, 0, undefined]);
+    assert.deepEqual(page.messages[1].attachments.map((a) => a.path), [file.path]);
+    assert.deepEqual(page.inlinePreviews, text ? { [file.path]: text } : undefined);
+    if (writes && expected.length) {
+      const pv = text ? Buffer.from(hash, "hex").subarray(0, 8).toString("base64").replace(/=$/, "") : undefined;
+      assert.equal(page.messages[1].attachments[0].pv, pv);
+    }
+  }
+  assert.deepEqual(letters, [letter.path, letter.path]);
+  const inbox = same(pair, 4, stage);
+  assert.ok(inbox.whole);
+  assert.equal(inbox.chats[0].letters[0].attachments[0].pv, undefined);
+}
+
+for (const mode of ["live", "resume", "missed", "unchanged", "legacy"]) {
+  test("attachment revisions: " + mode, async () => {
+    const pair = await Pair.of("revision-" + mode, revisionStation, revisionReads);
+    try {
+      for (const [i, subscribe] of revisionPages.entries()) await pair.say({ id: i + 1, subscribe });
+      await pair.say({ id: 4, subscribe: { ...chat, topic: "chatLetters" } });
+      await pair.say({ id: 5, call: "client.focus", params: { visible: true, focused: true, chat: { station: "ws/st", thread: 7, end: false } } });
+      const tell = async (name, data, id) => {
+        await pair.tell(name, data, id);
+        await pair.pass(500);
+      };
+      await tell("chat-changed", { thread: 7 }, "abcdef.4");
+      const counts = revisionPages.map((_, i) => pair.values(i + 1).map((v) => v.letters));
+      await revisionView(pair, counts, mode + " original", reportFile, noteFile, []);
+      for (const db of [pair.ts.core.inner.data.of(chat.station).sql, pair.sql]) {
+        db.exec("CREATE TEMP TABLE touched (log TEXT, n INTEGER)");
+        for (const log of ["entry", "letter"]) for (const op of ["INSERT", "UPDATE", "DELETE"]) {
+          db.exec(`CREATE TEMP TRIGGER touched_${log}_${op} AFTER ${op} ON ${log} BEGIN INSERT INTO touched VALUES ('${log}', ${op === "DELETE" ? "old" : "new"}.n); END`);
+        }
+      }
+      const reconnect = mode === "resume" || mode === "missed" || mode === "unchanged";
+      if (reconnect) await pair.end();
+      const moved = { ...noteFile, path: "/shared/note.txt" };
+      // The first and second digests exercise '+' and '/' in the standard Base64 alphabet.
+      const replacement = mode === "missed" ? { name: reportFile.name, size: 3, path: "" }
+        : preview(reportFile.name, "abc", mode === "resume" ? "/shared/report.html" : reportFile.path);
+      const legacy = mode === "legacy";
+      const changed = mode !== "unchanged" && !legacy;
+      for (const a of pair.answers) {
+        if (mode === "unchanged") continue;
+        const summary = { ...a["GET /threads/7"], entryRevision: 11, ...(!legacy && { letterRevision: 19 }) };
+        a["GET /threads"] = [summary];
+        a["GET /threads/7"] = summary;
+        a["GET /threads/7/entries?revisedAfter=0&limit=8"] = { last: 3, entries: [placed(2, replacement)], ...(!legacy && { revisedThrough: 11 }) };
+        a["GET /threads/7/letters?revisedAfter=0&limit=8"] = { last: 1, letters: [memo(moved)], revisedThrough: 19 };
+      }
+      if (reconnect) {
+        await pair.pass(5000);
+        for (const paths of await pair.opened()) assert.match(paths.at(-1), /[?&]since=abcdef\.4(?:&|$)/);
+      }
+      const missed = mode === "missed" || mode === "unchanged";
+      await tell(missed ? "missed" : "chat-changed", missed ? {} : { thread: 7 }, "abcdef.5");
+      if (missed) assert.ok(pair.answers[0].reads.some((r) => r.path === "/changed/threads"));
+      const entries = ["/threads/7/entries?revisedAfter=0&limit=8", [2]];
+      const letters = ["/threads/7/letters?revisedAfter=0&limit=8", [1]];
+      const file = changed ? replacement : reportFile;
+      const note = changed ? moved : noteFile;
+      await revisionView(pair, counts, mode, file, note, changed ? [entries, letters] : legacy ? [entries] : [], changed ? [["entry", 2], ["letter", 1]] : []);
+      if (legacy) return;
+      await tell("chat-changed", { thread: 7 }, "abcdef.6");
+      await revisionView(pair, counts, mode + " repeated", file, note, [], []);
+      if (mode !== "live") return;
+      const next = preview(reportFile.name, "two", "/shared/report.html");
+      for (const a of pair.answers) {
+        a["GET /threads/7"] = { ...a["GET /threads/7"], entryRevision: 25 };
+        a["GET /threads"] = [a["GET /threads/7"]];
+        a["GET /threads/7/entries?revisedAfter=11&limit=8"] = { last: 3, entries: [placed(2, next)], revisedThrough: 25 };
+      }
+      await tell("chat-changed", { thread: 7 }, "abcdef.7");
+      await revisionView(pair, counts, "next", next, note, [["/threads/7/entries?revisedAfter=11&limit=8", [2]]], [["entry", 2]]);
+    } finally {
+      pair.close();
+    }
+  });
+}

@@ -52,6 +52,9 @@ export const groupSurface = (connect: string): string => `group:${connect}`;
 /// Where a personal WeChat (ClawBot / iLink) connect's threads live: the connect's own.
 export const weixinSurface = (connect: string): string => `weixin:${connect}`;
 
+/// Where a Telegram bot connect's threads live: the connect's own.
+export const telegramSurface = (connect: string): string => `telegram:${connect}`;
+
 export type SessionScope = "thread" | "all";
 
 /// Who looks, as far as the station's workspaces go: their workspace, and whether it is the
@@ -446,7 +449,7 @@ export type StoreChange =
   /// Anything about that session changed; `pending`: how many messages it has yet to take, as it took some.
   | { type: "session"; key: string; pending?: number }
   /// It was deleted; `ws` the workspace its chat was in (null: the home one).
-  | { type: "sessionRemoved"; key: string; ws?: string | null }
+  | { type: "sessionRemoved"; key: string; ws?: string | null; tails?: { entries: number; letters: number } }
   /// Entries were appended there (contiguous, in order), or its sessions changed (none); `closed`: the post (its n)
   /// whose card was closed or withdrawn without a message (closed_cards).
   /// `answered`: a person's message handed to a session in a platform's thread that settled the conversational card
@@ -564,7 +567,10 @@ export function entryAttachment(author: string, kind: string, letter: unknown): 
   if (author !== "agent" || kind !== "message" || letter != null) return attachment;
   let left = INLINE_PREVIEW_BYTES;
   return (a) => {
-    const file = attachment(a);
+    // An agent post can have a detached file with no path. Keep its metadata, but never
+    // its source. A path of the wrong type still invalidates the list.
+    const file = attachment(isObj(a) && a.path === undefined ? { ...a, path: "" } : a);
+    if (file.path === "") return file;
     const text = a.inlinePreview;
     if (typeof text === "string" && file.size > 0 && file.size <= left && previewFile(file.name) &&
       Buffer.byteLength(text) === file.size && previewText(text)) {

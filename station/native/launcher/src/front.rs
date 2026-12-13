@@ -93,7 +93,9 @@ pub const STREAMS: u64 = 8;
 /// 16: official `rustls` `aws-lc-rs` hybrid post-quantum TLS 1.3 key exchange (`X25519MLKEM768` preferred, zero-HRR classical fallback) on all native iroh mesh and TLS sockets.
 /// 17: live routed-worker table updates across existing connections (`conn.routes`), application-level accept-ACK (`PIPE_ACK`) with bounded failover and shared cooldown so a wedged `--serve` listen queue fails open immediately.
 /// 18: the Pion runtime reuses slab pages after worker threads exit.
-pub const GENERATION: u64 = 18;
+/// 19: noq-proto drains unanswered client handshakes on local close (zzj3720/noq#7) so fixed-port rebind and shutdown do not stall on unreachable peers.
+/// 20: keeper 15s/60s transport, disabling QAD on keeper/scope/client endpoints, and zzj3720/iroh#39 (QAD observer preservation, per-relay exponential backoff, and classical X25519 TLS for QAD probes).
+pub const GENERATION: u64 = 20;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

@@ -109,7 +109,7 @@ fn login_refused(status : Int, words : String) -> host_http::Reply {
 /// `normalize_project` and `normalize_tags`, `projects_jsonl.pion`, `projects_info.pion`), so a changed text stops
 /// matching here and says text alone, never a made-up code. Node's twin is `CodedRefusal` at each throw site
 /// (`store/rows.ts`, `projects/info.ts`, `sessions/projects.ts`). The tag words differ from Node's (no `: <tag>`, no
-/// "are") and are checked in another order (characters before length): that exists already.
+/// "are"): that exists already.
 fn project_said_body(words : String) -> Option[String] {
   let limit = fn(n : Int) -> Array[(String, base_codec::Json)] { [("limit", base_codec::json_int(n))] }
   if words == "project name must be at most " + station_store::MAX_PROJECT_NAME.to_string() + " characters" {

@@ -169,11 +169,11 @@ fn archive_open(it : codec::Json) -> Unit {
 }
 
 ///|
-/// Deleted for good, once said so (its 删除, under the pointer or in its menu).
+/// Deleted for good, once said so (its 删除, under the pointer or in its menu): with the sub-chats it leads where the
+/// person chose so (`sfbase::archive_delete_confirm`).
 fn archive_delete(src : sfbase::Source, it : codec::Json) -> Unit {
-  let v = Some(it)
-  sf::confirm(sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), sf::t("common.delete"), danger=true, facts=[(sf::t("common.confirmFact.chat"), settings::text(v, "title"))], fn() {
-    sfbase::act(src, sf::t("common.delete"), "", "session.delete", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("key", codec::Json::String(settings::text(v, "session")))])), done=sf::t("web-pages.archive.deleted"))
+  sfbase::archive_delete_confirm(it, sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), src.call, fn(params) {
+    sfbase::act(src, sf::t("common.delete"), "", "session.delete", params, done=sf::t("web-pages.archive.deleted"))
   })
 }
 

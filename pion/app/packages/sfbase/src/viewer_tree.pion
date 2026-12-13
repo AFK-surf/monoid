@@ -74,6 +74,7 @@ pub fn Viewer::markable(self : Viewer) -> Bool {
 /// `stage`: how big the room it is laid out in is (the window's, less what the shell keeps clear of the system's bars),
 /// what its picture is fitted to, as it changes.
 pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double)) -> Unit {
+  let src = preview_reads(src)
   // (at once: it comes and goes with the viewer's own flight and fade, so the layer has no way of its own; let go as the
   // viewer leaving is, it would set out on one long after anything shows of it)
   // (made again as its station says it makes no preview of it: told of in its picture's place, Viewer::big_previewed)

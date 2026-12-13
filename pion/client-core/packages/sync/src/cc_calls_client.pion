@@ -1,5 +1,5 @@
 // What a UI says of itself and the last pictures it asks for, 1:1 with `client/core-ts/src/core/calls.ts` and
-// `client/core-ts/src/core/execute.ts`: `client.reports` (whether this device counts and sends what people use, as the
+// `client/core-ts/src/core/execute.ts`: `client.reports` (whether this device sends traces, as the
 // app's settings say), `client.error` (only a UI fault's category, each line once a minute) and `client.metric` (a bar
 // switched, a hang's summary, the first page: its allowed attributes alone, a bar's switch only past 250 ms, cut,
 // failed or every fifth) said as the spans they make, taken by the host (`take_client_spans`); `station.poster` (a
@@ -100,7 +100,6 @@ pub fn ClientCore::stop_client_reporting(self : ClientCore) -> Unit {
   self.client_reports.on = Some(false)
   self.clear_client_spans()
   self.client_reports.cancel_station_traces()
-  self.use_counts.clear()
 }
 
 /// `client.error {source, message}`.

@@ -79,6 +79,11 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
       const picture = await selected.next();
       if (!live() || current.view !== selected) return;
       if (picture === null) {
+        if (browser.tabs().active === active) {
+          // Let the browser connection handle a pending target removal before we end the stream.
+          await browser.state(active);
+          if (!live() || current.view !== selected) return;
+        }
         if (browser.tabs().active === active) end("error");
         else refresh();
         return;
@@ -186,6 +191,10 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
           browser.switchTab(action.tabId);
           break;
         case "close":
+          if (action.tabId === active && browser.tabs().tabs.some((tab) => tab.id === active && !tab.primary)) {
+            release();
+            await releaseDone;
+          }
           await browser.closeTab(action.tabId);
           break;
       }

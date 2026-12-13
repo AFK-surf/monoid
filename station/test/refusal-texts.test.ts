@@ -176,9 +176,9 @@ test("a ways refusal's four sentences; the limit is the one the words name", () 
 
 test("every sentence the classifiers take is, word for word, in the station's source", () => {
   const files = (dir: string, ext: string[]): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name), ext) : ext.some((x) => e.name.endsWith(x)) && e.name !== "refusal-codes.ts" ? [join(dir, e.name)] : []));
-  // (the station's own, and the lock rules' words, which the rules package says: `rules/src`, the Pion port beside it)
+  // (the station's own, and the lock rules' words, which `pion/rules/packages` defines)
   const here = (rel: string) => new URL(rel, import.meta.url).pathname;
-  const source = [...files(here("../src"), [".ts"]), ...files(here("../../rules/src"), [".mbt"]), ...files(here("../../pion/rules/packages"), [".pion"])].map((f) => readFileSync(f, "utf8")).join("\n");
+  const source = [...files(here("../src"), [".ts"]), ...files(here("../../pion/rules/packages"), [".pion"])].map((f) => readFileSync(f, "utf8")).join("\n");
   for (const text of CLASSIFIED_TEXTS) assert.ok(source.includes(text), `not in src: ${text}`);
   // (the templates: a request's and a sign-in's status, which a pattern takes)
   assert.ok(source.includes("the request is ${"), "the request status template");

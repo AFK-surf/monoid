@@ -1,7 +1,7 @@
 // The `doing` topic's one way in and one way out for every call, 1:1 with `client/core-ts/src/core.ts` `#call` (one
 // `doing.start` as a call begins, settled as it is answered: ended, or failed and kept `FAILED_SHOWN_MS`) and
 // `core/calls.ts` `counts` (which calls a person does and waits on). What a call is shown as is decided here alone,
-// off `client/core-ts/src/write-classes.json` (`scripts/check-structure.mjs` rule 9 holds the two together):
+// off `client/core-ts/src/write-classes.json` (`scripts/check-structure.mjs` rule 10 holds the two together):
 //
 // - `TrackInFlight`: under way from the press till its answer (`begin_call_doing` in `handle_call`, `finish_call` on
 //   every way a call is answered: at once, `reply_later`, the vault's answer, the runtime's `emit_reply`).
@@ -46,7 +46,7 @@ struct CoalescedAsk {
 /// How each write of `write-classes.json` is shown: every `server`, `overlay`, `carried` and `outbox` write under way,
 /// but the quiet and heavy (`doing_quiet`, `doing_is_heavy`) and the actions of a call that only read
 /// (`connect.hubAdmin`, `password.lock`, `password.signinFill`, as `calls.ts` `counts` leaves them out); every `put`
-/// and `workspace.rename` shown at once by their own engine. None for what is no write there.
+/// and the workspace and project edits shown at once by their own engine. None for what is no write there.
 fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
   match name {
     "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.grant" | "adb.pair" |
@@ -62,10 +62,10 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "chat.outsideShare" | "chat.pin" | "chat.regenerateTitle" | "chat.relay" | "chat.rename" |
     "chat.report" | "chat.retry" | "chat.xshare" | "chat.xshareAdd" |
     "comma.createConnect" | "connect.bindSession" | "connect.create" | "connect.delete" | "connect.drain" |
-    "connect.flow.config" | "connect.flow.create" | "connect.flow.make" | "connect.flow.register" | "connect.flow.verify" |
+    "connect.flow.config" | "connect.flow.create" | "connect.flow.make" | "connect.flow.pair" | "connect.flow.register" | "connect.flow.verify" |
     "connect.hubDelete" | "connect.hubMoveIn" | "connect.hubMoveOut" | "connect.hubReconnect" | "connect.hubResume" |
     "connect.hubUpsert" | "connect.hubVerify" | "connect.move" | "connect.putSlackApp" | "connect.reconnect" |
-    "connect.takeover" | "copies.handoff" | "copies.restore" | "copies.retire" | "copies.retireAgain" |
+    "connect.takeover" | "copies.compact" | "copies.handoff" | "copies.restore" | "copies.retire" | "copies.retireAgain" |
     "copies.retireCancel" | "copies.setSettings" | "copies.testS3" | "decision.answer" | "decision.close" |
     "decision.dismiss" | "decision.reply" | "dev.signIn" | "device.add" | "device.installAirplay" |
     "device.pairCancel" | "device.pairFinish" | "device.pairStart" | "device.rebindPair" | "device.remove" |
@@ -100,7 +100,8 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "slack.addConfigToken" | "slack.dropApp" | "slack.installed" | "slack.makeApp" | "slack.removeConfigToken" |
     "slack.tokens.verify" | "slack.verify" | "software.check" | "software.uninstall" | "software.update" |
     "software.updateAll" | "software.wait" | "station.dismissInterrupted" | "station.join" | "station.restart" |
-    "station.resumeInterrupted" | "station.switchToMonoid" | "tag.delete" | "tag.rename" | "terminal.end" |
+    "station.resumeInterrupted" | "station.switchToMonoid" | "tag.delete" | "tag.rename" | "telegram.cancelPairing" |
+    "telegram.createConnect" | "telegram.pair" | "telegram.setToken" | "telegram.unbind" | "telegram.verify" | "terminal.end" |
     "tools.setAccess" | "vault.acceptTofu" | "vault.addDevice" | "vault.addMember" | "vault.approve" |
     "vault.ask" | "vault.cancelJoin" | "vault.confirmRecovery" | "vault.create" | "vault.delete" |
     "vault.deleteItem" | "vault.deny" | "vault.migrate" | "vault.oauthBegin" | "vault.oauthComplete" |
@@ -114,7 +115,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "archiving.save" | "autoChats.save" | "automaticDecisions.save" | "connect.put" | "context.setAfresh" |
     "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.put" |
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
-    "software.auto" | "software.channel" | "workspace.rename" => Some(CallDoingPolicy::OptimisticFailOnly)
+    "software.auto" | "software.channel" | "workspace.rename" | "project.merge" | "project.rename" | "project.updateInfo" => Some(CallDoingPolicy::OptimisticFailOnly)
     "adb.decide" | "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" |
     "adb.personalRestart" | "adb.revoke" | "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
     "lock.pair" | "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
@@ -246,7 +247,7 @@ fn ClientCore::finish_call(self : ClientCore, ev : protocol::CoreEvent) -> Unit 
 pub fn ClientCore::finish_call_doing(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
   let (id, err) = match ev {
     protocol::CoreEvent::Ok(id, _, _) => (id, None)
-    protocol::CoreEvent::Err(id, e) => (id, Some(e))
+    protocol::CoreEvent::Err(id, e) | protocol::CoreEvent::CodedErr(id, e, _, _) => (id, Some(e))
     _ => return
   }
   let c = match self.doing_calls.get(id) {

@@ -89,8 +89,9 @@ export function noteMoved(m: Moved, keys?: MovedSaid): void {
 /// Whether a build reads 31-day usage (`outflowUsage`) of every station in addition to chats (`outflowChats`). Fast
 /// chat/read nudges only refresh chats so active workspaces do not trigger full 31-day usage scans every second across
 /// all peers. `moved`: only these stations (`""`: this one), each only the chats that moved unless `whole`.
-/// `usageOf`: the usage of these stations too (read with no chats of them unless `moved` names them, or is none).
-export type ReadOptions = { usage?: boolean; moved?: ReadonlyMap<string, Moved>; usageOf?: ReadonlySet<string> };
+/// `usageOf`: the usage of these stations too (read with no chats of them unless `moved` names them, or is none),
+/// from `usageFrom` (default `from`) while chats keep `from`.
+export type ReadOptions = { usage?: boolean; moved?: ReadonlyMap<string, Moved>; usageOf?: ReadonlySet<string>; usageFrom?: number };
 
 /// What a build reads: this station's rows, and those of each other station of the workspace that answered
 /// (`unread`, the ids of those that did not: their rows stay as they were).
@@ -136,6 +137,10 @@ function statusOf(chat: Json): string {
 /// noon gave that day's afternoon alone and wrote it over the whole day's rows.
 export const buildFrom = (now: number): number => Math.floor((now - BUILD_DAYS * DAY_MS) / DAY_MS) * DAY_MS;
 
+/// Where a spending-only refresh reads usage from: yesterday's UTC midnight (two UTC days), keeping older days for the
+/// hourly whole build (`buildFrom`) while avoiding 31-day scans on every minute's spend.
+export const recentUsageFrom = (now: number): number => Math.floor(now / DAY_MS) * DAY_MS - DAY_MS;
+
 const BUILD_ROW_YIELD = 2_000;
 const LOOKUP_BATCH = 500;
 const KNOWN_CACHE_FLOOR = 100_000;
@@ -175,7 +180,7 @@ function addStatsUsageRow(
 ): void {
   if (typeof r?.day !== "string" || typeof r?.session !== "string" || r.day < fromDay) return;
   const row = {
-    day: r.day, session: r.session, thread: r.thread ?? null, person: who(people[r.person], r.person ?? null), personRef: r.person ?? null,
+    day: r.day, session: r.session, thread: r.thread ?? null, person: who(typeof r.person === "string" && Object.hasOwn(people, r.person) ? people[r.person] : null, r.person ?? null), personRef: r.person ?? null,
     account: r.account ?? null, runtime: r.runtime, model: r.model ?? null, calls: r.calls, input: r.input, cacheRead: r.cacheRead,
     cacheWrite: r.cacheWrite, output: r.output, cost: r.cost ?? null, fast: r.fast === true, ...station,
   };
@@ -937,9 +942,14 @@ export class CommaStats {
       if (by.size === 0 && usageOf === undefined) return;
       moved = by;
     }
-    this.#building = this.#read(from, now, { usage: includeUsage, ...(moved === undefined ? {} : { moved }), ...(usageOf === undefined ? {} : { usageOf }) })
+    const usageFrom = !includeUsage && usageOf !== undefined ? recentUsageFrom(now) : from;
+    this.#building = this.#read(from, now, {
+      usage: includeUsage,
+      ...(moved === undefined ? {} : { moved }),
+      ...(usageOf === undefined ? {} : { usageOf, usageFrom }),
+    })
       .then(async ({ stations, unread, valid }) => {
-        await this.#applyBuild(stations, unread, from, valid, includeUsage, moved);
+        await this.#applyBuild(stations, unread, usageFrom, valid, includeUsage, moved);
         if (this.#closed || (valid !== undefined && !valid())) return;
         // A station not read this time is read again: what moved of it, or all of it after a build of every station's
         // chats; its spending, when that was what was read of it.

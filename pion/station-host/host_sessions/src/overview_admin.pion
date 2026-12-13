@@ -231,7 +231,10 @@ fn build_overview_fields(
     ])),
     // (runtimes turned off on this station, config.json `disabledRuntimes`; its managers change it: PUT /runtimes)
     ("disabledRuntimes", disabled_runtimes_view(cfg)),
-    ("automaticDecisions", overview_decisions_view_cached(w, db, data, viewer)),
+    ("automaticDecisions", overview_decisions_view_cached(
+      db, data, viewer, cloud, match batch { Some(b) => b.decisions; None => OverviewDecisions::new(cfg) },
+      clock_now_ms(w), fn() -> Array[base_codec::Json] { dec_models_in(db, data, cfg, None, None, fn() -> Int64 { clock_now_ms(w) }) }, fn(msg : String) -> Unit { io_eprintln(w, msg) },
+    )),
     ("mesh", base_codec::json_obj([
       ("state", base_codec::json_str("running")),
       ("workspaceId", base_codec::json_str(ws_id)),
@@ -266,6 +269,8 @@ fn build_overview_fields(
     ("feishuRegistrations", registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("weixin", base_codec::json_bool(true)),
     ("weixinRegistrations", weixin_registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("telegram", base_codec::json_bool(true)),
+    ("telegramPairings", telegram_pairings_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr(api_providers_overview_json())),
@@ -315,6 +320,13 @@ fn build_overview_fields(
     // (whether it takes moves; the chats handing over from here, each a device's page shuts the composer of)
     ("move", move_overview(db, data, field(cloud, "workspace"), owner.moves, viewer)),
   ]
+  if manages {
+    if let Some(copies) = owner.copies {
+      let workspace = match viewer { Some(v) => v.workspace; None => home_workspace(w, data).unwrap_or("") }
+      let backup = host_upkeep::compact_status(copies.s3_settings(w, data, workspace), true)
+      overview.push(("copies", base_codec::json_obj([("manage", base_codec::json_bool(true)), ("backup", backup)])))
+    }
+  }
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)
   match host_upkeep::station_scheduling_of(cfg) {
@@ -342,6 +354,7 @@ fn overview_batch(
   previous : Map[String, ProfileEmail],
 ) -> OverviewBatch {
   OverviewBatch::{
+    decisions: OverviewDecisions::new(cfg),
     cfg,
     cloud: read_cloud_doc(w, data),
     machines: match machine_logins { Some(ml) => ml.overview_json(w); None => [] },

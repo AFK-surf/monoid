@@ -602,8 +602,15 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       a.push(("agyFileInput", sf::t("web-pages.agyFileInput.title"), settings::Route::Experimental, sf::t("web-pages.agyFileInput.description") + " agyFileInput Antigravity agy 文件传参"))
       a
     }
-    "notifications" =>
-    [("ways", sf::t("web-pages.notifications.ways.title"), .Notifications, "横幅 声音 角标 图标数字 提醒方式 banner sound badge"), ("kinds", sf::t("web-pages.notifications.kinds.title"), .Notifications, "待处理 失败 完成 新消息 后台服务 通知类别 wait failed done message"), ("preview", sf::t("web-pages.notifications.preview"), .Notifications, "显示消息内容 预览 隐藏内容 preview content"), ("permissions", sf::t("web-pages.settings.nav.permissions"), .Permissions, "系统权限 通知权限 授权 允许 permission system")]
+    "notifications" => {
+      let a : Array[(String, String, settings::Route, String)] = [("ways", sf::t("web-pages.notifications.ways.title"), .Notifications, "横幅 声音 角标 图标数字 提醒方式 banner sound badge"), ("kinds", sf::t("web-pages.notifications.kinds.title"), .Notifications, "待处理 失败 完成 新消息 后台服务 通知类别 wait failed done message"), ("preview", sf::t("web-pages.notifications.preview"), .Notifications, "显示消息内容 预览 隐藏内容 preview content"), ("permissions", sf::t("web-pages.settings.nav.permissions"), .Permissions, "系统权限 通知权限 授权 允许 permission system")]
+      if sfbase::notice_windows_here() {
+        let open = sf::t("web-pages.notifications.window.open") + " 独立窗口 小窗 separate window"
+        let top = if ui::window_level_supported() { " " + sf::t("web-pages.notifications.window.onTop") + " 置顶 最上层 always on top" } else { "" }
+        a.push(("window", sf::t("web-pages.notifications.window.title"), .Notifications, open + top))
+      }
+      a
+    }
     "shortcuts" =>
     [("sending", sf::t("web-main.shortcuts.sending"), .Shortcuts, "回车发送 Enter ⌘Enter Ctrl+Enter 换行 发送消息 send message")]
     "network" => {

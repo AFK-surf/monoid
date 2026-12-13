@@ -5,7 +5,6 @@
 import "base_codec"
 import "effect"
 import "protocol"
-import "shell"
 import "sql"
 import "store"
 import "views"
@@ -177,22 +176,7 @@ fn rs_must(cond : Bool, msg : String) -> Unit {
 
 fn rs_open_db(rt : effect::Runtime, name : String, sim : Option[SimAccountDb] = None) -> sql::Sql {
   let sim_db = match sim { Some(d) => d; None => SimAccountDb::new(rt) }
-  let sh = shell::Shell::stood_in(
-    rt,
-    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
-    fn(op : String, args : base_codec::Json) -> shell::AskResult {
-      if op == "sql.all" {
-        match base_codec::json_get(args, "sql") {
-          Some(base_codec::Json::Str("SELECT id FROM thread WHERE station = ? AND listed = 1")) =>
-          return shell::AskResult::Ok(base_codec::json_arr([]))
-          _ => ()
-        }
-      }
-      sim_db.answer(op, args)
-    },
-    fn(n : Int) -> Bytes { Bytes::new(n) },
-  )
-  match sql::Sql::open(sh, name) {
+  match sql::Sql::open(sim_db.sh, name) {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("sql open failed")
   }

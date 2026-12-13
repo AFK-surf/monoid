@@ -47,6 +47,14 @@ export type Kind = {
 
 export type Channel = { readonly kind: Kind; readonly station: string; readonly id: string };
 
+/// A foreground caller can ask for a different page on the same request. An answer without that
+/// page (undefined) still belongs to the original read, with its original bounds.
+type PageRequest = {
+  current(): boolean;
+  suffix?: string;
+  page?(answer: unknown): [number, unknown][] | undefined;
+};
+
 /// Where channels' items are held, and how far each is known to go.
 export type Held = {
   /// The numbers held of a channel, in order; the lowest and highest of them and how many (null: none); how many of
@@ -62,8 +70,8 @@ export type Held = {
   /// Whether the channel holds at least one item in `from ..= to`.
   present?(channel: Channel, from: number, to: number): boolean;
   /// Items into a channel, by number, in place of those held under the same numbers. `cutAfter`: nothing past it is
-  /// kept.
-  put(channel: Channel, items: [number, unknown][], cutAfter: number | null): void;
+  /// kept. A push can ask which items actually changed an existing row.
+  put(channel: Channel, items: [number, unknown][], cutAfter: number | null, replaced?: (n: number) => void): void;
   /// Whether a channel is left as it is: let go for room, and not shown since.
   letGo(channel: Channel): boolean;
   /// How far a channel goes as far as is known (0: nothing says), and that it goes at least to `n`.
@@ -117,8 +125,8 @@ export class Channels {
     this.#reach = reach;
   }
 
-  #put(c: Channel, items: [number, unknown][], cutAfter: number | null = null): void {
-    if (items.length > 0 || cutAfter !== null) timed(`put.${c.kind.name}`, () => this.#held.put(c, items, cutAfter));
+  #put(c: Channel, items: [number, unknown][], cutAfter: number | null = null, replaced?: (n: number) => void): void {
+    if (items.length > 0 || cutAfter !== null) timed(`put.${c.kind.name}`, () => this.#held.put(c, items, cutAfter, replaced));
   }
 
   // ── what says how far a channel goes ──
@@ -126,11 +134,11 @@ export class Channels {
   /// Items told as they were added (the push): the channel goes that far, and they are put; a hole they leave in what
   /// is held is read at once. `cutAfter`: the channel was written anew up to there, and nothing past it is kept. One
   /// left as it is stays so.
-  told(c: Channel, items: [number, unknown][], cutAfter: number | null = null): void {
+  told(c: Channel, items: [number, unknown][], cutAfter: number | null = null, replaced?: (n: number) => void): void {
     const newest = Math.max(-1, ...items.map(([n]) => n));
     if (newest >= 0) this.#held.raise(c, newest);
     if (this.#held.letGo(c)) return;
-    this.#put(c, items, cutAfter);
+    this.#put(c, items, cutAfter, replaced);
     this.settle(c);
   }
 
@@ -331,10 +339,10 @@ export class Channels {
 
   /// One window per turn, whether a person or the background asked.
   /// A push during a yield can change both the highest hole and the head.
-  #wholeRead(c: Channel, how: "whole" | "latest"): Effect.Effect<fill.Read | null> {
+  #wholeRead(c: Channel, how: "whole" | "latest", current?: () => boolean): Effect.Effect<fill.Read | null> {
     return Effect.gen({ self: this }, function* () {
       const held = this.#held;
-      while (this.#reach.reached(c.station) && !held.letGo(c)) {
+      while ((!current || current()) && this.#reach.reached(c.station) && !held.letGo(c)) {
         if (!held.unbrokenLowStep || !held.numbersBetween) return this.next(c);
         const kept = held.kept?.(c);
         const ends = kept === undefined ? this.#ends(c) : kept;
@@ -359,11 +367,12 @@ export class Channels {
 
   /// One foreground page and whether to keep going. Manual reads still report
   /// how many items they took, including rewrites.
-  readNext(c: Channel): Effect.Effect<boolean, CoreError> {
+  readNext(c: Channel, request?: PageRequest): Effect.Effect<boolean, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      const read = c.kind.whole ? yield* this.#wholeRead(c, "whole") : this.next(c);
-      if (read === null) return false;
-      const count = yield* this.read(c, read, { quiet: true });
+      const read = c.kind.whole ? yield* this.#wholeRead(c, "whole", request?.current) : this.next(c);
+      if (read === null || (request && !request.current())) return false;
+      const count = yield* this.read(c, read, { quiet: true }, request);
+      if (request && !request.current()) return false;
       return c.kind.whole ? this.#progressed(c, read) : count > 0;
     });
   }
@@ -487,15 +496,21 @@ export class Channels {
 
   /// One read of a channel, now, for someone who waits on it (it fails as the read does): what came of it that the
   /// read asked for is put, in place of what is held of it. How many items.
-  read(c: Channel, read: fill.Read, options: { quiet: boolean; ctx?: SpanContext | null; wake?: boolean }): Effect.Effect<number, CoreError> {
+  read(c: Channel, read: fill.Read, options: { quiet: boolean; ctx?: SpanContext | null; wake?: boolean }, request?: PageRequest): Effect.Effect<number, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const revision = this.#held.revision?.(c);
-      const answer = yield* this.#reach.read(c.station, c.kind.path(c.id, read), options);
+      const path = c.kind.path(c.id, read) + (request?.suffix ?? "");
+      const answer = yield* this.#reach.read(c.station, path, options);
+      if (request && !request.current()) return 0;
       if (revision !== this.#held.revision?.(c)) {
-        if (this.#held.letGo(c)) return 0;
+        if (request || this.#held.letGo(c)) return 0;
         return yield* this.read(c, read, options);
       }
-      const items = c.kind.items(answer, read).filter(([n]) => ("before" in read ? n < read.before : "from" in read ? n >= read.from && n <= read.to : true));
+      const items = request?.page?.(answer) ?? c.kind.items(answer, read).filter(([n]) => {
+        if ("from" in read) return n >= read.from && n <= read.to;
+        if ("before" in read) return n < read.before;
+        return !request || !("after" in read) || n > read.after;
+      });
       this.#put(c, items);
       return items.length;
     });
@@ -517,21 +532,23 @@ export class Channels {
 
   /// Items `from ..= to` onto the device (a window moved there): read now, unless they are all held. `allowPartial`:
   /// what a valid answer did not have is not a failure (`around` finds what it has of it), a read that failed still is.
-  range(c: Channel, from: number, to: number, options: { quiet: boolean; ctx?: SpanContext | null; allowPartial?: boolean }): Effect.Effect<void, CoreError> {
+  range(c: Channel, from: number, to: number, options: { quiet: boolean; ctx?: SpanContext | null; allowPartial?: boolean }, current?: () => boolean): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (to < from || this.#held.count(c, from, to) === to - from + 1) return;
       const partial = options.allowPartial === true;
+      const request = current && { current };
       // A chat opens around an unread or saved position with a page on either side. Keep that bounded opening in one
       // answer, so its first half cannot open the window before the position itself has arrived.
       if (to - from + 1 <= c.kind.page * 2) {
-        yield* this.read(c, { from, to }, options);
+        yield* this.read(c, { from, to }, options, request);
         if (!partial && this.#held.count(c, from, to) !== to - from + 1) return yield* this.#incomplete();
         return;
       }
       for (let first = from; first <= to;) {
         const last = Math.min(to, first + c.kind.page - 1);
         if (this.#held.count(c, first, last) !== last - first + 1) {
-          yield* this.read(c, { from: first, to: last }, options);
+          if (current && !current()) return;
+          yield* this.read(c, { from: first, to: last }, options, request);
           if (!partial && this.#held.count(c, first, last) !== last - first + 1) return yield* this.#incomplete();
         }
         if (last === to) break;

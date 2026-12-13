@@ -147,7 +147,7 @@ static char *dual_build_or(const char *said, size_t n) {
 }
 
 #ifndef STILLFAIL_HOST_DUAL_TEST
-#ifndef _WIN32
+#if !defined(_WIN32) && !DUAL_IOS
 static int dual_env_beta(void) {
   const char *b = getenv("MBUI_BETA");
   return b && strcmp(b, "1") == 0;
@@ -167,7 +167,13 @@ static char *dual_platform_build(void) {
   free(said);
   return out;
 }
+#if TARGET_OS_IPHONE
+/* (iOS: the Pion core is every channel's default, TestFlight's and the App Store's alike; a build whose Pion core
+ * crashes, hangs or says `fatal` falls back to Hermes as the switch keeps it) */
+static int dual_platform_pion_default(void) { return 1; }
+#else
 static int dual_platform_pion_default(void) { return dual_env_beta(); }
+#endif
 static core_mode_front_fn dual_platform_front(void) { return stillfail_host_apple_front; }
 #if TARGET_OS_IPHONE
 static int dual_platform_prewarm(void) {
@@ -345,6 +351,23 @@ void stillfail_host_dual_pre_init(void) {
 
 const char *stillfail_host_dual_data_dir(void) { return dual_platform_dir(); }
 
+/* A process that ends itself (`exit`, the app quit, `main` returned) with its Pion core not yet healthy ends cleanly:
+ * its `pending` let go of as it goes, never the next start's crash. A crash (`abort`, a signal, Pion's panic) runs no
+ * `atexit`, so it is still read as one. Said once a process (the test's own stand-in for `atexit`). */
+#ifdef STILLFAIL_HOST_DUAL_TEST
+static int dual_test_atexit(void (*fn)(void));
+#define DUAL_ATEXIT dual_test_atexit
+#else
+#define DUAL_ATEXIT atexit
+#endif
+static int g_dual_atexit = 0; /* under g_dual_lock */
+static void dual_on_atexit(void) { core_mode_rt_stopped(); }
+static void dual_stop_at_exit(void) {
+  dual_lock();
+  if (!g_dual_atexit) g_dual_atexit = DUAL_ATEXIT(dual_on_atexit) == 0;
+  dual_unlock();
+}
+
 /* ── The app's `core_api.h` calls, to the engine this process runs ── */
 
 #if !DUAL_IOS
@@ -383,6 +406,7 @@ void stillfail_host_dual_core_start(const char *data_dir, const char *cloud_orig
     return;
   }
   stillfail_host_dual_pion_ready();
+  dual_stop_at_exit();
 #if DUAL_IOS
   stillfail_host_ios_core_start(data_dir, cloud_origin, beta, on_message, ctx);
 #else

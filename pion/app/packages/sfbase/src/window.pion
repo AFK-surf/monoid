@@ -294,7 +294,14 @@ pub fn window_page(s : String) -> Option[Page] {
 /// goes in one. A chat's tab only in a window of this run (@ui.windows_here): what it shows (its viewer, its service's
 /// page and site view) is this run's, handed over to that window, never shown again by another run.
 pub fn window_opens_for(p : Page) -> Bool {
-  lone_page.v is Option::None &&
+  // A detached chat can open a browser for that chat. A delayed reply may arrive with a
+  // different UI runtime in place, so check the display that registered the request.
+  let allowed = if chat_display() && p is .WebPage(at) {
+    window_here_page(display_in.v) is Some(.Chat(r)) && web_chat_of(at) == Some(r)
+  } else {
+    lone_page.v is Option::None
+  }
+  allowed &&
   ui::window_opens() &&
   window_text(p) is Some(_) &&
   (window_runs_alone(p) || ui::windows_here())
@@ -320,7 +327,7 @@ enum WindowOpened {
 ///|
 /// Page `p` opened in a window of its own (window_opens_for): whether it was. Where it showed, the caller takes it off;
 /// a window of this run takes over what it showed (window_has_screen).
-pub fn open_window(p : Page, notice? : Bool) -> Bool {
+pub fn open_window(p : Page, notice? : Bool, floating? : Bool) -> Bool {
   guard window_opens_for(p) else { return false }
   if window_front(p) {
     return true
@@ -339,10 +346,11 @@ pub fn open_window(p : Page, notice? : Bool) -> Bool {
         windows_here_opening_owner.v = Option::None
         if wid > 0 {
           // (of the shell it was opened from: window_shell.pion)
-          window_shell_inherit(wid)
+          window_shell_inherit(wid, p)
           windows_open.set(key, .Here(wid))
           windows_here_show.set(wid, p)
           windows_here_owner.set(wid, owner)
+          if floating.unwrap_or(false) { chat_window_set_floating(wid, true) }
           windows_here_told(p, wid)
           windows_here_changed()
           (window_page_given.v)(p, wid, owner)
@@ -457,6 +465,8 @@ pub fn tab_window_front(r : ChatRef, tab : String) -> Option[String] {
   }
   let found = collections::ordered_map_values_iter(windows_here_show).find_first(fn(p) { p is SideTab(f) && shows(f) })
   match found {
+    // A chat window cannot open a window of its own. It can still jump to an existing file window.
+    Some(SideTab(f)) if chat_display() && file is Some(_) => if window_jump(.SideTab(f)) { Some(f.tab) } else { None }
     Some(SideTab(f)) if window_front(.SideTab(f)) => Some(f.tab)
     _ => Option::None
   }

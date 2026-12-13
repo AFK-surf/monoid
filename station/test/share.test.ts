@@ -1679,6 +1679,18 @@ test("cross-station concurrency slots: older host refusing share.slotClaim falls
     return origAsk(_to, _ws, req);
   };
   assert.deepEqual(await b.sharing.claimBorrowedSlot(bp1, "s-old-host"), { ok: true, fallback: true });
+  assert.equal(b.sharing.needsRemoteSlot(bp1), false);
+  assert.equal(b.sharing.needsRemoteSlot(bp2), false);
+  assert.equal(b.sharing.remoteCap(bp2.id), 2);
+  const restricted = { ...bp1, modelPolicy: "allowlist", allowedModels: ["opus"] };
+  assert.equal(b.sharing.needsRemoteSlot(restricted), true);
+  await assert.rejects(b.sharing.claimBorrowedSlot(restricted, "strict"), /disabled on its host/);
+
+  (b.sharing as any).deps.ask = origAsk;
+  b.sharing.releaseBorrowedSlot("s1");
+  b.sharing.releaseBorrowedSlot("s2");
+  await b.sharing.handle(A, { method: "share.slots", id: bp1.share.id, active: 0, cap: 2, slotEpoch: "upgraded" });
+  assert.equal(b.sharing.needsRemoteSlot(bp2), true);
 
   await a.sharing.close();
   await b.sharing.close();
@@ -1712,6 +1724,7 @@ test("cross-station concurrency slots: a host slow to answer share.slotClaim doe
   assert.deepEqual(await claim, { ok: true, fallback: true }, "the turn starts under the local cap after 3 s");
   assert.equal(b.sharing.hasBorrowedSlot("s-slow"), true);
   assert.equal(b.sharing.isHostUnreachable(bp), false, "a slow host is not marked unreachable");
+  assert.equal(b.sharing.needsRemoteSlot(bp), true, "a slow answer does not prove the host lacks slots");
 
   // The turn ends before the host's answer comes; the late slot is given back.
   b.sharing.releaseBorrowedSlot("s-slow");

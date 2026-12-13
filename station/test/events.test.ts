@@ -81,6 +81,7 @@ const previous = (gone: Promise<void> = Promise.resolve()) => ({ pid: process.pi
 /// Opens a@x's stream from `since`: whether it was resumed, and what it is told.
 async function opened(events: Events, since: string | null = null) {
   const answer = await events.open(viewer("a@x"), "zh", false, [], [], since);
+  assert.equal(answer.headers["stillfail-usage-days"], "1");
   return { resumed: (answer.headers as Record<string, string>)["stillfail-resumed"] === "1", ...reader(answer.body as AsyncIterable<Buffer>) };
 }
 

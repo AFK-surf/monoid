@@ -267,9 +267,12 @@ fn ClientCore::profiles_overview_hidden(self : ClientCore, topic : protocol::Top
 
 /// Stage a background change only if a displayed, router-owned projection observes it. Opening messages still
 /// evaluate on the caller's turn; a pending refresh updates each displayed key once when the burst ends, a key a step.
-pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::Topic) -> Bool) -> Unit {
+pub fn ClientCore::queue_view_refresh(
+  self : ClientCore, include : (protocol::Topic) -> Bool,
+  name : Option[String] = None, topic_key : Option[String] = None,
+) -> Unit {
   let queue = self.view_refresh
-  self.router.stage_lazy_where(include, fn(t : protocol::Topic, key : String) -> Unit {
+  let staged = fn(t : protocol::Topic, key : String) -> Unit {
     let gens = (self.auth.auth_gen_of(t).to_int64(), self.auth.vault_gen_of(t).to_int64())
     // (a key a round waits to make is made as it stands at its turn: once, under the generations now)
     if queue.waits.contains(key) {
@@ -278,7 +281,12 @@ pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::To
     }
     if !queue.pending.contains(key) { queue.order.push(key) }
     queue.pending.set(key, gens)
-  })
+  }
+  match (topic_key, name) {
+    (Some(key), _) => self.router.stage_lazy_key(key, include, staged)
+    (_, Some(n)) => self.router.stage_lazy_named(n, include, staged)
+    _ => self.router.stage_lazy_where(include, staged)
+  }
   if queue.pending.length() == 0 || queue.wake.is_some() { return }
   queue.wake = Some(self.rt.fork_quiet_named("heavy views", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: coalesce a burst of heavy view invalidations behind opening frames.

@@ -21,7 +21,7 @@ async function provider(p: Profile, route: string, subscription?: MarSubscriptio
     if (grant.account) headers["ChatGPT-Account-Id"] = grant.account;
     return {
       protocol: "openai_codex_responses", base_url: "https://chatgpt.com/backend-api/codex",
-      auth: { kind: "key_file", path: join(p.home, "mar-codex.token") }, headers, expires_at_ms: grant.expiresAt,
+      auth: { kind: "key_file", path: join(p.home, "mar-codex.token") }, headers, grantExpiresAt: grant.expiresAt,
     };
   }
   const source = kind === "api-provider" ? apiSource(profileVia(p)) : undefined;
@@ -57,9 +57,10 @@ export async function marBinding(data: string, o: OpenOptions, subscription?: Ma
     throw new Error("MAR requires a model with known context and output limits");
   }
   if (!Number.isSafeInteger(cap) || cap <= output) throw new Error("MAR context cap must exceed the output limit");
-  const p = await provider(o.profile, o.route, subscription);
-  const lease = p.expires_at_ms !== undefined || p.auth.kind === "key_file"
-    ? hotReloadableCredentialLease(o.profile.id, p.expires_at_ms ?? null)
+  // Only the station schedules renewals. MAR reads the current file on each request.
+  const { grantExpiresAt, ...p } = await provider(o.profile, o.route, subscription);
+  const lease = p.auth.kind === "key_file"
+    ? hotReloadableCredentialLease(o.profile.id, null)
     : externalCredentialLease(o.profile.id);
   const execution = {
     ...p, profile_id: o.profile.id, model, execution_revision: uuid(),
@@ -76,7 +77,7 @@ export async function marBinding(data: string, o: OpenOptions, subscription?: Ma
     mcp_servers.push({ name: "stillfail", token: o.mcpToken, ...(local ? { unix_sock, path: "/mcp" } : { url: o.mcpUrl }) });
   }
   return {
-    lease,
+    lease, grantExpiresAt,
     params: {
       execution, context_cap: cap, system_prompt: o.instructions, end_confirmation: false, mcp_servers,
       text_only: !!o.textOnly, no_local_tools: !!o.noLocalTools, host_isolated: !!o.hostIsolated,

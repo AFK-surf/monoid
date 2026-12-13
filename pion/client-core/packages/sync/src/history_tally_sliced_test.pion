@@ -59,9 +59,11 @@ test "history tally matches the old query synchronously for pinned, latest, unre
   core.history_stream_resumed(DL_ST)
   ht_check(core, expected)
   hrb_must(hrb_count_batch_queries(sh.ran) == 2, "split the combined IDs into two batches")
-  hrb_must(core.entry_span_cached(DL_ST, 7).is_none() && core.entry_span_cached(DL_ST, 8).is_none(), "uncounted spans stay cold")
+  hrb_must(core.entry_span_cached(DL_ST, 7) == Some(Some((-1, -1, -1))) && core.entry_span_cached(DL_ST, 8) == Some(Some((1, 513, -1))), "uncounted spans cached")
+  sh.ran.clear()
   core.history_stream_resumed(DL_ST)
   ht_check(core, expected)
+  hrb_must(hrb_count_batch_queries(sh.ran) == 0, "warm tally skips history_entries_batch for uncounted spans")
   core.stop()
 }
 

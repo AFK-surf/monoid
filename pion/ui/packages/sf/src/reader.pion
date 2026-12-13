@@ -259,7 +259,9 @@ pub fn reader_let_go(key : String) -> Unit {
 /// Every text read let go of (the app begun again).
 fn readings_reset() -> Unit {
   readings.clear()
+  layout_open_pending.v = Option::None
   layout_open.set(Option::None)
+  layout_open.dispose()
 }
 
 ///|
@@ -321,6 +323,13 @@ pub fn reader_panel_set(r : Reading, panel : ReaderPanel) -> Unit {
     }
   } else if open == Some(r.key) {
     layout_open.set(Option::None)
+  }
+  if ui::current_window_id() == 0 && ui::view_tree() is Option::None {
+    if panel == .Layout {
+      layout_open_pending.v = Some(r.key)
+    } else if layout_open_pending.v == Some(r.key) {
+      layout_open_pending.v = Option::None
+    }
   }
 }
 

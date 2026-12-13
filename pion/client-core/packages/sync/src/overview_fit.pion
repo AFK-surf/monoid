@@ -300,6 +300,10 @@ pub struct OverviewCache {
   // The last station table versions for which every changed lender was removed.
   mut borrow_accounted : String
   borrow_overviews : Map[String, base_codec::Json]
+  /// Each station's model overview (`choose_model_overview`, before what is shown over it), kept across evaluations
+  /// on a writable connection by what `borrow_accounted` accounts for, let go of as the lenders' are (`drop_borrow`,
+  /// `reset_borrow`, `drop_stations`).
+  model_overviews : Map[String, Option[base_codec::Json]]
   fit_readable : Map[String, Option[Bool]]
   /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
   mut reading : Option[Map[String, Bool]]
@@ -309,6 +313,10 @@ pub struct OverviewCache {
   new_chat_reads : Map[String, Map[String, Bool]]
   /// Each station's overview's version as its row reads it (`cc_station_rows_memo.pion`): moved as it is let go of.
   row_versions : Map[String, Int64]
+  /// Per-station `(rows_tables(), row_bumped)` already invalidated, so a hook + frame tally (or same-burst
+  /// `[overview, overview-patch]`) for the same overview table generations skips duplicate invalidation while still
+  /// allowing a later `bump_row=true` upgrade.
+  invalidated_tables : Map[String, (String, Bool)]
   /// Moved as every overview, or a workspace's, is let go of: every row made again.
   mut row_epoch : Int64
   /// The stations' rows as last made (`cc_station_rows_memo.pion`).
@@ -347,10 +355,12 @@ pub fn OverviewCache::new() -> OverviewCache {
     profiled_shown: Map::new(),
     borrow_accounted: "",
     borrow_overviews: Map::new(),
+    model_overviews: Map::new(),
     fit_readable: Map::new(),
     reading: None,
     new_chat_reads: Map::new(),
     row_versions: Map::new(),
+    invalidated_tables: Map::new(),
     row_epoch: 0L,
     station_rows: StationRowsMemo::new(),
     overviews_read: 0,
@@ -385,11 +395,13 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.new_chat_reads.clear()
   self.row_epoch += 1L
   self.row_versions.clear()
+  self.invalidated_tables.clear()
   self.station_rows.rows.clear()
   self.station_rows.homes.clear()
   self.station_rows.fits_checked.clear()
   self.station_rows.kept_by_ws.clear()
   self.station_rows.choose_row_parts.clear()
+  self.station_rows.chat_parts.clear()
   self.station_rows.last_seen_kept.clear()
   self.station_rows.last_seen_db_id = -1
   self.station_rows.last_seen_gen = -1L
@@ -417,6 +429,7 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_
   self.connects.remove(station)
   self.profiled_shown.remove(station)
   self.drop_borrow(station)
+  self.station_rows.chat_parts.remove(station)
   // (its row made again only when a row-visible part moved: `cc_station_rows_memo.pion`)
   if bump_row {
     self.row_versions.set(station, self.row_versions.get(station).unwrap_or(0L) + 1L)
@@ -434,14 +447,17 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.connects.keys() { if owns(st) { self.connects.remove(st) } }
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
+  for st in self.model_overviews.keys() { if owns(st) { self.model_overviews.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
   for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
+  for st in self.invalidated_tables.keys() { if owns(st) { self.invalidated_tables.remove(st) } }
   self.row_epoch += 1L
   self.station_rows.rows.clear()
   self.station_rows.homes.clear()
   self.station_rows.fits_checked.clear()
   self.station_rows.kept_by_ws.clear()
   self.station_rows.choose_row_parts.clear()
+  self.station_rows.chat_parts.clear()
   self.station_rows.last_seen_kept.clear()
   self.station_rows.last_seen_db_id = -1
   self.station_rows.last_seen_gen = -1L
@@ -489,6 +505,12 @@ pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String
     self.rows_accounted_now()
   } else {
     self.overview_cache.drop_station(station, bump_row=bump_row)
+    let tables = self.rows_tables()
+    let prev_bumped = match self.overview_cache.invalidated_tables.get(station) {
+      Some((prev_t, b)) if prev_t == tables => b
+      _ => false
+    }
+    self.overview_cache.invalidated_tables.set(station, (tables, prev_bumped || bump_row))
     // (what it says of the moves asked here of its chats: cc_moving_gate.pion `moves_asked_heard`)
     if self.any_move_asked(station) {
       self.moves_asked_heard(station, self.moving_part(station))
@@ -642,23 +664,34 @@ fn ClientCore::preload_workspace_overviews(
   }
 }
 
-/// Raw persisted overview for `station`, cached in memory within an active read scope and, while its row reads the
-/// same, across them (`kept`). What it answers is shared by every reader and never written: each that changes it makes
-/// its own (`cj_with`, a copy of an array).
-pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> Option[base_codec::Json] {
+/// Raw persisted overview for `station` along with whether the SQLite read succeeded (false on `SqlResult::Err`),
+/// cached within an active read scope only on `Ok` and across evaluations in `kept`.
+fn ClientCore::overview_raw_cached_checked(self : ClientCore, station : String) -> (Option[base_codec::Json], Bool) {
   self.note_overview_read(station)
   self.sync_overview_cache()
   if self.overview_cache.scope_depth > 0 {
     match self.overview_cache.full.get(station) {
-      Some(cached) => return cached
+      Some(cached) => return (cached, true)
       None => ()
     }
   }
-  let shown = self.overview_from_read(station, store::get_station_doc(self.db, station, kind="overview"))
-  if self.overview_cache.scope_depth > 0 {
+  let read = store::get_station_doc(self.db, station, kind="overview")
+  let ok = match read {
+    sql::SqlResult::Err(_) => false
+    _ => true
+  }
+  let shown = self.overview_from_read(station, read)
+  if ok && self.overview_cache.scope_depth > 0 {
     self.overview_cache.full.set(station, shown)
   }
-  shown
+  (shown, ok)
+}
+
+/// Raw persisted overview for `station`, cached in memory within an active read scope and, while its row reads the
+/// same, across them (`kept`). What it answers is shared by every reader and never written: each that changes it makes
+/// its own (`cj_with`, a copy of an array).
+pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  self.overview_raw_cached_checked(station).0
 }
 
 /// The last parsed station row, only while this connection can prove it is current.
@@ -730,11 +763,13 @@ pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Opt
 
 fn OverviewCache::drop_borrow(self : OverviewCache, station : String) -> Unit {
   self.borrow_overviews.remove(station)
+  self.model_overviews.remove(station)
   self.fit_readable.remove(station)
 }
 
 fn OverviewCache::reset_borrow(self : OverviewCache, tables : String) -> Unit {
   self.borrow_overviews.clear()
+  self.model_overviews.clear()
   self.fit_readable.clear()
   self.borrow_accounted = tables
 }
@@ -828,7 +863,12 @@ fn ClientCore::overview_profiled_or_null(self : ClientCore, station : String) ->
   }
 }
 
-/// Non-volatile model overview slice (`MODEL_OVERVIEW_FIELDS`), projected from cached full overview.
+/// Non-volatile model overview slice (`MODEL_OVERVIEW_FIELDS`), projected from cached full overview. On a writable
+/// connection it is kept across evaluations as the lenders' are (`model_overviews`, `sync_borrow_cache`): one known
+/// overview write lets go of its station alone, any other write to the stations' tables of every one, so an unchanged
+/// station's is read again with no statement and stays the same object (`choose_models_of` keeps its list by it).
+/// The readings held over an overview (`overview_readings.pion`: `machine`, `disk`, `processes`, `copies`) are none of
+/// its fields. What is shown over it (`overview_profiles_shown`) is put on as it is read, never kept.
 fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Option[base_codec::Json] {
   self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
@@ -836,14 +876,43 @@ fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Opt
   }
   self.sync_overview_cache()
   let scoped = self.overview_cache.scope_depth > 0
-  let raw = match (if scoped { self.overview_cache.model.get(station) } else { None }) {
-    Some(cached) => cached
+  let verified = self.db.verified_tables.contains("station_fit")
+  if verified || self.db.is_read_only() {
+    self.sync_borrow_cache()
+  } else if self.overview_cache.model_overviews.length() > 0 {
+    self.overview_cache.model_overviews.clear()
+  }
+  let kept = !self.db.is_read_only() && verified
+  let cached = match (if kept { self.overview_cache.model_overviews.get(station) } else { None }) {
+    Some(c) => {
+      match self.overview_cache.kept.get(station) {
+        Some(k) => {
+          self.overview_cache.kept_tick += 1L
+          k.used = self.overview_cache.kept_tick
+        }
+        None => ()
+      }
+      Some(c)
+    }
+    None => if scoped { self.overview_cache.model.get(station) } else { None }
+  }
+  let raw = match cached {
+    Some(c) => c
     None => {
-      let computed = match self.overview_raw_cached(station) {
+      let (full, read_ok) = self.overview_raw_cached_checked(station)
+      if !read_ok {
+        return None
+      }
+      let computed = match full {
         Some(full_ov) => Some(project_model_overview(full_ov))
         None => None
       }
-      if scoped {
+      if kept && (computed.is_none() || self.overview_cache.kept.contains(station)) {
+        if self.overview_cache.model_overviews.length() >= 512 {
+          self.overview_cache.model_overviews.clear()
+        }
+        self.overview_cache.model_overviews.set(station, computed)
+      } else if scoped {
         self.overview_cache.model.set(station, computed)
       }
       computed
@@ -1374,6 +1443,7 @@ fn OverviewCache::keep(self : OverviewCache, db_id : Int, station : String, read
 
 /// Let go of what `station`'s overview was kept as, and its text's count.
 fn OverviewCache::kept_let_go(self : OverviewCache, station : String) -> Unit {
+  self.model_overviews.remove(station)
   match self.kept.get(station) {
     Some(k) => {
       self.kept_text -= k.text.length()

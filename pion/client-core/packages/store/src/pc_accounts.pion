@@ -15,11 +15,12 @@
 // Page reads use at most `PC_PAGE_MOST` rows plus a lookahead. Settlement groups its indexed reads by input key.
 
 import "base_codec"
+import "shell"
 import "sql"
 
 /// What is kept here is made thus: a change to what is kept, or how, is a new making, and every database of an older
 /// one has all of it made again.
-pub let PC_MAKING : String = "7"
+pub let PC_MAKING : String = "8"
 
 /// Most rows a page of an account's members (or anything else read here by page) has.
 pub let PC_PAGE_MOST : Int = 200
@@ -502,17 +503,54 @@ pub fn pc_profiles_hosted_by(db : sql::Sql, ws : String, host : String) -> sql::
   pc_rows_of(db.all("SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_host = ?", params=[base_codec::json_str(ws), base_codec::json_str(host)]))
 }
 
+/// Up to 64 rows of one INSERT in the caller's transaction (at most 64 * 14 parameters).
+/// Flush the last rows before reading the table. Without a batch, each put runs immediately.
+pub struct PcBatch {
+  mut head : String
+  values : Array[String]
+  mut params : Array[base_codec::Json]
+}
+
+pub fn PcBatch::new() -> PcBatch {
+  PcBatch::{ head: "", values: [], params: [] }
+}
+
+pub fn PcBatch::flush(self : PcBatch, b : sql::Burst) -> sql::SqlResult[Int] {
+  if self.values.length() == 0 { return sql::SqlResult::Ok(0) }
+  let result = b.run(self.head + self.values.join(", "), params=self.params)
+  self.values.clear()
+  self.params = []
+  result
+}
+
+/// Return the number written by this call, zero while the rows wait for the next flush.
+fn pc_insert(b : sql::Burst, batch : Option[PcBatch], head : String, row : String, params : Array[base_codec::Json]) -> sql::SqlResult[Int] {
+  let pending = match batch {
+    None => return b.run(head + row, params=params)
+    Some(x) => x
+  }
+  if pending.values.length() == 0 {
+    pending.head = head
+  } else if pending.head != head {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "mixed account index writes" })
+  }
+  pending.values.push(row)
+  for v in params { pending.params.push(v) }
+  if pending.values.length() == 64 { pending.flush(b) } else { sql::SqlResult::Ok(0) }
+}
+
 /// Profile `row` kept, of JSON `raw`.
-pub fn pc_put_profile(b : sql::Burst, ws : String, row : PcProfileRow, raw : String) -> sql::SqlResult[Int] {
+pub fn pc_put_profile(b : sql::Burst, ws : String, row : PcProfileRow, raw : String, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
   let opt = fn(v : Option[String]) -> base_codec::Json {
     match v {
       Some(s) => base_codec::json_str(s)
       None => base_codec::json_null()
     }
   }
-  b.run(
-    "INSERT OR REPLACE INTO pc_profile (address, pid, ws, at, raw, sum, share_id, share_host) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    params=[base_codec::json_str(row.address), base_codec::json_str(row.pid), base_codec::json_str(ws), base_codec::json_int(row.at), base_codec::json_str(raw), base_codec::json_str(row.sum), opt(row.share_id), opt(row.share_host)],
+  let insert_head = "INSERT OR REPLACE INTO pc_profile (address, pid, ws, at, raw, sum, share_id, share_host) VALUES "
+  pc_insert(b, batch,
+    insert_head, "(?, ?, ?, ?, ?, ?, ?, ?)",
+    [base_codec::json_str(row.address), base_codec::json_str(row.pid), base_codec::json_str(ws), base_codec::json_int(row.at), base_codec::json_str(raw), base_codec::json_str(row.sum), opt(row.share_id), opt(row.share_host)],
   )
 }
 
@@ -624,10 +662,11 @@ pub fn pc_drop_connect(b : sql::Burst, address : String, cid : String) -> sql::S
   b.run("DELETE FROM pc_connect WHERE address = ? AND cid = ?", params=[base_codec::json_str(address), base_codec::json_str(cid)])
 }
 
-pub fn pc_put_member(b : sql::Burst, ws : String, key : String, m : PcMember) -> sql::SqlResult[Int] {
-  b.run(
-    "INSERT OR REPLACE INTO pc_account_member (address, pid, ws, key, ord, owns, twin) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    params=[base_codec::json_str(m.address), base_codec::json_str(m.pid), base_codec::json_str(ws), base_codec::json_str(key), base_codec::json_int(m.ord), base_codec::json_int(if m.owns { 1 } else { 0 }), base_codec::json_int(m.twin)],
+pub fn pc_put_member(b : sql::Burst, ws : String, key : String, m : PcMember, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
+  let insert_head = "INSERT OR REPLACE INTO pc_account_member (address, pid, ws, key, ord, owns, twin) VALUES "
+  pc_insert(b, batch,
+    insert_head, "(?, ?, ?, ?, ?, ?, ?)",
+    [base_codec::json_str(m.address), base_codec::json_str(m.pid), base_codec::json_str(ws), base_codec::json_str(key), base_codec::json_int(m.ord), base_codec::json_int(if m.owns { 1 } else { 0 }), base_codec::json_int(m.twin)],
   )
 }
 
@@ -635,14 +674,15 @@ pub fn pc_drop_member(b : sql::Burst, address : String, pid : String) -> sql::Sq
   b.run("DELETE FROM pc_account_member WHERE address = ? AND pid = ?", params=[base_codec::json_str(address), base_codec::json_str(pid)])
 }
 
-pub fn pc_put_account(b : sql::Burst, ws : String, a : PcAccount) -> sql::SqlResult[Int] {
+pub fn pc_put_account(b : sql::Burst, ws : String, a : PcAccount, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
   let (ha, hp) = match a.host {
     Some((x, y)) => (base_codec::json_str(x), base_codec::json_str(y))
     None => (base_codec::json_null(), base_codec::json_null())
   }
-  b.run(
-    "INSERT OR REPLACE INTO pc_account (ws, key, members, owners, rep_address, rep_pid, host_address, host_pid, grp_rank, mid, title16, first, look, seed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    params=[
+  let insert_head = "INSERT OR REPLACE INTO pc_account (ws, key, members, owners, rep_address, rep_pid, host_address, host_pid, grp_rank, mid, title16, first, look, seed) VALUES "
+  pc_insert(b, batch,
+    insert_head, "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [
       base_codec::json_str(ws), base_codec::json_str(a.key), base_codec::json_int(a.members), base_codec::json_int(a.owners), base_codec::json_str(a.rep_address), base_codec::json_str(a.rep_pid), ha, hp,
       base_codec::json_int(a.order.rank), base_codec::json_num(a.order.mid), base_codec::json_str(a.order.title16), base_codec::json_int(a.order.first), base_codec::json_int(if a.look { 1 } else { 0 }), base_codec::json_str(a.seed),
     ],
@@ -701,6 +741,69 @@ pub fn pc_accounts_page(db : sql::Sql, ws : String, after : Option[PcOrder], mos
       sql::SqlResult::Ok(out)
     }
   }
+}
+
+/// An account of a page of the list (`pc_accounts_page_rows`): its place, its representative, its seed and what its
+/// representative's kept profile is of (`sum`; none where it is not kept).
+pub struct PcListedAccount {
+  pub order : PcOrder
+  pub rep_address : String
+  pub rep_pid : String
+  pub seed : String
+  pub rep_sum : Option[String]
+}
+
+/// A page of the list as `pc_accounts_page` reads it (the same order and place after `after`, by its index), each
+/// account's row beside its place and its representative's `sum` by its key: one statement a page.
+pub fn pc_accounts_page_rows(db : sql::Sql, ws : String, after : Option[PcOrder], most : Int) -> sql::SqlResult[Array[PcListedAccount]] {
+  let n = base_codec::json_int(pc_clamp(most))
+  let cols = "SELECT a.key, a.grp_rank, a.mid, a.title16, a.first, a.rep_address, a.rep_pid, a.seed, p.sum FROM pc_account AS a " +
+  "LEFT JOIN pc_profile AS p ON p.address = a.rep_address AND p.pid = a.rep_pid WHERE a.ws = ?"
+  let got = match after {
+    None => db.all(cols + " ORDER BY a.grp_rank, a.mid, a.title16, a.first, a.key LIMIT ?", params=[base_codec::json_str(ws), n])
+    Some(o) =>
+    db.all(
+      cols + " AND (a.grp_rank, a.mid, a.title16, a.first, a.key) > (?, ?, ?, ?, ?) ORDER BY a.grp_rank, a.mid, a.title16, a.first, a.key LIMIT ?",
+      params=[base_codec::json_str(ws), base_codec::json_int(o.rank), base_codec::json_num(o.mid), base_codec::json_str(o.title16), base_codec::json_int(o.first), base_codec::json_str(o.key), n],
+    )
+  }
+  match got {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[PcListedAccount] = []
+      for r in rows {
+        out.push(PcListedAccount::{
+          order: PcOrder::{ key: sql::col_text(r, 0), rank: sql::col_int(r, 1), mid: sql::col_double(r, 2), title16: sql::col_text(r, 3), first: sql::col_int(r, 4) },
+          rep_address: sql::col_text(r, 5), rep_pid: sql::col_text(r, 6), seed: sql::col_text(r, 7), rep_sum: sql::col_opt_text(r, 8),
+        })
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Kept profiles `pairs` (station, profile) by key, 256 a statement: each kept one's `sum`, and its JSON where `raw`.
+pub fn pc_profiles_by_pairs(db : sql::Sql, pairs : Array[(String, String)], raw : Bool) -> sql::SqlResult[Array[(String, String, String, Option[String])]] {
+  let out : Array[(String, String, String, Option[String])] = []
+  let q = "SELECT p.address, p.pid, p.sum" + (if raw { ", p.raw" } else { "" }) + " FROM json_each(?) AS j CROSS JOIN pc_profile AS p " +
+  "WHERE p.address = json_extract(j.value, '$[0]') AND p.pid = json_extract(j.value, '$[1]')"
+  let mut i = 0
+  while i < pairs.length() {
+    let batch : Array[base_codec::Json] = []
+    while i < pairs.length() && batch.length() < 256 {
+      let (a, p) = pairs[i]
+      batch.push(base_codec::json_arr([base_codec::json_str(a), base_codec::json_str(p)]))
+      i += 1
+    }
+    let rows = match db.all(q, params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    for r in rows {
+      out.push((sql::col_text(r, 0), sql::col_text(r, 1), sql::col_text(r, 2), if raw { Some(sql::col_text(r, 3)) } else { None }))
+    }
+  }
+  sql::SqlResult::Ok(out)
 }
 
 /// The stations a profile's share allows by name (its `allow`, whole: the account's own list).

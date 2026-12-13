@@ -88,7 +88,12 @@ fn set_prefs_with(call : (String, codec::Json, (Result[codec::Json, codec::Json]
             chosen.remove(ns.0, loc="src/sfapp/settings/home.pion@stillfail")
           }
         }
-        say(fill("android-misc.act.failed", [("what", tr("android-settings.appearance.title")), ("error", error_text(e))]))
+        let what = if values.length() == 1 && (values[0].0 == "noticeWindow" || values[0].0 == "noticeWindowOnTop") {
+          tr("web-pages.settings.nav.notifications")
+        } else {
+          tr("android-settings.appearance.title")
+        }
+        say(fill("android-misc.act.failed", [("what", what), ("error", error_text(e))]))
       }
     }
   })

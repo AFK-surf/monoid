@@ -1038,6 +1038,31 @@ fn md_block_node(slot : view::View, p : view::View, md : MdNode, kind : Int, blo
 fn md_inlines_runs(md : MdNode, now : Array[MdInline], weight : Int, block_ink? : Option[Int64]) -> Array[text::Run] {
   let block_ink = match block_ink { Some(v) => v, None => Option::None }
 
+  let out = if now.length() == 1 && now[0] is MdInline::Text(s) {
+    [text::span(s, bold=weight >= 600)]
+  } else {
+    md_rich_runs(md, now, weight, block_ink)
+  }
+  let runs = found_weight(out, (md.found)())
+  // (in the faces tried, where it is told them: Md::words')
+  let text_face = (md.text_face)()
+  let code_face = (md.code_face)()
+  let runs = if (md.serif)() { collections::arr_map(runs, fn(x) { if x.mono || x.code { x } else { text::Run::{ ..x, serif: true } } }) } else { runs }
+  if text_face is Option::None && code_face is Option::None {
+    runs
+  } else {
+    collections::arr_map(runs, fn(run) {
+      let face = if run.code || run.mono { code_face } else { text_face }
+      match face {
+        Some(_) => text::Run::{ ..run, face }
+        Option::None => run
+      }
+    })
+  }
+}
+
+///|
+fn md_rich_runs(md : MdNode, now : Array[MdInline], weight : Int, block_ink : Option[Int64]) -> Array[text::Run] {
   let titles : collections::OrderedMap[String, String] = collections::ordered_map_new()
   let services : collections::OrderedMap[String, ServiceInline] = collections::ordered_map_new()
   // (a bare link to a screen reads as its title, a chat's too where the message says it: Md::words')
@@ -1073,22 +1098,7 @@ fn md_inlines_runs(md : MdNode, now : Array[MdInline], weight : Int, block_ink? 
     Option::None => (md.ink)()
   }
   runs_of(now, out, weight >= 600, false, false, "", theme().p.accent_text, emph_ink_for(ink), titles, services, md.paths)
-  let runs = found_weight(out, (md.found)())
-  // (in the faces tried, where it is told them: Md::words')
-  let text_face = (md.text_face)()
-  let code_face = (md.code_face)()
-  let runs = if (md.serif)() { collections::arr_map(runs, fn(x) { if x.mono || x.code { x } else { text::Run::{ ..x, serif: true } } }) } else { runs }
-  if text_face is Option::None && code_face is Option::None {
-    runs
-  } else {
-    collections::arr_map(runs, fn(run) {
-      let face = if run.code || run.mono { code_face } else { text_face }
-      match face {
-        Some(_) => text::Run::{ ..run, face }
-        Option::None => run
-      }
-    })
-  }
+  out
 }
 
 ///|
@@ -1857,6 +1867,9 @@ fn md_plain_look(size : Double, line : Double) -> view::WordsLook {
 /// to 1 nor taller than 1 to 4) and its drawing (its file's, PlacedNode's `image`); None for any other cell, drawn as
 /// words.
 fn md_cell_images(md : MdNode, cell : Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]] {
+  if cell.length() == 1 && cell[0] is MdInline::Text(_) {
+    return Option::None
+  }
   let out = []
   for x in cell {
     match x {

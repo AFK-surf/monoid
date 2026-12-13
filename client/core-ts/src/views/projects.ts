@@ -152,6 +152,20 @@ function emptyMap(): CachedProjectsInfoMap {
   return Object.create(null) as CachedProjectsInfoMap;
 }
 
+/// A damaged station answer must never normalize to a deletion of the last good snapshot.
+function projectInfoReceipt(reply: unknown): CachedProjectsInfoMap | undefined {
+  const projects = get(reply, "projects");
+  if (!isObject(projects)) return undefined;
+  for (const name of Object.keys(projects)) {
+    if (name === "") continue;
+    const entry = projects[name];
+    if (!isObject(entry)) return undefined;
+    if (entry.note != null && typeof entry.note !== "string") return undefined;
+    if (entry.refs != null && (!Array.isArray(entry.refs) || entry.refs.some((ref) => typeof ref !== "string"))) return undefined;
+  }
+  return normalizeInfoMap(projects);
+}
+
 function normalizeInfoMap(raw: unknown): CachedProjectsInfoMap {
   const out = emptyMap();
   if (!isObject(raw)) return out;
@@ -817,8 +831,9 @@ export function fetchProjectsInfo(inner: Inner, address: string): Effect.Effect<
     }
     // Discard stale GET if an authoritative write occurred or a newer GET for this same station was started while in flight.
     if (st.gen !== startGen || st.reqSeq.get(address) !== seq) return;
+    const incoming = projectInfoReceipt(res.success);
+    if (!incoming) return;
     st.loadedStations.add(address);
-    const incoming = normalizeInfoMap(get(res.success, "projects"));
     st.byStation.set(address, incoming);
     persistWorkspaceInfo(inner, ws, st);
   });
@@ -1016,10 +1031,14 @@ export function install(inner: Inner): void {
           if ("refs" in p && p.refs !== undefined) body.refs = p.refs;
           if (p.delete === true) body.delete = true;
           const { station, res } = yield* askWorkspace(core, ws, str(p.station) ?? undefined, "PUT", "/projects/info", body);
+          const incoming = projectInfoReceipt(res);
+          if (!incoming) {
+            core.scheduler.enqueue(station, `projectsInfo/${station}`, Priority.background, Effect.ignore(fetchProjectsInfo(core, station)));
+            return yield* Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
+          }
           const st = infoStateOf(core, ws);
           st.gen++;
           st.loadedStations.add(station);
-          const incoming = normalizeInfoMap(get(res, "projects"));
           st.byStation.set(station, incoming);
           for (const snap of st.byStation.values()) {
             if (body.delete === true) delete snap[name];

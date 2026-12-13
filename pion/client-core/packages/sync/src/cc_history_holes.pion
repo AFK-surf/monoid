@@ -248,8 +248,33 @@ fn ClientCore::history_long_read(
 fn ClientCore::history_probe_step(self : ClientCore, st : String, probes : HoleProbes) -> Option[HistoryRead] {
   probes.failed = false
   let id = probes.take()
+  match self.entry_span_cached(st, id) {
+    Some(span_opt) => {
+      let last = match store::history_thread_last_read(self.db, st, id) {
+        Some(v) => v
+        None => {
+          probes.failed = true
+          probes.push(id)
+          return None
+        }
+      }
+      let sum = match span_opt {
+        None => store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0 }
+        Some((lo, hi, cnt)) => store::EntryFillSummary::{ id, last, cnt, min_n: lo, max_n: hi }
+      }
+      return self.history_entries_read_summary(st, sum, probes, [false])
+    }
+    None => ()
+  }
+  let entry_gen = self.db.table_generation("entry")
   match store::history_entries_batch(self.db, st, [id]) {
-    sql::SqlResult::Ok(sums) if sums.length() > 0 => self.history_entries_read_summary(st, sums[0], probes, [false])
+    sql::SqlResult::Ok(sums) if sums.length() > 0 => {
+      let s = sums[0]
+      if self.db.table_generation("entry") == entry_gen {
+        self.entry_span_put(st, id, entry_gen, if s.cnt == 0 { None } else { Some((s.min_n, s.max_n, s.cnt)) })
+      }
+      self.history_entries_read_summary(st, s, probes, [false])
+    }
     _ => {
       probes.failed = true
       probes.push(id)

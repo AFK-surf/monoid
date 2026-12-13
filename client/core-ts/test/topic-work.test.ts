@@ -174,7 +174,9 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   usage: { profiles: 312, stations: 552 },
   "usage all": { profiles: 432, stations: 904 },
   fleet: { profiles: 448, stations: 952 },
-  "switch 大屏 to 新对话/waited": { profiles: 152 },
+  // (a station's overview is read whole beside the part sent, so the Telegram connect the fixture gained on Willow,
+  // real-size.ts, crossed 152.0 KB to 152.1 KB with profiles × 3 while what is sent stayed the same, 2026-12-13)
+  "switch 大屏 to 新对话/waited": { profiles: 160 },
   "place profiles/waited": { profiles: 80, stations: 96 },
   "place profiles/idle": { profiles: 80, stations: 96 },
   "place usage/waited": { profiles: 312, stations: 552 },
@@ -523,6 +525,17 @@ const runOf = (m: Measured, out: Out): Run => ({ sql: (m.kern ?? {}) as Record<s
 
 test("what answering each way and each change runs follows what it gives out: statements and steps, not how much the device holds", async () => {
   const found = await everySize();
+  // Every fixture station has a chat list and a part. Count the cold reads before any scaling.
+  for (const f of found) for (const name of ["chats", "chats grouped"]) {
+    const cold = f.asked.find((a) => a.name === name)!.cold;
+    const { sql } = runOf(cold, SENDS);
+    const point = sql["76e1f09bac7a53fb"];
+    assert.ok(point, name);
+    assert.equal(point[0], 5 * f.size.stations, name);
+    assert.ok(point[1] <= 20 * point[0] && point[5] <= 20, name);
+    assert.equal(sql["cbf769503e95152e"], undefined, name);
+    assert.equal(sql["3d8d745863db09bf"], undefined, name);
+  }
   const text = new Map<string, string>();
   for (const f of found) for (const [fp, t] of Object.entries(f.kernText ?? {})) text.set(fp, t);
   const violations = [];

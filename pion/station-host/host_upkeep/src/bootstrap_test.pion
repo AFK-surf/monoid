@@ -129,7 +129,7 @@ test "bootstrap: lifecycle, idempotent no-op after completion, restart recovery,
     None,
     Some(door),
     fn() -> Unit { cfg_notified = cfg_notified + 1 },
-    fn(u : UpdatesDoor, id : String) -> Result[Unit, (Int, String)] {
+    fn(u : UpdatesDoor, id : String) -> Result[Unit, (Int, String, Option[String])] {
       calls.push(id)
       u.show([
         bs_line("claude", false, None, "updating", None),
@@ -162,7 +162,7 @@ test "bootstrap: lifecycle, idempotent no-op after completion, restart recovery,
     None,
     Some(door),
     fn() -> Unit { cfg_notified = cfg_notified + 1 },
-    fn(u : UpdatesDoor, id : String) -> Result[Unit, (Int, String)] {
+    fn(u : UpdatesDoor, id : String) -> Result[Unit, (Int, String, Option[String])] {
       retry_calls.push(id)
       u.show([
         bs_line("claude", false, None, "updating", None),
@@ -198,7 +198,7 @@ test "bootstrap: returns 503 while updates initializing or station self-updating
   let state = BootstrapState::new()
   let door = UpdatesDoor::new()
   let calls : Array[String] = []
-  let trigger = fn(u : UpdatesDoor, id : String) -> Result[Unit, (Int, String)] {
+  let trigger = fn(u : UpdatesDoor, id : String) -> Result[Unit, (Int, String, Option[String])] {
     calls.push(id)
     u.show([
       bs_line("station", true, Some("0.1.100"), "idle", None),
@@ -297,14 +297,14 @@ test "bootstrap: guards config replay, mid-trigger self-update race, runtime hea
     bs_line("claude", false, None, "idle", None),
   ])
   let mut flip_busy = true
-  let race_trigger = fn(u : UpdatesDoor, _id : String) -> Result[Unit, (Int, String)] {
+  let race_trigger = fn(u : UpdatesDoor, _id : String) -> Result[Unit, (Int, String, Option[String])] {
     if flip_busy {
       flip_busy = false
       u.show([
         bs_line("station", true, Some("0.1.100"), "updating", None),
         bs_line("claude", false, None, "idle", None),
       ])
-      return Err((400, "station busy"))
+      return Err((400, "station busy", None))
     }
     u.show([
       bs_line("station", true, Some("0.1.100"), "idle", None),
@@ -333,9 +333,9 @@ test "bootstrap: guards config replay, mid-trigger self-update race, runtime hea
     bs_line("agy", true, None, "idle", None),
   ])
   let mut h_calls = 0
-  let h_trigger = fn(_u : UpdatesDoor, _id : String) -> Result[Unit, (Int, String)] {
+  let h_trigger = fn(_u : UpdatesDoor, _id : String) -> Result[Unit, (Int, String, Option[String])] {
     h_calls = h_calls + 1
-    Err((400, "secret raw error"))
+    Err((400, "secret raw error", None))
   }
   let r_h = bootstrap_put_with(state3, data3, "{\"revision\":1,\"runtimes\":[\"claude\",\"codex\",\"agy\"]}", None, Some(door3), fn() -> Unit {}, h_trigger)
   let j_h = bs_j(r_h.body)

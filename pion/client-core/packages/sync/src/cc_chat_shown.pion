@@ -4,6 +4,7 @@
 // words), its agents' sessions' times in words and their jobs as `jobs.ts` `shown` shows them.
 
 import "base_codec"
+import "crypto"
 import "present"
 import "views"
 import "sql"
@@ -121,37 +122,57 @@ struct WantedPreview {
   mut text : String
 }
 
+// Every text the page carries has a placement naming its digest (`pv`): the app takes text only by
+// it, so a placement without one never borrows another's text at its path.
 struct ChatPreviews {
   items : Array[WantedPreview]
   mut left : Int
   mut keys : Int
 }
 
-fn ChatPreviews::take(self : ChatPreviews, memo : views::ChatMessages, message : base_codec::Json, name : String) -> Unit {
-  if self.items.length() == 4 { return }
+fn ChatPreviews::take(self : ChatPreviews, memo : views::ChatMessages, message : base_codec::Json, name : String, versions : Array[(Int, String)]) -> Unit {
   for q in present::hw_arr(message, "quotes") {
     if j_str(q, "file") == name { return }
   }
-  guard memo.preview_file(j_int(message, "seq"), name) is Some((ordinal, file)) else { return }
+  guard memo.preview_file(j_int(message, "seq"), name) is Some((ordinal, file, cache)) else { return }
+  let files = present::hw_arr(message, "attachments")
+  if ordinal >= files.length() || j_str(files[ordinal], "name") != name { return }
+  let path = j_str(files[ordinal], "path")
+  if !preview_path(path) { return }
   guard base_codec::json_get(file, "inlinePreview") is Some(source) else { return }
-  let path = j_str(file, "path")
-  if path.length() + 2 > self.keys || !preview_path(path) { return }
-  for item in self.items { if item.path == path { return } }
+  if path != j_str(file, "path") { return }
   let cost = protocol::json_length(base_codec::json_str(path))
-  if cost > self.keys { return }
+  if cost > 1024 { return }
   guard base_codec::json_get(file, "size") is Some(base_codec::Json::Num(bytes, _)) else { return }
-  if bytes <= 0.0 || bytes > self.left.to_double() || bytes.to_int().to_double() != bytes { return }
+  if bytes <= 0.0 || bytes > 16384.0 || bytes.to_int().to_double() != bytes { return }
   let size = bytes.to_int()
   let (n, digest, text) = match source {
-    base_codec::Json::Str(t) if valid_preview_text(t, size) => (0, "", t)
+    base_codec::Json::Str(t) => (0, "", t)
     base_codec::Json::Arr(m) if m.length() == 2 => {
       guard m[0] is base_codec::Json::Num(seq, _) else { return }
       guard m[1] is base_codec::Json::Str(sum) else { return }
-      if sum.length() != 64 || seq.to_int().to_double() != seq { return }
+      if !is_hex64(sum) || seq.to_int().to_double() != seq { return }
       (seq.to_int(), sum, "")
     }
     _ => return
   }
+  // A page can still hold the original before separation. Hash it once, never a cache hit.
+  let pv = match cache.get(ordinal) {
+    Some(v) => v
+    None => {
+      let sum = if digest != "" { digest } else {
+        if !valid_preview_text(text, size) { return }
+        crypto::sha256_hex(text.to_bytes())
+      }
+      guard base_codec::hex_decode(sum.slice(0, 16)) is Some(bytes) else { return }
+      let v = base_codec::base64_encode(bytes).slice(0, 11)
+      cache.set(ordinal, v)
+      v
+    }
+  }
+  versions.push((ordinal, pv))
+  if self.items.length() == 4 || size > self.left || cost > self.keys { return }
+  for item in self.items { if item.path == path { return } }
   self.left -= size
   self.keys -= cost
   self.items.push(WantedPreview::{ path, size, ordinal, n, digest, text })
@@ -229,6 +250,7 @@ fn chat_placed(view : base_codec::Json, page : Option[(ChatPage, String, Int)], 
         let placed = present::placed_names(present::hw_str(m, "text").unwrap_or(""), files)
         if placed.length() == 0 { continue }
         let names : Array[base_codec::Json] = []
+        let versions : Array[(Int, String)] = []
         for n in placed {
           names.push(base_codec::json_str(n))
           let memo = match page { Some(p) => p.0.messages; None => continue }
@@ -241,7 +263,7 @@ fn chat_placed(view : base_codec::Json, page : Option[(ChatPage, String, Int)], 
               p
             }
           }
-          p.take(memo, m, n)
+          p.take(memo, m, n, versions)
         }
         let arr = match drawn {
           Some(a) => a
@@ -251,7 +273,18 @@ fn chat_placed(view : base_codec::Json, page : Option[(ChatPage, String, Int)], 
             a
           }
         }
-        arr[i] = present::cj_with(m, "placed", base_codec::json_arr(names))
+        guard m is base_codec::Json::Obj(fields) else { continue }
+        let shown = fields.copy()
+        base_codec::json_obj_set(shown, "placed", base_codec::json_arr(names))
+        if versions.length() > 0 {
+          let marked = files.copy()
+          for pair in versions {
+            let (ordinal, pv) = pair
+            marked[ordinal] = present::cj_with(files[ordinal], "pv", base_codec::json_str(pv))
+          }
+          base_codec::json_obj_set(shown, "attachments", base_codec::json_arr(marked))
+        }
+        arr[i] = base_codec::json_obj(shown)
       }
       match (previews, page) {
         (Some(p), Some((pg, station, thread))) if p.items.length() > 0 => {
