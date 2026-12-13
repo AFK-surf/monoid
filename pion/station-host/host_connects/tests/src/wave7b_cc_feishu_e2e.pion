@@ -648,16 +648,21 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
                 }
                 let _ = w7b_ws_send_bin(w, cfd, host_connects::feishu_frame_encode(frame))
                 let conn = E2eWsBuf::new(cfd)
-                match w7b_ws_recv_bin(w, conn) {
-                  Some(ack_bytes) => match host_connects::feishu_frame_decode(ack_bytes) {
-                    Ok(ack_f) => {
-                      let g = ws_acks.lock()
-                      g.push(ack_f.payload.to_string())
-                      ws_acks.unlock()
+                // (Feishu's control pings, sent as the socket opens and after, come before and between the answers)
+                let mut answered = false
+                while !answered {
+                  match w7b_ws_recv_bin(w, conn) {
+                    Some(ack_bytes) => match host_connects::feishu_frame_decode(ack_bytes) {
+                      Ok(ack_f) if ack_f.method == 1 => {
+                        let g = ws_acks.lock()
+                        g.push(ack_f.payload.to_string())
+                        ws_acks.unlock()
+                        answered = true
+                      }
+                      _ => ()
                     }
-                    Err(_) => ()
+                    None => break
                   }
-                  None => ()
                 }
               }
               None => ()

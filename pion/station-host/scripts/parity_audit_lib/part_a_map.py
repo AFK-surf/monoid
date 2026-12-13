@@ -194,7 +194,8 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     "feishu": {
         "counterparts": [
             "pion/station-host/host_connects/src/feishu_frame.pion",
-            "pion/station-host/host_connects/src/live_connects.pion",
+            "pion/station-host/host_connects/src/feishu_seen.pion",
+            "pion/station-host/host_connects/src/feishu_worker.pion",
             "pion/station-host/host_connects/src/net_api.pion",
             "pion/station-host/host_sessions/src/mcp_devices_connects.pion",
         ],
