@@ -446,6 +446,10 @@ fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64
   while true {
     let t0 = now()
     lp.due_now(t0, look, h.has_followers(), notify)
+    // (asks and followers taken before the OOM sample: their look samples too and moves `oom_due` on, so a start
+    // already followed or asked makes one look, not a sample and then a look)
+    for done in h.take(false) { lp.asked(done, now(), look, notify) }
+    if h.has_followers() { lp.wake_followers(now(), look, notify) }
     lp.oom_due_now(now(), oom_sample)
     chores()
     let at = now()
@@ -454,8 +458,6 @@ fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64
     let got = if due < 0L { match h.wake.recv() { Some(_) => Ok(Some(true)); None => Ok(None) } } else { h.wake.recv_timeout(if due > at { due - at } else { 0L }) }
     match got { Ok(None) => break; Ok(Some(_)) => h.woken.store(0); Err(_) => () }
     chores()
-    for done in h.take(false) { lp.asked(done, now(), look, notify) }
-    if h.has_followers() { lp.wake_followers(now(), look, notify) }
   }
   on_close()
   for e in h.take_ends() { let _ = e.2.send(Err("the station is stopping or busy: ask again")) }
