@@ -44,7 +44,25 @@ export type WasmCells = {
   bytes(stmt: number, col: number): number;
   heap(): Uint8Array;
 };
+/// How a database on the pool keeps what a commit has not yet put in place (sqlite.ts `journalFor` chooses).
+export type WasmJournal = "wal" | "truncate";
+/// What every database of the pool is opened with. One worker holds the pool's files (worker.ts): EXCLUSIVE locking
+/// first, before anything reads the file, so WAL keeps its index in the heap (opfs-sahpool has no shared memory) and a
+/// file left in WAL by another run opens. A 16 MiB page cache: a large sync rereads fewer pages, and WASM linear memory
+/// stays bounded. The journal or log left between transactions is cut back to 4 MiB. TRUNCATE measured faster than
+/// PERSIST on OPFS. Temporary tables and a `VACUUM`'s copy in memory (the build's default, `TEMP_STORE=2`, said
+/// here): what a rewrite may take is bounded by what it uses (maintenance.json `vacuumWorth.againWebMost`, schema.ts
+/// `vacuumAgainWorth`). WAL checkpoints every 1000 pages (~4 MiB): at 2000 a commit paid for one half as often but twice
+/// as long (the slowest 115-150 ms against 33-72 ms, test/browser/opfs-wal-bench.mjs), and the log grew past 4 MiB.
+export const WASM_PRAGMAS: Readonly<Record<WasmJournal, string>> = {
+  truncate: "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 4194304; PRAGMA temp_store = MEMORY;",
+  wal: "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 4194304; PRAGMA temp_store = MEMORY;",
+};
 export type WasmSqlite = {
+  /// The journal its databases are opened in (TRUNCATE where absent).
+  journal?: WasmJournal;
+  /// The pool's files a database takes: itself, its journal and in WAL its log (2 where absent).
+  slots?: number;
   /// Open the database with room for its journal in the pool.
   open(path: string): Promise<WasmDb>;
   /// Open the database synchronously when the pool already has free slots for it and its journal.
@@ -59,14 +77,21 @@ export type WasmSqlite = {
   capi?: WasmCapi | undefined;
 };
 
-function configureWasmDb(db: WasmDb, capi: WasmCapi | undefined): WasmSql {
+/// The journal `db` is in now.
+function journalOf(db: WasmDb): string {
+  const stmt = db.prepare("PRAGMA journal_mode");
   try {
-    // One worker holds the pool's files (worker.ts): the lock is ours alone; no WAL (no shared memory here).
-    // Cap page cache to 16 MiB: a large sync rereads fewer pages, and WASM linear memory stays bounded. Keep the journal
-    // file left between transactions to 4 MiB. TRUNCATE measured faster than PERSIST on OPFS. Temporary tables and a
-    // `VACUUM`'s copy in memory (the build's default, `TEMP_STORE=2`, said here): what a rewrite may take is bounded by
-    // what it uses (maintenance.json `vacuumWorth.againWebMost`, schema.ts `vacuumAgainWorth`).
-    db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 4194304; PRAGMA temp_store = MEMORY;");
+    return stmt.step() ? String(stmt.get([])[0]) : "";
+  } finally {
+    stmt.finalize();
+  }
+}
+
+function configureWasmDb(db: WasmDb, capi: WasmCapi | undefined, journal: WasmJournal = "truncate"): WasmSql {
+  try {
+    db.exec(WASM_PRAGMAS[journal]);
+    // (a database SQLite would not put in WAL keeps its rollback journal, as every database did before)
+    if (journal === "wal" && journalOf(db) !== "wal") db.exec(WASM_PRAGMAS.truncate);
     return new WasmSql(db, capi);
   } catch (error) {
     try { db.close() } catch {}
@@ -77,13 +102,12 @@ function configureWasmDb(db: WasmDb, capi: WasmCapi | undefined): WasmSql {
 /// Configure a newly opened OPFS SAH pool database handle synchronously.
 export function openWasmDbSync(sqlite: WasmSqlite, name: string): WasmSql {
   if (!sqlite.openSync) throw new Error("Synchronous SQLite open is unavailable");
-  return configureWasmDb(sqlite.openSync(`/${name}.sqlite3`), sqlite.capi);
+  return configureWasmDb(sqlite.openSync(`/${name}.sqlite3`), sqlite.capi, sqlite.journal);
 }
 
-/// The owner holds the pool lock. Open with room for both the database and its journal.
-/// Use a single writer, no WAL (the pool has no shared memory), and a 16 MiB page cache.
+/// The owner holds the pool lock. Open with room for the database, its journal and its log (`WASM_PRAGMAS`).
 export async function openWasmDb(sqlite: WasmSqlite, name: string): Promise<WasmSql> {
-  return configureWasmDb(await sqlite.open(`/${name}.sqlite3`), sqlite.capi);
+  return configureWasmDb(await sqlite.open(`/${name}.sqlite3`), sqlite.capi, sqlite.journal);
 }
 
 export function memoryWasmDb(sqlite: WasmSqlite): WasmSql {

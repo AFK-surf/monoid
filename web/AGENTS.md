@@ -26,3 +26,7 @@
   sign-in page for a browser nobody is signed in on, load no worker, wasm, font or app script. Its sign-in probe
   (`src/mbui/auth-probe.ts`) only reads, never makes the core's database, and fails open to the app, so a signed-in
   person is never sent to sign in again.
+- Whatever opens a database of the core's OPFS pool sets `locking_mode = EXCLUSIVE` before anything reads the file
+  (`src/core/wasm-sql.ts` `WASM_PRAGMAS`): the pool has no shared memory, so a database left in WAL opens only so, and
+  a build of TRUNCATE alone must still open what a WAL build left. Room for a database's log is made before SQLite
+  makes it (`src/core/sqlite.ts`), or its first write fails `SQLITE_CANTOPEN`.

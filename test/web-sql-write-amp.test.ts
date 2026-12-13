@@ -6,20 +6,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SqlMeter } from "../web/src/core/sql-meter.ts";
-import { type WasmDb, WasmSql, wasmCapiOf } from "../web/src/core/wasm-sql.ts";
+import { type WasmDb, WasmSql, WASM_PRAGMAS, wasmCapiOf } from "../web/src/core/wasm-sql.ts";
 
 const sqlite3 = await (await import("@sqlite.org/sqlite-wasm")).default();
 const capi = wasmCapiOf(sqlite3);
 
 let dbSeq = 0;
 
-/// File-backed Emscripten MEMFS database with the same PRAGMAs as `openWasmDb` (`web/src/core/wasm-sql.ts`),
+/// File-backed Emscripten MEMFS database with the TRUNCATE PRAGMAs `openWasmDb` opens with (`web/src/core/wasm-sql.ts`),
 /// so SQLite's pager actually flushes dirty pages and increments `SQLITE_DBSTATUS_CACHE_WRITE`.
 function openBackedWasmSql(): { sql: WasmSql; path: string } {
   assert.ok(capi?.cacheWrites, "sqlite-wasm must export SQLITE_DBSTATUS_CACHE_WRITE");
   const file = `/web-sql-write-amp-${++dbSeq}.sqlite3`;
   const raw = new sqlite3.oo1.DB(file) as unknown as WasmDb;
-  raw.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 4194304;");
+  raw.exec(WASM_PRAGMAS.truncate);
   return { sql: new WasmSql(raw, capi, new SqlMeter()), path: file };
 }
 
