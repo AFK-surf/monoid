@@ -444,26 +444,64 @@ pub struct Placed {
 }
 
 ///|
+/// Whether words are blank: only spaces, line breaks and tabs, or none (as `utf16::trim(t, chars=" \n\t") == ""`
+/// reads them, a byte at a time with nothing made: any byte of another character is none of those three).
+fn md_text_blank(t : String) -> Bool {
+  let n = t.length()
+  for let mut i = 0; i < n; i = i + 1 {
+    let c = t.code_unit_at(i)
+    if c != 32 && c != 10 && c != 9 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Whether a paragraph's part is something (md_parts_of's): any but blank words.
+fn md_part_is(x : MdInline) -> Bool {
+  match x {
+    MdInline::Text(t) => !md_text_blank(t)
+    _ => true
+  }
+}
+
+///|
+/// The first part of a paragraph that is something (md_part_is), as md_parts_of's first: nothing made.
+fn md_first_part(xs : Array[MdInline]) -> Option[MdInline] {
+  for x in xs {
+    if md_part_is(x) {
+      return Some(x)
+    }
+  }
+  Option::None
+}
+
+///|
+/// The link of a paragraph of only a link with a card (screen_alone's), its first part that is something left at once
+/// where it is any other (nothing made).
+fn screen_alone_link(xs : Array[MdInline]) -> Option[(String, Array[MdInline], LinkTo)] {
+  let mut lone : Option[(String, Array[MdInline], LinkTo)] = Option::None
+  for x in xs {
+    guard md_part_is(x) else { continue }
+    guard lone is Option::None else { return Option::None }
+    match x {
+      // (a station's 共享调试 no card even alone: a link to its page, 2026-11-11, the card that lent the phone from the
+      // chat gone)
+      MdInline::Link(href, c, to) if to.is_card() && to.card != "adb" => lone = Some((href, c, to))
+      _ => return Option::None
+    }
+  }
+  lone
+}
+
+///|
 /// A paragraph of only a link with a card: its
 /// address, and its words unless it is bare.
 fn screen_alone(xs : Array[MdInline]) -> Option[(String, LinkTo, Option[String])] {
-  let parts = collections::arr_filter(xs, fn(x) {
-    match x {
-      MdInline::Text(t) => utf16::trim(t, chars=" \n\t") != ""
-      _ => true
-    }
-  })
-  guard parts.length() == 1 else { return Option::None }
-  match parts[0] {
-    // (a station's 共享调试 no card even alone: a link to its page, 2026-11-11, the card that lent the phone from the
-    // chat gone)
-    // (a station's 共享调试 no card even alone: a link to its page, 2026-11-11, the card that lent the phone from the
-    // chat gone)
-    MdInline::Link(href, c, to) if to.is_card() && to.card != "adb" => {
-      let words = md_plain(c)
-      Some((href, to, if to.bare { Option::None } else { Some(words) }))
-    }
-    _ => Option::None
+  match screen_alone_link(xs) {
+    Some((href, c, to)) => Some((href, to, if to.bare { Option::None } else { Some(md_plain(c)) }))
+    Option::None => Option::None
   }
 }
 
