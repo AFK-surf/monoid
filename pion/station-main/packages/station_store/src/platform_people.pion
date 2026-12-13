@@ -7,12 +7,10 @@
 
 let PLATFORM_EMAILS_MOST : Int = 2000
 
-struct PlatformEmails {
-  by_user : Map[String, String]
-  order : Array[String]
-}
-
-let PLATFORM_EMAILS : Mutex[PlatformEmails] = Mutex::new(PlatformEmails::{ by_user: Map::new(), order: [] })
+// Keyed by `platform_key`, the oldest let go past `PLATFORM_EMAILS_MOST`; every change under the lock is O(1).
+let PLATFORM_EMAILS : Mutex[station_common::BoundedFifoMap[String]] = Mutex::new(
+  station_common::BoundedFifoMap::new(PLATFORM_EMAILS_MOST),
+)
 
 fn platform_key(connect : String, user : String) -> String { connect + "\u{0}" + user }
 
@@ -22,52 +20,26 @@ pub fn platform_email_put(connect : String, user : String, email : String) -> Un
   if connect == "" || user == "" || e == "" { return }
   let k = platform_key(connect, user)
   let lower = station_common::ascii_lower(e)
-  PLATFORM_EMAILS.with_lock(fn(m : PlatformEmails) -> Unit {
-    if !m.by_user.contains(k) {
-      if m.by_user.length() >= PLATFORM_EMAILS_MOST && m.order.length() > 0 {
-        let oldest = m.order[0]
-        let rest : Array[String] = []
-        for i in 1..<m.order.length() { rest.push(m.order[i]) }
-        m.order.clear()
-        for x in rest { m.order.push(x) }
-        let _ = m.by_user.remove(oldest)
-      }
-      m.order.push(k)
-    }
-    m.by_user.set(k, lower)
-  })
+  PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> Unit { ignore(m.put(k, lower)) })
 }
 
 pub fn platform_email_get(connect : String, user : String) -> Option[String] {
   let k = platform_key(connect, user)
-  PLATFORM_EMAILS.with_lock(fn(m : PlatformEmails) -> Option[String] { m.by_user.get(k) })
+  PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> Option[String] { m.get(k) })
 }
 
 // What platform `connect` says of user `user` no longer includes an email (comma/surface.ts `learn`: a person a
 // Task's message names with none): none kept of them.
 pub fn platform_email_forget(connect : String, user : String) -> Unit {
   let k = platform_key(connect, user)
-  PLATFORM_EMAILS.with_lock(fn(m : PlatformEmails) -> Unit {
-    if m.by_user.contains(k) {
-      let _ = m.by_user.remove(k)
-      let kept : Array[String] = []
-      for x in m.order { if x != k { kept.push(x) } }
-      m.order.clear()
-      for x in kept { m.order.push(x) }
-    }
-  })
+  PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> Unit { ignore(m.remove(k)) })
 }
 
 // Every email kept of connect `connect`'s users let go (its description or host changed).
 pub fn platform_emails_drop(connect : String) -> Unit {
   let prefix = connect + "\u{0}"
-  PLATFORM_EMAILS.with_lock(fn(m : PlatformEmails) -> Unit {
-    let kept : Array[String] = []
-    for k in m.order {
-      if k.starts_with(prefix) { let _ = m.by_user.remove(k) } else { kept.push(k) }
-    }
-    m.order.clear()
-    for k in kept { m.order.push(k) }
+  PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> Unit {
+    m.retain(fn(k : String) -> Bool { !k.starts_with(prefix) })
   })
 }
 
