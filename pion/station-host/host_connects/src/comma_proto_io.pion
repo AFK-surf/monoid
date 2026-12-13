@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "connects_proto"
 import "host_runtime"
@@ -174,8 +175,8 @@ fn json_non_neg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
 // Reads `<data>/mesh/cloud.json` to determine whether this station is currently a full member
 // of the connect's workspace (home or joined), returning `(in_scope, effective_workspace)`.
 pub fn comma_workspace_in_scope(data : String, connect_ws : String) -> (Bool, String) {
-  let raw = match read_file_bytes(data + "/mesh/cloud.json") {
-    Ok(b) => b.to_string()
+  let raw = match host_native::cloud_snapshot(data) {
+    Ok(b) => b.raw
     Err(_) => return (false, "")
   }
   let cloud = match base_codec::json_parse(raw) {

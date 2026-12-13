@@ -14,6 +14,7 @@
 
 import "base_codec"
 import "connects_proto"
+import "host_native"
 import "host_runtime"
 import "host_upkeep"
 import "station_connects"
@@ -253,8 +254,8 @@ fn tg_webhook_url(token : String) -> String {
 
 /// The station's name as people know it (`mesh/cloud.json`), as a pairing says it.
 fn tg_station_name(data : String) -> String {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(c) => {
         let name = tg_text(c, "name")
         if name != "" { name } else { tg_text(c, "station") }

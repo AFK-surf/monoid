@@ -254,6 +254,9 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       }
       self.device_touch("prefs")
       self.push_topic_changes("prefs")
+      if base_codec::json_get(params, "groupCollapsed").is_some() {
+        for ws in collapsed_moved(cur_prefs, committed) { self.chats_grouped_said_again(ws) }
+      }
       let hint_moved = match previous_archive_hint {
         Some(previous) => previous != store::archive_hint_of(committed)
         None => false

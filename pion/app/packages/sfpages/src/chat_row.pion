@@ -450,8 +450,8 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       }
     }
     group("web-main.chat.organize", "folder", [
-      Some(sf::menu_item_of(sf::t("web-main.chat.setProject"), icon="folder", further=true, fn() { open_row_project_picker(src, item, from=anchor()) })),
-      Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, fn() { open_row_tag_picker(src, item, from=anchor()) })),
+      Some(sf::menu_item_of(sf::t("web-main.chat.setProject"), icon="folder", further=true, submenu_panel=fn(body, close) { draw_row_project_picker(body, close, src, item) }, fn() { open_row_project_picker(src, item, from=anchor()) })),
+      Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, submenu_panel=fn(body, close) { draw_row_tag_picker(body, close, src, item) }, fn() { open_row_tag_picker(src, item, from=anchor()) })),
     ])
   }
   rule_after(items)

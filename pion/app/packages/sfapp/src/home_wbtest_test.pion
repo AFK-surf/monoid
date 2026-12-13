@@ -557,9 +557,28 @@ fn over_scrim_glass(t : ui::Tester) -> Array[(Double, Double, Double, Double, In
 }
 
 ///|
-/// The sheets drawn in the last frame above the modal scrim (not the tab bar's or chat cards' glass): each its top.
+/// The sheets drawn in the last frame above the modal scrim (glass or opaque solid_panel, not the tab bar's or chat
+/// cards' glass): each its top.
 fn sheet_tops(t : ui::Tester) -> Array[Double] {
-  collections::arr_map(collections::arr_filter(over_scrim_glass(t), fn(g) { g.3 > 100.0 }), fn(g) { g.1 })
+  let order = t.drawn_order()
+  let scrim = scrim_order_index(order)
+  let out : Array[Double] = []
+  if scrim < 0 {
+    return out
+  }
+  let (inst, n, _) = t.presented()
+  for i in (scrim + 1)..<order.length() {
+    let (k, _, y, w, h, a) = order[i]
+    if (k == 5 || k == 6) && h > 100.0 {
+      out.push(y)
+    } else if k == 0 && w >= 350.0 && h > 100.0 && a >= 0.99 && i < n {
+      let r = inst[i * ui::inst_size + 4].to_double()
+      if r >= 30.0 {
+        out.push(y)
+      }
+    }
+  }
+  out
 }
 
 ///|

@@ -322,7 +322,8 @@ fn Plane::hub_door_request(self : Plane, stream : HubMember, path : String, head
     self.hub_marks_route(stream.viewer, method, path, body)
   }
   if slot != "" { self.once_settled(slot, status, "application/json", answer) }
-  self.hub_result(stream, status, "application/json", answer, true, true)
+  let (fs, fk, fb) = apply_s1a_get_tag(stream.viewer, method, path, headers, status, "application/json", answer)
+  self.hub_result(stream, fs, fk, fb, true, true)
 }
 
 fn Plane::hub_res(self : Plane, id : Int64, priority : Int, status : Int, kind : String, bytes : Bytes, fin : Bool, early : Bool = false, content_length : Option[Int] = None) -> Unit {

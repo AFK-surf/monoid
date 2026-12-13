@@ -3056,6 +3056,8 @@ export interface MessageCard {
 	/** options | text | login */
 	type: string;
 	options?: DecisionOption[];
+	/** For an options card: true when the viewer may pick more than one option. Absent for single-select. */
+	multiple?: boolean;
 	/** A text card: the hint its field shows while nothing is written in it, as the agent said it. */
 	placeholder?: string;
 	/**
@@ -3102,6 +3104,8 @@ export interface MessageDecision {
 	dismissed?: boolean;
 	/** The option they picked (their message quoted it with an option's label), its label. */
 	chosen?: string;
+	/** For a multi-select options card: the chosen option labels in card order. Absent for single-select. */
+	chosenOptions?: string[];
 	/** Resolved, in words: 林晓 选了「先不改」, 林晓 回复了, 已换成新的问题. */
 	text?: string;
 }

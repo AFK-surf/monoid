@@ -6099,7 +6099,7 @@ test("Wave 17G-1: stillfail/admin/1 0-RTT early stream replay, out-of-order cont
 });
 
 test("W17G-2: /admin/api path normalization and production readops_* parity (entries, letters, chats, changed/*, sessions, threads, openJobs)", { skip: "obsolete pion/station-main direct-daemon POST /admin/api/changed/shared route (served by stillfail-pion front; member reads covered by pion/station-host/tests/e2e/member-reads.test.ts)" }, async (t) => {
-  const { digest } = await import("../../client/core-ts/src/digest.ts");
+  const { digest } = await import("../../shared/digest.ts");
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const root = mkdtempSync(join(tmpdir(), "sf-w17g2-e2e-"));

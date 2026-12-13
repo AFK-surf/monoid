@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_connects"
 import "host_http"
@@ -71,8 +72,8 @@ fn Logins::cancel(self : Logins, id : String, by : Option[station_devices::Login
 
 // The workspace's station `given` names (peer-http.ts `peerNamed`): its id, or why not.
 fn Logins::station_named(self : Logins, given : String) -> Result[String,String] {
-  let cloud = match station_sys::read_file_strict(self.data + "/mesh/cloud.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) => c; _ => return Err("this station is not in a workspace") }
+  let cloud = match host_native::cloud_snapshot(self.data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => c; _ => return Err("this station is not in a workspace") }
     Err(_) => return Err("this station is not in a workspace")
   }
   let peers : Array[base_codec::Json] = []
@@ -184,8 +185,8 @@ fn ended_state(state : String) -> Bool { state == "done" || state == "failed" ||
 fn login_sent_key(station : String, id : String) -> String { station + "\u{0}" + id }
 
 fn home_of(data : String) -> Option[String] {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) if matches_null(prop(c,"removed_at")) => optional(field(c,"workspace")); _ => None }
+  match host_native::cloud_snapshot(data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) if matches_null(prop(c,"removed_at")) => optional(field(c,"workspace")); _ => None }
     Err(_) => None
   }
 }

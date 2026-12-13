@@ -1,4 +1,4 @@
-import type { ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import type { ModelSpeed } from "../../../shared/model-speed.ts";
 // Codex driver: one shared `codex app-server` per profile, under a runner whose id comes
 // from the profile, one thread per session.
 //

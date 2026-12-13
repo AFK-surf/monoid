@@ -398,7 +398,7 @@ fn RoomUses::drain_close_waiters_stopping(self : RoomUses) -> Array[CloseWaiter]
 
 fn RoomUses::has_active_leases(self : RoomUses) -> Bool {
   let counts = self.counts.lock()
-  let active = counts.keys().length() > 0
+  let active = counts.length() > 0
   self.counts.unlock()
   active
 }

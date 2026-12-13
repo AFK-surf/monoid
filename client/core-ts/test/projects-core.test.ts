@@ -233,7 +233,10 @@ test("chats topic filters by project/unclassified/tag and groups by project in 4
     assert.equal((groups[1].dayBreaks as J[])[1].at, 1);
     assert.equal(groups[0].chatCount, 2);
     assert.equal(groups[0].alertCount, 1);
-    assert.deepEqual(groups[0].items.map((x: J) => x.id), ["c4", "c5"], "unclassified must unify empty-string and null projects");
+    assert.deepEqual(groups[0].items.map((x: J) => x.id), ["c4"], "dynamic priority-first shows priority c4 by default");
+    t.views.setChatsWindow(parseTopic({ topic: "chats", scope: "ws", mine: false, groupBy: "project" })!, 30, "unclassified", 20);
+    await t.read(uGrp, 6);
+    assert.deepEqual((uGrp.value.groups as J[])[0].items.map((x: J) => x.id), ["c4", "c5"], "unclassified must unify empty-string and null projects when expanded");
 
     // 7. projects view folds project="" into unclassifiedCount (crossCount === 0)
     const uProjs = ui();
@@ -2221,7 +2224,9 @@ test("a_blue_mark_is_one_rule_for_the_row_its_group_its_project_and_the_bell", a
       mkRow("broke", 4, { mine: false, unread: false, creator: { id: "ana@example.com", email: "ana@example.com" }, agents: [{ key: "broke", runtime: "claude", process: "cold", lastTurn: { endedAt: now, outcome: "failed" } }] }),
     ]);
     const list = ui();
-    t.subscribe(1, { topic: "chats", scope: "ws", mine: false, groupBy: "project" });
+    const grpTopic = { topic: "chats", scope: "ws", mine: false, groupBy: "project" } as const;
+    t.views.setChatsWindow(parseTopic(grpTopic)!, 30, "project:alpha", 20);
+    t.subscribe(1, grpTopic);
     await t.read(list, 1);
     const group = (list.value.groups as J[]).find((g) => g.key === "project:alpha");
     const tones = Object.fromEntries((group.items as J[]).map((r) => [r.id, r.tone ?? null]));

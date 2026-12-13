@@ -47,6 +47,16 @@ on:
       - "client/shell/src/**"
       - "bin/stillfail.ps1"
       - "client/core-ts/src/**"
+      - "client/base64.ts"
+      - "client/calendar.ts"
+      - "client/client-auth.ts"
+      - "client/collate.ts"
+      - "client/delta-apply.ts"
+      - "client/device-topics.ts"
+      - "client/format.ts"
+      - "client/host-sql.ts"
+      - "client/json.ts"
+      - "client/whitespace.ts"
       - "client/core-ts/test/station-fixture.ts"
       - "client/core-ts/test/helpers.ts"
       - "client/core-ts/test/views-rig.ts"
@@ -60,79 +70,32 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "pion/ui/**"
-      - "pion/app/**"
-      # (the Wasm VM the app runs mini-programs on: sfbase's path dependency)
-      - "pion/client-core/**"
-      # what `pion/client-core/test/live-contract-cloud-station.test.mjs` reads the cloud's and stations' contract of
-      - "cloud/src/auth.ts"
-      - "cloud/src/login.ts"
-      - "cloud/src/index.ts"
-      - "cloud/src/api.ts"
-      - "cloud/src/account.ts"
-      - "cloud/src/password.ts"
-      - "cloud/src/push.ts"
-      - "cloud/src/directory/types.ts"
-      - "station/src/api/oldest.ts"
-      - "station/src/api/runtime-compat.ts"
-      - "station/src/api/routes/events.ts"
-      - "station/src/read/runtime-view.ts"
-      - "station/src/agents/runtime.ts"
-      - "station/test/fixtures/vault-vectors.json"
-      - "pion/station-host/host_sessions/src/runtime_compat.pion"
-      - "pion/station-host/host_sessions/src/plugins_door.pion"
-      - "pion/station-host/host_plugins/src/install.pion"
-      - "pion/station-host/host_plugins/src/asks.pion"
-      - "pion/base/**"
-      - "pion/rules/**"
-      - "pion/sched/**"
-      - "pion/fullstack/**"
-      # (the station's store and reads the app's full-stack test runs over, and its SQLite bridge)
-      - "pion/station/packages/**"
-      - "pion/station-main/packages/station_store/**"
-      - "pion/station-main/packages/station_ops/**"
-      - "pion/station-main/packages/station_common/**"
-      - "pion/station-main/packages/station_sys/**"
-      # what pion/sched's sched_plugin links and loads beside the Wasm VM above: the plugin protocol and the example it runs
-      - "pion/plugin_sdk/packages/plugin_proto/**"
-      # what the client core's sync links: a workspace's plugins' registry
-      - "pion/plugin_registry/packages/plugin_registry/**"
-      - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
-      - "client/hermes-host/**"
-      # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
-      - "client/shell/src/**"
-      - "bin/stillfail.ps1"
-      - "client/core-ts/src/**"
-      - "client/core-ts/test/station-fixture.ts"
-      - "client/core-ts/test/helpers.ts"
-      - "client/core-ts/test/views-rig.ts"
-      - "client/core-ts/package.json"
-      - "client/core-ts/pnpm-lock.yaml"
-      - "client/i18n/**"
-      - "shared/**"
-      - ".github/workflows/pion-ui.yml"
-      - ".github/win-warm.py"
-      - ".github/test_win_warm.py"
+    # Intentionally omit `paths:` so Ruleset `pion-ui-gate` never deadlocks non-UI PRs
+    # (`plan` outputs all-false and `pion-ui-gate` passes in ~25s; drafts/forks are skipped by job `if:`).
+  merge_group:
+    types: [checks_requested]
+  schedule:
+    - cron: "37 */4 * * *"
   workflow_dispatch:
   # The iOS TestFlight's tests (mbui-testflight.yml's): the pure-Pion UI's own checks of the release's commit.
   workflow_call:
 
-# (a push's or dispatch's: one per ref, a branch's newest push stopping the one before; called, the caller's own, as
-# its own: in main's group a push's run, waiting, would cancel the release's waiting tests. Called, github.workflow
-# is the caller's name)
+# (a push's or dispatch's: one per ref, a branch's newest push stopping the one before; merge_group is keyed per SHA
+# and never cancels; called, the caller's own, as its own: in main's group a push's run, waiting, would cancel the
+# release's waiting tests. Called, github.workflow is the caller's name)
 concurrency:
-  group: ${{ github.workflow == 'pion-ui' && (github.event_name == 'pull_request' && format('pion-ui-pr-{0}', github.event.pull_request.number) || format('pion-ui-{0}', github.ref)) || format('pion-ui-call-{0}-{1}', github.run_id, github.run_attempt) }}
-  cancel-in-progress: ${{ github.workflow == 'pion-ui' && github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow == 'pion-ui' && (github.event_name == 'pull_request' && format('pion-ui-pr-{0}', github.event.pull_request.number) || (github.event_name == 'merge_group' && format('pion-ui-mg-{0}', github.sha) || format('pion-ui-{0}', github.ref))) || format('pion-ui-call-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.workflow == 'pion-ui' && github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
 permissions:
   contents: read
 
 jobs:
   plan:
-    # Main can reuse a pass across one planned skip. With PION_UI_MAIN_PLAN set to off or shadow,
+    # Main reuses merge_group tree evidence and up to 5 consecutive planned skips; merge_group runs full diff rules;
+    # schedule skips lazily when HEAD already succeeded on main. With PION_UI_MAIN_PLAN set to off or shadow,
     # or on a call or dispatch, all jobs run. Shadow also logs the plan.
-    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft) || (github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PION_UI_MAIN_PLAN != 'off')
+    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft) || (github.workflow == 'pion-ui' && (github.event_name == 'merge_group' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PION_UI_MAIN_PLAN != 'off')))
     # Optional L4ES routing (see .github/AGENTS.md for >=4 vCPU pool, org Runner Group
     # selected-workflows restriction, and canary prerequisites; this expression is not a fork boundary).
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
@@ -143,6 +106,7 @@ jobs:
       contents: read
     outputs:
       ui_check: ${{ steps.plan.outputs.ui_check }}
+      ui_smoke: ${{ steps.plan.outputs.ui_smoke }}
       ui_suites: ${{ steps.plan.outputs.ui_suites }}
       host: ${{ steps.plan.outputs.host }}
       host_win: ${{ steps.plan.outputs.host_win }}
@@ -167,20 +131,60 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PION_UI_MAIN_PLAN: ${{ vars.PION_UI_MAIN_PLAN }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           emit_all() {
-            for k in ui_check ui_suites host host_win client_core_test client_core_contract fullstack; do
+            for k in ui_check ui_smoke ui_suites host host_win client_core_test client_core_contract fullstack; do
               echo "$k=true"
             done
           }
+          validate_plan() {
+            local out="$1"
+            [ "$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)')" = 8 ] &&
+              [ "$(printf '%s\n' "$out" | cut -d= -f1 | sort -u | wc -l)" = 8 ]
+          }
+          if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
+            plan_out=""
+            if ! timeout 60 bash scripts/git-history.sh main; then
+              echo "::warning::git-history.sh failed or took over 60 s; failing open to warm pion-ui caches"
+            elif ! plan_out="$(timeout 60 python3 pion/app/scripts/ci_plan_pion_ui.py --schedule)"; then
+              echo "::warning::schedule plan failed; failing open to warm pion-ui caches"
+              plan_out=""
+            fi
+            if ! validate_plan "$plan_out"; then
+              plan_out="$(emit_all)"
+            fi
+            printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
+            echo "Plan mode: schedule: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+            exit 0
+          fi
+          if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ]; then
+            base="${MERGE_GROUP_BASE_SHA:-}"
+            if ! printf '%s' "$base" | grep -Eq '^[0-9a-f]{40}$' || ! git fetch --no-tags --depth=1 origin "$base" >/dev/null 2>&1; then
+              echo "::warning::merge_group base_sha fetch failed (${base:-empty}); failing open to full pion-ui run"
+              emit_all | tee -a "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            changed_file="$RUNNER_TEMP/changed.z"
+            if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
+              echo "::warning::git diff failed; failing open to full pion-ui run"
+              emit_all | tee -a "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
+            plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")"
+            printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
+            echo "Plan mode: merge_group ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+            exit 0
+          fi
           if { [ "${GITHUB_EVENT_NAME:-}" != "push" ] && [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; } || { [ "${GITHUB_REF:-}" = "refs/heads/main" ] && [ "${GITHUB_EVENT_NAME:-}" != "push" ]; }; then
             emit_all | tee -a "$GITHUB_OUTPUT"
             echo "Plan mode: full (${GITHUB_EVENT_NAME:-unknown} / ${GITHUB_REF:-unknown})"
             exit 0
           fi
           if [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
-            # Reuse a pass only if the inputs stayed unchanged since that run.
+            # Reuse merge_group tree evidence or clean main passes if inputs stayed unchanged.
             # ci_plan_pion_ui.py logs the evidence for each group.
             shadow=""
             [ "${PION_UI_MAIN_PLAN:-}" != shadow ] || shadow=--shadow
@@ -192,9 +196,8 @@ jobs:
               echo "::warning::main plan failed; failing open to full pion-ui run"
               plan_out=""
             fi
-            # (exactly the seven outputs, each true or false, or all run)
-            if [ "$(printf '%s\n' "$plan_out" | grep -cxE '(ui_check|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)')" != 7 ] ||
-              [ "$(printf '%s\n' "$plan_out" | cut -d= -f1 | sort -u | wc -l)" != 7 ]; then
+            # (exactly the eight outputs, each true or false, or all run)
+            if ! validate_plan "$plan_out"; then
               plan_out="$(emit_all)"
             fi
             printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
@@ -218,9 +221,9 @@ jobs:
             exit 0
           fi
           count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
-          plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --nul < "$changed_file")"
+          plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")"
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
-          echo "Plan mode: branch ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+          echo "Plan mode: ${GITHUB_EVENT_NAME:-branch} ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1145,7 +1148,7 @@ jobs:
 
   pion-app-sfapp-smoke:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_smoke == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1171,12 +1174,6 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
-            pion/fullstack
-            pion/station/packages
-            pion/station-main/packages/station_store
-            pion/station-main/packages/station_ops
-            pion/station-main/packages/station_common
-            pion/station-main/packages/station_sys
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1250,17 +1247,13 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - uses: ./.github/actions/ensure-sqlite-dev
-        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
-
       - name: Run stillfail (20) + sfstorybook (32, 0 upstream-red sig gate)
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1276,7 +1269,6 @@ jobs:
       # (sfapp's smoke tests ride on the craftsmanship suites' one linked testbin: a `pionc test --filter` of its own
       # would link sfapp again)
       - name: Run sfapp smoke + core UI craftsmanship suites (1/1)
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1310,21 +1302,6 @@ jobs:
             --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-craft (1/1): $(( $(date +%s) - T0 ))s"
 
-      # (the app over the real core over the station's own store and reads, one process on one seeded runtime: what a
-      # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each; runs here after
-      # sfapp so both share the same native x64 Pion CAS and keep pion-app-pages-test well under the 3m cap)
-      - name: Run sffullstack (the whole stack's journeys)
-        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
-        run: |
-          set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/fullstack >/dev/null
-          T0="$(date +%s)"
-          # (each journey runs its seeds on one core; the journeys share nothing, so they run four at a time)
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/fullstack/packages/sffullstack \
-            --shard 1/1 --chunk-size 1 --jobs 4
-          echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
-
       - name: Check sfapp cache save budget (main / workflow_dispatch)
         id: save-budget
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
@@ -1345,7 +1322,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1358,7 +1335,7 @@ jobs:
 
   pion-app-ui-motion:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
@@ -1506,7 +1483,7 @@ jobs:
 
   pion-app-pages-motion:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1647,7 +1624,7 @@ jobs:
 
   pion-app-replay-motion:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1799,7 +1776,7 @@ jobs:
 
   pion-app-realsize:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1825,6 +1802,12 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            pion/fullstack
+            pion/station/packages
+            pion/station-main/packages/station_store
+            pion/station-main/packages/station_ops
+            pion/station-main/packages/station_common
+            pion/station-main/packages/station_sys
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1898,7 +1881,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
           restore-keys: |
             pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
@@ -1906,6 +1889,7 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Run sfapp_realsize layout & budget gates (1/1)
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1919,6 +1903,7 @@ jobs:
           echo "Phase sfapp_realsize (1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Run graduated sfapp_realsize motion judge gates (60/120fps)
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1932,14 +1917,32 @@ jobs:
             --chunk-size 4 --jobs 4
           echo "Phase sfapp_realsize motion (60+120fps): $(( $(date +%s) - T0 ))s"
 
+      - uses: ./.github/actions/ensure-sqlite-dev
+        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
+
+      # (the app over the real core over the station's own store and reads, one process on one seeded runtime: what a
+      # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each; runs here after
+      # sfapp_realsize so both share its native x64 sfapp CAS, and pion-app-sfapp-smoke keeps under the 3m cap on a cold one)
+      - name: Run sffullstack (the whole stack's journeys)
+        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          "$PIONC" fetch pion/fullstack >/dev/null
+          T0="$(date +%s)"
+          # (each journey runs its seeds on one core; the journeys share nothing, so they run four at a time)
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/fullstack/packages/sffullstack \
+            --shard 1/1 --chunk-size 1 --jobs 4
+          echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
+
       - name: Check CAS save budget
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before CAS save: ${rem}s"
-          if [ "$rem" -ge 35 ]; then
-            rm -rf ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+          if [ "$rem" -ge 25 ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
@@ -1953,7 +1956,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -3068,6 +3071,7 @@ jobs:
             pion/app/scripts
             client/core-ts/src
             client/i18n
+            shared
             pion/ui/packages/sf_assets_data
             # (the deadline the test step runs under on main and dispatch)
             scripts/with-timeout.sh
@@ -3654,7 +3658,7 @@ jobs:
   # saves none (`pion-client-core-test` saves them).
   pion-client-core-contract:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) && github.event_name != 'schedule' }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -3877,4 +3881,86 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-client-core-contract took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-ui-gate:
+    needs:
+      - plan
+      - pion-ui-check
+      - pion-app-sfpages
+      - pion-app-web-build
+      - pion-app-pages-test
+      - pion-app-sfapp-smoke
+      - pion-app-ui-motion
+      - pion-app-pages-motion
+      - pion-app-replay-motion
+      - pion-app-realsize
+      - pion-app-replay-flows
+      - pion-app-host-build
+      - pion-app-host-windows
+      - pion-app-host-windows-arm64
+      - pion-client-core-test
+      - pion-client-core-contract
+    if: ${{ always() && github.workflow == 'pion-ui' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Check pion-ui job results
+        env:
+          RES_PLAN: ${{ needs.plan.result }}
+          RES_UI_CHECK: ${{ needs.pion-ui-check.result }}
+          RES_SFPAGES: ${{ needs.pion-app-sfpages.result }}
+          RES_WEB_BUILD: ${{ needs.pion-app-web-build.result }}
+          RES_PAGES_TEST: ${{ needs.pion-app-pages-test.result }}
+          RES_SFAPP_SMOKE: ${{ needs.pion-app-sfapp-smoke.result }}
+          RES_UI_MOTION: ${{ needs.pion-app-ui-motion.result }}
+          RES_PAGES_MOTION: ${{ needs.pion-app-pages-motion.result }}
+          RES_REPLAY_MOTION: ${{ needs.pion-app-replay-motion.result }}
+          RES_REALSIZE: ${{ needs.pion-app-realsize.result }}
+          RES_REPLAY_FLOWS: ${{ needs.pion-app-replay-flows.result }}
+          RES_HOST_BUILD: ${{ needs.pion-app-host-build.result }}
+          RES_HOST_WIN: ${{ needs.pion-app-host-windows.result }}
+          RES_HOST_WIN_ARM64: ${{ needs.pion-app-host-windows-arm64.result }}
+          RES_CORE_TEST: ${{ needs.pion-client-core-test.result }}
+          RES_CORE_CONTRACT: ${{ needs.pion-client-core-contract.result }}
+        run: |
+          set -euo pipefail
+          bad=0
+          for pair in \
+            "plan:$RES_PLAN" \
+            "pion-ui-check:$RES_UI_CHECK" \
+            "pion-app-sfpages:$RES_SFPAGES" \
+            "pion-app-web-build:$RES_WEB_BUILD" \
+            "pion-app-pages-test:$RES_PAGES_TEST" \
+            "pion-app-sfapp-smoke:$RES_SFAPP_SMOKE" \
+            "pion-app-ui-motion:$RES_UI_MOTION" \
+            "pion-app-pages-motion:$RES_PAGES_MOTION" \
+            "pion-app-replay-motion:$RES_REPLAY_MOTION" \
+            "pion-app-realsize:$RES_REALSIZE" \
+            "pion-app-replay-flows:$RES_REPLAY_FLOWS" \
+            "pion-app-host-build:$RES_HOST_BUILD" \
+            "pion-app-host-windows:$RES_HOST_WIN" \
+            "pion-app-host-windows-arm64:$RES_HOST_WIN_ARM64" \
+            "pion-client-core-test:$RES_CORE_TEST" \
+            "pion-client-core-contract:$RES_CORE_CONTRACT"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            echo "$job: $res"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::$job ended with $res"
+              bad=1
+            fi
+          done
+          exit "$bad"
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-ui-gate took ${ELAPSED}s (> 60s budget)"
           fi

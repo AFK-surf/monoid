@@ -1,7 +1,8 @@
 // Times in words beside the times, as the core puts them in every value it sends (client/core-ts/src/present.ts
 // `times`, `stamp`): an object with one of the cloud's times (seconds) or a station's (milliseconds) gets
 // `time: { <field>: Stamp }`, which the console's `Time` draws. The console's values are made here, without the core.
-import * as format from "../../../client/core-ts/src/format.ts";
+import { t } from "../../ui/src/words.ts";
+import * as format from "../../../client/format.ts";
 import type { Stamp } from "../core/shapes.ts";
 
 /** Times kept in seconds (still.fail cloud's) and in milliseconds (the station's): present.ts SECONDS, MILLIS. */
@@ -10,7 +11,7 @@ const MILLIS = new Set(["createdAt", "lastActiveAt", "lastUsedAt", "checkedAt", 
 
 /** A moment in words (present.ts `stamp`). */
 export function stampOf(ms: number, now: number, offsetMin: number): Stamp {
-  return { past: ms <= now, at: ms, ago: format.relativeTime(ms, now, offsetMin), full: format.absoluteTime(ms, offsetMin), until: format.timeUntil(ms, now) };
+  return { past: ms <= now, at: ms, ago: format.relativeTimeIn(t, ms, now, offsetMin), full: format.absoluteTime(ms, offsetMin), until: format.timeUntilIn(t, ms, now) };
 }
 
 /** Every time in `value` in words beside it; a part with none is the part as it was. */

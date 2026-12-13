@@ -44,6 +44,13 @@ fn ClientCore::history_sync_losses(self : ClientCore) -> Unit {
   }
 }
 
+/// Run a station-authoritative cache/mirror write inside the account's deferred transaction
+/// (`HISTORY_FLUSH_MS` coalescing window), sharing the batch with history/contact/heard writes.
+fn ClientCore::cache_in_soon_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  self.db.in_soon_tx(history_commit_timer(self.rt), f, deadline_ms=deadline)
+}
+
 /// Run a history entries write inside the account's deferred transaction, flushing immediately
 /// if any entry reconciled a user-authored local outbox item.
 fn ClientCore::history_in_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {

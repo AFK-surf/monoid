@@ -55,6 +55,7 @@ fn project_info_receipt(reply : base_codec::Json) -> Bool {
 /// `updatedAt`, a name of none and an entry that is no object left out.
 fn projects_info_normalize(raw : Option[base_codec::Json]) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
+  let idx : Map[String, Int] = Map::new()
   match raw {
     Some(base_codec::Json::Obj(fs)) => {
       for i in 0..<fs.length() {
@@ -95,7 +96,14 @@ fn projects_info_normalize(raw : Option[base_codec::Json]) -> base_codec::Json {
           Some(base_codec::Json::Num(n, r)) => if n == n && n - n == 0.0 { item.push(("updatedAt", base_codec::Json::Num(n, r))) }
           _ => ()
         }
-        base_codec::json_obj_set(out, name, base_codec::json_obj(item))
+        let obj = base_codec::json_obj(item)
+        match idx.get(name) {
+          Some(pos) => out[pos] = (name, obj)
+          None => {
+            idx.set(name, out.length())
+            out.push((name, obj))
+          }
+        }
       }
     }
     _ => ()
@@ -117,38 +125,101 @@ fn projects_updated_at(e : base_codec::Json) -> Double {
   }
 }
 
-/// `mergeProjectsInfoMaps`: `prev`'s, each of `incoming`'s in its place where it is as new or newer.
-fn projects_info_merge(prev : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  let ps = projects_info_fields(prev)
-  for i in 0..<ps.length() {
-    out.push(ps[i])
-  }
+fn projects_info_merge_into(out : Array[(String, base_codec::Json)], idx : Map[String, Int], incoming : base_codec::Json) -> Unit {
   let ins = projects_info_fields(incoming)
   for i in 0..<ins.length() {
     let (name, next) = ins[i]
-    match base_codec::json_obj_get(out, name) {
-      None => out.push((name, next))
-      Some(cur) => if projects_updated_at(next) >= projects_updated_at(cur) { base_codec::json_obj_set(out, name, next) }
+    match idx.get(name) {
+      None => {
+        idx.set(name, out.length())
+        out.push((name, next))
+      }
+      Some(pos) => if projects_updated_at(next) >= projects_updated_at(out[pos].1) { out[pos] = (name, next) }
     }
   }
+}
+
+/// `mergeProjectsInfoMaps`: `prev`'s, each of `incoming`'s in its place where it is as new or newer.
+fn projects_info_merge(prev : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let idx : Map[String, Int] = Map::new()
+  let ps = projects_info_fields(prev)
+  for i in 0..<ps.length() {
+    if !idx.contains(ps[i].0) {
+      idx.set(ps[i].0, out.length())
+    }
+    out.push(ps[i])
+  }
+  projects_info_merge_into(out, idx, incoming)
   base_codec::json_obj(out)
 }
 
 /// `toPlainObject`: its names in order.
 fn projects_info_sorted(m : base_codec::Json) -> base_codec::Json {
   let fs = projects_info_fields(m)
-  let out : Array[(String, base_codec::Json)] = []
-  for i in 0..<fs.length() {
-    out.push(fs[i])
-    let mut at = out.length() - 1
-    while at > 0 && out[at - 1].0 > fs[i].0 {
-      out[at] = out[at - 1]
-      at -= 1
-    }
-    out[at] = fs[i]
+  let n = fs.length()
+  if n <= 1 {
+    return base_codec::json_obj(fs)
   }
-  base_codec::json_obj(out)
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<n {
+    out.push(fs[i])
+  }
+  if n <= 16 {
+    for i in 1..<n {
+      let item = out[i]
+      let mut at = i
+      while at > 0 && out[at - 1].0 > item.0 {
+        out[at] = out[at - 1]
+        at -= 1
+      }
+      out[at] = item
+    }
+    return base_codec::json_obj(out)
+  }
+  let buf : Array[(String, base_codec::Json)] = []
+  for i in 0..<n {
+    buf.push(out[i])
+  }
+  let mut src = out
+  let mut dst = buf
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      let mut k = left
+      while i < mid && j < right {
+        if src[i].0 <= src[j].0 {
+          dst[k] = src[i]
+          i += 1
+        } else {
+          dst[k] = src[j]
+          j += 1
+        }
+        k += 1
+      }
+      while i < mid {
+        dst[k] = src[i]
+        i += 1
+        k += 1
+      }
+      while j < right {
+        dst[k] = src[j]
+        j += 1
+        k += 1
+      }
+      left += width * 2
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+    width *= 2
+  }
+  base_codec::json_obj(src)
 }
 
 fn ClientCore::projects_pref(self : ClientCore, ws : String, name : String) -> Option[base_codec::Json] {
@@ -303,6 +374,7 @@ fn ClientCore::projects_info_persist(self : ClientCore, ws : String, st : Projec
       for a in roster.keys() {
         if !st.loaded.contains(a) && !st.before.contains(a) && self.projects_enabled(a) != Some(false) {
           all = false
+          break
         }
       }
       if all {
@@ -316,10 +388,12 @@ fn ClientCore::projects_info_persist(self : ClientCore, ws : String, st : Projec
     rows.push((entries[i].0, projects_info_sorted(entries[i].1)))
   }
   let by_station = base_codec::json_stringify(projects_info_sorted(base_codec::json_obj(rows)))
-  let mut merged = base_codec::json_obj([])
+  let merged_out : Array[(String, base_codec::Json)] = []
+  let merged_idx : Map[String, Int] = Map::new()
   for i in 0..<entries.length() {
-    merged = projects_info_merge(merged, entries[i].1)
+    projects_info_merge_into(merged_out, merged_idx, entries[i].1)
   }
+  let merged = base_codec::json_obj(merged_out)
   let merged_text = base_codec::json_stringify(projects_info_sorted(merged))
   let saved = self.projects_store_pair(ws, by_station, merged_text)
   match saved {

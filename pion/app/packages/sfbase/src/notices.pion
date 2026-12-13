@@ -338,9 +338,13 @@ fn notices_window_gone(wid : Int) -> Unit {
 /// stack has its notification taken off (App.kt LaunchedEffect(top)), each window its own (what notices_frame does
 /// besides is the process's, its host shell's alone).
 pub fn notices_window_frame(wid : Int) -> Unit {
-  match app.nav.top() {
-    .Chat(r) if !window_shows(.Chat(r)) => notices_window_chat(wid, Some(r))
-    _ => notices_window_chat(wid, None)
+  match (shell.v.notice_sheet_chat)() {
+    Some(r) => notices_window_chat(wid, Some(r))
+    Option::None =>
+    match app.nav.top() {
+      .Chat(r) if !window_shows(.Chat(r)) => notices_window_chat(wid, Some(r))
+      _ => notices_window_chat(wid, None)
+    }
   }
 }
 

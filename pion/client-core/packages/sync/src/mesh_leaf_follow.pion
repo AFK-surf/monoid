@@ -274,7 +274,7 @@ fn LeafLinks::link_left(self : LeafLinks, slot : LeafSlot, endpoint : base_codec
               match m.get(workspace) {
                 Some(s) => if s.uid == slot.uid {
                   m.remove(workspace)
-                  if m.keys().length() == 0 {
+                  if m.length() == 0 {
                     self.slots.remove(ek)
                   }
                 }

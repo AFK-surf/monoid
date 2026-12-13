@@ -18,7 +18,7 @@ import {
   parseProviderMessageHeader,
   sanitizeCmftSenderLabel,
   stripLeadingSystemReminders,
-} from "../../../client/core-ts/src/cmft-display.ts";
+} from "../../../shared/cmft-display.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";

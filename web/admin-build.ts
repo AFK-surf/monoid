@@ -1,9 +1,5 @@
-// What the operator's console's build (vite.config.ts, --mode cloud-admin) does apart from the web's: it runs no core.
-// The modules that would start one or take the whole catalog in are put in place of by the console's own
-// (src/admin/prefs.ts for src/prefs.ts, src/admin/core-i18n.ts for the core's i18n.ts and lang.ts: one table of words, the
-// pages'), and its words are only those it
-// says: every catalog key, or key prefix (`core-views.admin.code.${…}`), found in what it bundles, one module a
-// language (`virtual:admin-words/<lang>`), each with what the language lacks filled in as the catalog falls back.
+// The console keeps its own preferences and loads only the words it uses. Find each key or prefix
+// in the modules in its build, and emit one table per language with catalog fallback applied.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,8 +53,7 @@ const MARK = "__STILLFAIL_ADMIN_WORDS__";
 /** The console's words, and its stand-ins for what would start a core. */
 export function adminPlugins(): Plugin[] {
   const prefs = here("src/prefs.ts");
-  const words = here("src/admin/core-i18n.ts");
-  const shims = new Map([[prefs, here("src/admin/prefs.ts")], [here("../client/core-ts/src/i18n.ts"), words], [here("../client/core-ts/src/lang.ts"), words]]);
+  const adminPrefs = here("src/admin/prefs.ts");
   const codes = new Map<string, string>();
   let all: Record<Lang, Words> | null = null;
   const catalogs = () => (all ??= Object.fromEntries(LANGS.map((l) => [l, catalog(l)])) as Record<Lang, Words>);
@@ -66,13 +61,13 @@ export function adminPlugins(): Plugin[] {
   let serving = false;
   return [
     {
-      name: "stillfail-admin-shims",
+      name: "stillfail-admin-prefs",
       enforce: "pre",
       async resolveId(source, importer, options) {
-        if (!importer || [...shims.values()].includes(importer)) return null;
+        if (!importer || importer === adminPrefs) return null;
         const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
         const id = resolved?.id.split("?")[0];
-        return (id && shims.get(id)) ?? null;
+        return id === prefs ? adminPrefs : null;
       },
     },
     {

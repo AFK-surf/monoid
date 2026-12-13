@@ -2,7 +2,7 @@
 // it, gathered from src/api/routes (one module a part of the API). Reads go to the readers (off the main thread); what
 // is not here answers 404 as an unknown route does.
 import { clientProfileServices, clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
-import { matchesIfNoneMatch, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
+import { applyUniversalS1aGetTag, canonicalApiPath, matchesIfNoneMatch, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
 import { BUILD_HEADER, stationBuild } from "./oldest.ts";
 import { join } from "node:path";
 import type { ConfigFile } from "../ops/config.ts";
@@ -33,6 +33,7 @@ import { routes as contextSettings } from "./routes/context.ts";
 import { routes as presetRoutes } from "./routes/presets.ts";
 import { routes as presetProjectRoutes } from "./routes/preset-projects.ts";
 import { routes as progressRoutes } from "./routes/progress.ts";
+import { routes as inboxStateRoutes } from "./routes/inbox-state.ts";
 import { routes as workspaceSettingsRoutes } from "./routes/workspace-settings.ts";
 import { routes as starRoutes } from "./routes/stars.ts";
 import { routes as boardRoutes } from "./routes/board.ts";
@@ -47,6 +48,7 @@ import type { HelperApp } from "../helper/app.ts";
 import type { HelperGrants } from "../helper/grants.ts";
 import { routes as permissions } from "./routes/permissions.ts";
 import { platform } from "../platform/index.ts";
+import type { ServedTarget } from "../sessions/hub.ts";
 import type { AgentsParts } from "../sessions/agents.ts";
 import type { Store } from "../store/store.ts";
 import { createHash } from "node:crypto";
@@ -189,7 +191,8 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
   if (r.method === "POST" && r.path === "/changed/shared" && sharedChangedTag !== undefined) {
     return { ...projected, headers: { ...projected.headers, etag: sharedChangedTag } };
   }
-  return projected;
+  const canonical = canonicalApiPath(r.path, r.search, r.query);
+  return applyUniversalS1aGetTag(r.method, canonical, r.headers, r.viewer, r.lang, projected, ["stillfail-idempotent", BUILD_HEADER]);
 }
 
 export class Admin {
@@ -554,12 +557,14 @@ export class Admin {
 
   /// A person's message the reader wrote (`row`, as the entries table has it): told the store's followers
   /// as the store's own write is told, and delivered to the chat's sessions as `say` delivers it (sessions/lifecycle.ts).
-  saidElsewhere(thread: number, n: number, text: string, row: Record<string, unknown>) {
+  saidElsewhere(thread: number, n: number, text: string, row: Record<string, unknown>, targets?: ServedTarget[]) {
     const agents = typeof this.deps.agents === "function" ? this.deps.agents() : this.deps.agents;
     const store = this.deps.store ?? agents?.hub.store;
     if (store === undefined || agents === undefined) return;
     store.told([{ type: "thread", id: thread, entries: [toEntry(row)] }]);
-    agents.hub.deliver(thread, n, store.threadSessions(thread).map((m: { session: string }) => m.session), text);
+    // An empty list means the reader found no recipients. Only older readers omit the list.
+    if (targets === undefined) agents.hub.deliver(thread, n, store.threadSessions(thread).map((m) => m.session), text);
+    else agents.hub.wakeDelivered(thread, n, text, targets);
   }
 
   /// `write`'s answer, or the answer the first write under `key` had: while the first is under way the
@@ -768,6 +773,7 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
     ...(agents.hub ? presetRoutes({ presets: agents.hub.presets, reposDir: () => agents.hub.reposDir(), index: agents.hub.repoIndex, clones: agents.hub.clones, changed: () => deps.events?.presetsChanged() }) : []),
     ...(agents.hub ? starRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("stars", { workspace: ws }, `stars\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? progressRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("progress", { workspace: ws }, `progress\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
+    ...(agents.hub ? inboxStateRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("inboxState", { workspace: ws }, `inboxState\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }), now: () => liveClock.currentTimeMillisUnsafe() }) : []),
     ...(agents.hub ? workspaceSettingsRoutes({ kept: agents.hub.store, told: (ws) => deps.events?.tell("workspaceSettings", { workspace: ws }, `workspaceSettings\0${ws}`, { workspace: ws }) }) : []),
     ...(agents.hub
       ? presetProjectRoutes({

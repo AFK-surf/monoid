@@ -1,4 +1,4 @@
-import { modelSpeed, type ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import { modelSpeed, type ModelSpeed } from "../../../shared/model-speed.ts";
 // Sessions and chats as people make, change, archive and delete them (the Rust station's hub.rs: new_session, open_chat,
 // add_to_thread, say, bind_single, configure, archive, archive_chat, auto_archive, delete_session,
 // continue_machine_session). Archiving here is the record (archived, hidden) and what goes with it (the process ends,
@@ -57,7 +57,7 @@ import { peersOf } from "./others.ts";
 import { CONFIGURE } from "./chat-configure.ts";
 import { INTERNAL_CHANNEL, INTERNAL_CONNECT, chatKey, chatWorkspace } from "./internal.ts";
 import { STATION_AUTHOR, normalizeProject } from "../store/rows.ts";
-import { presetProjectsOf } from "../../../client/core-ts/src/preset-records.ts";
+import { presetProjectsOf } from "../../../shared/preset-records.ts";
 
 /// A session of its own, talked to in the station's chat.
 export type NewChat = {

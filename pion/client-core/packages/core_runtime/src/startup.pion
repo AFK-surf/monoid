@@ -383,7 +383,7 @@ fn json_value_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
         let (k, v) = ys[i]
         ym.set(k, v)
       }
-      if ym.keys().length() != xs.length() { return false }
+      if ym.length() != xs.length() { return false }
       for i in 0..<xs.length() {
         let (k, v) = xs[i]
         match ym.get(k) {
@@ -839,7 +839,7 @@ fn seed_core_prefs(
       existing
     }
     StorageRead::Absent => {
-      if prefs_map.keys().length() > 0 {
+      if prefs_map.length() > 0 {
         sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=prefs_map.get("workspace").is_none(), existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
       } else if existing_err {
         base_codec::json_obj([])
@@ -1210,18 +1210,14 @@ fn startup_dir_sync_retry_step(
       startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
       return
     }
-    let raw_doc = match read_accounts_file_state(sess.dir) {
-      sync::HostStorageRead::Found(j) => filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)
-      sync::HostStorageRead::Absent => {
-        startup_accounts_none(sess, fk)
-        return
-      }
-      sync::HostStorageRead::ReadError(_) => {
+    let recovered = match read_accounts_file_sync(sess.dir, rejected=sess.rejected_tuples_in_memory) {
+      AccountsRead::Found(list) => list
+      AccountsRead::Absent => []
+      AccountsRead::ReadError(_) => {
         startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
         return
       }
     }
-    let recovered = parse_stored_accounts(raw_doc)
     if recovered.length() == 0 {
       startup_accounts_none(sess, fk)
       return
@@ -1249,20 +1245,15 @@ fn startup_dir_sync_retry_step(
         startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
         return
       }
-      let rechecked_doc = match read_accounts_file_state(sess.dir) {
-        sync::HostStorageRead::Found(j) => filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)
-        sync::HostStorageRead::Absent => {
-          release_staged_db(sess, staged_opt)
-          startup_accounts_none(sess, fk)
-          return
-        }
-        sync::HostStorageRead::ReadError(_) => {
+      let rechecked = match read_accounts_file_sync(sess.dir, rejected=sess.rejected_tuples_in_memory) {
+        AccountsRead::Found(list) => list
+        AccountsRead::Absent => []
+        AccountsRead::ReadError(_) => {
           release_staged_db(sess, staged_opt)
           startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
           return
         }
       }
-      let rechecked = parse_stored_accounts(rechecked_doc)
       if rechecked.length() == 0 {
         release_staged_db(sess, staged_opt)
         startup_accounts_none(sess, fk)

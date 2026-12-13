@@ -373,3 +373,48 @@ test("mcp.tool traces record tool name and runtime without leaking arguments or 
     await traces.close();
   });
 });
+
+test("station.task.sync exports slow and failed reader spans without forcing fast successes", async () => {
+  await clocked(async ({ clock, flush }) => {
+    const off = new Traces(false, { clock });
+    const tail = new Traces(true, { clock, tailOnly: true, slowMs: 500 });
+    const sent: string[] = [];
+    tail.exportTo(async (batch) => {
+      sent.push(otlpBody("source", batch, [["service.version", "1.2.3"]]));
+    });
+    const payload = {
+      name: "station.task.sync", startMs: 100, endMs: 600, failed: false,
+      attributes: { "stillfail.sync.put.count": 2, "stillfail.sync.put.bytes_count": 1, "stillfail.sync.put.inline_count": 1, "stillfail.sync.put.max_ms": 400 },
+    };
+    recordTracePayload(off, payload);
+    recordTracePayload(tail, { ...payload, endMs: 599 });
+    assert.equal(off.spans.length, 0);
+    assert.equal(tail.spans.length, 0);
+    recordTracePayload(tail, payload);
+    recordTracePayload(tail, {
+      ...payload, failed: true, endMs: 90, message: "private-error", key: "private-key", dir: "/private-dir",
+      attributes: { "stillfail.sync.failure_stage": "manifest", "stillfail.sync.error": "peer_timeout", "stillfail.sync.abort.count": 1 },
+    });
+    await flush();
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(sent[0]!, /private-/);
+    const spans = JSON.parse(sent[0]!).resourceSpans[0].scopeSpans[0].spans;
+    assert.equal(spans.length, 2);
+    const [slow, failed] = spans;
+    assert.equal(failed.name, "station.task.sync");
+    assert.equal(slow.name, "station.task.sync");
+    assert.equal(slow.kind, 1);
+    assert.equal(slow.status.code, 1);
+    assert.deepEqual(slow.attributes, Object.entries(payload.attributes).map(([key, n]) => ({ key, value: { intValue: String(n) } })));
+    assert.equal(failed.status.code, 2);
+    assert.equal(failed.startTimeUnixNano, "100000000");
+    assert.equal(failed.endTimeUnixNano, failed.startTimeUnixNano);
+    assert.deepEqual(failed.attributes, [
+      { key: "stillfail.sync.failure_stage", value: { stringValue: "manifest" } },
+      { key: "stillfail.sync.error", value: { stringValue: "peer_timeout" } },
+      { key: "stillfail.sync.abort.count", value: { intValue: "1" } },
+    ]);
+    await tail.close();
+    await off.close();
+  });
+});

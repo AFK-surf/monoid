@@ -148,6 +148,7 @@ pub struct Card {
   pub assignee_text : Option[String]
   pub assignee : String
   pub options : Option[Array[Choice]]
+  pub multiple : Bool
   pub placeholder : String
   pub login : String
   pub station : String
@@ -329,6 +330,7 @@ pub struct Decision {
   pub dismissed : Bool
   pub text : Option[String]
   pub chosen : Option[String]
+  pub chosen_options : Array[String]
 }
 
 ///|
@@ -621,6 +623,7 @@ pub fn message_of(m : codec::Json) -> Message {
         assignee_text: settings::opt_text(c, "assigneeText"),
         assignee: settings::text(c, "assignee"),
         options: choices_of(c, "options"),
+        multiple: settings::flag(c, "multiple"),
         placeholder: settings::text(c, "placeholder"),
         login: settings::text(c, "login"),
         station: settings::text(c, "station"),
@@ -784,6 +787,7 @@ pub fn message_of(m : codec::Json) -> Message {
         dismissed: settings::flag(d, "dismissed"),
         text: settings::opt_text(d, "text"),
         chosen: settings::opt_text(d, "chosen"),
+        chosen_options: settings::strings(d, "chosenOptions"),
       })
       _ => Option::None
     },

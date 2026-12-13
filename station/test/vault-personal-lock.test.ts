@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type Entry, type LockState, LockRefusal, admit, deviceEntriesFor, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, personChain, signedBytes as lockBytes, stateWord } from "../../shared/lock.ts";
 import { preservesRevocations } from "../../shared/revocations.ts";
-import { signedBytes as rigSignedBytes } from "../../client/core-ts/src/rig-form.ts";
+import { signedBytes as rigSignedBytes } from "../../shared/rig-form.ts";
 import { addRefusal } from "../src/rigs/adds.ts";
 import { personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
 import { Cloud, personChainsOf, seenDevicesOf, writeState } from "../src/cloud/state.ts";

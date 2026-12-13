@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_http"
 import "station_drivers"
@@ -192,8 +193,8 @@ fn bootstrap_updates_live(updates : Option[UpdatesDoor]) -> Option[UpdatesDoor] 
 }
 
 fn bootstrap_config_accept_auto(data : String) -> Bool {
-  match bootstrap_read_disk_opt(data + "/config.json") {
-    Some(Ok(t)) => match base_codec::json_parse(t) {
+  match host_native::config_snapshot(data) {
+    Ok(s) => match base_codec::json_parse(s.raw) {
       Ok(j) => base_codec::json_get(j, "acceptAutoChats") is Some(Bool(true))
       Err(_) => false
     }

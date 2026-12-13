@@ -86,7 +86,7 @@ const CHANGES_NOTHING = new RegExp(
   [
     /^client\/core-ts\/(test|bench|harness|side|scripts|e2e)\//,
     /^apps\/android\/[^/]+\/src\/(androidTest|test)\/|^apps\/android\/(carries\.sh|not-carried\.txt)$/,
-    /^client\/core-ts\/src\/shapes\/schema\.ts$|^web\/src\/core\/(shapes|operations)\.ts$|^apps\/android\/.*\/data\/(Shapes|Operations)\.kt$/,
+    /^client\/core-ts\/src\/shapes\/schema\.ts$|^shared\/shapes\/schema\.ts$|^web\/src\/core\/(shapes|operations)\.ts$|^apps\/android\/.*\/data\/(Shapes|Operations)\.kt$/,
     /^pion\/(app|ui)\/(e2e|screens|scripts|tools)\/|^pion\/(app|ui)\/packages\/(sffilm|sfreplay|sfreplay_flows|sfkept|sfscreens|sfapptest|sfapp_realsize|sfapp_pages_test|sfrealsize|sffixture|sfstorybook|sf_smoke|sf_test)\/|_test\.pion$/,
     /^(apps\/mbui|libs\/ui)\/([^/]+|(detlint\.counts|e2e|docs|screens|scripts|tools|bench|goldens|test|web)\/.*)$/,
     /^apps\/mbui\/src\/(sffilm|sfreplay|sffix|sfkept|sflayout|sfscreens|sfapptest|sfapp_realsize|sfapp_pages_test|coredemo|books|photos|videos)\//,

@@ -70,6 +70,41 @@ fn decision_settled(m : sfbase::Message) -> Bool {
 }
 
 ///|
+/// Whether post `m` is a multi-select options card.
+fn decision_is_multiple(m : sfbase::Message) -> Bool {
+  match m.card {
+    Some(card) => card.kind == "options" && card.multiple
+    Option::None => false
+  }
+}
+
+///|
+/// Indices of `opts` that were chosen in `m.decision` (supports both `chosenOptions` and single `chosen`).
+fn decision_chosen_indices(m : sfbase::Message, opts : Array[sfbase::Choice]) -> Array[Int] {
+  match m.decision {
+    Some(d) => {
+      let out : Array[Int] = []
+      if d.chosen_options.length() > 0 {
+        for let mut i = 0; i < opts.length(); i = i + 1 {
+          if d.chosen_options.contains(opts[i].label) {
+            out.push(i)
+          }
+        }
+      } else if d.chosen is Some(label) {
+        for let mut i = 0; i < opts.length(); i = i + 1 {
+          if opts[i].label == label {
+            out.push(i)
+            break
+          }
+        }
+      }
+      out
+    }
+    Option::None => []
+  }
+}
+
+///|
 /// The options post `m` gives: its card's, where it is a card of options, else its own.
 fn decision_choices(m : sfbase::Message) -> Array[sfbase::Choice] {
   let list = match m.card {
@@ -275,7 +310,11 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
             }
             b.show(fn() { answered_by() != 0 }, fn(o) {
               if signals::untracked(answered_by) == 1 {
-                decision_options_node(o, src, here, open_m)
+                if decision_is_multiple(signals::untracked(open_m)) {
+                  decision_picks_node(o, src, here, open_m, settled)
+                } else {
+                  decision_options_node(o, src, here, open_m)
+                }
               } else {
                 decision_reply_node(o, src, here, open_m)
               }
@@ -334,20 +373,8 @@ fn decision_history(m : () -> sfbase::Message, from : view::View) -> Unit {
   sf::panel_nodes(sf::t("web-main.history.details"), fn(p, _) {
     let list = fn() { decision_choices(m()) }
     sf::options_card_node(p, fn() { collections::arr_map(list(), fn(o) { (o.label, o.detail, o.recommended) }) }, fn() { false }, fn() { Option::None }, chosen=fn() {
-      let chosen = match m().decision {
-        Some(d) => d.chosen
-        Option::None => None
-      }
-      let opts = list()
-      let mut found : Option[Int] = Option::None
-      for let mut i = 0; i < opts.length(); i = i + 1 {
-        if Option::Some(opts[i].label) == chosen {
-          found = Some(i)
-          break
-        }
-      }
-      found
-    }, history=true, loc="src/sfpages/message_decision_node.pion@stillfail")
+      decision_chosen_indices(m(), list())
+    }, multiple=decision_is_multiple(signals::untracked(m)), history=true, loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
   }, from=.Node(from))
 }
@@ -395,22 +422,9 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
     }
     busy
   }
-  let chosen = fn() -> Option[Int] {
-    guard settled() else { return Option::None }
-    match m().decision {
-      Option::Some(at) if (match at.chosen { Some(label) => true, _ => false }) => match at.chosen { Some(label) => {
-        let opts = list()
-        let mut found : Option[Int] = Option::None
-        for let mut i = 0; i < opts.length(); i = i + 1 {
-          if opts[i].label == label {
-            found = Some(i)
-            break
-          }
-        }
-        found
-      }, _ => panic("unreachable") }
-      _ => Option::None
-    }
+  let chosen = fn() -> Array[Int] {
+    guard settled() else { return [] }
+    decision_chosen_indices(m(), list())
   }
   // (as wide as what it says, as wide as where it is at most)
   sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -440,8 +454,172 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
 // moved to 00_init_order.pion: reply_fields
 
 ///|
+/// Post `m`'s multi-select options card (two-zone Liquid Glass: checkbox rows above a hairline-separated
+/// primary submit tray). Draft picks persist per `seq_key` in `option_picks`, freeze during `pick leave`
+/// fade-out, and clear once the open side is disposed after settling.
+fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, settled : () -> Bool) -> Unit {
+  let list = fn() { decision_choices(m()) }
+  let tuples = fn() { collections::arr_map(list(), fn(o) { (o.label, o.detail, o.recommended) }) }
+  let key = match decision_thread_any(here) {
+    Some(thread) => sfbase::seq_key(here.station, thread, signals::untracked(m).seq)
+    Option::None => here.station + "\u{1}" + dmath::format_double_shortest(signals::untracked(m).seq)
+  }
+  let draft = match collections::ordered_map_get_mapkey(option_picks, key) {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal([])
+      option_picks.set(key, s)
+      s
+    }
+  }
+  let held_picks : signals::Ref[Option[Array[String]]] = signals::ref_new(Option::None)
+  let active_picks = fn() -> Array[String] {
+    match held_picks.v {
+      Some(h) if settled() => h
+      _ => {
+        let now = draft.get()
+        held_picks.v = Some(now)
+        now
+      }
+    }
+  }
+  v.owns(fn() {
+    if signals::untracked(settled) {
+      option_picks.remove(key) |> ignore
+    }
+  })
+  |> ignore
+  let picked_indices = fn() -> Array[Int] {
+    let picked = active_picks()
+    let opts = list()
+    let out : Array[Int] = []
+    for let mut i = 0; i < opts.length(); i = i + 1 {
+      if picked.contains(opts[i].label) {
+        out.push(i)
+      }
+    }
+    out
+  }
+  let doing_key = "decision.answer:" + key
+  let busy = fn() -> Bool {
+    if sfbase::doing(doing_key) { return true }
+    guard decision_thread(here) is Some(thread) && !settled() else { return false }
+    let on = [
+      ("station", here.station),
+      ("thread", thread.to_int().to_string()),
+      ("seq", m().seq.to_int().to_string()),
+    ]
+    for d in settings::items(src.topic("doing", collections::ordered_map_new()).get().value, "doing") {
+      let dv = Some(d)
+      if settings::text(dv, "call") == "decision.answer" && settings::text(dv, "stage") != "failed" {
+        let params = settings::field(dv, "params")
+        let mut all_match = true
+        for let mut i = 0; i < on.length(); i = i + 1 {
+          if settings::text(params, on[i].0) != on[i].1 {
+            all_match = false
+            break
+          }
+        }
+        if all_match { return true }
+      }
+    }
+    false
+  }
+  let shut = fn() { decision_shut(here) != "" || here_moving(here) }
+  let enabled = fn() { !settled() && !shut() && !busy() }
+  let on_toggle = fn(i : Int) {
+    guard signals::untracked(enabled) else { return }
+    let opts = signals::untracked(list)
+    guard collections::arr_get(opts, i) is Some(o) else { return }
+    let cur = draft.get()
+    let next : Array[String] = []
+    let mut removed = false
+    for lbl in cur {
+      if lbl == o.label {
+        removed = true
+      } else {
+        next.push(lbl)
+      }
+    }
+    if !removed {
+      next.push(o.label)
+    }
+    draft.set(next)
+  }
+  let send = fn() {
+    let opts = signals::untracked(list)
+    let cur = draft.get()
+    let labels : Array[String] = []
+    for o in opts {
+      if cur.contains(o.label) {
+        labels.push(o.label)
+      }
+    }
+    let now = signals::untracked(m)
+    guard labels.length() > 0 && !signals::untracked(busy) && !signals::untracked(settled) && decision_thread(here) is Some(thread) else { return }
+    decision_for_other(now, fn() {
+      guard !here_moving_refused(here) else { return }
+      ui::haptic(.Confirm)
+      let options_json = codec::Json::Array(collections::arr_map(labels, fn(s) { codec::Json::String(s) }))
+      sfbase::act(
+        src,
+        sf::t("web-main.decisions.answerSome", args=[("n", labels.length().to_string())]),
+        doing_key,
+        "decision.answer",
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("station", codec::Json::String(here.station)),
+          ("thread", codec::Json::Number(thread, Option::None)),
+          ("seq", codec::Json::Number(now.seq, Option::None)),
+          ("options", options_json),
+          ("serialized", codec::Json::True),
+        ])),
+        ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) },
+      )
+      sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
+    })
+  }
+  sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  v.box(fn(r) {
+    sf::style_node(r, fn() { ui::style(max_w=.Fixed(sf::options_most_width(tuples(), true))) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    r.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    sf::ask_glass_card_node(r, fn(k) {
+      k.on_key(fn(ev) {
+        if ev.code == ui::key_code_enter && (ev.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 && !shut() {
+          send()
+          true
+        } else {
+          false
+        }
+      })
+      |> ignore
+      sf::options_card_node(k, tuples, enabled, fn() { Option::None }, multiple=true, picked=picked_indices, on_toggle=on_toggle, loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+      settings::ask_tray_node(k, fn(tray) {
+        tray.box(fn(f) {
+          sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+          sf::button_node(f, fn() {
+            let n = picked_indices().length()
+            if n == 0 {
+              sf::t("web-main.decisions.reply")
+            } else {
+              sf::t("web-main.decisions.replyCount", args=[("n", n.to_string())])
+            }
+          }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || settled() || picked_indices().length() == 0 }, card_words=true, loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      })
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 fn decision_reply_reset() -> Unit {
   reply_fields.clear()
+  option_picks.clear()
 }
 
 ///|

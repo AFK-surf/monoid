@@ -77,7 +77,7 @@ export default defineConfig(({ command, mode }) => {
       // Where a station's web services are shown (cloud/src/preview.ts); the dev rig gives its own.
       __PREVIEW_ORIGIN__: JSON.stringify(process.env.STILLFAIL_PREVIEW_ORIGIN ?? "https://preview.still.fail"),
     },
-    // The core's worker (src/core/worker.ts) is a module worker: the TypeScript core, SQLite's and iroh's wasm.
+    // The core's worker (src/core/worker.ts) is a module worker: the Pion Wasm core, SQLite's and iroh's wasm.
     worker: { format: "es" },
     // SQLite's WASM build finds its .wasm beside its module (new URL(…, import.meta.url)): not prebundled in dev.
     optimizeDeps: { exclude: ["@sqlite.org/sqlite-wasm"] },
@@ -86,8 +86,6 @@ export default defineConfig(({ command, mode }) => {
       dedupe: ["preact"],
       alias: [
         uiAlias,
-        { find: "@stillfail/core-ts/web", replacement: here("../client/core-ts/src/hosts/web.ts") },
-        { find: "@stillfail/core-ts/admin", replacement: here("../client/core-ts/src/views/admin.ts") },
       ],
     },
     build: {

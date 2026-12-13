@@ -25,7 +25,7 @@ fn ClientCore::call_notice_claim(self : ClientCore, id : Int64, params : base_co
   }
   let show = self.notice_claim(param_str(p, "id"))
   if show {
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "notify" })
+    self.push_topic_changes("notify")
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("show", base_codec::json_bool(show))]), None))
 }

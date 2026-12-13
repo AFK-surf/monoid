@@ -25,8 +25,6 @@ const UNMEASURED_TOPICS: Record<string, string> = {
   host: "a station's host reading, read by the station's topics", memory: "a station's memory, read by the station's topics",
   net: "a station's net reading, read by its connection's card", machineLogins: "a station's logins, read by its part's topics",
   hub: "the Hub's link, the device's own", hubNet: "the Hub's link, the device's own", connection: "the device's own link",
-  admin: "the operator console's, not an account database's", adminClientMetrics: "the operator console's", adminHubLoad: "the operator console's",
-  adminItem: "the operator console's", adminList: "the operator console's", adminOverview: "the operator console's", adminRelays: "the operator console's",
   adbCard: "a phone lent: the real-size rig has none", adbShare: "a phone lent: the real-size rig has none",
   agentEnvForm: "a form's own state", decisionForm: "a form's own state", policyForm: "a form's own state", lockDraft: "a form's own state",
   connectFlow: "a flow's own state", profileFlow: "a flow's own state", machineLoginScreen: "a flow's own state",

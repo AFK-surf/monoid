@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
 
-use crate::{Handle, Shell, stats_json, tally};
+use crate::{Shell, stats_json, tally};
 
 /// `complete(ctx, id, json, json_len, error, error_len, bytes, bytes_len, has_bytes)`: an operation's answer, its JSON
 /// (when it succeeded) or its error, and its bytes if it has any. Called on any thread.
@@ -188,10 +188,7 @@ pub unsafe extern "C" fn sf_shell_screen_ack_wait(shell: *const Shell, call: u64
 }
 
 pub(crate) fn screen_ack(shell: &Shell, call: u64, ts: f64, wait_us: u32) -> u8 {
-    let halves = shell.inner.handles.lock().unwrap().values().find_map(|h| match h {
-        Handle::IStream(halves) if halves.tap.lock().unwrap().as_ref().is_some_and(|t| t.call == call) => Some(halves.clone()),
-        _ => None,
-    });
+    let halves = shell.inner.handles.lock().unwrap().tapped(call);
     let Some(halves) = halves else { return 0 };
     let ts_u64 = ts.max(0.0).floor() as u64;
     if let Some(target) = halves.ack_dgram.lock().unwrap().as_ref() {
@@ -241,26 +238,10 @@ pub unsafe extern "C" fn sf_shell_screen_input(shell: *const Shell, call: u64, j
 
 pub(crate) fn screen_input(shell: &Shell, call: u64, json: &[u8]) -> u8 {
     let Some(input) = serde_json::from_slice(json).ok().as_ref().and_then(crate::istream::checked_input) else { return 0 };
-    let halves = shell.inner.handles.lock().unwrap().values().find_map(|h| match h {
-        Handle::IStream(halves) if halves.tap.lock().unwrap().as_ref().is_some_and(|t| t.call == call) => Some(halves.clone()),
-        _ => None,
-    });
-    let Some(halves) = halves else { return 0 };
-    let line = {
-        let mut lines = shell.inner.inputs.lock().unwrap();
-        // (those of views gone let go)
-        lines.retain(|_, l| l.halves_alive());
-        match lines.get(&call).filter(|l| l.is_of(&halves)) {
-            Some(l) => l.clone(),
-            None => {
-                let l = std::sync::Arc::new(crate::istream::InputLine::new(&halves));
-                lines.insert(call, l.clone());
-                l
-            }
-        }
-    };
+    let line = shell.inner.handles.lock().unwrap().input(call);
+    let Some(line) = line else { return 0 };
     tally("tap.inputs");
-    line.send(input, shell.runtime.handle());
+    line.send(call, input, shell.runtime.handle());
     1
 }
 

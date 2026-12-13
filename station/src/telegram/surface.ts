@@ -199,6 +199,18 @@ export function formatCard(message: string, card: Json | null | undefined, lang:
   const body = message.trim();
   const join = (...parts: string[]) => parts.filter((p) => p !== "").join("\n\n");
   if (card?.type === "options" && optionsOf(card).length > 0) {
+    if (card.multiple === true) {
+      const recTag = tr(lang, "station.card.recommended");
+      const lines = optionsOf(card)
+        .map((o, i) => {
+          const label = String(o?.label ?? "");
+          const rec = o?.recommended === true ? ` (${recTag})` : "";
+          const detail = typeof o?.detail === "string" ? o.detail.trim() : "";
+          return `${i + 1}. ${label}${rec}${detail !== "" ? ` — ${detail}` : ""}`;
+        })
+        .join("\n");
+      return { text: join(body, lines, tr(lang, "station.telegram.replyMultiHint")), keyboard: null };
+    }
     const options = optionsOf(card).map((o, i) => ({ i, label: String(o?.label ?? ""), detail: typeof o?.detail === "string" ? o.detail.trim() : "", recommended: o?.recommended === true }));
     const lines = printedLines(card);
     const ordered = [...options.filter((o) => !o.recommended), ...options.filter((o) => o.recommended)];

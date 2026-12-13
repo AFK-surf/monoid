@@ -5022,6 +5022,15 @@ pub let chat_grow_rows : Int = 20
 // origin: rows.mbt:216:1:40:59
 let windows_asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
+/// How many rows each project group of a list grouped by project was last told it shows (`chats.window`'s `group` and
+/// `groupRows`), by its list's key and the group's (`list_window_key` + U+0002 + group key): told once each, let go of
+/// with its list's window.
+let group_windows_asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
+/// The lists (by `list_window_key`) whose group a person has just pressed to show more of (`chats_expand_group_query`):
+/// stores `(gkey, prev_loaded)` so only an update where `gkey` actually grows (or shows all `chat_count`) consumes it.
+let group_expand_pressed : collections::OrderedMap[String, (String, Int)] = collections::ordered_map_new()
+
 // origin: rows.mbt:458:1:54:81
 let chats_read_last : signals::Ref[Array[(codec::Json, ChatItem)]] = signals::ref_new([])
 
@@ -5377,6 +5386,9 @@ let empty_topic_params : codec::Json = codec::Json::Object(collections::ordered_
 
 // origin: source.mbt:616:1:40:52
 let last_said : signals::Ref[Array[LastSaid]] = signals::ref_new([])
+
+// monoid-process-global: per-workspace auth-invalidation epoch shared across all windows (tracks Core auth boundaries alongside last_said)
+let auth_epochs : collections::OrderedMap[String, signals::Signal[Int]] = collections::ordered_map_new()
 
 // origin: source.mbt:649:1:29:41
 let last_count : signals::Ref[Int] = signals::ref_new(0)
@@ -6497,8 +6509,11 @@ let words_keys : String =
 "web-main.attention.empty\u{1e}" +
 "web-main.attention.emptyAction\u{1e}" +
 "web-main.attention.emptyDone\u{1e}" +
+"web-main.attention.emptyHistory\u{1e}" +
 "web-main.attention.entry\u{1e}" +
 "web-main.attention.filterSpace\u{1e}" +
+"web-main.attention.invite.ignore\u{1e}" +
+"web-main.attention.invite.join\u{1e}" +
 "web-main.attention.label\u{1e}" +
 "web-main.attention.loginLast\u{1e}" +
 "web-main.attention.loginLeft\u{1e}" +
@@ -6518,12 +6533,21 @@ let words_keys : String =
 "web-main.attention.section.done\u{1e}" +
 "web-main.attention.settings\u{1e}" +
 "web-main.attention.skip\u{1e}" +
+"web-main.attention.snooze\u{1e}" +
+"web-main.attention.snooze.1h\u{1e}" +
+"web-main.attention.snooze.3h\u{1e}" +
+"web-main.attention.snooze.tomorrow\u{1e}" +
+"web-main.attention.snoozedHeader\u{1e}" +
 "web-main.attention.space.all\u{1e}" +
 "web-main.attention.space.current\u{1e}" +
 "web-main.attention.space.muted\u{1e}" +
+"web-main.attention.sys.profileLogin\u{1e}" +
+"web-main.attention.sys.profileReauth\u{1e}" +
 "web-main.attention.tab.action\u{1e}" +
 "web-main.attention.tab.all\u{1e}" +
 "web-main.attention.tab.done\u{1e}" +
+"web-main.attention.tab.history\u{1e}" +
+"web-main.attention.unsnooze\u{1e}" +
 "web-main.attention.untitled\u{1e}" +
 "web-main.attention.waitOne\u{1e}" +
 "web-main.board.add\u{1e}" +
@@ -6715,13 +6739,16 @@ let words_keys : String =
 "web-main.composer.retryPaste\u{1e}" +
 "web-main.composer.retryUpload\u{1e}" +
 "web-main.composer.send\u{1e}" +
+"web-main.decisions.answerSome\u{1e}" +
 "web-main.decisions.answerWhat\u{1e}" +
 "web-main.decisions.dismiss\u{1e}" +
 "web-main.decisions.dismissWhat\u{1e}" +
 "web-main.decisions.otherGo\u{1e}" +
 "web-main.decisions.otherText\u{1e}" +
 "web-main.decisions.otherTitle\u{1e}" +
+"web-main.decisions.recommended\u{1e}" +
 "web-main.decisions.reply\u{1e}" +
+"web-main.decisions.replyCount\u{1e}" +
 "web-main.decisions.replyPlaceholder\u{1e}" +
 "web-main.decisions.shutArchived\u{1e}" +
 "web-main.decisions.shutOffline\u{1e}" +
@@ -11543,8 +11570,11 @@ let en_packed : String =
 "Nothing to do\u{1e}" +
 "Nothing needs you\u{1e}" +
 "No unread messages\u{1e}" +
+"No recent notifications\u{1e}" +
 "To do\u{1e}" +
 "Filter workspace\u{1e}" +
+"Ignore\u{1e}" +
+"Join\u{1e}" +
 "{n} items to do, click to view\u{1f}1 item to do, click to view\u{1e}" +
 "under a minute left\u{1e}" +
 "{minutes} min left\u{1e}" +
@@ -11564,12 +11594,21 @@ let en_packed : String =
 "Done\u{1e}" +
 "Notification settings\u{1e}" +
 "Skip\u{1e}" +
+"Snooze\u{1e}" +
+"In 1 hour\u{1e}" +
+"In 3 hours\u{1e}" +
+"Tomorrow 9:00\u{1e}" +
+"Snoozed {n}\u{1e}" +
 "All workspaces\u{1e}" +
 "This workspace\u{1e}" +
 "{name} (muted)\u{1e}" +
+"Sign-in expired\u{1e}" +
+"Sign-in expiring soon\u{1e}" +
 "To do\u{1e}" +
 "All\u{1e}" +
 "Done\u{1e}" +
+"History\u{1e}" +
+"Restore\u{1e}" +
 "New chat\u{1e}" +
 "Needs you\u{1e}" +
 "Add\u{1e}" +
@@ -11761,13 +11800,16 @@ let en_packed : String =
 "Retry upload\u{1e}" +
 "Retry upload\u{1e}" +
 "Send\u{1e}" +
+"Reply with {n} selected\u{1e}" +
 "reply \"{option}\"\u{1e}" +
 "Dismiss\u{1e}" +
 "dismiss it\u{1e}" +
 "Answer anyway\u{1e}" +
 "{who}. Your answer goes straight to the agent.\u{1e}" +
 "Answer for someone else?\u{1e}" +
+"Recommended\u{1e}" +
 "Reply\u{1e}" +
+"Reply with {n}\u{1e}" +
 "Write your reply\u{1e}" +
 "Archived. Restore the chat to answer\u{1e}" +
 "Station offline. You can answer once it reconnects\u{1e}" +
@@ -16577,8 +16619,11 @@ let ja_packed : String =
 "要対応の項目はありません\u{1e}" +
 "対応が必要な項目はありません\u{1e}" +
 "未読のメッセージはありません\u{1e}" +
+"最近の通知はありません\u{1e}" +
 "要対応\u{1e}" +
 "ワークスペースで絞り込む\u{1e}" +
+"無視\u{1e}" +
+"参加\u{1e}" +
 "{n} 件の要対応（クリックして表示）\u{1e}" +
 "残り 1 分未満\u{1e}" +
 "残り {minutes} 分\u{1e}" +
@@ -16598,12 +16643,21 @@ let ja_packed : String =
 "完了\u{1e}" +
 "通知設定\u{1e}" +
 "スキップ\u{1e}" +
+"スヌーズ\u{1e}" +
+"1時間後\u{1e}" +
+"3時間後\u{1e}" +
+"明朝 9:00\u{1e}" +
+"スヌーズ中 {n}\u{1e}" +
 "すべてのワークスペース\u{1e}" +
 "このワークスペース\u{1e}" +
 "{name}（ミュート中）\u{1e}" +
+"ログインの期限切れ\u{1e}" +
+"ログインの期限が間もなく切れます\u{1e}" +
 "要対応\u{1e}" +
 "すべて\u{1e}" +
 "完了\u{1e}" +
+"履歴\u{1e}" +
+"今すぐ戻す\u{1e}" +
 "新しいチャット\u{1e}" +
 "確認待ち\u{1e}" +
 "追加\u{1e}" +
@@ -16795,13 +16849,16 @@ let ja_packed : String =
 "再アップロード\u{1e}" +
 "再アップロード\u{1e}" +
 "送信\u{1e}" +
+"選んだ {n} 件で返信\u{1e}" +
 "「{option}」と返信\u{1e}" +
 "非表示\u{1e}" +
 "非表示にする\u{1e}" +
 "代わりに回答\u{1e}" +
 "{who}。あなたの回答はそのまま agent に渡されます。\u{1e}" +
 "代わりに回答しますか？\u{1e}" +
+"おすすめ\u{1e}" +
 "返信\u{1e}" +
+"{n} 件で返信\u{1e}" +
 "返信を入力\u{1e}" +
 "アーカイブ済みです。チャットを復元すると回答できます\u{1e}" +
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
@@ -21611,8 +21668,11 @@ let ko_packed : String =
 "할 일 없음\u{1e}" +
 "처리할 항목이 없습니다\u{1e}" +
 "읽지 않은 메시지가 없습니다\u{1e}" +
+"최근 알림이 없습니다\u{1e}" +
 "할 일\u{1e}" +
 "워크스페이스 필터\u{1e}" +
+"무시\u{1e}" +
+"참여\u{1e}" +
 "할 일 {n}개, 클릭하여 보기\u{1e}" +
 "1분 미만 남음\u{1e}" +
 "{minutes}분 남음\u{1e}" +
@@ -21632,12 +21692,21 @@ let ko_packed : String =
 "완료됨\u{1e}" +
 "알림 설정\u{1e}" +
 "건너뛰기\u{1e}" +
+"다시 알림\u{1e}" +
+"1시간 후\u{1e}" +
+"3시간 후\u{1e}" +
+"내일 오전 9:00\u{1e}" +
+"보류됨 {n}\u{1e}" +
 "모든 워크스페이스\u{1e}" +
 "현재 워크스페이스\u{1e}" +
 "{name} (음소거됨)\u{1e}" +
+"로그인 만료됨\u{1e}" +
+"로그인 곧 만료\u{1e}" +
 "할 일\u{1e}" +
 "전체\u{1e}" +
 "완료\u{1e}" +
+"기록\u{1e}" +
+"지금 복원\u{1e}" +
 "새 대화\u{1e}" +
 "확인 필요\u{1e}" +
 "추가\u{1e}" +
@@ -21829,13 +21898,16 @@ let ko_packed : String =
 "다시 업로드\u{1e}" +
 "다시 업로드\u{1e}" +
 "전송\u{1e}" +
+"선택한 {n}개로 답장\u{1e}" +
 "\"{option}\" 답장\u{1e}" +
 "다시 알리지 않음\u{1e}" +
 "알림 해제\u{1e}" +
 "대신 답하기\u{1e}" +
 "{who}. 내 답변이 agent에게 바로 전달됩니다.\u{1e}" +
 "대신 답할까요?\u{1e}" +
+"추천\u{1e}" +
 "답장\u{1e}" +
+"{n}개로 답장\u{1e}" +
 "답장 입력\u{1e}" +
 "보관됨. 대화를 복원하면 답할 수 있습니다\u{1e}" +
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
@@ -26645,8 +26717,11 @@ let zh_packed : String =
 "暂无待处理\u{1e}" +
 "没有待你处理的\u{1e}" +
 "没有未读的消息\u{1e}" +
+"暂无最近通知\u{1e}" +
 "待处理\u{1e}" +
 "筛选空间\u{1e}" +
+"忽略\u{1e}" +
+"加入\u{1e}" +
 "{n} 个待处理，点击查看\u{1e}" +
 "不到 1 分钟\u{1e}" +
 "剩 {minutes} 分钟\u{1e}" +
@@ -26666,12 +26741,21 @@ let zh_packed : String =
 "已完成\u{1e}" +
 "通知设置\u{1e}" +
 "跳过\u{1e}" +
+"稍后提醒\u{1e}" +
+"1 小时后\u{1e}" +
+"3 小时后\u{1e}" +
+"明早 9:00\u{1e}" +
+"已延后 {n}\u{1e}" +
 "全部空间\u{1e}" +
 "当前空间\u{1e}" +
 "{name}（已静音）\u{1e}" +
+"登录已过期\u{1e}" +
+"登录即将过期\u{1e}" +
 "待处理\u{1e}" +
 "全部\u{1e}" +
 "已完成\u{1e}" +
+"记录\u{1e}" +
+"提前恢复\u{1e}" +
 "新对话\u{1e}" +
 "待你处理\u{1e}" +
 "添加\u{1e}" +
@@ -26863,13 +26947,16 @@ let zh_packed : String =
 "重试上传\u{1e}" +
 "重试上传\u{1e}" +
 "发送\u{1e}" +
+"回复所选的 {n} 项\u{1e}" +
 "回复「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
 "不再提醒\u{1e}" +
 "代为回答\u{1e}" +
 "{who}。你的回答会直接交给 agent。\u{1e}" +
 "代为回答？\u{1e}" +
+"推荐\u{1e}" +
 "回复\u{1e}" +
+"回复 {n} 项\u{1e}" +
 "写下你的回复\u{1e}" +
 "已归档，还原对话后可回复\u{1e}" +
 "Station 离线，恢复连接后可回复\u{1e}" +
@@ -31679,8 +31766,11 @@ let zh_tw_packed : String =
 "尚無待處理\u{1e}" +
 "沒有待你處理的\u{1e}" +
 "沒有未讀的訊息\u{1e}" +
+"暫無最近通知\u{1e}" +
 "待處理\u{1e}" +
 "篩選空間\u{1e}" +
+"忽略\u{1e}" +
+"加入\u{1e}" +
 "{n} 個待處理，點擊查看\u{1e}" +
 "不到 1 分鐘\u{1e}" +
 "剩 {minutes} 分鐘\u{1e}" +
@@ -31700,12 +31790,21 @@ let zh_tw_packed : String =
 "已完成\u{1e}" +
 "通知設定\u{1e}" +
 "跳過\u{1e}" +
+"稍後提醒\u{1e}" +
+"1 小時後\u{1e}" +
+"3 小時後\u{1e}" +
+"明早 9:00\u{1e}" +
+"已延後 {n}\u{1e}" +
 "全部空間\u{1e}" +
 "目前空間\u{1e}" +
 "{name}（已靜音）\u{1e}" +
+"登入已過期\u{1e}" +
+"登入即將過期\u{1e}" +
 "待處理\u{1e}" +
 "全部\u{1e}" +
 "已完成\u{1e}" +
+"紀錄\u{1e}" +
+"提前恢復\u{1e}" +
 "新對話\u{1e}" +
 "待你處理\u{1e}" +
 "新增\u{1e}" +
@@ -31897,13 +31996,16 @@ let zh_tw_packed : String =
 "重試上傳\u{1e}" +
 "重試上傳\u{1e}" +
 "傳送\u{1e}" +
+"回覆所選的 {n} 項\u{1e}" +
 "回覆「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
 "不再提醒\u{1e}" +
 "代為回答\u{1e}" +
 "{who}。你的回答會直接交給 agent。\u{1e}" +
 "代為回答？\u{1e}" +
+"推薦\u{1e}" +
 "回覆\u{1e}" +
+"回覆 {n} 項\u{1e}" +
 "寫下你的回覆\u{1e}" +
 "已封存，還原對話後可回覆\u{1e}" +
 "Station 離線，恢復連線後可回覆\u{1e}" +

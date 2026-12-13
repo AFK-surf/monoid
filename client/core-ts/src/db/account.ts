@@ -1282,9 +1282,12 @@ export class AccountDb {
   dropAccountDoc(name: string, topic: Topic | null): void { this.#docs.dropAccountDoc(name, topic); }
   dropAdminDocs(): void {
     if (this.readOnly || this.#closed) return;
-    for (const [name] of this.sql.all("SELECT name FROM account_doc WHERE name GLOB 'admin/*'")) {
-      const list = String(name).slice("admin/".length);
-      this.dropAccountDoc(String(name), { topic: "admin", account: this.sub, list });
+    try {
+      for (const [name] of this.sql.all("SELECT name FROM account_doc WHERE name GLOB 'admin/*'")) {
+        this.dropAccountDoc(String(name), null);
+      }
+    } catch (e) {
+      if (!(e instanceof SqlError)) throw e;
     }
   }
   workspace(id: string): J { return this.#docs.workspace(id); }
@@ -1325,6 +1328,7 @@ export class AccountDb {
   overviewConnects(station: string): J { return this.#docs.overviewConnects(station); }
   overviewSettings(station: string): J { return this.#docs.overviewSettings(station); }
   overviewOrigin(station: string): J { return this.#docs.overviewOrigin(station); }
+  overviewAlerts(station: string): J { return this.#docs.overviewAlerts(station); }
   overviewProfile(station: string, id: string): J { return this.#docs.overviewProfile(station, id); }
   overviewHeld(station: string): boolean { return this.#docs.overviewHeld(station); }
   overviewModelFields(station: string): J { return this.#docs.overviewModelFields(station); }

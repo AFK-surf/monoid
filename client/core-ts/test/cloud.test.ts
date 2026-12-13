@@ -224,10 +224,6 @@ test("operations_make_their_requests", () => {
   assert.deepEqual([r.target, r.method, r.path, r.body], [{ station: "w/s" }, "POST", "/updates/channel", { channel: "beta" }]);
   r = req("software.auto", { station: "w/s", on: true });
   assert.deepEqual([r.method, r.path, r.body], ["POST", "/updates/auto", { on: true }]);
-  r = req("admin.setBeta", { account: "a", user: "sub-1", on: true });
-  assert.deepEqual([r.method, r.path, r.body], ["POST", "/v1/admin/users/sub-1/beta", { on: true }]);
-  r = req("admin.feedbackStatus", { account: "a", id: "01J0000000000000000000000A", status: "fixed" });
-  assert.deepEqual([r.target, r.method, r.path, r.body], [{ cloud: "a" }, "POST", "/v1/admin/feedback/01J0000000000000000000000A/status", { status: "fixed" }]);
 });
 
 test("pinning_a_chat_goes_by_its_session", () => {

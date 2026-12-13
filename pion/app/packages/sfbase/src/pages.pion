@@ -519,14 +519,14 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
                   bound.v = true
                   n
                   .margin(.By(fn() { (0.0, 0.0, -by(n).by, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
-                  .offset(.By(fn() { (-by(n).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
+                  .offset_snapped(.By(fn() { (-by(n).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
                   |> ignore
                 }
               })
             }
             None => ()
           }
-        }, fn() { drawn(serial) }, on_stack)
+        }, fn() { drawn(serial) && (shell.v.notice_sheet_chat)() is None }, on_stack)
       }
       // (a new chat: nothing here, its own nodes over it, below)
       // (a new chat: nothing here, its own nodes over it, below)

@@ -239,7 +239,7 @@ function summaryRead(sql) {
   if (sql.startsWith("SELECT (CASE WHEN b.project_null") && sql.includes("FROM chat_counts WHERE")) return "projects";
   if (sql.includes("SELECT count(*),sum(c.state IS 'run')")) return "counts";
   if (sql.includes("SELECT count(*),sum(t.state IS 'run')")) return "tagCounts";
-  if (sql.startsWith("SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert))")) {
+  if (sql.startsWith("SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active))")) {
     return sql.includes("FROM chat_tag AS t") ? "tagGroups" : "groups";
   }
   if (sql.startsWith("SELECT c.project, count(*)") && sql.includes("GROUP BY c.project")) return "projects";
@@ -290,7 +290,7 @@ test("chat list counts follow committed runs inside and outside both windows", a
       for (const kind of ["counts", "groups"]) assert.ok(pion.log.some(({ sql }) => summaryRead(sql) === kind), "cold " + kind);
       pion.log = null;
       const visible = () => ids.map(id => JSON.stringify(held.get(id)).includes('"' + body.id + '"'));
-      assert.deepEqual(visible(), [false, false]);
+      assert.deepEqual(visible(), [false, true]);
       for (const [process, move] of [["cold", false], ["running", true], ["cold", false]]) {
         body.agents[0].process = process;
         if (move) body.lastActiveAt = scale.base + 20_000;
@@ -307,7 +307,7 @@ test("chat list counts follow committed runs inside and outside both windows", a
         await apply(frames);
         assert.equal(db.all("SELECT running FROM chat WHERE station=? AND archived=0 AND id=?", [station, body.id])[0][0], Number(process === "running"));
         const inside = body.lastActiveAt > scale.base;
-        assert.deepEqual(visible(), [inside, inside]);
+        assert.deepEqual(visible(), [inside, process === "running"]);
         assert.ok(frames.some(f => f.id === ids[1]));
         if (inside) assert.ok(frames.some(f => f.id === ids[0]));
         await compareFresh();
@@ -402,7 +402,7 @@ test("chat list counts follow committed runs inside and outside both windows", a
         // when both the commit and the frame drain ask for it.
         for (const inside of [false, true]) {
           const id = inside ? "delete-inside" : "delete-outside";
-          const row = { id, thread: 97003, agents: [], lastActiveAt: inside ? scale.base + 50000 : 1 };
+          const row = { id, thread: 97003, agents: inside ? [{ key: id, process: "running" }] : [], lastActiveAt: inside ? scale.base + 50000 : 1 };
           const change = async (event, body) => {
             const step = await pion.call(db, "viewwork.stationEvent", { station, event, body });
             const tail = await advance();

@@ -1,4 +1,4 @@
-import { modelSpeed } from "../../../../client/core-ts/src/model-speed.ts";
+import { modelSpeed } from "../../../../shared/model-speed.ts";
 // What the pages ask of the hub, the jobs and the files (admin/mod.rs `route`): new chats and sessions,
 // uploads, messages, adding a session to a chat, archiving, deleting, stopping, evicting, warming, a session's settings,
 // clearing a chat's ended jobs, stopping a job. What is only written to the store is routes/marks.ts's; the reads are

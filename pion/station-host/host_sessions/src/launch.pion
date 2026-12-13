@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_connects"
 import "proc"
@@ -17,7 +18,7 @@ fn station_environment() -> Array[(String,String)] {
 }
 
 fn disk_json(w : World, path : String) -> Result[base_codec::Json,String] {
-  let text = match fs_read(w,path) { Ok(t) => t; Err(_) => return Err("cannot read station configuration") }
+  let text = match host_native::station_text(w,path) { Ok(t) => t; Err(_) => return Err("cannot read station configuration") }
   match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(_) => Err("invalid station configuration") }
 }
 
@@ -800,8 +801,8 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
   let isolated = match channel { Some(r) => text_column(r, "outbound_mode") == "mcp_only"; None => false }
   let project = optional(text_column(row, "cwd"))
   if !for_continued && !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
-  let own_name = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  let own_name = match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
       Err(_) => station_sys::hostname()
     }

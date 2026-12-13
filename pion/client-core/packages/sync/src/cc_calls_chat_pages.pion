@@ -165,6 +165,23 @@ fn ClientCore::forget_chat_pages(self : ClientCore, prefix : String) -> Unit {
   }
 }
 
+/// Single-pass removal of all moved windows belonging to `ws_prefix` (e.g. `ws + "/"`) or any station in `station_set`.
+fn ClientCore::forget_chat_pages_for_stations(
+  self : ClientCore,
+  ws_prefix : String,
+  station_set : Map[String, Bool],
+  soh_prefixes : Array[String],
+) -> Unit {
+  let ks = self.chat_pages.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    if (ws_prefix.length() > 0 && k.starts_with(ws_prefix)) ||
+    key_matches_station_soh(k, station_set, soh_prefixes) {
+      self.chat_pages.remove(k)
+    }
+  }
+}
+
 /// The chat's last entry (its summary's `last`), else the last held.
 fn ClientCore::chat_latest(self : ClientCore, station : String, thread : Int) -> Int {
   let held_last = match store::log_max_n(self.db, "entry", station, thread) { sql::SqlResult::Ok(n) => n; _ => 0 }

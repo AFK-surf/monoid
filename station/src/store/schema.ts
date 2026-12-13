@@ -588,6 +588,14 @@ CREATE TABLE IF NOT EXISTS progress_prefs (
   PRIMARY KEY (ws, sub)
 );
 CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);
+-- Per-person inbox triage state (dismissed alerts/failures and snoozed items) carried across devices
+-- (api/routes/inbox-state.ts; InboxState JSON of core-ts/src/inbox-state.ts): one row per person per workspace.
+CREATE TABLE IF NOT EXISTS inbox_state (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  json TEXT NOT NULL,
+  PRIMARY KEY (ws, sub)
+);
 -- Workspace-wide shared settings carried across a workspace's stations and devices (api/routes/workspace-settings.ts;
 -- JSON, the WorkspaceSettings of core-ts/src/workspace-settings.ts): one row per workspace.
 CREATE TABLE IF NOT EXISTS workspace_settings (
@@ -690,6 +698,19 @@ CREATE TABLE IF NOT EXISTS cap_admitted (
   profile TEXT NOT NULL,
   at INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- Accounts whose allowance a turn ran into (accounts.ts spent / scopeSpent / creditSpent; host_sessions
+-- failover_state.pion), kept across restarts and handovers so accounts without a quota API are not retried on every
+-- station update or short timer. Cleared on quota headroom, a succeeding turn after cooldown, manual reset, or sign-in.
+CREATE TABLE IF NOT EXISTS profile_spent (
+  account TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT '',
+  spent_at INTEGER NOT NULL,
+  until_at INTEGER NOT NULL,
+  strikes INTEGER NOT NULL DEFAULT 1,
+  is_api INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (account, scope)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS profile_spent_until ON profile_spent(until_at);
 CREATE TABLE IF NOT EXISTS host_15m (
   quarter INTEGER PRIMARY KEY,
   cpu_last_at INTEGER NOT NULL,

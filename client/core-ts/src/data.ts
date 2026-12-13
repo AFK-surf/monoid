@@ -87,7 +87,7 @@ export const HEARD_FLUSH_MS = 5_000;
 export const TRANSCRIPT_FLUSH_MS = 2_000;
 
 /// The topics whose values are held here.
-const HELD = new Set(["workspace", "overview", "session", "chatRows", "sessions", "threads", "archivedRows", "jobs", "job", "slackApp", "stationUsage", "loginSessions", "admin", "draft", "prefs", "drive", "drivePlace"]);
+const HELD = new Set(["workspace", "overview", "session", "chatRows", "sessions", "threads", "archivedRows", "jobs", "job", "slackApp", "stationUsage", "loginSessions", "draft", "prefs", "drive", "drivePlace"]);
 
 /// What a folder of a station's drive is kept as among the station's documents (the `drive` topic).
 export const driveDoc = (root: string, path: string) => `drive\n${root}\n${path}`;
@@ -1891,7 +1891,6 @@ export class Data {
       return this.verifiedOf(s("station"))?.draft(s("station"), s("chat"));
     }
     if (topic.topic === "loginSessions") return this.#dbs.get(s("account"))?.accountDoc("login_sessions");
-    if (topic.topic === "admin") return this.#dbs.get(s("account"))?.accountDoc(`admin/${s("list")}`);
     if (topic.topic === "workspace") return this.#ofWorkspace(s("workspace"))?.workspace(s("workspace"));
     const station = typeof topic.station === "string" ? topic.station : null;
     if (station === null) return undefined;
@@ -2235,7 +2234,6 @@ export class Data {
       return;
     }
     if (topic.topic === "loginSessions") return void this.#dbs.get(s("account"))?.putAccountDoc("login_sessions", value, at, topic);
-    if (topic.topic === "admin") return void this.#dbs.get(s("account"))?.putAccountDoc(`admin/${s("list")}`, value, at, topic);
     if (topic.topic === "workspace") return this.#ofWorkspace(s("workspace"))?.putWorkspace(s("workspace"), value, at);
     const station = typeof topic.station === "string" ? topic.station : null;
     if (station === null) return;
@@ -2569,6 +2567,10 @@ export class Data {
     if (table === "boardDrafts") return [this.#ofWorkspace(key) ?? null, [key, "boardDrafts"]];
     // How its person's agents are asked for progress, as the device carries it (views/progress.ts): in the workspace's, by its id.
     if (table === "progressPrefs") return [this.#ofWorkspace(key) ?? null, [key, "progressPrefs"]];
+    // Per-person inbox triage state (dismissed + snoozed), carried across stations (views/inbox-state.ts).
+    if (table === "inboxState") return [this.#ofWorkspace(key) ?? null, [key, "inboxState"]];
+    // Persistent recent notices ring buffer (50 items per workspace, notices.ts).
+    if (table === "noticesHistory") return [this.#ofWorkspace(key) ?? null, [key, "noticesHistory"]];
     // Its person's Git commit identity (user.name / user.email) as the device carries it across their stations (views/git-identity.ts): in the workspace's, by its id.
     if (table === "gitIdentityPrefs") return [this.#ofWorkspace(key) ?? null, [key, "gitIdentityPrefs"]];
     // Workspace-wide settings as its stations keep them (views/workspace-settings.ts): in the workspace's, by its id.
@@ -3895,6 +3897,13 @@ export class Data {
   overviewOrigin(station: string): unknown {
     this.#readQuery({ topic: "$overview-origin", station });
     return this.of(station)?.overviewOrigin(station);
+  }
+
+  /// Lightweight summary of station-level connect/profile alerts (`station_part.alerts`), read by `workspaceMarks`
+  /// without touching `station_part_profiles` or full overviews.
+  overviewAlerts(station: string): unknown {
+    this.#readQuery({ topic: "$overview-alerts", station });
+    return this.of(station)?.overviewAlerts(station);
   }
 
   /// What a chat's page reads of a station's overview (account.ts overviewChat, schema.ts OVERVIEW_CHAT), kept beside

@@ -128,14 +128,29 @@ test "cfgreg: app settings idle overloaded/network waiting switch posts runChang
       args,
       5000L,
       now_switch=true,
-      on_resume=Some(fn(_srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool { resumed.push((tid, words)); true }),
+      on_resume=Some(fn(_srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool {
+        resumed.push((tid, words))
+        debug_assert(
+          db.run("INSERT INTO turns(id,session_key,thread,profile,kind,started_at) VALUES('t-resumed',?1,?2,'cc1','message',5000)", [base_codec::json_str(key), base_codec::json_int(tid.to_int())]).is_ok(),
+          "insert resumed open turn",
+        )
+        true
+      }),
     )
     debug_assert(res.is_ok(), "configure_settings_at ok")
     let notices = cfgreg_notices(db)
     debug_assert(notices.length() == 1 && notices[0].1.contains("station.notice.runChanged"), "expected runChanged notice for " + detail)
     debug_assert(!owner.waiting.contains(key), "waiting timer cancelled for " + detail)
-    let decl = match db.first("SELECT COALESCE(declared,'') AS d FROM turns WHERE id='t-last'", []) { Ok(Some(r)) => text_column(r, "d"); _ => "err" }
-    debug_assert(decl == "", "DB waiting cleared for " + detail + ", got " + decl)
+    let latest = match db.first("SELECT id, COALESCE(declared,'') AS d, ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => panic("missing latest turn")
+    }
+    debug_assert(text_column(latest, "id") == "t-resumed" && text_column(latest, "d") == "" && sql_db::row_val(latest, "ended_at") is Null, "latest turn is new open resumed turn for " + detail)
+    let prev = match db.first("SELECT COALESCE(outcome,'') AS o, COALESCE(detail,'') AS d FROM turns WHERE id='t-last'", []) {
+      Ok(Some(r)) => r
+      _ => panic("missing t-last")
+    }
+    debug_assert(text_column(prev, "o") == "failed" && text_column(prev, "d") == detail, "prior failed turn outcome/detail preserved for " + detail)
     debug_assert(resumed.length() == 1 && resumed[0].0 == 1L && resumed[0].1 == expected_words, "resumed with matching prompt for " + detail)
     db.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -172,6 +187,48 @@ test "cfgreg: idle rate_limit switch with pending message triggers on_deliver in
   debug_assert(!owner.waiting.contains(key), "waiting cancelled")
   debug_assert(delivered.length() == 1 && delivered[0] == key, "pending message delivered via on_deliver")
   debug_assert(resumed.length() == 0, "on_resume skipped when pending input exists")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cfgreg: waiting switch with pending delivery preserves prior failed turn outcome and detail" {
+  let dir = fo_temp("cfgreg-pend-wait")
+  let key = "chat:cfg-pend-wait"
+  let (db, owner) = cfgreg_setup(dir, key, "failed", "overloaded: 529", "'waiting'")
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 999999L, seconds: 60L })
+  owner.failover.refill_failures.set(key, 3)
+  debug_assert(
+    db.exec(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','100.1','person','u@example.com','hello',3000);" +
+      "INSERT INTO deliveries(session,thread,n,delivered_at) VALUES('" + key + "',1,1,NULL);",
+    ).is_ok(),
+    "seed undelivered message",
+  )
+  let delivered : Array[String] = []
+  let resumed : Array[String] = []
+  let res = configure_settings_at(
+    None,
+    db,
+    owner,
+    key,
+    base_codec::json_obj([("model", base_codec::json_str("claude-sonnet-5-5"))]),
+    5000L,
+    now_switch=true,
+    on_deliver=Some(fn(k : String) -> Unit { delivered.push(k) }),
+    on_resume=Some(fn(_srow : Map[String, base_codec::Json], _tid : Int64, words : String) -> Bool { resumed.push(words); true }),
+  )
+  debug_assert(res.is_ok(), "configure_settings_at ok")
+  debug_assert(!owner.waiting.contains(key), "in-memory waiting timer cancelled")
+  debug_assert(!owner.failover.refill_failures.contains(key), "refill_failures cleared")
+  debug_assert(delivered.length() == 1 && delivered[0] == key, "pending message delivered via on_deliver")
+  debug_assert(resumed.length() == 0, "on_resume skipped when pending input exists")
+  let prev = match db.first("SELECT COALESCE(outcome,'') AS o, COALESCE(detail,'') AS d, COALESCE(declared,'') AS decl FROM turns WHERE id='t-last'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing t-last")
+  }
+  debug_assert(text_column(prev, "o") == "failed", "prior turn outcome stays failed, got " + text_column(prev, "o"))
+  debug_assert(text_column(prev, "d") == "overloaded: 529", "prior turn detail preserved, got " + text_column(prev, "d"))
+  debug_assert(text_column(prev, "decl") == "waiting", "prior turn declared not mutated before on_deliver, got " + text_column(prev, "decl"))
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -326,12 +383,27 @@ test "cfgreg: peer_configure_at and chat_configure share after_session_configure
     eff,
     5000L,
     now_switch=false,
-    on_resume=Some(fn(_srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool { resumed_mcp.push((tid, words)); true }),
+    on_resume=Some(fn(_srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool {
+      resumed_mcp.push((tid, words))
+      debug_assert(
+        db2.run("INSERT INTO turns(id,session_key,thread,profile,kind,started_at) VALUES('t-resumed',?1,?2,'cc1','message',5000)", [base_codec::json_str(key2), base_codec::json_int(tid.to_int())]).is_ok(),
+        "insert resumed open turn",
+      )
+      true
+    }),
   )
   debug_assert(cfgreg_notices(db2).length() == 1, "chat_configure posts runChanged notice")
   debug_assert(!owner2.waiting.contains(key2), "chat_configure clears waiting timer")
-  let decl2 = match db2.first("SELECT COALESCE(declared,'') AS d FROM turns WHERE id='t-last'", []) { Ok(Some(r)) => text_column(r, "d"); _ => "err" }
-  debug_assert(decl2 == "", "chat_configure clears DB waiting")
+  let latest2 = match db2.first("SELECT id, COALESCE(declared,'') AS d, ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key2)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing latest2 turn")
+  }
+  debug_assert(text_column(latest2, "id") == "t-resumed" && text_column(latest2, "d") == "" && sql_db::row_val(latest2, "ended_at") is Null, "chat_configure opens new resumed turn")
+  let prev2 = match db2.first("SELECT COALESCE(outcome,'') AS o, COALESCE(detail,'') AS d FROM turns WHERE id='t-last'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing t-last")
+  }
+  debug_assert(text_column(prev2, "o") == "failed" && text_column(prev2, "d") == "overloaded: 529", "chat_configure preserves prior failed turn")
   debug_assert(resumed_mcp.length() == 1 && resumed_mcp[0].0 == 1L && resumed_mcp[0].1 == station_drivers::GO_ON_AFTER_OVERLOADED, "chat_configure resumes with GO_ON_AFTER_OVERLOADED")
   db2.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
