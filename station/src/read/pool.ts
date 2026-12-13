@@ -229,7 +229,7 @@ function priority(ask: Ask): Asked["priority"] {
   if (INTERACTIVE.has(ask.op) || ask.op === CHECKPOINT) return "interactive";
   if (ask.op === "changed" && (ask.args as { op?: unknown } | null)?.op === "sharedChats") return "interactive";
   if (ask.op === "openJobs" && ask.args?.chats === false) return "interactive";
-  if (ask.op === "sessions" || ask.op === "threads") return "bounded";
+  if (ask.op === "sessions") return "bounded";
   if (ask.op === "entries" || ask.op === "letters") return pagePriority(ask.op, ask.args?.params);
   return "bulk";
 }
@@ -322,6 +322,8 @@ export class Readers {
   /// The reader each session's history was last read in (`timeline`).
   private homes = new Map<string, Slot>();
   private next = 0;
+  /// Waiters for `waitWarm` on `moved.slots[0]` becoming ready (or exiting/closing).
+  private warmWaiters: (() => void)[] = [];
   private closed = false;
   private minutes: MinuteReader | null = null;
   /// What else lets go of what answers nothing when the station is short of memory (`onTrim`, `trimIdle`).
@@ -401,8 +403,10 @@ export class Readers {
   processes: () => Map<string, string> = () => new Map();
   clientKeys: () => Map<string, string> = () => new Map();
 
-  /// For what devices ask, at most two by default (STILLFAIL_READERS says otherwise); for what is told, `tellers`.
-  constructor(data: string, size = Number(process.env.STILLFAIL_READERS) || 2, reference?: (data: string) => ReaderLike, tellers = 1, backfill: BackfillOptions = {}) {
+  /// For what devices ask, at most three by default (STILLFAIL_READERS says otherwise): bulk, bounded, and a third
+  /// slot strictly reserved for interactive reads (lazy-started and idle-reclaimed; only slots[0] is kept).
+  /// For what is told, `tellers`.
+  constructor(data: string, size = Number(process.env.STILLFAIL_READERS) || 3, reference?: (data: string) => ReaderLike, tellers = 1, backfill: BackfillOptions = {}) {
     this.data = data;
     this.reference = reference;
     this.backfill = backfill;
@@ -490,6 +494,7 @@ export class Readers {
           if (Object.keys(answer).length === 1 && !Array.isArray(ready) && wholeDuration(loadedMs) &&
               wholeDuration(openedMs) && ready?.slowUs === DATA_SLOW_US) slot.slowUs = DATA_SLOW_US;
           if (slot.held?.givenMono !== undefined) slot.held.giveToReadyMs = wall.mono() - slot.held.givenMono;
+          if (line === this.moved) this.settleWarmWaiters();
         }
         if (ms >= 1_000) log.warn("readers", "a reader started slowly", { ...(engine !== null ? { engine } : {}), mode: "data", ms, line: line === this.asked ? "asked" : line === this.pages ? "pages" : line === this.tail ? "tail" : line === this.places ? "places" : line === this.log ? "log" : line === this.moved ? "moved" : "told", ...(wholeDuration(loadedMs) ? { loadedMs } : {}), ...(wholeDuration(openedMs) ? { openedMs } : {}) });
         return;
@@ -564,6 +569,7 @@ export class Readers {
         slot.held.reject(new HttpError(500, `the reader stopped (exit ${code})`));
         slot.held = null;
       }
+      if (line === this.moved) this.settleWarmWaiters();
       this.pump(line);
     });
     line.slots.push(slot);
@@ -613,6 +619,35 @@ export class Readers {
         }
       }
     }
+  }
+
+  /// Wait until the first kept `moved` reader completes its startup `ready` handshake (or exits, closes, or times out).
+  /// Fail-open: never rejects and always clears its deadline timer.
+  waitWarm(timeoutMs = 2_000): Promise<void> {
+    if (this.closed || this.mbReader === null) return Promise.resolve();
+    if (this.moved.slots.length === 0) this.warm();
+    const slot = this.moved.slots[0];
+    if (slot === undefined || slot.ready === true) return Promise.resolve();
+    if (timeoutMs <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      let cancel: (() => void) | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        const idx = this.warmWaiters.indexOf(finish);
+        if (idx >= 0) this.warmWaiters.splice(idx, 1);
+        cancel?.();
+        cancel = undefined;
+        resolve();
+      };
+      this.warmWaiters.push(finish);
+      cancel = wall.after(timeoutMs, finish); // timer: warm-start deadline before handover
+    });
+  }
+
+  private settleWarmWaiters() {
+    for (const finish of this.warmWaiters.splice(0)) finish();
   }
 
   /// `trim` called by `trimIdle` too: what it let go of that answers nothing, a count.
@@ -1279,18 +1314,26 @@ export class Readers {
     if (this.closed) return;
     while (line.waiting.length > 0) {
       const bulkHeld = line.slots.filter((s) => s.held?.priority === "bulk" && !s.held.background).length;
-      const limited = line.room && line.size > 1 && bulkHeld >= line.size - 1;
+      const nonInteractiveHeld = line.slots.filter((s) => s.held !== null && s.held.priority !== "interactive").length;
+      const bulkCap = !line.room || line.size <= 1 ? line.size : line.size >= 3 ? line.size - 2 : line.size - 1;
+      const boundedCap = !line.room || line.size <= 2 ? line.size : line.size - 1;
+      const allowBulk = bulkHeld < bulkCap && nonInteractiveHeld < boundedCap;
+      const allowBounded = nonInteractiveHeld < boundedCap;
       // A background read only when no other waits, none of its kind is being read, and a reader is left beside it.
-      const foreground = line.waiting.findIndex((a) => !a.background);
+      const anyForeground = line.waiting.some((a) => !a.background);
       const free = line.slots.filter((s) => s.held === null).length + (line.size - line.slots.length);
       const resting = line.rested !== undefined && wall.now() < line.rested;
-      const behind = resting || line.slots.some((s) => s.held?.background === true) || (free < 2 && line.size > 1) ? -1 : line.waiting.findIndex((a) => a.background);
+      const behind = anyForeground || resting || line.slots.some((s) => s.held?.background === true) || (free < 2 && line.size > 1) ? -1 : line.waiting.findIndex((a) => a.background);
       // (a background read of a kind someone waits on, a batch's chat, is a background read: one at a time, after a rest)
       const first = line.waiting.findIndex((a) => !a.background && a.priority === "interactive");
-      // Bounded pages may borrow the reserved reader. Everywhere else they wait their turn with other foreground reads.
-      const at = first >= 0 ? first
-        : limited ? line.waiting.findIndex((a) => !a.background && a.priority === "bounded")
-        : foreground >= 0 ? foreground : behind;
+      // When size >= 3, bulk is capped at size - 2 and bulk+bounded at size - 1, keeping one slot strictly for
+      // interactive reads. When size === 2, bulk is capped at 1 while bounded may still borrow the second slot.
+      const foreground = line.waiting.findIndex((a) => !a.background && (
+        a.priority === "interactive"
+        || (a.priority === "bounded" && allowBounded)
+        || (a.priority === "bulk" && allowBulk)
+      ));
+      const at = first >= 0 ? first : foreground >= 0 ? foreground : behind;
       if (at < 0) {
         // A background read waiting while the line rests: looked at again once it has, however early a timer fires
         // (one armed for as long as the read took woke a moment before it was over, the read left waiting for good).
@@ -1441,6 +1484,7 @@ export class Readers {
 
   close() {
     this.closed = true;
+    this.settleWarmWaiters();
     this.inFlightOpenJobs.clear();
     this.inFlightThreads.clear();
     this.inFlightTimeline.clear();

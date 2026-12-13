@@ -198,3 +198,64 @@ test("the reader cuts each thread's latest message as the worker does, the rest 
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("unread skip keeps true unread count when thread_state row is dropped and skips already-read threads", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-unread-skip-"));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [] }));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  let ts = 0;
+  const open = (key: string) => {
+    store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 100, ws: "w", createdBy: "p@x" } as Parameters<Store["insertSession"]>[0]);
+    const t = store.openThread("ember", "CHAT", key, key, "p@x").id;
+    db.prepare("UPDATE threads SET home = ? WHERE id = ?").run(key, t);
+    store.joinThread(t, key, "ember");
+    return t;
+  };
+  const say = (t: number, kind: "person" | "agent", author: string, text: string) =>
+    store.insertMessage({ ...newMessage(t, String(++ts), kind, author, text), at: 1000 + ts } as ReturnType<typeof newMessage>);
+
+  // Thread 1: has unread entries from agent, then its thread_state row is dropped (as thread_state_drop does on DELETE).
+  const dropped = open("dropped");
+  say(dropped, "person", "p@x", "hi");
+  say(dropped, "agent", "dropped", "reply 1");
+  say(dropped, "agent", "dropped", "reply 2");
+  db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 1, 1)").run(dropped);
+  db.prepare("DELETE FROM thread_state WHERE thread = ?").run(dropped);
+
+  // Thread 2: already fully read (max_n <= read_n).
+  const caughtUp = open("caughtup");
+  say(caughtUp, "person", "p@x", "q");
+  say(caughtUp, "agent", "caughtup", "a");
+  db.prepare("INSERT INTO reads (viewer, thread, n, at) VALUES ('p@x', ?, 2, 1)").run(caughtUp);
+
+  // Thread 3: empty thread (no entries at all).
+  const empty = open("empty");
+
+  const worker = readersOf(data, null);
+  const program = readersOf(data, binary);
+  const viewer = { email: "p@x", workspace: "w", home: true };
+  try {
+    const progList = JSON.parse(await program.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
+    const workList = JSON.parse(await worker.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
+    assert.equal(progList.find((r) => r.id === dropped)?.unread, 2, "dropped thread_state row must still report true unread count");
+    assert.equal(progList.find((r) => r.id === caughtUp)?.unread, 0);
+    assert.equal(progList.find((r) => r.id === empty)?.unread, 0);
+    assert.equal(workList.find((r) => r.id === dropped)?.unread, 2);
+
+    // Mark the dropped thread as read too, then verify unread_batch_sql is skipped completely (0 runs).
+    db.prepare("UPDATE reads SET n = 3 WHERE viewer = 'p@x' AND thread = ?").run(dropped);
+    await program.meterAll({ take: true });
+    const allRead = JSON.parse(await program.read("threads", { viewer, session: null, lang: "en" }, "en")) as Record<string, any>[];
+    assert.equal(allRead.find((r) => r.id === dropped)?.unread, 0);
+    assert.equal(allRead.find((r) => r.id === caughtUp)?.unread, 0);
+    assert.equal(allRead.find((r) => r.id === empty)?.unread, 0);
+    const meters = await program.meterAll({ take: true });
+    const meterText = JSON.stringify(meters);
+    assert.ok(!meterText.includes("SELECT COUNT(*) FROM entries e"), "unread_batch_sql must be skipped when all threads have max_n <= read_n");
+  } finally {
+    worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
