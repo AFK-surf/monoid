@@ -1,5 +1,19 @@
-// `lookup_catalog`'s cache and `catalog_entries`' ranges: a key of every catalog file (its first, its last, a split
-// itself) says the same words asked once or again, in every language, and a key the catalog lacks is never kept.
+// The catalog's cache (`G_CATALOG_CACHE`) and `catalog_entries`' ranges: a key of every catalog file (its first, its last, a split
+// itself) says the same words asked once or again, in every language, and a key the catalog lacks is never kept; many
+// threads asking at once all read the catalog's words, and none of them is kept twice.
+
+fn cached(key : String) -> Option[String] {
+  G_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Option[String] {
+    match m.get(key) {
+      Some(e) => Some(entries_text(e))
+      None => None
+    }
+  })
+}
+
+fn cache_size() -> Int {
+  G_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Int { m.length() })
+}
 
 fn same_text(got : String, want : String) -> Unit {
   if got != want {
@@ -52,10 +66,10 @@ test "a key asked again says what it said first, from the cache, in every langua
     let key = k.0
     let first = tr("en", key)
     same_text(first, k.1)
-    match g_catalog_cache.get(key) {
+    match cached(key) {
       Some(e) =>
       match catalog_entries(key) {
-        Some(fresh) => same_text(entries_text(e), entries_text(fresh))
+        Some(fresh) => same_text(e, entries_text(fresh))
         None => panic("catalog_entries lacks " + key)
       }
       None => panic(key + " was not kept after it was asked")
@@ -73,7 +87,7 @@ test "a key asked again says what it said first, from the cache, in every langua
 
 test "a key the catalog lacks is never kept, however often it is asked" {
   let missing = "core-views.no.such.cached.key"
-  let before = g_catalog_cache.length()
+  let before = cache_size()
   for _ in 0..<5 {
     same_text(tr("en", missing), missing)
     same_text(tr("ja", missing), missing)
@@ -81,20 +95,20 @@ test "a key the catalog lacks is never kept, however often it is asked" {
       panic("has_key found " + missing)
     }
   }
-  if g_catalog_cache.get(missing).is_some() {
+  if cached(missing).is_some() {
     panic(missing + " was kept")
   }
-  if g_catalog_cache.length() != before {
+  if cache_size() != before {
     panic("asking a missing key grew the cache")
   }
   // (a known key asked many times is kept once)
   let key = "core-views.software.latest"
   let _ = tr("en", key)
-  let held = g_catalog_cache.length()
+  let held = cache_size()
   for _ in 0..<5 {
     let _ = tr("ko", key)
   }
-  if g_catalog_cache.length() != held {
+  if cache_size() != held {
     panic("asking a kept key again grew the cache")
   }
 }
@@ -107,4 +121,79 @@ test "an overlay's words still come before the cached catalog's, and clearing it
   same_text(tr("zh", key), "已是最新")
   clear_words()
   same_text(tr("en", key), "Up to date")
+}
+
+/// What one thread reads of the cache, `rounds` times over: each spread key's en words (and its number's), whether it
+/// is there, a key with words that change with a number, a key the catalog lacks, and a station code's names. The
+/// first thing it finds wrong, or "".
+fn ask_catalog(rounds : Int) -> String {
+  let keys = spread_keys()
+  for _ in 0..<rounds {
+    for k in keys {
+      match lookup_catalog_template(Lang::En, k.0, false) {
+        Some(s) => if s != k.1 { return k.0 + " said " + s }
+        None => return k.0 + " lacking"
+      }
+      if lookup_catalog_template(Lang::Zh, k.0, true) != Some(k.2) {
+        return k.0 + " zh"
+      }
+      if !catalog_has(k.0) || lookup_catalog_en_texts(k.0).length() != 1 {
+        return k.0 + " not held"
+      }
+    }
+    if lookup_catalog_template(Lang::En, "core-views.agent.running", true) != Some("1 job running") ||
+    lookup_catalog_template(Lang::En, "core-views.agent.running", false) != Some("{n} jobs running") ||
+    lookup_catalog_en_texts("core-views.agent.running").length() != 2 {
+      return "plural words"
+    }
+    if catalog_has("core-views.no.such.threaded.key") ||
+    lookup_catalog_template(Lang::Ko, "core-views.no.such.threaded.key", false) is Some(_) ||
+    lookup_catalog_en_texts("core-views.no.such.threaded.key").length() != 0 {
+      return "a missing key found"
+    }
+    if code_names("station.move.why.turnLate").length() != 2 {
+      return "code names"
+    }
+  }
+  ""
+}
+
+test "threads asking the catalog at once all read its words, and each key is kept once" (w : World) {
+  let threads = 8
+  let said : Channel[String] = Channel::new(threads)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<threads {
+      spawn(s, fn() -> Unit {
+        let _ = said.send(ask_catalog(200))
+      })
+    }
+  })
+  said.close()
+  let mut heard = 0
+  while true {
+    match said.recv() {
+      Some(wrong) => {
+        if wrong != "" {
+          panic(wrong)
+        }
+        heard = heard + 1
+      }
+      None => break
+    }
+  }
+  if heard != threads {
+    panic("heard " + heard.to_string() + " threads")
+  }
+  let held = cache_size()
+  if ask_catalog(1) != "" || cache_size() != held {
+    panic("the cache grew after every thread asked")
+  }
+  for k in spread_keys() {
+    if cached(k.0).is_none() {
+      panic(k.0 + " was not kept")
+    }
+  }
+  if cached("core-views.no.such.threaded.key").is_some() {
+    panic("a missing key was kept")
+  }
 }
