@@ -332,15 +332,10 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       if !has_watched {
         let _ = acct.db.exec("ALTER TABLE chat ADD COLUMN watched INTEGER NOT NULL DEFAULT 0")
       }
-      if recent.length() > 0 && !recent.contains("WHERE archived = 0") {
-        let _ = acct.db.exec("DROP INDEX chat_recent")
-      }
-      if marks_sql.length() > 0 && !marks_sql.contains("coalesce(led, 0) = 0") {
-        let _ = acct.db.exec("DROP INDEX chat_marks")
-      }
-      // (made now where `chat` is empty, else after the first views: `store::ensure_chat_indexes_later`, as schema.ts
-      // `ensureChatColumns` leaves them to `later`)
-      // (those of them made already were read with `objects`; one dropped just now is not)
+      // (made now where `chat` is empty, else after the first views with any outdated index kept on disk until
+      // atomic swap: `store::ensure_chat_indexes_later`, as schema.ts `ensureChatColumns` leaves them to `later`)
+      // (those of them already up-to-date were read with `objects`; outdated ones are omitted from `known` so
+      // `ensure_chat_indexes_later` replaces them immediately on empty tables or defers them on populated tables)
       let known : Map[String, Bool] = Map::new()
       if recent.contains("WHERE archived = 0") { known.set("chat_recent", true) }
       if objects.get("chat_client").is_some() { known.set("chat_client", true) }
@@ -348,8 +343,8 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       let _ = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
         name == "chat_recent" || name == "chat_client" || name == "chat_marks"
       }, known=Some(known))
-      if objects.get("chat_marked").is_some() {
-        let _ = acct.db.exec("DROP INDEX chat_marked")
+      if !acct.db.indexes_later.contains("chat_marks") && objects.get("chat_marked").is_some() {
+        let _ = acct.db.exec("DROP INDEX IF EXISTS chat_marked")
       }
     }
     sql::SqlResult::Err(_) => ()

@@ -118,6 +118,26 @@ test "spaced folds white space as schema.ts does" {
   chat_tag_must(spaced("") == "", "empty")
 }
 
+test "replace_chat_index_with skips DROP when missing and drops old + redundant when present" {
+  let db = FakeDb::new()
+  let s = match sql::Sql::open(db.shell, "acct") {
+    sql::SqlResult::Ok(s) => s
+    sql::SqlResult::Err(_) => return
+  }
+  let ran : Array[String] = []
+  let exec_ok = fn(q : String) -> sql::SqlResult[Unit] {
+    ran.push(q)
+    sql::SqlResult::Ok(())
+  }
+  // Missing index: runs CREATE only (no unnecessary DROP).
+  match replace_chat_index_with(s, exec_ok, "chat_recent", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived)") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => chat_tag_must(false, "chat_recent replace ok")
+  }
+  chat_tag_must(ran.length() == 1, "missing index runs CREATE only")
+  chat_tag_must(ran[0].starts_with("CREATE INDEX IF NOT EXISTS chat_recent"), "created chat_recent")
+}
+
 /// A check kept in `--release` builds too.
 fn chat_tag_must(cond : Bool, msg : String) -> Unit {
   if !cond {

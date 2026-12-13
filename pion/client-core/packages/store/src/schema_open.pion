@@ -184,7 +184,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   // (`chat_session_order` as an earlier open made it, beside `chat_session` of the same keys: each write of `chat`
   // kept both; a chat found by its session reads `chat_session` as schema.ts's reads do. Dropped where it stands alone:
   // a database without it writes nothing)
-  if names.contains("chat_session_order") {
+  if names.contains("chat_session_order") && !db.indexes_later.contains("chat_session") {
     match db.exec(sql_drop_chat_session_order()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => names.remove("chat_session_order")
