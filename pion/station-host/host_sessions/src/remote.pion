@@ -470,7 +470,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     Ok(v) => v
   }
   if req.method() == "sched.policy" { self.sched_policy_heard(req,request); return }
-  if self.peer_session(w,owner,waits,req,request) { return }
+  if self.peer_session(w,s,engine,owner,waits,req,request) { return }
   if req.method() == "rig.add" && !is_rig_ws {
     match self.plane {
       None => { req.answer(Err("mesh unavailable")); return }

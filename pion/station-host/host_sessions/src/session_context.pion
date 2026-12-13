@@ -138,11 +138,11 @@ fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
     None => return false
   }
   match owner.active.get(key) {
-    Some(run) if (turn == "" || run.turn == turn) && run.steerable => {
+    Some(run) if (turn == "" || run.turn == turn) && run.can_steer_now() && !owner.stopping.contains(key) && !moving_here(owner, key) => {
       // (a station notice as every one is said: actor_run_events.pion `longChat`, `nextTs`)
       owner.notices.serial += 1L
       let steer_text = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text: long_note })
-      if run.try_steer(user_line(steer_text), now_ms) {
+      if run.steer_direct(user_line(steer_text), now_ms, try_only=true) {
         return true
       }
     }

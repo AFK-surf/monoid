@@ -227,16 +227,53 @@ fn peer_notice(r : Remoting, cloud : base_codec::Json, ws : String, peer : Strin
   Ok(base_codec::json_obj([("told",base_codec::json_bool(true))]))
 }
 
-fn peer_configure(w : World, r : Remoting, owner : TurnOwner, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+fn peer_configure(w : World, s : Scope, engine : SessionEngine, r : Remoting, owner : TurnOwner, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   let now = clock_now_ms(w)
   let picker = profile_picker_at(Some(w),r.db,owner,field(cloud,"workspace"),now)(ws)
   let on_lead = fn(key : String, mode : String, previous : Option[LeadWas]) -> Unit {
     r.lead_changed(ws,key,mode,previous,now,key,skip=peer)
   }
-  peer_configure_at(r.db,owner,cloud,ws,peer,ask,now,picker,on_lead)
+  peer_configure_at(
+    r.db,
+    owner,
+    cloud,
+    ws,
+    peer,
+    ask,
+    now,
+    picker,
+    on_lead,
+    w_opt=Some(w),
+    on_compact=Some(fn(k : String) -> Unit { let _ = try_compact_to_cap(w, s, engine, r.db, owner, k) }),
+    on_deliver=Some(fn(k : String) -> Unit { match deliver_pending(w, s, engine, r.db, owner, only_keys=Some([k])) { Err(err) => io_eprintln(w, err); _ => () } }),
+    on_resume=Some(fn(srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool {
+      let target = text_column(srow, "key")
+      match resume_turn(w, s, engine, r.db, owner, srow, target, tid, words) {
+        Err((_, err)) => {
+          io_eprintln(w, "going on with " + target + " after peer configure failed: " + err)
+          false
+        }
+        Ok(_) => true
+      }
+    }),
+  )
 }
 
-fn peer_configure_at(db_conn : sql_db::Db, owner : TurnOwner, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, now : Int64, picker : Picker, on_lead : (String,String,Option[LeadWas]) -> Unit) -> Result[base_codec::Json,sql_db::SqlError] {
+fn peer_configure_at(
+  db_conn : sql_db::Db,
+  owner : TurnOwner,
+  cloud : base_codec::Json,
+  ws : String,
+  peer : String,
+  ask : base_codec::Json,
+  now : Int64,
+  picker : Picker,
+  on_lead : (String,String,Option[LeadWas]) -> Unit,
+  w_opt~ : Option[World] = None,
+  on_compact~ : Option[(String) -> Unit] = None,
+  on_deliver~ : Option[(String) -> Unit] = None,
+  on_resume~ : Option[(Map[String, base_codec::Json], Int64, String) -> Bool] = None,
+) -> Result[base_codec::Json,sql_db::SqlError] {
   match prop(ask,"leadMirror") {
     Obj(_) => {
       if peer == "" { return Err(reject("caller station is required")) }
@@ -272,12 +309,17 @@ fn peer_configure_at(db_conn : sql_db::Db, owner : TurnOwner, cloud : base_codec
   let change = prop(ask,"change")
   let lead = prop(ask,"lead")
   let previous = lead_was(db_conn,key)
-  let result = db_conn.tx(fn(db : sql_db::Db) -> Result[(base_codec::Json,Bool),sql_db::SqlError] {
+  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let (out_json, lead_changed, eff) = db_conn.tx(fn(db : sql_db::Db) -> Result[(base_codec::Json,Bool,ConfigureEffect),sql_db::SqlError] {
     let before = describe(db,key_j)?
-    if change is Null && lead is Null { return Ok((before,false)) }
+    let before_run = run_shown_from_db(db,key,cfg)?
+    if change is Null && lead is Null {
+      return Ok((before,false,ConfigureEffect::{ before: before_run, after: before_run, updated: false, afresh_only: false }))
+    }
     if !(change is Null) && !(change is Obj(_)) { return Err(reject("change must be an object")) }
     if !(lead is Null) && !(lead is Obj(_)) { return Err(reject("lead must be an object")) }
-    match parse_peer_change(change)? {
+    let parsed_change = parse_peer_change(change)?
+    match parsed_change {
       Some(c) => apply_session_change(db,key,c,now,picker)?
       None => ()
     }
@@ -297,14 +339,24 @@ fn peer_configure_at(db_conn : sql_db::Db, owner : TurnOwner, cloud : base_codec
       changed = true
     } else if !(lead is Null) { return Err(reject("for must be me or person")) }
     let after = describe(db,key_j)?
-    Ok((base_codec::json_obj([("updated",base_codec::json_bool(change is Obj(_) || changed)),("before",before),("after",after)]),changed))
+    let after_run = run_shown_from_db(db,key,cfg)?
+    let non_afresh = has_non_afresh_change(parsed_change)
+    Ok((
+      base_codec::json_obj([("updated",base_codec::json_bool(change is Obj(_) || changed)),("before",before),("after",after)]),
+      changed,
+      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: parsed_change.is_some() && !non_afresh },
+    ))
   })?
-  if result.1 { on_lead(key,field(lead,"mode"),previous) }
-  if change is Obj(_) || result.1 { told_session(owner,key) }
+  if lead_changed { on_lead(key,field(lead,"mode"),previous) }
+  if eff.updated {
+    after_session_configured_with(w_opt,db_conn,owner,key,eff,now,now_switch=false,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
+  } else if change is Obj(_) || lead_changed {
+    told_session(owner,key)
+  }
   let sess_title = match db_conn.first("SELECT title FROM sessions WHERE key=?1",[key_j])? { Some(sr) => text_column(sr,"title"); None => "" }
   let effective_title = optional(text_column(thread,"title")).unwrap_or(sess_title)
   Ok(base_codec::json_obj([
-    ("text",base_codec::json_str(base_codec::json_stringify(result.0))),("target",key_j),
-    ("title",nullable_text(effective_title)),("link",nullable_text(peer_chat_link(cloud,ws,key))),("leadChanged",base_codec::json_bool(result.1)),
+    ("text",base_codec::json_str(base_codec::json_stringify(out_json))),("target",key_j),
+    ("title",nullable_text(effective_title)),("link",nullable_text(peer_chat_link(cloud,ws,key))),("leadChanged",base_codec::json_bool(lead_changed)),
   ]))
 }
