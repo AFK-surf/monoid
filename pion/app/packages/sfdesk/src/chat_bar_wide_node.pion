@@ -206,12 +206,18 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
       .presses(.Is(true))
       .moves_window(.By(fn() { ui::window_inset() }))
       |> ignore
-      // Keep the title’s centered line on the page color, including its leading at the current text scale.
+      // Keep the title’s centered line (and self-drawn window controls on Windows/Linux) on the page color.
       wide_bar_scrim_node(bar, fn(_) { high() + wide_bar_past }, fn(v) {
         let th = ui::tree_theme()
         let (_, line) = th.text_size(.Title)
         let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
-        sf::title_fade_length((sf::wide_bar_h - title_h) / 2.0, wide_bar_past)
+        let title_below = sf::dmax(0.0, (sf::wide_bar_h - title_h) / 2.0)
+        let below = if ui::window_keys_own_now() {
+          sf::dmin(title_below, sf::window_keys_bar_below())
+        } else {
+          title_below
+        }
+        sf::title_fade_length(below, wide_bar_past)
       }, ends.ground)
       // (the title's words, chat_bar_title_in into its row, where the column's words start: chat_row_side of the width
       // it is laid out at, moved across as the column is on its way (sfbase's column_laid); none before the bar's start

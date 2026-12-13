@@ -91,6 +91,7 @@ test "sf controls: title_fade_length and top_ground_fade_node default smoothstep
   check_sf_ctrl((title_fade_length(10.0, 16.0) - 31.2).abs() < 0.0001, "title_fade_length positive inputs")
   check_sf_ctrl((title_fade_length(-4.0, 16.0) - 19.2).abs() < 0.0001, "title_fade_length clamps negative below")
   check_sf_ctrl((title_fade_length(8.0, -3.0) - 9.6).abs() < 0.0001, "title_fade_length clamps negative past")
+  check_sf_ctrl((window_keys_bar_below() - 5.0).abs() < 0.0001, "window_keys_bar_below matches wide bar capsule clearance")
 
   let t_default = ui::Tester::tree(
     fn(root : view::View) {
