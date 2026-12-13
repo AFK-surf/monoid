@@ -1036,6 +1036,9 @@ fn chat_floats_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef
 /// in and out over float_ms.
 fn chat_float_stand(stand : view::View, jump : ChatJump, chat : String) -> Unit {
   stand.row(.Is(true), loc="src/sfpages/chat_jump_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/chat_jump_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/chat_jump_node.pion@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/chat_jump_node.pion@stillfail") |> ignore
+  // (laid out alone, as big as its column gives it whatever it holds: what moves or comes and goes on it (its capsule's
+  // buttons, its way over the count) laid out again from it, never the page round it, a frame of a scroll at a time)
+  stand.lays_out_alone() |> ignore
   // (none at rest: bound once a column has first set off on such a way, at that cause, never before)
   let bound = signals::ref_new(false)
   stand.reacts(fn() { sfbase::column_set_off_count() > 0 }, fn(going) {
