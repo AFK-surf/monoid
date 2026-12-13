@@ -178,29 +178,6 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let probe_disk = match disk_fn { Some(f) => f; None => fn() -> Option[station_ops::DiskSpace] { station_ops::disk_space(data) } }
   let dhelper = match w { Some(ww) => host_connects::DesktopHelper::new(ww,data,assets); None => None }
   let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,place_waits:None,place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),memory_watch_pressure:None,relieve_below:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_active:None,upkeep_next:None,stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () }}
-  // Register both the bounded non-blocking member queue and remote peer RPC sinks with `Plane`
-  // eagerly during startup (before `ready.send(true)` and before `host_main` starts `run_presence`
-  // or writes `run/mcp.json`), so early member asks and mixed-role peer RPCs (`task.prepare`, etc.)
-  // queue instead of racing with `Request::Serving` and returning 503 or "unsupported peer request".
-  if !rig_only {
-    match plane {
-      Some(p) => {
-        let ch : Channel[(String, String, String, Channel[Result[Unit, String]])] = Channel::new(16)
-        let gate = host_mesh::SpoolGate::for_rig_check(ch)
-        r.spool_check = Some(ch)
-        let described = base_codec::json_obj([
-          ("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),("sync",base_codec::json_int(1)),
-          ("sessions",base_codec::json_bool(true)),("messages",base_codec::json_bool(true)),("reads",base_codec::json_bool(true)),("chats",base_codec::json_bool(true)),
-          ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
-          ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
-        ])
-        let _ = p.serve(served_remote_methods(),described,r.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
-        let _ = p.members(r.members_in, MESH_WAKE)
-        r.sched_watch()
-      }
-      None => ()
-    }
-  }
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,now_fn)
@@ -234,6 +211,40 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
     }
     actors.on_transport_frame(frame)
   })
+  // Initialize the remote directory layout and `#remote` root before advertising peer RPCs,
+  // so early `task.prepare` calls arriving before `Request::Serving` never run with an empty root.
+  for name in ["incoming","outgoing","sessions","used","prepared","spool"] { let _ = station_sys::mkdir_p(r.root+"/"+name) }
+  // (a sync's pieces land in `<data>/run/landing/<pid>`, 0700, as the full Pion station's: what dead processes left goes)
+  let _ = station_sys::mkdir_p(r.data+"/run")
+  match station_sessions_host::ensure_landing_root_secure(r.data+"/run/landing","/") {
+    Ok(_) => { let _ = station_sessions_host::tidy_landing_dir_os(r.data+"/run/landing",host_shim::pid(),"/") }
+    // (nothing lands or is packed there then: `sync_packing` and the landing refuse it again each time)
+    Err(e) => match r.w { Some(ww) => io_eprintln(ww,"remote: landing directory refused: " + e); None => () }
+  }
+  let _ = remote.start(r.root,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
+  // Register both the bounded non-blocking member queue and remote peer RPC sinks with `Plane`
+  // eagerly during startup (before `ready.send(true)` and before `host_main` starts `run_presence`
+  // or writes `run/mcp.json`), so early member asks and mixed-role peer RPCs (`task.prepare`, etc.)
+  // queue instead of racing with `Request::Serving` and returning 503 or "unsupported peer request".
+  if !rig_only {
+    match plane {
+      Some(p) => {
+        let ch : Channel[(String, String, String, Channel[Result[Unit, String]])] = Channel::new(16)
+        let gate = host_mesh::SpoolGate::for_rig_check(ch)
+        r.spool_check = Some(ch)
+        let described = base_codec::json_obj([
+          ("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),("sync",base_codec::json_int(1)),
+          ("sessions",base_codec::json_bool(true)),("messages",base_codec::json_bool(true)),("reads",base_codec::json_bool(true)),("chats",base_codec::json_bool(true)),
+          ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
+          ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
+        ])
+        let _ = p.serve(served_remote_methods(),described,r.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
+        let _ = p.members(r.members_in, MESH_WAKE)
+        r.sched_watch()
+      }
+      None => ()
+    }
+  }
   r
 }
 
@@ -250,16 +261,7 @@ fn Remoting::store_told(self : Remoting, rows : Array[base_codec::Json], admin :
 // Starts the remote tasks once the station serves (jobs/remote.ts constructor and `started`).
 fn Remoting::start(self : Remoting, s : Scope) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
-  for name in ["incoming","outgoing","sessions","used","prepared","spool"] { let _ = station_sys::mkdir_p(self.root+"/"+name) }
-  // (a sync's pieces land in `<data>/run/landing/<pid>`, 0700, as the full Pion station's: what dead processes left goes)
-  let _ = station_sys::mkdir_p(self.data+"/run")
   cleanup_stale_connect_uploads(self.data)
-  match station_sessions_host::ensure_landing_root_secure(self.data+"/run/landing","/") {
-    Ok(_) => { let _ = station_sessions_host::tidy_landing_dir_os(self.data+"/run/landing",host_shim::pid(),"/") }
-    // (nothing lands or is packed there then: `sync_packing` and the landing refuse it again each time)
-    Err(e) => match self.w { Some(ww) => io_eprintln(ww,"remote: landing directory refused: " + e); None => () }
-  }
-  let _ = hosts.remote.start(self.root,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   let _ = hosts.actors.call_raw("#remote","attached",[],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   self.revoke_from_rosters()
   let _ = hosts.jobs.memory_seen(self.host_pressure(),fn(_ : Result[base_codec::Json,String]) -> Unit { () })
