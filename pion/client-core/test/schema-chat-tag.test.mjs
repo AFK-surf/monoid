@@ -23,7 +23,7 @@ import { countRows, listCounts, projectCounts } from "../../../client/core-ts/sr
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
 import { CHAT_FIND_FILL, ensureChatFind } from "../../../client/core-ts/src/db/chat-find.ts";
-import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, ensureSyncTag, migrate, slackIdentityFillStep } from "../../../client/core-ts/src/db/schema.ts";
+import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSessionDetail, ensureSlackSaid, ensureSlackWho, ensureSyncTag, migrate, slackIdentityFillStep } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 // `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
@@ -2230,4 +2230,65 @@ test("chat_counts tracks mixed writers on both schemas and deducts overlapping o
     check("stream");
     db.close();
   }
+});
+
+test("session_detail table and triggers are byte-identical between TS and Pion and eliminate 120KB summary WAL amplification", async () => {
+  const sdNames = ["session_detail", "session_detail_sync_ins", "session_detail_sync_upd", "session_detail_sync_del"];
+  const sdOf = (sql) =>
+    Object.fromEntries(
+      sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${sdNames.map(() => "?").join(", ")})`, sdNames).map(([n, s]) => [n, spaced(String(s))]),
+    );
+
+  // 1. Byte-identical DDL between core-ts ensureSessionDetail and Pion open_account_db.
+  const ts = nodeSql(path.join(dir, "sd-ts.db"));
+  migrate(ts);
+  ensureSessionDetail(ts);
+  const tsMade = sdOf(ts);
+  assert.deepEqual(Object.keys(tsMade).sort(), [...sdNames].sort());
+
+  const pn = nodeSql(path.join(dir, "sd-pn.db"));
+  await pion.open(pn);
+  assert.deepEqual(sdOf(pn), tsMade, "Pion session_detail DDL matches core-ts byte-for-byte");
+
+  // Opening TS DB in Pion writes nothing for session_detail; opening Pion DB in TS keeps exact DDL.
+  const ranOnTs = await pion.open(ts);
+  const sdWrites = writes(ranOnTs).filter((q) => /session_detail/.test(q));
+  assert.deepEqual(sdWrites, [], `Pion open on TS DB must not rewrite session_detail: ${JSON.stringify(sdWrites)}`);
+  ensureSessionDetail(pn);
+  assert.deepEqual(sdOf(pn), tsMade);
+  ts.close();
+  pn.close();
+
+  // 2. Quantified WAL write amplification: 120 KB detail under 20 summary updates (inline vs split).
+  const payload120k = JSON.stringify({ session: { key: "s1" }, pad: "x".repeat(120 * 1024), threadIds: [] });
+  const measureWal = async (mode) => {
+    const dbPath = path.join(dir, `sd-wal-${mode}.db`);
+    const db = nodeSql(dbPath);
+    if (mode === "split") {
+      await pion.open(db);
+    } else {
+      migrate(db);
+    }
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+    if (mode === "split") {
+      db.run("INSERT INTO session (station, key, listed, ord, summary, detail) VALUES ('w/a', 's1', 1, 0, '{\"key\":\"s1\",\"turns\":0}', NULL)");
+      db.run("INSERT INTO session_detail (station, key, detail) VALUES ('w/a', 's1', ?)", [payload120k]);
+    } else {
+      db.run("INSERT INTO session (station, key, listed, ord, summary, detail) VALUES ('w/a', 's1', 1, 0, '{\"key\":\"s1\",\"turns\":0}', ?)", [payload120k]);
+    }
+    db.all("PRAGMA wal_checkpoint(TRUNCATE)");
+    for (let i = 1; i <= 20; i++) {
+      db.run("UPDATE session SET summary = ?, turns = ? WHERE station = 'w/a' AND key = 's1'", [
+        JSON.stringify({ key: "s1", turns: i, workMs: i * 100, note: "t".repeat(i) }),
+        i,
+      ]);
+    }
+    const walBytes = fs.existsSync(`${dbPath}-wal`) ? fs.statSync(`${dbPath}-wal`).size : 0;
+    db.close();
+    return walBytes;
+  };
+  const inlineWal = await measureWal("inline");
+  const splitWal = await measureWal("split");
+  assert.ok(inlineWal > 1_000_000, `expected inline WAL > 1 MB, got ${inlineWal}`);
+  assert.ok(splitWal < inlineWal / 10, `expected split WAL (${splitWal}) < 10% of inline WAL (${inlineWal})`);
 });

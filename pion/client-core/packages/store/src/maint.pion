@@ -720,3 +720,60 @@ pub fn maint_slack_bot(db : sql::Sql, b : Option[sql::Budget], read : (Int, base
     sql::Within::Failed(e) => (maint_failed(e), None)
   }
 }
+
+/// Whether any legacy inline `session.detail` rows remain to be moved into `session_detail`.
+pub fn maint_session_detail_pending(db : sql::Sql) -> Bool {
+  if db.is_read_only() || !db.verified_tables.contains("session_detail") {
+    return false
+  }
+  match db.all("SELECT 1 FROM session WHERE detail IS NOT NULL LIMIT 1") {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+fn session_detail_migrate_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
+  let limit = if n < 1 { 1 } else { n }
+  let rows = match db.all(
+    "SELECT station, key, detail FROM session WHERE detail IS NOT NULL ORDER BY station, key LIMIT ?",
+    params=[base_codec::json_int(limit)],
+  ) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  if rows.length() == 0 {
+    return sql::SqlResult::Ok(false)
+  }
+  for r in rows {
+    let st = sql::col_text(r, 0)
+    let key = sql::col_text(r, 1)
+    let detail = sql::col_text(r, 2)
+    match db.run(
+      "INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)",
+      params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(detail)],
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match db.run(
+      "UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL",
+      params=[base_codec::json_str(st), base_codec::json_str(key)],
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(rows.length() >= limit)
+}
+
+/// One paginated, budgeted step moving legacy inline `session.detail` rows into `session_detail`
+/// without blocking cold open (v13 fast-open invariant).
+pub fn maint_session_detail_migrate(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  if db.is_read_only() || !db.verified_tables.contains("session_detail") {
+    return MaintStepped::More(false)
+  }
+  maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { session_detail_migrate_step_in(d, n) }),
+    fn(more : Bool) -> Bool { more },
+  )
+}

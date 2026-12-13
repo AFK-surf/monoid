@@ -308,6 +308,93 @@ pub fn ensure_thread_digest(db : sql::Sql) -> sql::SqlResult[Unit] {
   db.exec(sql_ensure_thread_digest())
 }
 
+/// DDL for `session_detail` split table (1:1 with `client/core-ts/src/db/schema.ts` `ensureSessionDetail`).
+pub fn sql_session_detail_table() -> String {
+  "CREATE TABLE IF NOT EXISTS session_detail (station TEXT NOT NULL, key TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY (station, key))"
+}
+
+/// Triggers invalidating `session_detail` when an older core writes `session.detail` or deletes the parent `session` row.
+pub fn session_detail_triggers() -> Array[(String, String)] {
+  [
+    (
+      "session_detail_sync_ins",
+      "CREATE TRIGGER session_detail_sync_ins AFTER INSERT ON session WHEN new.detail IS NOT NULL\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM session_detail WHERE station = new.station AND key = new.key;\n" +
+      "      END",
+    ),
+    (
+      "session_detail_sync_upd",
+      "CREATE TRIGGER session_detail_sync_upd AFTER UPDATE OF detail ON session WHEN new.detail IS NOT NULL\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM session_detail WHERE station = new.station AND key = new.key;\n" +
+      "      END",
+    ),
+    (
+      "session_detail_sync_del",
+      "CREATE TRIGGER session_detail_sync_del AFTER DELETE ON session\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM session_detail WHERE station = old.station AND key = old.key;\n" +
+      "      END",
+    ),
+  ]
+}
+
+/// Keeps each session's large detail JSON out of the `session` row so summary upserts never rewrite its overflow pages
+/// (1:1 with `client/core-ts/src/db/schema.ts` `ensureSessionDetail`). Never migrates legacy inline `session.detail`
+/// rows on open (v13 fast-open invariant); those move lazily on write or via `maint_session_detail_migrate`.
+pub fn ensure_session_detail(db : sql::Sql) -> sql::SqlResult[Unit] {
+  let want = session_detail_triggers()
+  let burst = sql::Burst::new(db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.exec(sql_session_detail_table()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    let had : Map[String, String] = Map::new()
+    match b.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session'") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          had.set(sql::col_text(r, 0), sql::col_text(r, 1))
+        }
+      }
+    }
+    let mut same = true
+    for t in want {
+      match had.get(t.0) {
+        Some(was) => if spaced(was) != spaced(t.1) { same = false }
+        None => same = false
+      }
+    }
+    if !same {
+      for t in want {
+        match b.exec("DROP TRIGGER IF EXISTS " + t.0) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      match b.exec("DELETE FROM session_detail WHERE NOT EXISTS (SELECT 1 FROM session s WHERE s.station = session_detail.station AND s.key = session_detail.key AND s.detail IS NULL)") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      for t in want {
+        match b.exec(t.1) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set("session_detail", true)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
 pub fn ensure_sync_tag(db : sql::Sql) -> sql::SqlResult[Unit] {
   match db.exec(sql_ensure_sync_tag()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -753,6 +840,10 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
       sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }
+      sql::SqlResult::Err(_) => ()
+    }
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_detail'") {
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set("session_detail", true) }
       sql::SqlResult::Err(_) => ()
     }
     match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)", params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME)]) {

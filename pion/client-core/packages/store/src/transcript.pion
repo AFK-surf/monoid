@@ -314,7 +314,12 @@ pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
 
 /// A session's detail as kept (its threads by their ids), none where none is.
 fn session_detail_raw(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
-  match db.all("SELECT detail FROM session WHERE station = ? AND key = ?", params=tr_params(st, key)) {
+  let q = if db.verified_tables.contains("session_detail") {
+    "SELECT COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?"
+  } else {
+    "SELECT detail FROM session WHERE station = ? AND key = ?"
+  }
+  match db.all(q, params=tr_params(st, key)) {
     sql::SqlResult::Ok(rows) =>
     if rows.length() > 0 {
       match sql::col_opt_text(rows[0], 0) {
@@ -330,7 +335,12 @@ fn session_detail_raw(db : sql::Sql, st : String, key : String) -> Option[base_c
 
 /// Read only the jobs of a held session, without opening its turns or thread records.
 pub fn session_jobs(db : sql::Sql, st : String, key : String) -> Option[Array[base_codec::Json]] {
-  match db.all("SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)", params=tr_params(st, key)) {
+  let q = if db.verified_tables.contains("session_detail") {
+    "SELECT json_extract(COALESCE(sd.detail, s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ? AND json_valid(COALESCE(sd.detail, s.detail))"
+  } else {
+    "SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)"
+  }
+  match db.all(q, params=tr_params(st, key)) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => match sql::col_opt_text(rows[0], 0) {
       Some(raw) => match base_codec::json_parse(raw) {
         base_codec::JsonParseResult::Ok(base_codec::Json::Arr(jobs)) => Some(jobs)
@@ -490,6 +500,58 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
   }
   fields.push(("threadIds", base_codec::json_arr(ids)))
   let json = base_codec::json_stringify(base_codec::json_obj(fields))
+  if db.verified_tables.contains("session_detail") {
+    let row = match db.all(
+      "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?",
+      params=tr_params(st, key),
+    ) {
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some((sql::col_int(rows[0], 0) == 1, sql::col_opt_text(rows[0], 1))) } else { None }
+      sql::SqlResult::Err(_) => return false
+    }
+    match row {
+      None => {
+        let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          match b.run("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 0, 0)", params=tr_params(st, key)) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+          match b.run("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
+            base_codec::json_str(st),
+            base_codec::json_str(key),
+            base_codec::json_str(json),
+          ]) {
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+          }
+        })
+        return true
+      }
+      Some((has_legacy, prev)) => {
+        let changed = prev != Some(json)
+        if !changed && !has_legacy {
+          return false
+        }
+        let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          match b.run("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
+            base_codec::json_str(st),
+            base_codec::json_str(key),
+            base_codec::json_str(json),
+          ]) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+          if has_legacy {
+            match b.run("UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL", params=tr_params(st, key)) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+          }
+          sql::SqlResult::Ok(())
+        })
+        return changed
+      }
+    }
+  }
   let prev = match db.all("SELECT detail FROM session WHERE station = ? AND key = ?", params=tr_params(st, key)) {
     sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_opt_text(rows[0], 0)) } else { None }
     sql::SqlResult::Err(_) => return false
@@ -690,9 +752,20 @@ fn detail_jobs_patched(
   key : String,
   change : (Array[base_codec::Json]) -> Array[base_codec::Json],
 ) -> sql::SqlResult[Bool] {
-  let raw = match b.all("SELECT detail FROM session WHERE station = ? AND key = ?", params=tr_params(st, key)) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_opt_text(rows[0], 0) } else { None }
+  let has_sd = b.db.verified_tables.contains("session_detail")
+  let (has_legacy, raw) = if has_sd {
+    match b.all(
+      "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?",
+      params=tr_params(st, key),
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { (sql::col_int(rows[0], 0) == 1, sql::col_opt_text(rows[0], 1)) } else { (false, None) }
+    }
+  } else {
+    match b.all("SELECT detail FROM session WHERE station = ? AND key = ?", params=tr_params(st, key)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { (false, sql::col_opt_text(rows[0], 0)) } else { (false, None) }
+    }
   }
   let text = match raw { Some(t) => t; None => return sql::SqlResult::Ok(false) }
   let fields = match base_codec::json_parse(text) {
@@ -716,6 +789,23 @@ fn detail_jobs_patched(
   let json = base_codec::json_stringify(base_codec::json_obj(out))
   if json == text {
     return sql::SqlResult::Ok(false)
+  }
+  if has_sd {
+    match b.run("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
+      base_codec::json_str(st),
+      base_codec::json_str(key),
+      base_codec::json_str(json),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if has_legacy {
+      match b.run("UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL", params=tr_params(st, key)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    return sql::SqlResult::Ok(true)
   }
   match b.run("UPDATE session SET detail = ? WHERE station = ? AND key = ?", params=[
     base_codec::json_str(json),
