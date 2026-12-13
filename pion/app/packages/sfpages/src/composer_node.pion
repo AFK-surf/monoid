@@ -34,6 +34,8 @@ struct ComposingNode {
   quiet_n : signals::Signal[Int]
   mut focus_waits : String
   choosing_cache : sf::LiveMap[String, Bool]
+  // Draft keys with a submit queued by composer_node_submit: Enter pressed again in the same event tick, before
+  // ui::after_frame runs composer_submit and clears the local draft, is coalesced into that one submit.
   submitting : collections::OrderedSet[String]
 }
 

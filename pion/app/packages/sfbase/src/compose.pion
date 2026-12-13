@@ -671,18 +671,6 @@ pub fn Writing::pending_text(self : Writing) -> Int {
 }
 
 ///|
-/// Recomputes `w.state.ready` from local optimistic draft state so stale core `ready: true` never
-/// outlives clearing text, removing the last attachment/quote, or entering `starting`.
-fn writing_sync_ready(w : Writing) -> Unit {
-  let files = w.state.files.untracked()
-  let quotes = w.state.quotes.untracked()
-  let failed = collections::arr_iter(files).any(fn(f) { settings::text(Some(f), "error") != "" }) ||
-  collections::arr_iter(quotes).any(fn(q) { settings::text(settings::field(Some(q), "own"), "error") != "" })
-  let has_content = words::js_space_trim(w.state.text.untracked()) != "" || !files.is_empty() || !quotes.is_empty()
-  w.state.ready.set(has_content && !w.state.starting.untracked() && !failed)
-}
-
-///|
 /// What is typed, told to the core as it is typed (`composer.text`).
 pub fn writing_text(src : Source, w : Writing, words : String) -> Unit {
   if writing_waiting(src, w) {
@@ -698,7 +686,6 @@ pub fn writing_text(src : Source, w : Writing, words : String) -> Unit {
   w.state.encoding = 1
   signals::start_batch()
   w.state.text.set(words)
-  writing_sync_ready(w)
   w.state.in_flight_text += 1
   writing_act(src, w, "text", ({ let pairs : Array[(String, codec::Json)] = [("text", codec::Json::String(words)), ("encoding", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) }), done=fn(r) {
     if w.state.in_flight_text > 0 {
@@ -833,7 +820,6 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
         }
       }))
     }
-    writing_sync_ready(w)
   }, bytes=bytes, moves=true)
 }
 
@@ -878,10 +864,7 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
     Option::None => ()
   }
   shown_waiting(src, w, station, shown)
-  writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
-    w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)]))
-    writing_sync_ready(w)
-  }, moves=true)
+  writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) { w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)])) }, moves=true)
 }
 
 ///|
@@ -1001,7 +984,6 @@ pub fn writing_drop(src : Source, d : Writing, station : String, dropped : Array
   })
   writing_act(src, d, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array(files))]; collections::ordered_map_from_array(pairs) }), moves=true, show=fn(d) {
     d.state.files.set(collections::arr_concat(d.state.files.get(), files))
-    writing_sync_ready(d)
   })
 }
 
@@ -1021,7 +1003,6 @@ pub fn writing_remove(src : Source, w : Writing, id : String) -> Unit {
   writing_sizes.remove(id)
   writing_act(src, w, "remove", ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }), moves=true, show=fn(w) {
     w.state.files.set(collections::arr_filter(w.state.files.get(), fn(f) { settings::text(Some(f), "id") != id }))
-    writing_sync_ready(w)
   })
 }
 
@@ -1073,7 +1054,6 @@ pub fn writing_quote(src : Source, w : Writing, quote : codec::Json, file? : cod
     if ask {
       w.state.focus.set(id)
     }
-    writing_sync_ready(w)
   })
   match picture {
     Some((station, name, bytes)) => writing_add(src, w, station, name, bytes, quote=id)
@@ -1129,7 +1109,6 @@ pub fn writing_unquote(src : Source, w : Writing, id : String) -> Unit {
     if w.state.focus.get() == id {
       w.state.focus.set("")
     }
-    writing_sync_ready(w)
   })
 }
 
@@ -1150,10 +1129,7 @@ pub fn writing_error(src : Source, w : Writing, error : String) -> Unit {
 ///|
 /// A new chat being made for the message, or no longer (`composer.starting`).
 pub fn writing_starting(src : Source, w : Writing, on : Bool) -> Unit {
-  writing_act(src, w, "starting", ({ let pairs : Array[(String, codec::Json)] = [("starting", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
-    w.state.starting.set(on)
-    writing_sync_ready(w)
-  })
+  writing_act(src, w, "starting", ({ let pairs : Array[(String, codec::Json)] = [("starting", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }), show=fn(w) { w.state.starting.set(on) })
 }
 
 ///|
