@@ -628,8 +628,13 @@ const overviewTriggers = (): [string, string][] => [
   ["station_part_put", `CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL
       BEGIN
         DELETE FROM station_part WHERE address = new.address AND NOT json_valid(new.json);
-        DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
         ${triggerPutTable("station_part", HOT_PART_COLUMNS)}
+      END`],
+  // (each table's triggers its own, so one table's changed is made again alone: a core from before keeps its
+  // `station_part_put` writing both, the rows the same as these make)
+  ["station_part_profiles_put", `CREATE TRIGGER station_part_profiles_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL
+      BEGIN
+        DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
         ${triggerPutTable("station_part_profiles", PROFILE_PART_COLUMNS)}
       END`],
   ["station_part_set", `CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json AND old.made IS new.made
@@ -653,6 +658,9 @@ const overviewTriggers = (): [string, string][] => [
         DELETE FROM station_part_profiles WHERE address = old.address;
       END`],
 ];
+
+/// The table an overview trigger keeps, by its name.
+const partsTableOf = (trigger: string) => (trigger.startsWith("station_part_profiles_") ? "station_part_profiles" : "station_part");
 
 /// A statement as compared with sqlite_master's: its spaces and line breaks one space.
 const spaced = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -716,19 +724,16 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
       CREATE TABLE IF NOT EXISTS station_part_profiles (address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER);
     `);
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'station'").map((r) => [String(r[0]), String(r[1])]));
-    let remade = false;
-    // (a table an earlier core made: the columns it has not added, every part made again with them)
-    const columns = sql.all("PRAGMA table_info(station_part)").map((r) => r[1]);
-    for (const [column, type] of HOT_PART_COLUMNS.flatMap(([c]) => [[c, "TEXT"], [partRev(c), "INTEGER"]])) {
-      if (columns.includes(column)) continue;
-      sql.exec(`ALTER TABLE station_part ADD COLUMN ${column} ${type}`);
-      remade = true;
-    }
-    const profileCols = sql.all("PRAGMA table_info(station_part_profiles)").map((r) => r[1]);
-    for (const [column, type] of PROFILE_PART_COLUMNS.flatMap(([c]) => [[c, "TEXT"], [partRev(c), "INTEGER"]])) {
-      if (profileCols.includes(column)) continue;
-      sql.exec(`ALTER TABLE station_part_profiles ADD COLUMN ${column} ${type}`);
-      remade = true;
+    // Each table made again alone: of the hot one, only its columns and triggers; of the profiles', only theirs.
+    const remade = { station_part: false, station_part_profiles: false };
+    // (a table an earlier core made: the columns it has not added, every part of it made again with them)
+    for (const [table, cols] of [["station_part", HOT_PART_COLUMNS], ["station_part_profiles", PROFILE_PART_COLUMNS]] as const) {
+      const columns = sql.all(`PRAGMA table_info(${table})`).map((r) => r[1]);
+      for (const [column, type] of cols.flatMap(([c]) => [[c, "TEXT"], [partRev(c), "INTEGER"]])) {
+        if (columns.includes(column)) continue;
+        sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+        remade[table] = true;
+      }
     }
     for (const [name, statement] of overviewTriggers()) {
       const was = had.get(name);
@@ -736,15 +741,14 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
       if (was !== undefined) {
         sql.exec(`DROP TRIGGER ${name}`);
       }
-      // Missing or outdated trigger on an existing table may have left derived rows stale while an older writer ran.
-      if (snap.tables.has("station_part") || snap.tables.has("station_part_profiles")) remade = true;
+      // Missing or outdated trigger on an existing table may have left its derived rows stale while an older writer ran.
+      const table = partsTableOf(name);
+      if (snap.tables.has(table)) remade[table] = true;
       sql.exec(statement);
     }
     // (an earlier core's parts: all made again, of the overviews, by SQLite, also shedding legacy profiles blobs from station_part)
-    if (remade) {
-      sql.exec("DELETE FROM station_part");
-      sql.exec("DELETE FROM station_part_profiles");
-    }
+    if (remade.station_part) sql.exec("DELETE FROM station_part");
+    if (remade.station_part_profiles) sql.exec("DELETE FROM station_part_profiles");
     // (asked first by the rows' keys alone: an overview is read only where its part is missing)
     const missingHot = sql.all("SELECT s.address FROM station s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address)");
     const [putHot, countedHot] = partPutTable("station_part", HOT_PART_COLUMNS, "s.j", "s.address", backfillSource, "?");
