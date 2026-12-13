@@ -571,7 +571,7 @@ test("a background session list keeps a reader free for an interactive read", { 
   } finally { await open(asked); }
 });
 
-test("changed sharedChats is interactive, changed list sync ops are bounded, and other changed ops stay bulk", { timeout: 30_000 }, async () => {
+test("changed sharedChats is interactive while other changed ops stay bulk", { timeout: 30_000 }, async () => {
   const { readers, state, args, started, open } = gated(2);
   // Two bulk usage reads: one runs, one waits, leaving the second reader reserved for interactive and bounded reads.
   const asked = [readers.read("usage", args(true), "en"), readers.read("usage", args(true), "en")];
@@ -580,15 +580,12 @@ test("changed sharedChats is interactive, changed list sync ops are bounded, and
     // POST /changed/shared (`changed` with `op: "sharedChats"`) takes the reserved interactive reader immediately.
     assert.equal(await readers.read("changed", { ...args(false), op: "sharedChats" }, "en"), "{}");
     assert.equal(Atomics.load(state, 0), 2, "sharedChats ran beside the held bulk read");
-    // POST /changed/chats, /changed/sessions, /changed/threads are bounded and borrow the reserved reader beside bulk.
-    for (const op of ["chats", "sessions", "threads"] as const) {
-      assert.equal(await readers.read("changed", { ...args(false), op }, "en"), "{}");
+    // Other changed ops (chats/sessions/threads/usage) stay bulk and must NOT jump onto the reserved reader.
+    for (const op of ["chats", "sessions", "threads", "usage"] as const) {
+      asked.push(readers.read("changed", { ...args(false), op }, "en"));
     }
-    assert.equal(Atomics.load(state, 0), 5, "bounded changed list sync ops borrowed the reserved reader beside bulk");
-    // Unclassified changed ops (e.g. `usage`) stay bulk and must NOT jump onto the reserved reader.
-    asked.push(readers.read("changed", { ...args(false), op: "usage" }, "en"));
     assert.equal(await readers.read("thread", args(false), "en"), "{}");
-    assert.equal(Atomics.load(state, 0), 6, "bulk changed op waited behind bulk while interactive thread ran");
+    assert.equal(Atomics.load(state, 0), 3, "bulk changed ops waited behind bulk while interactive thread ran");
   } finally {
     const settled = await open(asked);
     assert.ok(settled.every((s) => s.status === "fulfilled"));

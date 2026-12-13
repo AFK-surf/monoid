@@ -157,3 +157,90 @@ test "thread list chunked apply: mid-chunk invalidation aborts cleanly without u
   hrb_must(list_mark.length() == 0, "aborted chunked apply must not mark list('threads')")
   sh.dispose()
 }
+
+test "thread list chunked apply: mid-chunk thread_missing_read without generation bump preserves read watermark" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let link = core.history_link(DL_ST)
+
+  // Incoming 200 rows have last=9, read=4, unread=5 on id=180 (slice 3).
+  let body = base_codec::json_stringify(base_codec::json_arr(tl_rows(200, true))).to_bytes()
+  link.lists_turn += 1
+  let _ = core.events.heard_reading()
+  let answers = tl_ask(core, rt, fs, path="GET /threads")
+  fs.reply(200, [], body)
+
+  // Step through slice 1 only, then record a missing-read watermark on id=180 (does NOT bump table_generation).
+  let slice1 = [0]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    if rt.last_task_name().starts_with("thread-list-apply:") { slice1[0] += 1 }
+    slice1[0] == 0
+  })
+  hrb_must(answers.length() == 0, "still chunking after slice 1")
+  let gen_before = core.db.table_generation("thread")
+  store::thread_missing_read(core.db, DL_ST, 180, 9)
+  hrb_must(core.db.table_generation("thread") == gen_before, "thread_missing_read must not bump thread table_generation")
+
+  let _ = rt.run_ready()
+  hrb_must(answers == [true], "chunked GET /threads published")
+  let r180 = pcb_ok(core.db.all("SELECT read, unread FROM thread WHERE station = ? AND id = 180", params=[base_codec::json_str(DL_ST)]))
+  hrb_must(
+    r180.length() == 1 && sql::col_int(r180[0], 0) == 9 && sql::col_int(r180[0], 1) == 0,
+    "mid-chunk thread_missing_read watermark preserved on slice 3",
+  )
+  sh.dispose()
+}
+
+test "thread list chunked apply: mid-chunk thread_reads_failed without generation bump aborts and requests retry" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let link = core.history_link(DL_ST)
+
+  // Seed obsolete thread 999 as listed=1 and ensure list('threads') is not set yet.
+  let seed_999 = base_codec::json_obj([
+    ("id", base_codec::json_int(999)),
+    ("last", base_codec::json_int(1)),
+    ("read", base_codec::json_int(0)),
+    ("unread", base_codec::json_int(1)),
+    ("members", base_codec::json_arr([])),
+  ])
+  hrb_must(core.events.put_thread_one(seed_999, listed=Some(1)), "seed thread 999")
+  let _ = pcb_ok(core.db.run("DELETE FROM list WHERE station = ? AND list = 'threads'", params=[base_codec::json_str(DL_ST)]))
+
+  let body = base_codec::json_stringify(base_codec::json_arr(tl_rows(200, false))).to_bytes()
+  link.lists_turn += 1
+  let _ = core.events.heard_reading()
+  let gen = core.db.table_generation("thread")
+  let watch = store::watch_thread_list(core.db, DL_ST)
+  link.thread_watch = watch
+  let results : Array[(Bool, Bool)] = []
+  core.ask_thread_list(DL_ST, link, None, gen, watch, fn() -> Bool { true }, true, fn(ok : Bool, retry : Bool) -> Unit {
+    results.push((ok, retry))
+  })
+  let _ = rt.run_ready()
+  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads", "GET /threads in flight")
+  fs.reply(200, [], body)
+
+  // Step through slice 1 only, then trigger thread_reads_failed (discards watch without bumping table_generation).
+  let slice1 = [0]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    if rt.last_task_name().starts_with("thread-list-apply:") { slice1[0] += 1 }
+    slice1[0] == 0
+  })
+  hrb_must(results.length() == 0, "still chunking after slice 1")
+  let gen_before = core.db.table_generation("thread")
+  store::thread_reads_failed(core.db, DL_ST)
+  hrb_must(core.db.table_generation("thread") == gen_before, "thread_reads_failed must not bump thread table_generation")
+
+  let _ = rt.run_ready()
+  hrb_must(results == [(false, true)], "mid-chunk thread_reads_failed must abort and report retry=true")
+  let r999 = pcb_ok(core.db.all("SELECT listed FROM thread WHERE station = ? AND id = 999", params=[base_codec::json_str(DL_ST)]))
+  hrb_must(r999.length() == 1 && sql::col_int(r999[0], 0) == 1, "aborted chunked apply must not unlist thread 999")
+  let list_mark = pcb_ok(core.db.all("SELECT 1 FROM list WHERE station = ? AND list = 'threads'", params=[base_codec::json_str(DL_ST)]))
+  hrb_must(list_mark.length() == 0, "aborted chunked apply must not mark list('threads')")
+  sh.dispose()
+}

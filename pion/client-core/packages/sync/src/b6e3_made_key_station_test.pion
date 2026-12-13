@@ -1311,6 +1311,11 @@ test "b6e3 pending startup: load_pending_and_changing uses pending_unlisted inde
   b6e3_mk_must(core.local_outbox.pending_of("new:hist-0").is_none(), "historical listed:true row not loaded into memory")
   b6e3_mk_must(core.local_outbox.pending_thread(st, "new:hist-0") == Some(Some(100)), "O(1) PK fallback resolves historical listed:true pending_thread")
   b6e3_mk_must(core.resolve_composer_alias(st, "new:hist-0") == Some(("new:hist-0", "c-hist-0")), "O(1) PK fallback resolves historical listed:true session")
+  b6e3_mk_must(core.resolve_made_pending_session(st, "new:hist-0") == Some(("c-hist-0", 100)), "O(1) PK fallback resolves historical listed:true made pending session")
+  b6e3_mk_must(
+    core.local_outbox.ask_new_chat(rt, "new:hist-0", base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, st) is Err(_),
+    "O(1) PK fallback rejects reusing historical listed:true key",
+  )
   core.stop()
   s.dispose()
 }
