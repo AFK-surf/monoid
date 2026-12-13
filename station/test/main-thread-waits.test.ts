@@ -132,6 +132,15 @@ test("a transcript growing: read and told, its length gathered, written with the
     // Non-blocking tryWrite: PRAGMA busy_timeout read, =0, one multi-row json_each upsert, restore.
     assert.deepEqual(writtenOnce, { files: 0, processes: 0, statements: STATEMENTS.lengthsWritten });
     assert.deepEqual(r.store.db.prepare("SELECT session, n FROM transcript_lengths ORDER BY session").all().map((row) => ({ ...row })), [{ session: "s0", n: 50 }, { session: "s1", n: 49 }]);
+    assert.equal(LENGTHS_GATHER_MS, 30_000);
+    // Repeating an already-written value runs 0 SQL and schedules no timer.
+    const unchanged = await counted(async () => {
+      r.hub.live.lengths!("s0", 50);
+      r.hub.live.lengths!("s1", 49);
+      await time.adjust(LENGTHS_GATHER_MS);
+      await settle();
+    });
+    assert.deepEqual(unchanged, { files: 0, processes: 0, statements: 0 });
   } finally {
     await r.close();
   }
@@ -155,6 +164,8 @@ test("transcript length flushes yield immediately when another connection holds 
     r.hub.live.lengths!("s0", 50);
     r.hub.live.lengths!("s1", 49);
     r.hub.live.lengths!("s2", 7);
+    // Repeating s2=7 while its first write failed with SQLITE_BUSY must not be skipped as already written.
+    r.hub.live.lengths!("s2", 7);
     await time.adjust(LENGTHS_GATHER_MS);
     await settle();
     // Nothing written while locked, and a newer update for s0 must supersede the deferred 50.
@@ -171,6 +182,13 @@ test("transcript length flushes yield immediately when another connection holds 
       r.store.db.prepare("SELECT session, n FROM transcript_lengths ORDER BY session").all().map((row) => ({ ...row })),
       [{ session: "s0", n: 55 }, { session: "s1", n: 49 }, { session: "s2", n: 7 }],
     );
+    // Once persisted, repeating s2=7 is a 0-SQL no-op.
+    const dup = await counted(async () => {
+      r.hub.live.lengths!("s2", 7);
+      await time.adjust(LENGTHS_GATHER_MS);
+      await settle();
+    });
+    assert.deepEqual(dup, { files: 0, processes: 0, statements: 0 });
   } finally {
     try { locker.exec("ROLLBACK"); } catch {}
     locker.close();
