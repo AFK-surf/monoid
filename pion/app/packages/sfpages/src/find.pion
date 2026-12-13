@@ -30,6 +30,57 @@ pub struct Found {
 }
 
 ///|
+/// Built once per answer. Only the hits themselves go to the core. A step's position there
+/// counts just its neighbours, so keep the count before each hit in the complete answer.
+struct FindIndex {
+  first : collections::OrderedMap[Double, Int]
+  before : Array[Int]
+  total : Int
+  compact : Bool
+}
+
+///|
+fn find_index(hits : Array[(Double, Int)]) -> FindIndex {
+  let first : collections::OrderedMap[Double, Int] = collections::ordered_map_new_cap(hits.length())
+  let before : Array[Int] = []
+  let mut total = 0
+  let mut compact = true
+  for i, hit in hits {
+    let (seq, count) = hit
+    before.push(total)
+    total += count
+    // Keep the original request for repeated seqs, ambiguous drawn keys or counts outside Int.
+    if first.contains(seq) {
+      compact = false
+    } else {
+      first.set(seq, i)
+    }
+    if seq.to_int().to_double() != seq || count <= 0 || total < 0 {
+      compact = false
+    }
+  }
+  FindIndex::{ first, before, total, compact }
+}
+
+///|
+/// Both findStep and fd_step consult only the current hit and its circular neighbours.
+/// Keep them in the core's order, including across the seam. Without a current hit the
+/// two directions start at opposite ends. Initial placement still needs every hit.
+fn find_step_hits(hits : Array[(Double, Int)], at : Int, by : Int) -> Array[(Double, Int)] {
+  guard hits.length() > 3 else { return hits }
+  let last = hits.length() - 1
+  if at < 0 || at > last {
+    [hits[if by > 0 { 0 } else { last }]]
+  } else if at == 0 {
+    [hits[0], hits[1], hits[last]]
+  } else if at == last {
+    [hits[0], hits[last - 1], hits[last]]
+  } else {
+    [hits[at - 1], hits[at], hits[at + 1]]
+  }
+}
+
+///|
 /// What the find keeps of its own: the chat its bar is open in (its key, "" closed), its field, what is typed and what
 /// was last asked of the core, what the core found (None nothing asked yet), the time the reader is at (which of its
 /// messages, which time in it), whether what is not on the device is being read.
@@ -43,6 +94,8 @@ pub struct Finding {
   pub k : signals::Signal[Int]
   pub position : signals::Signal[Int]
   pub total : signals::Signal[Int]
+  priv mut index : Option[FindIndex]
+  priv mut search : Int
   pub mut moves : Int
   pub bringing : signals::Signal[Bool]
 }
@@ -60,6 +113,8 @@ fn new_finding() -> Finding {
     k: signals::signal(0, same=fn(a, b) { a == b }),
     position: signals::signal(0, same=fn(a, b) { a == b }),
     total: signals::signal(0, same=fn(a, b) { a == b }),
+    index: None,
+    search: 0,
     moves: 0,
     bringing: signals::signal(false, same=fn(a, b) { a == b }),
   }
@@ -144,6 +199,8 @@ fn find_close_now(finding : Finding) -> Unit {
   finding.k.set(0)
   finding.position.set(0)
   finding.total.set(0)
+  finding.index = None
+  finding.search += 1
   finding.moves = 0
   finding.bringing.set(false)
 }
@@ -241,20 +298,26 @@ fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindL
     Some(f) => f
     Option::None => return
   }
+  let search = finding.search
+  if finding.index is None {
+    finding.index = Some(find_index(f.hits))
+  }
+  let compact = (by == 1 || by == -1) && f.hits.length() > 3 && finding.index is Some(idx) && idx.compact
+  let hits = if compact { find_step_hits(f.hits, finding.at.get(), by) } else { f.hits }
   let at : codec::Json = if finding.at.get() >= 0 && finding.at.get() < f.hits.length() {
     codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(f.hits[finding.at.get()].0, Option::None)), ("k", codec::Json::Number(finding.k.get().to_double(), Option::None))]))
   } else {
     codec::Json::Null
   }
   let (from, to) = (list.showing)()
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("hits", codec::Json::Array(collections::arr_map(f.hits, fn(h) { codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(h.0, Option::None)), ("count", codec::Json::Number(h.1.to_double(), Option::None))])) }))), ("at", at), ("by", codec::Json::Number(by.to_double(), Option::None))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("hits", codec::Json::Array(collections::arr_map(hits, fn(h) { codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(h.0, Option::None)), ("count", codec::Json::Number(h.1.to_double(), Option::None))])) }))), ("at", at), ("by", codec::Json::Number(by.to_double(), Option::None))])
   if from >= 0.0 && to >= 0.0 {
     params.set("from", codec::Json::Number(from, Option::None))
     params.set("to", codec::Json::Number(to, Option::None))
   }
-  let held = (list.drawn)(f.words, collections::arr_map(f.hits, fn(h) { h.0 }))
+  let held = (list.drawn)(f.words, collections::arr_map(hits, fn(h) { h.0 }))
   let drawn : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  for h in f.hits {
+  for h in hits {
     match collections::ordered_map_get_mapkey(held, h.0) {
       Some(n) => drawn.set(h.0.to_int().to_string(), codec::Json::Number(n.to_double(), Option::None))
       Option::None => ()
@@ -267,11 +330,11 @@ fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindL
   let n = finding.moves
   (src.call)("chat.find.go", codec::Json::Object(params), fn(res) {
     // (closed, typed on, or moved again since: an answer to what is no longer asked)
-    if finding.chat.untracked() != key || finding.moves != n {
+    if finding.chat.untracked() != key || finding.search != search || finding.moves != n {
       return
     }
-    match (res, finding.found.get()) {
-      (Ok(j), Some(now)) => {
+    match (res, finding.found.get(), finding.index) {
+      (Ok(j), Some(now), Some(index)) => {
         let was = (finding.at.get(), finding.k.get())
         let seq = match settings::field(Some(j), "at") {
           a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::number(a, "seq"), settings::number(a, "k").to_int()))
@@ -279,7 +342,7 @@ fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindL
         }
         match seq {
           Some((s, k)) => {
-            finding.at.set(collections::arr_search_by(now.hits, fn(h) { h.0 == s }).unwrap_or(-1))
+            finding.at.set(index.first.get(s).unwrap_or(-1))
             finding.k.set(k)
           }
           Option::None => {
@@ -287,8 +350,21 @@ fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindL
             finding.k.set(0)
           }
         }
-        finding.position.set(settings::number(Some(j), "position").to_int())
-        finding.total.set(settings::number(Some(j), "total").to_int())
+        if compact {
+          let i = finding.at.get()
+          let k = finding.k.get()
+          let position = if i < 0 {
+            0
+          } else {
+            let most = now.hits[i].1 - 1
+            index.before[i] + (if k < most { k } else { most }) + 1
+          }
+          finding.position.set(position)
+          finding.total.set(index.total)
+        } else {
+          finding.position.set(settings::number(Some(j), "position").to_int())
+          finding.total.set(settings::number(Some(j), "total").to_int())
+        }
         if (finding.at.get(), finding.k.get()) != was {
           find_go(finding, list)
         }
@@ -308,9 +384,12 @@ fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindL
 /// The chat (station `station`, thread `thread`) looked in for `query`: at once in what the device holds, then with
 /// what it does not.
 fn find_ask(finding : Finding, src : sfbase::Source, station : String, thread : Double, key : String, list : FindList, query : String) -> Unit {
+  finding.search += 1
+  let search = finding.search
   finding.asked.set(query)
   let q = utf16::trim(query, chars=" ")
   if q == "" {
+    finding.index = None
     finding.found.set(Option::None)
     finding.at.set(-1)
     finding.k.set(0)
@@ -320,28 +399,23 @@ fn find_ask(finding : Finding, src : sfbase::Source, station : String, thread : 
     return
   }
   ask_bringing(src, "chat.find", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("query", codec::Json::String(q))]; collections::ordered_map_from_array(pairs) }), // (typed on since, or closed: an answer to what is no longer asked)
-    fn() { finding.asked.get() == query && finding.chat.untracked() == key }, fn(j, bring) {
+    fn() { finding.search == search && finding.asked.get() == query && finding.chat.untracked() == key }, fn(j, bring) {
       let f = found_of(j)
       // where the reader was, as a message of what is found now (gone: none)
       let was = match finding.found.get() {
         Some(o) if bring && finding.at.get() >= 0 && finding.at.get() < o.hits.length() => o.hits[finding.at.get()].0
         _ => -1.0
       }
+      let index = find_index(f.hits)
+      finding.index = Some(index)
       finding.found.set(Some(f))
       finding.bringing.set(false)
-      let mut hit_at = -1
-      for let mut i = 0; i < f.hits.length(); i = i + 1 {
-        if f.hits[i].0 == was {
-          hit_at = i
-          break
-        }
-      }
-      finding.at.set(hit_at)
+      finding.at.set(index.first.get(was).unwrap_or(-1))
       if finding.at.get() < 0 {
         finding.k.set(0)
       }
       finding.position.set(0)
-      finding.total.set(collections::arr_fold(f.hits, 0, fn(n, h) { n + h.1 }))
+      finding.total.set(index.total)
       // kept where it is still found, else where the reader starts (the core's)
       find_move(finding, src, key, list, 0)
     }, bringing=fn() { finding.bringing.set(true) }, failed=fn() { finding.bringing.set(false) })
