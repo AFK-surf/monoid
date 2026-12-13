@@ -431,7 +431,7 @@ fn list_threads(
         }
       }
       let u_map : Map[String, base_codec::Json] = Map::new()
-      let unread_batch_sql = "SELECT json_extract(j.value, '$[0]') AS thread, (SELECT COUNT(*) FROM entries e WHERE e.thread = CAST(json_extract(j.value, '$[0]') AS INTEGER) AND e.n > CAST(json_extract(j.value, '$[1]') AS INTEGER) AND e.kind = 'message' AND e.letter IS NULL AND NOT (e.author_kind = 'person' AND e.author IN (SELECT value FROM json_each(?2)))) AS c FROM json_each(?1) j"
+      let unread_batch_sql = "SELECT json_extract(j.value, '$[0]') AS thread, (SELECT COUNT(*) FROM (SELECT 1 FROM entries e WHERE e.thread = CAST(json_extract(j.value, '$[0]') AS INTEGER) AND e.n > CAST(json_extract(j.value, '$[1]') AS INTEGER) AND e.kind = 'message' AND e.letter IS NULL AND NOT (e.author_kind = 'person' AND e.author IN (SELECT value FROM json_each(?2))) LIMIT 100)) AS c FROM json_each(?1) j"
       if chat_unread_args.length() > 0 {
         match db.each_row(unread_batch_sql, [readops_core::ids_json(chat_unread_args), own], fn(cur : sql_db::RowCursor) -> Unit {
           u_map.set(readops_core::id_key(cur.json(0)), cur.json(1))

@@ -2611,4 +2611,9 @@ test("unreadCount and messageCount use covering index entries_said and skip lett
   assert.equal(store.unreadCount("me@x", thread.id), 2, "skips the viewer's own, edits, and letters");
   assert.equal(store.unreadCount("me@x", thread.id), oldUnreadMe, "matches the previous unreadCount query on the same data");
   assert.equal(store.unreadCount("you@x", thread.id), 2);
+
+  // Unread count is capped at 100 while messageCount continues returning the true total.
+  for (let i = 0; i < 120; i++) say(store, thread.id, `10.${i}`, "agent", "a", `bulk ${i}`);
+  assert.equal(store.unreadCount("me@x", thread.id), 100, "unreadCount caps at 100");
+  assert.equal(store.messageCount(thread.id), 123, "messageCount remains uncapped");
 });

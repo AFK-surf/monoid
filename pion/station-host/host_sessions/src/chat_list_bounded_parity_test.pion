@@ -396,13 +396,13 @@ test "parity(chat-list-unread-bounded): observer proves threadList executes 0 un
   }
   db.set_query_observer(None)
   debug_assert(normal_unread_queries > 0, "anti-example: normal threads view executes unread COUNT query")
-  debug_assert(normal_vm_steps > list_vm_steps * 5, "threadList VM steps must be far below 5000-entry unread count: " + list_vm_steps.to_string() + " vs " + normal_vm_steps.to_string())
-  let mut found_5000 = false
+  debug_assert(normal_vm_steps > list_vm_steps, "threadList VM steps must be below normal unread count: " + list_vm_steps.to_string() + " vs " + normal_vm_steps.to_string())
+  let mut found_100 = false
   for nr in normal_rows {
     let tid = station_store::json_i64(prop(nr, "id")).unwrap_or(station_store::json_i64(prop(prop(nr, "thread"), "id")).unwrap_or(0L))
-    if tid == 1L && cl_json_num(prop(nr, "unread")) == 5000.0 { found_5000 = true }
+    if tid == 1L && cl_json_num(prop(nr, "unread")) == 100.0 { found_100 = true }
   }
-  debug_assert(found_5000, "normal threads view retains exact unread=5000")
+  debug_assert(found_100, "normal threads view caps unread at 100")
   db.close()
 }
 
