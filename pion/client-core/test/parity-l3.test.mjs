@@ -2562,6 +2562,21 @@ test("Sub-suite 15: chat pages, job logs, connection figures and feedback TS vs 
   setCurrent("zh");
   for (const u of ["shot.png", "/w/a/shot.png", "file:///w/%E4%B8%AD.png", " x/%zz.png ", "a/b/"]) assert.equal(await rpc.call("pages.nameOf", { url: u }), placedTs.nameOf(u), `nameOf ${u}`);
   // A job's log: SGR colours, \r and \b, erasing, strings and control characters.
+  for (const [before, text, from] of [
+    ["gone\npre😀\nmid\n40%", "��😀\nmid\n40%\r100%\n", 8],
+    ["x\nz\na\nx\na\np", "x\na\nx\na\nq\nr", 10],
+    ["x\nz\na\nx\np", "x\na\nx\ny\nz", 10],
+    ["x\n\u001b[1;31ma\u001b[m\np", "x\n\u001b[31;1ma\u001b[m\nnew", 10],
+  ]) {
+    const was = { text: before, from: 7 };
+    const kept = logLinesTs.logged(was, text, 1);
+    const other = await rpc.call("pages.logged", { was, text, outputAt: 1 });
+    assert.deepEqual(kept, { text, outputAt: 1, from });
+    assertExact(kept, other, "logged overlap");
+    const shown = jobsTs.log(kept, { now: 2, offsetMin: 0 }, 400);
+    assert.deepEqual(shown.lines, terminalTs.terminalLines(text).map((runs, i) => ({ n: from + i, runs })));
+    assertExact(shown, await rpc.call("pages.jobLog", { value: other, now: 2, asked: 400, lang: "zh" }), "jobLog overlap");
+  }
   const BITS = ["a", "b", " ", "\n", "\r", "\b", "\t", "\u001b[31m", "\u001b[1;38;5;196m", "\u001b[38;2;1;2;3m", "\u001b[38:2::9:8:7m", "\u001b[0m", "\u001b[K", "\u001b[1K", "\u001b[2K", "\u001b]0;t\u0007", "\u001b(B", "\u0007", "\u007f", "中", "😀", "\u001b[22;23;24m", "\u001b[97;104m", "\u001b[5;5m", "\u001b["];
   let prev = null;
   for (let i = 0; i < per * 5; i++) {
