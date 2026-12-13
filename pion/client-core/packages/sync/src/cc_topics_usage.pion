@@ -1403,7 +1403,7 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
             self.station_usage.long_jobs_armed_at = 0L
             self.device_touch("longJobs")
             self.station_usage.long_jobs_again = true
-            self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "longJobs" })
+            self.push_topic_changes("longJobs")
             self.station_usage.long_jobs_again = false
             self.arm_earliest_long_jobs_wake(self.rt.now())
           }

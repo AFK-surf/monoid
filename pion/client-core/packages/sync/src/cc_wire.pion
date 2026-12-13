@@ -45,6 +45,14 @@ fn ClientCore::push_topic_changes(self : ClientCore, name : String) -> Unit {
   }
 }
 
+fn ClientCore::push_topic_changes_where(self : ClientCore, name : String, include : (protocol::Topic) -> Bool) -> Unit {
+  for sent in self.router.refresh_topic_with_topics(name, include=include) {
+    let (topic, ev) = sent
+    let (json, bytes) = self.encode_sub_event(topic, ev)
+    self.emit_wire_out(json, bytes=bytes)
+  }
+}
+
 /// Refresh all active subscriptions matching `topic_name`, returning `(Topic, CoreEvent)` pairs
 /// so outbound callers can stamp exact `WireOutGen` envelopes.
 pub fn ClientCore::refresh_topic_with_topics(
