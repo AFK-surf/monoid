@@ -12,21 +12,49 @@ import "station_store"
 // mark spends it too (`accounts.ts` `healthFor`); "": its account's whole alone (`healthOf`).
 fn candidate_health_at(db : sql_db::Db, id : String, owner : Option[TurnOwner], now_ms : Int64, host_unreachable : Bool = false, account_key~ : String = "", group~ : String = "", agy~ : Bool = false, model~ : Option[String] = None) -> station_drivers::ProfileHealth {
   let saved = match db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?", [base_codec::json_str(id)]) { Ok(Some(row)) => row; _ => Map::new() }
-  let check = match base_codec::json_parse(text_column(saved, "check_json")) {
-    Ok(j) => {
+  let check_json_obj = match base_codec::json_parse(text_column(saved, "check_json")) {
+    Ok(j) => Some(j)
+    _ => None
+  }
+  let check = match check_json_obj {
+    Some(j) => {
       let checked_at = match prop(j, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
       Some(station_drivers::ProfileCheck::{ state: field(j, "state"), detail: field(j, "detail"), models: string_items(prop(j, "models")), checked_at: checked_at })
     }
-    _ => None
+    None => None
   }
   let quota = station_drivers::parse_stored_profile_quota(text_column(saved, "quota_json"))
-  let eff_acc = if account_key != "" { account_key } else { stored_account_key(db, id).unwrap_or("") }
-  let eff_group = if group != "" { group } else if agy || model.is_some() { spent_scope(agy, quota, model) } else { "" }
   let spent = match owner {
-    Some(o) => account_circuit(o, id, eff_acc, quota, now_ms, group=eff_group, model=model).open()
+    Some(o) => {
+      let eff_acc = if account_key != "" {
+        account_key
+      } else {
+        match check_json_obj {
+          Some(j) => field(j, "account").trim()
+          None => ""
+        }
+      }
+      let eff_group = if group != "" { group } else if agy || model.is_some() { spent_scope(agy, quota, model) } else { "" }
+      account_circuit(o, id, eff_acc, quota, now_ms, group=eff_group, model=model).open()
+    }
     None => false
   }
   station_drivers::ProfileHealth::{ check: check, quota: quota, spent: spent, host_unreachable: host_unreachable }
+}
+
+fn profile_health_from_kept(check_j : base_codec::Json, quota_j : base_codec::Json, host_unreachable : Bool = false) -> station_drivers::ProfileHealth {
+  let check = match check_j {
+    Obj(_) => {
+      let checked_at = match prop(check_j, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
+      Some(station_drivers::ProfileCheck::{ state: field(check_j, "state"), detail: field(check_j, "detail"), models: string_items(prop(check_j, "models")), checked_at: checked_at })
+    }
+    _ => None
+  }
+  let quota = match quota_j {
+    Obj(_) => station_drivers::parse_profile_quota_json(quota_j)
+    _ => None
+  }
+  station_drivers::ProfileHealth::{ check: check, quota: quota, spent: false, host_unreachable: host_unreachable }
 }
 
 fn candidate_health(db : sql_db::Db, id : String, host_unreachable : Bool = false) -> station_drivers::ProfileHealth {

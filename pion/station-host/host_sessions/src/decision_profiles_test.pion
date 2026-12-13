@@ -41,15 +41,17 @@ test "parity(decision-profiles): workspace models, priority and transport use fr
     entries.push("{}")
     let cfg = wire_cfg(entries.join(","), "")
     let mut ticks = 0
-    let mut reads = 0
+    let mut per_profile_reads = 0
+    let mut batch_reads = 0
     let mut at = 1800000001999L
     let now = fn() -> Int64 { ticks += 1; at }
     db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
-      if sql.contains("FROM profile_status WHERE") && sql.contains("quota_json") { reads += 1 }
+      if sql.contains("FROM profile_status WHERE") { per_profile_reads += 1 }
+      if sql.contains("FROM profile_status LIMIT") { batch_reads += 1 }
     }))
     let list = fn() -> Array[base_codec::Json] { dec_models_in(db, dir, cfg, Some(None), Some("w1"), now) }
     sched_must(list().length() == 0, "all eligible logins spent")
-    sched_must(ticks == n && reads == n - 1, "clock before workspace eligibility, health after it")
+    sched_must(ticks == n && per_profile_reads == 0 && batch_reads == 1, "single batch status load and zero per-profile SQL")
     at = 1800000002000L
     let models = list()
     sched_must(models.length() == 2 && field(models[0], "id") == "a-flash" && field(models[1], "id") == "jev-latest", "model order")
@@ -63,7 +65,13 @@ test "parity(decision-profiles): workspace models, priority and transport use fr
     for i in 0..<expected.length() { sched_must(transports[i].0 == expected[i], "transport order") }
     let (id, dc) = transports[0]
     sched_must(id == "p2" && dc.model == chosen && dc.provider == "jev" && dc.api_key == "fake-p2" && dc.endpoint == "https://example.invalid/v1/systemone", "first usable transport")
-    sched_must(ticks == 4 * n && reads == 4 * (n - 1), "one health query per allowed entry per enumeration")
+    sched_must(ticks == 4 * n && per_profile_reads == 0 && batch_reads == 4, "zero per-profile SQL across all four enumerations")
+    // Reusing preloaded statuses performs zero profile_status SQL queries.
+    let preloaded = statuses_kept(db)
+    batch_reads = 0
+    per_profile_reads = 0
+    let reused = dec_models_in(db, dir, cfg, Some(None), Some("w1"), now, statuses=Some(preloaded))
+    sched_must(reused.length() == 2 && per_profile_reads == 0 && batch_reads == 0, "preloaded statuses skip profile_status SQL")
     db.set_query_observer(None)
     // A withheld login's local window is still spent. It becomes visible in its own workspace on reset.
     at = 1800000004000L
@@ -113,5 +121,36 @@ test "parity(decision-profiles): first raw lookup preserves duplicates, absent i
   sched_must(parse_profile_config(cfg, dir, "absent", "claude", positions~) is Err("unknown session profile"), "absent")
   sched_must(parse_profile_config(cfg, dir, "a", "codex", positions~) is Err("session profile has a different runtime"), "mismatched runtime")
   sched_must(parse_profile_config(sched_j("{}"), dir, "default", "claude", positions=Some(Map::new())) is Ok(p) && p.home == dir + "/profiles/default", "implicit default")
+  db.close()
+}
+
+test "parity(decision-profiles): candidate_health and candidate_health_at run a single profile_status SQL query" {
+  let (db, owner, _) = cb_station("candidate-health-sql")
+  let mut total_queries = 0
+  let mut secondary_queries = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM profile_status") {
+      total_queries += 1
+      if !sql.contains("quota_json") { secondary_queries += 1 }
+    }
+  }))
+  let h0 = candidate_health(db, "acct-a")
+  sched_must(total_queries == 1 && secondary_queries == 0, "candidate_health runs 1 query and 0 secondary SQL")
+  sched_must(!h0.spent && h0.check is Some(c) && c.state == "ok", "candidate_health decoded check")
+  db.set_query_observer(None)
+  // Open the circuit on acct-a; acct-twin shares the same account key in check_json.
+  cb_fail(db, owner, 3, CB_T0)
+  total_queries = 0
+  secondary_queries = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM profile_status") {
+      total_queries += 1
+      if !sql.contains("quota_json") { secondary_queries += 1 }
+    }
+  }))
+  let h1 = candidate_health_at(db, "acct-twin", Some(owner), CB_T0)
+  sched_must(total_queries == 1 && secondary_queries == 0, "candidate_health_at with owner runs 1 query and 0 secondary SQL")
+  sched_must(h1.spent, "candidate_health_at resolved account from check_json and saw open circuit")
+  db.set_query_observer(None)
   db.close()
 }
