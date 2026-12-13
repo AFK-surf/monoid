@@ -1986,6 +1986,18 @@ fn subchats_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
     done_group,
     archived_group,
     shared,
+    hit_map: signals::computed_by(fn(_) {
+      let hs = search_res.get().0
+      let m : collections::OrderedMap[String, (sfbase::SubchatHit, Int, Int)] = collections::ordered_map_new()
+      let n = hs.length()
+      for i in 0..<n {
+        let k = subchat_sheet_key(hs[i].opened)
+        if !collections::ordered_map_contains_mapkey(m, k) {
+          m.set(k, (hs[i], i, n))
+        }
+      }
+      m
+    }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfapp/sheets.pion@stillfail"),
     here: r.station,
     close,
   }
@@ -2020,6 +2032,7 @@ struct SubchatsSheet {
   done_group : SubchatsGroupOpen
   archived_group : SubchatsGroupOpen
   shared : () -> Bool
+  hit_map : signals::Computed[collections::OrderedMap[String, (sfbase::SubchatHit, Int, Int)]]
   here : String
   close : () -> Unit
 }
@@ -2135,33 +2148,23 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     .SubchatsSearchHit(key) => {
-      let hit_now = signals::computed(fn(_) {
-        let hs = (sheet.hits)()
-        for i in 0..<hs.length() {
-          if subchat_sheet_key(hs[i].opened) == key {
-            return Some(hs[i])
-          }
-        }
-        None
+      let entry_now = signals::computed(fn(_) {
+        collections::ordered_map_get_mapkey(sheet.hit_map.get(), key)
       }, loc="src/sfapp/sheets.pion@stillfail")
-      let piece_now = signals::computed(fn(_) {
-        let hs = (sheet.hits)()
-        for i in 0..<hs.length() {
-          if subchat_sheet_key(hs[i].opened) == key {
-            return sf::card_piece_of(i, hs.length())
-          }
+      sf::card_piece_node(b, fn() {
+        match entry_now.get() {
+          Some((_, i, n)) => sf::card_piece_of(i, n)
+          Option::None => sf::CardWhole
         }
-        sf::CardWhole
-      }, loc="src/sfapp/sheets.pion@stillfail")
-      sf::card_piece_node(b, fn() { piece_now.get() }, fn(k) {
+      }, fn(k) {
         subchat_sheet_item_node(k, fn() {
-          match hit_now.get() {
-            Option::Some(h) => Some(h.opened)
+          match entry_now.get() {
+            Option::Some((h, _, _)) => Some(h.opened)
             Option::None => Option::None
           }
         }, sheet.close, found_text=fn() {
-          match hit_now.get() {
-            Option::Some(h) => h.found_text
+          match entry_now.get() {
+            Option::Some((h, _, _)) => h.found_text
             Option::None => ""
           }
         }, here=sheet.here)
