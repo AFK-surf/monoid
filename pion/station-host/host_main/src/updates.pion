@@ -173,6 +173,8 @@ struct Updates {
   mut following : Option[StartedUpdate]
   mut follow_at : Int64
   mut done_until : Int64
+  // The nearest end of an observation window (`until`) still ahead, looked at as it comes (-1: none).
+  mut until_at : Int64
   mut last_setting : String
   // How many turns run now (the store's), what a drain waits on.
   mut running : Int

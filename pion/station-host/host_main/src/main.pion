@@ -657,7 +657,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
         Ok(_) => ()
       }
-      spawn(owners, fn() -> Unit { run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd) })
+      spawn(owners, fn() -> Unit { run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates) })
       scope(w, fn(s : Scope) -> Unit {
         // Dedicated token for Door::Agents so shutdown drains in-flight MCP calls while sessions is still alive
         // (2 s drain grace fits inside the 20 s total shutdown watchdog ahead of plane.stop(3 s) and sessions stop).
@@ -706,7 +706,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               if parts {
                 register_memory_parts(w,routes,data,memory)
                 register_admin_upkeep(w,routes,data,sessions,upkeep,admin_pool)
-                register_memory(w,routes,exporter,upkeep.memory)
+                register_memory(w,routes,exporter,upkeep.memory,data + "/run")
               }
             }
             if i == 1 {
