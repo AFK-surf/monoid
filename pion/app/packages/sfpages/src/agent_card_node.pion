@@ -151,6 +151,35 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
+    // chat-level working directory action on standalone Agent cards (zero height on grouped cards or when unavailable)
+    if !across {
+      let ws_path = fn() { settings::text(s(), "workspace") }
+      let can_open_ws = fn() {
+        let ws = ws_path()
+        guard ws != "" else { return false }
+        match sfbase::dv_stations(src, settings::workspace_of(station)).0 {
+          Some(all) => collections::arr_any(all, fn(st) { st.station == station && st.anywhere })
+          Option::None => false
+        }
+      }
+      b.show(can_open_ws, at_once=true, fn(act) {
+        act.box(fn(sep) {
+          sep.padding(.Is((0.0, 2.0, 0.0, 4.0)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+          sep.box(fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfpages/agent_card_node.pion@stillfail") }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/agent_card_node.pion@stillfail")
+        |> ignore
+        act.box(fn(rows) {
+          rows.margin(.Is((-agent_card_head_out, 0.0, -agent_card_head_out, -agent_card_head_out)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+          sf::panel_row_node(rows, fn() { sf::t("web-main.skillMenu.source.session") }, fn() {
+            let ws = signals::untracked(ws_path)
+            if ws != "" {
+              sfbase::open_page(.Drive(sfbase::DriveAt::{ station: station, root: Some(ws), path: "" }))
+            }
+          }, icon=fn() { "folder" }, plain=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+        }, loc="src/sfpages/agent_card_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/agent_card_node.pion@stillfail")
+    }
   }, loc="src/sfpages/agent_card_node.pion@stillfail")
   |> ignore
   held

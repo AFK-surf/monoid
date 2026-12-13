@@ -317,7 +317,8 @@ fn wide_bar_title_row(inner : view::View, src : sfbase::Source, r : sfbase::Chat
     .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
     wide_bar_breadcrumb(row, view, across, tips)
-    row.show(at_once=true, fn() { sfbase::inbox_on(src) && side_place() == "attention" }, fn(ws_slot) {
+    let standalone_title = row.lent(sfbase::standalone_chat_lent)
+    row.show(at_once=true, fn() { standalone_title is None && sfbase::inbox_on(src) && side_place() == "attention" }, fn(ws_slot) {
       let ws_crumb = fn() {
         match sfbase::workspace_in_view(src).0 {
           Some(w) =>
@@ -936,8 +937,9 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     let scope_ = fn() { sfbase::chat_workspace(src, r) }
     let chat = fn() { sfbase::chat_head_json(src, r) }
     // nothing left in it (the core's `archivable`): standalone 36×36 liquid glass circle so dynamic show/hide
-    // outside a transition never steps the width of the persistent action pill
+    // outside a transition never steps the width of the persistent action pill (main window only; standalone uses "…")
     slot.show(fn() {
+      standalone is None &&
       match view() {
         Some(v) => v.archivable && !v.archived && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session)
         Option::None => false
@@ -953,8 +955,8 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-    // Linear-style attention triage workbench pill (only mounted while side_place == "attention": zero overhead on normal chats)
-    slot.show(at_once=true, fn() { sfbase::inbox_on(src) && side_place() == "attention" }, fn(triage) {
+    // Linear-style attention triage workbench pill (only mounted while side_place == "attention" in the main window)
+    slot.show(at_once=true, fn() { standalone is None && sfbase::inbox_on(src) && side_place() == "attention" }, fn(triage) {
       let qpos = fn() {
         match sfbase::workspace_in_view(src).0 {
           Some(w) => attention_queue_pos(src, w, r)
@@ -1028,63 +1030,59 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         |> ignore
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-    // grouped action pill: idle remote screens, info, more (active jobs, driven screen, and led subchats live in wide_composer_bar_node)
+    // grouped action pill: main window [info, more], standalone [pin, more, window-dock]
+    // (idle remote screens live in the Station peek card; active jobs, driven screen, and led subchats live in wide_composer_bar_node)
     sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(k) {
-      // idle remote screens entry stays in the top bar; when an agent actively drives a screen, it moves above the composer
-      k.show(fn() {
-        match view() {
-          Some(v) => sfbase::chat_has_remote(v) && !sfbase::chat_screens_driven(v.screens)
-          Option::None => false
-        }
-      }, along_row=true, fn(b) {
-        let me : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-        let button = sf::icon_button_node(b, "monitor", fn() { sf::t("web-pages.chat.screen") }, fn() {
-          match (signals::untracked(view), me.v) {
-            (Some(v), Some(at)) => sfbase::chat_remote_open(src, r, v, from=.Node(at))
-            _ => ()
-          }
-        }, tips=tips, shortcut="chat.screen", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-        me.v = Some(button)
-      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       // The chat may arrive while another window is current. Its frame owns these buttons.
       if standalone is Some(wid) && wid > 0 && ui::window_level_supported() {
         sf::icon_button_node(k, "pin", fn() { sf::t(if sfbase::chat_window_floating() { "web-pages.chatWindow.unpin" } else { "web-pages.chatWindow.pin" }) }, fn() {
           sfbase::chat_window_set_floating(wid, !signals::untracked(sfbase::chat_window_floating))
         }, tips=tips, on=sfbase::chat_window_floating, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         |> ignore
-      } else if standalone is None && sfbase::web_tab_opens() {
-        // (a browser's: a tab of its own, as its row's menu and the rail's have it, never a window of the page's)
-        let pub_sess = sfbase::chat_public_session(src, r)
-        if sfbase::chat_path(r.station, pub_sess) != "" {
-          sf::icon_button_node(k, "external", fn() { sf::t("web-pages.chatWindow.openTab") }, fn() {
-            sfbase::web_tab_open_chat(r.station, pub_sess)
-          }, tips=tips)
-          |> ignore
-        }
-      } else if standalone is None && sfbase::chat_window_opens_from_first(r) {
-        // (kept while its window shows it, pressed bringing that window to the front: the pill never steps its width)
-        sf::icon_button_node(k, "external", fn() { sf::t("web-pages.chatWindow.open") }, fn() {
-          sfbase::chat_window_open(src, r) |> ignore
-        }, tips=tips)
+      }
+      // what it is (its info's popover beside it: chat_pops_node's) in the main window; in standalone windows info is in "…"
+      if standalone is None {
+        k.box(fn(b) {
+          let button = sf::icon_button_node(b, "info", fn() { sf::t("web-pages.chat.info") }, fn() {
+            own_.info_open.set(!own_.info_open.untracked())
+          }, tips=tips, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          chat_info_pop_node(b, src, r, view, stint, Some(button))
+        }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         |> ignore
       }
-      // what it is (its info's popover beside it: chat_pops_node's), what is done with it ("…": the menu a row of the sidebar has)
-      k.box(fn(b) {
-        let button = sf::icon_button_node(b, "info", fn() { sf::t("web-pages.chat.info") }, fn() {
-          own_.info_open.set(!own_.info_open.untracked())
-        }, tips=tips, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-        chat_info_pop_node(b, src, r, view, stint, Some(button))
-      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-      |> ignore
       k.box(fn(b) {
         let me : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-        me.v = Some(sf::icon_button_node(b, "more", fn() { sf::t("common.more") }, fn() {
+        let button = sf::icon_button_node(b, "more", fn() { sf::t("common.more") }, fn() {
           let extra = sfpages::chat_extra_items(src, r, signals::untracked(chat))
+          let lead : Array[Option[sf::MenuItem]] = []
+          match standalone {
+            None =>
+            if sfbase::web_tab_opens() {
+              let pub_sess = sfbase::chat_public_session(src, r)
+              if sfbase::chat_path(r.station, pub_sess) != "" {
+                lead.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.openTab"), icon="external", fn() {
+                  sfbase::web_tab_open_chat(r.station, pub_sess)
+                })))
+              }
+            } else if sfbase::chat_window_opens_from_first(r) {
+              lead.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.open"), icon="external", fn() {
+                sfbase::chat_window_open(src, r) |> ignore
+              })))
+            }
+            Some(_) =>
+            lead.push(Some(sf::menu_item_of(sf::t("web-pages.chat.info"), icon="info", fn() {
+              own_.info_open.set(true)
+            })))
+          }
           match me.v {
-            Some(at) => sfpages::open_chat_menu(src, signals::untracked(scope_).id, r, extra, from=.Node(at), along=.End)
+            Some(at) => sfpages::open_chat_menu(src, signals::untracked(scope_).id, r, extra, from=.Node(at), along=.End, lead=lead)
             Option::None => ()
           }
-        }, tips=tips, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
+        }, tips=tips, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        me.v = Some(button)
+        if standalone is Some(_) {
+          chat_info_pop_node(b, src, r, view, stint, Some(button))
+        }
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
       // in a chat's window of its own, last at the toolbar's end: 移回主窗口 (window-dock), where the window's buttons are

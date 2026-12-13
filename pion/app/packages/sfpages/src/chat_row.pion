@@ -871,12 +871,18 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
   let goes_on = chat_handoff_item(src, r, from=share_from)
   let items : Array[Option[sf::MenuItem]] = match found {
     Some(item) => {
-      // (going to another station as its page says, its row not yet: read only all the same)
+      // (going to another station as its page says, its row not yet: read only all the same;
+      // likewise keep the page's thread when chatRow omits it, e.g. a notice window whose main workspace is unknown)
+      let view_now = signals::untracked(fn() { sfbase::chat_view_now(src, r) })
       let moving = match item.moving {
         Some(_) => item.moving
-        Option::None => collections::opt_bind(signals::untracked(fn() { sfbase::chat_view_now(src, r) }), fn(v) { v.moving })
+        Option::None => collections::opt_bind(view_now, fn(v) { v.moving })
       }
-      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving }, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
+      let thread = match collections::opt_bind(view_now, fn(v) { v.thread }) {
+        Some(th) => Some(th)
+        Option::None => item.thread
+      }
+      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving, thread }, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
     }
     Option::None => {
       let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))
