@@ -185,6 +185,9 @@ struct Opening {
   mut failure : Option[effect::EffectError]
   mut span : Option[Span]
   mut round : Option[DialRound]
+  // the wake it was dialled in (`woke.gen`, `mesh.ts` `openingWakeGen`): a timeout across a later wake says nothing
+  // of the ways
+  mut wake_gen : Int
 }
 
 fn Opening::new(
@@ -205,6 +208,7 @@ fn Opening::new(
     failure: None,
     span: None,
     round: None,
+    wake_gen: 0,
   }
 }
 
@@ -742,6 +746,7 @@ fn Mesh::dial(
     None => ()
   }
   let opening = Opening::new(place, credentials, fresh)
+  opening.wake_gen = self.woke.gen
   opening.round = Some(self.start_dial_round(place))
   let sp = self.span("mesh.connect", place.peer, parent=traceparent())
   let own = sp.own_fn
@@ -851,12 +856,17 @@ fn Mesh::dialled(
         None => e
       }
       self.connect_said(place, opening, effect::Exit::Failed(eff), beside)
-      match opening_timeout_of(eff) {
-        Some(connected) => {
-          if !connected {
+      match opening_timeout_info(eff) {
+        Some((connected, frozen)) => {
+          // (a timeout frozen with the process, or across a wake, says nothing of the ways: neither stuck nor its
+          // straight addresses unanswered, `mesh.ts` `frozenOrWoken`)
+          let frozen_or_woken = frozen || self.woke.gen != opening.wake_gen
+          if !connected && !frozen_or_woken {
             self.stuck = true
           }
-          self.note_dial(place, true)
+          if !frozen_or_woken {
+            self.note_dial(place, true)
+          }
           let err = failed("no_answer")
           opening.result = Some(Opened::Failed(err, true))
           let _ = opening.done.fail(err)

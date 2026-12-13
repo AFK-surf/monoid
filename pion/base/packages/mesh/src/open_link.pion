@@ -15,6 +15,7 @@ fn Mesh::open_k(
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
   dial_started : Option[effect::Deferred[Unit]] = None,
   round : Option[DialRound] = None,
+  on_relay_ready : Option[() -> Unit] = None,
 ) -> Unit {
   // (a program's admission to further transports first, on the endpoint dialled from: `MeshEnv.prepare`; its
   // failure the dial's)
@@ -29,12 +30,12 @@ fn Mesh::open_k(
     self.hot_before_main_k(place, fn(hex : effect::Exit[Unit]) -> Unit {
       match hex {
         effect::Exit::Interrupted => done(effect::Exit::Interrupted)
-        _ => self.open_prepared_k(place, credentials, fresh, done, on, traceparent, dial_started, round)
+        _ => self.open_prepared_k(place, credentials, fresh, done, on, traceparent, dial_started, round, on_relay_ready)
       }
     })
     return
   }
-  self.open_prepared_k(place, credentials, fresh, k, on, traceparent, dial_started, round)
+  self.open_prepared_k(place, credentials, fresh, k, on, traceparent, dial_started, round, on_relay_ready)
 }
 
 fn Mesh::open_prepared_k(
@@ -47,6 +48,7 @@ fn Mesh::open_prepared_k(
   traceparent : () -> Option[String],
   dial_started : Option[effect::Deferred[Unit]],
   round : Option[DialRound],
+  on_relay_ready : Option[() -> Unit],
 ) -> Unit {
   let began = self.sh.rt.now()
   self.dials_n += 1
@@ -57,10 +59,10 @@ fn Mesh::open_prepared_k(
     None
   }
   match self.options.prepare {
-    None => self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace)
+    None => self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace, on_relay_ready)
     Some(prepare) => {
       if !is_id(place.peer) {
-        self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace)
+        self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace, on_relay_ready)
         return
       }
       let endpoint = match on {
@@ -69,7 +71,7 @@ fn Mesh::open_prepared_k(
       }
       prepare(place.key(), endpoint, trace, fn(pex : effect::Exit[Option[String]]) -> Unit {
         match pex {
-          effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc, dial_started, round, began, n, trace)
+          effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc, dial_started, round, began, n, trace, on_relay_ready)
           other => {
             let (outcome, error, recorded) = match other {
               effect::Exit::Failed(e) => (attempt_outcome(e), Some(said_short(text_of(e))), outcome_of(e))
@@ -107,6 +109,7 @@ fn Mesh::open_in_k(
   began : Int64,
   n : Int,
   trace : Option[PrepareTrace],
+  on_relay_ready : Option[() -> Unit],
 ) -> Unit {
   let peer = place.peer
   let since = fn() -> Int { (self.sh.rt.now() - began).to_int() }
@@ -337,12 +340,27 @@ fn Mesh::open_in_k(
           effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
           effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
           effect::Exit::Succeeded(_) => {
+            // (on a relay now: its dialler told, a way that may still answer, not one waiting on a dead relay)
+            match on_relay_ready {
+              Some(ready) => if self.on_a_relay(endpoint) { ready() }
+              None => ()
+            }
             stages.onto = since()
+            let sleep_started_wall = (self.clock.now_ms)()
+            let sleep_started_mono = self.sh.rt.now()
             effect::sleep_k(connect_timeout_ms, fn(sex : effect::Exit[Unit]) -> Unit {
               match sex {
                 effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
-                effect::Exit::Succeeded(_) => rk(effect::Exit::Failed(opening_timeout_err(st.conn.is_some())))
+                effect::Exit::Succeeded(_) => {
+                  // A wait that overshot by more than 3 s was frozen with the process (an OS sleep): the timeout says
+                  // nothing of the way (`mesh.ts` `open`'s `frozen`).
+                  let overshoot = (connect_timeout_ms + 3000).to_int64()
+                  let frozen = stages.onto > onto_max_ms + 3000 ||
+                  (self.clock.now_ms)() - sleep_started_wall > overshoot ||
+                  self.sh.rt.now() - sleep_started_mono > overshoot
+                  rk(effect::Exit::Failed(opening_timeout_err(st.conn.is_some(), frozen=frozen)))
+                }
               }
             })
           }
