@@ -1,6 +1,6 @@
 import "base_codec"
-import "host_connects"
 import "host_runtime"
+import "pion_auth_core"
 import "station_sys"
 
 // Kimi Code device authorization grant (RFC 8628) and token renewal
@@ -55,18 +55,6 @@ fn new_kimi_device_id() -> Result[String, String] {
   }
 }
 
-fn kimi_ascii_header(v : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<v.length() {
-    let c = v.code_unit_at(i)
-    if c >= 32 && c <= 126 {
-      sb.write_string(v.slice(i, i + 1))
-    }
-  }
-  let clean = sb.to_string().trim()
-  if clean == "" { "unknown" } else { clean }
-}
-
 // Maps `station_sys::os_name()` (`"darwin"` / `"linux"` / `"win32"`) to Node `os.type()` labels.
 fn kimi_os_type(os : String) -> String {
   if os == "darwin" {
@@ -80,43 +68,30 @@ fn kimi_os_type(os : String) -> String {
   }
 }
 
-fn kimi_headers_with(device_id : String, host : String, os : String, arch : String) -> Array[(String, String)] {
-  [
-    ("X-Msh-Platform", KIMI_PLATFORM),
-    ("X-Msh-Version", "1"),
-    ("X-Msh-Device-Name", kimi_ascii_header(host)),
-    ("X-Msh-Device-Model", kimi_ascii_header(kimi_os_type(os) + " " + arch)),
-    ("X-Msh-Os-Version", kimi_ascii_header(os)),
-    ("X-Msh-Device-Id", device_id),
-  ]
+fn kimi_config_with(base : String, host : String, os : String, arch : String) -> pion_auth_core::KimiConfig {
+  pion_auth_core::KimiConfig::{
+    origin: base,
+    client_id: KIMI_CLIENT_ID,
+    platform: KIMI_PLATFORM,
+    version: "1",
+    device_name: host,
+    device_model: kimi_os_type(os) + " " + arch,
+    os_version: os,
+  }
 }
 
-fn kimi_headers(device_id : String) -> Array[(String, String)] {
-  kimi_headers_with(device_id, station_sys::hostname(), station_sys::os_name(), station_sys::arch_name())
+fn kimi_config(base : String) -> pion_auth_core::KimiConfig {
+  kimi_config_with(base, station_sys::hostname(), station_sys::os_name(), station_sys::arch_name())
+}
+
+fn kimi_headers_with(device_id : String, host : String, os : String, arch : String) -> Array[(String, String)] {
+  pion_auth_core::kimi_headers(kimi_config_with("", host, os, arch), device_id)
 }
 
 // Formats Kimi renewal errors for logs using only HTTP status and whitelisted RFC 6749/8628 error codes,
 // never logging raw provider free-text bodies.
 fn kimi_safe_error_code(status : Int, raw_err : String) -> String {
-  let code = raw_err.trim()
-  let allowed = code == "invalid_grant" ||
-  code == "invalid_client" ||
-  code == "invalid_request" ||
-  code == "unauthorized_client" ||
-  code == "access_denied" ||
-  code == "expired_token" ||
-  code == "temporarily_unavailable" ||
-  code == "server_error" ||
-  code == "slow_down" ||
-  code == "authorization_pending" ||
-  code == "unsupported_grant_type"
-  if status > 0 {
-    if allowed { "HTTP " + status.to_string() + " (" + code + ")" } else { "HTTP " + status.to_string() }
-  } else if allowed {
-    code
-  } else {
-    "network_error"
-  }
+  pion_auth_core::safe_oauth_error_code(status, raw_err)
 }
 
 fn kimi_in(text : String) -> Option[KimiLogin] {
@@ -172,9 +147,7 @@ fn write_kimi(home : String, login : KimiLogin) -> Result[Unit, String] {
 
 // Due when less than half its life remains (at least 5 minutes, matching `kimi.ts` `kimiDue`).
 fn kimi_login_due(login : KimiLogin, now_ms : Int64) -> Bool {
-  let half = login.life_ms / 2L
-  let margin = if half > KIMI_RENEW_MIN_MS { half } else { KIMI_RENEW_MIN_MS }
-  login.expires_at - now_ms < margin
+  pion_auth_core::token_is_due(login.expires_at, login.life_ms, now_ms, min_margin_ms=KIMI_RENEW_MIN_MS)
 }
 
 fn kimi_signed_in_profile(p : base_codec::Json) -> Bool {
@@ -182,74 +155,12 @@ fn kimi_signed_in_profile(p : base_codec::Json) -> Bool {
   field(acc, "kind") == "api-provider" && field(acc, "provider") == "kimi-code" && (prop(acc, "login") is Bool(true))
 }
 
-fn kimi_token_of(body : base_codec::Json) -> Option[KimiToken] {
-  let access = match prop(body, "access_token") { Str(s) => s; _ => return None }
-  let refresh = match prop(body, "refresh_token") { Str(s) => s; _ => return None }
-  let expires_sec = match prop(body, "expires_in") {
-    Num(n, _) if n > 0.0 => n.to_int64()
-    _ => 900L
-  }
-  Some(KimiToken::{ access, refresh, expires_in_ms: expires_sec * 1000L })
-}
-
-fn kimi_error_of(status : Int, body : base_codec::Json) -> String {
-  match prop(body, "error") {
-    Str(e) if e != "" => e
-    _ => match prop(body, "message") {
-      Str(m) if m != "" => m
-      _ => "HTTP " + status.to_string()
-    }
-  }
-}
-
-fn kimi_post_form(
-  base : String,
-  path : String,
-  form : Array[(String, String)],
-  device_id : String,
-  http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
-) -> Result[(Int, base_codec::Json), String] {
-  let full_form : Array[(String, String)] = [("client_id", KIMI_CLIENT_ID)]
-  for kv in form { full_form.push(kv) }
-  let headers : Array[(String, String)] = [
-    ("content-type", "application/x-www-form-urlencoded"),
-    ("accept", "application/json"),
-  ]
-  for kv in kimi_headers(device_id) { headers.push(kv) }
-  let (status, text) = http_fn("POST", base + path, headers, console_encode_form(full_form))?
-  let body = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  Ok((status, body))
-}
-
-fn kimi_seconds_or(v : base_codec::Json, fallback : Int64) -> Int64 {
-  match v {
-    Num(n, _) if n >= 0.0 => n.to_int64()
-    _ => fallback
-  }
-}
-
 fn start_kimi_device(
   base : String,
   device_id : String,
   http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
 ) -> Result[DeviceGrant, String] {
-  let (status, body) = kimi_post_form(base, "/api/oauth/device_authorization", [], device_id, http_fn)?
-  let device_code = match prop(body, "device_code") { Str(s) if s != "" => s; _ => "" }
-  let user_code = match prop(body, "user_code") { Str(s) if s != "" => s; _ => "" }
-  if status != 200 || device_code == "" || user_code == "" {
-    return Err(kimi_error_of(status, body))
-  }
-  let url = match prop(body, "verification_uri_complete") {
-    Str(s) if s != "" => s
-    _ => field(body, "verification_uri")
-  }
-  Ok(DeviceGrant::{
-    device_code,
-    user_code,
-    url,
-    expires_in_ms: kimi_seconds_or(prop(body, "expires_in"), 600L) * 1000L,
-    interval_ms: kimi_seconds_or(prop(body, "interval"), 5L) * 1000L,
-  })
+  Ok(device_grant_from_core(pion_auth_core::start_kimi_device(kimi_config(base), device_id, http_fn)?))
 }
 
 fn kimi_device_token(
@@ -258,21 +169,7 @@ fn kimi_device_token(
   device_id : String,
   http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
 ) -> Result[DevicePollAnswer, String] {
-  let (status, body) = kimi_post_form(base, "/api/oauth/token", [
-    ("device_code", device_code),
-    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-  ], device_id, http_fn)?
-  if status == 200 {
-    match kimi_token_of(body) {
-      Some(tok) => return Ok(DevicePollAnswer::Token(tok.access, tok.refresh, tok.expires_in_ms, None))
-      None => ()
-    }
-  }
-  let e = kimi_error_of(status, body)
-  if e == "authorization_pending" || e == "slow_down" {
-    return Ok(DevicePollAnswer::Pending(e == "slow_down"))
-  }
-  Ok(DevicePollAnswer::Error(e))
+  Ok(device_poll_from_core(pion_auth_core::poll_kimi_device(kimi_config(base), device_id, device_code, http_fn)?))
 }
 
 fn renew_kimi_token(
@@ -281,25 +178,15 @@ fn renew_kimi_token(
   device_id : String,
   http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
 ) -> Result[KimiToken, KimiRenewErr] {
-  let (status, body) = match kimi_post_form(base, "/api/oauth/token", [
-    ("grant_type", "refresh_token"),
-    ("refresh_token", refresh),
-  ], device_id, http_fn) {
-    Ok(r) => r
-    Err(_) => return Err(KimiRenewErr::Transient(kimi_safe_error_code(0, "")))
+  match pion_auth_core::refresh_kimi_token(kimi_config(base), device_id, refresh, http_fn) {
+    Ok(tok) => Ok(KimiToken::{
+      access: tok.access_token,
+      refresh: tok.refresh_token,
+      expires_in_ms: tok.expires_in_ms,
+    })
+    Err(pion_auth_core::RenewError::Refused(st, safe)) => Err(KimiRenewErr::Refused(st, safe))
+    Err(pion_auth_core::RenewError::Transient(safe)) => Err(KimiRenewErr::Transient(safe))
   }
-  if status == 200 {
-    match kimi_token_of(body) {
-      Some(tok) => return Ok(tok)
-      None => ()
-    }
-  }
-  let raw_err = kimi_error_of(status, body)
-  let safe = kimi_safe_error_code(status, raw_err)
-  if status == 400 || status == 401 || status == 403 {
-    return Err(KimiRenewErr::Refused(status, safe))
-  }
-  Err(KimiRenewErr::Transient(safe))
 }
 
 fn kimi_registry_lock_of(reg : Mutex[Map[String, Mutex[Int]]], home : String) -> Mutex[Int] {
