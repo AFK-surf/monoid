@@ -208,8 +208,13 @@ function pagePriority(op: "entries" | "letters", params: unknown): Asked["priori
 
 function priority(ask: Ask): Asked["priority"] {
   if (INTERACTIVE.has(ask.op) || ask.op === CHECKPOINT) return "interactive";
-  if (ask.op === "changed" && ask.args?.op === "sharedChats") return "interactive";
+  if (ask.op === "changed") {
+    const sub = (ask.args as { op?: unknown } | null)?.op;
+    if (sub === "sharedChats") return "interactive";
+    if (sub === "chats" || sub === "sessions" || sub === "threads") return "bounded";
+  }
   if (ask.op === "openJobs" && ask.args?.chats === false) return "interactive";
+  if (ask.op === "sessions" || ask.op === "threads" || ask.op === "policyChecks") return "bounded";
   if (ask.op === "entries" || ask.op === "letters") return pagePriority(ask.op, ask.args?.params);
   return "bulk";
 }
@@ -335,6 +340,7 @@ export class Readers {
   /// Concurrent `openJobs` reads for the same `(workspace, home, chats, lang)` share one reader execution; cleared on
   /// every store write (`checkpointSoon`) so reads after a write never join an earlier snapshot.
   private inFlightOpenJobs = new Map<string, InFlightRead>();
+  private inFlightThreads = new Map<string, InFlightRead>();
   /// Concurrent `timeline` reads for the same `(background, key, before, limit, from, to, after, brief, lang)` share
   /// one reader execution; not cleared on `checkpointSoon()` because transcripts live on disk and entries are removed
   /// once settled.
@@ -617,6 +623,7 @@ export class Readers {
     if (op === "outflowChats") return this.outflowChatsRead(args, lang, told, background, signal);
     if (op === "recentChatList") return this.recentChatRead(args, lang, told, signal);
     if (op === "sessions") return this.sessionListRead(args, lang, told, background, signal);
+    if (op === "threads" && !told && !background && onTag === undefined) return this.threadsRead(args, lang, signal);
     if (op === "openJobs" && !told && !background) return this.openJobsRead(args, lang, signal);
     const bg = background || filling(op, args);
     if (op === "timeline" && !told) return this.timelineRead(args, lang, bg, signal);
@@ -697,6 +704,40 @@ export class Readers {
     const home = viewer.home !== false;
     const key = `${chats ? "1" : "0"}\0${home ? "1" : "0"}\0${chats ? installerLang(lang) : ""}\0${wsKey}`;
     return this.coalesce(this.inFlightOpenJobs, key, (sharedSignal) => this.saidRead("openJobs", args, lang, false, false, sharedSignal), signal);
+  }
+
+  private threadsRead(args: unknown, lang: Ask["lang"], signal?: AbortSignal): Promise<Text> {
+    if (this.closed) return Promise.reject(stopping());
+    if (signal?.aborted) return Promise.reject(cancelled());
+    if (args === null || typeof args !== "object" || Array.isArray(args)) {
+      return this.saidRead("threads", args, lang, false, false, signal);
+    }
+    const a = args as { viewer?: unknown; session?: unknown; lang?: unknown };
+    const rawViewer = a.viewer;
+    if (rawViewer === null || rawViewer === undefined || typeof rawViewer !== "object" || Array.isArray(rawViewer)) {
+      return this.saidRead("threads", args, lang, false, false, signal);
+    }
+    const viewer = rawViewer as { workspace?: unknown; home?: unknown; member?: unknown; role?: unknown };
+    if (
+      (viewer.workspace !== undefined && viewer.workspace !== null && typeof viewer.workspace !== "string") ||
+      (viewer.home !== undefined && typeof viewer.home !== "boolean") ||
+      (viewer.member !== undefined && viewer.member !== null && typeof viewer.member !== "string") ||
+      (viewer.role !== undefined && viewer.role !== null && typeof viewer.role !== "string") ||
+      (a.session !== undefined && a.session !== null && typeof a.session !== "string") ||
+      (a.lang !== undefined && typeof a.lang !== "string")
+    ) {
+      return this.saidRead("threads", args, lang, false, false, signal);
+    }
+    const resolvedLang = typeof a.lang === "string" ? installerLang(langOf(a.lang)) : installerLang(lang);
+    const key = JSON.stringify([
+      typeof viewer.workspace === "string" ? `s:${viewer.workspace}` : "n",
+      viewer.home !== false ? "1" : "0",
+      typeof viewer.member === "string" ? `s:${viewer.member}` : "n",
+      typeof viewer.role === "string" ? `s:${viewer.role}` : "n",
+      typeof a.session === "string" ? `s:${a.session}` : "n",
+      resolvedLang,
+    ]);
+    return this.coalesce(this.inFlightThreads, key, (sharedSignal) => this.saidRead("threads", args, lang, false, false, sharedSignal), signal);
   }
 
   private timelineRead(args: unknown, lang: Ask["lang"], background: boolean, signal?: AbortSignal): Promise<Text> {
@@ -1256,6 +1297,7 @@ export class Readers {
   checkpointSoon() {
     if (this.closed) return;
     this.inFlightOpenJobs.clear();
+    this.inFlightThreads.clear();
     if (this.checkpointing) return void (this.again = true);
     this.checkpointing = true;
     this.again = false;
@@ -1316,6 +1358,7 @@ export class Readers {
   close() {
     this.closed = true;
     this.inFlightOpenJobs.clear();
+    this.inFlightThreads.clear();
     this.inFlightTimeline.clear();
     this.inFlightSessionPlace.clear();
     if (this.minutes !== null) void this.minutes.close();
