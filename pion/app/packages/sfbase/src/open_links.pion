@@ -13,9 +13,12 @@ import "ui"
 //
 // - `item` (an item's link, a session's in Slack: /o/<workspace>/<station>/<session>, maybe `?service=<job>`): its
 //   chat, with its web service over it; tapped in the chat it is about (or in one whose agent it is), only the
-//   service over this chat; from outside the app (a notification, another app), the chat over its workspace's Home.
+//   service over this chat; from outside the app, the chat over its workspace's Home, except a notification on a
+//   phone's stack opens in a bottom sheet over the current page (or pushes over it when carrying service/history,
+//   notice_over_stack) so dismissing/Back returns to it.
 // - `chat` (a chat's reference, /w/<workspace>/s/<station>/chats/<key>): that chat over this one; another
-//   workspace's, the workspace switched to and the chat over its Home.
+//   workspace's, the workspace switched to and the chat over its Home (a notification on a phone's stack opens in a
+//   bottom sheet over the current page, keeping the workspace in view).
 // - `history` (`?history=<key>`, maybe with `entry`): that agent's execution history over the chat it is in, at the
 //   entry; alone, over the chat the link is in.
 // - `invite` (/invite#<token>): what the invitation leads to, before it is accepted, as the frame shows it.
@@ -321,6 +324,12 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         match at { Some(seq) => go_to(r, seq, keep_place=false); Option::None => () }
         return true
       }
+      if notice && outside && notice_over_stack(src, address, t.chat, Option::None, t.history != "", at) {
+        if t.history != "" {
+          push_history(r, t.history, t.entry)
+        }
+        return true
+      }
       match at { Some(seq) => go_to(r, seq); Option::None => () }
       match app.nav.top() {
         .Chat(top) if top.station == address && top.session == t.chat =>
@@ -334,7 +343,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         // to this chat; switching took the whole stack down to that workspace's Home and slid the chat in over it)
         _ =>
         if ws != current && outside && workspace_joined(src, ws) {
-          open_item(src, ws, address, t.chat, Option::None, Option::None, notice=notice)
+          open_item(src, ws, address, t.chat, Option::None, at, notice=notice)
         } else {
           (shell.v.close_overlays)()
           if outside {
@@ -383,7 +392,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
           Option::None => ()
         }
       } else if outside && (ws == current || workspace_joined(src, ws)) {
-        open_item(src, ws, address, t.session, service, at, notice=notice)
+        open_item(src, ws, address, t.session, service, at, notice=notice, has_history=t.history != "")
       } else if here {
         match service {
           Some(job) => open_page(Page::Service(address, job))
@@ -562,8 +571,12 @@ pub fn chat_ref(station : String, session : String) -> ChatRef {
 ///|
 /// Whether `session` is one of the agents of the chat `r` shows (AppState.chatAgents): a link to an agent's own item
 /// tapped in the chat it works in.
-fn works_in(src : Source, r : ChatRef, session : String) -> Bool {
+pub fn chat_works_in(src : Source, r : ChatRef, session : String) -> Bool {
   agent_json(src.topic("chat", chat_params(r)).get().value, session) is Some(_)
+}
+
+fn works_in(src : Source, r : ChatRef, session : String) -> Bool {
+  chat_works_in(src, r, session)
 }
 
 ///|
@@ -593,24 +606,65 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
 }
 
 ///|
-/// A notification's chat (`station`, `session`, at `at`) opened over the chat open now on a phone's stack where that is
-/// of its workspace `ws`, in view: the same chat gone to the message alone. Whether it was (none open, or another workspace's: no).
-fn notice_over_chat(src : Source, ws : String, station : String, session : String, at : Option[Double]) -> Bool {
+/// A notification's chat (`station`, `session`, optional `service`, `has_history`, at `at`) opened over the current
+/// page on a phone's stack without clearing the stack or switching `workspace_in_view`:
+/// - Plain chat notifications (`service is None && !has_history`) open in a bottom sheet drawer (`open_notice_sheet`),
+///   unless that chat is already on top of `app.nav` with no notice drawer open (in which case overlays close and it
+///   only jumps to `at`).
+/// - Notifications carrying `service` or `has_history` push directly over the current page via `open_over`.
+/// - Cold start with no workspace in view yet on Home returns false so the regular route selects the target workspace.
+fn notice_over_stack(src : Source, station : String, session : String, service : Option[String], has_history : Bool, at : Option[Double]) -> Bool {
   guard shell.v.stacked else { return false }
-  guard signals::untracked(fn() { workspace_in_view(src).0 }) is Some(w) && w.id == ws else { return false }
-  guard app.nav.top() is .Chat(open) else { return false }
-  // (what is over the chat put down first: the notification's chat is not opened under a sheet or menu)
-  (shell.v.close_overlays)()
-  let r = chat_ref(station, session)
-  match at {
-    Some(seq) => {
-      hostapi::log("notice opens \{station}|\{session} at \{seq.to_int()}")
-      go_to(r, seq, keep_place=false)
-    }
-    Option::None => ()
+  if app.nav.depth() == 1 && app.nav.top() == .Home && signals::untracked(fn() { workspace_in_view(src).0 }) is None {
+    return false
   }
-  if open.station != r.station || open.session != r.session {
-    history_act(fn() { (shell.v.open_over)(.Chat(r)) })
+  let r = chat_ref(station, session)
+  let drawer_open = (shell.v.notice_sheet_open)()
+  let (same_top, target_r) = match app.nav.top() {
+    .Chat(open) if !drawer_open && open.station == r.station && (open.session == r.session || works_in(src, open, r.session)) => (true, open)
+    _ => (false, r)
+  }
+  let mut jumped = false
+  let jump_to = fn(dest : ChatRef) {
+    jumped = true
+    match at {
+      Some(seq) => {
+        hostapi::log("notice opens \{station}|\{session} at \{seq.to_int()}")
+        go_to(dest, seq, keep_place=false)
+      }
+      Option::None => ()
+    }
+  }
+  if same_top && service is None && !has_history {
+    (shell.v.close_overlays)()
+    jump_to(target_r)
+    mark_notice_immediate_stay()
+    bring_chosen()
+    return true
+  }
+  if service is None && !has_history {
+    jump_to(r)
+    if (shell.v.open_notice_sheet)(src, r) {
+      mark_notice_immediate_stay()
+      bring_chosen()
+      return true
+    }
+  }
+  // (what is over the current page put down first: the notification's chat is not opened under a sheet or menu)
+  (shell.v.close_overlays)()
+  if !jumped {
+    jump_to(target_r)
+  }
+  if !same_top || service is Some(_) {
+    history_act(fn() {
+      if !same_top {
+        (shell.v.open_over)(.Chat(r))
+      }
+      match service {
+        Some(job) => open_page(Page::Service(station, job))
+        Option::None => ()
+      }
+    })
   }
   mark_notice_immediate_stay()
   bring_chosen()
@@ -619,20 +673,22 @@ fn notice_over_chat(src : Source, ws : String, station : String, session : Strin
 
 ///|
 /// An item's chat from outside (AppState.openItem): its workspace in view, nothing over Home but the chat (and its
-/// web service over it), opened at `at` (the message a notification is about).
-pub fn open_item(src : Source, ws : String, station : String, session : String, service : Option[String], at : Option[Double], notice? : Bool) -> Unit {
+/// web service over it), opened at `at` (the message a notification is about). On a phone's stack, a notification
+/// opens in a bottom sheet drawer (or pushes over the current page when carrying service/history) via `notice_over_stack`.
+pub fn open_item(src : Source, ws : String, station : String, session : String, service : Option[String], at : Option[Double], notice? : Bool, has_history? : Bool) -> Unit {
   let notice = match notice { Some(v) => v, None => false }
+  let has_history = match has_history { Some(v) => v, None => false }
   // (the chat in a window of its own: there, at that message; else its workspace another window shows live: opened in
   // that window, never here too: window_chat.pion, window_workspace.pion)
   if service is None && chat_window_front_at(chat_ref(station, session), at) {
     return
   }
-  if in_workspace_window(ws, fn() { open_item(src, ws, station, session, service, at, notice=notice) }) {
+  if in_workspace_window(ws, fn() { open_item(src, ws, station, session, service, at, notice=notice, has_history=has_history) }) {
     return
   }
-  // (a notification tapped while a chat of its workspace is open: over it, Back going to it again, not to the list;
-  // the same chat, only to the message)
-  if notice && service is None && notice_over_chat(src, ws, station, session, at) {
+  // (a notification tapped on a phone's stack: bottom sheet drawer for plain chat notices, or pushed over the current
+  // page for service/history notices, without switching workspace or clearing the stack)
+  if notice && notice_over_stack(src, station, session, service, has_history, at) {
     return
   }
   // (one act, all its steps: an entry for where it left from, of where it lands)
