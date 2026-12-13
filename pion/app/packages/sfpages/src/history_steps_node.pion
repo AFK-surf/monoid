@@ -205,14 +205,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   v.reacts(fn() { (steps_own.focus.get(fk), rows.get().0.length()) }, fn(now) {
     guard now.0 is Some(e) else { return }
     let loaded = settings::items(signals::untracked(fn() { src.topic("history", params).get().value }), "items")
-    let mut holding = None
-    for j in 0..<loaded.length() {
-      if collections::opt_map(entries_of(Some(loaded[j])), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) {
-        holding = Some(j)
-        break
-      }
-    }
-    match holding {
+    match steps_holding(loaded, e) {
       Some(at) => {
         if steps_own.only_io.untracked() && settings::flag(collections::arr_get(loaded, at), "work") {
           steps_own.only_io.set(false)
@@ -4083,6 +4076,58 @@ pub fn history_focus(station : String, key : String, entry : Int) -> Unit {
 
 ///|
 /// The transcript entries an item spans (HistoryItem.entries: its first and last), if it says.
+///|
+/// The first of `loaded` whose entries hold entry `e`, as a walk from the first finds it. The core lists a history's
+/// items in the order of their entries, each its own run of them (its first and last), so one past the ends is answered at once and one within them by halving
+/// (items without entries skipped over), then the run of items holding it walked back to its first; only an entry
+/// within the ends that halving does not find (a gap, items out of order) is looked for by the walk itself.
+fn steps_holding(loaded : Array[codec::Json], e : Int) -> Option[Int] {
+  let n = loaded.length()
+  let holds = fn(j : Int) { collections::opt_map(entries_of(Some(loaded[j])), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) }
+  // the nearest item with entries from `j` toward `step`, within lo..=hi
+  let near = fn(j : Int, step : Int, lo : Int, hi : Int) {
+    let mut k = j
+    while k >= lo && k <= hi && entries_of(Some(loaded[k])) is None { k += step }
+    if k >= lo && k <= hi { k } else { -1 }
+  }
+  let first = near(0, 1, 0, n - 1)
+  if first < 0 { return None }
+  let last = near(n - 1, -1, 0, n - 1)
+  match (entries_of(Some(loaded[first])), entries_of(Some(loaded[last]))) {
+    (Some(f), Some(l)) if e < f.0 || e > l.1 => return None
+    _ => ()
+  }
+  let mut lo = first
+  let mut hi = last
+  let mut found = -1
+  while lo <= hi && found < 0 {
+    let mid = lo + (hi - lo) / 2
+    let mut at = near(mid, 1, mid, hi)
+    if at < 0 { at = near(mid, -1, lo, mid) }
+    if at < 0 { break }
+    match entries_of(Some(loaded[at])) {
+      Some(x) if e < x.0 => hi = at - 1
+      Some(x) if e > x.1 => lo = at + 1
+      Some(_) => found = at
+      None => break
+    }
+  }
+  if found >= 0 {
+    // (back over the items that hold it too, or have no entries, to the first that holds it)
+    let mut k = found - 1
+    while k >= 0 && (entries_of(Some(loaded[k])) is None || holds(k)) {
+      if holds(k) { found = k }
+      k -= 1
+    }
+    return Some(found)
+  }
+  for j in 0..<n {
+    if holds(j) { return Some(j) }
+  }
+  None
+}
+
+///|
 fn entries_of(item : Option[codec::Json]) -> Option[(Int, Int)] {
   match settings::field(item, "entries") {
     j => match j { Option::Some(codec::Json::Array(xs)) => if xs.length() == 2 { let el = xs[0]; let first = xs[1]; match (el, first) { (codec::Json::Number(a0, _), codec::Json::Number(b0, _)) => { let a = a0; let b = b0; Some((a.to_int(), b.to_int())) }, _ => match j { _ => Option::None } } } else { match j { _ => Option::None } }, _ => match j { _ => Option::None } }

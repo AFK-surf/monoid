@@ -1899,8 +1899,7 @@ pub fn reset() -> Unit {
   lone_shown.v = signals::signal(Option::None)
   remote_tabs_reset()
   windows_open.clear()
-  windows_here_show.clear()
-  windows_here_owner.clear()
+  windows_here_reset()
   windows_here_version.set(0)
   startup_window_owner.v = Option::None
   windows_here_opening_owner.v = Option::None

@@ -1427,12 +1427,22 @@ fn HistQueue::set_all(self : HistQueue, reads : Array[HistoryRead]) -> Unit {
   self.head = 0
 }
 
-/// The first taken off it (one there: `length() > 0`).
+/// The first taken off it (one there: `length() > 0`). The reads taken off stay held in `items` below `head` only
+/// until they are as many as what is left (and at least 64): then what is left is moved to an array of its own, so a
+/// queue that is never emptied (a read put on as one is taken) holds what it has, not all it ever held, at O(1) a
+/// read.
 fn HistQueue::shift(self : HistQueue) -> HistoryRead {
   let first = self.items[self.head]
   self.head += 1
   if self.head == self.items.length() {
     self.items = []
+    self.head = 0
+  } else if self.head >= 64 && self.head * 2 >= self.items.length() {
+    let rest : Array[HistoryRead] = []
+    for i in self.head..<self.items.length() {
+      rest.push(self.items[i])
+    }
+    self.items = rest
     self.head = 0
   }
   first

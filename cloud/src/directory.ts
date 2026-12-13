@@ -100,7 +100,7 @@ export class Directory extends DurableObject<Env> {
       betaTold: (sub) => this.#admin.betaTold(sub),
       setBeta: (sub, on) => this.setBeta(sub, on),
       setMayCreate: (sub, on) => this.setMayCreate(sub, on),
-      inviteCodes: () => this.inviteCodes(),
+      inviteCodes: (usedBy, codes) => this.inviteCodes(usedBy, codes),
       keepCounts: (force) => this.#admin.keepCounts(force),
       changed: (workspace, list, also, only, stations, membershipsChanged) => this.#workspaces.changed(workspace, list, also, only, stations, membershipsChanged),
       notifyStationPeers: (workspace, skip) => this.#workspaces.notifyStationPeers(workspace, skip),
@@ -727,8 +727,8 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.adminLoad();
   }
 
-  inviteCodes(): InviteCodeView[] {
-    return this.#admin.inviteCodes();
+  inviteCodes(usedBy: string | null = null, codes: readonly string[] | null = null): InviteCodeView[] {
+    return this.#admin.inviteCodes(usedBy, codes);
   }
 
   createInviteCode(sub: string, note: unknown, days: unknown, beta = false): InviteCodeView {

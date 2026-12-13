@@ -213,10 +213,11 @@ export class KeptCacheStore {
     ).map((r) => ({ station: String(r[0]), of: String(r[1]) }));
   }
 
-  /// Stop looking through an owner's sources once none of its older trees remain.
-  hasOldMd(station: string, of: string, reading: number): boolean {
-    if (!this.#mdKept) return false;
-    return this.#env.sql.all("SELECT 1 FROM md_kept WHERE station = ? AND of = ? AND CAST(substr(key, 1, instr(key, '.') - 1) AS INTEGER) < ? LIMIT 1", [station, of, reading]).length > 0;
+  /// The keys of an owner's trees from an older reading, read once as its sources are first looked through: each page
+  /// takes off those of the texts it held, and the owner is left once none remain (md-ahead.ts `#upgrade`).
+  oldMdKeys(station: string, of: string, reading: number): Set<string> {
+    if (!this.#mdKept) return new Set();
+    return new Set(this.#env.sql.all("SELECT key FROM md_kept WHERE station = ? AND of = ? AND CAST(substr(key, 1, instr(key, '.') - 1) AS INTEGER) < ?", [station, of, reading]).map((r) => String(r[0])));
   }
 
   /// A bounded page of a cached tree owner's source entries, newest first. Sequence numbers need not be contiguous.

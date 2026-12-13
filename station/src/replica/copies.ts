@@ -44,16 +44,21 @@ export const PEER_LEVEL_MIN_MS = 15_000;
 export const S3_LEVEL_MIN_MS = 60_000;
 export const PEER_LEVEL_COALESCE_BYTES = 16 * 1024;
 
-function estimatedPeerHeadBytes(head: Head): number {
-  if (head.transcriptManifest !== undefined) return PEER_LEVEL_COALESCE_BYTES;
-  const tfCount = head.transcriptFiles !== undefined ? Object.keys(head.transcriptFiles).length : 0;
-  return (
-    Object.keys(head.files).length * 76 +
-    tfCount * 76 +
-    head.batches.length * 48 +
-    head.runs.length * 48 +
-    256
-  );
+/// A head is never changed once made (a pass makes a new one), so its estimate is worked out once: each keeper's check
+/// asked it again, walking every file's key.
+const peerHeadBytes = new WeakMap<object, number>();
+
+export function estimatedPeerHeadBytes(head: Head): number {
+  const kept = peerHeadBytes.get(head);
+  if (kept !== undefined) return kept;
+  let bytes: number;
+  if (head.transcriptManifest !== undefined) bytes = PEER_LEVEL_COALESCE_BYTES;
+  else {
+    const tfCount = head.transcriptFiles !== undefined ? Object.keys(head.transcriptFiles).length : 0;
+    bytes = Object.keys(head.files).length * 76 + tfCount * 76 + head.batches.length * 48 + head.runs.length * 48 + 256;
+  }
+  peerHeadBytes.set(head, bytes);
+  return bytes;
 }
 /// Transcript scans are debounced separately so chat sync stays sub-second while active turns write transcripts.
 export const TRANSCRIPT_GATHER_MS = 30_000;

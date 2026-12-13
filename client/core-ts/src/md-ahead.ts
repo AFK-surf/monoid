@@ -7,7 +7,7 @@
 import { Effect } from "effect";
 import type { Data } from "./data.ts";
 import { merge } from "./entries.ts";
-import { MD_READING, mdKey, oldMdKey, refreshMarkdown } from "./markdown.ts";
+import { MD_READING, mdKey, oldMdKey, olderMdKeys, refreshMarkdown } from "./markdown.ts";
 import { current as lang } from "./i18n.ts";
 import { noticeShown } from "./notice-code.ts";
 import { runChangeOf } from "./run-change.ts";
@@ -104,7 +104,8 @@ export class MdAhead {
       if (db.readOnly || db.meta("md_reading_ahead") === String(MD_READING)) continue;
       let after = { station: "", of: "" };
       let owners: { station: string; of: string }[] = [];
-      let owner: { station: string; of: string; before: number } | null = null;
+      // (`old`: the keys of its trees from an older reading not yet met in its sources, read once as it is taken up)
+      let owner: { station: string; of: string; before: number; old: Set<string> } | null = null;
       let candidates: { text: string; key: string }[] = [];
       const store = () => (owner === null ? undefined : this.#data.mdStore(owner.station, owner.of));
       this.#data.maintain(db, {
@@ -117,7 +118,7 @@ export class MdAhead {
               const old = oldMdKey(s, c.key, 1);
               if (old !== null) timed("md.upgrade", () => refreshMarkdown(c.text, s, old));
             }
-            // (a page's trees written in one transaction, before its owner is looked at again: `hasOldMd`)
+            // (a page's trees written in one transaction, before its owner is looked at again)
             if (candidates.length === 0) this.#data.flushMd();
             return { more: true };
           }
@@ -129,11 +130,12 @@ export class MdAhead {
               return { more: false };
             }
             after = next;
-            owner = { ...next, before: Number.MAX_SAFE_INTEGER };
+            owner = { ...next, before: Number.MAX_SAFE_INTEGER, old: new Set() };
             if (store() === undefined) owner = null;
+            else owner.old = db.oldMdKeys(next.station, next.of, MD_READING);
             return { more: true };
           }
-          if (!db.hasOldMd(owner.station, owner.of, MD_READING)) {
+          if (owner.old.size === 0) {
             owner = null;
             return { more: true };
           }
@@ -147,7 +149,10 @@ export class MdAhead {
           for (const row of page) {
             for (const text of sourceTexts(row.json)) {
               if (text === "") continue;
-              found.push({ text, key: mdKey(text) });
+              const key = mdKey(text);
+              found.push({ text, key });
+              // (its older trees met: read again below, or kept already in this reading)
+              for (const old of olderMdKeys(key, 1)) owner.old.delete(old);
             }
           }
           const s = store();

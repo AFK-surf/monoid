@@ -248,7 +248,7 @@ export interface DirectoryHost {
   betaTold(sub: string): void;
   setBeta(sub: string, on: boolean): { sub: string; beta: boolean };
   setMayCreate(sub: string, on: boolean): { sub: string; may_create: boolean };
-  inviteCodes(): InviteCodeView[];
+  inviteCodes(usedBy?: string | null, codes?: readonly string[] | null): InviteCodeView[];
   keepCounts(force?: boolean): void;
   changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full" | "none", membershipsChanged?: boolean): ChangedView | null;
   notifyStationPeers(workspace: string, skip?: Iterable<string>): void;

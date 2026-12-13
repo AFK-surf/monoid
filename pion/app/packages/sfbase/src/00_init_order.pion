@@ -38571,6 +38571,11 @@ let windows_here_version : signals::Signal[Int] = signals::signal(0)
 // origin: window.mbt:335:1:45:64
 let windows_here_owner : collections::OrderedMap[Int, String] = collections::ordered_map_new()
 
+// How many windows of this run beside its first show each screen (by owner, station and screen) and each terminal
+// (by station and terminal), kept with windows_here_show and windows_here_owner (window.pion windows_here_set)
+let windows_here_screens : Map[String, Int] = Map::new()
+let windows_here_terminals : Map[String, Int] = Map::new()
+
 // origin: window.mbt:353:1:46:46
 let tab_windows : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
