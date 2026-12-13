@@ -79,7 +79,7 @@ test "w1 pace: compact codec roundtrip, deterministic prefixSha, and tail merge 
   }
 }
 
-test "w1 pace: profile_pace table is lazily created, migrates & removes legacy station row, and drops on overview delete" {
+test "w1 pace: profile_pace table is created on open, migrates & removes legacy station row, and drops on overview delete" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let h = match store::open_account_db(s.sh, "w1-pace") {
@@ -93,25 +93,32 @@ test "w1 pace: profile_pace table is lazily created, migrates & removes legacy s
       _ => false
     }
   }
-  w1p_must(!table_exists(), "cold open must not create profile_pace table")
+  w1p_must(table_exists(), "open_account_db must create profile_pace table before queries prepare")
   match store::get_profile_pace(db, "ws/st1") {
     sql::SqlResult::Ok(None) => ()
-    _ => panic("expected None before creation")
+    _ => panic("expected None before write")
   }
-  w1p_must(!table_exists(), "read before creation must not create profile_pace table")
 
   let _ = store::upsert_station_doc(db, "ws/st1", "overview", "{\"id\":\"st1\"}", confirmed=Some(100L))
   let _ = store::upsert_station_doc(db, "ws/st1", "memory\nprofilePace", "{\"fromHour\":10,\"profiles\":{}}", confirmed=Some(100L))
   let compact_body = "{\"compact\":1,\"fromHour\":10,\"profiles\":{\"p1\":[[],[[12,\"\",2]]]},\"speedHours\":[],\"speedQuarters\":[],\"cacheHours\":[],\"cacheQuarters\":[]}"
-  match store::put_profile_pace(db, "ws/st1", "\"etag1\"", "etag1", 10, 12, 776, compact_body, 500L) {
+  match store::put_profile_pace(db, "ws/st1", "\"etag1\"", "etag1", 10, 12, 776, compact_body, 500L, drop_legacy=true) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic("put_profile_pace: " + e.message)
   }
-  w1p_must(table_exists(), "first write lazily creates profile_pace")
+  w1p_must(table_exists(), "profile_pace table remains present")
   match store::get_station_doc(db, "ws/st1", kind="memory\nprofilePace") {
     sql::SqlResult::Ok(None) => ()
     _ => panic("legacy memory\\nprofilePace row must be deleted on put_profile_pace")
   }
+  // Subsequent normal writes (drop_legacy=false) must not bump station table generation.
+  let gen_before = db.table_generation("station")
+  match store::put_profile_pace(db, "ws/st1", "\"etag2\"", "etag2", 10, 12, 776, compact_body, 600L) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put_profile_pace normal: " + e.message)
+  }
+  w1p_must(db.table_generation("station") == gen_before, "normal put_profile_pace must not touch station table")
+  let _ = store::put_profile_pace(db, "ws/st1", "\"etag1\"", "etag1", 10, 12, 776, compact_body, 500L)
   match store::get_profile_pace(db, "ws/st1") {
     sql::SqlResult::Ok(Some(row)) => w1p_must(row.etag == "\"etag1\"" && row.max_hour == 12, "persisted row matches")
     _ => panic("profile_pace row missing")

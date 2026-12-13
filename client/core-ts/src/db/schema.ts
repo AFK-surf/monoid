@@ -1459,9 +1459,10 @@ export function ensureUsageBlocks(sql: Sql, snapshot: SchemaSnapshot): void {
   );
 }
 
-/// Dedicated compact profile pace snapshot table, lazily initialized on first write so cold-start open/migrate
-/// runs zero extra DDL. Mirrors `pion/client-core/packages/store/src/profile_pace.pion` `sql_ensure_profile_pace`.
-export function ensureProfilePace(sql: Sql): void {
+/// Dedicated compact profile pace snapshot table, created during open when absent (snapshot fast-path runs zero DDL on
+/// steady-state cold opens). Mirrors `pion/client-core/packages/store/src/profile_pace.pion` `sql_ensure_profile_pace`.
+export function ensureProfilePace(sql: Sql, snapshot?: SchemaSnapshot): void {
+  if (snapshot && snapshot.tables.has("profile_pace") && snapshot.triggers.has("profile_pace_drop")) return;
   sql.exec(
     "CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
     "CREATE TRIGGER IF NOT EXISTS profile_pace_drop AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM profile_pace WHERE address = old.address; END;",

@@ -307,6 +307,8 @@ export class AccountDb {
     let verified = false;
     const snapshot = timed("readSchemaSnapshot", () => readSchemaSnapshot(sql));
     this.#legacyEntryThings = snapshot.indexes.has("entry_things");
+    this.#profilePaceTableChecked = true;
+    this.#profilePaceTableExists = snapshot.tables.has("profile_pace");
     let keptMakings: Map<string, unknown> | undefined;
     if (!this.readOnly) {
       try {
@@ -315,6 +317,9 @@ export class AccountDb {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
       ensureUsageBlocks(sql, snapshot);
+      ensureProfilePace(sql, snapshot);
+      this.#profilePaceEnsured = true;
+      this.#profilePaceTableExists = true;
       // (what is kept beside records, as each was made: `kept <table>`, read here for `kept.open`)
       const keptKeys = KEPT_ALL.map((d) => `kept ${d.table}`);
       const metaKeys = [
@@ -1353,7 +1358,7 @@ export class AccountDb {
     };
   }
 
-  putProfilePace(station: string, rec: ProfilePaceRecord): void {
+  putProfilePace(station: string, rec: ProfilePaceRecord, dropLegacy = false): void {
     this.#write(() => {
       if (!this.#profilePaceEnsured) {
         ensureProfilePace(this.sql);
@@ -1365,9 +1370,11 @@ export class AccountDb {
         "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [station, rec.etag, rec.rev, rec.fromHour, rec.maxHour, rec.maxQuarter, rec.body, rec.updatedAt],
       );
-      // Clean up legacy hot-table row once migrated into dedicated `profile_pace`.
-      this.sql.run("DELETE FROM station WHERE address = ? AND kind = 'memory\nprofilePace'", [station]);
-      this.#cache.delete(K("st", station, "memory\nprofilePace"));
+      if (dropLegacy) {
+        // Clean up legacy hot-table row once migrated into dedicated `profile_pace`.
+        this.sql.run("DELETE FROM station WHERE address = ? AND kind = 'memory\nprofilePace'", [station]);
+        this.#cache.delete(K("st", station, "memory\nprofilePace"));
+      }
     });
   }
 

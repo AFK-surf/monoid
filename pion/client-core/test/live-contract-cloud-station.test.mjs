@@ -136,7 +136,7 @@ const SAID = [
   ["station/src/api/routes/sessions.ts", sessionRoutes, [
     String.raw`method: "POST", pattern: /^\/changed\/threads$/, handle: (r) => changed(read, r, "threads", threadsOf(r), "id")`,
   ]],
-  ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
+  ["station/src/api/routes/accounts.ts", paceRoutes, ['v: param(r, "v"),', 'sinceRev: param(r, "sinceRev"),', 'compact: param(r, "compact"),']],
   ["station/src/api/routes/presets.ts", presetRoutes, [
     String.raw`pattern: /^\/presets\/others$/`,
     "records: await presets.others(wsOf(r), askerOf(r))",

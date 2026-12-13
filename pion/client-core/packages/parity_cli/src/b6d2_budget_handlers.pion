@@ -127,7 +127,11 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
                 None =>
                 match replies.get(path.split("&asOf=")[0]) {
                   Some(workload) => Some(workload)
-                  None => replies.get(path.split("?")[0])
+                  None =>
+                  match replies.get(path.split("&compact=")[0]) {
+                    Some(pace) => Some(pace)
+                    None => replies.get(path.split("?")[0])
+                  }
                 }
               }
             }

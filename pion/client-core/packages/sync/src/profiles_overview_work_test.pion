@@ -291,7 +291,7 @@ test "the stations' pace answers coming one after another make the pools once" {
 /// What the account's database keeps of station `i`'s pace: the hours of its first profile's last hour, `bump` as
 /// `pow_pace` said it.
 fn pow_kept_pace(core : ClientCore, i : Int) -> String {
-  let (v, _, _, _, _, _, _) = core.read_kept_profile_pace(pow_address(i))
+  let (v, _, _, _, _, _, _, _) = core.read_kept_profile_pace(pow_address(i))
   base_codec::json_stringify(v)
 }
 
@@ -440,11 +440,12 @@ test "multiple stations' pace due at once flush one per turn so app messages run
   let _ = core.handle_wire("{\"id\":7,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt.run_ready()
 
-  // Initial pace answers for all 4 stations: written at once.
+  // Initial pace answers for all 4 stations: written at once (draining through MAX_CONCURRENT_PACE = 3).
   let mut idx = 0
   let mut answered = 0
-  let upto1 = st.held.length()
-  for k in 0..<upto1 {
+  while idx < st.held.length() {
+    let k = idx
+    idx += 1
     if st.seen[k].contains("/profiles/pace") {
       answered += 1
       let body = base_codec::json_stringify(pow_pace(answered, per, 1)).to_bytes()
@@ -452,7 +453,6 @@ test "multiple stations' pace due at once flush one per turn so app messages run
       let _ = rt.run_ready()
     }
   }
-  idx = upto1
   pow_must(answered == n, "initial pace answered for all 4 stations")
   let firsts : Array[String] = []
   for i in 1..<(n + 1) {
@@ -468,8 +468,9 @@ test "multiple stations' pace due at once flush one per turn so app messages run
   }
   let _ = rt.run_ready()
   let mut answered2 = 0
-  let upto2 = st.held.length()
-  for k in idx..<upto2 {
+  while idx < st.held.length() {
+    let k = idx
+    idx += 1
     if st.seen[k].contains("/profiles/pace") {
       answered2 += 1
       let body = base_codec::json_stringify(pow_pace(answered2, per, 2)).to_bytes()

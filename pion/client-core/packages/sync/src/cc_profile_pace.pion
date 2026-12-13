@@ -32,6 +32,7 @@ struct PaceHeld {
   mut write_turn : Int64
   mut swr_pending : Bool
   mut swr_turn : Int64
+  mut has_legacy : Bool
   gen : Int
 }
 
@@ -62,6 +63,7 @@ fn pace_held_of(value : base_codec::Json, gen : Int, etag : String = "", rev : S
     write_turn: 0L,
     swr_pending: false,
     swr_turn: 0L,
+    has_legacy: false,
     gen,
   }
 }
@@ -244,20 +246,24 @@ fn ClientCore::read_kept_station_memory(self : ClientCore, st : String, key : St
 
 /// Reads persisted profile pace from dedicated `profile_pace` table (decoded to canonical JSON), falling back to legacy
 /// `station(kind='memory\nprofilePace')` during migration.
-fn ClientCore::read_kept_profile_pace(self : ClientCore, st : String) -> (base_codec::Json, Option[base_codec::Json], String, String, Int, Int, Int) {
+fn ClientCore::read_kept_profile_pace(
+  self : ClientCore,
+  st : String,
+) -> (base_codec::Json, Option[base_codec::Json], String, String, Int, Int, Int, Bool) {
   if !self.station_read_open(st) || self.observations_fenced(st) {
-    return (base_codec::Json::Null, None, "", "", 0, 0, 0)
+    return (base_codec::Json::Null, None, "", "", 0, 0, 0, false)
   }
   match store::get_profile_pace(self.db, st) {
     sql::SqlResult::Ok(Some(row)) => {
       match base_codec::json_parse(row.body) {
         base_codec::JsonParseResult::Ok(parsed) => {
           match decode_pace_compact(parsed) {
-            Some(decoded) => return (decoded, Some(parsed), row.etag, row.rev, row.from_hour, row.max_hour, row.max_quarter)
+            Some(decoded) =>
+            return (decoded, Some(parsed), row.etag, row.rev, row.from_hour, row.max_hour, row.max_quarter, false)
             None => match parsed {
               base_codec::Json::Obj(_) => {
                 let c = encode_pace_compact(parsed)
-                return (parsed, Some(c), row.etag, row.rev, row.from_hour, row.max_hour, row.max_quarter)
+                return (parsed, Some(c), row.etag, row.rev, row.from_hour, row.max_hour, row.max_quarter, false)
               }
               _ => ()
             }
@@ -273,9 +279,9 @@ fn ClientCore::read_kept_profile_pace(self : ClientCore, st : String) -> (base_c
     base_codec::Json::Obj(_) => {
       let c = encode_pace_compact(legacy)
       let (fh, mh, mq) = pace_bounds(c)
-      (legacy, Some(c), "", "", fh, mh, mq)
+      (legacy, Some(c), "", "", fh, mh, mq, true)
     }
-    _ => (base_codec::Json::Null, None, "", "", 0, 0, 0)
+    _ => (base_codec::Json::Null, None, "", "", 0, 0, 0, false)
   }
 }
 
@@ -284,7 +290,7 @@ fn ClientCore::pace_held(self : ClientCore, st : String) -> PaceHeld {
   match self.profile_pace.get(st) {
     Some(held) if held.gen == gen => held
     _ => {
-      let (value, compact, etag, rev, fh, mh, mq) = self.read_kept_profile_pace(st)
+      let (value, compact, etag, rev, fh, mh, mq, has_legacy) = self.read_kept_profile_pace(st)
       let held = PaceHeld::{
         value,
         compact,
@@ -303,6 +309,7 @@ fn ClientCore::pace_held(self : ClientCore, st : String) -> PaceHeld {
         write_turn: 0L,
         swr_pending: false,
         swr_turn: 0L,
+        has_legacy,
         gen,
       }
       self.profile_pace.set(st, held)
@@ -329,6 +336,7 @@ fn ClientCore::write_profile_pace_now(self : ClientCore, st : String, held : Pac
         }
       }
       let now = self.choose_now()
+      let drop_legacy = held.has_legacy
       match store::put_profile_pace(
         self.db,
         st,
@@ -339,8 +347,14 @@ fn ClientCore::write_profile_pace_now(self : ClientCore, st : String, held : Pac
         held.max_quarter,
         base_codec::json_stringify(compact),
         now,
+        drop_legacy=drop_legacy,
       ) {
-        sql::SqlResult::Ok(_) => held.last_written_at = Some(now)
+        sql::SqlResult::Ok(_) => {
+          held.last_written_at = Some(now)
+          if drop_legacy {
+            held.has_legacy = false
+          }
+        }
         sql::SqlResult::Err(_) => ()
       }
     }
@@ -378,14 +392,28 @@ fn ClientCore::drain_profile_pace_writes(self : ClientCore) -> Unit {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return
   }
+  let mut wrote = false
+  let remaining : Array[(String, Int64)] = []
   for item in items {
     let (st, turn) = item
     match self.profile_pace.get(st) {
       Some(held) if held.write_due && held.write_turn == turn && held.dirty => {
-        self.write_profile_pace_now(st, held)
+        if wrote {
+          remaining.push(item)
+        } else {
+          self.write_profile_pace_now(st, held)
+          wrote = true
+        }
       }
       _ => ()
     }
+  }
+  if remaining.length() > 0 {
+    for item in remaining {
+      self.pace_write_due.push(item)
+    }
+    // timer: yield between due profile_pace writes so app messages run between them.
+    self.rt.after(0, fn() { () })
   }
 }
 

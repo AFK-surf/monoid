@@ -77,35 +77,45 @@ pub fn put_profile_pace(
   max_quarter : Int,
   body : String,
   updated_at : Int64,
+  drop_legacy : Bool = false,
 ) -> sql::SqlResult[Unit] {
   if db.is_read_only() {
     return sql::SqlResult::Ok(())
   }
-  if !db.verified_tables.contains("profile_pace_ensured") {
+  if !has_profile_pace_table(db) {
     match db.exec(sql_ensure_profile_pace()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
         db.verified_tables.remove("profile_pace_absent")
         db.verified_tables.set("profile_pace", true)
-        db.verified_tables.set("profile_pace_ensured", true)
       }
     }
   }
   let addr = base_codec::json_str(st)
+  let insert_params : Array[base_codec::Json] = [
+    addr,
+    base_codec::json_str(etag),
+    base_codec::json_str(rev),
+    base_codec::json_int(from_hour),
+    base_codec::json_int(max_hour),
+    base_codec::json_int(max_quarter),
+    base_codec::json_str(body),
+    base_codec::json_int64(updated_at),
+  ]
+  if !drop_legacy {
+    return match db.run(
+      "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      params=insert_params,
+    ) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }
   let before_gen = db.table_generation("station")
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     match b.run(
       "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      params=[
-        addr,
-        base_codec::json_str(etag),
-        base_codec::json_str(rev),
-        base_codec::json_int(from_hour),
-        base_codec::json_int(max_hour),
-        base_codec::json_int(max_quarter),
-        base_codec::json_str(body),
-        base_codec::json_int64(updated_at),
-      ],
+      params=insert_params,
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()

@@ -300,18 +300,16 @@ test("compact codec roundtrips losslessly, computes deterministic prefixSha, and
   );
 });
 
-test("profile_pace table is lazily created, migrates & deletes legacy memory row, and cleans up via trigger/forget", async () => {
+test("profile_pace table is created on open, migrates & deletes legacy memory row, and cleans up via trigger/forget", async () => {
   const host = new FakeHost();
   const runner = new Runner(host.time.clock);
   const data = new Data(host, runner, { owner: () => "me" });
   await run(data.open(["me"]));
   const st = "ws/st1";
   const db = data.of(st)!;
-  // Cold open must NOT create profile_pace table (zero cold-start DDL regression).
-  assert.equal(db.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'").length, 0);
-  // Reading before creation does not create the table either.
+  // Open creates profile_pace once (steady-state reopens take the snapshot fast path with zero DDL).
+  assert.equal(db.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'").length, 1);
   assert.equal(data.profilePace(st), undefined);
-  assert.equal(db.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'").length, 0);
 
   // Seed legacy station(kind='memory\nprofilePace') and overview row.
   db.putStationDoc(st, "overview", { id: "st1" }, 100, null);
@@ -319,9 +317,9 @@ test("profile_pace table is lazily created, migrates & deletes legacy memory row
   await flush();
   assert.ok(data.stationMemory(st, "profilePace") !== undefined);
 
-  // Writing to profile_pace lazily creates the table & deletes the legacy station row.
+  // Writing to profile_pace with dropLegacy=true migrates & deletes the legacy station row.
   const compact = encodePaceCompact({ fromHour: 10, profiles: { p1: { quotas: [], spend: [{ hour: 12, scope: "", weight: 2 }] } } });
-  data.putProfilePace(st, { etag: "\"etag1234\"", rev: "etag1234", fromHour: 10, maxHour: 12, maxQuarter: 776, body: JSON.stringify(compact), updatedAt: 500 });
+  data.putProfilePace(st, { etag: "\"etag1234\"", rev: "etag1234", fromHour: 10, maxHour: 12, maxQuarter: 776, body: JSON.stringify(compact), updatedAt: 500 }, true);
   await flush();
   assert.equal(db.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'").length, 1);
   assert.equal(data.stationMemory(st, "profilePace"), undefined, "legacy memory\\nprofilePace row deleted on migration");
@@ -389,7 +387,7 @@ test("profilePace persists etag across restart for 304 zero-write/zero-invalidat
   // Advance past 30s SWR window -> exactly 1 coalesced conditional request returning 304.
   let dbWrites = 0;
   const origPut = core.inner.data.putProfilePace.bind(core.inner.data);
-  core.inner.data.putProfilePace = (st, rec) => { dbWrites++; origPut(st, rec); };
+  core.inner.data.putProfilePace = (st, rec, dropLegacy) => { dbWrites++; origPut(st, rec, dropLegacy); };
   await host.time.pass(PACE_SWR_MS, 500);
   await host.settle();
   assert.equal(seenHeaders.length, reqsBeforeBurst + 1, "exactly 1 trailing refresh after SWR cooldown");

@@ -2382,8 +2382,8 @@ export class Data {
     return this.of(station)?.profilePace(station);
   }
 
-  putProfilePace(station: string, rec: ProfilePaceRecord): void {
-    this.of(station)?.putProfilePace(station, rec);
+  putProfilePace(station: string, rec: ProfilePaceRecord, dropLegacy = false): void {
+    this.of(station)?.putProfilePace(station, rec, dropLegacy);
   }
 
   dropProfilePace(station: string): void {

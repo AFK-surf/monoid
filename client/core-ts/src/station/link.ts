@@ -81,6 +81,7 @@ export type PaceLinkState = {
   writeTurn: number;
   swrPending: boolean;
   swrTurn: number;
+  hasLegacy: boolean;
 };
 
 /// Its accounts' last hours as it answered GET /profiles/pace last (the `profilePace` topic), persisted in `profile_pace`.

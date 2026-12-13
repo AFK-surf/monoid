@@ -1744,6 +1744,7 @@ export class StationsSync {
     let fromHour = 0;
     let maxHour = 0;
     let maxQuarter = 0;
+    let hasLegacy = false;
     const rec = this.#core.data.profilePace(address);
     if (rec !== undefined) {
       const parsed = parseJson(rec.body);
@@ -1775,6 +1776,7 @@ export class StationsSync {
         fromHour = b.fromHour;
         maxHour = b.maxHour;
         maxQuarter = b.maxQuarter;
+        hasLegacy = true;
       }
     }
     const state: PaceLinkState = {
@@ -1796,6 +1798,7 @@ export class StationsSync {
       writeTurn: 0,
       swrPending: false,
       swrTurn: 0,
+      hasLegacy,
     };
     link.pace = state;
     return state;
@@ -1809,6 +1812,7 @@ export class StationsSync {
     const compact = state.compact ?? encodePaceCompact(state.value);
     state.compact = compact;
     const now = this.#core.host.nowMs();
+    const dropLegacy = state.hasLegacy;
     this.#core.data.putProfilePace(address, {
       etag: state.etag,
       rev: state.rev,
@@ -1817,7 +1821,8 @@ export class StationsSync {
       maxQuarter: state.maxQuarter,
       body: JSON.stringify(compact),
       updatedAt: now,
-    });
+    }, dropLegacy);
+    state.hasLegacy = false;
     state.lastWrittenAt = now;
   }
 
