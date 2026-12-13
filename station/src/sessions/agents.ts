@@ -39,6 +39,7 @@ import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
 import { ConfigFile } from "../ops/config.ts";
 import { DISK_EVERY_MS, DISK_LOW_BYTES, type DiskTier, diskEvery, diskFree, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
+import { resolveJobsTtlMs } from "../store/job-ttl-prune.ts";
 import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
@@ -1405,6 +1406,7 @@ export const AgentsLive = (control: Control) =>
         // its manager's alone to end)
         runners: async (now) => [...(await sweepRunners(data, now, (info) => hub.endOrphan(info, now))), ...(await sweepRunners(data, now, undefined, modelRunnersDir(data)))],
         jobs: (now) => jobs.upkeep(now),
+        pruneJobs: (now) => store.pruneExpiredJobsStep(now, { ttlMs: resolveJobsTtlMs() }),
         remote: (now, disk) => remote.upkeep(now, disk),
         checkpoint: () => readers.checkpointHard(),
         orphans: store,

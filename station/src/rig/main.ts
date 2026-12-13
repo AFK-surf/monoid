@@ -25,6 +25,7 @@ import { backupTimingOf, congestionOf } from "../mesh/settings.ts";
 import { Fibers, eachHeard } from "../ops/fibers.ts";
 import { DISK_EVERY_MS, diskEvery, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
+import { resolveJobsTtlMs } from "../store/job-ttl-prune.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import { mcpPortFile, ownData, portsToTry, rememberedMcpPort, tellInRun } from "../ops/files.ts";
 import type { Control } from "../ops/launcher.ts";
@@ -160,7 +161,7 @@ export const RigLive = (control: Control) =>
 
       // Its own files held to their bounds, and room made as its disk fills (ops/storage.ts, ops/disk.ts): a machine
       // that only runs tasks keeps the mirrors and rooms of every chat that sends it one.
-      const upkeep = new Upkeep({ data, clock: time.clock, runners: (now) => sweepRunners(data, now), jobs: (now) => jobs.upkeep(now), remote: (now, disk) => remote.upkeep(now, disk), rawConfig: () => config.raw() });
+      const upkeep = new Upkeep({ data, clock: time.clock, runners: (now) => sweepRunners(data, now), jobs: (now) => jobs.upkeep(now), pruneJobs: (now) => store.pruneExpiredJobsStep(now, { ttlMs: resolveJobsTtlMs() }), remote: (now, disk) => remote.upkeep(now, disk), rawConfig: () => config.raw() });
       upkeep.start();
       // Room made as its disk fills: what is made again when asked for, then other stations' mirrors unused the longest
       // (jobs/remote.ts).
