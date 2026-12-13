@@ -791,6 +791,9 @@ pub struct StationEvents {
   mut last_row_overview : Option[base_codec::Json]
   mut last_connects_overview : Option[base_codec::Json]
   mut last_fit_readable : Option[Bool]
+  /// This station's part revisions as last read or written here (`read_part_revisions`): the handle, its overview
+  /// row's generation, both projections' table generations, then what they said.
+  mut last_part_revs : Option[(Int, Int64, Int64, Int64, Map[String, Int64], Option[String])]
   mut burst_overview_delta : Option[OverviewDelta]
   mut pending_overview_delta : Option[OverviewDelta]
   pub burst_rows_writes : Array[(String, String)]
@@ -943,6 +946,7 @@ pub fn StationEvents::new(
     last_row_overview: None,
     last_connects_overview: None,
     last_fit_readable: None,
+    last_part_revs: None,
     burst_overview_delta: None,
     pending_overview_delta: None,
     burst_rows_writes: [],
@@ -965,9 +969,37 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents, clear_disk 
   self.last_row_overview = None
   self.last_connects_overview = None
   self.last_fit_readable = None
+  self.last_part_revs = None
   self.burst_overview_delta = None
   self.pending_overview_delta = None
   self.burst_rows_writes.clear()
+}
+
+/// This station's part revisions (`store::station_part_revisions`), read again only once something may have moved
+/// them since they were last read or written here: its overview row written (whose triggers project an older core's
+/// write), either projection written by anyone, or a rollback (each moves a generation the key holds).
+fn StationEvents::read_part_revisions(self : StationEvents, b : sql::Burst) -> (Map[String, Int64], Option[String]) {
+  let trusted = store::row_cache_trusted(b.db)
+  if trusted {
+    let row_gen = store::station_overview_row_gen_sync(b.db, self.station)
+    match self.last_part_revs {
+      Some((id, at, sp, spp, revs, chats)) if id == b.db.id && at == row_gen && sp == b.db.table_generation("station_part") && spp == b.db.table_generation("station_part_profiles") =>
+      return (revs, chats)
+      _ => ()
+    }
+  }
+  let (revs, chats) = store::station_part_revisions(b, self.station)
+  self.keep_part_revisions(b, revs, chats)
+  (revs, chats)
+}
+
+/// What `read_part_revisions` holds, as the projections stand now.
+fn StationEvents::keep_part_revisions(self : StationEvents, b : sql::Burst, revs : Map[String, Int64], chats : Option[String]) -> Unit {
+  self.last_part_revs = if store::row_cache_trusted(b.db) {
+    Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), b.db.table_generation("station_part"), b.db.table_generation("station_part_profiles"), revs, chats))
+  } else {
+    None
+  }
 }
 
 pub fn StationEvents::set_on_admission_needed(self : StationEvents, cb : (String) -> Unit) -> Unit {

@@ -346,6 +346,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       autodial_focus_moved(sess)
       // (no page in view: an idle on-demand P2P link let go of sooner, `mesh.ts` `setBackground`)
       let shown = sess.core.attend_shown()
+      // (hidden, the app may be stopped at any time: what is written commits now, not at its deadline)
+      if !shown && !sess.core.db.is_closed() { let _ = sess.core.db.flush_soon() }
       station_mesh_of(sess).set_background(!shown)
       sess.core.fresh_shown(shown)
       if shown { sess.core.fresh_focus() }

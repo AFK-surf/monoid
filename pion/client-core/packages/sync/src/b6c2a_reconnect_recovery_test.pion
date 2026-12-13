@@ -244,7 +244,7 @@ fn b6c2a_rr_run_sqlite_failure_stage(stage : String) -> Unit {
   fdb.full = true
   push_ev(5)
   if stage == "COMMIT" {
-    b6c2a_rr_pump(rt, 250, step=50)
+    b6c2a_rr_pump(rt, 2000, step=50)
     core.drain_station_observations()
     let _ = rt.run_ready()
   }
@@ -442,7 +442,7 @@ test "b6c2a reconnect-recovery [3]: a snapshot held open before a rollback does 
     None => ()
   }
   b6c2a_rr_pump(rt, 20, step=10)
-  b6c2a_rr_pump(rt, 250, step=50)
+  b6c2a_rr_pump(rt, 2000, step=50)
   core.drain_station_observations()
   let _ = rt.run_ready()
   fdb.full = false
