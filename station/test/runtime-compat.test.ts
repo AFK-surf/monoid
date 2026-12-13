@@ -7,7 +7,7 @@ import { runtimeCompatible, clientRuntimes } from "../src/api/runtime-compat.ts"
 import { json, type Request } from "../src/api/request.ts";
 import { RUNTIME_KINDS } from "../src/agents/runtime.ts";
 import { SHAPES } from "../../shared/shapes/schema.ts";
-import { conform } from "../../client/core-ts/src/conform.ts";
+import { conform } from "../../shared/conform.ts";
 import { changedOf, digest } from "./reference/digest.ts";
 const viewer = { sub: "u", email: "u@x", name: "", role: "owner", workspace: "w", device: "d" };
 const request = (path: string, headers: Record<string,string> = {}, method = "GET", body: unknown = {}): Request => ({ path, headers, method, query: [], body: Buffer.from(JSON.stringify(body)), viewer, lang: "en" });
