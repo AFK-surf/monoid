@@ -550,3 +550,35 @@ test("formatInbound and formatHistory emit bot attribute for external fromBot me
   const hist = ts.formatHistory([extBotMsg], "slack:T1", "C1/1700000001.000000", "self", new Map([["U_EXT_BOT", "OtherBot"]]));
   assert.ok(hist.includes('from="OtherBot (U_EXT_BOT)" bot'), hist);
 });
+
+test("agyChatTools inlines chat_post and chat_state schema for agy while preserving site, memory, and default output", async () => {
+  const { createHash } = await import("node:crypto");
+  const { openOptions } = await import("../src/sessions/actor.ts");
+  const hostMem = "HOST_RULE\n\n<station-memory station=\"gt1\" path=\"/mem/skills/machines/gt1.md\">\nSTATION_FACT\n</station-memory>";
+  const off = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", null);
+  const on = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", null, true);
+  assert.ok(!off.includes(ts.AGY_CHAT_TOOLS_HINT), "default omits agy chat tools hint");
+  assert.ok(on.includes(ts.AGY_CHAT_TOOLS_HINT), "agyChatTools includes agy chat tools hint");
+  assert.ok(on.indexOf(ts.AGY_CHAT_TOOLS_HINT) < on.indexOf("Formatting:"), "placed before Formatting:");
+  assert.ok(on.indexOf(ts.AGY_CHAT_TOOLS_HINT) < on.indexOf("Site note."), "placed before site instructions");
+  assert.ok(on.endsWith("</memory>"), "memory still ends the prompt");
+  const buf = Buffer.from(on, "utf8");
+  assert.equal(buf.length, 10849, "agyChatTools byte length matches Pion station_drivers");
+  assert.equal(createHash("sha256").update(buf).digest("hex"), "100d98d34a343bb72e26cc80f8efe4580a6985d8dd4d84142ffc01875bbf6a86", "agyChatTools sha256 matches Pion station_drivers");
+
+  const dir = mkdtempSync(join(tmpdir(), "instructions-agy-"));
+  try {
+    const agentDir = join(dir, "agent");
+    mkdirSync(agentDir, { recursive: true });
+    const memPath = join(agentDir, "MEMORY.md");
+    writeFileSync(memPath, "- global");
+    const deps = { memoryPath: () => memPath, reposDir: () => "/repos", mcpUrl: () => "http://127.0.0.1:1" } as any;
+    const baseRow = { key: "k1", workspace: join(dir, "ws"), cwd: null, token: "t" };
+    const agyOpts = await openOptions({ ...baseRow, runtime: "agy" }, { id: "p1" } as any, deps, "- global");
+    const claudeOpts = await openOptions({ ...baseRow, runtime: "claude" }, { id: "p2" } as any, deps, "- global");
+    assert.ok(agyOpts.instructions!.includes(ts.AGY_CHAT_TOOLS_HINT), "openOptions enables AGY_CHAT_TOOLS_HINT for agy");
+    assert.ok(!claudeOpts.instructions!.includes(ts.AGY_CHAT_TOOLS_HINT), "openOptions omits AGY_CHAT_TOOLS_HINT for claude");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

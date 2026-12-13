@@ -1050,6 +1050,28 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
+  let out_agy = session_instructions(
+    "/ws/3",
+    None,
+    "/repos",
+    "/mem/MEMORY.md",
+    host_mem,
+    "Site note.",
+    "gt1",
+    true,
+    true,
+    "alice@example.com",
+    comma_memory=None,
+    agy_chat_tools=true,
+  )
+  let len_agy = out_agy.to_bytes().length()
+  let sha_agy = crypto::sha256_hex(out_agy.to_bytes())
+  expect(len_agy == 10849, "out_agy byte length must match TS 10849, got " + len_agy.to_string())
+  expect(
+    sha_agy == "100d98d34a343bb72e26cc80f8efe4580a6985d8dd4d84142ffc01875bbf6a86",
+    "out_agy sha256 must match TS instructions.ts exactly, got " + sha_agy,
+  )
+
   // P2-2: build_hermes_launch wires session_hermes_home on resume
   let p_hm = make_profile(
     "p-hm",

@@ -554,7 +554,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const cm = deps.commaMemory?.(key) ?? null;
     const extra = deps.extraInstructions?.(key)?.trim() ?? "";
     if (wasCleared && row.cwd && !isolatedOf(deps, key)) {
-      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm);
+      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, runtime === "agy");
       base.instructions = extra === "" ? baseInstr : `${baseInstr}\n\n${extra}`;
     }
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
@@ -655,8 +655,9 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   const person = () => (personAsked ??= row ? personOf(row, deps) : Promise.resolve(""));
   const cm = deps.commaMemory?.(key) ?? null;
   const isolated = isolatedOf(deps, key);
+  const agyChatTools = row ? runtimeKind(row.runtime) === "agy" : false;
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm)) : null;
+  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm, agyChatTools)) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -675,7 +676,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
       try {
         const preset = row.cwd ? null : await presetCopyOf(row.workspace);
         const memory = await deps.linkSkills(row, await person());
-        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm) + (preset ? presetInstructions(preset) : ""));
+        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm, agyChatTools) + (preset ? presetInstructions(preset) : ""));
       } catch {}
     }
     store.setToldNotes(key, nextTold(told, { projectsOn }));
@@ -913,7 +914,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   const isolated = isolatedOf(deps, row.key);
   const preset = row.cwd || isolated ? null : await presetCopyOf(row.workspace);
   const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
-  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + (preset ? presetInstructions(preset) : "");
+  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, runtimeKind(row?.runtime) === "agy") + (preset ? presetInstructions(preset) : "");
   return {
     key: row.key,
     profile,

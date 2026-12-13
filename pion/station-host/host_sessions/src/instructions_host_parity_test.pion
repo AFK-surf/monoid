@@ -129,6 +129,13 @@ test "parity(instructions): launch_instructions forwards site instructions, ownN
   let plain_with_site = match launch_instructions(db, data, row, ws, None, "This machine is a Monoid Machine.") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(plain_with_site == plain_no_site + "\n\nThis machine is a Monoid Machine.", "site instructions appended verbatim when memory empty")
 
+  row.set("runtime", base_codec::json_str("agy"))
+  let agy_inst = match launch_instructions(db, data, row, ws, None, "") { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(agy_inst.contains(station_drivers::AGY_CHAT_TOOLS_HINT), "launch_instructions enables AGY_CHAT_TOOLS_HINT for agy")
+  row.set("runtime", base_codec::json_str("claude"))
+  let claude_inst = match launch_instructions(db, data, row, ws, None, "") { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(!claude_inst.contains(station_drivers::AGY_CHAT_TOOLS_HINT), "launch_instructions omits AGY_CHAT_TOOLS_HINT for claude")
+
   db.close()
   ihp_rm_tree(dir)
 }

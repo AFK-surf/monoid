@@ -226,4 +226,14 @@ test "parity(instructions): format_card_choices, ago_words, recalled_question Un
   if !ch.ends_with("<stillfail-instructions>\nX\n</stillfail-instructions>") {
     panic("continued_here mismatch: " + ch)
   }
+
+  // 6) agy_chat_tools toggle: default omits hint, true places AGY_CHAT_TOOLS_HINT before Formatting and site/<memory>
+  let no_agy = session_instructions("/w/s/workspace", None, "/w/repos", "/w/agent/MEMORY.md", "# lessons", "Site note.", "gt1", true, true, "")
+  let with_agy = session_instructions("/w/s/workspace", None, "/w/repos", "/w/agent/MEMORY.md", "# lessons", "Site note.", "gt1", true, true, "", agy_chat_tools=true)
+  if no_agy.contains(AGY_CHAT_TOOLS_HINT) || !with_agy.contains(AGY_CHAT_TOOLS_HINT) {
+    panic("agy_chat_tools toggle mismatch")
+  }
+  if !with_agy.contains(AGY_CHAT_TOOLS_HINT + "\n\nFormatting:") || !with_agy.ends_with("</memory>") {
+    panic("agy_chat_tools placement mismatch")
+  }
 }

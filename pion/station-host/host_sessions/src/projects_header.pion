@@ -202,7 +202,7 @@ fn prepare_turn_notes_and_instructions(
   let text = if owner.data != "" {
     launch_instructions(db, owner.data, row, ws_dir, home_ws, owner.site_instructions)?
   } else {
-    station_drivers::session_instructions(ws_dir, optional(text_column(row, "cwd")), "", "", "", owner.site_instructions, station_sys::hostname(), true, true, session_person(db, row))
+    station_drivers::session_instructions(ws_dir, optional(text_column(row, "cwd")), "", "", "", owner.site_instructions, station_sys::hostname(), true, true, session_person(db, row), agy_chat_tools=(text_column(row, "runtime") == "agy"))
   }
   // A continued terminal session with kept context and no extra instructions legitimately returns `Ok("")`:
   // leave any pre-existing `.stillfail-instructions.md` untouched on disk and still deliver the turn.
