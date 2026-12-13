@@ -5,9 +5,6 @@ import android.security.keystore.KeyProperties;
 
 import android.system.Os;
 
-import com.facebook.soloader.nativeloader.NativeLoader;
-import com.facebook.soloader.nativeloader.SystemDelegate;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -53,12 +50,6 @@ final class CoreHost {
         } catch (Exception e) {
             Host.log("device model: " + e);
         }
-        // Hermes's Java side (String's normalize, Intl: AndroidUnicodeUtils, its Intl classes, fbjni's) loads its
-        // libraries through NativeLoader: not set up, a formula's first letter ended the core (engine.cpp findJavaClasses).
-        if (!NativeLoader.isInitialized()) NativeLoader.init(new SystemDelegate());
-        // fbjni set up by its own JNI_OnLoad (the JavaVM those calls go through): only a library loaded by name has it
-        // run, and libfbjni.so is otherwise only libhermes.so's dependency (its abort: "g_vm")
-        System.loadLibrary("fbjni");
         // (the app's library, src/host/android_core.c in it: loaded already where the app runs, not where a push
         // started the process)
         System.loadLibrary("mbui");
@@ -1069,30 +1060,6 @@ final class CoreHost {
             return c == null ? "" : String.valueOf(c.getPackageManager().getPackageInfo(c.getPackageName(), 0).getLongVersionCode());
         } catch (Exception e) {
             return "";
-        }
-    }
-
-    /**
-     * How the process {@code pid} of this app ended, as Android says (its last {@code ApplicationExitInfo}), for an app
-     * carrying both cores deciding whether the Pion core a process left unhealthy crashed (stillfail_host_android.c,
-     * pion/app/native/core_mode_switch.h): {@link ExitReasons}' 0 unknown, 1 clean, 2 a crash. Unknown where it cannot
-     * be asked or Android keeps nothing of that process (and never this process's own).
-     */
-    static int exitClass(long pid) {
-        if (pid <= 0 || pid > Integer.MAX_VALUE || (int) pid == android.os.Process.myPid()) return ExitReasons.UNKNOWN;
-        try {
-            android.content.Context c = context();
-            if (c == null) return ExitReasons.UNKNOWN;
-            android.app.ActivityManager am = c.getSystemService(android.app.ActivityManager.class);
-            if (am == null) return ExitReasons.UNKNOWN;
-            List<android.app.ApplicationExitInfo> exits =
-                am.getHistoricalProcessExitReasons(c.getPackageName(), (int) pid, 1);
-            if (exits == null || exits.isEmpty()) return ExitReasons.UNKNOWN;
-            android.app.ApplicationExitInfo exit = exits.get(0);
-            if (exit == null || exit.getPid() != (int) pid) return ExitReasons.UNKNOWN;
-            return ExitReasons.classifyExitInfo(exit.getReason(), exit.getStatus(), exit.getImportance());
-        } catch (Exception e) {
-            return ExitReasons.UNKNOWN;
         }
     }
 

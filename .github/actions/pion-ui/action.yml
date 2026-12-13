@@ -3,7 +3,7 @@
 # (seeded when pion/app/TOOLCHAIN_SEED names the same commit), from the Actions cache pion-ui.yml's jobs keep (Linux's and Windows' their keys; the Mac's its own),
 # else built here by ci_build_pion_toolchain.sh (~30 s on an M-series Mac, ~70 s on GitHub's) and saved by main; then
 # pion.lock's git checkouts and the job's own CAS slot restored, so a push rebuilds only what changed. PIONC, PION_QBE,
-# PION_RT_LIB and PION_RT_SRC are set for the rest of the job (link-stillfail-ts.sh builds Pion's runtime for its
+# PION_RT_LIB and PION_RT_SRC are set for the rest of the job (link-stillfail.sh builds Pion's runtime for its
 # target from PION_RT_SRC itself, PION_RT_LIB left empty for it).
 #
 #   - id: pion-ui

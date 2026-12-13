@@ -1274,7 +1274,7 @@ test("main-natives-linux.yml push paths cover every watched native input file", 
     return file === p;
   });
   const watchedParts = [
-    "shell-station", "shell-apple", "shell-apple-station", "shell", "engine",
+    "shell-station", "shell-apple", "shell-apple-station", "shell",
     "mesh", "launcher", "runner", "rescue", "screen", "screen-linux",
     "archive-rs", "station-load", "iroh-wasm", "helper",
   ];
