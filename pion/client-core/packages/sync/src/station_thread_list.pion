@@ -3,7 +3,7 @@ import "base_codec"
 import "sql"
 import "store"
 
-let THREAD_APPLY_SLICE_ROWS : Int = 64
+let THREAD_APPLY_SLICE_ROWS : Int = 32
 
 let SQL_THREAD_LIST_SLICE : String =
 "SELECT t.id, t.last, t.read, t.unread, t.json, t.listed FROM json_each(?) AS k CROSS JOIN thread AS t ON t.station = ? AND t.id = k.value"
@@ -154,10 +154,12 @@ fn StationEvents::put_thread_slice(
       if writes.rows.contains(id) { continue }
       let mut base_view = row
       let mut preserved = false
+      let mut parsed_stored : Option[base_codec::Json] = None
       match existing.get(id) {
         Some((last, _, _, raw, _)) if raw.contains("\"entryRevision\"") || raw.contains("\"letterRevision\"") => {
           match base_codec::json_parse(raw) {
             base_codec::JsonParseResult::Ok(stored) => {
+              parsed_stored = Some(stored)
               if revision_ahead(attachment_versions(stored), attachment_versions(row)) {
                 base_view = preserve_revisions(row, stored, last.unwrap_or(0L).to_int())
                 preserved = true
@@ -173,10 +175,12 @@ fn StationEvents::put_thread_slice(
         _ => ()
       }
       if cut >= 0L && self.revisions.since(id, cut) {
-        let current_stored = match read_thread_view_in_burst(b, st, id) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some((_, s))) => Some(s)
-          sql::SqlResult::Ok(None) => None
+        let current_stored = match parsed_stored {
+          Some(s) => Some(s)
+          None => match existing.get(id) {
+            Some(_) => Some(base_codec::json_obj([]))
+            None => None
+          }
         }
         match current_stored {
           Some(stored) if revision_ahead(attachment_versions(base_view), attachment_versions(stored)) => ()

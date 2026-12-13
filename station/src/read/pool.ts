@@ -6,7 +6,7 @@
 // the next read. There is no reader thread in TypeScript to fall back to: how one answered the reads before the
 // program took them is the tests' (test/reference-worker.ts, given a test's Readers by test/reference.ts as
 // `reference`, which answers on the lines of before: `told` for what the station tells, `asked` for what devices ask).
-import { availableParallelism, homedir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { catalog } from "../accounts/catalog.ts";
@@ -402,7 +402,7 @@ export class Readers {
   clientKeys: () => Map<string, string> = () => new Map();
 
   /// For what devices ask, at most two by default (STILLFAIL_READERS says otherwise); for what is told, `tellers`.
-  constructor(data: string, size = Number(process.env.STILLFAIL_READERS) || Math.min(2, Math.max(1, availableParallelism() - 1)), reference?: (data: string) => ReaderLike, tellers = 1, backfill: BackfillOptions = {}) {
+  constructor(data: string, size = Number(process.env.STILLFAIL_READERS) || 2, reference?: (data: string) => ReaderLike, tellers = 1, backfill: BackfillOptions = {}) {
     this.data = data;
     this.reference = reference;
     this.backfill = backfill;
