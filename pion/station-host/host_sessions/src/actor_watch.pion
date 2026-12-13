@@ -77,6 +77,10 @@ fn test_env_ms(w : World, name : String) -> Int64 {
 // stall made where a test can see the mesh and the watch go on without it.
 fn test_stall_ms(w : World) -> Int64 { test_env_ms(w, "STILLFAIL_TEST_SESSIONS_STALL_MS") }
 
+// Test-only: how long the actor stands still before it takes in its first connect message
+// (`STILLFAIL_TEST_SESSIONS_INBOUND_STALL_MS`), while that message's reader waits for its word.
+fn test_inbound_stall_ms(w : World) -> Int64 { test_env_ms(w, "STILLFAIL_TEST_SESSIONS_INBOUND_STALL_MS") }
+
 // Test-only: a file whose appearing has the actor stand still on the round that finds it, until the process ends
 // (`STILLFAIL_TEST_SESSIONS_STALL_ON`, "": never), a stall made once the station is ready and has work under way.
 fn test_stall_on(w : World) -> String { env_get(w, "STILLFAIL_TEST_SESSIONS_STALL_ON").unwrap_or("") }

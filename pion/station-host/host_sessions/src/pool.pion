@@ -613,7 +613,12 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerConnectForward(_) | PeerConnectBots(_) => ()
     RigDelegate(j) => j.req.answer(Err("station stopping"))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
-    PeerConnectRoute(j) => { let _ = thread_route_finish(j.route_key) }
+    PeerConnectRoute(j) => {
+      // (its platform's reader told at once that it was not taken, so it stops waiting: the message comes again)
+      match j.ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+      let _ = take_route_chosen_job(j.route_key)
+      let _ = thread_route_finish(j.route_key)
+    }
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)

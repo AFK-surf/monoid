@@ -139,6 +139,8 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_sessions/src/connect_peer_forward.pion",
             "pion/station-host/host_sessions/src/connect_peer_routing.pion",
             "pion/station-host/host_sessions/src/connect_put.pion",
+            "pion/station-host/host_sessions/src/connect_route_intents.pion",
+            "pion/station-host/host_sessions/src/connect_route_job.pion",
             "pion/station-host/host_sessions/src/remote_connects.pion",
             "pion/station-host/host_upkeep/src/connect_directory.pion",
             "pion/station-host/host_upkeep/src/connects_move.pion",

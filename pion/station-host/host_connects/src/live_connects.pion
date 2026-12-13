@@ -270,6 +270,7 @@ fn run_feishu_worker(
         Ok(frame) => {
           if frame.method == FEISHU_DATA {
             let mut ack_data : Option[String] = None
+            let mut taken = true
             if frame.payload.length() > 0 {
               match base_codec::json_parse(frame.payload.to_string()) {
                 Ok(env) => {
@@ -302,8 +303,14 @@ fn run_feishu_worker(
                           Some(pid) if pid != "" => feishu_record_inbound_parent(cfg.id, parsed.message_id, pid)
                           _ => ()
                         }
+                        let asked_at = clock_monotonic_us()
                         feishu_learn_person(w, stop, handle.people, base, tenant_token, cfg.id, ev_item.author)
-                        let _ = inbound.send(move ev_item)
+                        // (answered only once the sessions actor or the station it went to took it: else Feishu gives
+                        // it again, kept once by its id)
+                        taken = inbound_taken(inbound, ev_item, stop, wait_ms=inbound_taken_left(asked_at))
+                        if !taken && !host_runtime::cancelled(stop) {
+                          io_eprintln(w, "feishu: a message not answered, not kept in time; Feishu gives it again: " + parsed.message_id)
+                        }
                       }
                     }
                   } else if j_str(hdr, "event_type") == "card.action.trigger" {
@@ -313,7 +320,7 @@ fn run_feishu_worker(
                 Err(_) => ()
               }
             }
-            let _ = ws_write_bytes(ws, 2, feishu_frame_ack_data(frame, ack_data))
+            if taken { let _ = ws_write_bytes(ws, 2, feishu_frame_ack_data(frame, ack_data)) }
           }
         }
         Err(_) => ()

@@ -342,6 +342,8 @@ fn maybe_forward_connect_inbound(
   let route_id = match plugin { Some(id) => host_upkeep::plugin_route_id(ws, id); None => ev.connect_id }
   let is_message = ev.kind == "slack" || ev.kind == "feishu" || ev.kind == "group" || ev.kind == "plugin"
   if is_message && is_told_bot_notice(remoting.told_bots, ev.author, ev.text) {
+    // (another station's bot's notice: settled, nothing kept)
+    match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
     return ConnectInboundRoute::Handled
   }
   let entry = match (match plugin { Some(id) => Some(plugin_route_entry(ws, id)); None => local_connect_entry(data, ev.connect_id) }) {
@@ -351,7 +353,7 @@ fn maybe_forward_connect_inbound(
   if ev.channel == "" || ev.thread_ts == "" || here == "" || ws == "" { return ConnectInboundRoute::Local }
   let local_item = match local_override {
     Some(item) => item
-    None => PendingInboundItem::Direct(ev, on_done)
+    None => PendingInboundItem::Direct(ev, on_done, QuotedSnap::{ parent: quoted, text: quoted_text, files_json: quoted_files_json })
   }
   let rkey = thread_route_key(route_id, ev.channel, ev.thread_ts)
   // Fast check: if another route/pin for this exact (connect, channel, thread) is already in flight,
@@ -454,6 +456,12 @@ fn maybe_forward_connect_inbound(
         model: if ev.explicit_model != "" { ev.explicit_model } else { field(entry.bind_json, "model") },
         here_refused: "",
         plugins: remoting.plugins,
+        // (a pin not yet taken by its station, read where the thread has one: connect_route_intents.pion)
+        unconfirmed: needs_existing_route && route_intent_of(db, route_id, ev.channel, ev.thread_ts) == Some(target),
+        hand_to: "",
+        attempt: 0,
+        next: RouteNext::Single,
+        dropping: false,
       }))
       if route is ForwardFailed {
         let _ = thread_route_finish(rkey)
@@ -496,9 +504,12 @@ fn dispatch_connect_inbound_with_cb(
   stop : host_runtime::CancelToken,
   ev : host_connects::ConnectInboundEvent,
   on_done : Option[(World, Bool) -> Unit] = None,
+  // (the quoted message as it was filled in before this one waited behind its thread's route)
+  snap : QuotedSnap = QuotedSnap::none(),
 ) -> Bool {
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
   let card_ts = ev.message_ts
+  let quoted = if snap.parent != "" { snap.parent } else { ev.quoted }
   let cb : Option[(World, Bool) -> Unit] = match on_done {
     Some(_) => on_done
     None => if is_feishu_card {
@@ -507,7 +518,7 @@ fn dispatch_connect_inbound_with_cb(
       None
     }
   }
-  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=ev.quoted) {
+  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=quoted, quoted_text=snap.text, quoted_files_json=snap.files_json) {
     Handled => false
     ForwardFailed => {
       match cb { Some(f) => f(w, false); None => () }
@@ -516,7 +527,7 @@ fn dispatch_connect_inbound_with_cb(
       false
     }
     Local => {
-      let v = handle_connect_inbound(Some(w), db, owner, ev)
+      let v = handle_connect_inbound(Some(w), db, owner, ev, quoted=quoted, quoted_text=snap.text, quoted_files_json=snap.files_json)
       match cb { Some(f) => f(w, v); None => () }
       v
     }
@@ -623,6 +634,8 @@ fn finish_connect_inbound_with_quoted(
     Handled => false
     ForwardFailed => {
       if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, false) }
+      // (not taken: the platform gives it again)
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       false
     }
     Local => {
@@ -699,7 +712,7 @@ fn dispatch_connect_inbound(
 
 fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundItem) -> Unit {
   match item {
-    PendingInboundItem::Direct(ev, cb) => {
+    PendingInboundItem::Direct(ev, cb, _) => {
       match cb { Some(f) => f(w, false); None => () }
       match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
     }
@@ -725,6 +738,8 @@ fn settle_connect_route_core(
   on_local : (PendingInboundItem) -> Bool,
   on_replay : (PendingInboundItem) -> Unit,
   on_fail : (PendingInboundItem) -> Unit,
+  // (the pin left marked not yet taken by its station: connect_route_intents.pion)
+  unsure : Bool = false,
 ) -> Unit {
   if pin_st != "" {
     match db.run(
@@ -744,14 +759,10 @@ fn settle_connect_route_core(
         return
       }
     }
+    // (taken by its station: the pin kept, its mark let go)
+    if !unsure { match route_intent_forget(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) } }
   } else if drop_old && cid != "" {
-    match db.run(
-      "DELETE FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3",
-      [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],
-    ) {
-      Ok(_) => ()
-      Err(e) => on_err("connect_threads pin delete failed for " + cid + "/" + ch + "/" + tts + ": " + e.message)
-    }
+    match route_pin_and_intent_drop(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) }
   }
   match take_settled_local_item(route_key) {
     Some(item) => if on_local(item) { return }
@@ -782,6 +793,7 @@ fn settle_connect_route_in_actor(
   pin_st : String,
   drop_old : Bool,
   on_delivered : Option[(World) -> Unit] = None,
+  unsure : Bool = false,
 ) -> Unit {
   let notify_delivered = fn() -> Unit {
     match on_delivered { Some(f) => f(w); None => () }
@@ -799,11 +811,12 @@ fn settle_connect_route_in_actor(
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
     fn(item : PendingInboundItem) -> Bool {
       match item {
-        PendingInboundItem::Direct(ev, cb) => {
+        PendingInboundItem::Direct(ev, cb, snap) => {
           let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
           let card_ts = ev.message_ts
           let refused : Array[String] = []
-          let delivered = handle_connect_inbound(Some(w), db, owner, ev, refusal=Some(refused))
+          let quoted = if snap.parent != "" { snap.parent } else { ev.quoted }
+          let delivered = handle_connect_inbound(Some(w), db, owner, ev, quoted=quoted, quoted_text=snap.text, quoted_files_json=snap.files_json, refusal=Some(refused))
           if refused.length() > 0 {
             let again = fn(why : String) -> Bool { connect_placed_again(connect_pool, waits, placed, why) }
             if connect_route_refused(owner, home_workspace(w, data), ev, refused[0], again) {
@@ -852,8 +865,8 @@ fn settle_connect_route_in_actor(
     },
     fn(item : PendingInboundItem) -> Unit {
       match item {
-        PendingInboundItem::Direct(ev, cb) => {
-          if dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb) {
+        PendingInboundItem::Direct(ev, cb, snap) => {
+          if dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, snap=snap) {
             notify_delivered()
           }
         }
@@ -878,7 +891,44 @@ fn settle_connect_route_in_actor(
       }
     },
     fn(item : PendingInboundItem) -> Unit { fail_pending_item_callback(w, connect_pool, item) },
+    unsure=unsure,
   )
+}
+
+/// A fresh conversation's station chosen by its route job (`Request::ConnectRouteChosen`): the thread pinned to it and
+/// marked not yet taken there in one transaction, then the job run again to hand it the message. Not written, nothing
+/// is handed and the platform is not told (it gives the message again); written but the job not run, the mark stays,
+/// so the message given again goes to that station.
+fn connect_route_chosen_in_actor(
+  w : World,
+  db : sql_db::Db,
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  route_key : String,
+  cid : String,
+  ch : String,
+  tts : String,
+  station : String,
+  attempt : Int,
+  now : Int64,
+) -> Unit {
+  let job = match take_route_chosen_job(route_key) {
+    Some(j) if j.hand_to == station => j
+    _ => return
+  }
+  let failed = match route_intent_write(db, cid, ch, tts, station, attempt, now) {
+    Err(e) => Some(e)
+    Ok(_) => if submit_routed_forward(connect_pool, waits, Job::PeerConnectRoute(job)) is ForwardFailed { Some("connect.event hand-off to " + station + " dropped: both connect_pool and waits full") } else { None }
+  }
+  match failed {
+    Some(e) => {
+      io_eprintln(w, e)
+      job.told(w, false, false)
+      let _ = take_settled_local_job(route_key)
+      for item in thread_route_finish(route_key) { fail_pending_item_callback(w, connect_pool, item) }
+    }
+    None => ()
+  }
 }
 
 fn slack_call_post(

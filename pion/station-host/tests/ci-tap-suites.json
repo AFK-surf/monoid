@@ -45,6 +45,7 @@
     "skipPattern": "Comma.s socket refused",
     "files": [
       "pion/station-host/tests/e2e/connects-relay.test.ts",
+      "pion/station-host/tests/e2e/inbound-taken-routed.test.ts",
       "pion/station-host/tests/e2e/copies-handoff.test.ts",
       "pion/station-host/tests/e2e/dirsync-remote-task.test.ts",
       "pion/station-host/tests/e2e/fault-move-and-connects.test.ts",
@@ -56,7 +57,7 @@
       "pion/station-host/tests/e2e/plugins-hub-sync.test.ts",
       "pion/station-host/tests/e2e/rescue.test.ts"
     ],
-    "pass": 20,
+    "pass": 26,
     "skipped": 0
   },
   "e2e:moves-0": {
@@ -159,9 +160,10 @@
   },
   "engines:moves": {
     "files": [
-      "pion/station-host/tests/e2e/cross-engine-move.test.ts"
+      "pion/station-host/tests/e2e/cross-engine-move.test.ts",
+      "pion/station-host/tests/e2e/inbound-taken-engines.test.ts"
     ],
-    "pass": 1,
+    "pass": 2,
     "skipped": 0
   },
   "engines:items": {
