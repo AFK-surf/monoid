@@ -874,6 +874,33 @@ test "mobile: notice sheet & side sheet avoid >40% live glass, keep typing/blink
   if lg_notice != 0 {
     panic("expected 0 >40% live glass instances in open_notice_chat_sheet, got \{lg_notice}")
   }
+  // Verify docked solid sheet bleeds its 1pt border outside the viewport edges with zero corner/audit faults.
+  let (g_inst, g_n, _) = t.presented()
+  let mut found_bleed_ground = false
+  let mut gi = 0
+  while gi < g_n {
+    let gb = gi * ui::inst_size
+    let gk = g_inst[gb + 5].to_double()
+    if gk == 0.0 || gk == 1.0 {
+      let gx = g_inst[gb].to_double()
+      let gw = g_inst[gb + 2].to_double()
+      let gh = g_inst[gb + 3].to_double()
+      let gr = g_inst[gb + 4].to_double()
+      if gr >= 20.0 && gh > vh * 0.5 && gx <= -0.9 && gx + gw >= vw + 0.9 {
+        found_bleed_ground = true
+      }
+    }
+    gi += 1
+  }
+  if !found_bleed_ground {
+    panic("expected open_notice_chat_sheet solid ground rect to bleed past viewport edges (x <= -0.9, x+w >= \{vw + 0.9})")
+  }
+  if !(t.corner_faults() == []) {
+    panic("open_notice_chat_sheet corner_faults: " + t.corner_faults().join("; "))
+  }
+  if !(t.audit() == []) {
+    panic("open_notice_chat_sheet audit faults: " + t.audit().join("; "))
+  }
 
   // Focus composer & type 5 chars: no why=5 full-screen damage, dirty area strictly < 35%
   match t.find("发消息") {
