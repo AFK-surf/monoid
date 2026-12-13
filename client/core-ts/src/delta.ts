@@ -1,7 +1,8 @@
 // What changed between two values of a topic, as a few ops, so a long transcript that grew by one message
 // goes out as one `append`. Objects are compared key by key (in the order serde_json keeps them: sorted), an array
 // that grew is an `append` (after its last item's ops where that alone changed: `grown`), one of the same length is
-// compared item by item, anything else is `set` whole.
+// compared item by item, a long string that grew at its end is an `append` of its new end (`grownString`), anything else
+// is `set` whole.
 import { type Op, type Segment } from "../../delta-apply.ts";
 import { compareKeys, equal, isObject } from "./util.ts";
 
@@ -47,6 +48,7 @@ export function diffAt(path: Segment[], old: unknown, next: unknown, ops: Op[]):
     }
     if (old.length < next.length && grown(path, old, next, ops, (at, o, n, sub) => diffAt(at, o, n, sub))) return;
   }
+  if (typeof old === "string" && typeof next === "string" && grownString(path, old, next, ops)) return;
   if (equal(old, next)) return;
   ops.push({ path: [...path], set: next });
 }
@@ -75,6 +77,26 @@ export function grown<O>(path: Segment[], old: unknown[], next: unknown[], ops: 
   return true;
 }
 
+/// A string that grew at its end (a streamed reply's text, a tool's output): an `append` of what is new, not the whole
+/// string again at every word. Only where it was at least 32 bytes as JSON (`appendable`), so the op is always shorter
+/// than setting it and a short string is set as before. False otherwise: it is set whole.
+export function grownString<O>(path: Segment[], old: string, next: string, ops: O[]): boolean {
+  if (next.length <= old.length || !appendable(old) || !next.startsWith(old)) return false;
+  // (a surrogate pair cut where the old string ends: the Pion core holds U+FFFD for that half, so neither appends)
+  if ((old.charCodeAt(old.length - 1) & 0xfc00) === 0xd800 && (next.charCodeAt(old.length) & 0xfc00) === 0xdc00) return false;
+  ops.push({ path: [...path], append: next.slice(old.length) } as O);
+  return true;
+}
+
+/// Whether `s` takes at least 32 bytes as JSON in UTF-8, the same in both cores although lengths count in UTF-16 units
+/// here and in UTF-8 bytes there: a unit is at least a byte and at most 6 as JSON (`\u00xx`), so under 5 units it is
+/// under 32 and from 30 at least 32, a long streamed string counted with no walk; it is counted only between.
+function appendable(s: string): boolean {
+  if (s.length >= 30) return true;
+  if (s.length < 5) return false;
+  return utf8Length(JSON.stringify(s)) >= 32;
+}
+
 /// Applies ops made by `diff`; an op whose path does not fit the value is skipped. Returns the new value (the root
 /// may be replaced).
 export function apply(value: unknown, ops: Op[]): unknown {
@@ -90,8 +112,10 @@ export function apply(value: unknown, ops: Op[]): unknown {
     }
     const at = place(root, path, true);
     if (!at) continue;
+    const cur = at.holder[at.key];
     if ("set" in op) at.holder[at.key] = op.set;
-    else if (Array.isArray(at.holder[at.key])) (at.holder[at.key] as unknown[]).push(...op.append);
+    else if (Array.isArray(cur) && Array.isArray(op.append)) cur.push(...op.append);
+    else if (typeof cur === "string" && typeof op.append === "string") at.holder[at.key] = cur + op.append;
   }
   return root.v;
 }

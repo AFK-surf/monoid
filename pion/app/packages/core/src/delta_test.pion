@@ -481,6 +481,7 @@ fn ref_apply_one(node : codec::Json, op : collections::OrderedMap[String, codec:
         for x in more { c.push(x) }
         codec::Json::Array(c)
       }
+      (String(t), Some(String(more))) => codec::Json::String(t + more)
       _ => node
     }
   }
@@ -594,4 +595,59 @@ test "a streamed message's last block patched by index, then a block appended, s
   let mo = match md_old { .Object(m) => match collections::ordered_map_get_mapkey(m, "md") { Some(Array(xs)) => xs, _ => panic("") }, _ => panic("") }
   let mg = match md_got { .Object(m) => match collections::ordered_map_get_mapkey(m, "md") { Some(Array(xs)) => xs, _ => panic("") }, _ => panic("") }
   if !physical_equal(mo[0], mg[0]) { panic("md block 0 not shared") }
+}
+
+///|
+test "a streamed message's text appended beside its last block patched and a block appended, the rest shared" {
+  let old = dg_json("{\"messages\":[{\"seq\":1,\"outgoing\":false,\"text\":\"first\",\"md\":[[\"p\",[[0,5]]]]},{\"seq\":2,\"outgoing\":false,\"text\":\"A paragraph of the reply that is long.\\n\\nAnd a second\",\"md\":[[\"p\",[[0,38]]],[\"p\",[[40,52]]]]}],\"outbox\":[],\"opened\":[]}")
+  let ops = match dg_json("[{\"path\":[\"messages\"],\"key\":[\"seq\",\"outgoing\"],\"patch\":[2,false],\"ops\":[{\"path\":[\"md\",1,1,0,1],\"set\":60},{\"path\":[\"md\"],\"append\":[[\"p\",[[62,66]]]]},{\"path\":[\"text\"],\"append\":\" one 😀.\\n\\nNext\"}]}]") {
+    Array(xs) => xs
+    _ => panic("ops")
+  }
+  let want = dg_json("{\"messages\":[{\"seq\":1,\"outgoing\":false,\"text\":\"first\",\"md\":[[\"p\",[[0,5]]]]},{\"seq\":2,\"outgoing\":false,\"text\":\"A paragraph of the reply that is long.\\n\\nAnd a second one 😀.\\n\\nNext\",\"md\":[[\"p\",[[0,38]]],[\"p\",[[40,60]]],[\"p\",[[62,66]]]]}],\"outbox\":[],\"opened\":[]}")
+  let before = old.stringify()
+  let got = apply_delta(old, ops)
+  if got.stringify() != want.stringify() { panic("applied: " + got.stringify()) }
+  if got.stringify() != each_delta(old, ops).stringify() { panic("batch and one by one differ") }
+  if got.stringify() != ref_apply_delta(old, ops).stringify() { panic("reference differs") }
+  if old.stringify() != before { panic("old changed") }
+  let a = dg_last_md(old)
+  let b = dg_last_md(got)
+  if !physical_equal(a[0], b[0]) { panic("block 0 not shared") }
+  let first = fn(v : codec::Json) {
+    match v {
+      .Object(m) => match collections::ordered_map_get_mapkey(m, "messages") { Some(Array(xs)) => xs[0], _ => panic("") }
+      _ => panic("")
+    }
+  }
+  if !physical_equal(first(old), first(got)) { panic("message 1 not shared") }
+  // unkeyed, and at the root
+  let t = dg_json("{\"t\":\"abc\",\"a\":[1]}")
+  let t_ops = match dg_json("[{\"path\":[\"t\"],\"append\":\"def\"},{\"path\":[\"a\"],\"append\":[2]}]") { Array(xs) => xs; _ => panic("") }
+  if apply_delta(t, t_ops).stringify() != "{\"t\":\"abcdef\",\"a\":[1,2]}" { panic("unkeyed: " + apply_delta(t, t_ops).stringify()) }
+  if each_delta(t, t_ops).stringify() != "{\"t\":\"abcdef\",\"a\":[1,2]}" { panic("unkeyed one by one") }
+  // the same string appended to twice in one batch
+  let twice = match dg_json("[{\"path\":[\"t\"],\"append\":\"de\"},{\"path\":[\"t\"],\"append\":\"f\"}]") { Array(xs) => xs; _ => panic("") }
+  if apply_delta(t, twice).stringify() != "{\"t\":\"abcdef\",\"a\":[1]}" { panic("twice: " + apply_delta(t, twice).stringify()) }
+  if each_delta(t, twice).stringify() != apply_delta(t, twice).stringify() { panic("twice one by one") }
+  if ref_apply_delta(t, twice).stringify() != apply_delta(t, twice).stringify() { panic("twice reference") }
+  let keyed_twice = match dg_json("[{\"path\":[\"messages\"],\"key\":[\"seq\",\"outgoing\"],\"patch\":[2,false],\"ops\":[{\"path\":[\"text\"],\"append\":\" one\"},{\"path\":[\"text\"],\"append\":\" more\"}]}]") { Array(xs) => xs; _ => panic("") }
+  let kt = apply_delta(old, keyed_twice)
+  if !kt.stringify().contains("And a second one more\"") { panic("keyed twice: " + kt.stringify()) }
+  if kt.stringify() != each_delta(old, keyed_twice).stringify() || kt.stringify() != ref_apply_delta(old, keyed_twice).stringify() { panic("keyed twice differs") }
+  let root = match dg_json("[{\"path\":[],\"append\":\"!\"}]") { Array(xs) => xs; _ => panic("") }
+  if apply_delta(codec::Json::String("hi"), root).stringify() != "\"hi!\"" { panic("root") }
+  if each_delta(codec::Json::String("hi"), root).stringify() != "\"hi!\"" { panic("root one by one") }
+}
+
+///|
+test "a string's append onto what is not a string, or an array's onto a string, changes nothing" {
+  let v = dg_json("{\"t\":\"abc\",\"a\":[1],\"n\":3}")
+  let ops = match dg_json("[{\"path\":[\"t\"],\"append\":[1]},{\"path\":[\"a\"],\"append\":\"x\"},{\"path\":[\"n\"],\"append\":\"x\"},{\"path\":[\"m\"],\"append\":\"x\"}]") {
+    Array(xs) => xs
+    _ => panic("ops")
+  }
+  if apply_delta(v, ops).stringify() != v.stringify() { panic("batch: " + apply_delta(v, ops).stringify()) }
+  if each_delta(v, ops).stringify() != v.stringify() { panic("one by one: " + each_delta(v, ops).stringify()) }
+  if ref_apply_delta(v, ops).stringify() != v.stringify() { panic("reference") }
 }

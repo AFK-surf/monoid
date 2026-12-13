@@ -1734,6 +1734,9 @@ function viewOf(core, id) {
         if ("set" in op) {
           if (op.path.length === 0) view = structuredClone(op.set);
           else at[last] = structuredClone(op.set);
+        } else if ("append" in op && typeof op.append === "string") {
+          if (op.path.length === 0) view += op.append;
+          else at[last] += op.append;
         } else if ("append" in op) (op.path.length === 0 ? view : at[last]).push(...structuredClone(op.append));
         else if (op.remove) delete at[last];
         else throw new Error(`a change not read here: ${JSON.stringify(op)}`);
