@@ -16915,6 +16915,9 @@ fn sa_look_main() -> ui::Style {
 // origin: station_cards.mbt:93:1:53:53
 let software_failed : sf::LiveMap[String, String] = sf::LiveMap::new()
 
+// monoid-process-global: per-row station software failure messages keyed by (station, software_id), cleared by station_cards_reset
+let software_row_failed : sf::LiveMap[String, String] = sf::LiveMap::new()
+
 // origin: station_cards.mbt:124:1:52:52
 let st_logins_open : sf::LiveMap[String, String] = sf::LiveMap::new()
 
