@@ -29,7 +29,15 @@ test("MAR excludes Claude subscriptions and uses only the Codex execution file",
   assert.deepEqual(profileRuntimes(codex), ["codex", "mar"]);
   const grant = async () => ({ token: "private", account: "a", expiresAt: 4102444800000 });
   await assert.rejects(marBinding("/example", { ...opts, profile: claude }, grant), /subscription/);
-  const { params } = await marBinding("/example", { ...opts, profile: codex }, grant);
+  const { params, lease, grantExpiresAt } = await marBinding("/example", { ...opts, profile: codex }, grant);
+  assert.equal(grantExpiresAt, 4102444800000);
+  assert.equal(lease.kind, "hot_reloadable");
+  assert.equal(lease.expiresAtMs, null);
+  assert.equal("expires_at_ms" in params.execution, false);
+  assert.doesNotMatch(JSON.stringify(params), /4102444800000/);
+  for (const expiresAt of [1, 4102444800000.5, Number.MAX_SAFE_INTEGER + 1, NaN]) {
+    await assert.rejects(marBinding("/example", { ...opts, profile: codex }, async () => ({ expiresAt })), /expired/);
+  }
   assert.deepEqual(params.execution.auth, { kind: "key_file", path: "/example/mar-codex.token" });
   assert.doesNotMatch(JSON.stringify(params), /private/);
 });

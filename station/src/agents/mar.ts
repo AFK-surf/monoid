@@ -76,6 +76,7 @@ export class MarSession extends OwnProcessSession<Turn> {
   private selection = "";
   private settings = "";
   private recovered = false;
+  private grantExpiresAt?: number;
   private stopRenewal?: () => void;
 
   private scheduleRenewal(expiry?: number | null) {
@@ -87,7 +88,8 @@ export class MarSession extends OwnProcessSession<Turn> {
       if (this.turn.closed || this.proc.handed() || !this.busy()) return;
       try {
         const grant = await this.mar.renew(this.options);
-        this.scheduleRenewal(grant?.expiresAt);
+        this.grantExpiresAt = grant?.expiresAt;
+        this.scheduleRenewal(this.grantExpiresAt);
       } catch { this.scheduleRenewal(); }
     });
   }
@@ -158,6 +160,7 @@ export class MarSession extends OwnProcessSession<Turn> {
     const binding = await this.mar.binding(o);
     this.reconcile(await this.rpc("open", { ...common, ...binding.params }));
     this.lease = binding.lease;
+    this.grantExpiresAt = binding.grantExpiresAt;
     this.settings = this.fingerprint(binding);
   }
 
@@ -169,7 +172,7 @@ export class MarSession extends OwnProcessSession<Turn> {
     // the live binding through that interval and refresh before new work.
     if (!this.options.mcpUrl && !this.options.textOnly) this.recovered = true;
     else await this.refresh(this.options);
-    if (this.busy()) this.scheduleRenewal(this.lease?.expiresAtMs);
+    if (this.busy()) this.scheduleRenewal(this.grantExpiresAt);
     await super.adopted();
   }
 
@@ -179,7 +182,7 @@ export class MarSession extends OwnProcessSession<Turn> {
   }
 
   private needsGrant() {
-    const expiry = this.lease?.expiresAtMs;
+    const expiry = this.grantExpiresAt;
     return expiry != null && expiry - this.driver.fibers.now() <= 300000;
   }
 
@@ -188,14 +191,12 @@ export class MarSession extends OwnProcessSession<Turn> {
     const selection = exec.model + "/" + exec.protocol;
     const reason = selection !== this.selection || this.options.effort !== o.effort || this.options.context !== o.context ? "model_change" : "credential_refresh";
     const settings = this.fingerprint(binding);
-    if (!this.recovered && !this.needsGrant() && settings === this.settings) {
-      this.options = o;
-      this.lease = binding.lease;
-      return;
+    if (this.recovered || settings !== this.settings) {
+      const result = await this.rpc("retune", { reason, ...binding.params });
+      if (!Number.isSafeInteger(result.config_revision) || result.config_revision <= this.revision) throw new Error("MAR retune was not committed");
+      this.revision = result.config_revision;
     }
-    const result = await this.rpc("retune", { reason, ...binding.params });
-    if (!Number.isSafeInteger(result.config_revision) || result.config_revision <= this.revision) throw new Error("MAR retune was not committed");
-    this.revision = result.config_revision;
+    this.grantExpiresAt = binding.grantExpiresAt;
     this.selection = selection;
     this.settings = settings;
     this.lease = binding.lease;
@@ -232,7 +233,7 @@ export class MarSession extends OwnProcessSession<Turn> {
         this.turn.busy = true;
         this.turn.prompted = true;
         this.proc.tell("begin");
-        this.scheduleRenewal(this.lease?.expiresAtMs);
+        this.scheduleRenewal(this.grantExpiresAt);
       }
       const host_turn_id = this.current;
       const input_id = method === "compact" ? "" : String(++this.last);

@@ -1,6 +1,8 @@
 // Only the per-turn mailbox holds this binding. The runner sees the
 // executable and a fixed command, never the setup or the session grant.
 import "base_codec" as b
+import "host_shim"
+import "station_common"
 import "station_drivers" as d
 
 fn mar_provider(o : d::OpenOptions) -> Result[Array[(String,b::Json)],String] {
@@ -9,13 +11,15 @@ fn mar_provider(o : d::OpenOptions) -> Result[Array[(String,b::Json)],String] {
   if p.access_kind is Subscription {
     let grant = mar_json(o.external_token.unwrap_or(""))
     if !(p.runtime is Some(Codex)) { return Err("MAR requires a Codex subscription") }
-    if json_int64_field(grant,"expiresAt") <= 0L { return Err("Renew the Codex subscription") }
+    let expires = station_common::json_strict_int64_field(grant,"expiresAt").unwrap_or(0L)
+    if expires <= host_shim::wall_ms() || expires > 9007199254740991L { return Err("Renew the Codex subscription") }
     if field(grant,"account") != "" { headers.push(("ChatGPT-Account-Id",prop(grant,"account"))) }
     return Ok([
       ("protocol",b::json_str("openai_codex_responses")),
       ("base_url",b::json_str("https://chatgpt.com/backend-api/codex")),
       ("auth",b::json_obj([("kind",b::json_str("key_file")),("path",b::json_str(p.home+o.sep+"mar-codex.token"))])),
-      ("headers",b::json_obj(headers)),("expires_at_ms",prop(grant,"expiresAt")),
+      // The station renews the file independently of this binding.
+      ("headers",b::json_obj(headers)),
     ])
   }
   let src = d::api_source(d::profile_via(p))
@@ -90,8 +94,7 @@ fn mar_setup(o : d::OpenOptions, isolated~ : Bool = false) -> Result[String,Stri
 
 fn mar_lease(profile : String, setup : Option[String]) -> d::CredentialLease {
   let exec = prop(mar_json(setup.unwrap_or("")),"execution")
-  let at = json_int64_field(exec,"expires_at_ms")
-  if at > 0L || field(prop(exec,"auth"),"kind") == "key_file" {
-    d::hot_reloadable_credential_lease(profile,if at > 0L { Some(at) } else { None },None)
+  if field(prop(exec,"auth"),"kind") == "key_file" {
+    d::hot_reloadable_credential_lease(profile,None,None)
   } else { d::external_credential_lease(profile) }
 }

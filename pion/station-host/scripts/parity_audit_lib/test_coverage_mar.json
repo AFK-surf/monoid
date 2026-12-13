@@ -1,6 +1,21 @@
 {
   "entries": [
     {
+      "ts_file": "station/test/mar-bin.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_main/src/updates_mar_test.pion",
+          "test": "MAR accepts both binary names only with a version and protocol 1"
+        },
+        {
+          "file": "pion/station-host/host_main/src/updates_mar_test.pion",
+          "test": "MAR tries agent-runtime then mar on PATH and never replaces an override"
+        }
+      ],
+      "missing_assertions": []
+    },
+    {
       "ts_file": "station/test/mar-binding.test.ts",
       "status": "ported_new",
       "pion_tests": [

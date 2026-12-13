@@ -2,7 +2,18 @@ import { stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { run, type Env } from "../updates/runtimes.ts";
 
-const bundled = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "../../assets/agents/agent-runtime" : "./agent-runtime", import.meta.url));
+const names = ["agent-runtime", "mar"];
+const assets = new URL(import.meta.url.endsWith(".ts") ? "../../assets/agents/" : "./", import.meta.url);
+
+async function programs(env: Env) {
+  const override = env.STILLFAIL_MAR_BIN || env.STILLFAIL_AGENT_RUNTIME_BIN;
+  if (override) return [override];
+  for (const name of names) {
+    const bundled = fileURLToPath(new URL(name, assets));
+    if ((await stat(bundled).catch(() => null))?.isFile()) return [bundled];
+  }
+  return names;
+}
 
 export const MAR_SCRUBBED = [
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
@@ -17,19 +28,21 @@ export function marEnv(env: Env): Record<string, string> {
 }
 
 export function marVersion(output: string) {
-  return /^agent-runtime (\d+\.\d+\.\d+(?:[-+][\w.+-]+)?) \(protocol=monoid-rpc\/1\)$/.exec(output.trim())?.[1] ?? null;
+  return /^(?:agent-runtime|mar) (\d+\.\d+\.\d+(?:[-+][\w.+-]+)?) \(protocol=monoid-rpc\/1\)$/.exec(output.trim())?.[1] ?? null;
 }
 
 // Explicit overrides are authoritative. Never run a different executable
 // after a configured one failed the protocol check.
 export async function probeMar(env: Env = process.env) {
-  const program = env.STILLFAIL_MAR_BIN || env.STILLFAIL_AGENT_RUNTIME_BIN ||
-    ((await stat(bundled).catch(() => null))?.isFile() ? bundled : "agent-runtime");
-  try {
-    const [ok, output] = await run(program, ["--version"], marEnv(env), 5000);
-    const version = ok ? marVersion(output) : null;
-    return version ? { program, version } : null;
-  } catch {
-    return null;
+  const clean = marEnv(env);
+  for (const program of await programs(env)) {
+    try {
+      const [ok, output] = await run(program, ["--version"], clean, 5000);
+      const version = ok ? marVersion(output) : null;
+      if (version) return { program, version };
+    } catch {
+      continue;
+    }
   }
+  return null;
 }
