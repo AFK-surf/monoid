@@ -153,6 +153,7 @@ test "Hub cancellation holds the decoder's memory until the shell answers" {
 test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" {
   let plain = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args("wss://hub.example/v1/hub/ws", None)))
   debug_assert(!plain.contains("\"dscp\""), plain)
+  debug_assert(plain.contains("\"maxFrames\":2048") && HUB_OUTBOX_FRAMES == 2048, plain)
   let marked = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args("wss://hub.example/v1/hub/ws", Some(43))))
   debug_assert(marked.contains("\"dscp\":43"), marked)
   let ok = HubRuntime::new("/hub-unit", "", "", stream_test_plane("/hub-unit", "", false).hub.fs, 0L, dscp_env=Some("43"))
