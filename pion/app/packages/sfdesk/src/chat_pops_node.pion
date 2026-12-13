@@ -236,15 +236,16 @@ fn chat_pop_node(host : view::View, open : signals::Signal[Bool], own : Option[v
   }, at_start=false)
   host.owns(fn() {
     gone.v = true
+    let keep_open = signals::untracked(still)
     if mine.v != 0 && sf::presented_open_of(mine.v) {
       sf::close_presented_of(mine.v)
-      if still() {
+      if keep_open {
         // (still open as it says: presented again where the one made in its place stands)
         pops_.left.set(pops_.left.untracked() + 1)
       } else {
         open.set(false)
       }
-    } else if !still() {
+    } else if !keep_open {
       open.set(false)
     }
   })

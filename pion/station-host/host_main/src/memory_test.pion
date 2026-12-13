@@ -1,6 +1,8 @@
 // Unit tests for periodic lightweight self-memory trim and allocator tuning wiring.
 
 import "host_upkeep"
+import "os"
+import "station_common"
 import "station_sys"
 
 extern "C" fn host_set_env(name : Ptr, value : Ptr, set : Int) -> Int
@@ -76,4 +78,97 @@ test "host_tune_allocator respects bounds, MALLOC_ARENA_MAX, and tunes Linux gli
     debug_assert(tuned_unset >= 0, "non-Linux returns non-negative for unset env")
     debug_assert(tuned_empty >= 0, "non-Linux returns non-negative for empty env")
   }
+}
+
+extern "C" fn test_pion_rt_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
+
+fn test_read_allocator_stats() -> os::AllocatorStats {
+  let buf = ptr_alloc(56L)
+  test_pion_rt_allocator_stats(buf, 7)
+  let st = os::AllocatorStats::{
+    slab_mapped_pages: ptr_read_i64(buf, 0L),
+    slab_chunk_bytes: ptr_read_i64(buf, 8L),
+    slab_shared_partial_pages: ptr_read_i64(buf, 16L),
+    slab_shared_remote_lists: ptr_read_i64(buf, 24L),
+    med_cached_bytes: ptr_read_i64(buf, 32L),
+    tls_thread_count: ptr_read_i64(buf, 40L),
+    trim_epoch: ptr_read_i64(buf, 48L),
+  }
+  ptr_free(buf)
+  st
+}
+
+test "allocator stats are valid and trim_process_idle advances trim_epoch" {
+  let before = test_read_allocator_stats()
+  debug_assert(before.slab_mapped_pages >= 0L, "slab_mapped_pages non-negative")
+  debug_assert(before.slab_chunk_bytes >= 0L, "slab_chunk_bytes non-negative")
+  debug_assert(before.slab_shared_partial_pages >= 0L, "slab_shared_partial_pages non-negative")
+  debug_assert(before.slab_shared_remote_lists >= 0L, "slab_shared_remote_lists non-negative")
+  debug_assert(before.med_cached_bytes >= 0L, "med_cached_bytes non-negative")
+  debug_assert(before.tls_thread_count >= 1L, "tls_thread_count >= 1")
+  debug_assert(before.trim_epoch >= 0L, "trim_epoch non-negative")
+  trim_process_idle()
+  let after = test_read_allocator_stats()
+  debug_assert(after.trim_epoch == before.trim_epoch + 1L, "trim_process_idle increments trim_epoch by 1")
+}
+
+test "heap_request_at writes all 7 allocator fields in pion-heap.json" {
+  let dir = "/tmp/stillfail-mem-alloc-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  for f in ["heap.request", "heap.answer"] {
+    let _ = station_sys::unlink(dir + "/" + f)
+  }
+  match station_sys::read_dir(dir) {
+    Some(xs) => {
+      for name in xs {
+        if is_heap_snapshot_file(name) || name.starts_with("heap.request.") {
+          let _ = station_sys::unlink(dir + "/" + name)
+        }
+      }
+    }
+    None => ()
+  }
+  let _ = station_sys::write_file_atomic(dir + "/heap.request", "99".to_bytes())
+  let expected = os::AllocatorStats::{
+    slab_mapped_pages: 11L,
+    slab_chunk_bytes: 262144L,
+    slab_shared_partial_pages: 3L,
+    slab_shared_remote_lists: 2L,
+    med_cached_bytes: 65536L,
+    tls_thread_count: 5L,
+    trim_epoch: 7L,
+  }
+  let ok = heap_request_at(
+    dir,
+    99,
+    fn() -> Int64 { 1700000012345L },
+    1700000000000L,
+    fn() -> (Int64, Int) { (4194304L, 17) },
+    sample_allocator=fn() -> os::AllocatorStats { expected },
+  )
+  debug_assert(ok, "heap_request_at handled request")
+  let snap_path = dir + "/heap-1700000012345.pion-heap.json"
+  let body = match station_sys::read_file_strict(snap_path) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(v) => v
+      Err(e) => panic("invalid heap snapshot json: " + e)
+    }
+    Err(_) => panic("missing heap snapshot")
+  }
+  debug_assert(station_common::json_str_field(body, "format") == Some("pion-diag-v1"), "format preserved")
+  debug_assert(station_common::json_int64_field(body, "rssBytes") == Some(4194304L), "rssBytes preserved")
+  let alloc_obj = match base_codec::json_get(body, "allocator") {
+    Some(v) => v
+    None => panic("missing allocator object")
+  }
+  debug_assert(station_common::json_int64_field(alloc_obj, "slabMappedPages") == Some(11L), "slabMappedPages")
+  debug_assert(station_common::json_int64_field(alloc_obj, "slabChunkBytes") == Some(262144L), "slabChunkBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "slabSharedPartialPages") == Some(3L), "slabSharedPartialPages")
+  debug_assert(station_common::json_int64_field(alloc_obj, "slabSharedRemoteLists") == Some(2L), "slabSharedRemoteLists")
+  debug_assert(station_common::json_int64_field(alloc_obj, "medCachedBytes") == Some(65536L), "medCachedBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "tlsThreadCount") == Some(5L), "tlsThreadCount")
+  debug_assert(station_common::json_int64_field(alloc_obj, "trimEpoch") == Some(7L), "trimEpoch")
+  let _ = station_sys::unlink(dir + "/heap.answer")
+  let _ = station_sys::unlink(snap_path)
+  let _ = station_sys::rmdir(dir)
 }

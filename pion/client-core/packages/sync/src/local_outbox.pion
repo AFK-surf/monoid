@@ -527,7 +527,7 @@ fn LocalOutbox::load_outbox_rows(self : LocalOutbox, rows : Array[store::OutboxR
 
 fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
   let mut all_pending_ok = false
-  let prows = match store::list_all_pending(self.db) {
+  let prows = match store::list_pending_unlisted(self.db) {
     sql::SqlResult::Ok(rs) => {
       all_pending_ok = true
       rs

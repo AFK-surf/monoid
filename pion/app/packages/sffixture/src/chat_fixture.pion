@@ -1775,11 +1775,43 @@ pub fn ask_text_post() -> codec::Json {
 }
 
 ///|
+/// A multi-select options card at the chat's end for offscreen rendering & flow tests (`chat-ask-multi*`).
+fn ask_multi_post(long? : Bool, settled? : Bool) -> codec::Json {
+  let long = long.unwrap_or(false)
+  let settled = settled.unwrap_or(false)
+  let opts : Array[codec::Json] = if long {
+    [
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("同步跑全量单元测试与性能门禁 (sfpages + sfapp_realsize)")), ("detail", codec::Json::String("Verify zero node delta on single-select and full 1.3x first-line alignment across narrow viewports")), ("recommended", codec::Json::True)])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("更新五语言 i18n 词表与生成校验脚本")), ("detail", codec::Json::String("Keep zh, zh-TW, en, ja, ko catalogs and gen-carried tables byte-aligned"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("录制 60fps 原速离屏交互视频与暗色对照截图")), ("detail", codec::Json::String("Capture Desktop 1280x800, Tablet 768x1024, Phone 390x844 and 320x568 with zero corner faults")), ("recommended", codec::Json::True)])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("补充终端 TUI 多选交互与单元测试")), ("detail", codec::Json::String("Support Space/1-6 toggling and Enter submission in pion/tui workbench"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("校验 Storybook 组件样张与历史详情多对勾回看")), ("detail", codec::Json::String("Render neutral rounded-square numbers with accent checkmarks for every chosen option"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("保持单选卡片协议与渲染零回归")), ("detail", codec::Json::String("Ensure single-select cards stay 24pt/6pt one-zone Liquid Glass with identical pixels"))])),
+    ]
+  } else {
+    [
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("跑全量单测与门禁")), ("detail", codec::Json::String("包含 sfpages、sfapp_realsize 与回放测试")), ("recommended", codec::Json::True)])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("生成离线预览包")), ("detail", codec::Json::String("仅打包本地验证，不触发正式发布"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("补齐五语言词表")), ("detail", codec::Json::String("同步 zh / zh-TW / en / ja / ko 词条")), ("recommended", codec::Json::True)])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("更新终端 TUI 交互")), ("detail", codec::Json::String("支持 Space / 1–6 勾选与 Enter 提交"))])),
+    ]
+  }
+  let decision = match fix_decided.get(63) {
+    Some(d) => d
+    Option::None if settled => decided_many_json(["跑全量单测与门禁", "补齐五语言词表", "更新终端 TUI 交互"])
+    Option::None => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
+  }
+  let is_open = !settled && !fix_decided.contains(63)
+  msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "合并前这一轮需要一起完成哪些项目？", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_decision")), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("multiple", codec::Json::True), ("assigneeText", codec::Json::String("等 林 决定")), ("options", codec::Json::Array(opts))]))), ("decision", decision), ("asked", if is_open { codec::Json::True } else { codec::Json::False }), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
+}
+
+///|
 /// The chat `v` with what was answered here in it.
 pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json {
   let seeded = f.mode == "chat-cards"
   let ask_end = f.mode == "chat-ask-end"
   let ask_text = f.mode == "chat-ask-text"
+  let ask_multi = f.mode == "chat-ask-multi" || f.mode == "chat-ask-multi-busy" || f.mode == "chat-ask-multi-long" || f.mode == "chat-ask-multi-settled"
   // (chat-notice-many: its login's notice said three times, folded as one, its words long enough to open on lines)
   let notice_many = f.mode == "chat-notice-many"
   // (chat-file-alone: its last message a file of its agent's, no words with it)
@@ -1828,7 +1860,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
   let bitwarden = f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled"
   // (chat-plugin…: an agent's ask to install a plugin, plugin_fixture.pion)
   let plugin = plugin_mode(f.mode)
-  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig && !bitwarden && !plugin) {
+  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !ask_multi && !notice_many && !file_alone && !rig && !bitwarden && !plugin) {
     return v
   }
   match v {
@@ -1943,6 +1975,18 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
         }
         collections::arr_insert(all, at, card)
       }
+      if ask_multi {
+        let card = ask_multi_post(long=f.mode == "chat-ask-multi-long", settled=f.mode == "chat-ask-multi-settled")
+        let card_seq = settings::number(Some(card), "seq")
+        let mut at = all.length()
+        for i, x in all {
+          if settings::number(Some(x), "seq") > card_seq {
+            at = i
+            break
+          }
+        }
+        collections::arr_insert(all, at, card)
+      }
       // each answer's message and the agent's answer to it, where they were said: before what the chat had sent
       // since, after what it had then (put after everything, a message sent after the answer came to stand over it
       // once the station had it, its row up and the answer's down in one frame)
@@ -1993,12 +2037,62 @@ pub fn decided_json(label : String) -> codec::Json {
 }
 
 ///|
+/// A multi-select card answered with `labels`, as the core says it.
+pub fn decided_many_json(labels : Array[String]) -> codec::Json {
+  let first = if labels.length() > 0 { labels[0] } else { "" }
+  let text = if labels.length() <= 1 {
+    "你 选择了「" + first + "」"
+  } else {
+    "你 选择了「" + first + "」及其他 " + (labels.length() - 1).to_string() + " 项"
+  }
+  let fields : Array[(String, codec::Json)] = [
+    ("resolved", codec::Json::True),
+    ("chosenOptions", codec::Json::Array(collections::arr_map(labels, fn(s) { codec::Json::String(s) }))),
+    ("text", codec::Json::String(text)),
+  ]
+  if labels.length() <= 1 {
+    fields.push(("chosen", codec::Json::String(first)))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(fields))
+}
+
+///|
 /// The cards' calls in the made-up chat (`decision.answer`, `decision.dismiss`): None for any other.
 pub fn fixture_card_call(f : Fixture, name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
   let p = Some(params)
   let seq = settings::number(p, "seq").to_int()
   match name {
     "decision.answer" => {
+      let labels = settings::strings(p, "options")
+      if labels.length() > 0 {
+        for lbl in labels {
+          if lbl.contains("失败") {
+            return Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("Willow 没有回应"))]))))
+          }
+        }
+        fix_decided.set(seq, decided_many_json(labels))
+        let replied = if labels.length() == 1 {
+          labels[0]
+        } else {
+          collections::arr_map(labels, fn(s) { "- " + s }).join("\n")
+        }
+        fix_replied.set(seq, replied)
+        fix_reply_at.set("r:\{seq}", (fix_reply_at.length(), fix_chat("s-c1").sent.length()))
+        fix_chat("s-c1").working = 0.0
+        let reply_msg = if labels.length() == 1 {
+          "好，按「" + labels[0] + "」来。"
+        } else {
+          "好，按你选的 " + labels.length().to_string() + " 项来。"
+        }
+        fix_later(fix_answer_ms, fn() {
+          fix_serial.v += 1
+          fix_later(fix_turn_end_ms, fn() { fix_chat("s-c1").working = -1.0 })
+          fix_reply_at.set("c:\{fix_card_replies.length()}", (fix_reply_at.length(), fix_chat("s-c1").sent.length()))
+          fix_card_replies.push(msg(300 + fix_serial.v, "agent", by_agent("anthropic", "claude", "s-c1"), reply_msg, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("card-reply\{fix_serial.v}")), ("said", codec::Json::True), ("ending", codec::Json::String("all_done")), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) })))
+        })
+        f.changed()
+        return Some(Ok(codec::Json::Object(collections::ordered_map_new())))
+      }
       let label = settings::text(p, "option")
       if label.contains("失败") {
         return Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("Willow 没有回应"))]))))

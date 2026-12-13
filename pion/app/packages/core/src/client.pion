@@ -39,6 +39,7 @@ pub struct Sub {
   priv lists : collections::OrderedMap[String, KeyedField]
   priv mut told : Option[Array[codec::Json]]
   priv mut later : Option[Later]
+  priv mut drag_later : Option[Later]
   priv mut sub_conn : Int64
   priv mut sub_auth_gen : Int
   priv mut sub_vault_gen : Int
@@ -409,6 +410,8 @@ pub struct Client {
   priv call_auth_ctx : collections::OrderedMap[Int, (Int64, String, String, String, Int, Int, Bool)]
   priv auth_listeners : Array[(Int, (AuthScope) -> Unit)]
   priv mut next_auth_listener : Int
+  // (the subscriptions whose messages wait while a finger drags (drag_defer.pion), in the order each first waited)
+  priv drag_deferred_ids : Array[Int]
 }
 
 ///|
@@ -478,6 +481,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     call_auth_ctx: collections::ordered_map_new(),
     auth_listeners: [],
     next_auth_listener: 1,
+    drag_deferred_ids: [],
   }
 }
 
@@ -652,6 +656,39 @@ pub fn Client::vault_gen_of(self : Client, workspace : String, vault? : String) 
   let wa = if workspace == "" { 0 } else { collections::ordered_map_get_mapkey(self.vaults_all_gen, workspace).unwrap_or(0) }
   let m1 = if g > wa { g } else { wa }
   if m1 > self.vault_global_gen { m1 } else { self.vault_global_gen }
+}
+
+///|
+/// `workspace`'s effective `authGen` before an `{auth}` boundary takes its entry (`auth_gen_of`'s): a scope's
+/// own entry first seen at or below the global one (a workspace registered after the first snapshot) is no boundary.
+fn Client::workspace_auth_eff(self : Client, ws : String) -> Int {
+  let w = collections::ordered_map_get_mapkey(self.workspace_auth_gen, ws).unwrap_or(0)
+  if w > self.global_auth_gen { w } else { self.global_auth_gen }
+}
+
+///|
+/// The effective `vaultGen` of a `vaults` key (`ws` or `ws/vault`) before a boundary takes it (`vault_gen_of`'s).
+/// `all_before` holds the `vaultsAll` entries as they were before the snapshot being taken stepped them: a
+/// `VaultWorkspace` boundary drops only the workspace's `vaults`, so a vault (`ws/vault`) stepped with it is still its own.
+fn Client::vault_key_eff(self : Client, key : String, all_before? : collections::OrderedMap[String, Int]) -> Int {
+  let ws = match utf16::find(key, "/") {
+    Some(i) => utf16::slice(key, 0, i)
+    None => key
+  }
+  let g = collections::ordered_map_get_mapkey(self.vault_gen, key).unwrap_or(0)
+  let wa = match collections::opt_bind(all_before, fn(b) { collections::ordered_map_get_mapkey(b, ws) }) {
+    Some(w) => w
+    None => collections::ordered_map_get_mapkey(self.vaults_all_gen, ws).unwrap_or(0)
+  }
+  let m1 = if g > wa { g } else { wa }
+  if m1 > self.vault_global_gen { m1 } else { self.vault_global_gen }
+}
+
+///|
+/// The effective `vaultGen` of `ws`'s `vaultsAll` entry before a boundary takes it.
+fn Client::vaults_all_eff(self : Client, ws : String) -> Int {
+  let wa = collections::ordered_map_get_mapkey(self.vaults_all_gen, ws).unwrap_or(0)
+  if wa > self.vault_global_gen { wa } else { self.vault_global_gen }
 }
 
 ///|
@@ -943,6 +980,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.value = Option::None
       s.held = Option::None
       s.later = Option::None
+      s.drag_later = Option::None
       self.subs.remove(s.id)
       self.keep_settled(s.id)
     } else {
@@ -955,6 +993,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.held = Option::None
       s.error = Option::None
       s.later = Option::None
+      s.drag_later = Option::None
       s.told = Option::None
       s.from = Option::None
       s.waiting = false
@@ -1154,6 +1193,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         lists: collections::ordered_map_new(),
         told: Option::None,
         later: Option::None,
+        drag_later: Option::None,
         sub_conn: self.conn_id,
         sub_auth_gen: cur_a,
         sub_vault_gen: cur_v,
@@ -1338,6 +1378,16 @@ pub fn Client::peek_topic(self : Client, topic : String, params? : collections::
 }
 
 ///|
+/// Read-only lookup of an existing subscription's integer id (0 when absent). Acquires no subscription and adds no signal dependency.
+pub fn Client::sub_id(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Int {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
+  match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
+    Some(s) => s.id
+    Option::None => 0
+  }
+}
+
+///|
 /// The core generation and whether this topic's retained value came from it. This lookup acquires no subscription.
 pub fn Client::topic_generation(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> (Int, Bool) {
   let params = match params { Some(v) => v, None => collections::ordered_map_new() }
@@ -1390,6 +1440,8 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
       let old_id = s.id
+      // (what waited for it while a finger dragged is the old ask's: the fresh value comes in its place)
+      s.drag_later = Option::None
       self.end_sub_wait(old_id)
       s.clear_retirement_watch()
       self.subs.remove(old_id)
@@ -1453,6 +1505,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     // older paged subscription held alive only by this one's `from`)
     if s.after_keep is Some(_) {
       s.after_keep = Option::None
+      s.drag_later = Option::None
       self.subs.remove(s.id)
       self.came_from(s)
       return
@@ -1461,6 +1514,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     // then, Client::came_from)
     if collections::ordered_map_values_iter(self.subs).any(fn(o) { o.from == Some(s.id) }) {
       s.ending = true
+      self.drag_later_ended(s)
       return
     }
     let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])
@@ -1472,10 +1526,12 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     if s.error is Option::None && !s.gen_expired && !(self.sensitive_policy)(name, s.topic) && (self.keeps)(name, s.topic) > 0 {
       s.ending = true
       s.keeping = true
+      self.drag_later_ended(s)
       m.set("keep", codec::Json::True)
       (self.send)(codec::Json::Object(m).stringify())
       return
     }
+    s.drag_later = Option::None
     self.subs.remove(s.id)
     (self.send)(codec::Json::Object(m).stringify())
   }
@@ -2432,11 +2488,13 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
       self.invalidate_scope(.Global)
     }
   }
+  let mut vault_global_bumped = false
   match collections::ordered_map_get_mapkey(auth, "vaultGlobal") {
     Some(codec::Json::Number(d, _)) => {
       let vg = d.to_int()
       if vg > self.vault_global_gen {
         self.vault_global_gen = vg
+        vault_global_bumped = true
         if vg > self.masked_vault_global_gen {
           self.masked_vault_global_gen = 0
         }
@@ -2475,6 +2533,8 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
       let vg = d.to_int()
       let key = ws + "/" + v
       let prev = collections::ordered_map_get_mapkey(self.vault_gen, key).unwrap_or(0)
+      // (a boundary only where it moves what the vault's readers are held to, never a table entry first seen)
+      let advanced = vg > self.vault_key_eff(key) && !vault_global_bumped
       if vg > prev {
         self.vault_gen.set(key, vg)
         if vg > collections::ordered_map_get_mapkey(self.masked_vault_gen, key).unwrap_or(0) {
@@ -2487,7 +2547,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
             self.masked_vault_gen.remove(ws)
           }
         }
-        if !first_handshake {
+        if !first_handshake && advanced {
           self.invalidate_scope(.Vault(ws, v))
         }
         match collections::ordered_map_get_mapkey(auth, "dependentWorkspaces") {
@@ -2496,13 +2556,14 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
             match dep {
               codec::Json::String(dep_ws) => {
                 let prev_dep = collections::ordered_map_get_mapkey(self.vault_gen, dep_ws).unwrap_or(0)
+                let dep_advanced = vg > self.vault_key_eff(dep_ws) && !vault_global_bumped
                 if vg > prev_dep {
                   self.vault_gen.set(dep_ws, vg)
                   if vg > collections::ordered_map_get_mapkey(self.masked_vault_gen, dep_ws).unwrap_or(0) {
                     self.masked_vault_gen.remove(dep_ws)
                   }
                 }
-                if !first_handshake {
+                if !first_handshake && dep_advanced {
                   self.invalidate_scope(AuthScope::VaultWorkspace(dep_ws))
                 }
               }
@@ -2523,15 +2584,16 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
     (Some(String(ws)), Some(.Number(d, _))) => {
       let ag = d.to_int()
       let prev = collections::ordered_map_get_mapkey(self.workspace_auth_gen, ws).unwrap_or(0)
-      let ws_advanced = ag > prev
-      if ws_advanced {
+      // (an entry first seen at or below the global `authGen` moves nothing its readers are held to: no boundary)
+      let ws_advanced = ag > self.workspace_auth_eff(ws) && !global_bumped
+      if ag > prev {
         self.workspace_auth_gen.set(ws, ag)
         if ag > collections::ordered_map_get_mapkey(self.masked_ws_gen, ws).unwrap_or(0) {
           self.masked_ws_gen.remove(ws)
         }
-        if !first_handshake {
-          self.invalidate_scope(.Workspace(ws))
-        }
+      }
+      if ws_advanced && !first_handshake {
+        self.invalidate_scope(.Workspace(ws))
       }
       // Merge cross-workspace `dependentVaultGens` independently of `ag > prev` so out-of-order
       // updates still advance each dependent workspace's own vault watermark.
@@ -2542,9 +2604,10 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
             codec::Json::Number(dvg, _) => {
               let vg = dvg.to_int()
               let prev_dep = collections::ordered_map_get_mapkey(self.vault_gen, dep_ws).unwrap_or(0)
+              let dep_advanced = vg > self.vault_key_eff(dep_ws) && !vault_global_bumped
               if vg > prev_dep {
                 self.vault_gen.set(dep_ws, vg)
-                if !first_handshake {
+                if !first_handshake && dep_advanced {
                   self.invalidate_scope(AuthScope::VaultWorkspace(dep_ws))
                 }
               }
@@ -2584,12 +2647,15 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
         codec::Json::Number(d, _) => {
           let ag = d.to_int()
           let prev = collections::ordered_map_get_mapkey(self.workspace_auth_gen, ws).unwrap_or(0)
+          // (each snapshot says every workspace the core knows: one registered since, at the global `authGen`, is no
+          // boundary of its own, so its readers keep what they hold)
+          let advanced = ag > self.workspace_auth_eff(ws)
           if ag > prev {
             self.workspace_auth_gen.set(ws, ag)
             if ag > collections::ordered_map_get_mapkey(self.masked_ws_gen, ws).unwrap_or(0) {
               self.masked_ws_gen.remove(ws)
             }
-            if !first_handshake && !global_bumped && !(first_full && prev == 0) {
+            if advanced && !first_handshake && !global_bumped && !(first_full && prev == 0) {
               self.invalidate_scope(AuthScope::Workspace(ws))
             }
           }
@@ -2599,6 +2665,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
     }, None => break } } } }
     _ => ()
   }
+  let all_before : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   match collections::ordered_map_get_mapkey(auth, "vaultsAll") {
     Some(codec::Json::Object(vaults_all)) =>
     { { let it = collections::ordered_map_iter_lazy(vaults_all); while true { match (it.next)() { Some((ws, val_)) => {
@@ -2606,12 +2673,14 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
         codec::Json::Number(d, _) => {
           let vg = d.to_int()
           let prev = collections::ordered_map_get_mapkey(self.vaults_all_gen, ws).unwrap_or(0)
+          let advanced = vg > self.vaults_all_eff(ws)
           if vg > prev {
+            all_before.set(ws, prev)
             self.vaults_all_gen.set(ws, vg)
             if vg > collections::ordered_map_get_mapkey(self.masked_vault_gen, ws).unwrap_or(0) {
               self.masked_vault_gen.remove(ws)
             }
-            if !first_handshake && !(first_full && prev == 0) {
+            if advanced && !first_handshake && !vault_global_bumped && !(first_full && prev == 0) {
               self.invalidate_scope(AuthScope::VaultWorkspace(ws))
             }
           }
@@ -2628,12 +2697,15 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
         codec::Json::Number(d, _) => {
           let vg = d.to_int()
           let prev = collections::ordered_map_get_mapkey(self.vault_gen, k).unwrap_or(0)
+          // (a vault's own key against `vaultsAll` as it was: what that boundary drops is the workspace's `vaults` alone;
+          // the workspace's key against it as taken, its `vaults` dropped once)
+          let advanced = if utf16::find(k, "/") is Some(_) { vg > self.vault_key_eff(k, all_before=all_before) } else { vg > self.vault_key_eff(k) }
           if vg > prev {
             self.vault_gen.set(k, vg)
             if vg > collections::ordered_map_get_mapkey(self.masked_vault_gen, k).unwrap_or(0) {
               self.masked_vault_gen.remove(k)
             }
-            if !first_handshake && !(first_full && prev == 0) {
+            if advanced && !first_handshake && !vault_global_bumped && !(first_full && prev == 0) {
               match utf16::find(k, "/") {
                 Some(i) => self.invalidate_scope(AuthScope::Vault(utf16::slice(k, 0, i), ({ let xs = k; utf16::slice(xs, i + 1, utf16::len(xs)) })))
                 None => self.invalidate_scope(AuthScope::VaultWorkspace(k))
@@ -2667,6 +2739,7 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
         s.held = Option::None
         s.told = Option::None
         s.later = Option::None
+        s.drag_later = Option::None
         s.version = 0
         s.changed()
         self.ask(s)
@@ -2807,6 +2880,8 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         r => r.stringify()
       },)
       self.fatal_said.set(self.fatal_said.untracked() + 1)
+      // (what waited while a finger dragged is the failed core's: none of it is taken)
+      self.clear_drag_deferred()
       // What was asked of this core is not answered by the next one.
       let calls = self.calls.to_array()
       self.calls.clear()
@@ -2930,7 +3005,10 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
             s.error = Option::None
           }
           Option::None => {
-            // (none kept by now, forgotten for more of its name let go of since: asked again, whole)
+            // (none kept by now, forgotten for more of its name let go of since: asked again, whole, with no version
+            // nor another's to start from, or the core says `same` again and again)
+            self.kept.remove(s.look)
+            s.from = Option::None
             self.ask(s)
             return
           }
@@ -2989,7 +3067,18 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
                 return
               }
             }
-            (None, _) => return
+            // (a change to a value it does not hold, none kept nor another's to start from: the core goes on saying
+            // only what changes, so dropping it would leave it empty for good. Asked again, whole, once: one still
+            // waiting on its whole value has it coming)
+            (None, _) => {
+              if !collections::ordered_map_contains_mapkey(self.sub_waits, s.id) {
+                // (whole: no version kept since to be answered `same` to, nor another's to start from)
+                self.kept.remove(s.look)
+                s.from = Option::None
+                self.ask(s)
+              }
+              return
+            }
           }
           _ => return
         }
@@ -3257,6 +3346,8 @@ pub fn Client::restarted(self : Client) -> Unit {
   self.unread_calls.clear()
   self.said_calls.clear()
   self.echo_waits.clear()
+  // (what waited while a finger dragged is the core's before: none of it is taken)
+  self.clear_drag_deferred()
   signals::start_batch()
   self.generation += 1
   self.fatal = Option::None
@@ -3366,6 +3457,7 @@ pub fn Client::reset(self : Client) -> Unit {
   self.generation += 1
   // (what was due to be let go of is the old client's: its subscriptions go with it, unsent)
   self.retire_due.clear()
+  self.clear_drag_deferred()
   self.subs.clear()
   self.by_key.clear()
   self.calls.clear()

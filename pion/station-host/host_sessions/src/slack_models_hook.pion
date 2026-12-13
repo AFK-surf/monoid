@@ -1,3 +1,4 @@
+import "host_native"
 // Wires `connect_models_for` and `connect_models_first` (with `statuses_kept(db)`) into
 // `host_connects::register_slack_models_hook`, routes local Slack `chat_post` through unified
 // `slack_call_post` (files + auto-zip + 3500-char splitting + cards + `slack_heard_mine`),
@@ -8,7 +9,6 @@ import "base_codec"
 import "host_connects"
 import "sql_db"
 import "station_ops"
-import "station_sys"
 
 fn slack_models_hook_in_dir(
   data : String,
@@ -17,12 +17,12 @@ fn slack_models_hook_in_dir(
   first_only : Bool,
   now_ms : Int64,
 ) -> Array[(String, Option[String])] {
-  let cfg = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let cfg = match host_native::config_snapshot(data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
     Err(_) => base_codec::json_obj([])
   }
-  let cloud = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let cloud = match host_native::cloud_snapshot(data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
     Err(_) => base_codec::json_obj([])
   }
   let cands = match sql_db::Db::attach(data + "/stillfail.db") {

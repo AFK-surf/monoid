@@ -4,7 +4,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { runtimeView, OMIT } from "../read/runtime-view.ts";
 export { runtimeView } from "../read/runtime-view.ts";
-import type { Ty } from "../../../client/core-ts/src/shapes/dsl.ts";
+import type { Ty } from "../../../shared/shapes/dsl.ts";
 import { RUNTIME_KINDS } from "../agents/runtime.ts";
 import { error, type Answer, type Request } from "./request.ts";
 import { tr } from "../ops/i18n.ts";

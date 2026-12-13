@@ -1,6 +1,7 @@
 import "host_runtime"
 import "host_http"
 import "host_mesh"
+import "readops_local"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -148,7 +149,7 @@ test "read lane: bring_on held off by another writer leaves the rest to the buil
   set_active_read_index_builder(Some(b))
   let rdb = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
   // (the lane's connection: its writer opened at need, with its short wait)
-  let conn = ReadConn::{ db: rdb, path: file, writer: None, same: false, stop: None }
+  let conn = ReadConn::{ db: rdb, path: file, writer: None, same: false, stop: None, memory_cache: readops_local::MemoryCache::new() }
   let got : Array[Result[Bool, String]] = []
   // (another writer holds the store all through the read's bringing on)
   let held = seeded.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

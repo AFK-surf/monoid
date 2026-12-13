@@ -20,7 +20,7 @@ fn plain_library(w : World,data : String,ws : String) -> Bool {
   if !valid_workspace(ws) { return false }
   let cloud = station_cloud::state_path(data)
   let state : Result[Option[station_cloud::CloudState],String] = if absent(cloud) { Ok(None) } else {
-    match fs_read(w,cloud) { Ok(raw) => match station_cloud::parse_cloud_state(raw) { Ok(v) => Ok(Some(v)); Err(e) => Err(e) }; Err(e) => Err(e) }
+    match host_native::station_text(w, cloud) { Ok(raw) => match station_cloud::parse_cloud_state(raw) { Ok(v) => Ok(Some(v)); Err(e) => Err(e) }; Err(e) => Err(e) }
   }
   let home = match state {
     Err(_) => return false

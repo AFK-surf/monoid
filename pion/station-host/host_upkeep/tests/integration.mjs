@@ -611,34 +611,35 @@ test("chat usage import rolls back every page and retry counts each call once", 
 
 // A cloud entry raced as station/src/cloud/transport.ts dials one (download.c `upkeep_cloud_perform`): the direct route
 // first, the entry a second later or at once when the direct one fails, the request sent once over the first TLS up.
-// The servers' certificate is for localhost, issued by a test CA trusted through SSL_CERT_FILE.
+// The servers' certificate is for localhost and 127.0.0.1, issued by a test CA trusted through SSL_CERT_FILE; both
+// routes dial 127.0.0.1, so neither waits on name resolution or tries ::1, where the servers do not listen.
 const TEST_CA = `-----BEGIN CERTIFICATE-----
-MIIBqzCCAVGgAwIBAgIUEfcXGC5BQ2SQUNWOzL6+N3T8gIQwCgYIKoZIzj0EAwIw
-IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjAzMTY0
-MTI3WhgPMjEyNjExMDkxNjQxMjdaMCIxIDAeBgNVBAMMF3N0aWxsZmFpbCB0ZXN0
-IGNsb3VkIENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEZE1l2y2V8WMdijgH
-7eRRGmzSvOQ4diLa/008IJkqXkCNOVUojv66ivIX12HO6UFgdop1S9EWQapFPx1U
-r+GxRKNjMGEwHQYDVR0OBBYEFOObGN73d581iGEmEBu2N8MhwHNGMB8GA1UdIwQY
-MBaAFOObGN73d581iGEmEBu2N8MhwHNGMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P
-AQH/BAQDAgIEMAoGCCqGSM49BAMCA0gAMEUCIQC3Aj7ILUT5mF98jMbyBY/IsIaQ
-ghrWT/yUFhdRyyVqUwIgGBYTF/5cv+FdZqxQ81pQDhM5QGlS8EfzgBjB9GKc6uA=
+MIIBiTCCATCgAwIBAgIUMjl+0B8/999gyhEnrXdpzaE7ZT0wCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjEzMTIz
+MzM3WhgPMjEyNjExMTkxMjMzMzdaMCIxIDAeBgNVBAMMF3N0aWxsZmFpbCB0ZXN0
+IGNsb3VkIENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwYnasKlx2NHIibbP
+gryU4z1fS6N/UnQm3Y2Z5nJepgiAgT2V6b4IFJkoKH1qo8YudwG2lvEnpC7FOV8B
+tV1WcaNCMEAwHQYDVR0OBBYEFLIrTGtvdJ6wiN+HIGnR9IdUebiGMA8GA1UdEwEB
+/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMAoGCCqGSM49BAMCA0cAMEQCIGXCIuD2
+oGJkkdiOvxzeLzIHjkG/3ioeu6oKvFeLjIVmAiApkmWh/mdu3nmX2jRNZTkHXiGV
++fWV16HwrTsW5xSaBw==
 -----END CERTIFICATE-----`;
 const TEST_LEAF = `-----BEGIN CERTIFICATE-----
-MIIBszCCAVigAwIBAgIUBKrOw9bpCkTDQmjxTlK5cBKDXdcwCgYIKoZIzj0EAwIw
-IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjAzMTY0
-MTI3WhgPMjEyNjExMDkxNjQxMjdaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMG
-ByqGSM49AgEGCCqGSM49AwEHA0IABHY3efzXkwOfJELoz+D5DYqHo72gYBDDEDKg
-VTsjYEnUNK+swKLfudyNS+7JgkcDPr3FRcVr/STB2f0M3C+BhY6jeDB2MBQGA1Ud
-EQQNMAuCCWxvY2FsaG9zdDAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMB
-MB0GA1UdDgQWBBRNrDtqzM3gAukKeDxiXYq3zPPTWTAfBgNVHSMEGDAWgBTjmxje
-93efNYhhJhAbtjfDIcBzRjAKBggqhkjOPQQDAgNJADBGAiEAkhczBe9dCDKbXtWm
-2o5fF1Xuz2+/2GZfSXqL2EbFREYCIQC+WuOmY+zp8mVFdNl7EJ6Qv5OABGyVGM+/
-zuYQLUX3Qg==
+MIIBuTCCAV6gAwIBAgIUftU4i3+1oLPTg4UPF0eQH+H+ikUwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjEzMTIz
+MzM3WhgPMjEyNjExMTkxMjMzMzdaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABFgQU3KsjI1W5pRtSCyTIB8tv3Lk8p3K6muD
+yQpedRge2K5t/E7S8t7/g1Fp5Dn8xP6qH1DY5wzyD/1qSaAWRyejfjB8MBoGA1Ud
+EQQTMBGCCWxvY2FsaG9zdIcEfwAAATAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsG
+AQUFBwMBMB0GA1UdDgQWBBSTGLPmXtKOegZj9izP/BDR+0+wzzAfBgNVHSMEGDAW
+gBSyK0xrb3SesIjfhyBp0fSHVHm4hjAKBggqhkjOPQQDAgNJADBGAiEA8s6DTfgc
+KAPQMCOHPuDcg0JQuR2nCSFoAbgorJiVis4CIQCM6JQhBKMyzADOUViNfj9yzBhp
+HxiVu27ntQHutrZvoQ==
 -----END CERTIFICATE-----`;
 const TEST_KEY = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg9JsUNcVKaHlhMubq
-zerIs25CcKQg4NStzNdZHpnWcnKhRANCAAR2N3n815MDnyRC6M/g+Q2Kh6O9oGAQ
-wxAyoFU7I2BJ1DSvrMCi37ncjUvuyYJHAz69xUXFa/0kwdn9DNwvgYWO
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgCxEf30b4LdeJvgxH
+CbE2wrYRHdZu/oArZFi3DZ1MEZChRANCAARYEFNyrIyNVuaUbUgskyAfLb9y5PKd
+yuprg8kKXnUYHtiubfxO0vLe/4NRaeQ5/MT+qh9Q2OcM8g/9akmgFkcn
 -----END PRIVATE KEY-----`;
 test("a cloud entry dialed a second after the direct route, or at once when it fails, the request sent once", async (t) => {
   const root = await sandbox(t);
@@ -678,8 +679,8 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
   const closed = 1;
   const fetch = async (direct, entry, ms = 5000) => {
     heard.length = 0;
-    const url = `https://localhost:${direct}/releases/station.json`;
-    const to = entry === null ? "" : `localhost:${direct}:127.0.0.1:${entry}`;
+    const url = `https://127.0.0.1:${direct}/releases/station.json`;
+    const to = entry === null ? "" : `127.0.0.1:${direct}:127.0.0.1:${entry}`;
     const file = join(root, `got-${direct}-${entry}`);
     try {
       const { stdout } = await runBinary(["cloud-fetch", url, to, file, String(ms)], { ...process.env, SSL_CERT_FILE: ca }, 20000);
@@ -721,6 +722,11 @@ test("stdio managed MCP server reaps exit code and stderr on EPIPE instead of re
 test("legacy HTTP+SSE managed MCP server handshake, tool calls, header refresh, errors, and drop", async (t) => {
   const root = await sandbox(t);
   await run(root, "mcp-sse", root);
+});
+
+test("ManagedMcp real-World reconcile/view/reload guards static servers and catalog against unreadable or corrupt config.json", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "mcp-config-guard", root);
 });
 
 test("update_config serializes concurrent durable edits, runs on_fail on error, and refuses corrupt config.json", async (t) => {

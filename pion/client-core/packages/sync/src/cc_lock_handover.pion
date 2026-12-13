@@ -344,7 +344,7 @@ fn hand_over_differs(t : lock::LockState, s4 : lock::State4, sub : String, now :
   }
   let sk = s.members.keys()
   for i in 0..<sk.length() {
-    if !keys.contains(sk[i]) {
+    if !t.members.contains(sk[i]) {
       keys.push(sk[i])
     }
   }
@@ -374,11 +374,10 @@ fn hand_over_differs(t : lock::LockState, s4 : lock::State4, sub : String, now :
     Some(m) => if m.role != "owner" { return Some("role " + sub) }
     None => return Some("role " + sub)
   }
-  let ts = t.stations.keys()
-  let ss = s.stations.keys()
-  if ts.length() != ss.length() {
+  if t.stations.length() != s.stations.length() {
     return Some("stations")
   }
+  let ts = t.stations.keys()
   for i in 0..<ts.length() {
     if !s.stations.contains(ts[i]) {
       return Some("stations")

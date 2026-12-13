@@ -407,6 +407,14 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean; 
         workspaces: inner.workspaces, now: () => host.nowMs(), emailOf: (ws) => (ws === "ws" ? "me@x.com" : null),
         members: (ws) => ((data.shared({ topic: "workspace", workspace: ws }) as J)?.members ?? []),
         slackUsers: (station) => ((data.shared({ topic: "overview", station }) as J)?.slackUsers ?? []),
+        stationNameOf: (station) => {
+          const at = station.indexOf("/");
+          if (at < 0) return null;
+          const ws = station.slice(0, at);
+          const sid = station.slice(at + 1);
+          const st = ((data.shared({ topic: "workspace", workspace: ws }) as J)?.stations ?? []).find((s: J) => s?.id === sid);
+          return typeof st?.name === "string" && st.name !== "" ? st.name : null;
+        },
       });
       devices = new Devices({
         host, store, rigs: () => ({ devices: () => [] }) as unknown as Rigs, personal: () => null as unknown as PersonalLock,

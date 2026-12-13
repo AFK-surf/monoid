@@ -290,7 +290,6 @@ test "parity(colab-service): the pool's VMs a chat's task holds: a live holder, 
   let _ = (station_jobs::sys_fs().remove_dir_all)(pool)
 }
 
-
 test "parity(colab-service): colab_pool_active and colab_quota_with_pool include warm VMs, synthesize on ok, and isolate workspaces" {
   let pool = machines_dir("sf-colab-active-")
   debug_assert(station_sys::mkdir_p(pool + "/vms"), "mkdir pool")
@@ -368,13 +367,32 @@ test "parity(colab-service): colab_pool_active and colab_quota_with_pool include
   let seen_home_warm = colab_quota_for_viewer(data, p_json, empty_quota, Some(OverviewScope::{ ws: "ws-home", home: true }))
   debug_assert(!base_codec::json_stringify(seen_home_warm).contains("chat:c-warm"), "warm isolated from other ws")
 
-  let (sig1, ids1) = colab_pool_snapshot(data, fn(_) { true })
-  debug_assert(sig1.contains("gpu-g4-s-warm"), "snapshot sig includes warm VM")
-  debug_assert(ids1.get("colab-1").unwrap_or("") == "gpu-g4-s-warm", "snapshot ids")
+  let snap1 = colab_pool_snapshot(data, fn(_) { true })
+  debug_assert(snap1.sig.contains("gpu-g4-s-warm"), "snapshot sig includes warm VM")
+  debug_assert(snap1.ids.get("colab-1").unwrap_or("") == "gpu-g4-s-warm", "snapshot ids")
+  debug_assert(snap1.holder_pids.length() == 0, "warm VM has no holder PID")
   let empty_map : Map[String, String] = Map::new()
-  debug_assert(colab_changed_accounts(empty_map, ids1).join(",") == "colab-1", "added account detected")
-  debug_assert(colab_changed_accounts(ids1, ids1).length() == 0, "unchanged account empty")
-  debug_assert(colab_changed_accounts(ids1, empty_map).join(",") == "colab-1", "removed account detected")
+  debug_assert(colab_changed_accounts(empty_map, snap1.ids).join(",") == "colab-1", "added account detected")
+  debug_assert(colab_changed_accounts(snap1.ids, snap1.ids).length() == 0, "unchanged account empty")
+  debug_assert(colab_changed_accounts(snap1.ids, empty_map).join(",") == "colab-1", "removed account detected")
+
+  // Watcher rescan gating: warm-only VMs never trigger disk rescans while stat is unchanged;
+  // live holder PIDs are polled only every COLAB_HOLDER_POLL_MS and rescan only when a PID dies.
+  let mut probes = 0
+  let (r_warm, t_warm) = colab_should_rescan_pool(false, snap1.holder_pids, 5000L, 0L, fn(_) { probes = probes + 1; true })
+  debug_assert(!r_warm && t_warm == 0L && probes == 0, "warm-only skips rescan and PID probes")
+
+  machines_write(data + "/colab/state.json", "{\"vms\":{\"g4-01\":{\"account\":\"colab-1\",\"gpu\":\"G4\",\"state\":\"ready\",\"started\":1000,\"holder\":4242,\"chat\":\"chat:c-live\",\"ws\":\"ws-other\"}}}")
+  let snap_live = colab_pool_snapshot(data, fn(pid) { pid == 4242 })
+  debug_assert(snap_live.holder_pids.length() == 1 && snap_live.holder_pids[0] == 4242, "live holder PID cached")
+  let (r_early, t_early) = colab_should_rescan_pool(false, snap_live.holder_pids, 2000L, 0L, fn(_) { probes = probes + 1; true })
+  debug_assert(!r_early && t_early == 0L && probes == 0, "throttled before poll interval")
+  let (r_alive, t_alive) = colab_should_rescan_pool(false, snap_live.holder_pids, 3500L, 0L, fn(pid) { probes = probes + 1; pid == 4242 })
+  debug_assert(!r_alive && t_alive == 3500L && probes == 1, "live PID checked once, no rescan")
+  let (r_dead, t_dead) = colab_should_rescan_pool(false, snap_live.holder_pids, 7000L, t_alive, fn(_) { probes = probes + 1; false })
+  debug_assert(r_dead && t_dead == 7000L && probes == 2, "dead PID triggers rescan")
+  let (r_stat, t_stat) = colab_should_rescan_pool(true, [], 7100L, t_dead, fn(_) { probes = probes + 1; true })
+  debug_assert(r_stat && t_stat == 7100L && probes == 2, "stat change rescans immediately")
 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
   let _ = (station_jobs::sys_fs().remove_dir_all)(pool)

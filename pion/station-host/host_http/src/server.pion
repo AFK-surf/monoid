@@ -354,6 +354,8 @@ fn Server::answered(self : Server, w : World) -> Unit {
   }
 }
 
+extern "C" fn pion_rt_trim_thread() -> Unit
+
 fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) || !self.reactor.add(w, self.answers.fd, Answers, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
   let _ = ready.send(true)
@@ -374,7 +376,8 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
         if left <= 0 { self.drop_client(w, fd) } else if timeout < 0 || left < timeout { timeout = left }
       }
     }
-    for event in self.reactor.wait(w, timeout)? {
+    let wait_ms = if timeout < 0 || timeout > 30000 { 30000 } else { timeout }
+    for event in self.reactor.wait(w, wait_ms)? {
       match event {
         Cancelled => return Ok(())
         Timeout => if self.status_dirty && clock_monotonic_us() >= self.status_due_us { self.flush_status_watch(w, status) }
@@ -404,6 +407,7 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
         }
       }
     }
+    pion_rt_trim_thread()
   }
   Ok(())
 }

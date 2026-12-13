@@ -789,17 +789,19 @@ export class ViewCalls {
       return Effect.gen(function* () {
         yield* ready(c.station);
         const card = yield* self.#pendingCard(c.station, c.thread, c.seq);
-        const picked = decisions.resolveOption(card, c.option);
-        if (picked === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
-        if (picked.closes) {
+        const pickedOptions = c.options ?? (c.option !== undefined ? [c.option] : []);
+        const picked = decisions.resolveOptions(card, pickedOptions);
+        if (picked === null || picked.length === 0) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
+        if (picked.length === 1 && picked[0]!.closes) {
+          const single = picked[0]!;
           // (the card's own label and its id: the station keeps and decides by those, not by the words shown here)
-          const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: picked.label, ...(picked.id !== undefined ? { optionId: picked.id } : {}) });
+          const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: single.label, ...(single.id !== undefined ? { optionId: single.id } : {}) });
           const change = local.changing(c.station, c.thread, "", { card: null, decision: null }, null, c.seq);
           const result = yield* Effect.result(handlers.op!(inner, { kind: "op", op }, progress, at, ctx));
           local.changed(change, result._tag === "Success", inner.data.rowsRev(c.station));
           return yield* settle(result);
         }
-        const answer = decisions.answer(card, c.option);
+        const answer = decisions.answer(card, pickedOptions);
         if (answer === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
         const [text, quotes] = answer;
         return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null, [], c.serialized === true), ctx, at);

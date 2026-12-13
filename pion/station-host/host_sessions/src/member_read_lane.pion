@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "readops_core"
+import "readops_local"
 import "sql_db"
 import "station_store"
 
@@ -67,6 +68,7 @@ pub struct ReadConn {
   // The lane's stop word both its connections are stopped on (`sql_db::Db::stop_on`): said as the lane closes, what
   // either runs or waits for is given up, and the read answers the station is stopping (`LaneRead::run`).
   stop : Option[Ptr]
+  memory_cache : readops_local::MemoryCache
 }
 
 /// Whether the lane this connection is of began to stop: what it read since may be cut short, so it is not answered.
@@ -77,12 +79,12 @@ fn ReadConn::stopped(self : ReadConn) -> Bool {
 /// The one connection of a store in memory (tests): reads and the writes they need on it alike. Only this file and
 /// tests make one (`scripts/check.sh`).
 fn ReadConn::of(db : sql_db::Db) -> ReadConn {
-  ReadConn::{ db: db, path: "", writer: Some(db), same: true, stop: None }
+  ReadConn::{ db: db, path: "", writer: Some(db), same: true, stop: None, memory_cache: readops_local::MemoryCache::new() }
 }
 
 /// A wait pool thread's own connection, read and written on as before: never the actor's.
 fn pool_read_conn(db : sql_db::Db) -> ReadConn {
-  ReadConn::{ db: db, path: "", writer: Some(db), same: true, stop: None }
+  ReadConn::{ db: db, path: "", writer: Some(db), same: true, stop: None, memory_cache: readops_local::MemoryCache::new() }
 }
 
 /// A connection of the lane's: the store's file opened `query_only`, keeping `LANE_KEPT_MOST` statements.
@@ -109,7 +111,7 @@ fn ReadConn::attach(path : String, stop~ : Option[Ptr] = None) -> Result[ReadCon
     }
     None => ()
   }
-  Ok(ReadConn::{ db: db, path: path, writer: None, same: false, stop: stop })
+  Ok(ReadConn::{ db: db, path: path, writer: None, same: false, stop: stop, memory_cache: readops_local::MemoryCache::new() })
 }
 
 /// The connection what a read needs first is written on: opened at its first need with a short busy wait, as every

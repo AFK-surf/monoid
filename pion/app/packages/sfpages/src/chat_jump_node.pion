@@ -7,6 +7,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // What takes a chat's page made as nodes elsewhere in its list (the old list's to_latest and list_after's go-to, as
@@ -1295,7 +1296,14 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   let room = match room { Some(x) => x, None => fn() { 0.0 } }
   let bar = match bar { Some(x) => x, None => top }
 
+  // (what it last said held across no auth boundary of the chat's workspace: sfbase's workspace_auth_epoch)
+  let rail_ws = match utf16::find(r.station, "/") {
+    Some(i) => utf16::slice(r.station, 0, i)
+    None => r.station
+  }
+  let said_epoch = signals::ref_new(-1)
   let said = signals::computed(fn(was) {
+    let epoch = sfbase::workspace_auth_epoch(rail_ws)
     // (its outline asked only where the rail asks it and has room for it: chat_rail_said's own guard, before the topic)
     guard (src.asks_outline)() && rail_fits(width()) else { return None }
     match view().thread {
@@ -1306,11 +1314,15 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // first answer, never the rail let go of and made again; sfbase's asked_again.mbt)
         if t.value is Option::None && t.error is Option::None && (src.asks_outline)() && rail_fits(width()) {
           match was {
-            Some(Some(prev)) => return Some(prev)
+            Some(Some(prev)) if epoch == said_epoch.v => return Some(prev)
             _ => ()
           }
         }
-        chat_rail_said(src, outline, view, width)
+        let now = chat_rail_said(src, outline, view, width)
+        if now is Some(_) {
+          said_epoch.v = epoch
+        }
+        now
       }
       Option::None => Option::None
     }
@@ -1555,7 +1567,12 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
     // (each post asked about seen among the rows in sight: shown while any of them is not, as the old page's
     // asks_in_view, every one in view to hide it; the one the chat's end says it stands on (the core's `stateAsk`)
     // seen where that line is, not its post, as ask_rows_of has it)
-    let seen : Array[Double] = []
+    let ask_set : Map[Double, Bool] = Map::new()
+    for a in asks {
+      ask_set.set(a, true)
+    }
+    let need = ask_set.length()
+    let seen : Map[Double, Bool] = Map::new()
     match rs.index_of(first) {
       Some(start) => {
         let reversed = match rs.index_of(last) {
@@ -1567,11 +1584,21 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
           while i < rs.keys.length() {
             let k = rs.keys[i]
             match collections::opt_map(rs.get(k), fn(row) { row.entry }) {
-              Some(sfbase::Entry::Said(m)) if asks.contains(m.seq) && v.state_ask != Some(m.seq) && !seen.contains(m.seq) && // (what it asks under its last slice: seen where that is, the last in sight's only where it is that slice)
-              (k != last || last_slice >= rs.slices(k) - 1) => seen.push(m.seq)
+              Some(sfbase::Entry::Said(m)) if ask_set.contains(m.seq) && v.state_ask != Some(m.seq) && !seen.contains(m.seq) && // (what it asks under its last slice: seen where that is, the last in sight's only where it is that slice)
+              (k != last || last_slice >= rs.slices(k) - 1) => {
+                seen.set(m.seq, true)
+                if seen.length() == need {
+                  break
+                }
+              }
               Some(.State(_, _, _)) =>
               match v.state_ask {
-                Some(seq) if asks.contains(seq) && !seen.contains(seq) => seen.push(seq)
+                Some(seq) if ask_set.contains(seq) && !seen.contains(seq) => {
+                  seen.set(seq, true)
+                  if seen.length() == need {
+                    break
+                  }
+                }
                 _ => ()
               }
               _ => ()
@@ -1585,7 +1612,7 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
       }
       Option::None => ()
     }
-    collections::arr_iter(asks).any(fn(a) { !seen.contains(a) })
+    seen.length() < need
   }
 }
 

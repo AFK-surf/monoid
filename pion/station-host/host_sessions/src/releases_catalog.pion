@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "builders_usage"
 import "crypto"
@@ -10,7 +11,7 @@ import "sql_db"
 import "station_sys"
 
 fn cloud_origin(w : World, data : String) -> String {
-  match fs_read(w, data + "/mesh/cloud.json") {
+  match host_native::station_text(w, data + "/mesh/cloud.json") {
     Ok(text) => match base_codec::json_parse(text) {
       Ok(j) => {
         let mut o = field(j, "origin").trim()
@@ -24,7 +25,7 @@ fn cloud_origin(w : World, data : String) -> String {
 }
 
 fn current_update_channel(w : World, data : String) -> String {
-  match fs_read(w, data + "/config.json") {
+  match host_native::station_text(w, data + "/config.json") {
     Ok(text) => match base_codec::json_parse(text) {
       Ok(j) => {
         let ch = field(j, "updateChannel").trim()
@@ -207,7 +208,7 @@ fn format_auto_when_labels(aw : base_codec::Json) -> Option[base_codec::Json] {
   }
   if out.length() > 0 { Some(base_codec::json_arr(out)) } else { None }
 }
-fn read_auto_update_when(w : World, data : String) -> Option[base_codec::Json] { match fs_read(w, data + "/config.json") { Ok(t) => match base_codec::json_parse(t) { Ok(c) => match base_codec::json_get(c, "autoUpdateWhen") { Some(aw) => format_auto_when_labels(aw); _ => None }; _ => None }; _ => None } }
+fn read_auto_update_when(w : World, data : String) -> Option[base_codec::Json] { match host_native::station_text(w, data + "/config.json") { Ok(t) => match base_codec::json_parse(t) { Ok(c) => match base_codec::json_get(c, "autoUpdateWhen") { Some(aw) => format_auto_when_labels(aw); _ => None }; _ => None }; _ => None } }
 
 // P1-6: Read the real `OVERRIDE` file written in the app directory (station/src/updates/override.ts:79, update.pion:773).
 fn read_release_override_json(app_dir : String) -> Option[base_codec::Json] {
@@ -229,7 +230,7 @@ fn has_release_override(app_dir : String) -> Bool {
 }
 
 fn read_auto_update_enabled(w : World, data : String) -> Bool {
-  match fs_read(w, data + "/config.json") {
+  match host_native::station_text(w, data + "/config.json") {
     Ok(text) => match base_codec::json_parse(text) {
       Ok(doc) => match base_codec::json_get(doc, "autoUpdate") { Some(Bool(b)) => b; _ => false }
       Err(_) => false
@@ -828,12 +829,14 @@ fn run_catalog_and_feed_watcher(
     let _ = on_change.send(true)
   }
   if host_runtime::cancelled(stop) { return }
-  let mut last_cfg = fs_read(w, data + "/config.json").unwrap_or("")
+  let mut last_cfg = host_native::station_text(w, data + "/config.json").unwrap_or("")
   let colab_state_path = host_upkeep::colab_pool(data) + "/state.json"
   let mut last_colab_stat = station_sys::stat_raw(colab_state_path).unwrap_or("")
-  let (init_colab_sig, init_colab_ids) = colab_pool_snapshot(data, colab_holder_alive)
-  let mut last_colab_sig = init_colab_sig
-  let mut last_colab_ids = init_colab_ids
+  let init_colab = colab_pool_snapshot(data, colab_holder_alive)
+  let mut last_colab_sig = init_colab.sig
+  let mut last_colab_ids = init_colab.ids
+  let mut last_colab_holders = init_colab.holder_pids
+  let mut last_colab_pid_check_ms = clock_monotonic_us() / 1000L
   let mut feedback_startup_due_ms : Int64 = if feedback_offered(w, data, app) {
     clock_monotonic_us() / 1000L + 300000L
   } else {
@@ -841,7 +844,7 @@ fn run_catalog_and_feed_watcher(
   }
   let rig_watch = RigWatchState::{
     checked_initial: false,
-    last_cloud: fs_read(w, data + "/mesh/cloud.json").unwrap_or(""),
+    last_cloud: host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or(""),
     pending_rig_due: false,
     retry_at: 0L,
     backoff_ms: 500L,
@@ -879,7 +882,7 @@ fn run_catalog_and_feed_watcher(
       let _ = on_change.send(true)
     }
     let mcp_ready = fs_read(w, data + "/run/mcp.json").is_ok()
-    let cloud_now = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
+    let cloud_now = host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or("")
     let (should_yield, cloud_changed) = step_rig_watch(
       rig_watch,
       now_ms,
@@ -887,7 +890,7 @@ fn run_catalog_and_feed_watcher(
       cloud_now,
       fn() -> Bool { plan_rig_due(data).is_some() },
       fn(snap : String) -> RigApplyOutcome { apply_rig_due_via_box(data, box, plane, cloud_snapshot=Some(snap)) },
-      fn() -> String { fs_read(w, data + "/mesh/cloud.json").unwrap_or("") },
+      fn() -> String { host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or("") },
     )
     if should_yield {
       match on_rig_yield { Some(tok) => host_runtime::cancel(tok); None => () }
@@ -914,21 +917,30 @@ fn run_catalog_and_feed_watcher(
       if host_runtime::cancelled(stop) { break }
       let _ = on_change.send(true)
     }
-    let cfg_now = fs_read(w, data + "/config.json").unwrap_or("")
+    let cfg_now = host_native::station_text(w, data + "/config.json").unwrap_or("")
     if cfg_now != last_cfg {
       last_cfg = cfg_now
       let _ = on_change.send(true)
     }
     let colab_stat = station_sys::stat_raw(colab_state_path).unwrap_or("")
-    if colab_stat != last_colab_stat || last_colab_sig != "" {
+    let (colab_rescan, next_colab_pid_check_ms) = colab_should_rescan_pool(
+      colab_stat != last_colab_stat,
+      last_colab_holders,
+      now_ms,
+      last_colab_pid_check_ms,
+      colab_holder_alive,
+    )
+    last_colab_pid_check_ms = next_colab_pid_check_ms
+    if colab_rescan {
       last_colab_stat = colab_stat
-      let (next_sig, next_ids) = colab_pool_snapshot(data, colab_holder_alive)
-      if next_sig != last_colab_sig {
-        last_colab_sig = next_sig
+      let next_colab = colab_pool_snapshot(data, colab_holder_alive)
+      last_colab_holders = next_colab.holder_pids
+      if next_colab.sig != last_colab_sig {
+        last_colab_sig = next_colab.sig
         let _ = on_change.send(true)
       }
-      let changed_accounts = colab_changed_accounts(last_colab_ids, next_ids)
-      last_colab_ids = next_ids
+      let changed_accounts = colab_changed_accounts(last_colab_ids, next_colab.ids)
+      last_colab_ids = next_colab.ids
       if changed_accounts.length() > 0 {
         match box {
           Some(b) => if b.try_send(Request::ColabQuotaRefresh(changed_accounts.join(","))) { wake() }

@@ -148,6 +148,8 @@ test "runtime: 4H-21 buddies, notice.claim and notice.pushed answered through th
     tag: "t",
     url: "",
     at: 1L,
+    station_name: None,
+    target: None,
   })
   send(h, sess, "{\"id\":86,\"subscribe\":{\"topic\":\"notify\"}}")
   rgn_must(emitted("\"id\":86,\"value\"") == 1 && emitted("\"id\":\"n1\"") >= 1, "shown: " + emitted_text())

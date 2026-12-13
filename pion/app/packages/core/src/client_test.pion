@@ -1328,3 +1328,38 @@ test "cancelling a paged subscription waiting on after_keep releases its from su
   let unsub_b2_after = collections::arr_filter(sent2, fn(m) { m.stringify().contains("\"id\":1,") && m.stringify().contains("\"unsubscribe\":true") }).length()
   if !(unsub_b2_after == 1) { panic("B2 must be unsubscribed once on release, got \{unsub_b2_after}") }
 }
+
+///|
+test "sub_id returns active subscription id without subscribing and tracks resubscribe or restart" {
+  let (c, sent) = recorder()
+  let params = collections::ordered_map_from_array([
+    ("station", codec::Json::String("ws/a")),
+    ("session", codec::Json::String("s-1")),
+  ])
+  if c.sub_id("chat", params=params) != 0 {
+    panic("expected 0 when not subscribed")
+  }
+  if sent.length() != 0 {
+    panic("sub_id must not create a subscription")
+  }
+  let s1 = c.subscribe("chat", params=params)
+  if c.sub_id("chat", params=params) != s1.id || s1.id <= 0 {
+    panic("expected active subscription id")
+  }
+  if sent.length() != 1 {
+    panic("sub_id must not send wire traffic")
+  }
+  c.restarted()
+  let restarted_id = c.sub_id("chat", params=params)
+  if restarted_id != s1.id || restarted_id <= 0 {
+    panic("expected updated subscription id after restart")
+  }
+  c.unsubscribe_topic("chat", params=params)
+  if c.sub_id("chat", params=params) != 0 {
+    panic("expected 0 after unsubscribe")
+  }
+  let s2 = c.subscribe("chat", params=params)
+  if s2.id == restarted_id || c.sub_id("chat", params=params) != s2.id {
+    panic("expected new subscription id after resubscribe")
+  }
+}

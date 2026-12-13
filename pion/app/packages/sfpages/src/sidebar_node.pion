@@ -707,7 +707,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     )
   }, fn(_) {
     if !signals::untracked(current) ||
-    signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() }) ||
+    signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() || sidebar_warm_should_skip(scroll.in_hand(), scroll.goes_on()) }) ||
     warm_queued.v {
       return
     }
@@ -716,7 +716,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       warm_queued.v = false
       if !v.alive() ||
       !signals::untracked(current) ||
-      signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() }) ||
+      signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() || sidebar_warm_should_skip(scroll.in_hand(), scroll.goes_on()) }) ||
       !ui::words_ahead_able() {
         return
       }
@@ -752,10 +752,11 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         let start = if vis_start + vis_count > 2 { vis_start + vis_count - 2 } else { 0 }
         let heading_look = ui::style_words(l.heading_words)
         let heading_tab = ui::style_tabular(l.heading_words)
+        let warm_start_ms = hostapi::wall_ms()
         let mut idx = 0
         let mut count = 0
         for d in days() {
-          if count >= 20 {
+          if sidebar_warm_budget_reached(count, hostapi::wall_ms() - warm_start_ms) {
             break
           }
           let mut day_warmed = false
@@ -765,7 +766,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             if cur < start {
               continue
             }
-            if count >= 20 {
+            if sidebar_warm_budget_reached(count, hostapi::wall_ms() - warm_start_ms) {
               break
             }
             if !day_warmed {
@@ -834,7 +835,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             }
           }
         }
-        ui::words_ahead_flush()
+        if count > 0 {
+          ui::words_ahead_flush()
+        }
       })
     })
   })
@@ -1147,16 +1150,21 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     |> ignore
   }, reused=fn(k) {
     if k.starts_with("r/") && motion.gone_item(k) is Option::None {
-      Some(0)
+      let name = utf16::exact_view(k, start=2)
+      let code = match signals::untracked(fn() { item_of(name) }) {
+        Some(item) => home_row_shape(item)
+        Option::None => 0
+      }
+      Some(code)
     } else if k.starts_with("h/") {
-      Some(1)
+      Some(100)
     } else {
       Option::None
     }
   }, make_reused=fn(b, key) {
     b.box(fn(line) {
       sf::style_node(line, fn() { sf::list_line(frame.at) }, loc="src/sfpages/sidebar_node.mbt:1327:9-1327:63@stillfail")
-      if b.reused_kind() == Some(1) {
+      if b.reused_kind() == Some(100) {
         if !pane_grouped {
           sf::list_heading_node(line, fn() { utf16::exact_view(key(), start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1330:13-1330:97@stillfail")
         } else {
@@ -1173,6 +1181,36 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     |> ignore
   })
   |> ignore
+}
+
+///|
+/// Maximum offscreen rows and wall-clock milliseconds prewarmed in a single
+/// idle `after_drawn_frame` callback so `frame-end` never spikes during scrolls.
+let sidebar_warm_row_budget : Int = 4
+
+///|
+let sidebar_warm_ms_budget : Double = 1.5
+
+///|
+fn sidebar_warm_should_skip(in_hand : Bool, goes_on : Bool) -> Bool {
+  in_hand || goes_on
+}
+
+///|
+fn sidebar_warm_budget_reached(count : Int, elapsed_ms : Double) -> Bool {
+  count >= sidebar_warm_row_budget || elapsed_ms >= sidebar_warm_ms_budget
+}
+
+///|
+/// Structural shape bucket for recycled Home chat rows so rows with matching
+/// title-mark, state/last line, and station-mark subtrees reuse without teardown.
+fn home_row_shape(item : sfbase::ChatItem) -> Int {
+  let has_tone = sfbase::row_tone(item) != ""
+  let has_state = item.state_text is Some(_) || item.decision_text is Some(_)
+  let line_bucket = if !has_state { 0 } else if has_tone { 2 } else { 1 }
+  let has_station = if sf::has_station_mark(item.station_emoji, item.station_icon) { 2 } else { 0 }
+  let has_origin = if item.connect && item.offline is Option::None && item.reconnecting is Option::None { 1 } else { 0 }
+  line_bucket * 4 + has_station + has_origin
 }
 
 ///|

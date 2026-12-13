@@ -396,7 +396,14 @@ fn pp_decision_reason(reason : String, n : Int, lang : String) -> Option[String]
 pub fn exact_model_key(model : String) -> String { views::js_lower(views::js_trim(model)) }
 
 pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json {
-  present_profile_core(p, lang, true)
+  present_profile_core(p, lang, true, false)
+}
+
+/// Shape-fit profile decoration: preserves every field that can affect `SH_Profile` conformance
+/// (including `decisionModels` for decision-only providers) while skipping expensive model-catalog
+/// formatting (`makers`, `names`, `series`, `checkLine`) whose outputs are always well-typed.
+pub fn present_profile_for_fit(p : base_codec::Json, lang : String) -> base_codec::Json {
+  present_profile_core(p, lang, false, true)
 }
 
 /// Update the first slot of a key, or append it in discovery order.
@@ -411,7 +418,7 @@ fn pp_index_set(fields : Array[(String, base_codec::Json)], index : Map[String, 
 }
 
 /// The list only needs the account fields. The detail page also needs the model catalog.
-fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bool) -> base_codec::Json {
+fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool = false) -> base_codec::Json {
   let fields = match p { base_codec::Json::Obj(fs) => fs.copy(); _ => return p }
   let index : Map[String, Int] = Map::new()
   for i in 0..<fields.length() {
@@ -467,7 +474,7 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
   let (uses_list, provider) = pp_uses(o)
   let kind = cj_string(access, "kind")
   let mut decision_only = false
-  if include_models {
+  if include_models || fit_only {
     let src = match cj_string(access, "provider") {
       Some(pid) => fm_find(pid)
       None => None
@@ -489,20 +496,24 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
       }
       put("decisionOnly", base_codec::json_bool(true))
       put("decisionModels", models)
-      let n = cj_arr_of(models).length()
-      let reason = match cj_string(f, "reason") {
-        Some(r) => r
-        None => ""
-      }
-      let words = match pp_decision_reason(reason, n, lang) {
-        Some(w) => w
-        None =>
-        match cj_text(f, "detail") {
-          Some(d) => d
-          None => i18n::tr(lang, "core-views.present.profile.decision_pending")
+      if !fit_only {
+        let n = cj_arr_of(models).length()
+        let reason = match cj_string(f, "reason") {
+          Some(r) => r
+          None => ""
         }
+        let words = match pp_decision_reason(reason, n, lang) {
+          Some(w) => w
+          None =>
+          match cj_text(f, "detail") {
+            Some(d) => d
+            None => i18n::tr(lang, "core-views.present.profile.decision_pending")
+          }
+        }
+        put("decisionText", base_codec::json_str(words))
+      } else {
+        put("decisionText", base_codec::json_str(""))
       }
-      put("decisionText", base_codec::json_str(words))
     }
   }
   put("uses", ch_str_arr(uses_list))
@@ -536,7 +547,17 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
       None => ()
     }
   }
-  if include_models {
+  if fit_only {
+    put("makers", base_codec::json_obj([]))
+    put("names", base_codec::json_obj([]))
+    put("series", base_codec::json_arr([]))
+    put("modelsText", base_codec::json_str(""))
+    put("available", base_codec::json_arr([]))
+    put("disabledModels", base_codec::json_arr([]))
+    put("added", base_codec::json_arr([]))
+    put("modelsReading", base_codec::json_bool(false))
+    put("checkLine", base_codec::json_str(""))
+  } else if include_models {
     let allowlist = cj_string(o, "modelPolicy") == Some("allowlist")
     let key_of = if allowlist { exact_model_key } else { model_key }
     let enabled = pp_strs(cj_at(o, "models"))

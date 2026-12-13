@@ -365,6 +365,64 @@ test("a skipped draft, cancelled PR or queue run cannot stand in for a ready PR"
   assert.equal(result, "");
 });
 
+test("pipeline_run filters by event=merge_group under GITHUB_EVENT_NAME=merge_group and ignores cancelled/skipped runs", { skip: process.platform === "win32" }, () => {
+  const mgRuns = JSON.stringify({
+    workflow_runs: [
+      { id: 601, event: "merge_group", status: "completed", conclusion: "cancelled" },
+      { id: 602, event: "merge_group", status: "completed", conclusion: "skipped" },
+      { id: 603, event: "merge_group", status: "in_progress", conclusion: null },
+    ],
+  });
+  const got = execFileSync("bash", ["-ec", `
+    source scripts/wait-shell.sh
+    api() { echo "$1" >&2; jq -r "$2"; }
+    pipeline_run '.id // empty'
+  `], {
+    cwd: root,
+    env: { ...process.env, GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-42-abc", GITHUB_EVENT_NAME: "merge_group", GITHUB_SHA: "a".repeat(40) },
+    input: mgRuns,
+    encoding: "utf8",
+  });
+  assert.equal(got.trim(), "603");
+
+  // Negative: when all merge_group runs are cancelled or skipped, returns empty and queries event=merge_group.
+  const onlyIgnored = JSON.stringify({
+    workflow_runs: [
+      { id: 604, event: "merge_group", status: "completed", conclusion: "cancelled" },
+      { id: 605, event: "merge_group", status: "completed", conclusion: "skipped" },
+    ],
+  });
+  const neg = spawnSync("bash", ["-ec", `
+    source scripts/wait-shell.sh
+    api() { echo "$1" >&2; jq -r "$2"; }
+    pipeline_run '.id // empty'
+  `], {
+    cwd: root,
+    env: { ...process.env, GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-42-abc", GITHUB_EVENT_NAME: "merge_group", GITHUB_SHA: "a".repeat(40) },
+    input: onlyIgnored,
+    encoding: "utf8",
+  });
+  assert.equal(neg.status, 0, neg.stderr);
+  assert.equal(neg.stdout.trim(), "");
+  assert.match(neg.stderr, /event=merge_group/);
+
+  // Regression: when GITHUB_EVENT_NAME=merge_group leaks from a merge-queue runner alongside a PR ref,
+  // pipeline_run must take the PR branch (no event=merge_group query, and merge_group runs ignored).
+  const prUnderMgEnv = spawnSync("bash", ["-ec", `
+    source scripts/wait-shell.sh
+    api() { echo "$1" >&2; jq -r "$2"; }
+    pipeline_run '.id // empty'
+  `], {
+    cwd: root,
+    env: { ...process.env, GITHUB_REF: "refs/pull/42/merge", GITHUB_EVENT_NAME: "merge_group", GITHUB_SHA: "a".repeat(40) },
+    input: JSON.stringify({ workflow_runs: ignoredRuns }),
+    encoding: "utf8",
+  });
+  assert.equal(prUnderMgEnv.status, 0, prUnderMgEnv.stderr);
+  assert.equal(prUnderMgEnv.stdout.trim(), "");
+  assert.doesNotMatch(prUnderMgEnv.stderr, /event=merge_group/);
+});
+
 test("only a successful shell job retries an empty artifact index, twice at most and within the deadline", { skip: process.platform === "win32" }, () => {
   for (const [state, budget, tries] of [
     ["completed success", 60, 3], ["completed success", 2, 1], ["completed success", 0, 0],

@@ -46,7 +46,7 @@ import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { allowedIn, concreteModelKey, hubConfig, modelDisabled, samePoolCopy, type HubConfig, type ModelPolicy, type PoolLocalSettings, type Profile } from "../sessions/config.ts";
-import { key as modelKey } from "../../../client/core-ts/src/shapes/model-key.ts";
+import { key as modelKey } from "../../../shared/shapes/model-key.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import { profileQuotaHour, type Store } from "../store/store.ts";
@@ -294,6 +294,9 @@ export type AccountsDeps = {
       setRefreshModels?(refresh: (id: string) => unknown): void;
       setQuotaAgain?(read: (id: string) => Promise<unknown>): void;
       clearCreditCooldown?(id: string): void;
+      resetAllowance?(id: string): void;
+      forgetProfileSpent?(id: string, accountKey?: string): void;
+      accountKeyOf?(id: string): string;
       /// Whether a turn runs on the profile now.
       profileActive?(id: string): boolean;
     };
@@ -1487,6 +1490,7 @@ export class Accounts {
     checkAcpDelete(this.rawProfile(id));
     this.own(id, lang, code("station.refused.profile.borrowedDelete"));
     const gone = this.profile(id);
+    const goneAccount = this.deps.hub?.accounts.accountKeyOf?.(id);
     await this.save(viewer, `delete profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
       const profile = list.find((p) => p?.id === id);
@@ -1500,6 +1504,8 @@ export class Accounts {
     }
     this.#pendingStatusWrites.delete(id);
     this.deps.store.forgetProfileHours(id);
+    this.deps.store.deleteProfileSpent?.(id);
+    this.deps.hub?.accounts.forgetProfileSpent?.(id, goneAccount);
     this.#applyQuotaMutation({ kind: "delete", profile: id });
     this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a deleted profile failed", { profile: id, error: (error as Error).message }));
   }
@@ -2173,6 +2179,7 @@ export class Accounts {
   /// shows them at once.
   private afterSignIn(id: string, loginStartedAt?: number) {
     this.authRevoked.delete(id);
+    this.deps.hub?.accounts.resetAllowance?.(id);
     if (this.quotas.get(id)?.restricted === true) {
       this.quotas.delete(id);
       this.deps.loginBack?.(id);
@@ -4272,7 +4279,7 @@ export class Accounts {
   }
 
   private syncColabPool(seedOnly: boolean): Promise<void> {
-    const next = this.#colabSyncChain.then(async () => {
+    const next = this.#colabSyncChain.catch(() => undefined).then(async () => {
       if (this.closed) return;
       await this.colabHeldSoon();
       if (this.closed) return;
@@ -4291,7 +4298,7 @@ export class Accounts {
           }
         }
       }
-    }, () => undefined);
+    });
     this.#colabSyncChain = next;
     return next;
   }

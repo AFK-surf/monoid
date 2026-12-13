@@ -138,7 +138,7 @@ export class HostError extends Error {
 }
 
 /// What a network failure says, in any host's words (Rust's reqwest and quinn, undici, a browser's fetch, the OS).
-const NETWORKISH = /network|connect|connection|dns|resolve|timed? ?out|timeout|socket|reset|refused|unreachable|tls|certificate|fetch failed|load failed|offline|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ENETUNREACH/i;
+const NETWORKISH = /network|connect|connection|dns|resolve|timed? ?out|timeout|socket|reset|refused|unreachable|tls|certificate|fetch failed|load failed|offline|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ENETUNREACH|iroh operation failed|no answer within |nothing more came within /i;
 
 /// Any failure as the core's error: a CoreError as it is, a host's as `host`.
 export function asCoreError(error: unknown): CoreError {

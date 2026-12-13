@@ -38,7 +38,20 @@ fn quote_check_range(ran : Array[String], start : Int, expected : String) -> Uni
       opened = true
     } else if stmt.starts_with("SAVEPOINT ") {
       opened = true
+    } else if stmt.starts_with("RELEASE SAVEPOINT ") {
+      if page {
+        ops.push("COMMIT")
+        page = false
+      }
+      opened = false
     } else if stmt == "COMMIT" || stmt == "ROLLBACK" || stmt.starts_with("ROLLBACK TO SAVEPOINT ") {
+      if stmt == "COMMIT" && !opened && reads > 0 && !page {
+        continue
+      }
+      if stmt == "ROLLBACK" && !opened && reads > 0 && !page && ops.length() > 0 && ops[ops.length() - 1] == "COMMIT" {
+        ops[ops.length() - 1] = "ROLLBACK"
+        continue
+      }
       ch_must(reads == 0 || opened, "duplicate transaction end")
       if page { ops.push(if stmt.starts_with("ROLLBACK TO SAVEPOINT ") { "ROLLBACK" } else { stmt }) }
       page = false
@@ -291,8 +304,14 @@ test "chat.around overlap compares preview markers and commits the original with
     writes.clear()
     let before = core.db.table_generation("entry")
     let start = sh.ran.length()
-    if fail { sh.fail_commits = 1 }
+    if fail {
+      core.events.clear_mirror_commit_timer()
+      sh.fail_commits = 1
+    }
     let result = core.events.apply_thread_entries(8, page, around_found=true)
+    if fail {
+      core.events.set_mirror_commit_timer(mirror_commit_timer(rt))
+    }
     quote_trace("preview", sh.ran, start)
     quote_check_range(sh.ran, start, ops)
     ch_must(co_ran(sh, start, "FROM entry") == 1, "only the held range is read")

@@ -317,11 +317,15 @@ pub fn Slice1Router::in_sub_order(self : Slice1Router, ids : Array[Int64]) -> Ar
 }
 
 pub fn Subscriptions::in_sub_order[T](self : Subscriptions[T], ids : Array[Int64]) -> Array[Int64] {
+  self.order.in_sub_order(ids)
+}
+
+pub fn SubOrder::in_sub_order(self : SubOrder, ids : Array[Int64]) -> Array[Int64] {
   if ids.length() < 2 { return ids }
   let positions : Array[Int64] = []
   let by_rank : Map[Int64, Int64] = Map::new()
   for id in ids {
-    match self.order.links.get(id) {
+    match self.links.get(id) {
       Some(link) => {
         positions.push(link.rank)
         by_rank.set(link.rank, id)

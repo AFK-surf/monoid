@@ -60,53 +60,54 @@ const { RigGrants } = await import("../../../station/src/rig/grants.ts");
 const { RigAdds } = await import("../../../station/src/rigs/adds.ts");
 const { Cloud } = await import("../../../station/src/cloud/state.ts");
 const { makeGrantKeysAndSigner, openAdminConn, adminCall } = await import("./e2e/member-door.ts");
-let cardShown, decider;
-try {
-  ({ cardShown, decider } = await import("../../../client/core-ts/src/decisions.ts"));
-} catch (err) {
-  if (err?.code !== "ERR_MODULE_NOT_FOUND") throw err;
-  // Minimal station-host CI job does not install client/core-ts's `effect` dependency;
-  // mirror client/core-ts/src/decisions.ts `rigAsk` + `cardShown` + `decider` 1:1.
-  const trimmed = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
-  cardShown = (card) => {
-    const v = { type: typeof card?.type === "string" ? card.type : "" };
-    for (const f of ["assignee", "assigneeText"]) if (card?.[f] !== undefined) v[f] = card[f];
-    if (Array.isArray(card?.options)) {
-      v.options = card.options.filter((o) => trimmed(o?.label) !== null);
+// A card as the clients show it, and who decides it: the TypeScript core's `cardShown` (its `type`, `assignee`,
+// options and `rigAsk`, all a rig's card says) and `decider`, written out here so this test needs no client core.
+const trimmed = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+const cardShown = (card) => {
+  const v = { type: typeof card?.type === "string" ? card.type : "" };
+  for (const f of ["assignee", "assigneeText"]) if (card?.[f] !== undefined) v[f] = card[f];
+  if (v.type === "options") {
+    const all = (Array.isArray(card?.options) ? card.options : []).filter((o) => trimmed(o?.label) !== null);
+    v.options = [...all.filter((o) => o?.recommended !== true), ...all.filter((o) => o?.recommended === true)];
+  }
+  const r = card?.rig;
+  const req = trimmed(r?.request);
+  const rig = trimmed(r?.rig);
+  if (req !== null && rig !== null) {
+    const out = {
+      request: req, rig, name: typeof r?.name === "string" ? r.name : "",
+      owner: typeof r?.owner === "string" ? r.owner : "",
+      reason: typeof r?.reason === "string" ? r.reason : "",
+      timeoutKind: typeof r?.timeout?.kind === "string" ? r.timeout.kind : "idle",
+      timeoutSeconds: typeof r?.timeout?.seconds === "number" ? r.timeout.seconds : 0,
+      session: typeof r?.session === "string" ? r.session : "",
+      chat: typeof r?.chat === "string" ? r.chat : "",
+      title: typeof r?.title === "string" ? r.title : "",
+      by: typeof r?.by === "string" ? r.by : "",
+    };
+    for (const f of ["status", "why"]) {
+      const s = trimmed(r?.outcome?.[f]);
+      if (s !== null) out[f] = s;
     }
-    const r = card?.rig;
-    const req = trimmed(r?.request);
-    const rig = trimmed(r?.rig);
-    if (req !== null && rig !== null) {
-      const out = {
-        request: req, rig, name: typeof r?.name === "string" ? r.name : "",
-        owner: typeof r?.owner === "string" ? r.owner : "",
-        reason: typeof r?.reason === "string" ? r.reason : "",
-        timeoutKind: typeof r?.timeout?.kind === "string" ? r.timeout.kind : "idle",
-        timeoutSeconds: typeof r?.timeout?.seconds === "number" ? r.timeout.seconds : 0,
-        session: typeof r?.session === "string" ? r.session : "",
-        chat: typeof r?.chat === "string" ? r.chat : "",
-        title: typeof r?.title === "string" ? r.title : "",
-        by: typeof r?.by === "string" ? r.by : "",
-      };
-      for (const f of ["status", "why"]) {
-        const s = trimmed(r?.outcome?.[f]);
-        if (s !== null) out[f] = s;
-      }
-      const dev = trimmed(r?.device);
-      if (dev !== null) {
-        out.device = dev;
-        out.deviceName = typeof r?.deviceName === "string" ? r.deviceName : "";
-      }
-      v.rigAsk = out;
+    const dev = trimmed(r?.device);
+    if (dev !== null) {
+      out.device = dev;
+      out.deviceName = typeof r?.deviceName === "string" ? r.deviceName : "";
     }
-    return v;
-  };
-  decider = (card, creator) => {
-    const a = trimmed(card?.assignee);
-    return a !== null ? a.toLowerCase() : (trimmed(creator?.email)?.toLowerCase() ?? null);
-  };
-}
+    const targetStation = trimmed(r?.targetStation);
+    if (targetStation !== null) out.station = targetStation;
+    if (typeof r?.outcome?.delivered === "boolean") out.delivered = r.outcome.delivered;
+    if (typeof r?.outcome?.until === "number") out.until = r.outcome.until;
+    const granted = r?.outcome?.timeout;
+    if (typeof granted?.kind === "string" && out.status === "granted") {
+      out.grantedKind = granted.kind;
+      out.grantedSeconds = typeof granted?.seconds === "number" ? granted.seconds : 0;
+    }
+    v.rigAsk = out;
+  }
+  return v;
+};
+const decider = (card, creator) => trimmed(card?.assignee) ?? trimmed(creator?.email) ?? trimmed(creator?.id);
 const binary = process.argv[2];
 const meshNative = process.env.STILLFAIL_MESH_NATIVE;
 
@@ -3052,7 +3053,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   }
 });
 
-test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole restart revoke+done, offline rig_outbox auto-converge, and back overwrite vs explicit noreplace", async (t) => {
+test("R14: client core cardShown+decider (as written above), GET /rigs+log+settings, whole restart revoke+done, offline rig_outbox auto-converge, and back overwrite vs explicit noreplace", async (t) => {
   assert.ok(binary, "pass compiled station-host binary path as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
   const meshMod = require(meshNative);
@@ -3144,12 +3145,12 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
     };
     adminConn = await connectAdmin();
 
-    // ── 1. Official client/core-ts cardShown + decider + GET /rigs + decide + GET /rigs/:id/log ──
+    // ── 1. The client core's cardShown + decider (projected above) + GET /rigs + decide + GET /rigs/:id/log ──
     const useA = await callMcp(sessA.token, "station_use", { station: "pion-rig", reason: "r14 core-ts card", timeout: { kind: "fixed", seconds: 600 } });
     assert.ok(!useA.isError, useA.content?.[0]?.text);
     const reqA = asked(useA, wholeDir);
 
-    // Read real card from SQLite `entries` and project with official `client/core-ts` `cardShown` & `decider`!
+    // Read real card from SQLite `entries` and project it as the client core's `cardShown` & `decider` do (above)!
     const cdb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     let rawCard;
     try {

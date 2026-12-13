@@ -11,7 +11,7 @@ fn colab_phone(mode : String) -> ui::Tester {
   new_run()
   let src = sffixture::fixture(mode)
   open_fixture_over(mode, src)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_colab_gpu_wbtest_test.pion@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_bar_node_wbtest_colab_gpu_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   t
 }
@@ -202,15 +202,29 @@ test "colab_gpu: mobile GPU sheet closes cleanly if all GPUs stop while open" {
     }
   } }
   open_fixture_over("chat-colab-gpu-multi", src)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_colab_gpu_wbtest_test.pion@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_bar_node_wbtest_colab_gpu_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   colab_tap_sem(t, sf::t("web-pages.chat.colabGpu"))
   if !(t.find("NVIDIA RTX PRO 6000 Blackwell") is Some(_)) {
     panic("expected mobile GPU sheet open with RTX PRO 6000")
   }
   show_gpu.set(false)
+  t.run_for(16.0)
+  if t.find(sf::t("android-misc.jobs.none")) is Some(_) {
+    panic("expected mobile GPU sheet NOT to flash android-misc.jobs.none while closing")
+  }
   t.run_for(ui::move_most_ms)
   if t.find("NVIDIA RTX PRO 6000 Blackwell") is Some(_) {
     panic("expected mobile GPU sheet to close when all GPUs stop")
+  }
+  // Opening the sheet when GPUs are already empty must be a no-op (no stuck empty sheet).
+  let chat_ref = match sfbase::app.nav.top() {
+    .Chat(c) => c
+    _ => panic("expected chat route")
+  }
+  open_colab_gpus(src, chat_ref)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("android-misc.jobs.none")) is Some(_) || sf::presented_open_now(sf::last_presented()) {
+    panic("expected open_colab_gpus with 0 GPUs not to leave an empty sheet open")
   }
 }

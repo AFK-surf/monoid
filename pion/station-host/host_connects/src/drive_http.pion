@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "drive_transfer_proto"
@@ -188,8 +189,8 @@ pub fn DriveHttpState::list_transfers_json_of(self : DriveHttpState, who : Strin
 // This station's id and what the stations of its workspaces are called (`<data>/mesh/cloud.json`, peer-http.ts
 // `nameOf`: a station not named there is called by its id).
 fn cloud_of(data : String) -> base_codec::Json {
-  match read_file_bytes(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
 }

@@ -36,9 +36,13 @@ const get = (v: unknown, k: string): J => getU(v, k);
 
 // The Codex catalog is per account. An empty reported list means the account offers no Ultrafast models.
 function offersUltrafast(overview: unknown, modelId: unknown, accounts: J[], allowed: string[] | null = null): boolean {
-  return get(overview, "modelSpeeds") === true && arr(get(overview, "profiles")).some((p) =>
-    get(get(p, "access"), "kind") === "subscription" && (allowed === null || allowed.includes(p.id))
-    && accounts.some((a) => a.id === p.id) && ultrafastModel(modelId, get(get(p, "check"), "codexUltrafastModels")));
+  if (get(overview, "modelSpeeds") !== true || accounts.length === 0) return false;
+  const accountIds = new Set<unknown>();
+  for (const a of accounts) accountIds.add(a.id);
+  const allowedSet = allowed !== null ? new Set<unknown>(allowed) : null;
+  return arr(get(overview, "profiles")).some((p) =>
+    get(get(p, "access"), "kind") === "subscription" && (allowedSet === null || allowedSet.has(p.id))
+    && accountIds.has(p.id) && ultrafastModel(modelId, get(get(p, "check"), "codexUltrafastModels")));
 }
 
 const TABLE = "choice";
@@ -2169,7 +2173,11 @@ export class Choose implements Owner {
       return a;
     });
     let efforts: J[] = option !== undefined ? arr(get(get(option, "efforts"), onName)) : fixed || o.kind === "session" ? format.efforts(onName) : [];
-    const account = (id: string | null) => (id === null ? undefined : accounts.find((a) => a.id === id));
+    const accountById = new Map<unknown, J>();
+    for (const a of accounts) {
+      if (!accountById.has(a.id)) accountById.set(a.id, a);
+    }
+    const account = (id: string | null) => (id === null ? undefined : accountById.get(id));
     let { profile, profiles, dropped } = resolveAccounts(accounts, asked, multi);
     if (onName === "acp") {
       if (profiles !== null) {
@@ -2182,11 +2190,12 @@ export class Choose implements Owner {
           : (typeof accounts[0]?.id === "string" ? accounts[0].id : null);
       }
     }
+    const profilesSet = profiles !== null ? new Set<string>(profiles) : null;
     if (profile !== null) {
-      const levels = get(accounts.find((a) => a.id === profile), "efforts");
+      const levels = get(account(profile), "efforts");
       if (Array.isArray(levels)) efforts = levels;
-    } else if (profiles !== null && onName !== "") {
-      const subset = accounts.filter((a) => profiles.includes(a.id));
+    } else if (profilesSet !== null && onName !== "") {
+      const subset = accounts.filter((a) => profilesSet.has(a.id));
       if (subset.length > 0) efforts = subsetEfforts(subset, onName);
     }
     const e = pickedOf("effort");
@@ -2204,10 +2213,11 @@ export class Choose implements Owner {
         ? option.model
         : (value.model ?? null);
     const allowedIds: string[] | null = profiles ?? (profile !== null ? [profile] : null);
+    const allowedSet: Set<string> | null = profilesSet ?? (profile !== null ? new Set([profile]) : null);
     const fastAvailable =
       fastRuntime(onName) &&
       (o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset) &&
-      arr(get(overview, "profiles")).some((p) => typeof p.fast === "boolean" && (allowedIds === null || allowedIds.includes(p.id)) && accounts.some((a) => a.id === p.id));
+      arr(get(overview, "profiles")).some((p) => typeof p.fast === "boolean" && (allowedSet === null || allowedSet.has(p.id)) && accountById.has(p.id));
     const offersTui = get(overview, "claudeTui") === true && (o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset);
     const claudeModeAvailable = offersTui && onName === "claude";
     const deviceTui = offersTui && this.#record("defaultTui") === true;
@@ -2227,7 +2237,7 @@ export class Choose implements Owner {
     const ultrafastAvailable = fastAvailable && onName === "codex" && offersUltrafast(overview, nextModel, accounts, allowedIds);
     // How fast it runs where none is picked: its account's own (the one drafted, else the one it is on), said as what
     // it is rather than as 跟随订阅 (2026-11-02 用户「谁知道订阅是什么，应该直接显示具体值」).
-    const currentInPool = typeof get(current, "id") === "string" && (allowedIds === null || allowedIds.includes(current.id)) ? current.id : null;
+    const currentInPool = typeof get(current, "id") === "string" && (allowedSet === null || allowedSet.has(current.id)) ? current.id : null;
     const planFastOf = profile ?? currentInPool ?? (profiles !== null ? (profiles[0] ?? null) : null);
     const fastPlan = arr(get(overview, "profiles")).some((p) => planFastOf !== null && p.id === planFastOf && p.fast === true);
     const fastRaw = "fast" in draft ? draft.fast : get(value, "fast");
@@ -2248,7 +2258,7 @@ export class Choose implements Owner {
         : profiles !== null
           ? t("core-logic.choose.account.count", { n: profiles.length })
           : t("core-logic.choose.account.all");
-    const subsetLevels = profiles !== null ? accounts.filter((a) => profiles.includes(a.id)).map((a) => get(quotaLine(get(a, "quota")), "level") ?? null) : [];
+    const subsetLevels = profilesSet !== null ? accounts.filter((a) => profilesSet.has(a.id)).map((a) => get(quotaLine(get(a, "quota")), "level") ?? null) : [];
     const subsetLow = subsetLevels.length > 0 && subsetLevels.every((l) => l !== null) ? subsetLevels[0] : null;
     const whoLevel = nonePicked || dropped ? "amber" : profile === null && profiles === null && kept === null && keptProfiles === null ? low : profiles !== null ? subsetLow : null;
     const currentName = withAccountPlan(text(get(current, "name")) ?? "", current);
@@ -2273,7 +2283,8 @@ export class Choose implements Owner {
       const profile = account(id);
       return withAccountPlan(profile?.name ?? id, profile);
     };
-    const onCurrent = !nonePicked && current !== null && accounts.some((a) => equal(a.id, current.id)) && (profiles === null || profiles.includes(current.id));
+    const hasCurrent = current !== null && (typeof current.id === "string" ? accountById.has(current.id) : accounts.some((a) => equal(a.id, current.id)));
+    const onCurrent = !nonePicked && hasCurrent && (profilesSet === null || profilesSet.has(current.id));
     const movesOff = !nonePicked && profile === null && kept === null && m !== null && current !== null && !onCurrent;
     const modelName = option?.acpDefault === true ? optionName : nameOf(m);
     const effortText = effort ?? t("core-logic.choose.default_effort");
@@ -2418,13 +2429,14 @@ export class Choose implements Owner {
       if (s.opt !== undefined && !sweeps.some((x) => x.opt === s.opt)) sweeps.push(s);
     }
     const overviewProfiles = arr(get(overview, "profiles"));
+    const fastProfileIds = new Set<unknown>();
+    for (const p of overviewProfiles) {
+      if (typeof p.fast === "boolean") fastProfileIds.add(p.id);
+    }
     const fastAvailableFor = (rt: string): boolean => {
       if (!fastRuntime(rt) || !canContext) return false;
       if (rt === onName && fastAvailable) return true;
-      return sweeps.some((s) => {
-        const rtAccounts = arr(get(get(s.opt, "accounts"), rt));
-        return overviewProfiles.some((p) => typeof p.fast === "boolean" && rtAccounts.some((a) => a.id === p.id));
-      });
+      return sweeps.some((s) => arr(get(get(s.opt, "accounts"), rt)).some((a) => fastProfileIds.has(a.id)));
     };
     const panelEfforts = new Set<string>(efforts.filter((x): x is string => typeof x === "string"));
     for (const { opt: sweepOpt } of sweeps) {

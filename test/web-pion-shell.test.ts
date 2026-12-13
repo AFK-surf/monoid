@@ -1624,3 +1624,63 @@ test("without an OPFS pool the owner keeps its databases in memory rather than r
   await held.close();
   assert.equal(stopped, 1);
 });
+
+test("startPionWeb preserves call routing across progress value events until ok or error", async t => {
+  const wasm = boomCore();
+  t.mock.method(globalThis, "fetch", async () => new Response(wasm, { headers: { "content-type": "application/wasm" } }));
+  t.mock.method(console, "error", () => {});
+  const g = globalThis as { __progressRuntime?: unknown };
+  let coreEmit: ((json: bigint, len: bigint, bytes: bigint, blen: bigint) => number) | undefined;
+  let coreMem: WebAssembly.Memory | undefined;
+  let top = 1024n;
+  g.__progressRuntime = () => ({
+    imports: { pion_rt: {
+      pion_ptr_alloc(size: bigint) { const at = top; top += (size + 7n) & ~7n; return at },
+      pion_ptr_free() {},
+      pion_rc_inc() {},
+      pion_rc_dec() {},
+      boom() {},
+    } },
+    bindExports(exports: { memory?: WebAssembly.Memory }) {
+      coreMem = exports.memory;
+    },
+  });
+  const origInstantiate = WebAssembly.instantiate;
+  t.mock.method(WebAssembly, "instantiate", async (mod: WebAssembly.Module, imports: WebAssembly.Imports) => {
+    const res = await origInstantiate(mod, imports) as unknown as WebAssembly.WebAssemblyInstantiatedSource | WebAssembly.Instance;
+    const ns = Object.values(imports ?? {}).find(x => x && typeof x === "object" && "mb_core_emit" in x) as Record<string, unknown> | undefined;
+    if (ns) coreEmit = ns.mb_core_emit as typeof coreEmit;
+    return res as WebAssembly.Instance;
+  });
+  t.after(() => {
+    delete g.__progressRuntime;
+  });
+  const emitted: unknown[] = [];
+  const web = await startPionWeb({
+    emit: (_client, message) => emitted.push(message),
+    testChannel: true,
+    onFatal: (_reason, error) => { throw error },
+    dir: "progress-core",
+    origin: "https://example.com",
+    urls: { wasmUrl: "https://example.com/core.wasm", rtUrl: "data:text/javascript,export const createPionRuntime = () => globalThis.__progressRuntime()" },
+  });
+  const client = web.connect();
+  web.receive(client, { id: 42, call: "station.file", params: { path: "/a" } });
+  await setImmediate();
+  const encoder = new TextEncoder();
+  const emitFrame = (frame: unknown) => {
+    const encoded = encoder.encode(JSON.stringify(frame));
+    new Uint8Array(coreMem!.buffer, 256, encoded.length).set(encoded);
+    coreEmit!(256n, BigInt(encoded.length), 0n, 0n);
+  };
+  emitFrame({ id: 1, value: { loaded: 0, total: 100 } });
+  emitFrame({ id: 1, value: { loaded: 50, total: 100 } });
+  emitFrame({ id: 1, ok: { type: "image/png", total: 100 } });
+  emitFrame({ id: 1, ok: { type: "image/png", total: 100 } });
+  assert.deepEqual(emitted, [
+    { id: 42, value: { loaded: 0, total: 100 } },
+    { id: 42, value: { loaded: 50, total: 100 } },
+    { id: 42, ok: { type: "image/png", total: 100 } },
+  ]);
+  await web.stop().catch(() => {});
+});

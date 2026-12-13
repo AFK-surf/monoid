@@ -69,7 +69,7 @@ export type Call =
   | { kind: "chatCreate"; station: string; ask: Record<string, unknown>; key?: string }
   | { kind: "shareIn"; scope: string; source: string; title: string | null; target: { station: string; id?: string }; key: string | null }
   | { kind: "chatSendTo"; station: string; session: string; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null; serialized?: boolean }
-  | { kind: "decisionAnswer"; station: string; thread: number; seq: number; option: string; serialized?: boolean }
+  | { kind: "decisionAnswer"; station: string; thread: number; seq: number; option?: string; options?: string[]; serialized?: boolean }
   | { kind: "decisionReply"; station: string; thread: number; seq: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; serialized?: boolean }
   | { kind: "decisionDismiss"; op: ops.Request; station: string; thread: number; seq: number }
   /// A chat's side-panel tabs changed (chat-tabs.ts): by the key they are kept under, the tab.
@@ -236,6 +236,8 @@ export type Call =
   | { kind: "boardDrafts"; workspace: string; drafts: unknown; merge?: boolean; remove?: unknown }
   /// How the person's agents are asked for progress, changed (views/progress.ts): `minutes`, `strength`, one or both.
   | { kind: "progress"; workspace: string; params: Record<string, unknown> }
+  /// Per-person inbox triage state (views/inbox-state.ts): dismiss/undo or snooze/unsnooze a key.
+  | { kind: "inboxState"; action: "dismiss" | "snooze"; workspace: string; params: Record<string, unknown> }
   /// Workspace-wide shared settings changed by an owner/admin (views/workspace-settings.ts).
   | { kind: "workspaceSettings"; workspace: string; params: Record<string, unknown> }
   /// The person's own Git commit identity carried across all workspaces' stations (views/git-identity.ts).
@@ -479,6 +481,8 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "core_bytes",
   "moved_core_msgs",
   "moved_core_bytes",
+  "moved_core_top",
+  "moved_core_max_bytes",
   "stations_bucket",
   "chats_bucket",
   "stage_frames",
@@ -620,6 +624,10 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   if (name === "progress.set") {
     const p = read(params, [["workspace", S, "req"]]);
     return { kind: "progress", workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
+  }
+  if (name === "inbox.dismiss" || name === "inbox.snooze") {
+    const p = read(params, [["workspace", S, "req"], ["key", S, "req"]]);
+    return { kind: "inboxState", action: name === "inbox.dismiss" ? "dismiss" : "snooze", workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
   }
   if (name === "workspaceSettings.set") {
     const p = read(params, [["workspace", S, "req"]]);
@@ -857,12 +865,35 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["station", S, "req"],
         ["thread", "u64", "req"],
         ["seq", "u64", "req"],
-        ["option", S, "req"],
+        ["option", S, "opt"],
+        ["options", "values", "opt"],
         ["serialized", "bool", "opt"],
       ]);
-      const option = (p.option as string).trim();
-      if (option === "") throw CoreError.invalid(t("core-misc.params.empty_option"));
-      return { kind: "decisionAnswer", station: p.station as string, thread: p.thread as number, seq: p.seq as number, option, ...(p.serialized === true ? { serialized: true } : {}) };
+      const hasOption = p.option !== null;
+      const hasOptions = p.options !== null;
+      if (hasOption === hasOptions) throw CoreError.invalid(t("core-misc.params.empty_option"));
+      let options: string[];
+      if (hasOption) {
+        const option = (p.option as string).trim();
+        if (option === "") throw CoreError.invalid(t("core-misc.params.empty_option"));
+        options = [option];
+      } else {
+        const rawList = p.options as unknown[];
+        if (rawList.length === 0) throw CoreError.invalid(t("core-misc.params.empty_option"));
+        options = [];
+        for (const item of rawList) {
+          if (typeof item !== "string" || item.trim() === "") throw CoreError.invalid(t("core-misc.params.empty_option"));
+          options.push(item.trim());
+        }
+      }
+      return {
+        kind: "decisionAnswer",
+        station: p.station as string,
+        thread: p.thread as number,
+        seq: p.seq as number,
+        ...(hasOption ? { option: options[0]! } : { options }),
+        ...(p.serialized === true ? { serialized: true } : {}),
+      };
     }
     case "decision.reply": {
       const p = read(params, [

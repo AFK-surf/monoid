@@ -1820,6 +1820,7 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
         Some(cur) if cur.station == r.station && (cur.session == r.session || sfbase::chat_works_in(src, cur, r.session)) => return true
         _ => {
           shown.set(Some(r))
+          notice_drawer_chat.set(Some(r))
           return true
         }
       }
@@ -1832,9 +1833,13 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
   let shown : signals::Signal[Option[sfbase::ChatRef]] = signals::signal(Some(r))
   let close_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   notice_drawer_open.v = Some((serial, shown))
+  notice_drawer_chat.set(Some(r))
   let clear_if_same = fn() {
     match notice_drawer_open.v {
-      Some((s, _)) if s == serial => notice_drawer_open.v = Option::None
+      Some((s, _)) if s == serial => {
+        notice_drawer_open.v = Option::None
+        notice_drawer_chat.set(Option::None)
+      }
       _ => ()
     }
   }
@@ -1851,7 +1856,15 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
       clear_if_same()
       (close_ref.v)()
       match cur {
-        Some(c) => sfbase::open_page_over(.Chat(c))
+        Some(c) => {
+          let same_top = match sfbase::app.nav.top() {
+            .Chat(top) => top.station == c.station && top.session == c.session
+            _ => false
+          }
+          if !same_top {
+            sfbase::open_page_over(.Chat(c))
+          }
+        }
         Option::None => ()
       }
     }, grounded=false, loc="src/sfapp/sheets.pion@stillfail")
@@ -1861,7 +1874,7 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
     notice_chat_title(src, r),
     from=.Unanchored,
     tall=0.9,
-    grows=true,
+    solid_panel=true,
     live=live,
     head_end=head_end,
     gone=clear_if_same,
@@ -1909,7 +1922,7 @@ fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
     sfbase::tr("web-pages.chat.side"),
     from=.Unanchored,
     tall=0.9,
-    grows=true,
+    solid_panel=true,
     gone=fn() {
       if side_sheet_open.v > 0 {
         side_sheet_open.v = side_sheet_open.v - 1
@@ -1950,6 +1963,9 @@ fn colab_gpu_key(g : sfbase::ChatGpu) -> String {
 ///|
 /// The chat's active Google Colab GPUs bottom sheet: tapping a GPU closes the sheet and opens its Colab profile page.
 fn open_colab_gpus(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
+  if signals::untracked(fn() { sfbase::chat_gpus_now(src, r).items.length() }) == 0 {
+    return
+  }
   sf::panel_nodes(sfbase::tr("web-pages.chat.colabGpu"), from=.Unanchored, tall=0.62, hugs=true, grows=true, fn(v, close) {
     colab_gpus_sheet_node(v, src, r, close)
   })
@@ -1959,18 +1975,18 @@ fn open_colab_gpus(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
 fn colab_gpus_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : () -> Unit) -> Unit {
   let gpus = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfapp/sheets.pion@stillfail")
   let keys = signals::computed(fn(_) { collections::arr_map(gpus.get().items, colab_gpu_key) }, loc="src/sfapp/sheets.pion@stillfail")
-  v.reacts(at_start=false, fn() { keys.get().length() }, fn(n) {
-    if n == 0 {
+  v.reacts(at_start=true, fn() { keys.get().length() == 0 }, fn(empty) {
+    if empty {
       close()
-    } else {
+    }
+  })
+  |> ignore
+  v.reacts(at_start=false, fn() { keys.get().length() }, fn(n) {
+    if n > 0 {
       sf::panel_reshaped_node(v)
     }
   })
   |> ignore
-  v.show(at_once=true, fn() { keys.get().length() == 0 }, fn(empty) {
-    sf::style_node(empty, jobs_none, loc="src/sfapp/sheets.pion@stillfail")
-    sf::words_node(empty, fn() { sfbase::tr("android-misc.jobs.none") }, fn() { jobs_none_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
-  }, loc="src/sfapp/sheets.pion@stillfail")
   sf::panel_list_node(v, fn() { keys.get() }, fn(b, key) {
     let item_now = signals::computed(fn(_) {
       let items = gpus.get().items

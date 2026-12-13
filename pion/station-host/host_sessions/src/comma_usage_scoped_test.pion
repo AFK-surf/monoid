@@ -180,3 +180,23 @@ test "comma-usage: a telling of spending alone whose tries were spent is said ag
   s.sessions.set("k", true)
   debug_assert(notify_told_keys(mk([7]), s, 2, 0, 1).whole, "one that said a session: any chat")
 }
+
+test "comma pool: saturation restores scope without using a remote retry" {
+  let x = us_index()
+  x.attempts = 2
+  let m = ChatsMoved::new()
+  m.take_whole()
+  x.moved.set("a", m)
+  x.spent.set("b", true)
+  debug_assert(keeper_take(x, false) is Some(_), "scope taken")
+  x.building = true
+  x.spent.set("c", true)
+  keeper_defer(x, false, 42L)
+  debug_assert(!x.building && !x.has_unread && x.attempts == 2, "no remote failure")
+  debug_assert(x.retry_at == 42L + UNREAD_RETRY_MS && x.moved["a"].whole && x.spent.contains("b") && x.spent.contains("c"), "merge and replay")
+  debug_assert(keeper_take(x, true) is Some(_), "whole build")
+  x.building = true
+  keeper_defer(x, true, 43L)
+  debug_assert(!x.building && x.unread_needs_usage && x.attempts == 2, "whole build retained")
+  x.db.close()
+}

@@ -7,6 +7,7 @@ import "host_shim"
 import "host_upkeep"
 import "http"
 import "json"
+import "station_common"
 
 pub enum Command {
   JobUpkeep
@@ -291,41 +292,63 @@ fn pool_login_command(kind : String, id : String, text : String, left : Int64) -
   if text.length() > POOL_LOGIN_BODY_MOST { Command::PoolLogin(kind, id, "", true, left) } else { Command::PoolLogin(kind, id, text, false, left) }
 }
 
+// The scope a request on the agents' door asks for: its path's (`path_scope`, "" for `/mcp`'s merged list), or on
+// `/mcp` the one `X-Stillfail-Mcp-Scope` names (station_drivers `MCP_SCOPE_HEADER`: `core`, `plugins` or
+// `x:<encoded server>`), which a process reaching the station over `unix://` names, always asking `/mcp`. None where it
+// names none of them, says it twice, or names one its path does not agree with (http.ts `parseMcpScope`): answered
+// 400, never the merged list.
+fn mcp_scope_of(path_scope : String, named : Array[String]) -> Option[String] {
+  if named.length() == 0 { return Some(path_scope) }
+  if named.length() > 1 { return None }
+  let h = named[0]
+  let asked = if h == "core" || h == "plugins" {
+    h
+  } else if h.starts_with("x:") {
+    let raw = h.slice(2, h.length()) // cap: strips fixed "x:" prefix
+    // (`encodeURIComponent` leaves no `,`: one is two headers joined)
+    if raw == "" || raw.contains("/") || raw.contains(",") { return None }
+    match station_common::decode_uri_component(raw) {
+      Some(srv) if srv != "" && !srv.contains("/") => "x:" + srv
+      _ => return None
+    }
+  } else {
+    return None
+  }
+  if path_scope == "" || path_scope == asked { Some(asked) } else { None }
+}
+
+let MCP_BAD_SCOPE : String = "{\"error\":\"X-Stillfail-Mcp-Scope must be core, plugins or x:<server>, and agree with the path\"}"
+
+// Hands an MCP request on with the scope its path and header ask for (`mcp_scope_of`), or refuses it.
+fn mcp_route(box : host_runtime::Mailbox[Request], req : host_http::Request, path_scope : String) -> host_http::Handler {
+  let auth = req.head.header("authorization").unwrap_or("")
+  let asked = mcp_scope_of(path_scope, req.head.headers_named("x-stillfail-mcp-scope"))
+  // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
+  host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+    match asked {
+      None => { let _ = done.send(host_http::Reply::{status:400,body:MCP_BAD_SCOPE}) }
+      Some(sc) => if sc == "" { dispatch_later(box, Command::Mcp(auth,body), done) } else { dispatch_later(box, Command::McpScoped(auth,body,sc), done) }
+    }
+  })
+}
+
 // Registers `POST /mcp`, `/mcp/core`, `/mcp/plugins` and `/mcp/x/:server` (shared by the TCP agents' door and
 // `<data>/run/mcp.sock`).
 pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
-  routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
-    let auth = req.head.header("authorization").unwrap_or("")
-    // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
-    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-      dispatch_later(box, Command::Mcp(auth,body), done)
-    })
-  }))
-  routes.add("POST","/mcp/core",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
-    let auth = req.head.header("authorization").unwrap_or("")
-    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-      dispatch_later(box, Command::McpScoped(auth,body,"core"), done)
-    })
-  }))
-  routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
-    let auth = req.head.header("authorization").unwrap_or("")
-    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-      dispatch_later(box, Command::McpScoped(auth,body,"plugins"), done)
-    })
-  }))
+  routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "") }))
+  routes.add("POST","/mcp/core",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "core") }))
+  routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "plugins") }))
   routes.pattern("POST","/mcp/x/:server",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
-    let auth = req.head.header("authorization").unwrap_or("")
     let parts = req.path.split("/")
     let raw_srv = if parts.length() == 4 { parts[3] } else { "" }
     let decoded = if raw_srv != "" { http::url_decode(raw_srv.replace("+", "%2B")) } else { "" }
     let srv = if decoded != "" && !decoded.contains("/") { decoded } else { "" }
-    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-      if srv == "" {
+    if srv == "" {
+      return host_http::Handler::LaterText(fn(_body : String, done : host_http::Pending) -> Unit {
         let _ = done.send(host_http::Reply::{status:404,body:"{\"error\":\"unknown MCP server\"}"})
-        return
-      }
-      dispatch_later(box, Command::McpScoped(auth,body,"x:" + srv), done)
-    })
+      })
+    }
+    mcp_route(box, req, "x:" + srv)
   }))
 }
 

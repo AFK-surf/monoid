@@ -74,6 +74,7 @@ pub struct WideFrame {
   /// the workspace it lists ("" every one heard of, else that one alone, heard of or not).
   pub mut attention_tab : signals::Signal[String]
   pub mut attention_ws : signals::Signal[String]
+  pub mut attention_snoozed_open : signals::Signal[Bool]
   pub mut attention_pick : signals::Signal[String]
   pub mut jobs_open : signals::Signal[Bool]
   pub mut keys_open : signals::Signal[Bool]
@@ -181,6 +182,7 @@ fn wide_reset() -> Unit {
   wide.attention_open.set(false)
   wide.attention_tab.set("all")
   wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
   wide.attention_pick.set("")
   wide.jobs_open.set(false)
   wide.keys_open.set(false)

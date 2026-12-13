@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "station_cloud"
 import "station_sys"
@@ -185,7 +186,7 @@ pub fn CopyHistory::list(self : CopyHistory, ws : String, limit : Int, name : (B
 // What `ws` calls station `id` (`<data>/mesh/cloud.json`), its id's first `short` where none (copies.ts `#peerName`:
 // 8; handover.ts `#show`: 12).
 pub fn peer_name_in(w : World, data : String, ws : String, id : String, short : Int = 8) -> String {
-  let text = match fs_read(w,data + "/mesh/cloud.json") { Ok(t) => t; Err(_) => return id.slice(0,if id.length() < short { id.length() } else { short }) }
+  let text = match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(t) => t; Err(_) => return id.slice(0,if id.length() < short { id.length() } else { short }) }
   let peers : Array[base_codec::Json] = []
   match station_cloud::parse_cloud_state(text) {
     Ok(st) => {

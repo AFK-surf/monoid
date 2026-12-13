@@ -23,7 +23,7 @@ import { digest } from "./reference/digest.ts";
 import { answersSince, openStore } from "./reference/store.ts";
 import { chatMarks, chatRows, chats } from "./reference/views.ts";
 import { OwnHeld, marksOf, rowsShared } from "../../client/core-ts/src/station/rows-made.ts";
-import { worded } from "../../client/core-ts/src/chat-row.ts";
+import { worded } from "../../shared/chat-row.ts";
 import { isDeepStrictEqual } from "node:util";
 import { FakeDriver, settle } from "./hub-fakes.ts";
 import { referenceAnswersSince } from "./card-answer-reference.ts";

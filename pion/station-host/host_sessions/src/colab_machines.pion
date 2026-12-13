@@ -260,6 +260,40 @@ struct ColabPoolEntry {
   ws : String
 }
 
+/// Snapshot of active/warm pool VMs across all Colab accounts (`releases_catalog.pion` watcher).
+struct ColabPoolSnapshot {
+  sig : String
+  ids : Map[String, String]
+  holder_pids : Array[Int]
+}
+
+let COLAB_HOLDER_POLL_MS : Int64 = 3000L
+
+fn colab_pool_vm_entry(pool : String, vm : String, v : base_codec::Json, alive : (Int) -> Bool) -> Option[(ColabPoolEntry, Option[Int])] {
+  let vm_state = field(v, "state")
+  if vm_state == "starting" || vm_state == "stopping" { return None }
+  let chat = match base_codec::json_get(v, "chat") { Some(Str(c)) if c != "" && c.length() <= COLAB_HELD_CHAT_MOST => c; _ => return None }
+  let ws = match base_codec::json_get(v, "ws") { Some(Str(w)) if w.length() <= COLAB_HELD_CHAT_MOST => w; _ => return None }
+  let holder_pid : Option[Int] = match base_codec::json_get(v, "holder") {
+    Some(Num(d, _)) if d > 0.0 && d <= 2147483647.0 && d == d.floor() => {
+      let pid = d.to_int()
+      if !alive(pid) { return None }
+      Some(pid)
+    }
+    Some(Null) => if vm_state == "ready" { None } else { return None }
+    _ => return None
+  }
+  let gpu = match base_codec::json_get(v, "gpu") { Some(Str(g)) if g != "" && g != "NONE" => Some(g); _ => None }
+  let started_at = match base_codec::json_get(v, "started") { Some(Num(d, _)) if d > 0.0 && d < 1.0e300 => d; _ => return None }
+  let record = match colab_small_file(pool + "/vms/" + vm + ".json", COLAB_VM_RECORD_MOST_BYTES) { Some(t) => t; None => return None }
+  let endpoint = match base_codec::json_parse(record) {
+    Ok(j) => field(prop(j, vm), "endpoint")
+    Err(_) => return None
+  }
+  if endpoint == "" { return None }
+  Some((ColabPoolEntry::{ id: endpoint, gpu: gpu, started_at: started_at, chat: chat, ws: ws }, holder_pid))
+}
+
 /// `colabPoolActive`: active (live holder) and warm keep-alive (`state == "ready"`, `holder == null`) VMs on `account`.
 fn colab_pool_active(pool : String, account : String, alive : (Int) -> Bool) -> Array[ColabPoolEntry] {
   let out : Array[ColabPoolEntry] = []
@@ -272,25 +306,10 @@ fn colab_pool_active(pool : String, account : String, alive : (Int) -> Bool) -> 
     let (vm, v) = entry
     if !colab_pool_vm_name_ok(vm) || field(v, "account") != account { continue }
     read = read + 1
-    let vm_state = field(v, "state")
-    if vm_state == "starting" || vm_state == "stopping" { continue }
-    let chat = match base_codec::json_get(v, "chat") { Some(Str(c)) if c != "" && c.length() <= COLAB_HELD_CHAT_MOST => c; _ => continue }
-    let ws = match base_codec::json_get(v, "ws") { Some(Str(w)) if w.length() <= COLAB_HELD_CHAT_MOST => w; _ => continue }
-    let active_ok = match base_codec::json_get(v, "holder") {
-      Some(Num(d, _)) if d > 0.0 && d <= 2147483647.0 && d == d.floor() => alive(d.to_int())
-      Some(Null) => vm_state == "ready"
-      _ => false
+    match colab_pool_vm_entry(pool, vm, v, alive) {
+      Some((item, _)) => out.push(item)
+      None => ()
     }
-    if !active_ok { continue }
-    let gpu = match base_codec::json_get(v, "gpu") { Some(Str(g)) if g != "" && g != "NONE" => Some(g); _ => None }
-    let started_at = match base_codec::json_get(v, "started") { Some(Num(d, _)) if d > 0.0 && d < 1.0e300 => d; _ => continue }
-    let record = match colab_small_file(pool + "/vms/" + vm + ".json", COLAB_VM_RECORD_MOST_BYTES) { Some(t) => t; None => continue }
-    let endpoint = match base_codec::json_parse(record) {
-      Ok(j) => field(prop(j, vm), "endpoint")
-      Err(_) => continue
-    }
-    if endpoint == "" { continue }
-    out.push(ColabPoolEntry::{ id: endpoint, gpu: gpu, started_at: started_at, chat: chat, ws: ws })
   }
   out
 }
@@ -397,42 +416,104 @@ fn colab_quota_with_pool(quota : base_codec::Json, active : Array[ColabPoolEntry
 }
 
 /// Snapshot of all active/warm VMs across every Colab account in `<data>/colab/state.json`:
-/// returns (deterministic active signature, map of account -> sorted endpoint CSV).
-fn colab_pool_snapshot(data : String, alive : (Int) -> Bool) -> (String, Map[String, String]) {
+/// returns deterministic active signature, map of account -> sorted endpoint CSV, and sorted unique live holder PIDs.
+fn colab_pool_snapshot(data : String, alive : (Int) -> Bool) -> ColabPoolSnapshot {
   let pool = host_upkeep::colab_pool(data)
   let ids_by_account : Map[String, String] = Map::new()
-  let raw = match colab_small_file(pool + "/state.json", COLAB_POOL_STATE_MOST_BYTES) { Some(t) => t; None => return ("", ids_by_account) }
-  let st = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return ("", ids_by_account) }
-  let vms = match prop(st, "vms") { Obj(fields) => fields; _ => return ("", ids_by_account) }
-  let accounts_seen : Map[String, Bool] = Map::new()
+  let empty = ColabPoolSnapshot::{ sig: "", ids: ids_by_account, holder_pids: [] }
+  let raw = match colab_small_file(pool + "/state.json", COLAB_POOL_STATE_MOST_BYTES) { Some(t) => t; None => return empty }
+  let st = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return empty }
+  let vms = match prop(st, "vms") { Obj(fields) => fields; _ => return empty }
+  let read_by_account : Map[String, Int] = Map::new()
+  let eps_by_account : Map[String, Array[String]] = Map::new()
+  let lines_by_account : Map[String, Array[String]] = Map::new()
   let account_list : Array[String] = []
+  let accounts_seen : Map[String, Bool] = Map::new()
+  let holder_seen : Map[Int, Bool] = Map::new()
+  let holder_pids : Array[Int] = []
   for entry in vms {
     let (vm, v) = entry
     if !colab_pool_vm_name_ok(vm) { continue }
     let acc = field(v, "account")
-    if acc != "" && !accounts_seen.contains(acc) {
-      accounts_seen.set(acc, true)
-      account_list.push(acc)
+    if acc == "" { continue }
+    let read = read_by_account.get(acc).unwrap_or(0)
+    if read >= COLAB_MACHINES_MOST { continue }
+    read_by_account.set(acc, read + 1)
+    match colab_pool_vm_entry(pool, vm, v, alive) {
+      Some((e, holder_pid)) => {
+        if !accounts_seen.contains(acc) {
+          accounts_seen.set(acc, true)
+          account_list.push(acc)
+        }
+        let eps = match eps_by_account.get(acc) {
+          Some(arr) => arr
+          None => {
+            let arr : Array[String] = []
+            eps_by_account.set(acc, arr)
+            arr
+          }
+        }
+        let lines = match lines_by_account.get(acc) {
+          Some(arr) => arr
+          None => {
+            let arr : Array[String] = []
+            lines_by_account.set(acc, arr)
+            arr
+          }
+        }
+        eps.push(e.id)
+        let g = match e.gpu { Some(x) => x; None => "" }
+        lines.push(acc + "|" + e.id + "|" + e.chat + "|" + e.ws + "|" + g)
+        match holder_pid {
+          Some(pid) if !holder_seen.contains(pid) => {
+            holder_seen.set(pid, true)
+            holder_pids.push(pid)
+          }
+          _ => ()
+        }
+      }
+      None => ()
     }
   }
   account_list.sort()
+  holder_pids.sort()
   let sig_lines : Array[String] = []
   for acc in account_list {
-    let active = colab_pool_active(pool, acc, alive)
-    if active.length() == 0 { continue }
-    let eps : Array[String] = []
-    let lines : Array[String] = []
-    for e in active {
-      eps.push(e.id)
-      let g = match e.gpu { Some(x) => x; None => "" }
-      lines.push(acc + "|" + e.id + "|" + e.chat + "|" + e.ws + "|" + g)
+    match eps_by_account.get(acc) {
+      Some(eps) => {
+        eps.sort()
+        ids_by_account.set(acc, eps.join(","))
+      }
+      None => ()
     }
-    eps.sort()
-    lines.sort()
-    ids_by_account.set(acc, eps.join(","))
-    for l in lines { sig_lines.push(l) }
+    match lines_by_account.get(acc) {
+      Some(lines) => {
+        lines.sort()
+        for l in lines { sig_lines.push(l) }
+      }
+      None => ()
+    }
   }
-  (sig_lines.join("\n"), ids_by_account)
+  ColabPoolSnapshot::{ sig: sig_lines.join("\n"), ids: ids_by_account, holder_pids }
+}
+
+/// Decides whether the catalog watcher needs to re-read `<data>/colab/state.json`.
+/// When `stat` is unchanged, skips all disk I/O unless cached live holder PIDs exist and the poll interval elapsed
+/// with at least one dead holder.
+fn colab_should_rescan_pool(
+  stat_changed : Bool,
+  holder_pids : Array[Int],
+  now_ms : Int64,
+  last_pid_check_ms : Int64,
+  alive : (Int) -> Bool,
+) -> (Bool, Int64) {
+  if stat_changed { return (true, now_ms) }
+  if holder_pids.length() == 0 { return (false, last_pid_check_ms) }
+  if now_ms - last_pid_check_ms < COLAB_HOLDER_POLL_MS { return (false, last_pid_check_ms) }
+  for pid in holder_pids {
+    if !alive(pid) { return (true, now_ms) }
+  }
+  (false, now_ms)
 }
 
 /// Sorted list of Colab profile IDs whose active endpoint set changed between two snapshots.

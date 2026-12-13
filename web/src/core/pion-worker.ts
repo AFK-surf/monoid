@@ -125,7 +125,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     if (typeof id === "number") {
       const entry = coreToClient.get(id);
       if (!entry) return;
-      if (!entry.isSub) coreToClient.delete(id);
+      if (!entry.isSub && ("ok" in msg || "error" in msg)) coreToClient.delete(id);
       if (!connected.has(entry.client)) return;
       emit(entry.client, entry.localId === id ? frame : { ...msg, id: entry.localId });
       return;
