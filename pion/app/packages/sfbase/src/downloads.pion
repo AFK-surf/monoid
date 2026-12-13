@@ -16,6 +16,13 @@ import "utf16"
 // where the system put it (`download.done`: where the core can read it back from there, that is the file's copy on the
 // device; the web's is only the file's name, which the core reads nothing from).
 
+struct DownloadsIndex {
+  raw : codec::Json
+  by_drive : collections::OrderedMap[String, codec::Json]
+  by_file : collections::OrderedMap[String, codec::Json]
+  keeping_by_file : collections::OrderedMap[String, codec::Json]
+}
+
 ///|
 /// The ready ones being saved (by their id: taken, not taken again while the core's list still says ready), and how
 /// many could not be read since the last frame (下载失败).
@@ -24,6 +31,7 @@ struct Downloads {
   mut copy : Option[VideoCopy]
   mut retry_notice : Option[VideoCopyWindow]
   mut unread : Int
+  index_cache : Array[DownloadsIndex]
 }
 
 // A taken download owns its partial keep up to finish. From finish on,
@@ -116,6 +124,7 @@ pub fn downloads_reset() -> Unit {
   }
   downloads.saving.clear()
   downloads.unread = 0
+  downloads.index_cache.clear()
   saved_paths.clear(loc="src/sfbase/downloads.pion@stillfail")
   saved_paths_raw.clear()
   opens_after.clear()
@@ -152,16 +161,84 @@ pub fn download_start_zip(src : Source, station : String, root : String, path : 
 }
 
 ///|
-/// The core's download of a file or folder of a station's drive while it is listed; None when there is none.
-pub fn download_of_drive(src : Source, station : String, root : String, path : String) -> Option[codec::Json] {
-  let v = src.topic("downloads", collections::ordered_map_new()).get().value
-  for d in settings::items(v, "downloads") {
-    let d = Some(d)
-    if settings::text(d, "station") == station && settings::text(d, "root") == root && settings::text(d, "path") == path && settings::field(d, "root") is Some(_) {
-      return d
+/// Collision-free length-prefixed composite key for 3-part download/file lookups.
+fn dl_key3(a : String, b : String, c : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string(utf16::len(a).to_string())
+  sb.write_char(':')
+  sb.write_string(a)
+  sb.write_char(':')
+  sb.write_string(utf16::len(b).to_string())
+  sb.write_char(':')
+  sb.write_string(b)
+  sb.write_char(':')
+  sb.write_string(utf16::len(c).to_string())
+  sb.write_char(':')
+  sb.write_string(c)
+  sb.to_string()
+}
+
+///|
+/// Lookup or build the cached index for a `downloads` topic snapshot (2-slot MRU cache keyed by `physical_equal`).
+fn downloads_index_for(v : Option[codec::Json]) -> Option[DownloadsIndex] {
+  guard v is Some(raw) else { return Option::None }
+  for let mut i = 0; i < downloads.index_cache.length(); i = i + 1 {
+    let entry = downloads.index_cache[i]
+    if physical_equal(entry.raw, raw) {
+      if i > 0 {
+        let prev = downloads.index_cache[0]
+        downloads.index_cache[0] = entry
+        downloads.index_cache[i] = prev
+      }
+      return Some(entry)
     }
   }
-  Option::None
+  let by_drive : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let by_file : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for d in settings::items(v, "downloads") {
+    let opt = Some(d)
+    let station = settings::text(opt, "station")
+    if settings::field(opt, "root") is Some(_) {
+      let dk = dl_key3(station, settings::text(opt, "root"), settings::text(opt, "path"))
+      if !collections::ordered_map_contains_mapkey(by_drive, dk) {
+        by_drive.set(dk, d)
+      }
+    }
+    let fk = dl_key3(station, settings::text(opt, "key"), settings::text(opt, "name"))
+    if !collections::ordered_map_contains_mapkey(by_file, fk) {
+      by_file.set(fk, d)
+    }
+  }
+  let keeping_by_file : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for k in settings::items(v, "keeping") {
+    let opt = Some(k)
+    let fk = dl_key3(settings::text(opt, "station"), settings::text(opt, "key"), settings::text(opt, "name"))
+    if !collections::ordered_map_contains_mapkey(keeping_by_file, fk) {
+      keeping_by_file.set(fk, k)
+    }
+  }
+  let built = DownloadsIndex::{ raw: raw, by_drive: by_drive, by_file: by_file, keeping_by_file: keeping_by_file }
+  if downloads.index_cache.length() == 0 {
+    downloads.index_cache.push(built)
+  } else if downloads.index_cache.length() == 1 {
+    let old = downloads.index_cache[0]
+    downloads.index_cache[0] = built
+    downloads.index_cache.push(old)
+  } else {
+    downloads.index_cache[1] = downloads.index_cache[0]
+    downloads.index_cache[0] = built
+  }
+  Some(built)
+}
+
+///|
+/// The core's download of a file or folder of a station's drive while it is listed; None when there is none.
+pub fn download_of_drive(src : Source, station : String, root : String, path : String) -> Option[codec::Json] {
+  let snap = src.topic("downloads", collections::ordered_map_new()).get()
+  match downloads_index_for(snap.value) {
+    Some(idx) => collections::ordered_map_get_mapkey(idx.by_drive, dl_key3(station, root, path))
+    Option::None => Option::None
+  }
 }
 
 ///|
@@ -199,14 +276,11 @@ pub fn download_cancel(src : Source, id : String) -> Unit {
 /// The core's download of that file while it is listed: its `progress` (0 to 1), `state`, `active` (not failed) and
 /// `statusText`; None when there is none.
 pub fn download_of(src : Source, station : String, key : String, name : String) -> Option[codec::Json] {
-  let v = src.topic("downloads", collections::ordered_map_new()).get().value
-  for d in settings::items(v, "downloads") {
-    let d = Some(d)
-    if settings::text(d, "station") == station && settings::text(d, "key") == key && settings::text(d, "name") == name {
-      return d
-    }
+  let snap = src.topic("downloads", collections::ordered_map_new()).get()
+  match downloads_index_for(snap.value) {
+    Some(idx) => collections::ordered_map_get_mapkey(idx.by_file, dl_key3(station, key, name))
+    Option::None => Option::None
   }
-  Option::None
 }
 
 ///|
@@ -214,13 +288,11 @@ pub fn download_of(src : Source, station : String, key : String, name : String) 
 /// client/core-ts fill.ts): its `progress`, `state` (going, yielding, waiting, queued), `statusText` and `id`; None
 /// while it is not.
 pub fn keeping_of(src : Source, station : String, key : String, name : String) -> Option[codec::Json] {
-  for k in settings::items(src.topic("downloads", collections::ordered_map_new()).get().value, "keeping") {
-    let k = Some(k)
-    if settings::text(k, "station") == station && settings::text(k, "key") == key && settings::text(k, "name") == name {
-      return k
-    }
+  let snap = src.topic("downloads", collections::ordered_map_new()).get()
+  match downloads_index_for(snap.value) {
+    Some(idx) => collections::ordered_map_get_mapkey(idx.keeping_by_file, dl_key3(station, key, name))
+    Option::None => Option::None
   }
-  Option::None
 }
 
 ///|

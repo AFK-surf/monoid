@@ -2858,6 +2858,8 @@ let station_places_asked : collections::OrderedMap[String, Bool] = collections::
 
 // origin: files_model.mbt:399:1:50:50
 let refreshing_now : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+// monoid-process-global: pure read-only snapshot index cache keyed by physical_equal(doing JSON), cleared by files_reset
+let doing_busy_cache : Array[DoingBusyCache] = []
 
 // origin: files_page_node.mbt:17:5:50:70
 // origin: projects_page.pion (项目与标签's half shown: 项目 0, 标签 1; kept while the app runs, put back by reset)
