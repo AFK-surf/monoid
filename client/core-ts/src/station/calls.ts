@@ -240,7 +240,11 @@ export function install(): void {
         // A Telegram pairing code's link drawn as a QR code (a copy: the answer is shared). Twin: cc_calls_ops_shape.pion.
         if (op.method === "POST" && /^\/telegram\/connects\/[^/]+\/pairings$/.test(op.path) && answer !== null && typeof answer === "object") {
           const link = (answer as { link?: unknown }).link;
-          if (typeof link === "string" && link !== "") return { ...answer, qr: qr(link) };
+          if (typeof link === "string" && link !== "") {
+            // (a link too long to draw leaves the field out, as the Pion core does)
+            const code = qr(link);
+            return code === null ? answer : { ...answer, qr: code };
+          }
         }
         return answer;
       }),

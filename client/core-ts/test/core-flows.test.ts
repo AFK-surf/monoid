@@ -4088,6 +4088,19 @@ test("telegram_pair_answers_the_code_with_its_link_as_a_qr_code_and_leaves_the_s
   core.close();
 });
 
+test("telegram_pair_leaves_qr_out_where_the_link_cannot_be_drawn", async () => {
+  const { host, core } = await choosing();
+  // (a link too long for any QR code: `qr` gives none, and the answer carries no `qr` field at all, as the Pion core's)
+  const answer = { connect: "mybot", code: "K7Q2M9XA", link: `https://t.me/my_bot?start=${"K".repeat(4000)}`, expiresAt: 1_790_000_600_000 };
+  assert.equal(qr(answer.link), null, "the link cannot be drawn");
+  stationReplies(host, (req) => (req.method === "POST" && req.url.endsWith("/telegram/connects/mybot/pairings") ? answer : undefined));
+  const ui = core.connect();
+  const out = await ask(host, core, ui, 1, "telegram.pair", { station: "ws/st", id: "mybot" });
+  assert.deepEqual(out, answer);
+  assert.equal("qr" in (out as object), false, "no qr field, not a null one");
+  core.close();
+});
+
 test("connect_wizard_rechecks_a_finished_scan_when_the_model_becomes_available", async () => {
   const { core } = await choosing();
   withFeishu(core, []);
