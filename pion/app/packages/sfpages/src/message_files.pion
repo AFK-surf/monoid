@@ -137,6 +137,39 @@ fn image_ratio(a : sfbase::Attachment) -> Option[Double] {
 }
 
 ///|
+/// Fallback for images persisted without usable dimensions or ThumbHash: once decoded, adopt the host's natural pixel
+/// dimensions so box proportions and start-crop match the image instead of staying stuck at 240×160. Images with
+/// declared dimensions or a valid ThumbHash never read the image key or `ui::image_natural`, avoiding any extra re-layout.
+fn image_attachment_with_natural(a : sfbase::Attachment, key_of : () -> String) -> sfbase::Attachment {
+  if file_kind(a.name) == "image" && own_size(a) is Option::None {
+    let k = key_of()
+    if k != "" && k != "!" {
+      match ui::image_natural(k) {
+        Some((nw, nh)) if nw > 0.0 && nh > 0.0 => return sfbase::Attachment::{ ..a, width: nw, height: nh }
+        _ => ()
+      }
+    }
+  }
+  a
+}
+
+///|
+/// Read-only variant of `image_attachment_with_natural` for Markdown inline image ratio layout (`md_image_rows_node`
+/// and tables): checks `sent_picture_told` / `src.images.key_told` without initiating a network fetch.
+fn image_attachment_known(src : sfbase::Source, place : MessageFilesAt, a : sfbase::Attachment) -> sfbase::Attachment {
+  image_attachment_with_natural(a, fn() {
+    let station = (place.station)()
+    match sfbase::sent_picture_told(station, a) {
+      Some(k) => k
+      Option::None => {
+        let id = sfbase::file_image_id(station, owner_of(place.here(), a), stored_name(a.path))
+        src.images.key_told(id)
+      }
+    }
+  })
+}
+
+///|
 /// An image's own proportions, as known before it loads: its size sent with it, else its ThumbHash's at the unknown
 /// box's height; None for one sent before sizes were kept.
 fn own_size(a : sfbase::Attachment) -> Option[(Double, Double)] {

@@ -1137,7 +1137,10 @@ fn clean_attachment_derivative_caches(real_data : String, attachment_paths : Arr
           if !inside_dir(p, named) && !inside_dir(p, actual) { continue }
           if let Some(rel) = rel_in(p, named, actual) {
             discard_posters(named + "/" + rel, tr)
-            if actual != named { discard_posters(actual + "/" + rel, tr) }
+            if actual != named {
+              discard_posters(actual + "/" + rel, tr)
+              discard_image_thumbs(actual + "/" + rel, tr)
+            }
           }
           break
         }

@@ -978,7 +978,7 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
       fields.push(("height", base_codec::json_int64(h)))
     }
     add_upload_facts(fields, facts)
-    if prepared.length() > 0 && wanted_poster(path) { merge_video_preview(fields, prepared) }
+    if prepared.length() > 0 && (wanted_poster(path) || wanted_image_thumb(path)) { merge_video_preview(fields, prepared) }
     out.push(base_codec::json_obj(fields))
   }
   Ok(Some(base_codec::json_stringify(base_codec::json_arr(out))))
