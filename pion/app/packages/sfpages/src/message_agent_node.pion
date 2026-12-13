@@ -400,19 +400,22 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         // in a table's cell; its size bound to that width, the same nodes as it changes, as message_files_node's)
         // (a picture: its width over its height and its box as wide as it is given there, side by side with others or
         // in a table's cell; its size bound to that width, the same nodes as it changes, as message_files_node's)
-        Some(a) =>
-        Some(sf::PlacedNode::{
-          draw: card(a),
-          image: collections::opt_map(image_ratio(a), fn(r) {
-            (r, fn(d : view::View, width : () -> Double) {
-              let now = current(a)
-              message_image_node(d, src, place, now, by, at, width, fn() {
-                let (bw, bh, _) = image_box(now(), image_least, min_side=image_min_side)
-                bh * width() / bw
+        Some(a) => {
+          let resolved = image_attachment_known(src, place, a)
+          Some(sf::PlacedNode::{
+            draw: card(a),
+            image: collections::opt_map(image_ratio(resolved), fn(r) {
+              (r, fn(d : view::View, width : () -> Double) {
+                let now = current(a)
+                message_image_node(d, src, place, now, by, at, fn(ra) {
+                  let mw = width()
+                  let (bw, bh, _) = image_box(ra, image_least, min_side=image_min_side)
+                  (mw, bh * mw / bw)
+                })
               })
-            })
-          }),
-        })
+            }),
+          })
+        }
         Option::None => Option::None
       }
     }, code=code, screens?=screens, piece=piece, piece_by?=piece_by, across_of=across_of, tracks_of=tracks_of, loc="src/sfpages/message_agent_node.pion@stillfail")
