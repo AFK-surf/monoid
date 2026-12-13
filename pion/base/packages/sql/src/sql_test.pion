@@ -14,11 +14,12 @@ struct Asked {
 struct Stand {
   shell : shell::Shell
   asked : Array[Asked]
+  mut interrupt : String
   mut rows : (String, Array[base_codec::Json]) -> Array[base_codec::Json]
   mut fails : (String) -> Bool
 }
 
-fn Stand::new() -> Stand {
+fn Stand::new(transaction_reply : Option[base_codec::Json] = None) -> Stand {
   let asked : Array[Asked] = []
   let holder : Array[Stand] = []
   let in_transaction = [false]
@@ -36,6 +37,16 @@ fn Stand::new() -> Stand {
       }
       asked.push(Asked::{ op: op, sql: sql, params: params })
       let st = holder[0]
+      if op == "sql.begin" && st.interrupt == "before" {
+        return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{}" })
+      }
+      if op == "sql.end" && st.interrupt != "" {
+        in_transaction[0] = st.interrupt == "open"
+        return shell::AskResult::Ok(base_codec::json_obj([("preempted", base_codec::json_obj([]))]))
+      }
+      if op == "sql.inTransaction" && st.interrupt == "error" {
+        return shell::AskResult::Err(shell::ShellError::{ message: "cannot check transaction" })
+      }
       let fail_fn = st.fails
       if fail_fn(sql) {
         return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_ERROR: " + sql })
@@ -45,7 +56,7 @@ fn Stand::new() -> Stand {
         if sql == "COMMIT" || sql == "ROLLBACK" { in_transaction[0] = false }
       }
       if op == "sql.inTransaction" {
-        shell::AskResult::Ok(base_codec::json_bool(in_transaction[0]))
+        shell::AskResult::Ok(transaction_reply.unwrap_or(base_codec::json_bool(in_transaction[0])))
       } else if op == "sql.open" || op == "sql.attach" {
         shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(7))]))
       } else if op == "sql.run" {
@@ -61,6 +72,7 @@ fn Stand::new() -> Stand {
   )
   let s = Stand::{
     shell: sh,
+    interrupt: "",
     asked: asked,
     rows: fn(_ : String, _ : Array[base_codec::Json]) -> Array[base_codec::Json] { [] },
     fails: fn(_ : String) -> Bool { false },
@@ -304,6 +316,27 @@ test "a read-only handle sends no exec or run, a burst on it neither, and reads 
   }
 }
 
+test "autocommit needs an explicit answer while in_transaction keeps its fallback" {
+  for item in [
+    (base_codec::json_bool(false), false, true),
+    (base_codec::json_int(0), false, true),
+    (base_codec::json_bool(true), true, false),
+    (base_codec::json_int(-1), true, false),
+    (base_codec::json_null(), false, false),
+    (base_codec::json_str("false"), false, false),
+  ] {
+    let stand = Stand::new(transaction_reply=Some(item.0))
+    let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+    let before = stand.asked.length()
+    if unwrap_sql(db.in_transaction()) != item.1 || db.confirmed_autocommit() != item.2 { panic("transaction reply") }
+    if stand.asked.length() != before + 2 { panic("one request per check") }
+  }
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  stand.fails = fn(_ : String) -> Bool { true }
+  if !(db.in_transaction() is SqlResult::Err(_)) || db.confirmed_autocommit() { panic("transaction error") }
+}
+
 test "soon: a write inside a caller's Burst shares its transaction" {
   let stand = Stand::new()
   let db = unwrap_sql(Sql::open(stand.shell, "acct"))
@@ -328,11 +361,13 @@ test "soon: a failing write or commit rolls back and leaves the next batch usabl
   }
   stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT broken" }
   let _ = unwrap_sql(db.run_soon("INSERT first", [], schedule))
+  let asked = stand.asked.length()
+  if db.confirmed_autocommit() || stand.asked.length() != asked { panic("check the pending batch locally") }
   match db.run("INSERT broken") {
     SqlResult::Err(_) => ()
     SqlResult::Ok(_) => panic("the statement error must reach the caller")
   }
-  if db.soon_rollback_count() != 1L || unwrap_sql(db.in_transaction()) {
+  if !db.confirmed_autocommit() || db.soon_rollback_count() != 1L || unwrap_sql(db.in_transaction()) {
     panic("the pending batch must roll back on statement failure")
   }
   stand.fails = fn(stmt : String) -> Bool { stmt == "COMMIT" }
@@ -341,12 +376,14 @@ test "soon: a failing write or commit rolls back and leaves the next batch usabl
     SqlResult::Err(_) => ()
     SqlResult::Ok(_) => panic("the commit error must reach the caller")
   }
-  if db.soon_rollback_count() != 2L || unwrap_sql(db.in_transaction()) || cancelled[0] != 2 {
+  if !db.confirmed_autocommit() || db.soon_rollback_count() != 2L || unwrap_sql(db.in_transaction()) || cancelled[0] != 2 {
     panic("both failed batches must retire their transactions and timers")
   }
   stand.fails = fn(_stmt : String) -> Bool { false }
   let _ = unwrap_sql(db.run_soon("INSERT third", [], schedule))
+  if db.confirmed_autocommit() { panic("the next batch has its own commit") }
   let _ = unwrap_sql(db.flush_soon())
+  if !db.confirmed_autocommit() { panic("flushed batch still pending") }
   if unwrap_sql(db.in_transaction()) || !sql_strs_eq(stand.statements(), [
     "BEGIN IMMEDIATE", "INSERT first", "INSERT broken", "ROLLBACK",
     "BEGIN IMMEDIATE", "INSERT second", "COMMIT", "ROLLBACK",
@@ -638,6 +675,8 @@ test "soon: a borrowed burst leaves even a failed step for its caller to roll ba
   let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { panic("no timer for a borrowed transaction") }
   let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
   let _ = unwrap_sql(db.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] { b.run("INSERT first") }))
+  let asked = stand.asked.length()
+  if db.confirmed_autocommit() || stand.asked.length() != asked + 1 { panic("probe the borrowed transaction once") }
   stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT broken" }
   match db.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] { b.run("INSERT broken") }) {
     SqlResult::Ok(_) => panic("error hidden")
@@ -700,4 +739,290 @@ test "soon: the earliest account deadline wins and a cancelled timer cannot end 
   let _ = unwrap_sql(db.flush_due_soon())
   if unwrap_sql(db.in_transaction()) || db.soon_deadline_ms.is_some() { panic("still pending") }
   if !sql_strs_eq(stand.statements(), ["BEGIN IMMEDIATE", "INSERT a", "INSERT b", "UPDATE t SET n = 2", "INSERT c", "INSERT d", "INSERT e", "COMMIT"]) { panic("expected one commit") }
+}
+
+test "only a single incremental vacuum with a positive Int preserves table generations" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let tally = statements(stand.shell)
+  for query in ["PRAGMA incremental_vacuum(1)", "PRAGMA incremental_vacuum(2147483647)"] {
+    let before = db.write_generation()
+    let calls = tally.write_calls
+    let _ = unwrap_sql(db.exec(query))
+    if db.table_generation("alpha") != 0L || db.write_generation() != before + 1L || tally.write_calls != calls + 1L {
+      panic("one write without a table change: " + query)
+    }
+  }
+  for query in [
+    "PRAGMA incremental_vacuum()", "PRAGMA incremental_vacuum(0)", "PRAGMA incremental_vacuum(01)",
+    "PRAGMA incremental_vacuum(+1)", "PRAGMA incremental_vacuum(-1)", "PRAGMA incremental_vacuum( 1)",
+    "PRAGMA incremental_vacuum(2147483648)", "PRAGMA incremental_vacuum(10000000000)",
+    "PRAGMA incremental_vacuum(1", "PRAGMA incremental_vacuum(1);", "PRAGMA incremental_vacuum(1) -- comment",
+    "PRAGMA incremental_vacuum(1); DELETE FROM alpha", "PRAGMA incremental_vacuum(1); SELECT (1)",
+    "PRAGMA incremental_vacuum(1);DROP TABLE alpha", "CREATE TABLE beta (id INTEGER)", "VACUUM",
+  ] {
+    let before = db.table_generation("alpha")
+    let _ = unwrap_sql(db.exec(query))
+    if db.table_generation("alpha") <= before { panic("must invalidate: " + query) }
+  }
+  let before = db.table_generation("alpha")
+  stand.fails = fn(_ : String) -> Bool { true }
+  match db.exec("PRAGMA incremental_vacuum(1)") {
+    SqlResult::Ok(_) => panic("expected a failed vacuum")
+    SqlResult::Err(_) => if db.table_generation("alpha") <= before { panic("failed vacuum must invalidate") }
+  }
+}
+
+test "a table watch cannot cross a gap, a change of handle state or a replacement" {
+  let db = unwrap_sql(Sql::open(Stand::new().shell, "acct"))
+  let old = db.watch_table("alpha", "reader", false)
+  let start = db.table_generation("alpha")
+  let _ = unwrap_sql(db.run("UPDATE alpha SET x = 1"))
+  if db.watched_since("alpha", "reader", start).is_some() { panic("unknown write") }
+  let other = db.watch_table("alpha", "other", false)
+  let now = db.table_generation("alpha")
+  if db.watched_since("alpha", "reader", now).is_some() || db.watched_since("alpha", "other", start).is_some() { panic("gap restored") }
+  let current = db.watch_table("alpha", "reader", false)
+  if old.finish() { panic("replaced scope") }
+  old.release()
+  if !current.finish() || current.finish() { panic("finish exactly once") }
+  current.release()
+  if !db.has_table_watch("alpha") { panic("other scope lost") }
+  db.set_read_only(true)
+  db.set_read_only(false)
+  if db.has_table_watch("alpha") || other.finish() { panic("read-only toggle") }
+  let fresh = db.watch_table("alpha", "other", false)
+  other.release()
+  if db.watched_since("alpha", "other", db.table_generation("alpha")).is_none() { panic("stale release") }
+  db.close()
+  if db.has_table_watch("alpha") || fresh.finish() { panic("closed") }
+  fresh.release()
+}
+
+test "only the current reusable lease stays held across tracked writes" {
+  let db = unwrap_sql(Sql::open(Stand::new().shell, "acct"))
+  let write = fn(key : String) -> Unit {
+    let before = db.table_generation("alpha")
+    let _ = unwrap_sql(db.run("UPDATE alpha SET x = 1"))
+    match db.watch_written("alpha", key, before, true) {
+      Some(records) => records.set("x", (before + 1L, "row"))
+      None => panic("missing watch")
+    }
+  }
+  let old = db.watch_table("alpha", "reader", false)
+  if old.held_for_reuse() { panic("unfinished lease") }
+  write("reader")
+  if !old.finish() || !old.held_for_reuse() { panic("finish") }
+  let gen = db.table_generation("alpha")
+  let records = match db.watched_since("alpha", "reader", gen) { Some(s) => s; None => panic("missing scope") }
+  if records.keys().length() != 0 { panic("finish clears earlier records") }
+  let current = db.watch_table("alpha", "reader", false)
+  if !current.finish() || old.held_for_reuse() { panic("same generation replacement") }
+  old.release()
+  if !current.held_for_reuse() { panic("stale release") }
+  let single = db.watch_table("alpha", "single", true)
+  if !single.finish() || single.held_for_reuse() { panic("one-shot lease") }
+  let peer = db.watch_table("alpha", "peer", false)
+  if !peer.finish() { panic("finish peer") }
+  write("peer")
+  if !peer.held_for_reuse() || !current.held_for_reuse() { panic("independent keys") }
+  let scope_now = match db.watched_since("alpha", "reader", gen) { Some(s) => s; None => panic("lost reader") }
+  if scope_now.get("x").is_some() { panic("peer write on reader") }
+  write("reader")
+  if !current.held_for_reuse() || scope_now.get("x") != Some((db.table_generation("alpha"), "row")) { panic("write after finish") }
+  db.close()
+}
+
+fn Stand::transaction_checks(self : Stand) -> Int {
+  let mut n = 0
+  for ask in self.asked { if ask.op == "sql.inTransaction" { n += 1 } }
+  n
+}
+
+test "preempted watches require a confirmed rollback" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let gen = db.table_generation("alpha")
+  let lease = db.watch_table("alpha", "reader", false)
+  stand.interrupt = "open"
+  let result = db.within_step(budget(steps=Some(1000L)), fn(_ : Sql) -> SqlResult[Int] { SqlResult::Ok(1) })
+  if !(result is Within::Out(_)) || db.table_generation("alpha") != gen + 1L { panic("expected preemption") }
+  let checks = stand.transaction_checks()
+  if !unwrap_sql(db.in_transaction()) { panic("expected an open transaction") }
+  if db.watched_since("alpha", "reader", gen).is_some() {
+    panic("watch survived an open transaction, checks=" + checks.to_string())
+  }
+  if checks != 1 || lease.finish() { panic("one check and no surviving scope") }
+}
+
+test "preempted watches share one explicit autocommit check across eligible tables" {
+  for item in [
+    (base_codec::json_bool(false), true),
+    (base_codec::json_int(0), true),
+    (base_codec::json_bool(true), false),
+    (base_codec::json_int(1), false),
+    (base_codec::json_null(), false),
+    (base_codec::json_str("false"), false),
+    (base_codec::json_obj([]), false),
+  ] {
+    let stand = Stand::new(transaction_reply=Some(item.0))
+    let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+    stand.interrupt = "end"
+    let a = db.watch_table("alpha", "one", false)
+    let b = db.watch_table("beta", "two", false)
+    let c = db.watch_table("gamma", "three", false)
+    let result = db.within_step(budget(steps=Some(1000L)), fn(d : Sql) -> SqlResult[Int] {
+      d.run("UPDATE gamma SET x=1")
+    })
+    if !(result is Within::Out(_)) || stand.transaction_checks() != 1 { panic("one check for both tables") }
+    if db.watched_since("alpha", "one", 0L).is_some() != item.1 ||
+    db.watched_since("beta", "two", 0L).is_some() != item.1 || c.finish() { panic("only explicitly confirmed scopes") }
+    a.release()
+    b.release()
+    db.close()
+  }
+}
+
+test "only a confirmed interruption with an eligible table asks for transaction state" {
+  for action in ["none", "once", "before", "success", "rollback", "target", "gap", "edit", "replace", "release", "discard", "error"] {
+    let stand = Stand::new()
+    let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+    if action != "none" { let _ = db.watch_table("alpha", "one", action == "once") }
+    if action == "replace" { let _ = db.watch_table("alpha", "one", true) }
+    if action == "release" || action == "discard" {
+      let _ = db.watch_table("alpha", "other", true)
+      let lease = db.watch_table("alpha", "one", false)
+      if action == "release" { lease.release() } else { db.discard_watch("alpha", "one") }
+    }
+    if action == "gap" { let _ = unwrap_sql(db.run("DELETE FROM alpha")) }
+    stand.interrupt = match action {
+      "success" | "rollback" => ""
+      "before" | "error" => action
+      _ => "end"
+    }
+    let result = db.within_step(budget(steps=Some(1000L)), fn(d : Sql) -> SqlResult[Int] {
+      if action == "before" { panic("entered a refused step") }
+      if action == "rollback" { return SqlResult::Err(shell::ShellError::{ message: "rollback" }) }
+      if action == "target" { return d.run("DELETE FROM alpha") }
+      if action == "edit" && d.edit_watch("alpha", "one").is_none() { panic("expected to touch scope") }
+      SqlResult::Ok(1)
+    })
+    let outcome = match result {
+      Within::Done(_) => "success"
+      Within::Failed(_) => "rollback"
+      Within::Out(_) => "out"
+      Within::Refused(_) => "refused"
+    }
+    if outcome != (if action == "success" || action == "rollback" { action } else { "out" }) { panic("outcome " + action) }
+    if stand.transaction_checks() != (if action == "error" { 1 } else { 0 }) { panic("unexpected check " + action) }
+    if db.watched_since("alpha", "one", 0L).is_some() != (action == "success" || action == "before") {
+      panic("wrong coverage " + action)
+    }
+    db.close()
+  }
+}
+
+test "declared indexes advance only continuous watches of ordinary rows" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let seen : Array[String] = []
+  db.observe_writes(fn(q : String) -> Unit { seen.push(q) })
+  let create = "CREATE INDEX IF NOT EXISTS by_v ON t (v)"
+  let drop = "DROP INDEX by_v"
+  let _ = db.watch_table("t", "rows", false)
+  let _ = db.watch_table("t", "once", true)
+  let _ = db.watch_table("u", "only", true)
+  let excluded = ["sqlite_master", "SQLITE_SCHEMA", "Sqlite_stat1", "main.t", "\"t\"", "", "a b", "0t"]
+  for table in excluded { let _ = db.watch_table(table, "rows", false) }
+  db.row_caches.set("t", (0L, Map::new()))
+  db.list_caches.set("t", (0L, []))
+  db.occupied = Some(42L)
+  db.page_bytes = 4096L
+  let _ = unwrap_sql(db.exec_index(create))
+  let _ = unwrap_sql(db.exec_index(drop))
+  if db.write_generation() != 2L || db.table_generation("t") != 2L || db.table_generation("u") != 2L ||
+  db.occupied.is_some() || db.page_bytes != 0L || !sql_strs_eq(seen, [create, drop]) || !sql_strs_eq(stand.statements(), seen) {
+    panic("ordinary DDL accounting and notification")
+  }
+  if db.row_caches.get("t").unwrap_or((-1L, Map::new())).0 != 0L || db.list_caches.get("t").unwrap_or((-1L, [])).0 != 0L {
+    panic("no cache retagging")
+  }
+  if db.watched_since("t", "rows", 0L).is_none() || db.watched_since("t", "once", 0L).is_some() ||
+  db.watched_since("u", "only", 0L).is_some() { panic("only reusable coverage") }
+  for table in excluded {
+    if db.watched_since(table, "rows", 0L).is_some() { panic("excluded " + table) }
+  }
+  let _ = unwrap_sql(db.exec(create))
+  let _ = unwrap_sql(db.exec_index(drop))
+  if db.watched_since("t", "rows", 0L).is_some() { panic("plain exec gap") }
+}
+
+test "only a single known index definition can carry row coverage" {
+  let create = "CREATE INDEX IF NOT EXISTS by_v ON t (v)"
+  for q in [
+    create + ";", create + "; DELETE FROM t", create + "\u{0}", create + " -- tail",
+    create + " /* tail */", create + " WHERE a /*x*/ = 2", create + " WHERE a = ';'",
+    "DROP INDEX by_v;", "DROP INDEX by_v -- tail", "DROP INDEX IF EXISTS by_v", "DROP INDEX main.by_v",
+    "CREATE INDEX by_v ON t (v)", "CREATE INDEX IF NOT EXISTS by_v ON t", "CREATE INDEX IF NOT EXISTS by_v ON t ()",
+    "CREATE INDEX IF NOT EXISTS by_v ON t (v", "CREATE INDEX IF NOT EXISTS by_v ON t (v) extra",
+    "CREATE TABLE other (k INT)", "DELETE FROM t", "VACUUM",
+  ] {
+    let db = unwrap_sql(Sql::open(Stand::new().shell, "acct"))
+    let _ = db.watch_table("t", "read", false)
+    let _ = unwrap_sql(db.exec_index(q))
+    if db.watched_since("t", "read", 0L).is_some() { panic("unexpected continuity " + q) }
+  }
+}
+
+test "an index cannot cover a failed commit, another write or an ordinary error" {
+  for action in ["flush", "index", "gap", "after", "rollback"] {
+    let st = Stand::new()
+    let db = unwrap_sql(Sql::open(st.shell, "acct"))
+    let create = "CREATE INDEX IF NOT EXISTS by_v ON t(v)"
+    if action == "flush" {
+      let _ = unwrap_sql(db.run_soon("INSERT INTO u VALUES (1)", [], fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }))
+    }
+    let _ = db.watch_table("t", "read", false)
+    if action == "gap" { let _ = unwrap_sql(db.run("DELETE FROM t")) }
+    st.fails = fn(q : String) -> Bool { (action == "flush" && q == "COMMIT") || (action == "index" && q == create) }
+    let failed = db.exec_index(create) is SqlResult::Err(_)
+    if failed != (action == "flush" || action == "index") { panic("wrong error " + action) }
+    if action == "flush" && !sql_strs_eq(st.statements(), ["BEGIN IMMEDIATE", "INSERT INTO u VALUES (1)", "COMMIT", "ROLLBACK"]) { panic("ran after failed flush") }
+    if action == "after" { let _ = unwrap_sql(db.run("DELETE FROM t")) }
+    if action == "rollback" { let _ = unwrap_sql(db.exec("ROLLBACK")) }
+    if db.watched_since("t", "read", 0L).is_some() { panic("covered " + action) }
+  }
+}
+
+test "interrupted index maintenance preserves only original eligibility with one confirmation" {
+  for action in ["clean", "open", "error", "gap", "register", "release", "finish", "edit", "write", "multi"] {
+    let st = Stand::new()
+    let db = unwrap_sql(Sql::open(st.shell, "acct"))
+    let a = db.watch_table("t", "read", false)
+    let peer = db.watch_table("t", "peer", false)
+    if action == "gap" { let _ = unwrap_sql(db.run("DELETE FROM t")) }
+    if action == "clean" { let _ = db.watch_table("u", "second", false) }
+    st.interrupt = if action == "open" || action == "error" { action } else { "end" }
+    let result = db.within_step(budget(steps=Some(5000L)), fn(d : Sql) -> SqlResult[Unit] {
+      match action {
+        "register" => { let _ = d.watch_table("t", "new", false) }
+        "release" => a.release()
+        "finish" => if !a.finish() { panic("finish") }
+        "edit" => if d.edit_watch("t", "read").is_none() { panic("edit") }
+        "write" => {
+          let _ = unwrap_sql(d.run("UPDATE t SET v=1"))
+          let _ = d.watch_written("t", "read", 0L, true)
+        }
+        _ => ()
+      }
+      let _ = unwrap_sql(d.exec_index("DROP INDEX by_v"))
+      d.exec_index("CREATE INDEX IF NOT EXISTS by_v ON t (v)" + (if action == "multi" { "; DELETE FROM t" } else { "" }))
+    })
+    if !(result is Within::Out(_)) { panic("not interrupted") }
+    let expected = action == "clean"
+    let check = expected || action == "open" || action == "error"
+    if st.transaction_checks() != (if check { 1 } else { 0 }) { panic("extra or missing check " + action) }
+    if db.watched_since("t", "peer", 0L).is_some() != expected || peer.finish() != expected { panic("incorrect coverage " + action) }
+    if expected && db.watched_since("u", "second", 0L).is_none() { panic("second watch") }
+  }
 }

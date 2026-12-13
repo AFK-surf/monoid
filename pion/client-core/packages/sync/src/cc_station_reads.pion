@@ -125,6 +125,32 @@ fn ClientCore::station_get_k(
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
 ) -> Bool {
+  self.station_read_k(st, path, label, k, on_drop=on_drop, may=may, require_json=require_json,
+    bounded=bounded, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
+    on_etag=on_etag, on_raw=on_raw, read_parent=read_parent)
+}
+
+/// A changed-list request is a read. Use the same transport, trace and authorization checks as a GET.
+fn ClientCore::station_read_k(
+  self : ClientCore,
+  st : String,
+  path : String,
+  label : String,
+  k : (StationGot) -> Unit,
+  held : Option[Bytes] = None,
+  on_lost_post : Option[() -> Unit] = None,
+  on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
+  require_json : Bool = false,
+  bounded : Bool = false,
+  on_request : Option[(RequestHandle) -> Unit] = None,
+  wake : Bool = false,
+  dial : Bool = false,
+  if_none_match : Option[String] = None,
+  on_etag : Option[(Option[String]) -> Unit] = None,
+  on_raw : Option[(String) -> Unit] = None,
+  read_parent : Option[ChatOpenReadParent] = None,
+) -> Bool {
   if !self.station_read_open(st) {
     return false
   }
@@ -136,8 +162,14 @@ fn ClientCore::station_get_k(
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   // (waited on until it is answered: what is brought after everything else yields to it)
-  let waiting = self.status_begin(st, "GET", path)
+  let method = if held.is_some() { "POST" } else { "GET" }
+  let payload = match held { Some(body) => body; None => Bytes::new(0) }
+  let waiting = self.status_begin(st, method, path)
   let base_headers = [("accept", "application/json")]
+  if held.is_some() {
+    base_headers.push(("content-type", "application/json"))
+    base_headers.push(("stillfail-reads", "1"))
+  }
   if wake { base_headers.push((WAKE_HEADER, "1")) }
   if dial { base_headers.push((P2P_DIAL_HEADER, "1")) }
   match if_none_match { Some(tag) => base_headers.push(("if-none-match", tag)); None => () }
@@ -192,11 +224,11 @@ fn ClientCore::station_get_k(
             }
           }
           effect::Exit::Failed(e) => {
-            let msg = match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
-              Some(ce) => ce.message
-              None => effect_error_text(e)
+            match (handshake_refusal_core_error(e, self.lang, self.cloud_origin), on_lost_post) {
+              (Some(ce), _) => k(StationGot::NotAnswered(ce.message))
+              (None, Some(lost)) if held.is_some() && is_transient_station_transport_error(e) => lost()
+              _ => k(StationGot::NotAnswered(effect_error_text(e)))
             }
-            k(StationGot::NotAnswered(msg))
           }
           effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
         }
@@ -213,13 +245,13 @@ fn ClientCore::station_get_k(
       }
       let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes, read_parent=read_parent, may=may).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
       match on_request {
-        Some(started) => started(read_json_cancelable_k(self.rt, label + ":http", streams, "GET", path, headers, Bytes::new(0), answer, may, cap=cap))
-        None => read_json_reply_k(streams, "GET", path, headers, Bytes::new(0), answer, may, cap=cap)
+        Some(started) => started(read_json_cancelable_k(self.rt, label + ":http", streams, method, path, headers, payload, answer, may, cap=cap))
+        None => read_json_reply_k(streams, method, path, headers, payload, answer, may, cap=cap)
       }
     } else {
       match on_request {
-        Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", "GET", path, headers, Bytes::new(0), answer, before=may))
-        None => (tr.request_k)("GET", path, headers, Bytes::new(0), answer)
+        Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", method, path, headers, payload, answer, before=may))
+        None => (tr.request_k)(method, path, headers, payload, answer)
       }
     }
   })

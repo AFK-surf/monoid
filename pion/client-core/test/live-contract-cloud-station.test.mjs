@@ -28,6 +28,9 @@ import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
 import { registerMultiAccountTests } from "./live-contract-multi-account.mjs";
 import { registerHubTests } from "./live-contract-hub.mjs";
+import { digest as rowDigest } from "../../../client/core-ts/src/digest.ts";
+import { changed } from "../../../station/src/api/routes/changed.ts";
+import { json as stationJson } from "../../../station/src/api/request.ts";
 import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -130,6 +133,9 @@ const SAID = [
 
   ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
+  ["station/src/api/routes/sessions.ts", sessionRoutes, [
+    String.raw`method: "POST", pattern: /^\/changed\/threads$/, handle: (r) => changed(read, r, "threads", threadsOf(r), "id")`,
+  ]],
   ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
   ["station/src/api/routes/presets.ts", presetRoutes, [
     String.raw`pattern: /^\/presets\/others$/`,
@@ -903,6 +909,19 @@ class Loopback {
       }
     }
     if (this.history && method === "GET" && p === "/threads") return this.#json(res, 200, this.history.threads, headers);
+    if (this.history && method === "POST" && p === "/changed/threads") {
+      const read = async (_request, _op, { held, id }) => {
+        const order = this.history.threads.map(row => row[id]);
+        const rows = this.history.threads.filter(row => held[row[id]] !== rowDigest(row));
+        return stationJson(200, JSON.stringify({ order, rows }));
+      };
+      const request = { method, path: p, headers: req.headers, body: Buffer.from(raw), query: [], lang: "en" };
+      changed(read, request, "threads", {}, "id").then(answer => {
+        res.writeHead(answer.status, { ...headers, ...answer.headers });
+        res.end(answer.body);
+      }, err => res.destroy(err));
+      return;
+    }
     if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, [], headers);
     if (this.history && method === "POST" && p === "/batch") {
       const { gets } = JSON.parse(raw);
@@ -1887,6 +1906,73 @@ function readAccountDb(dir, read) {
   const db = new DatabaseSync(path.join(dir, file), { readOnly: true });
   try { return read(db); } finally { db.close(); }
 }
+
+test("live contract: POST /changed/threads sends the held digests and applies only the changed rows after missed events", { timeout: 20_000 }, async t => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-threads-"));
+  signedIn(dir, station);
+  let core = new Core(dir, "");
+  const state = { step: "keep the roster" };
+  try {
+    await core.waitFor(m => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+    } finally {
+      db.close();
+    }
+    const first = [1, 2, 3].map(id => ({ id, title: `讨论 ${id}`, last: 1, sortAt: 1700000000000 + id }));
+    station.history = {
+      threads: first,
+      answer(gets) {
+        const answers = gets.map(get => {
+          const thread = Number(/^\/threads\/(\d+)\/entries/.exec(get)?.[1]);
+          assert.ok(thread > 0, get);
+          return { status: 200, body: { last: 1, entries: [{ thread, n: 1, kind: "message", text: "Hello" }] } };
+        });
+        return { headers: { "content-type": "application/json" }, body: JSON.stringify({ answers }) };
+      },
+    };
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor(m => m.id === 0 && m.auth);
+    await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.station, `${WS}/${STATION_ID}`);
+    state.step = "the first list was committed and its history requested";
+    const list = e => e.path === "/threads" || e.path === "/changed/threads";
+    const initial = await station.heard(list);
+    assert.equal(`${initial.method} ${initial.path}`, "GET /threads");
+    await station.heard(e => e.path === "/batch");
+    state.step = "read changed threads after a gap";
+    station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];
+    station.pushSse("missed", {});
+    const ask = await station.heard(e => list(e) && e !== initial);
+    assert.equal(`${ask.method} ${ask.path}`, "POST /changed/threads");
+    assert.equal(ask.headers[STATION.readsHeader], "1");
+    assert.equal(ask.headers["content-type"], "application/json");
+    assert.equal(ask.headers["idempotency-key"], undefined);
+    assert.deepEqual(JSON.parse(ask.raw), { held: Object.fromEntries(first.map(row => [row.id, rowDigest(row)])) });
+    // Only the committed delta can start a history read for thread 4.
+    state.step = "the new thread is listed";
+    await station.heard(e => e.path === "/batch" && JSON.parse(e.raw).gets.some(g => g.startsWith("/threads/4/entries")));
+    core.proc.stdin.end();
+    await core.exited;
+    assert.deepEqual(station.seen.filter(list), [initial, ask]);
+    assert.deepEqual(readAccountDb(dir, db => db.prepare("SELECT id, listed, json FROM thread WHERE station=? ORDER BY id")
+      .all(ok.station).map(row => [row.id, row.listed, JSON.parse(row.json).title])),
+      [[1, 1, "讨论 1"], [2, 1, "Updated"], [3, 0, "讨论 3"], [4, 1, "New"]]);
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 for (const scenario of ["shared", "marks", "stream", "retell"]) {
   const testName = scenario === "stream" ? "shared SSE rewords an already saved chat as the language changes"

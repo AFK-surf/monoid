@@ -1,7 +1,7 @@
 // A station's history brought onto the device in the background, the most urgent first, 1:1 with #9918's
 // `client/core-ts/src/station/sync.ts` `#historyStart`, `#historyRest`, `#history`, `#historyReads`, `#channelRead`,
 // `#channelAnswered`, `#took`, `#historyEach` and its catching up (`#catchingFrom`, `#tally`, `#lull`, `#behind`,
-// `#caughtUp`): as a station's stream opens its threads and sessions are listed (`GET /threads`, `GET /sessions`), then
+// `#caughtUp`): as a station's stream opens its threads and sessions are listed (`/threads` or `/changed/threads`, `GET /sessions`), then
 // the entries of its latest threads and those with something unread (`PRIORITY_THREADS`, the latest first, a page each
 // in turn) and the details of its sessions at work last (`PRIORITY_SESSIONS`) where none is held or its turns changed,
 // `HISTORY_BATCH` reads a request (`POST /batch`, each answer put in as its line comes), in the station's lane's
@@ -72,10 +72,13 @@ pub struct HistoryLink {
   mut batch_refused : Option[Int64]
   mut catching : Option[HistoryCatching]
   mut catching_epoch : Int
-  // the lists read as its stream opened (`GET /threads`, `GET /sessions`): how many are still out, whether one came
+  // the lists read as its stream opened (`/threads` or `/changed/threads`, `GET /sessions`): how many are still out, whether one came
   mut lists_left : Int
   mut lists_came : Bool
   mut lists_turn : Int
+  mut thread_watch : Option[store::ThreadWatch]
+  mut thread_held : Option[ThreadHeld]
+  mut thread_refused : Option[Int64]
   // batches put on the lane not running yet
   mut queued : Int
   // the rest of the sweep not looked for yet: its workspace out of view as the sweep was prepared (`idleHistoryOwed`)
@@ -111,6 +114,9 @@ fn HistoryLink::new() -> HistoryLink {
     lists_left: 0,
     lists_came: false,
     lists_turn: 0,
+    thread_watch: None,
+    thread_held: None,
+    thread_refused: None,
     queued: 0,
     rest_owed: false,
     first_done: 0,
@@ -150,6 +156,7 @@ pub fn HistoryState::new() -> HistoryState {
 }
 
 pub fn HistoryState::clear(self : HistoryState) -> Unit {
+  self.clear_thread_lists()
   self.links.clear()
   self.station_epochs.clear()
   self.entry_spans.clear()
@@ -161,6 +168,7 @@ pub fn HistoryState::clear(self : HistoryState) -> Unit {
 
 pub fn HistoryState::drop_stations(self : HistoryState, stations : Array[String]) -> Unit {
   for st in stations {
+    match self.links.get(st) { Some(link) => link.clear_thread_list(); None => () }
     self.links.remove(st)
     for cache in [self.active_suffixes, self.suffixes] {
       for k in cache.keys() {
@@ -461,71 +469,6 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
     heard("sessions", ok)
     listed(ok)
   }))
-}
-
-/// A transient thread list failure leaves the cursor owed and retries under the same roster and account.
-fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFence, turn : Int, heard_epoch : Option[Int], attempt : Int, listed : (Bool) -> Unit) -> Unit {
-  let stream = self.station_stream_no(st)
-  let current = fn() -> Bool {
-    if heard_epoch.is_none() && self.station_stream_no(st) != stream { return false }
-    match self.history.links.get(st) {
-      Some(link) if link.lists_turn == turn => {
-        let now = self.history_fence(st, link.sweep)
-        now.acct == f.acct && now.epoch == f.epoch && now.station_epoch == f.station_epoch && now.gen == f.gen &&
-        self.history_stands(st, now)
-      }
-      _ => false
-    }
-  }
-  let finish = fn(ok : Bool, retry : Bool) -> Unit {
-    if !current() { return }
-    guard heard_epoch is Some(epoch) else { listed(ok); return }
-    match self.station_events(st) {
-      Some(ev) => ev.heard_list_read("threads", epoch, ok)
-      None => ()
-    }
-    if attempt == 0 {
-      listed(ok)
-    } else if ok {
-      self.history_start(st)
-    }
-    if retry && attempt < HISTORY_RETRIES {
-      let _ = self.rt.fork_quiet_named("threads-list-retry:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-        // timer: a transient failure of the thread list, with the history retry cadence.
-        effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
-          let same_stream = match self.station_events(st) {
-            Some(ev) => ev.stream_no() == stream && ev.connection_state() is ConnectionState::Connected
-            None => false
-          }
-          if ex is effect::Exit::Succeeded(_) && current() && same_stream {
-            self.read_threads_list(st, f, turn, heard_epoch, attempt + 1, listed)
-          }
-          done(ex)
-        })
-      })
-    }
-  }
-  let summary_cut = self.revision_cut(st)
-  let sent = self.station_get_k(st, "/threads", "threads", fn(got : StationGot) -> Unit {
-    if !current() { return }
-    match got {
-      StationGot::Answered(status, body) if status >= 200 && status < 300 => {
-        guard thread_list_items(body) is Some(list) else { finish(false, false); return }
-        let ok = match self.station_events(st) { Some(ev) => ev.put_threads_listed(list, cut=summary_cut); None => false }
-        if ok {
-          // The thread list advances last even when only a page is open.
-          self.chat_page_reads.deps.changed("station:" + self.page_station(st))
-          if self.chat_sub_targets.counts.stations.contains(st) {
-            self.outbox.tell(CoreEvent::OverlayApplied(st, "", "history_threads"))
-          }
-        }
-        finish(ok, false)
-      }
-      StationGot::Answered(status, _) => finish(false, status >= 500)
-      StationGot::NotAnswered(_) => finish(false, true)
-    }
-  }, may=current, on_drop=fn() { finish(false, false) })
-  if !sent { finish(false, false) }
 }
 
 /// `#historyStart`: a sweep of a station's history, prepared asynchronously on the station's lane in cooperative

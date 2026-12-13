@@ -763,7 +763,10 @@ pub fn find_said_in_threads(
 
 /// A thread's summary written anew as it is (its other columns as they were).
 pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : String) -> sql::SqlResult[Int] {
-  db.run("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(json), base_codec::json_str(station), base_codec::json_int(thread)])
+  let before = db.table_generation("thread")
+  let result = db.run("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(json), base_codec::json_str(station), base_codec::json_int(thread)])
+  thread_written(db, station, thread, "row", before, result)
+  result
 }
 
 /// The number of a held message whose timestamp a quote names (`logs.ts` `messageAt`).
