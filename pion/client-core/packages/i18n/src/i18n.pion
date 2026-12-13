@@ -343,6 +343,25 @@ fn fill(text : String, args : Array[(String, String)]) -> String {
 
 let g_words_overlay : Map[String, Map[String, CatalogEntry]] = Map::new()
 let g_said_by : Array[(String) -> String] = []
+/// Each catalog key asked so far and its words: empty until a key is first asked, and never a key the catalog lacks, so
+/// it holds at most the catalog's keys whatever is asked. The core speaks on its one worker thread (as
+/// `g_words_overlay` is written), so it is read and written there alone.
+let g_catalog_cache : Map[String, LangEntries] = Map::new()
+
+/// The catalog's words for `key` (`catalog_entries`), kept as first asked: a key asked again neither walks the catalog's
+/// arms nor makes its words again.
+fn lookup_catalog(key : String) -> Option[LangEntries] {
+  match g_catalog_cache.get(key) {
+    Some(e) => return Some(e)
+    None => ()
+  }
+  let found = catalog_entries(key)
+  match found {
+    Some(e) => g_catalog_cache.set(key, e)
+    None => ()
+  }
+  found
+}
 
 /// Whether `key` is present in `lang`'s words (overlay or generated catalog), matching `lang.ts` `has`.
 pub fn has_key(lang : String, key : String) -> Bool {
@@ -351,7 +370,7 @@ pub fn has_key(lang : String, key : String) -> Bool {
     Some(m) => if m.get(key).is_some() { return true }
     None => ()
   }
-  catalog_entries(key).is_some()
+  lookup_catalog(key).is_some()
 }
 
 /// Overlay custom program words over the base/catalog words (`lang.ts` `words`), per language.
@@ -423,7 +442,7 @@ fn template(lang : String, key : String, args : Array[(String, String)]) -> Stri
     }
     None => ()
   }
-  match catalog_entries(key) {
+  match lookup_catalog(key) {
     Some(e) => {
       let entry = match lang_of(lang) {
         Lang::Zh => e.zh

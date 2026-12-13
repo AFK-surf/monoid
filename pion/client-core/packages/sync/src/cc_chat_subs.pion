@@ -160,8 +160,8 @@ fn ClientCore::prune_unused_failed_chat_peeks(self : ClientCore, ignore_sid : Op
   // Above capacity touch_lru evicted every failure. Below it, walk
   // the bounded LRU itself: drop_failed removes only the slot, and the
   // slot table may still have room for a previous burst of loads.
-  if self.chat_peeks.slots.length() == 0 || self.chat_peeks.order.length() > CHAT_PEEK_CAPACITY { return }
-  for key in self.chat_peeks.order {
+  if self.chat_peeks.slots.length() == 0 || self.chat_peeks.slots.length() > CHAT_PEEK_CAPACITY { return }
+  for key in self.chat_peeks.lru_keys() {
     if self.chat_peeks.slots.get(key) is Some(slot) && slot.state is ChatPeekState::Failed(_, _) {
       if slot.key == "" || !self.peek_destination_held(slot.station, slot.key, ignore_sid) {
         self.chat_peeks.drop_failed(slot.station, slot.key)
