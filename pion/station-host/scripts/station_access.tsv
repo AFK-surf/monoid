@@ -6,7 +6,7 @@ config	host_connects/src/connect_config.pion	read_connects_config	read_connects_
 config	host_connects/src/connect_config.pion	read_connects_config_path	read_connects_config_path_strict	path	1
 config	host_connects/src/connect_slack_bot.pion	find_slack_connect_cfg	read_connects_config_path	path	1
 config	host_connects/src/live_connects.pion	start_live_connects	read_connects_config_path_strict	path	3
-config	host_connects/src/slack_liveness.pion	SlackUpgradeTracker::run_for_config	config.json	path	1
+config	host_connects/src/slack_liveness.pion	slack_upgrade_key_for_data	config.json	path	1
 config	host_connects/src/slack_liveness.pion	slack_station_workspace	cloud.json	path	1
 config	host_connects/src/weixin_media.pion	weixin_recheck_live_binding	read_connects_config_path	path	1
 config	host_devices/src/device_tunnel.pion	sqlite_workspace_is_rig	cloud.json	path	1
@@ -459,8 +459,7 @@ spawn	host_connects/src/simulator_logs.pion	SimulatorDebug::run	run_simulator_re
 spawn	host_connects/src/slack_file_hydration.pion	SlackAsyncPool::start	event_q.recv,Some	resident	1
 spawn	host_connects/src/slack_file_hydration.pion	SlackAsyncPool::start	interactive_q.recv,Some	resident	1
 spawn	host_connects/src/slack_file_hydration.pion	slack_hydrate_message_files	slack_hydrate_file_info,Some	short	1
-spawn	host_connects/src/slack_liveness.pion	slack_on_connect_opened	SLACK_UPGRADE_TRACKER.run_for_config	short	1
-spawn	host_connects/src/slack_liveness.pion	slack_reconcile_upgrades	SLACK_UPGRADE_TRACKER.run_for_config	short	1
+spawn	host_connects/src/slack_liveness.pion	SlackUpgradeTracker::spawn_for_config	host_runtime::cancelled,Err	short	1
 spawn	host_connects/src/terminal_hub.pion	spawn_runner_io	run_term_runner_io	resource	1
 spawn	host_devices/src/actor_handlers.pion	handle_open_grant_door	run_grant_door_loop	resource	1
 spawn	host_devices/src/actor_handlers.pion	handle_share_phone	run_phone_listener_loop	resource	1
