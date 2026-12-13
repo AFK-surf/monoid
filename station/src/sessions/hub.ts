@@ -209,6 +209,8 @@ async function placeDownloadedCopy(srcPath: string, destPath: string): Promise<v
 }
 /// How long transcripts' lengths are gathered before they are written (`noteLength`).
 export const LENGTHS_GATHER_MS = 30_000;
+/// Short retry delay when a non-blocking `transcript_lengths` write hits `SQLITE_BUSY`.
+export const LENGTHS_BUSY_RETRY_MS = 250;
 
 const NOTHING_COLD: ColdStorage = { isCold: async () => false, restore: () => {}, pack: () => {} };
 
@@ -3261,6 +3263,8 @@ export class Hub {
   /// Transcripts' lengths not written yet, and whether their write is due (`noteLength`).
   private lengths = new Map<string, number>();
   private lengthsDue = false;
+  private lengthsDueAt = 0;
+  private lengthsFiber: Fiber.Fiber<void> | null = null;
   /// The last transcript length successfully written per session in this process.
   private lengthWritten = new Map<string, number>();
 
@@ -3281,14 +3285,56 @@ export class Hub {
     this.scheduleLengths();
   }
 
-  private scheduleLengths() {
-    if (this.lengthsDue) return;
+  private scheduleLengths(delayMs = LENGTHS_GATHER_MS) {
+    const target = this.clock.currentTimeMillisUnsafe() + delayMs;
+    if (this.lengthsDue) {
+      if (target >= this.lengthsDueAt) return;
+      if (this.lengthsFiber) {
+        const prev = this.lengthsFiber;
+        this.lengthsFiber = null;
+        this.interrupt(prev);
+        this.fibers.delete(prev);
+      }
+    }
     this.lengthsDue = true;
-    this.fork(Effect.sleep(LENGTHS_GATHER_MS).pipe(Effect.andThen(Effect.sync(() => this.writeLengths()))));
+    this.lengthsDueAt = target;
+    const held: { fiber?: Fiber.Fiber<void>; done?: boolean } = {};
+    // timer: coalesce transcript length writes or retry quickly after SQLITE_BUSY
+    const fiber = this.runFork(
+      Effect.sleep(delayMs).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (this.lengthsFiber === fiber) this.lengthsFiber = null;
+            this.writeLengths();
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            held.done = true;
+            if (held.fiber) this.fibers.delete(held.fiber);
+            if (this.lengthsFiber === held.fiber) this.lengthsFiber = null;
+          }),
+        ),
+      ),
+    );
+    held.fiber = fiber;
+    if (!held.done) {
+      this.fibers.add(fiber);
+      this.lengthsFiber = fiber;
+    }
   }
 
   private writeLengths(only?: string[], blocking = false) {
-    if (only === undefined) this.lengthsDue = false;
+    if (only === undefined) {
+      this.lengthsDue = false;
+      this.lengthsDueAt = 0;
+      if (this.lengthsFiber) {
+        const active = this.lengthsFiber;
+        this.lengthsFiber = null;
+        this.interrupt(active);
+        this.fibers.delete(active);
+      }
+    }
     const lengths = only === undefined ? this.lengths : new Map(only.flatMap((key) => this.lengths.has(key) ? [[key, this.lengths.get(key)!] as const] : []));
     if (only === undefined) this.lengths = new Map();
     else for (const key of only) this.lengths.delete(key);
@@ -3298,10 +3344,10 @@ export class Hub {
       for (const [key, n] of lengths) this.lengthWritten.set(key, n);
     } catch (error) {
       if (error instanceof MessageWriteBusy) {
-        // Another process holds the SQLite write lock: put back anything not superseded and retry on the next gather
-        // tick instead of stalling the main thread behind SQLite's busy_timeout.
+        // Another process holds the SQLite write lock: put back anything not superseded and retry quickly
+        // instead of stalling the main thread behind SQLite's busy_timeout or waiting a full 30s gather window.
         for (const [key, n] of lengths) if (!this.lengths.has(key)) this.lengths.set(key, n);
-        if (!blocking) this.scheduleLengths();
+        if (!blocking) this.scheduleLengths(LENGTHS_BUSY_RETRY_MS);
         return;
       }
       log.warn("hub", "transcripts' lengths not written", { error: (error as Error).message });
@@ -3313,6 +3359,9 @@ export class Hub {
     for (const fiber of [...this.deadlines.values(), ...this.fibers]) this.interrupt(fiber);
     this.deadlines.clear();
     this.fibers.clear();
+    this.lengthsDue = false;
+    this.lengthsDueAt = 0;
+    this.lengthsFiber = null;
   }
 
   /// Runs `effect` as a fiber of the hub's own, interrupted at shutdown or handover.
