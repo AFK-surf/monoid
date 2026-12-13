@@ -94,7 +94,7 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
       // (the active lane kept across a handover and retries: the ingress waited for, or the dial failed to retry)
       if !alive {
         leaf_trace_stage(trace, "no-ingress")
-        k(effect::Exit::Failed(leaf_error("leaf ingress unavailable")))
+        k(effect::Exit::Failed(leaf_error("leaf ingress unavailable", cause="leaf_no_ingress")))
         return
       }
       let now = self.sh.rt.now()
@@ -102,7 +102,7 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
       if remaining <= 0L {
         mark_unresponsive(slot, now)
         leaf_trace_stage(trace, "handover-timeout")
-        k(effect::Exit::Failed(leaf_error("leaf ingress timed out")))
+        k(effect::Exit::Failed(leaf_error("leaf ingress timed out", cause="leaf_handover_timeout")))
         return
       }
       leaf_trace_stage(trace, "wait-handover")
@@ -131,7 +131,7 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
             effect::Exit::Succeeded(LeafWait::Timeout) => {
               mark_unresponsive(slot, self.sh.rt.now())
               leaf_trace_stage(trace, "handover-timeout")
-              k(effect::Exit::Failed(leaf_error("leaf ingress timed out")))
+              k(effect::Exit::Failed(leaf_error("leaf ingress timed out", cause="leaf_handover_timeout")))
             }
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -204,11 +204,11 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
     // be retried.
     if slot.owner.is_none() && slot.active_links == 0 && slot.removing.is_none() {
       leaf_trace_stage(trace, "no-ingress")
-      k(effect::Exit::Failed(leaf_error("leaf ingress unavailable")))
+      k(effect::Exit::Failed(leaf_error("leaf ingress unavailable", cause="leaf_no_ingress")))
       return
     }
     if deadline - self.sh.rt.now() <= 0L {
-      k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+      k(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_post_timeout")))
       return
     }
     self.prepare_loop(slot, target, deadline, known, k, trace)
@@ -352,7 +352,7 @@ fn LeafLinks::prepare_step(
       // (its time used up queued on the lock before a POST was sent: this dial fails alone, a healthy owner kept)
       if deadline - self.sh.rt.now() <= 0L {
         leaf_trace_stage(trace, "lock-timeout")
-        k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+        k(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_lock_timeout")))
         return
       }
       self.uids += 1
@@ -421,7 +421,7 @@ fn LeafLinks::await_in_flight_k(
   let remaining = deadline - self.sh.rt.now()
   if remaining <= 0L {
     leaf_trace_stage(trace, "post-timeout")
-    k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+    k(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_join_timeout")))
     return
   }
   leaf_race_post(
@@ -442,7 +442,7 @@ fn LeafLinks::await_in_flight_k(
         effect::Exit::Succeeded(LeafPostWait::Ended(done)) => k(done)
         effect::Exit::Succeeded(LeafPostWait::Timeout) => {
           leaf_trace_stage(trace, "post-timeout")
-          k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+          k(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_join_timeout")))
         }
         effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(PostEnd::Retry))
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -523,7 +523,7 @@ fn LeafLinks::post_and_commit_k(
   let remaining = deadline - self.sh.rt.now()
   if remaining <= 0L {
     let _ = job.entry.done.succeed(PostEnd::Retry)
-    finish(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+    finish(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_post_timeout")))
     return
   }
   let started = self.sh.rt.now()
@@ -588,7 +588,7 @@ fn LeafLinks::post_and_commit_k(
             _ => false
           }
           if !ok {
-            finish(effect::Exit::Failed(leaf_error("leaf attachment has another target")))
+            finish(effect::Exit::Failed(leaf_error("leaf attachment has another target", cause="leaf_wrong_target")))
             return
           }
           let att = attachment.unwrap_or(base_codec::json_null())

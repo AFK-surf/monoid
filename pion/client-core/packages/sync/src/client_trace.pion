@@ -330,6 +330,16 @@ fn client_allowed_error_type(code : String) -> Bool {
   }
 }
 
+/// The causes a `mesh.connect` span may say (`stillfail.cause`): a leaf admission's own words alone, never a cause's
+/// free text (`link.pion`'s `connection closed: …`).
+fn client_allowed_mesh_cause(cause : String) -> Bool {
+  match cause {
+    "leaf_no_ingress" | "leaf_handover_timeout" | "leaf_lock_timeout" | "leaf_join_timeout" | "leaf_post_timeout" |
+    "leaf_refused" | "leaf_response_too_large" | "leaf_wrong_target" => true
+    _ => false
+  }
+}
+
 pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
   let reports = self.client_reports
   if !reports.enabled { return mesh::Trace::none() }
@@ -354,6 +364,9 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             }
             "hub_fallback_code" => if value is mesh::SpanValue::Str(code) {
               s.put("stillfail.hub_fallback_code", base_codec::json_str(code))
+            }
+            "cause" => if value is mesh::SpanValue::Str(code) && client_allowed_mesh_cause(code) {
+              s.put("stillfail.cause", base_codec::json_str(code))
             }
             "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
             "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" =>
