@@ -142,6 +142,7 @@ pub fn start_patrol(
   // Each worker owns its callbacks, database connection and reactor. A partial startup
   // cancels the sibling without cancelling the station.
   let token = host_runtime::CancelToken::any(stop, host_runtime::CancelToken::new())
+  let dedicated = DedicatedCacheState::new()
   for disk in [false, true] {
     let ready : Channel[Result[Unit, String]] = Channel::new(1)
     let p = make()
@@ -160,7 +161,7 @@ pub fn start_patrol(
         Err(e) => { db.close(); let _ = ready.send(Err(e)); return }
       }
       let started = (world.mono_now)()
-      let st = PatrolState::new(started, pass)
+      let st = PatrolState::new(started, pass, dedicated=Some(dedicated))
       let mut next = if disk { started + station_ops::DISK_EVERY_MS } else { st.next }
       let _ = ready.send(Ok(()))
       while !host_runtime::cancelled(token) {
@@ -171,7 +172,7 @@ pub fn start_patrol(
           continue
         }
         if disk {
-          let delay = relieve_if_low(w, token, db, data, p, lock, world, clones_active=fn() -> Bool { pass.clones.load() > 0 })
+          let delay = relieve_if_low(w, token, db, data, p, lock, world, clones_active=fn() -> Bool { pass.clones.load() > 0 }, dedicated=Some(dedicated))
           next = (world.mono_now)() + delay
         } else {
           patrol_tick(w, token, db, data, p, lock, st, world)
