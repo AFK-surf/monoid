@@ -229,26 +229,6 @@ pub fn chat_marks(
   let session_of = fn(k : String) -> Result[Option[Map[String, base_codec::Json]], readops_core::ReadError] {
     readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [base_codec::json_str(k)])
   }
-  let sees_pin = fn(raw_key : String, anchor : String) -> Result[Bool, readops_core::ReadError] {
-    let row = match session_of(anchor) {
-      Ok(Some(s)) => Some(s)
-      Ok(None) => {
-        if raw_key != anchor {
-          match session_of(raw_key) {
-            Ok(s2) => s2
-            Err(e) => return Err(e)
-          }
-        } else {
-          None
-        }
-      }
-      Err(e) => return Err(e)
-    }
-    match row {
-      Some(s) => Ok(readops_chats::sees(viewer, readops_core::field(s, "ws")))
-      None => Ok(sees_missing(viewer, anchor))
-    }
-  }
   let found : Array[Map[String, base_codec::Json]] = match scope_opt {
     None => {
       match db.all(readops_core::SHOWN_SESSIONS_SQL, []) {
@@ -257,21 +237,35 @@ pub fn chat_marks(
       }
     }
     Some((sessions, _)) => {
-      let out : Array[Map[String, base_codec::Json]] = []
-      for i in 0..<sessions.length() {
-        let k = sessions[i]
-        match session_of(k) {
-          Ok(Some(x)) => {
-            match readops_core::field(x, "archived_at") {
-              base_codec::Json::Null => out.push(x)
-              _ => ()
-            }
-          }
-          Ok(None) => ()
-          Err(e) => return Err(e)
+      if sessions.length() == 0 {
+        []
+      } else {
+        let s_rows = match db.all(
+          "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",
+          [readops_core::ids_json(str_array_to_json(sessions))],
+        ) {
+          Ok(rs) => rs
+          Err(e) => return Err(readops_core::ReadError::Sql(e))
         }
+        let by_key : Map[String, Map[String, base_codec::Json]] = Map::new()
+        for i in 0..<s_rows.length() {
+          let r = s_rows[i]
+          by_key.set(readops_core::js_text(readops_core::field(r, "key")), r)
+        }
+        let out : Array[Map[String, base_codec::Json]] = []
+        for i in 0..<sessions.length() {
+          match by_key.get(sessions[i]) {
+            Some(x) => {
+              match readops_core::field(x, "archived_at") {
+                base_codec::Json::Null => out.push(x)
+                _ => ()
+              }
+            }
+            None => ()
+          }
+        }
+        out
       }
-      out
     }
   }
   let keys : Array[String] = []
@@ -305,27 +299,64 @@ pub fn chat_marks(
   let ids : Array[base_codec::Json] = []
   let hide_ids : Array[base_codec::Json] = []
   let own : Array[(Map[String, base_codec::Json], Array[Map[String, base_codec::Json]])] = []
-  for i in 0..<thread_ids.length() {
-    let id = thread_ids[i]
-    let t = match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [id]) {
-      Ok(Some(row)) => row
-      Ok(None) => continue
-      Err(e) => return Err(e)
+  if thread_ids.length() > 0 {
+    let t_rows = match db.all(
+      "SELECT * FROM threads WHERE id IN (SELECT value FROM json_each(?1))",
+      [readops_core::ids_json(thread_ids)],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
-    let is_chat = readops_chats::mb_json_eq(readops_core::field(t, "surface"), base_codec::json_str("chat"))
-    let not_hidden = match readops_core::field(t, "hidden_at") {
-      base_codec::Json::Null => true
-      _ => false
+    let threads_by_id : Map[String, Map[String, base_codec::Json]] = Map::new()
+    for i in 0..<t_rows.length() {
+      let r = t_rows[i]
+      threads_by_id.set(readops_core::id_key(readops_core::field(r, "id")), r)
     }
-    if not_hidden {
-      hide_ids.push(readops_core::field(t, "id"))
+    let own_threads : Array[Map[String, base_codec::Json]] = []
+    for i in 0..<thread_ids.length() {
+      let id = thread_ids[i]
+      let t = match threads_by_id.get(readops_core::id_key(id)) {
+        Some(row) => row
+        None => continue
+      }
+      let is_chat = readops_chats::mb_json_eq(readops_core::field(t, "surface"), base_codec::json_str("chat"))
+      let not_hidden = match readops_core::field(t, "hidden_at") {
+        base_codec::Json::Null => true
+        _ => false
+      }
+      if not_hidden {
+        hide_ids.push(readops_core::field(t, "id"))
+      }
+      if is_chat && not_hidden {
+        ids.push(readops_core::field(t, "id"))
+        if !own_only {
+          own_threads.push(t)
+        }
+      }
     }
-    if is_chat && not_hidden {
-      ids.push(readops_core::field(t, "id"))
-      if !own_only {
-        let ts_rows = match db.all("SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [id]) {
-          Ok(rs) => rs
-          Err(e) => return Err(readops_core::ReadError::Sql(e))
+    if !own_only && ids.length() > 0 {
+      let ts_all = match db.all(
+        "SELECT * FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1)) ORDER BY thread, joined_at, rowid",
+        [readops_core::ids_json(ids)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      let ts_by_thread : Map[String, Array[Map[String, base_codec::Json]]] = Map::new()
+      for i in 0..<ts_all.length() {
+        let r = ts_all[i]
+        let tk = readops_core::id_key(readops_core::field(r, "thread"))
+        match ts_by_thread.get(tk) {
+          Some(arr) => arr.push(r)
+          None => ts_by_thread.set(tk, [r])
+        }
+      }
+      for i in 0..<own_threads.length() {
+        let t = own_threads[i]
+        let tk = readops_core::id_key(readops_core::field(t, "id"))
+        let ts_rows = match ts_by_thread.get(tk) {
+          Some(arr) => arr
+          None => []
         }
         own.push((t, ts_rows))
       }
@@ -334,29 +365,52 @@ pub fn chat_marks(
   // store.ts `dismissed` of these chats: the viewer's, "thread:n".
   let dismissed : Map[String, Bool] = Map::new()
   let dismissed_list : Array[base_codec::Json] = []
-  let seen_ids : Map[String, Bool] = Map::new()
-  for i in 0..<ids.length() {
-    let id = ids[i]
-    let id_k = readops_core::js_text(id)
-    if seen_ids.contains(id_k) {
-      continue
-    }
-    seen_ids.set(id_k, true)
-    let d_rows = match db.all(
-      "SELECT thread, n FROM dismissed WHERE viewer = ? AND thread = ?",
-      [base_codec::json_str(email), id],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(readops_core::ReadError::Sql(e))
-    }
-    for j in 0..<d_rows.length() {
-      let r = d_rows[j]
-      let k = readops_core::js_text(readops_core::field(r, "thread")) + ":" + readops_core::js_text(readops_core::field(r, "n"))
-      if !dismissed.contains(k) {
-        dismissed.set(k, true)
-        dismissed_list.push(base_codec::json_str(k))
+  let ids_j_opt : Option[base_codec::Json] = if ids.length() > 0 {
+    Some(readops_core::ids_json(ids))
+  } else {
+    None
+  }
+  match ids_j_opt {
+    Some(ids_j) => {
+      let d_rows = match db.all(
+        "SELECT thread, n FROM dismissed WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))",
+        [base_codec::json_str(email), ids_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      let dismissed_by_thread : Map[String, Array[Map[String, base_codec::Json]]] = Map::new()
+      for i in 0..<d_rows.length() {
+        let r = d_rows[i]
+        let tk = readops_core::js_text(readops_core::field(r, "thread"))
+        match dismissed_by_thread.get(tk) {
+          Some(arr) => arr.push(r)
+          None => dismissed_by_thread.set(tk, [r])
+        }
+      }
+      let seen_ids : Map[String, Bool] = Map::new()
+      for i in 0..<ids.length() {
+        let id_k = readops_core::js_text(ids[i])
+        if seen_ids.contains(id_k) {
+          continue
+        }
+        seen_ids.set(id_k, true)
+        match dismissed_by_thread.get(id_k) {
+          Some(rows) => {
+            for j in 0..<rows.length() {
+              let r = rows[j]
+              let k = readops_core::js_text(readops_core::field(r, "thread")) + ":" + readops_core::js_text(readops_core::field(r, "n"))
+              if !dismissed.contains(k) {
+                dismissed.set(k, true)
+                dismissed_list.push(base_codec::json_str(k))
+              }
+            }
+          }
+          None => ()
+        }
       }
     }
+    None => ()
   }
   let selves_rows = match db.all("SELECT slack_user FROM identities WHERE viewer = ? ORDER BY at", [base_codec::json_str(email)]) {
     Ok(rs) => rs
@@ -372,23 +426,37 @@ pub fn chat_marks(
   // store.ts `keptChats` of these chats, the viewer's.
   let kept_list : Array[base_codec::Json] = []
   let kept_seen : Map[String, Bool] = Map::new()
-  for i in 0..<ids.length() {
-    let id = ids[i]
-    let k_rows = match db.all(
-      "SELECT thread FROM kept_chats WHERE viewer = ? AND thread = ?",
-      [base_codec::json_str(email), id],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(readops_core::ReadError::Sql(e))
-    }
-    for j in 0..<k_rows.length() {
-      let r = k_rows[j]
-      let k = readops_core::js_text(readops_core::field(r, "thread"))
-      if !kept_seen.contains(k) {
-        kept_seen.set(k, true)
-        kept_list.push(readops_core::field(r, "thread"))
+  match ids_j_opt {
+    Some(ids_j) => {
+      let k_rows = match db.all(
+        "SELECT thread FROM kept_chats WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))",
+        [base_codec::json_str(email), ids_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      let kept_by_thread : Map[String, base_codec::Json] = Map::new()
+      for i in 0..<k_rows.length() {
+        let tval = readops_core::field(k_rows[i], "thread")
+        let tk = readops_core::js_text(tval)
+        if !kept_by_thread.contains(tk) {
+          kept_by_thread.set(tk, tval)
+        }
+      }
+      for i in 0..<ids.length() {
+        let id_k = readops_core::js_text(ids[i])
+        if !kept_seen.contains(id_k) {
+          match kept_by_thread.get(id_k) {
+            Some(tval) => {
+              kept_seen.set(id_k, true)
+              kept_list.push(tval)
+            }
+            None => ()
+          }
+        }
       }
     }
+    None => ()
   }
   let pins : Array[(String, base_codec::Json)] = []
   let pin_rows = match scope_opt {
@@ -427,26 +495,86 @@ pub fn chat_marks(
       }
     }
   }
-  for i in 0..<pin_rows.length() {
-    let r = pin_rows[i]
-    let raw_key = readops_core::js_text(readops_core::field(r, "session"))
-    let anchor = match sql_db::conversation_of(db, raw_key) {
-      Ok(a) => a
+  if pin_rows.length() > 0 {
+    let raw_keys : Array[String] = []
+    let raw_seen : Map[String, Bool] = Map::new()
+    for i in 0..<pin_rows.length() {
+      readops_chats::push_new(raw_keys, raw_seen, readops_core::js_text(readops_core::field(pin_rows[i], "session")))
+    }
+    let pin_ws : Map[String, base_codec::Json] = Map::new()
+    let pin_conv : Map[String, String] = Map::new()
+    let ps_rows = match db.all(
+      "SELECT key, conv, ws FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",
+      [readops_core::ids_json(str_array_to_json(raw_keys))],
+    ) {
+      Ok(rs) => rs
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
-    let can_see = match sees_pin(raw_key, anchor) {
-      Ok(b) => b
-      Err(e) => return Err(e)
+    for i in 0..<ps_rows.length() {
+      let r = ps_rows[i]
+      let k = readops_core::js_text(readops_core::field(r, "key"))
+      pin_ws.set(k, readops_core::field(r, "ws"))
+      let a = match readops_core::field(r, "conv") {
+        base_codec::Json::Str(c) => if c != "" { c } else { k }
+        _ => k
+      }
+      pin_conv.set(k, a)
     }
-    if !can_see {
-      continue
+    let missing_anchors : Array[String] = []
+    let missing_seen : Map[String, Bool] = Map::new()
+    for i in 0..<raw_keys.length() {
+      let rk = raw_keys[i]
+      let anchor = match pin_conv.get(rk) {
+        Some(a) => a
+        None => rk
+      }
+      if !pin_ws.contains(anchor) {
+        readops_chats::push_new(missing_anchors, missing_seen, anchor)
+      }
     }
-    let at = readops_core::field(r, "at")
-    match readops_chats::obj_get(pins, anchor) {
-      None => readops_chats::obj_set(pins, anchor, at)
-      Some(prev) => {
-        if readops_core::num(at) < readops_core::num(prev) {
-          readops_chats::obj_set(pins, anchor, at)
+    if missing_anchors.length() > 0 {
+      let anchor_rows = match db.all(
+        "SELECT key, ws FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",
+        [readops_core::ids_json(str_array_to_json(missing_anchors))],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      for i in 0..<anchor_rows.length() {
+        let r = anchor_rows[i]
+        pin_ws.set(readops_core::js_text(readops_core::field(r, "key")), readops_core::field(r, "ws"))
+      }
+    }
+    for i in 0..<pin_rows.length() {
+      let r = pin_rows[i]
+      let raw_key = readops_core::js_text(readops_core::field(r, "session"))
+      let anchor = match pin_conv.get(raw_key) {
+        Some(a) => a
+        None => raw_key
+      }
+      let can_see = match pin_ws.get(anchor) {
+        Some(ws) => readops_chats::sees(viewer, ws)
+        None => {
+          if raw_key != anchor {
+            match pin_ws.get(raw_key) {
+              Some(ws) => readops_chats::sees(viewer, ws)
+              None => sees_missing(viewer, anchor)
+            }
+          } else {
+            sees_missing(viewer, anchor)
+          }
+        }
+      }
+      if !can_see {
+        continue
+      }
+      let at = readops_core::field(r, "at")
+      match readops_chats::obj_get(pins, anchor) {
+        None => readops_chats::obj_set(pins, anchor, at)
+        Some(prev) => {
+          if readops_core::num(at) < readops_core::num(prev) {
+            readops_chats::obj_set(pins, anchor, at)
+          }
         }
       }
     }
