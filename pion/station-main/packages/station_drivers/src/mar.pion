@@ -21,7 +21,7 @@ pub fn mar_programs(env : Array[(String, String)], assets : String, sep : String
 pub fn mar_version(output : String) -> Option[String] {
   let parts = output.trim().split(" ")
   if parts.length() != 3 || (parts[0] != "agent-runtime" && parts[0] != "mar") ||
-    parts[2] != "(protocol=monoid-rpc/1)" { return None }
+  parts[2] != "(protocol=monoid-rpc/1)" { return None }
   let v = parts[1]
   let mut end = v.length()
   for i in 0..<v.length() {
