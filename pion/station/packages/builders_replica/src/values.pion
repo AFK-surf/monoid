@@ -1482,6 +1482,28 @@ pub fn Files::lstat(self : Files, p : String) -> Option[(String, Double, Int, Do
   }
 }
 
+/// `Files::lstat` telling nothing there (`Ok(None)`: no such name, or a parent that is not a directory) from a look that
+/// failed (`Err`), in the one lstat where this process looks itself; elsewhere the look is asked again to tell them.
+pub fn Files::lstat_result(self : Files, p : String) -> Result[Option[(String, Double, Int, Double)], Unit] {
+  if self.looked.is_none() && self.client.is_local() {
+    let out = Bytes::new(24)
+    let kind = sfc_lstat(p.as_cstr(), bytes_data_ptr(out))
+    let _ = p.length()
+    if kind == 0 {
+      return Ok(None)
+    } else if kind == -1 {
+      return Err(())
+    } else if kind > 0 {
+      let name = if kind == 1 { "file" } else if kind == 2 { "dir" } else if kind == 3 { "link" } else { "other" }
+      return Ok(Some((name, f64_at(out, 0), f64_at(out, 8).to_int(), f64_at(out, 16))))
+    }
+  }
+  match self.lstat(p) {
+    Some(st) => Ok(Some(st))
+    None => if c_missing(p, false) { Ok(None) } else { Err(()) }
+  }
+}
+
 /// Whether something is at `p` (not followed): `Some(true)` there, `Some(false)` surely not (nothing at that name, or a
 /// parent that is not a directory), `None` when that cannot be told (a directory above refuses the look, an I/O error).
 pub fn Files::there(self : Files, p : String) -> Option[Bool] {

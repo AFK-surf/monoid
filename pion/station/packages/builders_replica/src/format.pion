@@ -366,6 +366,12 @@ let FOLD_SCHEMA : String = "CREATE TABLE IF NOT EXISTS rows (tbl INTEGER NOT NUL
 pub struct Folded {
   db : sql_db::Db
   mut seq : Int64
+  // Whether `attached`, `dels`, `tr_dels` and `evicted_threads` may hold a row: the fold starts on empty tables and only
+  // `Folded::apply` writes them, so a delete from one never written is skipped.
+  mut has_attached : Bool
+  mut has_dels : Bool
+  mut has_tr_dels : Bool
+  mut has_evicted : Bool
 }
 
 /// Scoped temporary folder DB (`Folded::with_open`), strictly enforcing Windows-safe order:
@@ -405,7 +411,14 @@ pub fn Folded::with_open[T](
       return Err(e.message)
     }
   }
-  let folded = Folded::{ db: db, seq: 0.to_int64() }
+  let folded = Folded::{
+    db: db,
+    seq: 0.to_int64(),
+    has_attached: false,
+    has_dels: false,
+    has_tr_dels: false,
+    has_evicted: false,
+  }
   let res = db.with_temp_write_tx(
     fn(e : sql_db::SqlError) -> String { e.message },
     fn() -> Result[T, String] { f(folded) },
@@ -428,7 +441,7 @@ pub fn Folded::with_open[T](
 }
 
 pub fn Folded::apply(self : Folded, line : String) -> Result[Unit, String] {
-  match folded_apply_fast(self.db, self.seq + 1.to_int64(), line) {
+  match folded_apply_fast(self, self.seq + 1.to_int64(), line) {
     Ok(true) => {
       self.seq = self.seq + 1.to_int64()
       return Ok(())
@@ -488,23 +501,30 @@ pub fn Folded::apply(self : Folded, line : String) -> Result[Unit, String] {
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
-      match db.run("DELETE FROM attached WHERE tbl = ? AND k = ?", [base_codec::json_int(tbl), base_codec::json_str(key)]) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
+      // Only `entries` and `letters` rows name attachments.
+      if self.has_attached && (table == "entries" || table == "letters") {
+        match db.run("DELETE FROM attached WHERE tbl = ? AND k = ?", [base_codec::json_int(tbl), base_codec::json_str(key)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
       }
       if table == "threads" {
         match jval_get(row, "cloud_evicted_at") {
           Some(js_json::JValue::Num(_)) => {
+            self.has_evicted = true
             let _ = db.run("INSERT OR IGNORE INTO evicted_threads (thread) VALUES (?)", [thread])
           }
           _ => {
-            let _ = db.run("DELETE FROM evicted_threads WHERE thread = ?", [thread])
+            if self.has_evicted {
+              let _ = db.run("DELETE FROM evicted_threads WHERE thread = ?", [thread])
+            }
           }
         }
       }
       if table == "entries" || table == "letters" {
         let paths = attached_paths(row)
         for i in 0..<paths.length() {
+          self.has_attached = true
           match db.run(
             "INSERT OR IGNORE INTO attached (tbl, k, path) VALUES (?, ?, ?)",
             [base_codec::json_int(tbl), base_codec::json_str(key), base_codec::json_str(paths[i])],
@@ -514,9 +534,11 @@ pub fn Folded::apply(self : Folded, line : String) -> Result[Unit, String] {
           }
         }
       }
-      match db.run("DELETE FROM dels WHERE tk = ?", [base_codec::json_str(table + "|" + key)]) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
+      if self.has_dels {
+        match db.run("DELETE FROM dels WHERE tk = ?", [base_codec::json_str(table + "|" + key)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
       }
       return Ok(())
     }
@@ -541,10 +563,13 @@ pub fn Folded::apply(self : Folded, line : String) -> Result[Unit, String] {
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
-      match db.run("DELETE FROM attached WHERE tbl = ? AND k = ?", [base_codec::json_int(tbl), base_codec::json_str(key)]) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
+      if self.has_attached {
+        match db.run("DELETE FROM attached WHERE tbl = ? AND k = ?", [base_codec::json_int(tbl), base_codec::json_str(key)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
       }
+      self.has_dels = true
       match db.run(
         "INSERT INTO dels (tk, seq, line) VALUES (?, ?, ?) ON CONFLICT (tk) DO UPDATE SET seq = excluded.seq, line = excluded.line",
         [base_codec::json_str(table + "|" + key), base_codec::json_int64(seq), base_codec::json_str(line)],
@@ -583,9 +608,11 @@ pub fn Folded::apply(self : Folded, line : String) -> Result[Unit, String] {
           Ok(_) => ()
           Err(e) => return Err(e.message)
         }
-        match db.run("DELETE FROM attached WHERE tbl = ? AND k = ?", [base_codec::json_int(tbl), k]) {
-          Ok(_) => ()
-          Err(e) => return Err(e.message)
+        if self.has_attached {
+          match db.run("DELETE FROM attached WHERE tbl = ? AND k = ?", [base_codec::json_int(tbl), k]) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
         }
       }
       match db.run(
@@ -622,9 +649,11 @@ pub fn Folded::apply(self : Folded, line : String) -> Result[Unit, String] {
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
-      match db.run("DELETE FROM tr_dels WHERE path = ?", [p]) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
+      if self.has_tr_dels {
+        match db.run("DELETE FROM tr_dels WHERE path = ?", [p]) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
       }
       return Ok(())
     }
@@ -637,6 +666,7 @@ pub fn Folded::apply(self : Folded, line : String) -> Result[Unit, String] {
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
+      self.has_tr_dels = true
       match db.run(
         "INSERT INTO tr_dels (path, seq, line) VALUES (?, ?, ?) ON CONFLICT (path) DO UPDATE SET seq = excluded.seq, line = excluded.line",
         [p, base_codec::json_int64(seq), base_codec::json_str(line)],
