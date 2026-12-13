@@ -19,6 +19,43 @@ fn ClientCore::chat_page_gapped(self : ClientCore, st : String, th : Int) -> Boo
   }
 }
 
+/// After a non-jump open range `[from..to]` writes entries to SQLite, widen an already-open
+/// page's `first` backward across any newly contiguous held prefix `[new_first..cur_first]`
+/// (for example an unread jump that opened on `[n]` while `[from..n-1]` was still in flight);
+/// otherwise keep the incremental tail-only refresh.
+fn ClientCore::chat_page_range_applied(self : ClientCore, st : String, th : Int, from : Int, to : Int) -> Unit {
+  match self.chat_pages.get(chat_page_key(st, th)) {
+    Some(p) => {
+      let mut widened = false
+      match p.first {
+        Some(cur_first) if cur_first > from && cur_first <= to => {
+          let held = self.entry_window_numbers(st, th, from, cur_first, false)
+          if held.length() > 0 && held[held.length() - 1] == cur_first {
+            let mut idx = held.length() - 1
+            while idx > 0 && held[idx - 1] == held[idx] - 1 {
+              idx -= 1
+            }
+            if held[idx] < cur_first {
+              p.first = Some(held[idx])
+              p.entries = None
+              p.tail_changed = false
+              widened = true
+            }
+          }
+        }
+        _ => ()
+      }
+      if !widened {
+        match p.entries {
+          Some(raw) if raw.length() > 0 => p.tail_changed = true
+          _ => p.entries = None
+        }
+      }
+    }
+    None => ()
+  }
+}
+
 /// After the `chat` topic read `page` (its `has_gap` as it now is): its gap asked for where the chat is open, its
 /// station up and nothing for it already on its way or waiting out a backoff.
 fn ClientCore::chat_gap_mend(self : ClientCore, st : String, th : Int, page : ChatPage, online : Bool) -> Unit {

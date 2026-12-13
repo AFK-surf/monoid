@@ -1419,16 +1419,9 @@ fn ClientCore::schedule_chat_open_range(
             self.refresh_open_chat_subs(st, th)
             self.start_silent_older_backfill(st, th)
           } else {
-            // Unread jump (`at` is `Some(n)`): let `prepare_chat_open_sync` compute exact unbroken `[first..last]`;
-            // a window already open (its gap mended) reads on from what it shows, not again from its first.
-            match self.chat_pages.get(chat_page_key(st, th)) {
-              Some(p) =>
-              match p.entries {
-                Some(raw) if raw.length() > 0 => p.tail_changed = true
-                _ => p.entries = None
-              }
-              None => ()
-            }
+            // Unread jump (`at` is `Some(n)`): widen `p.first` backward when `[from..cur_first]` becomes contiguous;
+            // a window already open whose gap was mended reads on from what it shows.
+            self.chat_page_range_applied(st, th, from, to)
             self.refresh_open_chat_subs(st, th)
           }
         } else if !self.station_down(st) {
