@@ -931,13 +931,14 @@ while True:
 
     // 1c. P1-4: Short-TTL fixed grant opens cleanly, then is AUTOMATICALLY cut on expiry while `devStream` (long grant) stays alive!
     // Issue via atomic grants.json hot-reload right before opening so process startup and prior checks cannot consume its 3s TTL.
-    const shortNow = Math.floor(Date.now() / 1000);
+    const shortNowMs = Date.now();
+    const shortNow = Math.ceil(shortNowMs / 1000);
     const gShort = owner.signRig("grant", {
       v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short", chat: "CHAT/s-short",
       request: "req-short-1", title: "Short TTL Chat", by: "lin@example.com",
       timeout: { kind: "fixed", seconds: 60 }, at: shortNow - 57, exp: shortNow + 3, device: devId,
     });
-    await writeRigGrants({ "req-short-1": { signed: gShort, usedAt: shortNow * 1000 } });
+    await writeRigGrants({ "req-short-1": { signed: gShort, usedAt: shortNowMs } });
     await until(async () => {
       const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`)).json();
       assert.ok(doc.rigs[0]?.grants?.some((g) => g.session === "s-short"), "short-TTL grant hot-reloaded");
@@ -1083,13 +1084,14 @@ while True:
 
       // R8: Grant expiry stops in-flight task WITHOUT deleting work dir (UNGATED file.get still reads output).
       // Issue via atomic grants.json hot-reload right before task.prepare so prior RPCs cannot consume its TTL.
-      const taskNow = Math.floor(Date.now() / 1000);
+      const taskNowMs = Date.now();
+      const taskNow = Math.ceil(taskNowMs / 1000);
       const gShortTask = owner.signRig("grant", {
         v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short-task", chat: "CHAT/s-short-task",
         request: "req-short-task-1", title: "Short Task Chat", by: "lin@example.com",
         timeout: { kind: "fixed", seconds: 60 }, at: taskNow - 57, exp: taskNow + 3,
       });
-      await writeRigGrants({ "req-short-task-1": { signed: gShortTask, usedAt: taskNow * 1000 } });
+      await writeRigGrants({ "req-short-task-1": { signed: gShortTask, usedAt: taskNowMs } });
       await until(async () => {
         const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`)).json();
         assert.ok(doc.rigs[0]?.grants?.some((g) => g.session === "s-short-task"), "short-TTL task grant hot-reloaded");
@@ -1735,7 +1737,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
       // Reload the grant on the live rig so startup and reconnect cannot use up those 4s.
       await mkdir(join(rigDir, "rig"), { recursive: true });
       const grantsTmp = join(rigDir, "rig/grants.json.tmp");
-      const now2 = Math.floor(Date.now() / 1000);
+      const now2 = Math.ceil(Date.now() / 1000);
       const gIdleBusy = owner.signRig("grant", {
         v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, station: peerId, session: "s-idle-busy", chat: "CHAT/s-idle-busy",
         request: "req-r9-idle-busy", title: "Idle Busy", by: "lin@example.com",
