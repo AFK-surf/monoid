@@ -47,18 +47,24 @@ export const ROSTER_GRACE_MS = 60_000;
 /// Whether the station is online at still.fail cloud, and since when or why not: <data>/run/presence.json, for
 /// `stillfail status`.
 /// Each write after the one before (in the order said), whole: to a file of this process's beside it, renamed into place.
-function presenceWriter(data: string): (online: boolean, error: string | null, conflict?: boolean) => void {
+/// Once `handedOver` says so, nothing more: the file is the next process's then, a write said earlier and still
+/// queued too (looked at as it begins and again before it renames into place).
+export function presenceWriter(data: string, handedOver: () => boolean = () => false): (online: boolean, error: string | null, conflict?: boolean) => Promise<void> {
   const path = join(data, "run", "presence.json");
   let written: Promise<void> = Promise.resolve();
   return (online, error, conflict = false) => {
     const text = JSON.stringify({ online, at: nowSecs(), error, ...(conflict ? { conflict } : {}) }) + "\n";
+    const own = `${path}.${process.pid}`;
     written = written
       .then(async () => {
+        if (handedOver()) return;
         await mkdir(join(data, "run"), { recursive: true });
-        await writeFile(`${path}.${process.pid}`, text);
-        await rename(`${path}.${process.pid}`, path);
+        await writeFile(own, text);
+        if (handedOver()) return void (await rm(own, { force: true }));
+        await rename(own, path);
       })
       .catch((e: Error) => log.warn("presence", "presence.json not written", { error: e.message }));
+    return written;
   };
 }
 
@@ -68,6 +74,9 @@ export type PresenceParts = {
   cloud: { state: CloudState; changes: Stream.Stream<void> };
   key: StationKey;
   up: SubscriptionRef.SubscriptionRef<boolean>;
+  /// Per-presence retirement signal (plane.ts `retirePresence`): once true, closes the socket at once and never
+  /// reconnects, without changing the station's global `up` state.
+  retired?: SubscriptionRef.SubscriptionRef<boolean>;
   spec: () => ProviderSpec;
   /// What the cloud tells the station of besides its state (plane.ts `told`).
   said?: (event: CloudSaid) => void;
@@ -75,6 +84,8 @@ export type PresenceParts = {
   every?: (ms: number, f: () => void) => () => void;
   /// One-shot timer for bounded failure retries (tests: theirs).
   after?: (ms: number, f: () => void) => () => void;
+  /// Whether this process handed the station over (plane.ts `retirePresence`): presence.json is the next one's then.
+  handedOver?: () => boolean;
   /// What ends the process on a lock handover failed half way (`HandoverFailed`): thrown on a tick of its own, where
   /// nothing catches it (tests: theirs).
   fatal?: (error: Error) => void;
@@ -117,15 +128,20 @@ export class Replaced {
   }
 }
 
-/// Keeps the socket for good (until interrupted): open while the station is up.
-export const presence = ({ cloud, key, up, spec, said, every = wall.every, after = wall.after, fatal = endProcess }: PresenceParts) => Effect.gen(function* () {
+/// Keeps the socket for good (until interrupted): open while the station is up and presence has not been retired.
+export const presence = ({ cloud, key, up, retired, spec, said, every = wall.every, after = wall.after, fatal = endProcess, handedOver }: PresenceParts) => Effect.gen(function* () {
+  const isRetired = () => (retired ? SubscriptionRef.get(retired) : Effect.succeed(false));
   const until = (wanted: boolean) => SubscriptionRef.changes(up).pipe(Stream.filter((now) => now === wanted), Stream.runHead);
+  const untilRetired = () => (retired ? SubscriptionRef.changes(retired).pipe(Stream.filter((now) => now), Stream.runHead) : Effect.never);
+  const untilDown = () => (retired ? Effect.raceFirst(until(false), untilRetired()) : until(false));
   let backoff = 1000;
-  const writePresence = presenceWriter(cloud.state.data);
+  const writePresence = presenceWriter(cloud.state.data, handedOver);
   const replaced = new Replaced((conflict) => writePresence(!conflict, conflict ? CONFLICT_ERROR : null, conflict));
   for (;;) {
+    if (yield* isRetired()) return yield* Effect.never;
     if (!(yield* SubscriptionRef.get(up))) {
       yield* until(true);
+      if (yield* isRetired()) return yield* Effect.never;
       backoff = 1000;
     }
     const s = cloud.state;
@@ -141,9 +157,9 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every, after
     const started = yield* Clock.currentTimeMillis;
     const attemptOrigin = s.state?.origin;
     const plane = spec();
-    // The socket, until it ends or the station stops answering (then it is closed: offline at the cloud).
+    // The socket, until it ends or the station stops answering / presence is retired (then it is closed: offline at the cloud).
     const notAnswering = { why: `station not answering; went offline at ${plane.name}`, code: null, held: false, reconnectNow: false };
-    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence, fatal), Effect.as(until(false), notAnswering)));
+    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence, fatal), Effect.as(untilDown(), notAnswering)));
     lapse(s);
     if (ended._tag === "Success") replaced.ended(ended.success.code, ended.success.held);
     const why = ended._tag === "Success" ? ended.success.why : failureText(ended.failure);
@@ -156,6 +172,7 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every, after
         continue;
       }
     } else log.warn("presence", `no presence socket to ${plane.name}`, { error: why });
+    if (yield* isRetired()) return yield* Effect.never;
     // A socket that held a while starts over quickly; failing again and again backs off to a minute; another station
     // on this key waits the minute at once.
     if ((yield* Clock.currentTimeMillis) - started > 60_000) backoff = 1000;
@@ -175,8 +192,9 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every, after
     });
     const waited = yield* Effect.raceFirst(
       Effect.as(Effect.sleep(backoff), "slept" as const), // timer: a retry after a failure, with a backoff
-      Effect.as(originChanged, "origin" as const),
+      Effect.raceFirst(Effect.as(originChanged, "origin" as const), Effect.as(untilRetired(), "retired" as const)),
     );
+    if (waited === "retired") return yield* Effect.never;
     if (waited === "origin") {
       backoff = 1000;
       continue;
