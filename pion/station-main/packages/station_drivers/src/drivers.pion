@@ -57,24 +57,6 @@ pub let NO_LOCAL_TOOLS_ALLOWED : Array[String] = ["mcp__stillfail__chat_post", "
 
 pub let NO_LOCAL_TOOLS_REFUSAL : String = "external plugin chats require a runtime that runs without local shell or file tools (claude)"
 
-fn encode_uri_component(s : String) -> String {
-  let bytes = s.to_bytes()
-  let hex = "0123456789ABCDEF".to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<bytes.length() {
-    let b = bytes[i].to_int() & 0xFF
-    let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
-    if unreserved {
-      sb.write_byte(bytes[i])
-    } else {
-      sb.write_byte(37 as Byte)
-      sb.write_byte(hex[(b >> 4) & 0x0F])
-      sb.write_byte(hex[b & 0x0F])
-    }
-  }
-  sb.to_string()
-}
-
 // The agents' door an MCP address is on (`/mcp/core` -> `/mcp`; claude.ts `normalizeMcpUrl`).
 fn mcp_base_url(url : String) -> String {
   if station_common::str_has_suffix(url, "/mcp/core") {
@@ -90,13 +72,21 @@ fn mcp_base_url(url : String) -> String {
 // `sf-<display>`, Pi `station_tools::pi_mount_name`. None for a process with no local tools.
 fn mcp_mounts(opts : OpenOptions, base_url : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
+  for m in mcp_mount_servers(opts) { out.push((m.0, base_url + "/x/" + m.1)) }
+  out
+}
+
+// `mcp_mounts`' servers as `(display, encoded server)`: what `/mcp/x/` and `X-Stillfail-Mcp-Scope`'s `x:` take
+// (ECMA `encodeURIComponent`, as claude.ts and acp.ts encode it).
+fn mcp_mount_servers(opts : OpenOptions) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
   if opts.no_local_tools { return out }
   let seen : Array[String] = []
   for srv in opts.mcp_servers {
     let display = srv.split("@")[0].split("=")[0]
     if display == "" || display == "stillfail" || seen.contains(display) { continue }
     seen.push(display)
-    out.push((display, base_url + "/x/" + encode_uri_component(srv)))
+    out.push((display, station_common::encode_uri_component(srv)))
   }
   out
 }
@@ -1026,7 +1016,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     env: env,
     cwd: opts.cwd,
     bridge_script: bridge_script,
-    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(mcp_url_for_acp, opts.mcp_token) }),
+    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_split_mcp_servers_json(opts, mcp_url_for_acp) }),
     settings_json: None,
     setup_json: None,
     patch_yaml: None,
@@ -1487,6 +1477,57 @@ pub fn acp_rpc_frame(id : String, method : String, params : base_codec::Json) ->
       ("params", params),
     ]),
   )
+}
+
+/// The header naming which of the station's MCP scopes a request on `/mcp` asks for (acp.ts `MCP_SCOPE_HEADER`).
+pub let MCP_SCOPE_HEADER : String = "X-Stillfail-Mcp-Scope"
+
+/// The station's tools as ACP gives them apart, as Claude Code mounts them (acp.ts `splitMcpServers`): `stillfail` its
+/// own (`/mcp/core`), each third-party server `sf-<display>` (`/mcp/x/<server>`) and the workspace's plugins
+/// `sf_plugins` (`/mcp/plugins`), so no one budget pushes a server's tools behind `station_tool`. Over `unix://`
+/// (Antigravity behind its proxy, which always `POST /mcp`) each keeps the socket's URL and names its scope in
+/// `MCP_SCOPE_HEADER`.
+pub fn acp_split_mcp_servers_json(opts : OpenOptions, url : String) -> String {
+  let unix = url.starts_with("unix://")
+  let base = if unix { url } else { mcp_base_url(url) }
+  let auth = base_codec::json_obj([("name", base_codec::json_str("Authorization")), ("value", base_codec::json_str("Bearer " + opts.mcp_token))])
+  let mount = fn(name : String, path : String, asked : String) -> base_codec::Json {
+    let headers : Array[base_codec::Json] = [auth]
+    if unix {
+      headers.push(base_codec::json_obj([("name", base_codec::json_str(MCP_SCOPE_HEADER)), ("value", base_codec::json_str(asked))]))
+    }
+    base_codec::json_obj([
+      ("type", base_codec::json_str("http")),
+      ("name", base_codec::json_str(name)),
+      ("url", base_codec::json_str(if unix { url } else { base + path })),
+      ("headers", base_codec::json_arr(headers)),
+    ])
+  }
+  let out : Array[base_codec::Json] = [mount("stillfail", "/core", "core")]
+  for m in mcp_mount_servers(opts) { out.push(mount("sf-" + m.0, "/x/" + m.1, "x:" + m.1)) }
+  match plugins_mount(opts, base) {
+    Some(p) => out.push(mount(p.0, "/plugins", "plugins"))
+    None => ()
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+/// Whether every server of an ACP `mcpServers` list is reached over `unix://`: a proxied Antigravity process never
+/// falls back to HTTP for any of its mounts.
+pub fn acp_mcp_all_unix(json : String) -> Bool {
+  match base_codec::json_parse(json) {
+    Ok(base_codec::Json::Arr(xs)) => {
+      if xs.length() == 0 { return false }
+      for x in xs {
+        match base_codec::json_get(x, "url") {
+          Some(base_codec::Json::Str(u)) if u.starts_with("unix://") => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
 }
 
 pub fn acp_mcp_servers_json(url : String, token : String) -> String {

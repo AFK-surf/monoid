@@ -791,7 +791,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 95, "all 95 notes 121..215 present")
+  expect(notes.length() == 96, "all 96 notes 121..216 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -815,7 +815,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[92].0 == 213 && station_common::str_contains(notes[92].1, "Monoid Agent Runtime"), "note 213 present")
   expect(notes[93].0 == 214 && station_common::str_contains(notes[93].1, "In Pi sessions") && station_common::str_contains(notes[93].1, "tool_search"), "note 214 present")
   expect(notes[94].0 == 215 && station_common::str_contains(notes[94].1, "via=\"telegram\""), "note 215 present")
-  expect(latest_told(true) == 215, "latest_told(true) == 215")
+  expect(notes[95].0 == 216 && station_common::str_contains(notes[95].1, "Antigravity CLI (agy)") && station_common::str_contains(notes[95].1, "sf_plugins"), "note 216 present")
+  expect(latest_told(true) == 216, "latest_told(true) == 216")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -3387,8 +3388,8 @@ test "instructions: session_instructions injects extra_instructions for CMFT Rou
 
 test "isolated_session_instructions matches the Node station byte for byte" {
   // (the same literals as `station/test/cmft-host-isolation.test.ts`)
-  expect(isolated_session_instructions("/ws/1", "/repos", "gt1", "linux") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: gt1. OS: linux.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "named station")
-  expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "unnamed station")
+  expect(isolated_session_instructions("/ws/1", "/repos", "gt1", "linux") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: gt1. OS: linux.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: call station_tool with no name to list those it reaches, then call one through it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "named station")
+  expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: call station_tool with no name to list those it reaches, then call one through it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "unnamed station")
 }
 
 test "claude profile claude_artifacts: false disables Artifacts in settings and env for -p and TUI, leaving terminal sessions untouched" {
@@ -3719,4 +3720,43 @@ test "a Codex subscription's speed changed alone changes the tier its turns ask,
   let key = make_profile("p-cx-key", Some(RuntimeKind::Codex), "/homes/cxk", true, false, None, AccessKind::Env, "", None, None, [], None)
   let keyed = match build_codex_launch(OpenOptions::{ ..test_opts("chat:t-key", key, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), speed: Some("fast") }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(keyed.codex_turn_tier is None, "a key's turn asks none")
+}
+
+test "agy mounts stillfail and each third-party server apart, by path over HTTP and by X-Stillfail-Mcp-Scope over unix://" {
+  let p_sub = Profile::{
+    ..Profile::default("agy-split", Some(RuntimeKind::Agy), "/home/agy"),
+    access_kind: AccessKind::Subscription,
+  }
+  let base = OpenOptions::{
+    ..test_opts("chat:agy-split", p_sub, "/ws/agy", "http://127.0.0.1:9000/mcp", "tok-1"),
+    data_dir: "/var/stillfail",
+    mcp_servers: ["cft=cft", "github", "a b=open loop@st1", "cft=other"],
+    plugin_tools: true,
+  }
+  let direct = match build_agy_launch(base) { Ok(s) => s; Err(e) => panic(e) }
+  let auth = "{\"name\":\"Authorization\",\"value\":\"Bearer tok-1\"}"
+  let want_http = "[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"http://127.0.0.1:9000/mcp/core\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf-cft\",\"url\":\"http://127.0.0.1:9000/mcp/x/cft%3Dcft\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf-github\",\"url\":\"http://127.0.0.1:9000/mcp/x/github\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf-a b\",\"url\":\"http://127.0.0.1:9000/mcp/x/a%20b%3Dopen%20loop%40st1\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf_plugins\",\"url\":\"http://127.0.0.1:9000/mcp/plugins\",\"headers\":[" + auth + "]}]"
+  expect(direct.mcp_config_json == Some(want_http), "HTTP mounts: " + direct.mcp_config_json.unwrap_or(""))
+  expect(!acp_mcp_all_unix(direct.mcp_config_json.unwrap_or("")), "HTTP mounts are not unix://")
+  // Over unix:// (behind its proxy) each keeps the socket's URL and names its scope.
+  let unix = acp_split_mcp_servers_json(base, agy_mcp_unix_url("/var/stillfail", "/"))
+  let sock = "unix:///var/stillfail/run/mcp.sock"
+  let scoped = fn(s : String) -> String { "[" + auth + ",{\"name\":\"X-Stillfail-Mcp-Scope\",\"value\":\"" + s + "\"}]" }
+  let want_unix = "[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"" + sock + "\",\"headers\":" + scoped("core") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf-cft\",\"url\":\"" + sock + "\",\"headers\":" + scoped("x:cft%3Dcft") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf-github\",\"url\":\"" + sock + "\",\"headers\":" + scoped("x:github") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf-a b\",\"url\":\"" + sock + "\",\"headers\":" + scoped("x:a%20b%3Dopen%20loop%40st1") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf_plugins\",\"url\":\"" + sock + "\",\"headers\":" + scoped("plugins") + "}]"
+  expect(unix == want_unix, "unix:// mounts: " + unix)
+  expect(acp_mcp_all_unix(unix), "every unix:// mount checked")
+  expect(!acp_mcp_all_unix("[{\"url\":\"" + sock + "\"},{\"url\":\"http://127.0.0.1:9000/mcp/x/cft\"}]"), "one HTTP mount among unix:// ones is refused")
+  expect(!acp_mcp_all_unix("[]") && !acp_mcp_all_unix("nope"), "none, or not a list, is not unix://")
+  // No local tools: the station's own alone; probe and text-only: none.
+  let bare = match build_agy_launch(OpenOptions::{ ..base, no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(bare.mcp_config_json == Some("[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"http://127.0.0.1:9000/mcp/core\",\"headers\":[" + auth + "]}]"), "no local tools: stillfail alone")
+  match build_agy_launch(OpenOptions::{ ..base, probe: true }) { Ok(s) => expect(s.mcp_config_json == Some("[]"), "probe: none"); Err(e) => panic(e) }
 }
