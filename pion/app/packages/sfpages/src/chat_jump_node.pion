@@ -7,6 +7,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // What takes a chat's page made as nodes elsewhere in its list (the old list's to_latest and list_after's go-to, as
@@ -1295,7 +1296,14 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   let room = match room { Some(x) => x, None => fn() { 0.0 } }
   let bar = match bar { Some(x) => x, None => top }
 
+  // (what it last said held across no auth boundary of the chat's workspace: sfbase's workspace_auth_epoch)
+  let rail_ws = match utf16::find(r.station, "/") {
+    Some(i) => utf16::slice(r.station, 0, i)
+    None => r.station
+  }
+  let said_epoch = signals::ref_new(-1)
   let said = signals::computed(fn(was) {
+    let epoch = sfbase::workspace_auth_epoch(rail_ws)
     // (its outline asked only where the rail asks it and has room for it: chat_rail_said's own guard, before the topic)
     guard (src.asks_outline)() && rail_fits(width()) else { return None }
     match view().thread {
@@ -1306,11 +1314,15 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // first answer, never the rail let go of and made again; sfbase's asked_again.mbt)
         if t.value is Option::None && t.error is Option::None && (src.asks_outline)() && rail_fits(width()) {
           match was {
-            Some(Some(prev)) => return Some(prev)
+            Some(Some(prev)) if epoch == said_epoch.v => return Some(prev)
             _ => ()
           }
         }
-        chat_rail_said(src, outline, view, width)
+        let now = chat_rail_said(src, outline, view, width)
+        if now is Some(_) {
+          said_epoch.v = epoch
+        }
+        now
       }
       Option::None => Option::None
     }

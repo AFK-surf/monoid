@@ -318,7 +318,7 @@ pub fn entries_of(v : ChatView) -> Array[Entry] {
 ///|
 /// Whether an agent's activity shows: at work, or given words it has yet to take (queued), which it goes on to work on.
 /// Gone while queued, its line went and came back each time words were sent to it (2026-11-09).
-fn at_work(a : Agent) -> Bool {
+pub fn at_work(a : Agent) -> Bool {
   a.status == "running" || a.status == "queued"
 }
 
@@ -476,8 +476,9 @@ fn chat_entries(v : ChatView) -> (Array[Entry], Int) {
   if v.more {
     out.push(.Older(if v.older == "failed" { v.older_failed } else { "" }))
   }
-  // (nothing in it: not a window showing none of it, what it shows before being brought, `more`)
-  if v.messages.length() == 0 && v.outbox.length() == 0 && v.elsewhere.length() == 0 && !v.more {
+  // (nothing in it: not a window showing none of it, what it shows before being brought, `more`; nor one an agent
+  // works in, whose messages are on their way)
+  if v.messages.length() == 0 && v.outbox.length() == 0 && v.elsewhere.length() == 0 && !v.more && !collections::arr_iter(v.agents).any(at_work) {
     out.push(Entry::Empty)
   }
   for e in v.elsewhere {
