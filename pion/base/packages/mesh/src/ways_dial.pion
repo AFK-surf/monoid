@@ -11,13 +11,20 @@ fn Mesh::dial_main_way_k(
   k : (effect::Exit[Link]) -> Unit,
 ) -> Unit {
   self.dialling_main += 1
+  let start_net_gen = self.network_generation
+  let ep = self.endpoint
   self.open_k(place, credentials, false, fn(ex : effect::Exit[Link]) -> Unit {
     self.dialling_main -= 1
     self.eased()
     match ex {
       effect::Exit::Failed(e) =>
-      match opening_timeout_of(e) {
-        Some(_) => k(effect::Exit::Failed(failed("no_answer")))
+      match opening_timeout_info(e) {
+        Some((connected, frozen)) => {
+          if !connected && !frozen {
+            self.note_main_fail(ep, start_net_gen)
+          }
+          k(effect::Exit::Failed(failed("no_answer")))
+        }
         None => k(effect::Exit::Failed(e))
       }
       other => k(other)
@@ -36,6 +43,7 @@ fn Mesh::dial_main_raced_k(
 ) -> Unit {
   self.dialling_main += 1
   let dial_wake_gen = self.woke.gen
+  let start_net_gen = self.network_generation
   let ep = self.endpoint
   self.open_k(
     place,
@@ -53,12 +61,16 @@ fn Mesh::dial_main_raced_k(
         effect::Exit::Failed(e) => {
           match opening_timeout_info(e) {
             // (frozen with the process or across a wake: says nothing of the main endpoint nor the addresses)
-            Some((connected, frozen)) =>
-            if !frozen && self.woke.gen == dial_wake_gen {
-              if !connected {
-                self.mark_stuck(ep, dial_wake_gen)
+            Some((connected, frozen)) => {
+              if !connected && !frozen {
+                self.note_main_fail(ep, start_net_gen)
               }
-              self.note_dial(place, true)
+              if !frozen && self.woke.gen == dial_wake_gen {
+                if !connected {
+                  self.mark_stuck(ep, dial_wake_gen)
+                }
+                self.note_dial(place, true)
+              }
             }
             None => ()
           }
@@ -69,6 +81,49 @@ fn Mesh::dial_main_raced_k(
     },
     traceparent=traceparent, round=round,
   )
+}
+
+/// A main dial of `endpoint` timed out before connecting while it was on some relay (so the device is online): each of
+/// its relays it is not on counts a timeout, passed over at the second (`mesh.ts` `#dialMain`'s `noteMainFail`). On a
+/// network since, or on no relay at all, it says nothing of them.
+fn Mesh::note_main_fail(self : Mesh, endpoint : base_codec::Json, start_net_gen : Int) -> Unit {
+  if self.network_generation != start_net_gen {
+    return
+  }
+  let status = match self.sh.ask("iroh.relayStatus", base_codec::json_obj([("id", endpoint)])) {
+    shell::AskResult::Ok(base_codec::Json::Arr(a)) => a
+    _ => return
+  }
+  let mut any_up = false
+  for s in status {
+    match json_get_bool(s, "connected") {
+      Some(true) => {
+        any_up = true
+        break
+      }
+      _ => ()
+    }
+  }
+  if !any_up {
+    return
+  }
+  for s in status {
+    match json_get_bool(s, "connected") {
+      Some(true) => continue
+      _ => ()
+    }
+    match json_get_str(s, "url") {
+      Some(u) => {
+        let k = relay_key(u)
+        let fails = self.relay_timeouts.get(k).unwrap_or(0) + 1
+        if fails >= 2 {
+          self.dead_relays.set(k, self.now_ms() + dead_relay_ms.to_int64())
+          self.relay_timeouts.remove(k)
+        } else { self.relay_timeouts.set(k, fails) }
+      }
+      None => ()
+    }
+  }
 }
 
 /// How long a relay that timed out before connecting is passed over, unless a new network comes first (`mesh.ts`
