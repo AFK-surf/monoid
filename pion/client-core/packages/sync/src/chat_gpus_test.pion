@@ -49,8 +49,8 @@ test "chat_gpus: sync evaluates same-station and cross-station GPUs, isolates wo
   let st1 = DL_ST
   let st2 = OPS_WS + "/st2"
   let ws_json = "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"role\":\"owner\",\"members\":[],\"stations\":[" +
-    "{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"joined\":true}," +
-    "{\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"joined\":true}]}"
+  "{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"joined\":true}," +
+  "{\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"joined\":true}]}"
   let _ = store::upsert_workspace(core.db, OPS_WS, ws_json, confirmed=Some(1000L))
   core.attach_station_transport(st2, st.transport(), workspace=OPS_WS)
 

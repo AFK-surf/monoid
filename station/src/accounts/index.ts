@@ -498,7 +498,7 @@ export class Accounts {
   #colabPoolSig = "";
   #colabActiveIds = new Map<string, string>();
   #colabWatch: FSWatcher | null = null;
-  #colabCoalesce: ReturnType<typeof setTimeout> | null = null;
+  #colabCoalesce: (() => void) | null = null;
   #colabSyncChain: Promise<void> = Promise.resolve();
   private quotaBusy = new Map<string, Promise<void>>();
   /// The checks devices asked that are under way, by what was asked (`askedCheck`).
@@ -721,7 +721,7 @@ export class Accounts {
     this.closed = true;
     this.#paceAbort.abort();
     if (this.#colabCoalesce !== null) {
-      clearTimeout(this.#colabCoalesce);
+      this.#colabCoalesce();
       this.#colabCoalesce = null;
     }
     if (this.#colabWatch !== null) {
@@ -4269,13 +4269,11 @@ export class Accounts {
     this.watchColabPool();
     if (this.#colabCoalesce !== null) return;
     // timer: burst debounce
-    const timer = setTimeout(() => {
-      if (this.#colabCoalesce === timer) this.#colabCoalesce = null;
+    this.#colabCoalesce = this.background.after(150, () => {
+      this.#colabCoalesce = null;
       if (this.closed) return;
       this.background.spawn(() => this.syncColabPool(false).catch(() => undefined));
-    }, 150);
-    timer.unref();
-    this.#colabCoalesce = timer;
+    });
   }
 
   private syncColabPool(seedOnly: boolean): Promise<void> {

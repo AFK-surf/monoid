@@ -28,7 +28,7 @@ const UNMEASURED_TOPICS: Record<string, string> = {
   adbCard: "a phone lent: the real-size rig has none", adbShare: "a phone lent: the real-size rig has none",
   agentEnvForm: "a form's own state", decisionForm: "a form's own state", policyForm: "a form's own state", lockDraft: "a form's own state",
   connectFlow: "a flow's own state", profileFlow: "a flow's own state", machineLoginScreen: "a flow's own state",
-  chatWatch: "a watch of running agents: the rig runs none", lockLive: "the lock as it is said live: no database read",
+  chatGpus: "active Google Colab GPUs of a chat: the rig runs none", chatWatch: "a watch of running agents: the rig runs none", lockLive: "the lock as it is said live: no database read",
   drivePlace: "a drive's place: read as the drive's topics are", filesTabs: "the files' tabs: the device's own", imageNear: "a picture's neighbours, by token",
   loginSessions: "a login's sessions: the rig has none", machineLogin: "one login: the rig has none", passwords: "a password manager's: the rig has none",
   plugin: "a plugin's: the rig has none", plugins: "the plugins: the rig has none", preset: "one preset: read as the presets' topic is",
