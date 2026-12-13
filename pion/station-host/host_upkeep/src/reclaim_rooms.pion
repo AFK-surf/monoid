@@ -558,10 +558,19 @@ fn PassGate::finish(self : PassGate, run : PassRun, result : Result[(Int64, Int6
   host_runtime::cancel(run.done)
 }
 
-pub fn run_upkeep_pass(w : World, t : host_runtime::CancelToken, data : String, now : Int64, lock : Mutex[Int], gate : PassGate) -> Result[base_codec::Json, String] {
+pub fn run_upkeep_pass(
+  w : World,
+  t : host_runtime::CancelToken,
+  data : String,
+  now : Int64,
+  lock : Mutex[Int],
+  gate : PassGate,
+  timestamps : Option[UpkeepTimestamps] = None,
+  on_error : Option[(String) -> Unit] = None,
+) -> Result[base_codec::Json, String] {
   let (run, first) = gate.enter()
   if first {
-    gate.finish(run, upkeep_files(w, t, data, now, lock, gate.clones))
+    gate.finish(run, upkeep_files(w, t, data, now, lock, gate.clones, timestamps=timestamps, on_error=on_error))
   } else {
     wait_for_upkeep(w, t, run.done, -1)?
   }
@@ -575,20 +584,29 @@ pub fn run_upkeep_pass(w : World, t : host_runtime::CancelToken, data : String, 
   ]))
 }
 
-fn upkeep_files(w : World, t : host_runtime::CancelToken, data : String, now : Int64, lock : Mutex[Int], clones : AtomicInt) -> Result[(Int64, Int64, Int), String] {
+fn upkeep_files(
+  w : World,
+  t : host_runtime::CancelToken,
+  data : String,
+  now : Int64,
+  lock : Mutex[Int],
+  clones : AtomicInt,
+  timestamps : Option[UpkeepTimestamps] = None,
+  on_error : Option[(String) -> Unit] = None,
+) -> Result[(Int64, Int64, Int), String] {
   let wts = prune_repo_worktrees_all(w, t, data)?
-  let _ = lock.lock()
-  let fields = state_fields(w, data)
-  lock.unlock()
-  let state = base_codec::json_obj(fields?)
-  let last_branches = station_common::json_int64_field(state, "lastRepoBranchesAt").unwrap_or(-86400000L)
-  if now - last_branches >= 86400000L {
+  let due_branches = repo_branches_due(data, now, lock, timestamps=timestamps, on_error=on_error)?
+  if due_branches {
     let (_, complete) = prune_repo_branches_pass(w, t, data, now, fn() -> Bool { clones.load() > 0 })?
     if complete {
-      let _ = lock.lock()
-      let saved = save_field(w, data, "lastRepoBranchesAt", base_codec::json_int64(now))
-      lock.unlock()
-      saved?
+      record_repo_branches_done(
+        data,
+        now,
+        lock,
+        fn(k : String, v : base_codec::Json) -> Result[Unit, String] { save_field(w, data, k, v) },
+        timestamps=timestamps,
+        on_error=on_error,
+      )?
     }
   }
   let _ = prune_expired_repo_bundles(w, data, now)
@@ -704,4 +722,54 @@ pub fn relieve_disk_status(data : String) -> base_codec::Json {
     ("total", base_codec::json_int64(total)),
     ("tier", base_codec::json_str(tier)),
   ])
+}
+
+fn repo_branches_due(
+  data : String,
+  now : Int64,
+  lock : Mutex[Int],
+  timestamps : Option[UpkeepTimestamps] = None,
+  on_error : Option[(String) -> Unit] = None,
+) -> Result[Bool, String] {
+  let _ = lock.lock()
+  let fields_res = state_fields_at(data)
+  lock.unlock()
+  let last_branches_opt : Option[Int64] = match (fields_res, timestamps) {
+    (Ok(fs), Some(ts)) => {
+      let disk_b = station_common::json_int64_field(base_codec::json_obj(fs), "lastRepoBranchesAt")
+      ts.merge_repo_branches(disk_b)
+    }
+    (Ok(fs), None) => station_common::json_int64_field(base_codec::json_obj(fs), "lastRepoBranchesAt")
+    (Err(e), Some(ts)) => {
+      if let Some(err_fn) = on_error { err_fn("upkeep: " + e) }
+      ts.repo_branches()
+    }
+    (Err(e), None) => return Err(e)
+  }
+  Ok(match last_branches_opt {
+    Some(at) => now - at >= 86400000L
+    None => true
+  })
+}
+
+fn record_repo_branches_done(
+  _data : String,
+  now : Int64,
+  lock : Mutex[Int],
+  save : (String, base_codec::Json) -> Result[Unit, String],
+  timestamps : Option[UpkeepTimestamps] = None,
+  on_error : Option[(String) -> Unit] = None,
+) -> Result[Unit, String] {
+  if let Some(ts) = timestamps { ts.set_repo_branches(now) }
+  let _ = lock.lock()
+  let saved = save("lastRepoBranchesAt", base_codec::json_int64(now))
+  lock.unlock()
+  match (saved, timestamps) {
+    (Ok(_), _) => Ok(())
+    (Err(e), Some(_)) => {
+      if let Some(err_fn) = on_error { err_fn("upkeep: repo branches state not saved: " + e) }
+      Ok(())
+    }
+    (Err(e), None) => Err(e)
+  }
 }
