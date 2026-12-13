@@ -1988,13 +1988,23 @@ export class Data {
       if (del !== null && del.includes("profiles")) return false;
       const baseProfiles = set !== null && Object.prototype.hasOwnProperty.call(set, "profiles") ? set.profiles : prev.profiles;
       if (!Array.isArray(baseProfiles)) return false;
-      const nextProfiles = baseProfiles.slice();
+      const pending = new Map<string, unknown>();
       for (const item of profilesPatch.set) {
         if (!isObject(item) || typeof item.id !== "string" || item.id === "") return false;
-        const idx = nextProfiles.findIndex((p) => isObject(p) && p.id === item.id);
-        if (idx < 0) return false;
-        nextProfiles[idx] = item;
+        pending.set(item.id, item);
       }
+      // Only the first occurrence in the base is replaced. Never edit the held snapshot or the caller's set.
+      const nextProfiles = baseProfiles.slice();
+      for (let i = 0; i < baseProfiles.length; i++) {
+        const row = baseProfiles[i];
+        if (!isObject(row) || typeof row.id !== "string") continue;
+        const item = pending.get(row.id);
+        if (item === undefined) continue;
+        nextProfiles[i] = item;
+        pending.delete(row.id);
+        if (pending.size === 0) break;
+      }
+      if (pending.size > 0) return false;
       patchedProfiles = nextProfiles;
     }
     // (a station tells its machine's, disk's, processes' and copies' raw values with every patch, `OVERVIEW_REFRESH_KEYS`:
