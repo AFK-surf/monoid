@@ -26,6 +26,9 @@ pipeline_run() {
     # Only a push publishes. A cancelled push lets the waiter look for a newer push on main.
     query+="&event=push"
     select_run='([.workflow_runs[]? | select(.conclusion != "cancelled")][0] // .workflow_runs[0])'
+  elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && [[ "${GITHUB_REF:-}" == refs/heads/gh-readonly-queue/* ]]; then
+    query+="&event=merge_group"
+    select_run='([.workflow_runs[]? | select(.conclusion != "cancelled" and .conclusion != "skipped")][0])'
   else
     # A draft can leave a skipped run at the same head before ready_for_review.
     select_run='[.workflow_runs[]? | select((.event == "pull_request" or .event == "push") and .conclusion != "cancelled" and .conclusion != "skipped")][0]'
