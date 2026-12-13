@@ -502,7 +502,7 @@ fn parse_wire_json(text : String) -> Option[codec::Json] {
     Option::None => true
   }
   if fg {
-    parsed_count(text, t0)
+    parsed_count(text, t0, match res { Ok(m) => Some(m), Err(_) => Option::None })
   }
   if t0 >= 0.0 {
     let dt = decode_now_ms() - t0
@@ -552,16 +552,116 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
 
 ///|
 /// A message of the core's parsed on the frame's thread while the app is in front (`text`, at `now` on decode_now_ms's
-/// clock), counted: how many and their length, and apart those parsed while a finger drags (set_wire_moving said so
-/// within wire_moving_ms), since parsed_said last said them.
-fn parsed_count(text : String, now : Double) -> Unit {
+/// clock, `msg` what it parsed to), counted: how many and their length, and apart those parsed while a finger drags
+/// (set_wire_moving said so within wire_moving_ms), since parsed_said last said them; those by what they were too
+/// (parsed_moved_note), till parsed_moved_top says them.
+fn parsed_count(text : String, now : Double, msg : Option[codec::Json]) -> Unit {
   let n = wire_byte_len(text)
   let (k, b) = parsed_in.v
   parsed_in.v = (k + 1, b + n)
   if wire_moving_at.v >= 0.0 && now >= wire_moving_at.v && now - wire_moving_at.v <= wire_moving_ms {
     let (mk, mb) = parsed_moved.v
     parsed_moved.v = (mk + 1, mb + n)
+    let what = match msg {
+      Some(m) => client.perf_name_seen(m)
+      Option::None => "?"
+    }
+    parsed_moved_note(parsed_moved_label(what), n)
   }
+}
+
+///|
+/// What a message parsed while a finger drags was (Client::perf_name), as a hang summary may say it: a topic's name
+/// (`chats`), `a:<call>` a call's answer, `p:<call>` its progress, `?` any other. Only a name `note_kind` takes as one
+/// the app's code wrote is said: no id, address or person's words.
+fn parsed_moved_label(what : String) -> String {
+  let (said, fallback) = note_kind(what)
+  if said == fallback {
+    return "?"
+  }
+  let words = said.split(" ")
+  match words[0] {
+    "topic" => words[1]
+    "answer" => "a:" + words[1]
+    "progress" => "p:" + words[1]
+    _ => "?"
+  }
+}
+
+///|
+/// A message of `bytes` parsed while a finger drags, `label` what it was (parsed_moved_label), counted.
+fn parsed_moved_note(label : String, bytes : Int) -> Unit {
+  let (k, b) = collections::ordered_map_get_mapkey(parsed_moved_topics, label).unwrap_or((0, 0))
+  parsed_moved_topics.set(label, (k + 1, b + bytes))
+  if bytes > parsed_moved_max.v {
+    parsed_moved_max.v = bytes
+  }
+}
+
+///|
+/// The longest `moved_core_top` says (client.metric keeps 64 code points of a word; each part is ASCII).
+let parsed_moved_top_most : Int = 64
+
+///|
+/// `bytes` as `moved_core_top` says them: `<n>B` under 1 KiB, else whole KiB rounded (`12k`).
+fn parsed_moved_size(bytes : Int) -> String {
+  if bytes < 1024 {
+    bytes.to_string() + "B"
+  } else {
+    ((bytes + 512) / 1024).to_string() + "k"
+  }
+}
+
+///|
+/// What the core's messages parsed while a finger dragged were since this was last asked: the three of the most bytes
+/// in all (the same bytes by name), each `<label>:<count>/<size>` joined by `,`, as many whole as fit in 64 characters
+/// (never one cut), and the largest message's bytes; ("", 0) where none was. Begun again.
+pub fn parsed_moved_top() -> (String, Int) {
+  let most = parsed_moved_max.v
+  let all = parsed_moved_topics.to_array()
+  parsed_moved_topics.clear()
+  parsed_moved_max.v = 0
+  if all.length() == 0 {
+    return ("", most)
+  }
+  let taken : Array[Bool] = Array::make(all.length(), false)
+  let out = StringBuilder::new()
+  let mut len = 0
+  let mut said = 0
+  while said < 3 {
+    let mut best = -1
+    for i in 0..<all.length() {
+      if taken[i] {
+        continue
+      }
+      if best < 0 {
+        best = i
+        continue
+      }
+      let b = (all[i].1).1
+      let bb = (all[best].1).1
+      if b > bb || (b == bb && all[i].0 < all[best].0) {
+        best = i
+      }
+    }
+    if best < 0 {
+      break
+    }
+    taken[best] = true
+    said = said + 1
+    let (label, counts) = all[best]
+    let part = label + ":" + counts.0.to_string() + "/" + parsed_moved_size(counts.1)
+    let need = if len == 0 { part.length() } else { len + 1 + part.length() }
+    if need > parsed_moved_top_most {
+      break
+    }
+    if len > 0 {
+      out.write_char(',')
+    }
+    out.write_string(part)
+    len = need
+  }
+  (out.to_string(), most)
 }
 
 ///|

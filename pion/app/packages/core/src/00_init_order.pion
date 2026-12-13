@@ -99,6 +99,15 @@ let parsed_in : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 // origin: core.pion: parsed_moved
 let parsed_moved : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 
+// origin: core.pion: parsed_moved_note
+/// The messages parsed while a finger drags, by what they were (parsed_moved_label): how many and their bytes in all,
+/// since parsed_moved_top last said them.
+let parsed_moved_topics : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
+
+// origin: core.pion: parsed_moved_note
+/// The largest message parsed while a finger drags since parsed_moved_top last said it, in bytes.
+let parsed_moved_max : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: core.pion: wire_moving_at
 /// When a finger was last said to drag (set_wire_moving), on decode_now_ms's clock; -1 never.
 let wire_moving_at : signals::Ref[Double] = signals::ref_new(-1.0)
