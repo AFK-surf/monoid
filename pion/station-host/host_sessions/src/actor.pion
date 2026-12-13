@@ -57,6 +57,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     Err(e) => { let _ = ready.send(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
+  match open_station_said(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices will not be said in their threads: " + e.message) }
   let schedule = JobSchedule::new(Some(engine.hooks))
   let notices = InboxNotices::new()
   let fence_probe = JobFenceProbeTask::new()
@@ -159,6 +160,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.tiers.pool = Some(waits)
     owner.failover.waits = Some(waits)
     owner.cmft.pool = Some(connect_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
+    let sayer = StationSayer::{ stop, pool: Some(connect_pool), plane, stands: Some(remoting.connect_stands) }
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) }); let slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = Some(fn(cid : String, ws : String, ch : String, tts : String, act : SlackLiveAction) -> Unit { submit_local_slack_live(connect_pool,waits,data,cid,ws,Some(remoting.connect_stands),ch,tts,act) })
     let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stops:VaultStopBook::new(),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
@@ -401,7 +403,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let usage_gen = counter.changed_seq(key)
           let switched = owner.switching.get(key) == Some(turn)
           if switched { let _ = owner.switching.remove(key) }
-          match finish_stopped(w,engine,db,data,key,turn,say=!switched) { Err(e) => io_eprintln(w,e); _ => if !switched { slack_post_stopped_notice_on_abort(w,data,db,key,run.thread_id,slack_live) } }
+          match finish_stopped(w,engine,db,data,key,turn,say=!switched) { Err(e) => io_eprintln(w,e); _ => () }
           clear_after_stopped(w,db,owner,key,turn)
           cmft_turn_ended(w,db,owner,key,turn,usage_gen)
           group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
@@ -456,6 +458,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let settled = system_cards.tick(remoting.system_cards(passwords, vault, quiet=system_cards.first()), owner.wall_ms(w))
           if settled.expired > 0 || settled.closed > 0 { card_worker.wake(owner.wall_ms(w)) }
         }
+        if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -573,6 +576,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
         let circuit_ms = owner.failover.circuits_delay(owner.wall_ms(w)); let notify_ms = owner.failover.cloud_notifier.next_delay_ms(owner.wall_ms(w))
         if circuit_ms >= 0L && (wait_ms < 0L || circuit_ms < wait_ms) { wait_ms = circuit_ms }; if notify_ms >= 0L && (wait_ms < 0L || notify_ms < wait_ms) { wait_ms = notify_ms }
+        let starter_ms = starter_email_waits_delay_ms(owner.mono_ms())
+        if starter_ms >= 0L && (wait_ms < 0L || starter_ms < wait_ms) { wait_ms = starter_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
         if serving {
@@ -1296,6 +1301,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(TierDecided(d)) => { tier_decided(w,db,owner,d); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(TaskPlaced(p)) => remoting.task_placed(p)
               Some(CcDone(done)) => apply_cc_done(w, db, data, Some(remoting.events), done)
+              Some(StationSaid(thread, n, said_by)) => say_station_said(w, db, owner, sayer, [(thread, n, said_by)])
+              Some(StationSaysOnly(said)) => say_station_only(w, owner, sayer, said)
               Some(FeishuQuotedDone(ikey, ev, parent_id, q_text, q_files)) => {
                 let mut woke = finish_connect_inbound_with_quoted(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, parent_id, q_text, q_files)
                 let waiters = feishu_quoted_finish_inflight(ikey)
@@ -1334,6 +1341,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(ev) => engine.app.host.dispatch_event(ev)
         }
         drain_delete_usage_flushes(Some(w), clock_now_ms(w), db, jobs, owner, connects, passwords, copies, devices=devices, remoting=Some(remoting)); upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
+        say_station_said(w, db, owner, sayer, take_station_said(db))
       }
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)

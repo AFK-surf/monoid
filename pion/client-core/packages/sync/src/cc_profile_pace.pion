@@ -537,7 +537,7 @@ fn ClientCore::start_profile_pace_read(self : ClientCore, st : String) -> Unit {
       read.again_force = true
     }
     None => {
-      if !self.pace_slots.take(st) {
+      if !self.pace_slots.take(st, front=self.focus_shows_station(st)) {
         return
       }
       let read = PaceRead::{ again: false, again_force: false }

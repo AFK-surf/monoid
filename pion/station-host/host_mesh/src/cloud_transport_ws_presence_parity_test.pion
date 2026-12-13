@@ -121,7 +121,7 @@ fn ctp_make_plane(fs : FaultFs, origin : String, cfg_path : String, serial_start
     hub: HubRuntime::new("", "", "", store.fs, 0L),
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
-    rescue: RescueSide::new(),
+    rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),

@@ -440,7 +440,7 @@ fn forget_finished_call(dev : RuntimeSession, id : Int64) -> Unit {
 fn note_call(dev : RuntimeSession, id : Int64, sub : String) -> Unit {
   dev.slots.calls.set(id, sub)
   dev.slots.call_order.push(id)
-  if dev.slots.call_order.length() > CALLS_KEPT {
+  if dev.slots.call_order.length() > dev.slots.call_prune_at {
     let live : Array[Int64] = []
     for cid in dev.slots.call_order {
       if dev.slots.calls.contains(cid) {
@@ -450,7 +450,8 @@ fn note_call(dev : RuntimeSession, id : Int64, sub : String) -> Unit {
     dev.slots.call_order.clear()
     let mut excess = if live.length() > CALLS_KEPT { live.length() - CALLS_KEPT } else { 0 }
     for cid in live {
-      let live_open = match dev.slots.calls.get(cid) {
+      // (the call noted now is not yet handed to its slot, so not yet open there: never let go of before it is)
+      let live_open = cid == id || match dev.slots.calls.get(cid) {
         Some(owner) =>
         match slot_of(dev, owner) {
           Some(s) => s.core.has_open_call(cid) || s.core.has_coalesced_call(cid)
@@ -465,6 +466,8 @@ fn note_call(dev : RuntimeSession, id : Int64, sub : String) -> Unit {
         dev.slots.call_order.push(cid)
       }
     }
+    let left = dev.slots.call_order.length()
+    dev.slots.call_prune_at = if left * 2 > CALLS_KEPT { left * 2 } else { CALLS_KEPT }
   }
 }
 

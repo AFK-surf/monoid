@@ -731,3 +731,106 @@ test("existing chat updates hit targeted UPDATE (0 INSERT INTO chat) with intact
   const listed = await pion.call(sql, "chats.filter", { workspace: WS, stations, me: "alice@example.com", now: NOW + 3000, tzMin: 540, lang: "zh", window: 50, lists: [{ project: "Alpha", unread: true }] });
   assert.ok(JSON.stringify(listed.ok).includes("targeted-gate-1"), "updated chat must appear in filtered list view");
 });
+
+/// What a gate asked of the database, split by the steps it began with `SELECT 'gate:<step>'`: step → the statements.
+function gateSteps(log) {
+  const steps = {};
+  let at = "before";
+  for (const { sql } of log) {
+    const step = /^SELECT 'gate:(\w+)'$/.exec(String(sql ?? ""));
+    if (step) at = step[1];
+    else (steps[at] ??= []).push(String(sql ?? ""));
+  }
+  return steps;
+}
+
+// `workspaceMarks`' station alerts (#12273): one statement for every station of the workspace read cold, none while
+// nothing moved (held by the station tables' generation), and read again once an overview is written.
+test("workspaceMarks reads every station's alerts in one statement cold and none again until an overview moves", async () => {
+  const touched = (sqls) => sqls.filter((s) => /\bstation_part\b/.test(s)).length;
+  const seen = {};
+  for (const scale of [1, 3]) {
+    const { sql, stations } = dbs[scale];
+    const addresses = stations.map((s) => s.address);
+    pion.log = [];
+    let ok;
+    try {
+      ({ ok } = await pion.call(sql, "perf.workspaceMarksGate", { workspace: WS, stations: addresses, refreshes: 20 }));
+    } finally {
+      seen[scale] = gateSteps(pion.log);
+      pion.log = null;
+    }
+    const steps = seen[scale];
+    assert.deepEqual(Object.keys(ok.cold), addresses, `${scale}×: every station's alerts read`);
+    assert.ok(touched(steps.cold ?? []) <= 1, `${scale}×: cold read asks station_part at most once: ${JSON.stringify(steps.cold)}`);
+    assert.equal(ok.same, 20, `${scale}×: 20 refreshes answer what was held`);
+    assert.equal((steps.steady ?? []).length, 0, `${scale}×: 20 refreshes ask nothing: ${JSON.stringify(steps.steady)}`);
+    const last = addresses[addresses.length - 1];
+    assert.match(ok.after[last], /token_revoked/, `${scale}×: the overview written is read again`);
+    assert.doesNotMatch(ok.cold[last], /token_revoked/);
+    for (const st of addresses.slice(0, -1)) assert.equal(ok.after[st], ok.cold[st], `${scale}×: ${st} unchanged`);
+    assert.ok(touched(steps.after ?? []) <= 1, `${scale}×: read again in one statement: ${JSON.stringify(steps.after)}`);
+  }
+  assert.equal((seen[3].cold ?? []).length, (seen[1].cold ?? []).length, "as many statements at 6 stations as at 2");
+});
+
+// `thread_digest` (#12266), the Pion core's own sidecar of `thread`: a row the TypeScript core's write on `thread` makes
+// stale goes with that write (the triggers `thread_digest_drop_ins`/`_upd`/`_del`, in its statement and its
+// transaction), every other row survives both cores opening the database again, and the cold start's read of them
+// (`cc_thread_list.pion` `load_persisted_thread_held`, read out of its source) finds them by key.
+test("a TypeScript core's write on thread drops the digests it makes stale, and the rest survive a cold open", async () => {
+  const file = path.join(dir, "thread-digest.db");
+  const make = (sql) => {
+    migrate(sql);
+    ensureChatColumns(sql, () => ({ state: null, watched: false }));
+    for (const ensure of [ensureLetters, ensureMoved, ensureKept, ensureLogBytes, ensureLogNumbers, ensureFilesKept, ensureMdKept, ensureSlackSaid, ensureSlackWho]) ensure(sql);
+  };
+  let sql = nodeSql(file);
+  make(sql);
+  await pion.call(sql, "l5real.initPionDb", {}, false);
+  const triggers = sql.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'thread' AND name LIKE 'thread_digest_drop_%' ORDER BY name").map((r) => r[0]);
+  assert.deepEqual(triggers, ["thread_digest_drop_del", "thread_digest_drop_ins", "thread_digest_drop_upd"]);
+  const [st, other] = [`${WS}/st-0`, `${WS}/st-1`];
+  const N = 12;
+  const putThread = (station, id) =>
+    sql.run("INSERT INTO thread (station, id, listed, json, last, read, unread) VALUES (?, ?, 1, ?, 10, 10, 0)", [station, id, JSON.stringify({ id, last: 10, read: 10, unread: 0 })]);
+  const putDigest = (station, id) => sql.run("INSERT OR REPLACE INTO thread_digest (station, id, digest) VALUES (?, ?, ?)", [station, id, `d-${id}`]);
+  for (let id = 1; id <= N; id++) {
+    putThread(st, id);
+    putDigest(st, id);
+  }
+  putThread(other, 2);
+  putDigest(other, 2);
+  // (a digest left of a thread gone, its thread put back by the other core)
+  putDigest(st, N + 1);
+  const held = (s = sql, station = st) => s.all("SELECT id FROM thread_digest WHERE station = ? ORDER BY id", [station]).map((r) => r[0]);
+  assert.equal(held().length, N + 1);
+
+  // The TypeScript core's writes, straight to `thread`.
+  sql.run("UPDATE thread SET read = 12, unread = 0, json = ? WHERE station = ? AND id = 2", [JSON.stringify({ id: 2, last: 12, read: 12, unread: 0 }), st]);
+  sql.run("DELETE FROM thread WHERE station = ? AND id = 3", [st]);
+  sql.run("INSERT OR REPLACE INTO thread (station, id, listed, json, last, read, unread) VALUES (?, 4, 1, ?, 11, 10, 1)", [st, JSON.stringify({ id: 4, last: 11, read: 10, unread: 1 })]);
+  putThread(st, N + 1);
+  // One rolled back takes its drop back with it.
+  sql.exec("BEGIN");
+  sql.run("UPDATE thread SET listed = 0 WHERE station = ? AND id = 5", [st]);
+  assert.ok(!held().includes(5), "dropped in the write's own statement");
+  sql.exec("ROLLBACK");
+  const kept = [1, 5, 6, 7, 8, 9, 10, 11, 12];
+  assert.deepEqual(held(), kept, "the stale digests dropped, every other kept");
+  assert.deepEqual(held(sql, other), [2], "another station's same thread untouched");
+  sql.close();
+
+  // Both cores open it again cold: the TypeScript core's migrations, then the Pion core's `open_account_db`.
+  sql = nodeSql(file);
+  make(sql);
+  await pion.call(sql, "l5real.initPionDb", {}, false);
+  assert.deepEqual(held(), kept, "kept across a cold open of both cores");
+  const source = fs.readFileSync(path.join(repoRoot, "pion/client-core/packages/sync/src/cc_thread_list.pion"), "utf8");
+  const read = literals(source).map(({ value }) => value).find((v) => v.startsWith("SELECT d.id, d.digest FROM thread_digest"));
+  assert.ok(read, "the cold start's read found in its source");
+  assert.deepEqual(sql.all(read, [st]).map((r) => [r[0], r[1]]), kept.map((id) => [id, `d-${id}`]), "the cold start reads every one kept");
+  const plan = sql.raw.prepare(`EXPLAIN QUERY PLAN ${read}`).all(st);
+  assert.deepEqual(badOf(plan), [], `the cold start's read is by key: ${JSON.stringify(plan.map((r) => r.detail))}`);
+  sql.close();
+});

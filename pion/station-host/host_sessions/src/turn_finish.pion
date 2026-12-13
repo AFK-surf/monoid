@@ -8,50 +8,6 @@ import "station_drivers"
 import "station_ops"
 import "station_store"
 
-fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None) -> (String, station_store::EntryNotice) {
-  let trimmed = msg.trim()
-  let why = first_line_trimmed(trimmed)
-  let cls = parse_claude::classify_result(trimmed)
-  if trimmed == "" {
-    let code = station_ops::notice_code("station.notice.failed", failed=true)
-    return ("⚠️ The turn failed.", station_store::EntryNotice::coded(code))
-  }
-  if trimmed == "rate_limit" || trimmed.starts_with("rate_limit:") || cls == "rate_limit" {
-    let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ Rate limit reached: " + why }
-    let code = station_ops::notice_code("station.notice.rateLimit", failed=true)
-    return (text, station_store::EntryNotice::coded(code))
-  }
-  if trimmed == "auth" || trimmed.starts_with("auth:") || cls == "auth" {
-    let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ Authentication failed: " + why }
-    let code = station_ops::notice_code("station.notice.auth", failed=true)
-    return (text, station_store::EntryNotice::coded(code))
-  }
-  if trimmed == "model_unsupported" {
-    let w_lang = match words { Some(ws) => ws; None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }
-    let why_text = w_lang.tr("station.failure.modelUnsupported", [])
-    let text = "⚠️ " + w_lang.tr("station.notice.cannotStartWhy", [("why", why_text)])
-    let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code("station.failure.modelUnsupported"))], failed=true)
-    return (text, station_store::EntryNotice::coded(code))
-  }
-  if trimmed.starts_with("API Error") || trimmed.starts_with("model:") || trimmed == "model_unsupported" || trimmed.starts_with("model_unsupported:") || cls == "model_unsupported" || trimmed.contains("model is not supported") {
-    let clean_why = if trimmed.starts_with("model_unsupported:") {
-      first_line_trimmed(trimmed.slice(18, trimmed.length()))
-    } else if trimmed.starts_with("model:") {
-      first_line_trimmed(trimmed.slice(6, trimmed.length()))
-    } else {
-      why
-    }
-    let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ The model failed: " + clean_why }
-    let code = station_ops::notice_code("station.notice.modelWhy", args=[("why", base_codec::json_str(clean_why))], failed=true)
-    return (text, station_store::EntryNotice::coded(code))
-  }
-  let detail = if trimmed.starts_with("other:") { first_line_trimmed(trimmed.slice(6,trimmed.length())) } else { why }
-  let clean_why = if detail == "" { why } else { detail }
-  let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ The turn failed: " + clean_why }
-  let code = station_ops::notice_code("station.notice.failedWhy", args=[("why", base_codec::json_str(clean_why))], failed=true)
-  (text, station_store::EntryNotice::coded(code))
-}
-
 fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_kind : TurnFailKind) -> (String, station_store::EntryNotice) {
   let raw = msg.trim().replace("```", "ʼʼʼ")
   let why_key = if station_common::ascii_lower(raw).contains("not enough messages") {
@@ -107,27 +63,9 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
   } else {
     match error {
       Some(msg) => {
-        match fail_kind {
-          TurnFailKind::Model => {
-            let text = if msg.starts_with("⚠️") { msg } else { "⚠️ The model failed: " + first_line_trimmed(msg) }
-            let code = station_ops::notice_code("station.notice.modelWhy", args=[("why", base_codec::json_str(first_line_trimmed(msg)))], failed=true)
-            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), owner=owner, w_opt=w_opt, data=data)
-          }
-          TurnFailKind::RateLimit => {
-            let text = if msg.starts_with("⚠️") { msg } else { "⚠️ Rate limit reached: " + first_line_trimmed(msg) }
-            let code = station_ops::notice_code("station.notice.rateLimit", failed=true)
-            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), owner=owner, w_opt=w_opt, data=data)
-          }
-          TurnFailKind::Auth => {
-            let text = if msg.starts_with("⚠️") { msg } else { "⚠️ Authentication failed: " + first_line_trimmed(msg) }
-            let code = station_ops::notice_code("station.notice.auth", failed=true)
-            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), owner=owner, w_opt=w_opt, data=data)
-          }
-          TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::Other => {
-            let (text, coded) = failed_turn_notice_payload(msg, words=words)
-            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(coded), owner=owner, w_opt=w_opt, data=data)
-          }
-        }
+        let said_in = match (words, w_opt) { (Some(ws), _) => Some(ws); (None, Some(world)) if data != "" => Some(host_upkeep::config_lang(world, data)); _ => None }
+        let (text, coded) = failed_turn_notice_payload(msg, words=said_in, kind=fail_kind)
+        let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(coded), owner=owner, w_opt=w_opt, data=data)
       }
       None => ()
     }

@@ -735,6 +735,10 @@ fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
     // (what an account pool checks a consumer's membership token by: this station's origin and grant keys,
     // membership.pion `verify_membership`)
     ("origin",base_codec::json_str(match store.state { Some(st) => st.origin; None => "" })),("grant_keys",store.grant_keys(secs.to_double())),
+    ("membership_token",match self.membership_token {
+      Some((tok, exp)) => base_codec::json_obj([("token",base_codec::json_str(tok)),("expires_at",base_codec::json_int64(exp))])
+      None => base_codec::json_null()
+    }),
   ])
 }
 

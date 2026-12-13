@@ -35,6 +35,8 @@ extern "C" fn c_mbfb_frame_count(handle : Int64) -> Int = "sfbench_mbfb_frame_co
 extern "C" fn c_mbfb_inst_stride(handle : Int64) -> Int = "sfbench_mbfb_inst_stride"
 extern "C" fn c_mbfb_header_dims(handle : Int64, out4 : Ptr) -> Unit = "sfbench_mbfb_header_dims"
 extern "C" fn c_mbfb_frame_inst_count(handle : Int64, idx : Int) -> Int = "sfbench_mbfb_frame_inst_count"
+extern "C" fn c_mbfb_frame_clear(handle : Int64, idx : Int, out3 : Ptr) -> Unit = "sfbench_mbfb_frame_clear"
+extern "C" fn c_mbfb_frame_kind_count(handle : Int64, idx : Int, kind : Int) -> Int = "sfbench_mbfb_frame_kind_count"
 extern "C" fn c_mbfb_replay_frame(handle : Int64, idx : Int) -> Double = "sfbench_mbfb_replay_frame"
 
 pub fn now_ms() -> Double {
@@ -138,6 +140,18 @@ pub fn mbfb_header_dims(handle : Int64) -> (Double, Double, Double, Int) {
 
 pub fn mbfb_frame_inst_count(handle : Int64, idx : Int) -> Int {
   c_mbfb_frame_inst_count(handle, idx)
+}
+
+/// Frame `idx`'s clear colour (r, g, b).
+pub fn mbfb_frame_clear(handle : Int64, idx : Int) -> (Double, Double, Double) {
+  let out = FixedArray::make(3, 0.0)
+  c_mbfb_frame_clear(handle, idx, array_data_ptr(out))
+  (out[0], out[1], out[2])
+}
+
+/// How many of frame `idx`'s instances are of `kind` (slot 5).
+pub fn mbfb_frame_kind_count(handle : Int64, idx : Int, kind : Int) -> Int {
+  c_mbfb_frame_kind_count(handle, idx, kind)
 }
 
 pub fn mbfb_replay_frame(handle : Int64, idx : Int) -> Double {

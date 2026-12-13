@@ -60,7 +60,7 @@ fn mesh_tools_test_plane(dir : String, home : String, gateways : Array[String], 
     hub: HubRuntime::new(dir, dir + "/config.json", "", store.fs, 0L),
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
-    rescue: RescueSide::new(),
+    rescue: RescueSide::new(), membership_token: None,
   }
 }
 

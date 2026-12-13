@@ -98,7 +98,9 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
   }
   self.soon_open = false
   self.stop_soon_timer()
-  match self.exec_now("COMMIT") {
+  // (each write of the batch advanced the generation as it was written; its commit shows nothing new on this handle,
+  // so what was read and shared since, a page's first value among it, stands)
+  match self.exec_now("COMMIT", seen=false) {
     SqlResult::Ok(_) => {
       self.soon_commits += 1L
       SqlResult::Ok(())

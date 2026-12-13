@@ -362,7 +362,12 @@ fn MemberEvents::tell_live_at(self : MemberEvents, session : String, message : S
       Some(event) => {
         let now = match self.live_now.get(session) { Some(n) => n; None => { let n = live_now_new(); self.live_now.set(session,n); n } }
         let (going, told) = now.take(event,at)
-        if !going { let _ = self.live_now.remove(session) }
+        if !going {
+          let _ = self.live_now.remove(session)
+        } else {
+          let due = now.rate_due()
+          if due >= 0L { self.push_rate_due(session, due) }
+        }
         rate = told
       }
       None => ()

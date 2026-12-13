@@ -78,11 +78,7 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
       let ms = station_common::json_int64_field(said, "ms").unwrap_or(0.to_int64())
       let on_key = station_common::json_str_field(said, "on")
       let base_now = self.clock_for_timer_target(on_key)
-      self.timers.set(tid, PendingTimer::{
-        id: tid,
-        fire_at_ms: base_now + ms,
-        on_key: on_key,
-      })
+      self.schedule_timer(tid, base_now + ms, on_key)
       return
     }
     None => ()
@@ -615,6 +611,7 @@ pub fn ActorsHost::on_worker_exited(self : ActorsHost, code : Int) -> Unit {
   self.closed = true
   self.on_actor_turn_change = None
   self.timers.clear()
+  self.timer_heap.clear()
   // 1. Reject in-flight calls
   let calls : Array[PendingCall] = []
   let call_ids = self.pending_calls.keys()
@@ -677,6 +674,7 @@ pub fn ActorsHost::close(self : ActorsHost) -> Unit {
   self.closed = true
   self.on_actor_turn_change = None
   self.timers.clear()
+  self.timer_heap.clear()
   let calls : Array[PendingCall] = []
   let call_ids = self.pending_calls.keys()
   for i in 0..<call_ids.length() {

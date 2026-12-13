@@ -247,11 +247,12 @@ fn ClientCore::ask_thread_list(
             _ => match watch { Some(w) => w.release(); None => () }
           }
         }
-        if sent_held.is_none() && delta.rows.length() > THREAD_APPLY_SLICE_ROWS {
+        if delta.rows.length() > THREAD_APPLY_SLICE_ROWS {
           let state = ThreadWholeApply::{
             st,
             ev,
             delta,
+            held: sent_held,
             ext_writes: writes,
             prev_gen: writes_gen,
             cut: summary_cut,
@@ -285,6 +286,7 @@ struct ThreadWholeApply {
   st : String
   ev : StationEvents
   delta : ThreadChanges
+  held : Option[ThreadHeld]
   ext_writes : store::ThreadWrites
   mut prev_gen : Int64
   cut : Int64
@@ -337,7 +339,7 @@ fn ClientCore::apply_thread_whole_k(
   let total = s.delta.rows.length()
   let end = if start + THREAD_APPLY_SLICE_ROWS < total { start + THREAD_APPLY_SLICE_ROWS } else { total }
   let is_last = end >= total
-  if !s.ev.put_thread_slice(s.delta, None, s.ext_writes, start, end, is_last, cut=s.cut) {
+  if !s.ev.put_thread_slice(s.delta, s.held, s.ext_writes, start, end, is_last, cut=s.cut) {
     (s.finish)(false, true)
     done(effect::Exit::Succeeded(()))
     return

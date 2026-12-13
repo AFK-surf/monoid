@@ -19,7 +19,8 @@ import "station_sys"
 extern "C" fn setenv(name : Ptr, value : Ptr, overwrite : Int) -> Int
 extern "C" fn unsetenv(name : Ptr) -> Int
 
-let W5_CUT_OFF_NOTICE : String = "the station started again and could not take up the agent's process; its turn was ended"
+// A restart's cut-off notice, by its code (said in the config's words: host_sessions turn_notices.pion `cut_off_notice`).
+let W5_CUT_OFF_NOTICE : String = "%\"station.notice.cutOffRestart\"%"
 
 fn w5_http_read(w : World, fd : Int) -> (String, String, String) {
   let mut acc = ""
@@ -584,9 +585,9 @@ fn w5_seed_cut_off_chat(w : World, s : Scope, title : String) -> (String, String
 
 // 5. Live HubTestRig handover-recovery.test.ts:218-274 + P1-1 + P2-4:
 // - Case 1: launcher_handed_over=true without handover.json -> auto-resumes with RESUME_AFTER_RESTART + merged pending msg, 0 cut-off notices, 0 interrupted.
-// - Case 2: launcher_handed_over=false without handover.json -> crash restart does NOT auto-spawn, binds exact RESTART_CUT_OFF_NOTICE, interrupted=1.
+// - Case 2: launcher_handed_over=false without handover.json -> crash restart does NOT auto-spawn, binds the cut-off notice, interrupted=1.
 // - Case 3 (P1-1): launcher_handed_over=false WITH handover.json -> auto-resumes with RESUME_AFTER_RESTART, 0 cut-off notices, 0 interrupted.
-// - Case 4 (P2-4): launcher_handed_over=true with broken profile -> resume_turn fails and falls back to exact RESTART_CUT_OFF_NOTICE + interrupted=1.
+// - Case 4 (P2-4): launcher_handed_over=true with broken profile -> resume_turn fails and falls back to the cut-off notice + interrupted=1.
 fn suite_wave5_handover_recovery_launcher(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     // Case 1: launcher handover without handover.json + pending message merge.
@@ -606,9 +607,9 @@ fn suite_wave5_handover_recovery_launcher(w : World) -> Unit {
       let (dst, dbody) = rig2.member_post("/sessions/dismiss-interrupted", "{}")
       rig_assert(dst == 200 && dbody.contains("\"dismissed\":0"), "case1: interrupted must be 0, got " + dbody)
       let db2 = rig2.db()
-      let notice_cnt = wave3_i64(db2, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND text=?2", [base_codec::json_str(tid), base_codec::json_str(W5_CUT_OFF_NOTICE)])
+      let notice_cnt = wave3_i64(db2, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE ?2", [base_codec::json_str(tid), base_codec::json_str(W5_CUT_OFF_NOTICE)])
       db2.close()
-      rig_assert(notice_cnt == 0L, "case1: launcher handover must not post RESTART_CUT_OFF_NOTICE, got " + notice_cnt.to_string())
+      rig_assert(notice_cnt == 0L, "case1: launcher handover must not post the cut-off notice, got " + notice_cnt.to_string())
       t2.mark_written()
       let _ = rig2.mcp_ok(t2.credential, "chat_state", base_codec::json_obj([
         ("kind", base_codec::json_str("all_done")),
@@ -630,10 +631,10 @@ fn suite_wave5_handover_recovery_launcher(w : World) -> Unit {
       rig_assert(!(rig2.launch_ch.try_recv() is Ok(Some(_))), "case2: crash restart must not auto-spawn agent")
       let db2 = rig2.db()
       let running_after = wave3_i64(db2, "SELECT running AS n FROM sessions WHERE key=?1", [base_codec::json_str(key)])
-      let notice_cnt = wave3_i64(db2, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND text=?2", [base_codec::json_str(tid), base_codec::json_str(W5_CUT_OFF_NOTICE)])
+      let notice_cnt = wave3_i64(db2, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE ?2", [base_codec::json_str(tid), base_codec::json_str(W5_CUT_OFF_NOTICE)])
       db2.close()
       rig_assert(running_after == 0L, "case2: crash restart clears running=0")
-      rig_assert(notice_cnt == 1L, "case2: crash restart posts exact RESTART_CUT_OFF_NOTICE, got " + notice_cnt.to_string())
+      rig_assert(notice_cnt == 1L, "case2: crash restart posts the cut-off notice, got " + notice_cnt.to_string())
       rig2.close()
     }
 
@@ -649,9 +650,9 @@ fn suite_wave5_handover_recovery_launcher(w : World) -> Unit {
       let (dst, dbody) = rig2.member_post("/sessions/dismiss-interrupted", "{}")
       rig_assert(dst == 200 && dbody.contains("\"dismissed\":0"), "case3: interrupted must be 0, got " + dbody)
       let db2 = rig2.db()
-      let notice_cnt = wave3_i64(db2, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND text=?2", [base_codec::json_str(tid), base_codec::json_str(W5_CUT_OFF_NOTICE)])
+      let notice_cnt = wave3_i64(db2, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE ?2", [base_codec::json_str(tid), base_codec::json_str(W5_CUT_OFF_NOTICE)])
       db2.close()
-      rig_assert(notice_cnt == 0L, "case3: handover.json must not post RESTART_CUT_OFF_NOTICE, got " + notice_cnt.to_string())
+      rig_assert(notice_cnt == 0L, "case3: handover.json must not post the cut-off notice, got " + notice_cnt.to_string())
       t2.mark_written()
       let _ = rig2.mcp_ok(t2.credential, "chat_state", base_codec::json_obj([
         ("kind", base_codec::json_str("all_done")),
@@ -662,7 +663,7 @@ fn suite_wave5_handover_recovery_launcher(w : World) -> Unit {
       rig2.close()
     }
 
-    // Case 4 (P2-4): auto-resume plan failure falls back to exact RESTART_CUT_OFF_NOTICE + interrupted=1.
+    // Case 4 (P2-4): auto-resume plan failure falls back to the cut-off notice + interrupted=1.
     {
       let (data, key, tid) = w5_seed_cut_off_chat(w, s, "ho-fallback-4")
       let _ = station_sys::unlink_under_nofollow(data + "/run", "handover.json")
@@ -675,9 +676,9 @@ fn suite_wave5_handover_recovery_launcher(w : World) -> Unit {
       rig_assert(dst == 200 && dbody.contains("\"dismissed\":1"), "case4: plan-error fallback must record interrupted=1, got " + dbody)
       rig_assert(!(rig2.launch_ch.try_recv() is Ok(Some(_))), "case4: failed plan must not spawn agent")
       let db2 = rig2.db()
-      let notice_cnt = wave3_i64(db2, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND text=?2", [base_codec::json_str(tid), base_codec::json_str(W5_CUT_OFF_NOTICE)])
+      let notice_cnt = wave3_i64(db2, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE ?2", [base_codec::json_str(tid), base_codec::json_str(W5_CUT_OFF_NOTICE)])
       db2.close()
-      rig_assert(notice_cnt == 1L, "case4: plan-error fallback must post exact RESTART_CUT_OFF_NOTICE, got " + notice_cnt.to_string())
+      rig_assert(notice_cnt == 1L, "case4: plan-error fallback must post the cut-off notice, got " + notice_cnt.to_string())
       rig2.close()
     }
   })

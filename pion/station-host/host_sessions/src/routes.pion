@@ -153,6 +153,11 @@ pub enum Request {
   TaskPlaced(TaskPlaced)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
+  // Station words written on another connection than the actor's, committed: `(thread, n, session)` to be said in
+  // their platform thread (station_says.pion).
+  StationSaid(Int64, Int64, String)
+  // Station words for a platform thread alone, kept nowhere (station_says.pion `say_station_only`).
+  StationSaysOnly(StationSaysOnly)
   // Quoted Feishu parent message fetched off-actor on `connect_pool` (connect_peer_forward.pion):
   // (inflight_key, ev, parent_id, quoted_text, quoted_files_json).
   FeishuQuotedDone(String, host_connects::ConnectInboundEvent, String, String, String)

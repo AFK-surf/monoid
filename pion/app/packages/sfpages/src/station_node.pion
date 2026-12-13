@@ -2198,7 +2198,7 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
     settings::is_doing(core, ["runtime.setEnabled"], [("station", station), ("runtime", id)]) ||
     settings::is_doing(core, ["software.uninstall"], [("station", station), ("id", id)])
   }
-  let call = fn(name : String, params : Array[(String, codec::Json)]) { software_call(core, station, name, params) }
+  let call = fn(name : String, params : Array[(String, codec::Json)]) { software_call(core, station, name, params, row_id=id) }
   let call_for_token = fn(token : Int) {
     fn(name : String, params : Array[(String, codec::Json)]) {
       let ok = match active_token {
@@ -2319,8 +2319,20 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
           sf::words_node(w, fn() { software_override_auto_note(v()) }, fn() { sw_note }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/station_node.pion@stillfail")
       }
-      u.show(fn() { settings::text(v(), "state") == "failed" && settings::text(v(), "message") != "" }, fn(w) {
-        sf::words_node(w, fn() { settings::text(v(), "message") }, fn() { sw_note }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+      let row_failed = fn() {
+        if settings::text(v(), "state") == "updating" {
+          ""
+        } else {
+          software_row_failed_get(station, id)
+        }
+      }
+      u.show(fn() { row_failed() != "" || (settings::text(v(), "state") == "failed" && settings::text(v(), "message") != "") }, fn(w) {
+        sf::words_node(w, fn() {
+          match row_failed() {
+            "" => settings::text(v(), "message")
+            why => why
+          }
+        }, fn() { if row_failed() != "" { su_failed_line } else { sw_note } }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
       // the station's own: which releases it takes, and whether it takes them by itself
       u.show(switches, fn(sw) {

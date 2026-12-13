@@ -429,7 +429,7 @@ fn ClientCore::fetch_station_workload(
     match self.station_usage.slots.get(station) { Some(s) if s.current => s.yield_block(); _ => () }
     return
   }
-  if !self.workload_places.take(k) {
+  if !self.workload_places.take(k, front=self.focus_shows_station(station)) {
     self.workload_waiting.set(k, (station, from_ms, to_ms, step_ms, force))
     return
   }
@@ -458,8 +458,15 @@ fn ClientCore::fetch_station_workload(
     Some(tag) => [("if-none-match", tag)]
     None => []
   }
+  // (whose read slot what comes over the link for it weighs, `slots_heard`)
+  let out_key = station + "\n" + path
+  self.workload_out.set(out_key, k)
   let _ = self.rt.fork_quiet_named("workload:" + station, fn(done_k : (effect::Exit[Unit]) -> Unit) -> Unit {
     req_fn("GET", path, req_headers, "".to_bytes(), fn(rex : effect::Exit[HttpReply]) -> Unit {
+      match self.workload_out.get(out_key) {
+        Some(x) if x == k => self.workload_out.remove(out_key)
+        _ => ()
+      }
       let owned = match self.station_workloads_inflight.get(k) {
         Some(cur) => cur.req_id == req_id
         None => false

@@ -190,6 +190,8 @@ fn ChatOpenSlot::cancel_all(self : ChatOpenSlot) -> Unit {
 
 pub struct ChatOpenSyncState {
   slots : Map[String, ChatOpenSlot]
+  slots_by_station : Map[String, Map[String, Bool]]
+  waiting_by_station : Map[String, Map[String, Bool]]
   making : Map[String, Bool]
   mut next_slot_id : Int64
   mut next_req_gen : Int64
@@ -198,10 +200,105 @@ pub struct ChatOpenSyncState {
 pub fn ChatOpenSyncState::new() -> ChatOpenSyncState {
   ChatOpenSyncState::{
     slots: Map::new(),
+    slots_by_station: Map::new(),
+    waiting_by_station: Map::new(),
     making: Map::new(),
     next_slot_id: 1L,
     next_req_gen: 1L,
   }
+}
+
+fn ChatOpenSyncState::insert_slot(self : ChatOpenSyncState, st : String, key : String, slot : ChatOpenSlot) -> Unit {
+  self.slots.set(key, slot)
+  match self.slots_by_station.get(st) {
+    Some(bucket) => bucket.set(key, true)
+    None => {
+      let bucket : Map[String, Bool] = Map::new()
+      bucket.set(key, true)
+      self.slots_by_station.set(st, bucket)
+    }
+  }
+  if !slot.opened {
+    match self.waiting_by_station.get(st) {
+      Some(bucket) => bucket.set(key, true)
+      None => {
+        let bucket : Map[String, Bool] = Map::new()
+        bucket.set(key, true)
+        self.waiting_by_station.set(st, bucket)
+      }
+    }
+  }
+}
+
+fn ChatOpenSyncState::remove_slot(self : ChatOpenSyncState, st : String, key : String) -> Option[ChatOpenSlot] {
+  let removed = self.slots.get(key)
+  if removed.is_none() {
+    return None
+  }
+  self.slots.remove(key)
+  match self.slots_by_station.get(st) {
+    Some(bucket) => {
+      bucket.remove(key)
+      if bucket.length() == 0 {
+        self.slots_by_station.remove(st)
+      }
+    }
+    None => ()
+  }
+  match self.waiting_by_station.get(st) {
+    Some(bucket) => {
+      bucket.remove(key)
+      if bucket.length() == 0 {
+        self.waiting_by_station.remove(st)
+      }
+    }
+    None => ()
+  }
+  removed
+}
+
+fn ChatOpenSyncState::mark_slot_opened(self : ChatOpenSyncState, slot : ChatOpenSlot) -> Unit {
+  slot.opened = true
+  let key = cos_slot_key(slot.station, slot.thread)
+  match self.waiting_by_station.get(slot.station) {
+    Some(bucket) => {
+      bucket.remove(key)
+      if bucket.length() == 0 {
+        self.waiting_by_station.remove(slot.station)
+      }
+    }
+    None => ()
+  }
+}
+
+fn ChatOpenSyncState::has_waiting_station(self : ChatOpenSyncState, st : String) -> Bool {
+  match self.waiting_by_station.get(st) {
+    Some(bucket) => {
+      let ks = bucket.keys()
+      for i in 0..<ks.length() {
+        let k = ks[i]
+        match self.slots.get(k) {
+          Some(slot) if !slot.opened => return true
+          _ => bucket.remove(k)
+        }
+      }
+      if bucket.length() == 0 {
+        self.waiting_by_station.remove(st)
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn ChatOpenSyncState::has_any_waiting(self : ChatOpenSyncState) -> Bool {
+  let sts = self.waiting_by_station.keys()
+  for i in 0..<sts.length() {
+    if self.has_waiting_station(sts[i]) {
+      return true
+    }
+  }
+  false
 }
 
 pub fn ChatOpenSyncState::clear(self : ChatOpenSyncState) -> Unit {
@@ -213,23 +310,31 @@ pub fn ChatOpenSyncState::clear(self : ChatOpenSyncState) -> Unit {
     }
   }
   self.slots.clear()
+  self.slots_by_station.clear()
+  self.waiting_by_station.clear()
   self.making.clear()
 }
 
 /// Drop open-chat slots ONLY for the given `stations` without disturbing other workspaces' open slots!
 pub fn ChatOpenSyncState::drop_stations(self : ChatOpenSyncState, stations : Array[String]) -> Unit {
   for i in 0..<stations.length() {
-    let pref = stations[i] + "\u{01}"
-    let sks = self.slots.keys()
-    for j in 0..<sks.length() {
-      if sks[j].starts_with(pref) {
-        match self.slots.get(sks[j]) {
-          Some(s) => s.cancel_all()
-          None => ()
+    let st = stations[i]
+    match self.slots_by_station.get(st) {
+      Some(bucket) => {
+        let sks = bucket.keys()
+        for j in 0..<sks.length() {
+          match self.slots.get(sks[j]) {
+            Some(s) => s.cancel_all()
+            None => ()
+          }
+          self.slots.remove(sks[j])
         }
-        self.slots.remove(sks[j])
+        self.slots_by_station.remove(st)
       }
+      None => ()
     }
+    self.waiting_by_station.remove(st)
+    let pref = st + "\u{01}"
     let mks = self.making.keys()
     for j in 0..<mks.length() {
       if mks[j].starts_with(pref) {
@@ -258,7 +363,7 @@ fn ClientCore::chat_open_slot_for(self : ClientCore, st : String, th : Int) -> C
       self.chat_open_sync.next_slot_id = sid + 1L
       let s = ChatOpenSlot::new(sid, st, th)
       s.visit_visible = self.attend_shown()
-      self.chat_open_sync.slots.set(key, s)
+      self.chat_open_sync.insert_slot(st, key, s)
       s
     }
   }
@@ -268,9 +373,8 @@ fn ClientCore::chat_open_slot_for(self : ClientCore, st : String, th : Int) -> C
 /// `chat` subscription for `(station, thread)` unsubscribes.
 pub fn ClientCore::close_chat_open_slot(self : ClientCore, station : String, thread : Int) -> Unit {
   let key = cos_slot_key(station, thread)
-  match self.chat_open_sync.slots.get(key) {
+  match self.chat_open_sync.remove_slot(station, key) {
     Some(s) => {
-      self.chat_open_sync.slots.remove(key)
       s.cancel_all()
       self.sync_page_waiting_hook(station)
     }
@@ -323,17 +427,7 @@ fn ClientCore::refresh_open_chat_subs(self : ClientCore, st : String, th : Int) 
 
 /// Whether any subscribed `chat` slot on `station` is currently waiting for its initial value (`link.ts:1166`).
 pub fn ClientCore::has_waiting_chat_open(self : ClientCore, station : String) -> Bool {
-  let pref = station + "\u{01}"
-  let ks = self.chat_open_sync.slots.keys()
-  for i in 0..<ks.length() {
-    if ks[i].starts_with(pref) {
-      match self.chat_open_sync.slots.get(ks[i]) {
-        Some(slot) => if !slot.opened { return true }
-        None => ()
-      }
-    }
-  }
-  false
+  self.chat_open_sync.has_waiting_station(station)
 }
 
 /// O(log N) 1-row PK lookup of the highest locally held `entry` sequence for `(st, th)` (`0` when empty),
@@ -558,7 +652,7 @@ pub fn ClientCore::prepare_chat_open_sync(
         page.at = Some(n)
         page.at_offset = target_at_offset
         self.chat_pages.set(chat_page_key(st, th), page)
-        slot.opened = true
+        self.chat_open_sync.mark_slot_opened(slot)
         self.sync_page_waiting_hook(st)
         return None
       }
@@ -569,18 +663,18 @@ pub fn ClientCore::prepare_chat_open_sync(
   // Branch 2: Cold chat (`!has_span`, or retrying missing cold `summary` after partial fallback, `chat-reconnect.test.ts` `[1]-[4]`).
   if !has_span || (summary_rec.is_none() && slot.retry_attempt > 0 && !slot.cold_done) {
     if known_chat && latest == 0 {
-      slot.opened = true
+      self.chat_open_sync.mark_slot_opened(slot)
       self.sync_page_waiting_hook(st)
       return None
     }
     if slot.cold_done {
-      slot.opened = true
+      self.chat_open_sync.mark_slot_opened(slot)
       self.sync_page_waiting_hook(st)
       return None
     }
     if !online {
       if known_chat {
-        slot.opened = true
+        self.chat_open_sync.mark_slot_opened(slot)
         self.sync_page_waiting_hook(st)
         return None
       }
@@ -614,13 +708,13 @@ pub fn ClientCore::prepare_chat_open_sync(
     page.first = Some(first_n)
     page.last = Some(span_max)
     self.chat_pages.set(chat_page_key(st, th), page)
-    slot.opened = true
+    self.chat_open_sync.mark_slot_opened(slot)
     self.sync_page_waiting_hook(st)
     return None
   }
 
   // < 1 page behind (or caught up): open immediately on cached entries and issue 1 `after=` read if behind!
-  slot.opened = true
+  self.chat_open_sync.mark_slot_opened(slot)
   self.sync_page_waiting_hook(st)
   if online && span_max < latest {
     self.schedule_chat_open_after(st, th, span_max)
@@ -632,12 +726,11 @@ pub fn ClientCore::prepare_chat_open_sync(
 pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : String) -> Unit {
   self.clear_attend_failed_station(st)
   self.send_parked_reads(st)
-  let pref = st + "\u{01}"
-  let ks = self.chat_open_sync.slots.keys()
+  let ks = match self.chat_open_sync.slots_by_station.get(st) {
+    Some(bucket) => bucket.keys()
+    None => return
+  }
   for i in 0..<ks.length() {
-    if !ks[i].starts_with(pref) {
-      continue
-    }
     match self.chat_open_sync.slots.get(ks[i]) {
       Some(slot) => {
         slot.cancel_retry()
@@ -758,7 +851,7 @@ fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int,
       cur.cancel_retry()
       cur.retry_attempt = 0
       cur.cold_done = true
-      cur.opened = true
+      self.chat_open_sync.mark_slot_opened(cur)
       self.sync_page_waiting_hook(st)
       self.refresh_open_chat_subs(st, th)
     } else if !auth_still_same {
@@ -1276,6 +1369,15 @@ fn ClientCore::schedule_chat_open_range(
           if req_stream == self.station_stream_no(st) {
             cur.gap_tried = Some((from, to, self.chat_latest(st, th), req_stream))
           }
+          if !cur.opened {
+            if !cur.cold_done {
+              self.schedule_chat_open_cold(st, th, false, read_parent)
+            } else {
+              cur.opened = true
+              self.sync_page_waiting_hook(st)
+              self.refresh_open_chat_subs(st, th)
+            }
+          }
           return
         }
         if applied {
@@ -1290,7 +1392,7 @@ fn ClientCore::schedule_chat_open_range(
             let page = ChatPage::new(weighted)
             page.first = Some(from)
             self.chat_pages.set(chat_page_key(st, th), page)
-            cur.opened = true
+            self.chat_open_sync.mark_slot_opened(cur)
             self.sync_page_waiting_hook(st)
             self.refresh_open_chat_subs(st, th)
             self.start_silent_older_backfill(st, th)

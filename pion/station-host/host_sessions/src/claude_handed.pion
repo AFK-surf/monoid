@@ -386,7 +386,10 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
     let turn = owner.failover.login_holds.get(key).unwrap_or("")
     owner.borrow.drop_parked_of(key)
     let_go_login_hold(owner, key, release)
-    if turn != "" { let _ = turn_notice_at(db, key, turn, RESTART_CUT_OFF_NOTICE, at, bind_retry=true, owner=Some(owner)) }
+    if turn != "" {
+      let (said, code) = cut_off_notice(failover_words_for(None, owner.data))
+      let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner))
+    }
   }
 }
 

@@ -28,12 +28,18 @@ fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[Stri
     return Err(Refused(403, EXTERNAL_REFUSED))
   }
   if starter.starts_with("slack:") {
+    // (an account's by the app first; else the email its platform said of them, as host_sessions asked it, never a
+    // word of the agent's or the request's: sessions/starter.ts `starterOf`)
     match db.first("SELECT email_lower FROM session_creators WHERE session_key=?1 LIMIT 1", args) {
       Ok(Some(r)) => {
         let known = jscase::lower(row_text(r, "email_lower").trim())
         if known != "" { starter = known }
       }
       _ => ()
+    }
+    if starter.starts_with("slack:") {
+      // (the platform's user id as it was kept: ids are told apart by case)
+      match station_store::platform_starter_email(row_text(row,"created_by")) { Some(e) => starter = e; None => () }
     }
   }
   let person = jscase::lower(named.trim())

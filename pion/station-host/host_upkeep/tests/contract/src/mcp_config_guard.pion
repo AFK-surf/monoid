@@ -84,9 +84,18 @@ fn mcp_config_guard_case(w : World, root : String) -> Result[Unit, String] {
         return
       }
       m.reload(w, "alpha")
-      let vr = base_codec::json_stringify(base_codec::json_arr(m.view(w)))
-      if !vr.contains("\"name\":\"alpha\"") {
-        err1 = Some("reload lost alpha on " + bad)
+      // `Reload` and the `Sync` clearing the probe share one FIFO: the probe's slot leaves shared_digest only once that
+      // `Sync`'s reconcile ran, so the reload has finished on `bad` before config.json is replaced again.
+      m.clear_dynamic("probe:" + tag)
+      if !mcg_wait_digest(w, m, Some("ws-p"), "\"probe-" + tag + "\":", false) {
+        err1 = Some("reload/reconcile did not finish for " + bad)
+        m.stop()
+        return
+      }
+      let vrs = m.view(w)
+      let vr = base_codec::json_stringify(base_codec::json_arr(vrs))
+      if vrs.length() != 2 || !vr.contains("\"name\":\"alpha\"") || !vr.contains("\"name\":\"beta\"") {
+        err1 = Some("reload lost static servers on " + bad + ": " + vr)
         m.stop()
         return
       }
@@ -151,7 +160,14 @@ fn mcp_config_guard_case(w : World, root : String) -> Result[Unit, String] {
       Ok(_) => ()
     }
     m.clear_dynamic("probe:cold")
-    // A second Sync guarantees the previous reconcile_with (including persist_catalog()) has returned.
+    // The probe leaves the slots inside that Sync's reconcile, after it read config.json but before persist_catalog().
+    // Registering the next probe only then keeps it out of this reconcile: it shows once the following Sync runs, after
+    // this one (persist_catalog() included) has returned.
+    if !mcg_wait_digest(w, m, Some("ws-p"), "\"probe-cold\":", false) {
+      err2 = Some("reconcile did not start on valid {}")
+      m.stop()
+      return
+    }
     m.set_dynamic("probe:cold2", "probe-cold2", Some("ws-p"), mcg_probe_cfg())
     if !mcg_wait_digest(w, m, Some("ws-p"), "\"probe-cold2\":", true) {
       err2 = Some("reconcile did not finish on valid {}")

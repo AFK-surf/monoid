@@ -237,7 +237,13 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
         .allow_ellipsis(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
         .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         |> ignore
-        sf::tip_node(tips, b, tag_text) |> ignore
+        sf::tip_node(tips, b, fn() {
+          if can_edit() {
+            proj_t("web-main.projects.tags_manage")
+          } else {
+            tag_text()
+          }
+        }) |> ignore
       }, loc="src/sfpages/chat_project_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/chat_project_node.pion@stillfail")
@@ -492,6 +498,46 @@ pub fn draw_row_tag_picker(body : view::View, close : () -> Unit, src : sfbase::
 }
 
 ///|
+/// Removable neutral `#tag` capsule chip (shared by `tag_picker_body` and `chat_info_projects_section_node`).
+/// Remove `×` is always visible when `can_edit()` (no hover-only opacity), hidden via `show` when read-only.
+fn proj_tag_chip_node(parent : view::View, tag_name : () -> String, can_edit : () -> Bool, on_remove : (String) -> Unit) -> Unit {
+  let chip_label = fn() { "#" + tag_name() }
+  parent.box(fn(chip) {
+    chip
+    .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
+    .min_height(.Is(Some(26.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
+    .padding(.By(fn() { if can_edit() { (8.0, 2.0, 4.0, 2.0) } else { (10.0, 2.0, 10.0, 2.0) } }), loc="src/sfpages/chat_project_node.pion@stillfail")
+    .gap(.Is(4.0), loc="src/sfpages/chat_project_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
+    .radius(.Is(1.0e6), loc="src/sfpages/chat_project_node.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.neutral_bg }), loc="src/sfpages/chat_project_node.pion@stillfail")
+    |> ignore
+    sf::words_node(chip, chip_label, fn() { proj_tag_words }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    .allow_ellipsis(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
+    .max_width(.Is(Some(140.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
+    |> ignore
+    chip.show(can_edit, at_once=true, fn(rm) {
+      sf::action_box_node(rm, fn() { sf::t("common.remove") + " " + chip_label() }, fn(_) { on_remove(signals::untracked(tag_name)) }, fn(xb) {
+        xb
+        .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .min_width(.Is(Some(18.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .min_height(.Is(Some(18.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .radius(.Is(1.0e6), loc="src/sfpages/chat_project_node.pion@stillfail")
+        |> ignore
+        sf::hover_ground_node(xb)
+        sf::focus_ring_node(xb)
+        sf::icon_node(xb, "close", 11.0, .By(fn() { if sf::lit_node(xb) { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/chat_project_node.pion@stillfail")
+  }, loc="src/sfpages/chat_project_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// The tag picker body of a chat as `of` reads it, rendered into `body`.
 fn tag_picker_body(body : view::View, _close : () -> Unit, src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassOf) -> Unit {
   let scope_ = settings::workspace_of(r.station)
@@ -522,6 +568,20 @@ fn tag_picker_body(body : view::View, _close : () -> Unit, src : sfbase::Source,
       }
     }
   }
+  let remove_tag = fn(target : String) {
+    guard signals::untracked(can_edit) else {
+      err.set(proj_t("web-main.projects.read_only_hint"))
+      return
+    }
+    let th = match signals::untracked(of.thread) { Some(v) => v, Option::None => { return } }
+    err.set("")
+    sfbase::chat_remove_tag(src, r.station, th, signals::untracked(cur_tags), target, chat=r, on_done=fn(res) {
+      if !res.ok {
+        err.set(res.error)
+        sfbase::toast_later(res.error)
+      }
+    })
+  }
   body.box(fn(col) {
     sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/chat_project_node.pion@stillfail")
     sf::input_node(col, field, placeholder_by=fn() { proj_t("web-main.projects.tags_placeholder") }, small=true, edited=fn(s) {
@@ -539,8 +599,22 @@ fn tag_picker_body(body : view::View, _close : () -> Unit, src : sfbase::Source,
     col.show(fn() { err.get() != "" }, at_once=true, fn(e) {
       sf::words_node(e, fn() { err.get() }, fn() { proj_picker_err }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    col.show(fn() { !cur_tags().is_empty() }, at_once=true, fn(sel_wrap) {
+      sel_wrap.box(fn(trow) {
+        sf::style_node(trow, fn() { proj_info_tags_row() }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        trow.padding(.Is((2.0, 2.0, 2.0, 2.0)), loc="src/sfpages/chat_project_node.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+        trow.each(cur_tags, fn(tag) { tag }, at_once=true, fn(slot, tag_sig) {
+          proj_tag_chip_node(slot, fn() { tag_sig.get() }, can_edit, remove_tag)
+        }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/chat_project_node.pion@stillfail")
     col.show(fn() { err.get() == "" && cur_tags().length() >= sfbase::tags_max }, at_once=true, fn(e) {
-      sf::words_node(e, fn() { proj_t("web-main.projects.err_tags_max") }, fn() { proj_picker_muted }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+      e.box(fn(hw) {
+        hw.padding(.Is((4.0, 0.0, 4.0, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+        sf::words_node(hw, fn() { proj_t("web-main.projects.tags_max_hint") }, fn() { proj_picker_muted }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      |> ignore
     }, loc="src/sfpages/chat_project_node.pion@stillfail")
     col.pick(at_once=true, fn() { query.get().trim() }, fn(list_host, q) {
       let chain = sfbase::TagListChain::new(scope_, q=q)
@@ -565,6 +639,15 @@ fn tag_picker_body(body : view::View, _close : () -> Unit, src : sfbase::Source,
       }
       list_host.box(fn(list_col) {
         sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        let can_add_new = fn() {
+          q != "" && !merged_tags().contains(q) && cur_tags().length() < sfbase::tags_max
+        }
+        let has_below = fn() {
+          !merged_tags().is_empty() || snap().has_more || can_add_new()
+        }
+        list_col.show(fn() { !cur_tags().is_empty() && has_below() }, at_once=true, fn(d) {
+          proj_rule_node(d)
+        }, loc="src/sfpages/chat_project_node.pion@stillfail")
         list_col.each(merged_tags, fn(t) { t }, at_once=true, fn(row_slot, tag_sig) {
           let tname = fn() { tag_sig.get() }
           proj_picker_item_row(row_slot, fn() { "#" + tname() }, fn() { cur_tags().contains(tname()) }, fn() { toggle_tag(signals::untracked(tname)) })
@@ -574,9 +657,6 @@ fn tag_picker_body(body : view::View, _close : () -> Unit, src : sfbase::Source,
             chain.load_more(src)
           })
         }, loc="src/sfpages/chat_project_node.pion@stillfail")
-        let can_add_new = fn() {
-          q != "" && !merged_tags().contains(q) && cur_tags().length() < sfbase::tags_max
-        }
         list_col.show(can_add_new, at_once=true, fn(add_slot) {
           proj_picker_action_row(add_slot, "plus", fn() { proj_t("web-main.projects.tags_add") + " #" + q }, fn() {
             toggle_tag(q)
@@ -723,40 +803,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
         sf::style_node(trow, fn() { proj_info_tags_row() }, loc="src/sfpages/chat_project_node.pion@stillfail")
         trow.wraps(.Is(Some(6.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
         trow.each(tags_now, fn(tag) { tag }, fn(slot, tag_sig) {
-          let tname = fn() { tag_sig.get() }
-          let chip_label = fn() { "#" + tname() }
-          slot.box(fn(chip) {
-            chip
-            .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .min_height(.Is(Some(26.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .padding(.By(fn() { if can_edit() { (8.0, 2.0, 4.0, 2.0) } else { (10.0, 2.0, 10.0, 2.0) } }), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .gap(.Is(4.0), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .radius(.Is(1.0e6), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .ground(.By(fn() { sf::theme().p.neutral_bg }), loc="src/sfpages/chat_project_node.pion@stillfail")
-            |> ignore
-            sf::words_node(chip, chip_label, fn() { proj_tag_words }, loc="src/sfpages/chat_project_node.pion@stillfail")
-            .allow_ellipsis(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .max_width(.Is(Some(140.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
-            |> ignore
-            chip.show(can_edit, at_once=true, fn(rm) {
-              sf::action_box_node(rm, fn() { sf::t("common.remove") + " " + chip_label() }, fn(_) { remove_tag(signals::untracked(tname)) }, fn(xb) {
-                xb
-                .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-                .min_width(.Is(Some(18.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
-                .min_height(.Is(Some(18.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
-                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-                .lies_along(.Is(.Middle), loc="src/sfpages/chat_project_node.pion@stillfail")
-                .radius(.Is(1.0e6), loc="src/sfpages/chat_project_node.pion@stillfail")
-                |> ignore
-                sf::hover_ground_node(xb)
-                sf::icon_node(xb, "close", 11.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
-              }, loc="src/sfpages/chat_project_node.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          |> ignore
+          proj_tag_chip_node(slot, fn() { tag_sig.get() }, can_edit, remove_tag)
         }, loc="src/sfpages/chat_project_node.pion@stillfail")
         trow.show(fn() { can_edit() && tags_now().length() < sfbase::tags_max }, at_once=true, fn(add_slot) {
           sf::action_box_node(add_slot, fn() { proj_t("web-main.projects.tags_add") }, fn(at) { open_chat_tag_picker(src, r, view, from=.Node(at)) }, fn(b) {

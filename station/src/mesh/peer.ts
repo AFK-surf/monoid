@@ -285,6 +285,9 @@ export function lateWords(method: unknown): string {
   if (/\.(read|list|get|size|query)$/.test(m)) return "peer request timed out; it only reads: ask again";
   return "peer request timed out; execution may have happened";
 }
+/// What a request fails with when no connection to its station came within its answer time (NoLink: nothing was sent;
+/// Pion host_mesh peer_pool.pion says the same of a Connect timeout).
+export const NOT_CONNECTED = "the other station did not answer: its connection timed out";
 /// How long the receiving station waits to read a request's head line (aligned with ANSWER_MS so weak links carrying
 /// large JSON heads do not fail earlier than the caller's own deadline).
 const HEAD_READ_MS = ANSWER_MS;
@@ -544,6 +547,8 @@ export function peerCall(
     // Whether bytes of this request were written to the stream (once true, a non-Refused error is ambiguous).
     let wrote = false;
     let cancelled = false;
+    // Whether the request was given up before its connection came (its dial late): said NoLink, so nothing may go after.
+    let dialTimedOut = false;
     const beforeWrite = () => {
       try {
         request?.[CHECK_BYTES]?.();
@@ -601,6 +606,9 @@ export function peerCall(
       leave = dialed.leave;
       conn = body === null ? await dialed.made : await within(answerMs, dialed.made, late);
       leave();
+      // (its dial came up after the request was given up as not connected, another request keeping the dial: nothing
+      // goes, as its caller was told none went)
+      if (dialTimedOut) throw new NoLink(NOT_CONNECTED);
       if (!conn.alpn().equals(PEER_BYTES_ALPN)) {
         if (body !== null) throw new NoBytes("that station takes files only in chunks (it is not updated yet)");
         const stream = await open(conn);
@@ -673,6 +681,7 @@ export function peerCall(
       // Set inside `call` (which TypeScript does not follow).
       const failed = conn as Connection | null;
       const dialed = dial as Dial | null;
+      if (failed === null && (error as Error)?.message === late) dialTimedOut = true;
       // (no longer waiting for its dial: the last to stop gives it up)
       leave();
       // Given up on (its answer late, its connection gone, its bytes not taken): its stream ended both ways, so that it
@@ -713,6 +722,9 @@ export function peerCall(
       if (!(error instanceof Refused) && !(error instanceof NoBytes) && failed !== null) void letGo(target, failed);
       // Not connected in time: the next request dials again rather than wait on this dial.
       if (failed === null && dialed !== null && dialing.get(target) === dialed) dialing.delete(target);
+      // (no connection came in time: nothing was written, and the station was not reached, as Pion's host_mesh says a
+      // Connect timeout: `unreached`, never "execution may have happened")
+      if (dialTimedOut) throw new NoLink(NOT_CONNECTED);
       throw mark(error);
     }
   };

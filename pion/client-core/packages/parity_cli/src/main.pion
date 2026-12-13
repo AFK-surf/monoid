@@ -223,11 +223,15 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
       None => ()
     }
     let resp = viewwork_call(op, args, sess, vw, world)
-    return match vw.direct_sql {
+    let out = match vw.direct_sql {
       Some(ds) if ds.count_enabled && resp.starts_with("{\"ok\":") && resp.ends_with("}") =>
       resp.slice(0, resp.length() - 1) + ",\"sqlCount\":" + base_codec::json_stringify(ds.counts_json()) + "}"
       _ => resp
     }
+    // (what the call left in the account's deferred transaction committed before its host's next step, as `budget.*`;
+    // after its count, which says the call's own statements alone)
+    if !sess.db.is_closed() { let _ = sess.db.flush_soon() }
+    return out
   }
   match handle_l5_op(op, args, sess, world) {
     Some(r) => return r

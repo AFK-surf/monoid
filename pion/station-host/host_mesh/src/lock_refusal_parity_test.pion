@@ -25,7 +25,7 @@ fn lrp_plane(store : station_cloud::CloudStore, seed : Bytes, st_id : String) ->
     hub: HubRuntime::new("", "", "", store.fs, 0L),
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
-    rescue: RescueSide::new(),
+    rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),

@@ -3,7 +3,7 @@ import "base_codec"
 import "sql"
 import "store"
 
-let THREAD_APPLY_SLICE_ROWS : Int = 64
+let THREAD_APPLY_SLICE_ROWS : Int = 32
 
 let SQL_THREAD_LIST_SLICE : String =
 "SELECT t.id, t.last, t.read, t.unread, t.json, t.listed FROM json_each(?) AS k CROSS JOIN thread AS t ON t.station = ? AND t.id = k.value"
@@ -48,7 +48,7 @@ fn thread_list_water(
 }
 
 /// Take the old listed keys from a complete offer, or read the covering index if some were omitted.
-/// Only the legacy whole answer needs to compare stored summaries.
+/// Both whole and changed answers load existing rows in bounded PK slices.
 fn StationEvents::put_thread_changes(
   self : StationEvents,
   change : ThreadChanges,
@@ -78,7 +78,7 @@ fn StationEvents::put_thread_slice(
   let result = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let existing : Map[Int, (Option[Int64], Option[Int64], Option[Int64], String, Int64)] = Map::new()
     let listed : Map[Int, Bool] = Map::new()
-    if held.is_none() && end > start {
+    if end > start {
       let ids : Array[base_codec::Json] = []
       for i in start..<end {
         match thread_row_id(change.rows[i]) {
@@ -154,46 +154,32 @@ fn StationEvents::put_thread_slice(
       if writes.rows.contains(id) { continue }
       let mut base_view = row
       let mut preserved = false
-      let mut stored_for_cut : Option[base_codec::Json] = None
-      if held.is_none() {
-        match existing.get(id) {
-          Some((last, _, _, raw, _)) if raw.contains("\"entryRevision\"") || raw.contains("\"letterRevision\"") => {
-            match base_codec::json_parse(raw) {
-              base_codec::JsonParseResult::Ok(stored) => {
-                if revision_ahead(attachment_versions(stored), attachment_versions(row)) {
-                  base_view = preserve_revisions(row, stored, last.unwrap_or(0L).to_int())
-                  preserved = true
-                }
-              }
-              _ => {
-                change.partial = true
-                change.kept.remove(id)
-                continue
+      let mut parsed_stored : Option[base_codec::Json] = None
+      match existing.get(id) {
+        Some((last, _, _, raw, _)) if raw.contains("\"entryRevision\"") || raw.contains("\"letterRevision\"") => {
+          match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(stored) => {
+              parsed_stored = Some(stored)
+              if revision_ahead(attachment_versions(stored), attachment_versions(row)) {
+                base_view = preserve_revisions(row, stored, last.unwrap_or(0L).to_int())
+                preserved = true
               }
             }
-          }
-          _ => ()
-        }
-      } else {
-        match read_thread_view_in_burst(b, st, id) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some((_, stored))) => {
-            stored_for_cut = Some(stored)
-            if revision_ahead(attachment_versions(stored), attachment_versions(row)) {
-              base_view = preserve_revisions(row, stored, j_int(stored, "last"))
-              preserved = true
+            _ => {
+              change.partial = true
+              change.kept.remove(id)
+              continue
             }
           }
-          sql::SqlResult::Ok(None) => ()
         }
+        _ => ()
       }
       if cut >= 0L && self.revisions.since(id, cut) {
-        let current_stored = match stored_for_cut {
+        let current_stored = match parsed_stored {
           Some(s) => Some(s)
-          None => match read_thread_view_in_burst(b, st, id) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(Some((_, s))) => Some(s)
-            sql::SqlResult::Ok(None) => None
+          None => match existing.get(id) {
+            Some(_) => Some(base_codec::json_obj([]))
+            None => None
           }
         }
         match current_stored {

@@ -97,7 +97,7 @@ fn start_title_with(
 ) -> Result[Unit, String] {
   let launch = PendingFailover::{
     row: srow, turn, prompt: user_line(name_untitled_words(to)), tried: [], pending: None,
-    thread_id, trigger_ts, unsupported: false, on_start,
+    thread_id, trigger_ts, unsupported_from: None, on_start,
   }
   begin_failover_result(w, s, e, db, owner, key, launch, now)?
   // The preceding turn cleared running. While suspended, start_runner has not set it again.

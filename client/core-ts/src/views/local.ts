@@ -132,6 +132,8 @@ export class Local {
   readonly #outbox = new Map<string, J[]>();
   readonly #pending = new Map<string, Pending>();
   readonly #pendingDb = new Map<string, AccountDb>();
+  readonly #pendingByStation = new Map<string, Set<string>>();
+  readonly #pendingByMade = new Map<string, Set<string>>();
   /// The station's session back to the key this device created it with, kept across restarts.
   readonly #made = new Map<string, string>();
   readonly #firsts = new Map<string, First>();
@@ -191,7 +193,7 @@ export class Local {
     }
     for (const [, key, chat] of db.locals(PENDING)) if (isObject(chat)) {
       const pending = chat as unknown as Pending;
-      this.#pending.set(key, pending);
+      this.#setPending(key, pending);
       this.#pendingDb.set(key, db);
       if (pending.made) this.#made.set(join([pending.station, pending.made[0]]), key);
     }
@@ -266,6 +268,64 @@ export class Local {
 
   // ── chats asked for here ──
 
+  #indexPending(key: string, chat: Pending): void {
+    let byStation = this.#pendingByStation.get(chat.station);
+    if (byStation === undefined) this.#pendingByStation.set(chat.station, (byStation = new Set()));
+    byStation.add(key);
+    if (chat.made !== null) {
+      const madeKey = join([chat.station, chat.made[1]]);
+      let byMade = this.#pendingByMade.get(madeKey);
+      if (byMade === undefined) this.#pendingByMade.set(madeKey, (byMade = new Set()));
+      byMade.add(key);
+    }
+  }
+
+  #unindexPending(key: string, chat: Pending): void {
+    const byStation = this.#pendingByStation.get(chat.station);
+    if (byStation !== undefined) {
+      byStation.delete(key);
+      if (byStation.size === 0) this.#pendingByStation.delete(chat.station);
+    }
+    if (chat.made !== null) {
+      const madeKey = join([chat.station, chat.made[1]]);
+      const byMade = this.#pendingByMade.get(madeKey);
+      if (byMade !== undefined) {
+        byMade.delete(key);
+        if (byMade.size === 0) this.#pendingByMade.delete(madeKey);
+      }
+    }
+  }
+
+  #setPending(key: string, chat: Pending): void {
+    const prev = this.#pending.get(key);
+    if (prev !== undefined) this.#unindexPending(key, prev);
+    this.#pending.set(key, chat);
+    this.#indexPending(key, chat);
+  }
+
+  #deletePending(key: string): void {
+    const prev = this.#pending.get(key);
+    if (prev === undefined) return;
+    this.#unindexPending(key, prev);
+    this.#pending.delete(key);
+  }
+
+  #setPendingMade(key: string, chat: Pending, made: [string, number]): void {
+    if (chat.made !== null) {
+      const oldKey = join([chat.station, chat.made[1]]);
+      const oldSet = this.#pendingByMade.get(oldKey);
+      if (oldSet !== undefined) {
+        oldSet.delete(key);
+        if (oldSet.size === 0) this.#pendingByMade.delete(oldKey);
+      }
+    }
+    chat.made = made;
+    const madeKey = join([chat.station, made[1]]);
+    let byMade = this.#pendingByMade.get(madeKey);
+    if (byMade === undefined) this.#pendingByMade.set(madeKey, (byMade = new Set()));
+    byMade.add(key);
+  }
+
   #savePending(key: string): void {
     const chat = this.#pending.get(key);
     if (chat) this.#data.putLocal(PENDING, chat.station, key, chat);
@@ -284,7 +344,7 @@ export class Local {
     if (!key.startsWith(PENDING_PREFIX) || this.#pending.has(key)) throw CoreError.invalid("newChat.create: a key already used");
     this.#requireDurable(station);
     const now = this.#now();
-    this.#pending.set(key, { station, ask, createdAt: now, queue: [], failed: null, made: null, listed: false, making: false });
+    this.#setPending(key, { station, ask, createdAt: now, queue: [], failed: null, made: null, listed: false, making: false });
     const db = this.#data.of(station);
     if (db) this.#pendingDb.set(key, db);
     this.#savePending(key);
@@ -368,7 +428,7 @@ export class Local {
     chat.queue = chat.queue.filter((m) => m.id !== id);
     const gone = chat.queue.length === 0 && chat.failed !== null;
     if (gone) {
-      this.#pending.delete(key);
+      this.#deletePending(key);
       this.#pendingDb.delete(key);
       this.#data.putLocal(PENDING, chat.station, key, undefined);
     } else this.#savePending(key);
@@ -383,7 +443,7 @@ export class Local {
     const chat = this.#pending.get(key);
     if (!chat || chat.made || chat.making) return undefined;
     const uploads = chat.queue.flatMap((m) => arr(get(m, "uploads")) as { id: string }[]);
-    this.#pending.delete(key);
+    this.#deletePending(key);
     this.#pendingDb.delete(key);
     this.#data.putLocal(PENDING, chat.station, key, undefined);
     this.#changed({ kind: "pending", key });
@@ -421,7 +481,7 @@ export class Local {
   pendingMade(key: string, session: string, thread: number): [string, J][] {
     const chat = this.#pending.get(key);
     if (!chat || chat.made) return [];
-    chat.made = [session, thread];
+    this.#setPendingMade(key, chat, [session, thread]);
     this.#made.set(join([chat.station, session]), key);
     chat.making = false;
     const queue = chat.queue;
@@ -439,8 +499,11 @@ export class Local {
   pendingRows(station: string): J[] {
     this.#seen.pending.read();
     const out: J[] = [];
-    for (const [key, chat] of this.#pending) {
-      if (chat.station !== station) continue;
+    const keys = this.#pendingByStation.get(station);
+    if (keys === undefined) return out;
+    for (const key of keys) {
+      const chat = this.#pending.get(key);
+      if (chat === undefined) continue;
       const theirs: J = chat.made ? this.#data.chat(station, chat.made[0]) : this.#data.chatOfClientKey(station, key);
       if (theirs !== undefined) {
         if (chat.made && !chat.listed) {
@@ -630,7 +693,11 @@ export class Local {
       if (s !== station) continue;
       for (const m of list) if (m.state === "failed" && m.unreached === true && m.final !== true) messages.push([thread, String(m.id)]);
     }
-    const chats = [...this.#pending].filter(([, c]) => c.station === station && c.made === null && !c.making && c.unsent === true).map(([k]) => k);
+    const chats: string[] = [];
+    for (const key of this.#pendingByStation.get(station) ?? []) {
+      const c = this.#pending.get(key);
+      if (c !== undefined && c.made === null && !c.making && c.unsent === true) chats.push(key);
+    }
     return { messages, chats };
   }
 
@@ -674,8 +741,9 @@ export class Local {
     this.#seen.pending.read();
     this.#seen.outbox.read();
     const out = new Set<number>();
-    for (const chat of this.#pending.values()) {
-      if (chat.station !== station || chat.made === null) continue;
+    for (const key of this.#pendingByStation.get(station) ?? []) {
+      const chat = this.#pending.get(key);
+      if (chat === undefined || chat.made === null) continue;
       const thread = chat.made[1];
       if ((this.#outbox.get(join([station, thread])) ?? []).some((m) => m.state !== "failed")) out.add(thread);
     }
@@ -772,7 +840,7 @@ export class Local {
   outboxSent(station: string, thread: number, id: string, seq: number, shown: boolean): void {
     this.#sentIn.push([station, thread, seq]);
     if (this.#sentIn.length > 256) this.#sentIn.shift();
-    const madeHere = [...this.#pending.values()].some((c) => c.station === station && c.made?.[1] === thread);
+    const madeHere = (this.#pendingByMade.get(join([station, thread]))?.size ?? 0) > 0;
     if (!madeHere && !shown) return this.outboxRemove(station, thread, id);
     this.#outboxPut(station, thread, this.outbox(station, thread).map((m) => (m.id === id ? { ...m, seq, state: "sent" } : m)));
     this.#changed({ kind: "outbox", station, thread });
@@ -1130,8 +1198,9 @@ export class Local {
       else if (session !== null) sessions.push(session);
     };
     for (const c of this.#changing) if (c.station === station && !c.restoreGuard) add(c.thread, c.session);
-    for (const [key, chat] of this.#pending) {
-      if (chat.station !== station || !chat.made) continue;
+    for (const key of this.#pendingByStation.get(station) ?? []) {
+      const chat = this.#pending.get(key);
+      if (chat === undefined || !chat.made) continue;
       sessions.push(chat.made[0], key);
     }
     return { threads, sessions };
@@ -1241,9 +1310,10 @@ export class Local {
       this.#changed({ kind: "first", station: from, key: session });
       this.#changed({ kind: "first", station: to, key: session });
     }
-    for (const [key, chat] of this.#pending) {
-      if (chat.station !== from || chat.made?.[0] !== session) continue;
-      this.#pending.set(key, { ...chat, station: to, made: there === null ? chat.made : [session, there] });
+    for (const key of [...(this.#pendingByStation.get(from) ?? [])]) {
+      const chat = this.#pending.get(key);
+      if (chat === undefined || chat.made?.[0] !== session) continue;
+      this.#setPending(key, { ...chat, station: to, made: there === null ? chat.made : [session, there] });
       this.#pendingDb.set(key, this.#data.of(to) ?? this.#pendingDb.get(key)!);
       this.#made.delete(join([from, session]));
       this.#made.set(join([to, session]), key);
