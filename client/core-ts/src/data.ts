@@ -4249,7 +4249,8 @@ export class Data {
     this.#maints.set(db, maint);
     for (const task of db.maintTasks()) {
       if (task.name === "chat.find" && this.#chatFind !== null) continue;
-      maint.add(task);
+      if (task.name === "md.swap") maint.add({ ...task, ended: () => maint.add(db.logBytesTask()) });
+      else maint.add(task);
     }
     if (this.#chatFind !== null && !db.readOnly && db.chatFindVerified && db.chatFind.hasLeft(db.sql, this.#chatFind.key())) {
       maint.add(db.chatFindTask(this.#chatFind.key, this.#chatFind.maker, this.#chatFind.onSettled));

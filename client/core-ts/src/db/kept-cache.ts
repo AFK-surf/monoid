@@ -320,7 +320,7 @@ export class KeptCacheStore {
         if (this.#mdSize <= target) {
           this.#mdEvicting = false;
         } else {
-          const rows = this.#env.sql.all("SELECT station, key, size FROM md_kept WHERE used >= -9007199254740991 ORDER BY used LIMIT ?", [MD_EVICT_PAGE]);
+          const rows = this.#env.sql.all("SELECT station, key, size FROM md_kept WHERE used >= -9007199254740991 ORDER BY used, station, key LIMIT ?", [MD_EVICT_PAGE]);
           const byStation = new Map<string, string[]>();
           let evicted = 0;
           for (const r of rows) {
@@ -385,6 +385,10 @@ export class KeptCacheStore {
     recountLogs(this.#env.sql);
     this.#logsCounted.clear();
     this.#transcripts = undefined;
+  }
+
+  forgetMdCount(): void {
+    this.#logsCounted.delete(MD_COUNTED);
   }
 
   /// One step of counting the logs not counted yet (schema.ts ensureLogBytes: each station's of a table, once), in a

@@ -16,6 +16,8 @@ pub struct Sql {
   /// Indexes the caller left to make later (their tables held rows as it opened): a read naming one of them by
   /// `INDEXED BY` runs without it meanwhile (`as_built`), walking its table, its answer the same.
   pub indexes_later : Map[String, Bool]
+  /// Other work the caller left to later on this connection (a table made again), by name: `as_built` never reads it.
+  pub tasks_later : Map[String, Bool]
   pub temporary : Bool
   mut on_failure : Option[(String) -> Unit]
   mut on_write : Option[(String) -> Unit]
@@ -58,7 +60,7 @@ pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -79,7 +81,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }

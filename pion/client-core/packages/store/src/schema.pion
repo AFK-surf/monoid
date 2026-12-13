@@ -202,7 +202,7 @@ pub fn sql_ensure_kept() -> String {
 
 /// DDL for `md_kept` and its indexes (schema.ts `ensureMdKept`).
 pub fn sql_ensure_md_kept() -> String {
-  "CREATE TABLE IF NOT EXISTS md_kept (station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, key)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS md_kept_used ON md_kept (used); CREATE INDEX IF NOT EXISTS md_kept_of ON md_kept (station, of);"
+  MD_TABLE
 }
 
 /// DDL for `moved` table (schema.ts `ensureMoved`).
