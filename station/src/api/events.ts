@@ -1373,9 +1373,6 @@ export class Events {
   screens(listed: (lang: Lang) => ((viewer: InWorkspace) => unknown) | unknown, langs?: Iterable<Lang>) {
     if (!this.listening() && this.taking === null) return;
     const activeLangs = new Set<Lang>(langs ?? this.langs);
-    if (!langs) for (const c of this.clients) activeLangs.add(c.lang);
-    if (activeLangs.size === 0 && this.last) activeLangs.add(this.last.lang);
-    if (activeLangs.size === 0) return;
     const scopes = new Map<string, { workspace: string; home: boolean }>();
     const addScope = (workspace: string, home: boolean) => {
       const key = home ? "home" : workspace;
@@ -1383,7 +1380,13 @@ export class Events {
       if (!existing || (existing.workspace === "" && workspace !== "")) scopes.set(key, { workspace, home });
     };
     for (const w of this.deps.workspaces?.() ?? []) addScope(w.workspace, w.home);
-    for (const c of this.clients) addScope(c.viewer.workspace, c.viewer.home !== false);
+    // (the streams' languages and workspaces in one walk of them)
+    for (const c of this.clients) {
+      if (!langs) activeLangs.add(c.lang);
+      addScope(c.viewer.workspace, c.viewer.home !== false);
+    }
+    if (activeLangs.size === 0 && this.last) activeLangs.add(this.last.lang);
+    if (activeLangs.size === 0) return;
     if (this.last) addScope(this.last.viewer.workspace, this.last.viewer.home !== false);
     if (scopes.size === 0) return;
     for (const lang of activeLangs) {

@@ -397,25 +397,43 @@ function sameHosts(a: PoolHostRecord["hosts"], b: PoolHostRecord["hosts"]): bool
 /// What both of two pool configs allow (a lease's targets in both, the hosts trusted in both), with `next`'s gones owed
 /// and `before`'s revision: what stands when `next` could not be kept.
 /// `resign`: a console's record narrowed so, signed anew by this station.
-function poolMeet(before: PoolKept, next: PoolKept, home: string | null, resign: (ws: string, owner: string, r: PoolHostRecord) => PoolHostRecord): PoolKept {
+/// (each looked up by key, never by a walk of `before`'s: a lease's first of its share and profile, its targets, a
+/// console's hosts and this machine's own each a set)
+export function poolMeet(before: PoolKept, next: PoolKept, home: string | null, resign: (ws: string, owner: string, r: PoolHostRecord) => PoolHostRecord): PoolKept {
+  const key = (...parts: unknown[]) => JSON.stringify(parts);
+  const hadOf = new Map<string, PoolKept["leases"][number]>();
+  if (next.role === "pool" && before.role === "pool") {
+    for (const b of before.leases) {
+      const k = key(b.share_id, b.profile_id);
+      if (!hadOf.has(k)) hadOf.set(k, b);
+    }
+  }
+  const targetsOf = new Map<object, Set<string>>();
   const leases = next.role !== "pool" || before.role !== "pool" ? [] : next.leases.flatMap((l) => {
-    const had = before.leases.find((b) => b.share_id === l.share_id && b.profile_id === l.profile_id);
+    const had = hadOf.get(key(l.share_id, l.profile_id));
     if (had === undefined) return [];
-    return [{ ...l, targets: l.targets.filter((t) => had.targets.some((x) => x.workspace === t.workspace && x.station === t.station && x.scope === t.scope)) }];
+    let targets = targetsOf.get(had);
+    if (targets === undefined) {
+      targets = new Set(had.targets.map((x) => key(x.workspace, x.station, x.scope)));
+      targetsOf.set(had, targets);
+    }
+    const kept = targets;
+    return [{ ...l, targets: l.targets.filter((t) => kept.has(key(t.workspace, t.station, t.scope))) }];
   });
   // (each workspace's records of its pool hosts: those in both, as `next` dates them)
   // (each workspace's records of its pool hosts: a console's narrowed to those in both, signed anew where narrowed)
   const records: Record<string, PoolHostRecords> = structuredClone(next.records);
   for (const [ws, by] of Object.entries(records)) {
     for (const [owner, r] of Object.entries(by.consoles ?? {})) {
-      const was = before.records[ws]?.consoles?.[owner]?.hosts ?? [];
-      const both = r.hosts.filter((h) => was.some((b) => b.station === h.station && b.workspace === h.workspace));
+      const was = new Set((before.records[ws]?.consoles?.[owner]?.hosts ?? []).map((b) => key(b.station, b.workspace)));
+      const both = r.hosts.filter((h) => was.has(key(h.station, h.workspace)));
       if (both.length < r.hosts.length) by.consoles![owner] = resign(ws, owner, { ...r, hosts: both });
     }
   }
   // (this machine's own hosts in both; paused where either is; nothing borrowed where either is a pool, until a config
   // is written)
-  const local = next.local.filter((h) => before.local.some((b) => b.station === h.station && b.workspace === h.workspace && (b.consumerWorkspace ?? null) === (h.consumerWorkspace ?? null)));
+  const hadLocal = new Set(before.local.map((b) => key(b.station, b.workspace, b.consumerWorkspace ?? null)));
+  const local = next.local.filter((h) => hadLocal.has(key(h.station, h.workspace, h.consumerWorkspace ?? null)));
   const paused = before.paused || next.paused;
   const borrowBlocked = before.role === "pool" || next.role === "pool" || before.borrowBlocked === true;
   const role = next.role === before.role ? next.role : "none";

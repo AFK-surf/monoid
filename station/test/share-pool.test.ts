@@ -16,10 +16,10 @@ import { Cloud } from "../src/cloud/state.ts";
 import { Refused } from "../src/mesh/bus.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Fibers } from "../src/ops/fibers.ts";
-import { PoolHostManaged, Sharing, portable, type SharingDeps } from "../src/share/index.ts";
+import { PoolHostManaged, Sharing, poolMeet, portable, type SharingDeps } from "../src/share/index.ts";
 import { Store } from "../src/store/store.ts";
 import { agyToken } from "../src/agents/agy.ts";
-import { composeOutside, hostRecordMessage, OUTSIDE_SHARE_METHODS, parsePoolConfig, poolCapped, PoolConfigError, poolHealth, PoolNotKept, namedTold, POOL_STATE_BUDGET, poolStateWithin, quotaSummary, targetsSaid, workspaceCounts } from "../src/share/pool.ts";
+import { composeOutside, emptyPool, hostRecordMessage, OUTSIDE_SHARE_METHODS, parsePoolConfig, type PoolHost, type PoolHostRecord, type PoolKept, poolCapped, PoolConfigError, poolHealth, PoolNotKept, namedTold, POOL_STATE_BUDGET, poolStateWithin, quotaSummary, targetsSaid, workspaceCounts } from "../src/share/pool.ts";
 import { saveClaudeToken } from "../src/accounts/oauth.ts";
 import { chmodSync } from "node:fs";
 import { allowedIn } from "../src/sessions/config.ts";
@@ -2096,4 +2096,65 @@ test("poolState reports sorted deduped pending_revocations even when role is non
   assert.ok(Buffer.byteLength(JSON.stringify(out)) <= POOL_STATE_BUDGET);
   assert.equal(acct.check_text, null, "display field trimmed first");
   assert.equal(out.pending_revocations.length, 4, "pending_revocations preserved over display fields");
+});
+
+// A pool config not written leaves only what both configs allow (share/index.ts `poolMeet`): found by key, it keeps
+// what a walk of the old config for each lease, target, console host and machine host kept, in `next`'s order.
+
+/// What it kept by walks (before it looked by key).
+function walked(before: PoolKept, next: PoolKept) {
+  const leases = next.role !== "pool" || before.role !== "pool" ? [] : next.leases.flatMap((l) => {
+    const had = before.leases.find((b) => b.share_id === l.share_id && b.profile_id === l.profile_id);
+    if (had === undefined) return [];
+    return [{ ...l, targets: l.targets.filter((t) => had.targets.some((x) => x.workspace === t.workspace && x.station === t.station && x.scope === t.scope)) }];
+  });
+  const consoles: Record<string, Record<string, string[]>> = {};
+  for (const [ws, by] of Object.entries(next.records)) {
+    for (const [owner, r] of Object.entries(by.consoles ?? {})) {
+      const was = before.records[ws]?.consoles?.[owner]?.hosts ?? [];
+      (consoles[ws] ??= {})[owner] = r.hosts.filter((h) => was.some((b) => b.station === h.station && b.workspace === h.workspace)).map((h) => h.name);
+    }
+  }
+  const local = next.local.filter((h) => before.local.some((b) => b.station === h.station && b.workspace === h.workspace && (b.consumerWorkspace ?? null) === (h.consumerWorkspace ?? null)));
+  return { leases, consoles, local };
+}
+
+test("poolMeet keeps what both configs allow, as walking the old config for each did", () => {
+  let seed = 3;
+  const rand = (n: number) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed % n;
+  };
+  const pick = <T>(xs: T[]): T => xs[rand(xs.length)]!;
+  const scopes = [undefined, "all", "whitelist"] as const;
+  const target = () => ({ workspace: pick(["w1", "w2"]), station: pick(["s1", "s2", "*"]), ...(rand(2) ? { scope: pick([...scopes]) } : {}) }) as PoolKept["leases"][number]["targets"][number];
+  const lease = () => ({ share_id: pick(["a", "b", "c"]), profile_id: pick(["p", "q"]), targets: Array.from({ length: rand(6) }, target) });
+  const host = (i: number): PoolHost => ({ station: pick(["s1", "s2", "s3"]), workspace: pick(["w1", "w2"]), name: `h${i}`, source: "local", ...(rand(3) === 0 ? { consumerWorkspace: pick(["c1", "c2"]) } : {}) });
+  const record = (n: number): PoolHostRecord => ({ at: 1, station: "s", hosts: Array.from({ length: n }, (_, i) => ({ station: pick(["s1", "s2", "s3"]), workspace: pick(["w1", "w2"]), name: `r${i}` })), sig: "x" });
+  const config = (): PoolKept => ({
+    ...emptyPool(),
+    role: rand(5) === 0 ? "none" : "pool",
+    leases: Array.from({ length: rand(8) }, lease),
+    records: { w1: { consoles: { o1: record(rand(6)), ...(rand(2) ? { o2: record(rand(6)) } : {}) } } },
+    local: Array.from({ length: rand(6) }, (_, i) => host(i)),
+  });
+  for (let round = 0; round < 300; round++) {
+    const before = config();
+    const next = config();
+    const nextCopy = structuredClone(next);
+    const met = poolMeet(before, next, null, (_ws, _owner, r) => ({ ...r, sig: "again" }));
+    const want = walked(before, next);
+    assert.deepEqual(met.leases, want.leases, `round ${round} leases`);
+    assert.deepEqual(met.local, want.local, `round ${round} local`);
+    for (const [ws, owners] of Object.entries(want.consoles)) {
+      for (const [owner, names] of Object.entries(owners)) {
+        const r = met.records[ws]!.consoles![owner]!;
+        assert.deepEqual(r.hosts.map((h) => h.name), names, `round ${round} ${ws}/${owner}`);
+        // (narrowed: signed anew; else as `next` had it)
+        assert.equal(r.sig, names.length < next.records[ws]!.consoles![owner]!.hosts.length ? "again" : "x");
+      }
+    }
+    assert.deepEqual(next, nextCopy, "next left as it was");
+    assert.equal(met.revision, before.revision);
+  }
 });

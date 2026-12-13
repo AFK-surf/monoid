@@ -1751,7 +1751,7 @@ export class AccountDb {
   hasMd(station: string, key: string): boolean { return this.#keptCache.hasMd(station, key); }
   hasMdMany(station: string, keys: readonly string[]): Set<string> { return this.#keptCache.hasMdMany(station, keys); }
   oldMdOwners(reading: number, after: { station: string; of: string }): { station: string; of: string }[] { return this.#keptCache.oldMdOwners(reading, after); }
-  hasOldMd(station: string, of: string, reading: number): boolean { return this.#keptCache.hasOldMd(station, of, reading); }
+  oldMdKeys(station: string, of: string, reading: number): Set<string> { return this.#keptCache.oldMdKeys(station, of, reading); }
   mdSourcePage(station: string, of: string, before: number): { n: number; json: unknown }[] { return this.#keptCache.mdSourcePage(station, of, before); }
   keptMd(station: string, key: string): { used: number; json: string } | null { return this.#keptCache.keptMd(station, key); }
   keptMdMany(station: string, keys: readonly string[]): Map<string, { used: number; json: string }> { return this.#keptCache.keptMdMany(station, keys); }

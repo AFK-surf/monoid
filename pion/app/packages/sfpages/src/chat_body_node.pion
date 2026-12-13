@@ -1471,18 +1471,32 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   }
   v.reacts(fn() { collections::arr_map(sending(), fn(l) { "o:" + l.row.id }) }, fn(sent) {
     let on_way = signals::untracked(sending)
-    for k in sent {
+    // (what is on its way is the list the keys were read from, so each is found at its own place; only past one that
+    // is not, the rest by a map of them made once: a page of sends costs its length, not its square)
+    let mut by_key : Option[Map[String, sfbase::LocalSent]] = None
+    for idx in 0..<sent.length() {
+      let k = sent[idx]
       guard !collections::ordered_set_contains_mapkey(sent_watched, k) else { continue }
-      let mut at = None
-      for j in 0..<on_way.length() {
-        if "o:" + on_way[j].row.id == k {
-          at = Some(j)
-          break
+      let found : Option[sfbase::LocalSent] = if idx < on_way.length() && "o:" + on_way[idx].row.id == k {
+        Some(on_way[idx])
+      } else {
+        let index = match by_key {
+          Some(m) => m
+          None => {
+            let m : Map[String, sfbase::LocalSent] = Map::new()
+            for l in on_way {
+              let lk = "o:" + l.row.id
+              if !m.contains(lk) { m.set(lk, l) }
+            }
+            by_key = Some(m)
+            m
+          }
         }
+        index.get(k)
       }
-      guard at is Some(i) else { continue }
+      guard found is Some(l) else { continue }
       sent_watched.insert(k)
-      sent_looked_for.push((k, on_way[i].newest, on_way[i].before, sent_discard_now()))
+      sent_looked_for.push((k, l.newest, l.before, sent_discard_now()))
       cancel_sent_check()
       sent_check_cancel.v = Some(v.at_moment_active(v.cause_at() + chat_sent_unseen_ms, check_sent_looked_for, later=true, while_covered=false, loc="src/sfpages/chat_body_node.pion@stillfail"),)
     }

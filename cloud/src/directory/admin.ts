@@ -557,7 +557,7 @@ export class DirectoryAdmin {
     const now = nowSeconds();
     this.#db.run("INSERT INTO invite_codes (code, note, created_by, created_at, expires_at, beta) VALUES (?, ?, ?, ?, ?, ?)", code, clean, sub, now, now + ttl * 24 * 60 * 60, beta ? 1 : null);
     this.adminChanged("invite-codes");
-    return this.#host.inviteCodes().find((c) => c.code === code)!;
+    return this.#host.inviteCodes(null, [code])[0]!;
   }
 
   /** Stops an unused code from being redeemed; a used one has done its work and stays as it is. */
