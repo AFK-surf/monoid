@@ -355,3 +355,72 @@ test "sha256_files hashes many files at once, each path once, as sha256 of its b
   }
   apk_must(reads == [abc, "/d/missing"], reads.join(","))
 }
+
+test "resolve_baseline_profile resolves optional baselineProfile relative to base" {
+  let empty_cfg = parsed("{\"namespace\":\"dev.mbui\"}")
+  apk_must(opt_str(resolve_baseline_profile(empty_cfg, "/app")) == "None", "absent")
+  let blank_cfg = parsed("{\"baselineProfile\":\"\"}")
+  apk_must(opt_str(resolve_baseline_profile(blank_cfg, "/app")) == "None", "blank")
+  let rel_cfg = parsed("{\"baselineProfile\":\"app/src/main/baseline-prof.txt\"}")
+  apk_must(
+    opt_str(resolve_baseline_profile(rel_cfg, "/app")) == "Some(/app/app/src/main/baseline-prof.txt)",
+    "rel",
+  )
+}
+
+test "select_profgen prefers latest then highest numeric version" {
+  let cands = profgen_candidates(["9.0", "16.0", "latest", "12.0.1", "custom"])
+  apk_must(cands == ["latest", "16.0", "12.0.1", "9.0", "custom"], cands.join(","))
+  let got_latest = select_profgen("/sdk/cmdline-tools", ["9.0", "latest", "16.0"], fn(p : String) -> Bool {
+    p == "/sdk/cmdline-tools/latest/bin/profgen" || p == "/sdk/cmdline-tools/16.0/bin/profgen"
+  })
+  apk_must(got_latest == Ok("/sdk/cmdline-tools/latest/bin/profgen"), "latest")
+  let got_ver = select_profgen("/sdk/cmdline-tools", ["9.0", "latest", "16.0", "12.0"], fn(p : String) -> Bool {
+    p == "/sdk/cmdline-tools/16.0/bin/profgen" || p == "/sdk/cmdline-tools/9.0/bin/profgen"
+  })
+  apk_must(got_ver == Ok("/sdk/cmdline-tools/16.0/bin/profgen"), "16.0")
+  let missing = select_profgen("/sdk/cmdline-tools", ["latest", "16.0"], fn(_p : String) -> Bool { false })
+  apk_must(missing is Err(_), "missing")
+}
+
+test "baseline_profile_cache_entry only emits when minifying with a profile hash" {
+  apk_must(opt_str(baseline_profile_cache_entry(false, Some("abc123"))) == "None", "debug")
+  apk_must(opt_str(baseline_profile_cache_entry(true, None)) == "None", "none")
+  apk_must(opt_str(baseline_profile_cache_entry(true, Some(""))) == "None", "empty")
+  apk_must(
+    opt_str(baseline_profile_cache_entry(true, Some("abc123"))) == "Some(profgen-v0_1_5_s abc123)",
+    "release",
+  )
+}
+
+test "has_profile_rules and is_valid_art_profile reject empty or corrupt profiles" {
+  apk_must(!has_profile_rules(""), "empty")
+  apk_must(!has_profile_rules("# comment only\n  \n"), "comments only")
+  apk_must(has_profile_rules("# header\nHSPLdev/invar/Foo;->bar()V\n"), "valid rule")
+
+  let valid = Bytes::new(12)
+  valid[0] = (0x70).to_byte()
+  valid[1] = (0x72).to_byte()
+  valid[2] = (0x6f).to_byte()
+  valid[3] = (0x00).to_byte()
+  valid[4] = (0x30).to_byte()
+  valid[5] = (0x31).to_byte()
+  valid[6] = (0x35).to_byte()
+  valid[7] = (0x00).to_byte()
+  valid[8] = (0x01).to_byte()
+  apk_must(is_valid_art_profile(valid), "valid pro\\0")
+
+  let short = Bytes::new(8)
+  short[0] = (0x70).to_byte()
+  short[1] = (0x72).to_byte()
+  short[2] = (0x6f).to_byte()
+  short[3] = (0x00).to_byte()
+  apk_must(!is_valid_art_profile(short), "header only")
+
+  let bad_magic = Bytes::new(12)
+  bad_magic[0] = (0x70).to_byte()
+  bad_magic[1] = (0x72).to_byte()
+  bad_magic[2] = (0x6d).to_byte()
+  bad_magic[3] = (0x00).to_byte()
+  apk_must(!is_valid_art_profile(bad_magic), "profm magic rejected")
+}
