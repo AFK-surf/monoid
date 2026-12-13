@@ -1,3 +1,4 @@
+import "dmath"
 import "glass"
 import "headless"
 import "motion"
@@ -89,6 +90,22 @@ pub fn float_button_node(parent : view::View, icon : String, label : () -> Strin
       }), loc="src/controls/float_button_node.pion@ui")
       |> ignore
       float_icon(b, icon, busy, loc=loc)
+      match busy {
+        Some(is_busy) =>
+        b.show(is_busy, at_once=true, fn(ring) {
+          ring
+          .over(.Is(true), loc="src/controls/float_button_node.pion@ui")
+          .hides(.Is(true), loc="src/controls/float_button_node.pion@ui")
+          .radius(.Is(float_button_side / 2.0), loc="src/controls/float_button_node.pion@ui")
+          .edge(.By(fn() { (1.5, palette_alpha(theme().p.accent, 0.72)) }), loc="src/controls/float_button_node.pion@ui")
+          |> ignore
+          ui::cycle_look(ring, 1200.0, fn(p) {
+            let wave = 0.5 - 0.5 * dmath::cos(p * 2.0 * 3.141592653589793)
+            ui::look(alpha=0.85 - 0.45 * wave)
+          }, resident=false, held=true, same_box=true, loc="src/controls/float_button_node.pion@ui")
+        }, loc="src/controls/float_button_node.pion@ui")
+        Option::None => ()
+      }
       b.show(fn() { count() != "" }, fn(w) { words_node(w, count, fn() { float_button_count }, loc="src/controls/float_button_node.pion@ui") |> ignore }, loc="src/controls/float_button_node.pion@ui")
       match tips {
         Some(t) => tip_node(t, b, label, side=view::Side::Top, shortcut=shortcut) |> ignore

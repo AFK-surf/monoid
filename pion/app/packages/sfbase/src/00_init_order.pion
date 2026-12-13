@@ -6389,6 +6389,7 @@ let words_keys : String =
 "core-views.screen.kind.desktop\u{1e}" +
 "core-views.screen.kind.simulator\u{1e}" +
 "core-views.screen.watch\u{1e}" +
+"core-views.station.syncing\u{1e}" +
 "core-views.terminal.gone\u{1e}" +
 "core-views.terminal.outdated\u{1e}" +
 "core-views.terminal.remote\u{1e}" +
@@ -6664,6 +6665,7 @@ let words_keys : String =
 "web-main.chat.shareExcerpt.title\u{1e}" +
 "web-main.chat.shareExcerpt.truncated\u{1e}" +
 "web-main.chat.sideAsk\u{1e}" +
+"web-main.chat.syncingLatest\u{1e}" +
 "web-main.chat.title\u{1e}" +
 "web-main.chat.toLatest\u{1e}" +
 "web-main.chat.transcriptCopied\u{1e}" +
@@ -7904,6 +7906,7 @@ let words_keys : String =
 "web-main.switcher.recent\u{1e}" +
 "web-main.switcher.search\u{1e}" +
 "web-main.switcher.title\u{1e}" +
+"web-main.sync.justUpdated\u{1e}" +
 "web-main.things.close\u{1e}" +
 "web-main.things.files\u{1e}" +
 "web-main.things.find\u{1e}" +
@@ -11453,6 +11456,7 @@ let en_packed : String =
 "Desktop\u{1e}" +
 "iOS Simulator\u{1e}" +
 "View only\u{1e}" +
+"Syncing\u{1e}" +
 "This terminal has ended\u{1e}" +
 "Update this station to open a terminal\u{1e}" +
 "Remote terminal\u{1e}" +
@@ -11728,6 +11732,7 @@ let en_packed : String =
 "Share image\u{1e}" +
 "Excerpted to fit one card ({shown} / {total} chars)\u{1e}" +
 "Ask aside\u{1e}" +
+"Syncing latest messages…\u{1e}" +
 "Title\u{1e}" +
 "Jump to latest\u{1e}" +
 "Session file path copied\u{1e}" +
@@ -12968,6 +12973,7 @@ let en_packed : String =
 "Recent chats\u{1e}" +
 "Search everything and actions\u{1e}" +
 "Switch chat\u{1e}" +
+"Updated\u{1e}" +
 "Close media, files and links\u{1e}" +
 "Files\u{1e}" +
 "Filter\u{1e}" +
@@ -16505,6 +16511,7 @@ let ja_packed : String =
 "デスクトップ\u{1e}" +
 "iOS シミュレータ\u{1e}" +
 "閲覧のみ\u{1e}" +
+"同期中\u{1e}" +
 "このターミナルは終了しました\u{1e}" +
 "ターミナルを開くには、この station のアップデートが必要です\u{1e}" +
 "リモートターミナル\u{1e}" +
@@ -16780,6 +16787,7 @@ let ja_packed : String =
 "共有画像\u{1e}" +
 "1枚の上限に合わせて抜粋（{shown} / {total} 文字）\u{1e}" +
 "横で質問\u{1e}" +
+"最新メッセージを同期中…\u{1e}" +
 "タイトル\u{1e}" +
 "最新へ移動\u{1e}" +
 "セッションファイルのパスをコピーしました\u{1e}" +
@@ -18020,6 +18028,7 @@ let ja_packed : String =
 "最近のチャット\u{1e}" +
 "すべての内容と操作を検索\u{1e}" +
 "チャットを切り替え\u{1e}" +
+"更新済み\u{1e}" +
 "メディア・ファイル・リンクを閉じる\u{1e}" +
 "ファイル\u{1e}" +
 "絞り込み\u{1e}" +
@@ -21557,6 +21566,7 @@ let ko_packed : String =
 "데스크톱\u{1e}" +
 "iOS 시뮬레이터\u{1e}" +
 "보기 전용\u{1e}" +
+"동기화 중\u{1e}" +
 "이 터미널이 종료되었습니다\u{1e}" +
 "터미널을 열려면 이 station을 업데이트하세요\u{1e}" +
 "원격 터미널\u{1e}" +
@@ -21832,6 +21842,7 @@ let ko_packed : String =
 "공유 이미지\u{1e}" +
 "카드 한 장 분량으로 발췌됨 ({shown} / {total}자)\u{1e}" +
 "옆에서 묻기\u{1e}" +
+"최신 메시지 동기화 중…\u{1e}" +
 "제목\u{1e}" +
 "최신 메시지로 이동\u{1e}" +
 "세션 파일 경로 복사됨\u{1e}" +
@@ -23072,6 +23083,7 @@ let ko_packed : String =
 "최근 대화\u{1e}" +
 "모든 항목 및 작업 검색\u{1e}" +
 "대화 전환\u{1e}" +
+"방금 업데이트됨\u{1e}" +
 "미디어, 파일 및 링크 닫기\u{1e}" +
 "파일\u{1e}" +
 "필터\u{1e}" +
@@ -26609,6 +26621,7 @@ let zh_packed : String =
 "桌面\u{1e}" +
 "iOS 模拟器\u{1e}" +
 "只看\u{1e}" +
+"正在同步\u{1e}" +
 "此终端已结束\u{1e}" +
 "此 station 需要更新才能打开终端\u{1e}" +
 "远程终端\u{1e}" +
@@ -26884,6 +26897,7 @@ let zh_packed : String =
 "分享图\u{1e}" +
 "已按单图上限节选（{shown} / {total} 字）\u{1e}" +
 "侧边问\u{1e}" +
+"正在同步最新消息…\u{1e}" +
 "标题\u{1e}" +
 "跳到最新\u{1e}" +
 "已复制 session 文件路径\u{1e}" +
@@ -28124,6 +28138,7 @@ let zh_packed : String =
 "最近对话\u{1e}" +
 "搜索全部内容和操作\u{1e}" +
 "切换对话\u{1e}" +
+"刚刚更新\u{1e}" +
 "关闭图片、文件和链接\u{1e}" +
 "文件\u{1e}" +
 "筛选\u{1e}" +
@@ -31661,6 +31676,7 @@ let zh_tw_packed : String =
 "桌面\u{1e}" +
 "iOS 模擬器\u{1e}" +
 "只看\u{1e}" +
+"正在同步\u{1e}" +
 "此終端機已結束\u{1e}" +
 "此 station 需要更新才能開啟終端機\u{1e}" +
 "遠端終端機\u{1e}" +
@@ -31936,6 +31952,7 @@ let zh_tw_packed : String =
 "分享圖\u{1e}" +
 "已按單圖上限節選（{shown} / {total} 字）\u{1e}" +
 "側邊問\u{1e}" +
+"正在同步最新訊息…\u{1e}" +
 "標題\u{1e}" +
 "跳到最新\u{1e}" +
 "已複製 session 檔案路徑\u{1e}" +
@@ -33176,6 +33193,7 @@ let zh_tw_packed : String =
 "最近對話\u{1e}" +
 "搜尋全部內容和操作\u{1e}" +
 "切換對話\u{1e}" +
+"剛剛更新\u{1e}" +
 "關閉圖片、檔案和連結\u{1e}" +
 "檔案\u{1e}" +
 "篩選\u{1e}" +

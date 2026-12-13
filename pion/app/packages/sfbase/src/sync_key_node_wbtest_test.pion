@@ -405,3 +405,71 @@ test "sync key node: its even turning is a look by the clock, nothing built or p
     if !t.frame_perf().looks || t.frame_perf().painted || (sync_drawn_angle(t) - sync_turned(p - p.floor())).abs() > 0.00001 { panic("the mark did not restart by the clock") }
   }
 }
+
+///|
+test "sync_watch_node and sync_heading_words_node: delay, live text, green done hold, fade-out unmount, and reset_on clear" {
+  sf::set_words(fill)
+  for reduced in [false, true] {
+    let syncing : signals::Signal[Option[String]] = signals::signal(Some("正在同步 · 还剩 3 个对话"))
+    let key = signals::signal("ws-a")
+    let watch_ref : signals::Ref[Option[SyncHeadingWatch]] = signals::ref_new(Option::None)
+    let t = ui::Tester::tree(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let w = sync_watch_node(root, fn() { syncing.get() }, reset_on=fn() { key.get() })
+      watch_ref.v = Some(w)
+      root.box(fn(row) {
+        row.row(.Is(true)).width(.Is(Some(350.0))).lies_along(.Is(.Between)).lines_up(.Is(Some(.Middle))) |> ignore
+        row.box(fn(lbl) { lbl.words(.Is("今天")) |> ignore }) |> ignore
+        row.show(at_once=true, fn() { w.visible() }, fn(e) {
+          sync_heading_words_node(e, w)
+        })
+      })
+      |> ignore
+    }, w=390.0, h=80.0, time=0.0, env=if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] })
+    t.draw()
+    let w = match watch_ref.v {
+      Some(x) => x
+      None => panic("watch_ref missing")
+    }
+    if w.visible() || sync_key_said(t, "正在同步 · 还剩 3 个对话") {
+      panic("inline heading sync must stay hidden before later_ms (reduced=\{reduced})")
+    }
+    t.run_for(sf::later_ms + motion::presence_in_ms)
+    if !w.visible() || !sync_key_said(t, "正在同步 · 还剩 3 个对话") {
+      panic("inline heading sync did not appear after later_ms (reduced=\{reduced})")
+    }
+    if t.audit() != [] {
+      panic("inline heading sync audit failed while active: " + t.audit().join("; "))
+    }
+    syncing.set(Some("正在同步 · 还剩 1 个对话"))
+    t.draw()
+    if !sync_key_said(t, "正在同步 · 还剩 1 个对话") {
+      panic("inline heading sync did not update live label")
+    }
+    // Completion transitions to green "刚刚更新", then fades out and unmounts.
+    syncing.set(Option::None)
+    t.run_for(sync_heading_done_ms / 2.0)
+    if !w.visible() || !sync_key_said(t, sf::t("web-main.sync.justUpdated")) {
+      panic("inline heading sync missing green justUpdated during done hold")
+    }
+    if t.audit() != [] {
+      panic("inline heading sync audit failed during done hold: " + t.audit().join("; "))
+    }
+    t.run_for(sync_heading_done_ms + sync_out_ms + 50.0)
+    if w.visible() || sync_key_said(t, sf::t("web-main.sync.justUpdated")) {
+      panic("inline heading sync did not unmount after done hold + fade out")
+    }
+    // Reconnect and immediately clear on workspace reset_on change.
+    syncing.set(Some("正在同步 · 还剩 2 个对话"))
+    t.run_for(sf::later_ms + motion::presence_in_ms)
+    if !w.visible() || !sync_key_said(t, "正在同步 · 还剩 2 个对话") {
+      panic("inline heading sync did not reappear on reconnect")
+    }
+    syncing.set(Option::None)
+    key.set("ws-b")
+    t.draw()
+    if w.visible() || sync_key_said(t, "正在同步 · 还剩 2 个对话") || sync_key_said(t, sf::t("web-main.sync.justUpdated")) {
+      panic("inline heading sync did not clear immediately on reset_on switch")
+    }
+  }
+}

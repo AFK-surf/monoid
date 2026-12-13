@@ -1,3 +1,4 @@
+import "collections"
 import "sf"
 import "sfbase"
 import "signals"
@@ -26,6 +27,47 @@ fn unread_line_node(parent : view::View) -> view::View {
 
 fn pages_coming_node(parent : view::View, older : () -> Bool) -> view::View {
   sf::list_coming_node(parent, older, loc="src/sfpages/message_small_rows_node.pion@stillfail")
+}
+
+///|
+/// Newer messages syncing at the bottom of a cached chat (`KNewer`): aligned in place with the
+/// primary agent's avatar and name (via `message_others_node`) plus a streaming continuation bubble
+/// (`sf::sync_coming_bubble_node`) so there is zero layout jump when incoming messages land.
+fn chat_newer_coming_node(parent : view::View, here : MessageNodeHere) -> view::View {
+  let primary = fn() -> Option[sfbase::Agent] {
+    let ags = (here.view)().agents
+    if ags.is_empty() {
+      Option::None
+    } else {
+      Some(ags[0])
+    }
+  }
+  let (node, _) = message_others_node(
+    parent,
+    here,
+    fn() { Option::None },
+    fn(av) {
+      agent_avatar_node(
+        av,
+        fn() { collections::opt_map_or(primary(), "", fn(a) { a.maker }) },
+        fn() { collections::opt_map_or(primary(), "", fn(a) { a.runtime }) },
+      )
+      |> ignore
+    },
+    fn(h) {
+      let who = fn() { collections::opt_map_or(primary(), "", fn(a) { a.who }) }
+      h.show(fn() { who() != "" }, at_once=true, fn(n) {
+        sf::style_node(n, fn() { msg_name_room }, loc="src/sfpages/message_small_rows_node.pion@stillfail")
+        sf::words_node(n, who, fn() { msg_name }, loc="src/sfpages/message_small_rows_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/message_small_rows_node.pion@stillfail")
+      sf::words_node(h, fn() { sf::t("core-views.station.syncing") }, fn() { msg_time }, loc="src/sfpages/message_small_rows_node.pion@stillfail") |> ignore
+    },
+    Option::None,
+    fn(b) {
+      sf::sync_coming_bubble_node(b, fn() { sf::t("web-main.chat.syncingLatest") }, loc="src/sfpages/message_small_rows_node.pion@stillfail") |> ignore
+    },
+  )
+  node
 }
 
 ///|

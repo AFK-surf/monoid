@@ -366,3 +366,48 @@ test "upload confirmation leaves a gap between the round caps without changing t
     if t.audit() != [] { panic("progress ring failed the UI audit") }
   }
 }
+
+///|
+test "chat_newer_coming_node: renders in-place streaming bubble aligned with agent head and without agents" {
+  for has_agent in [true, false] {
+    let json_str = if has_agent {
+      "{\"title\":\"测试会话\",\"agents\":[{\"session\":{\"key\":\"s-1\",\"runtime\":\"claude\",\"maker\":{\"id\":\"anthropic\",\"name\":\"Anthropic\"},\"agentText\":\"Claude\"},\"status\":\"idle\"}],\"messages\":[],\"newer\":true}"
+    } else {
+      "{\"title\":\"测试会话\",\"agents\":[],\"messages\":[],\"newer\":true}"
+    }
+    let parsed = match codec::parse_json(json_str) {
+      Ok(j) => j
+      Err(_) => panic("failed to parse test chat json")
+    }
+    let cv = sfbase::chat_view_made(parsed)
+    for w in [760.0, 390.0] {
+      let t = small_rows_new(w, fn(v, tips) {
+        let here : MessageNodeHere = MessageNodeHere::{
+          station: "ws1/st1",
+          session: "s-1",
+          view: fn() { cv },
+          width: fn() { w },
+          tips: tips,
+          stint: fn() { 0 },
+          jump: Option::None,
+          picture: Option::None,
+        }
+        chat_newer_coming_node(v, here) |> ignore
+      })
+      t.run_for(300.0)
+      let label = sf::t("web-main.chat.syncingLatest")
+      if t.query(.Status, label=label) is None {
+        panic("chat_newer_coming_node missing .Status at w=\{w} has_agent=\{has_agent}")
+      }
+      if t.find(sf::t("core-views.station.syncing")) is None {
+        panic("chat_newer_coming_node missing syncing head text at w=\{w} has_agent=\{has_agent}")
+      }
+      if has_agent && t.find("Claude") is None {
+        panic("chat_newer_coming_node missing agent name at w=\{w}")
+      }
+      if t.audit() != [] {
+        panic("chat_newer_coming_node audit failed at w=\{w} has_agent=\{has_agent}: " + t.audit().join("; "))
+      }
+    }
+  }
+}

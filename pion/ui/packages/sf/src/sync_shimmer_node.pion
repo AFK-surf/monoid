@@ -1,0 +1,165 @@
+import "dmath"
+import "paint"
+import "ui"
+import "view"
+
+// In-place sync motion primitives (V2): staggered warm accent dots, soft shimmer label,
+// and an inline streaming continuation bubble with a feathered warm sheen sweep.
+// All continuous animations run via `ui::cycle_look(..., resident=false, held=true)` for
+// zero-repaint 60fps motion and clean static phase-0 fallback under `ui::reduced_motion()`.
+
+let sync_pi : Double = 3.141592653589793
+
+let sync_dots_ms : Double = 1200.0
+
+let sync_shimmer_words_ms : Double = 1600.0
+
+let sync_shimmer_sweep_ms : Double = 1800.0
+
+///|
+/// Three staggered warm accent dots pulsing in a gentle wave (`sync_dots_ms`).
+/// Holds a balanced static row at phase 0 when reduced motion is enabled.
+pub fn sync_dots_node(parent : view::View, size? : Double, gap? : Double, loc~ : String = "") -> view::View {
+  let size = match size {
+    Some(v) => v
+    None => 5.5
+  }
+  let gap = match gap {
+    Some(v) => v
+    None => 4.0
+  }
+  let rest_alphas = [0.85, 0.65, 0.45]
+  parent.box(made_for=loc, fn(r) {
+    r
+    .row(.Is(true), loc="src/controls/sync_shimmer_node.pion@ui")
+    .gap(.Is(gap), loc="src/controls/sync_shimmer_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/sync_shimmer_node.pion@ui")
+    .height(.Is(Some(size + 6.0)), loc="src/controls/sync_shimmer_node.pion@ui")
+    .shrink(.Is(0.0), loc="src/controls/sync_shimmer_node.pion@ui")
+    |> ignore
+    for i in 0..<3 {
+      let offset = i.to_double() * 0.16
+      let rest_a = rest_alphas[i]
+      r.box(fn(d) {
+        d
+        .width(.Is(Some(size)), loc="src/controls/sync_shimmer_node.pion@ui")
+        .height(.Is(Some(size)), loc="src/controls/sync_shimmer_node.pion@ui")
+        .radius(.Is(size / 2.0), loc="src/controls/sync_shimmer_node.pion@ui")
+        .ground(.By(fn() { theme().p.accent }), loc="src/controls/sync_shimmer_node.pion@ui")
+        .hides(.Is(true), loc="src/controls/sync_shimmer_node.pion@ui")
+        |> ignore
+        ui::cycle_look(d, sync_dots_ms, fn(p) {
+          if ui::reduced_motion() {
+            ui::look(alpha=rest_a)
+          } else {
+            let raw = p - offset
+            let q = if raw < 0.0 { raw + 1.0 } else { raw }
+            if q < 0.56 {
+              let w = dmath::sin(q / 0.56 * sync_pi)
+              ui::look(alpha=0.36 + 0.64 * w, dy=-2.4 * w, scale=0.82 + 0.30 * w)
+            } else {
+              ui::look(alpha=0.36, dy=0.0, scale=0.82)
+            }
+          }
+        }, resident=false, held=true, loc="src/controls/sync_shimmer_node.pion@ui")
+      }, loc="src/controls/sync_shimmer_node.pion@ui")
+      |> ignore
+    }
+  }, loc="src/controls/sync_shimmer_node.pion@ui")
+}
+
+///|
+/// Single-line status words with a smooth opacity shimmer wave (`sync_shimmer_words_ms`).
+/// Holds crisp full opacity at phase 0 when reduced motion is enabled.
+pub fn shimmer_words_node(parent : view::View, words : () -> String, size? : ui::TextSize, weight? : Int, color? : () -> Int64, loc~ : String = "") -> view::View {
+  let size = match size {
+    Some(v) => v
+    None => .Meta
+  }
+  let weight = match weight {
+    Some(v) => v
+    None => 500
+  }
+  let color = match color {
+    Some(v) => v
+    None => fn() { theme().p.muted }
+  }
+  parent.box(made_for=loc, fn(w) {
+    w
+    .shrink(.Is(1.0), loc="src/controls/sync_shimmer_node.pion@ui")
+    .min_width(.Is(Some(0.0)), loc="src/controls/sync_shimmer_node.pion@ui")
+    .cuts(.Is(true), loc="src/controls/sync_shimmer_node.pion@ui")
+    .allow_ellipsis(.Is(true), loc="src/controls/sync_shimmer_node.pion@ui")
+    .words(.By(words), loc="src/controls/sync_shimmer_node.pion@ui")
+    .words_look(.By(fn() {
+      let (sz, ln) = ui::tree_theme().text_size(size)
+      view::WordsLook::{ size: sz, weight: weight, line: ln, wrap: false, tracking: view::letters_own, balance: false, max_lines: 1, diagonal_fractions: false, tabular: Option::None }
+    }), loc="src/controls/sync_shimmer_node.pion@ui")
+    .ink(.By(color), loc="src/controls/sync_shimmer_node.pion@ui")
+    |> ignore
+    ui::cycle_look(w, sync_shimmer_words_ms, fn(p) {
+      let wave = 0.5 - 0.5 * dmath::cos(p * 2.0 * sync_pi)
+      ui::look(alpha=1.0 - 0.42 * wave)
+    }, resident=false, held=true, same_box=true, loc="src/controls/sync_shimmer_node.pion@ui")
+  }, loc="src/controls/sync_shimmer_node.pion@ui")
+}
+
+///|
+/// Inline streaming continuation bubble shown at the bottom of a cached chat while latest messages
+/// are syncing: warm-bordered rounded pill with staggered accent dots, soft shimmer label, and a
+/// feathered warm sheen band sweeping across the clipped pill surface.
+pub fn sync_coming_bubble_node(parent : view::View, words : () -> String, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(wrap) {
+    wrap
+    .row(.Is(true), loc="src/controls/sync_shimmer_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/sync_shimmer_node.pion@ui")
+    |> ignore
+    wrap.box(fn(bubble) {
+      bubble
+      .row(.Is(true), loc="src/controls/sync_shimmer_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/sync_shimmer_node.pion@ui")
+      .gap(.Is(8.0), loc="src/controls/sync_shimmer_node.pion@ui")
+      .padding(.Is((12.0, 9.0, 12.0, 9.0)), loc="src/controls/sync_shimmer_node.pion@ui")
+      .radius(.Is(16.0), loc="src/controls/sync_shimmer_node.pion@ui")
+      .clips(.Is(true), loc="src/controls/sync_shimmer_node.pion@ui")
+      .shrink(.Is(1.0), loc="src/controls/sync_shimmer_node.pion@ui")
+      .min_width(.Is(Some(0.0)), loc="src/controls/sync_shimmer_node.pion@ui")
+      .ground(.By(fn() { theme().p.raised }), loc="src/controls/sync_shimmer_node.pion@ui")
+      .edge(.By(fn() { (1.0, palette_alpha(theme().p.accent, 0.24)) }), loc="src/controls/sync_shimmer_node.pion@ui")
+      .says(.By(fn() {
+        let s = words()
+        if s == "" { Option::None } else { Some(view::said(.Status, label=s)) }
+      }), loc="src/controls/sync_shimmer_node.pion@ui")
+      |> ignore
+      bubble.box(fn(sheen) {
+        sheen
+        .over(.Is(true), loc="src/controls/sync_shimmer_node.pion@ui")
+        .hides(.Is(true), loc="src/controls/sync_shimmer_node.pion@ui")
+        .rects(.By(fn() {
+          let accent = theme().p.accent
+          let alphas = [0.025, 0.065, 0.11, 0.065, 0.025]
+          let strip_w = 16.8
+          let out : Array[paint::Rect] = []
+          for i in 0..<5 {
+            out.push(paint::rect(i.to_double() * strip_w, -4.0, strip_w + 0.5, 56.0, color=palette_alpha(accent, alphas[i]), corners=(0.0, 0.0, 0.0, 0.0)))
+          }
+          out
+        }), loc="src/controls/sync_shimmer_node.pion@ui")
+        |> ignore
+        ui::cycle_look(sheen, sync_shimmer_sweep_ms, fn(p) {
+          if ui::reduced_motion() {
+            ui::look(alpha=0.0)
+          } else {
+            let e = ui::Ease::InOut.at(p)
+            let edge = if p < 0.12 { p / 0.12 } else if p > 0.88 { (1.0 - p) / 0.12 } else { 1.0 }
+            ui::look(dx=-84.0 + e * 320.0, alpha=edge)
+          }
+        }, resident=false, held=true, loc="src/controls/sync_shimmer_node.pion@ui")
+      }, loc="src/controls/sync_shimmer_node.pion@ui")
+      |> ignore
+      sync_dots_node(bubble, size=5.5, gap=4.0, loc=loc) |> ignore
+      shimmer_words_node(bubble, words, size=.Ui, weight=500, color=fn() { theme().p.muted }, loc=loc) |> ignore
+    }, loc="src/controls/sync_shimmer_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/sync_shimmer_node.pion@ui")
+}

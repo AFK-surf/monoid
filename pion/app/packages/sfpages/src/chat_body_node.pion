@@ -2276,7 +2276,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       })
       KEmpty => frame(fn(b) { chat_empty_node(b) |> ignore })
       KLine => frame(fn(b) { unread_line_node(b) |> ignore })
-      KNewer => frame(fn(b) { pages_coming_node(b, fn() { false }) |> ignore })
+      KNewer => frame(fn(b) { chat_newer_coming_node(b, here) |> ignore })
       KMine => {
         // (on its way, or the core's message that took it over: one row, its words' node kept as it is taken over)
         let out = fn() -> Option[sfbase::Outgoing] {

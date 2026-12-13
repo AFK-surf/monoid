@@ -1,0 +1,73 @@
+import "signals"
+import "ui"
+
+test "sync_coming_bubble_node renders Status, animates cleanly across widths, dark mode, font scale, and reduced_motion" {
+  let label = "正在同步最新消息…"
+  for cfg in [(390.0, false, 1.0, false), (760.0, false, 1.0, false), (390.0, true, 1.3, false), (390.0, false, 1.0, true)] {
+    let (w, dark, scale, reduced) = cfg
+    let env : Array[(String, String)] = []
+    if dark {
+      env.push(("MBUI_DARK", "1"))
+    }
+    if reduced {
+      env.push(("MBUI_REDUCE_MOTION", "1"))
+    }
+    let t = ui::Tester::tree(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      root.box(fn(col) {
+        col.width(.Is(Some(w - 32.0))) |> ignore
+        sync_coming_bubble_node(col, fn() { label }) |> ignore
+      })
+      |> ignore
+    }, w=w, h=140.0, env=env)
+    if scale != 1.0 {
+      t.set_font_scale(scale)
+    }
+    t.draw()
+    if t.query(.Status, label=label) is None {
+      panic("sync_coming_bubble_node missing .Status label")
+    }
+    if t.audit() != [] {
+      panic("sync_coming_bubble_node audit failed on first frame")
+    }
+    t.run_for(300.0)
+    if t.audit() != [] {
+      panic("sync_coming_bubble_node audit failed after animation frames")
+    }
+    let rect = match t.query(.Status, label=label) {
+      Some(hit) => hit.rect
+      None => panic("sync_coming_bubble_node lost .Status label after animation")
+    }
+    if !(rect.2 > 40.0 && rect.0 + rect.2 <= w) {
+      panic("sync_coming_bubble_node rect out of bounds")
+    }
+  }
+}
+
+test "float_button_node busy breathing ring mounts only while busy" {
+  let busy = signals::signal(false)
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    float_button_node(root, "arrow-down", fn() { "跳到最新" }, fn() { }, count=fn() { "3 条新消息" }, busy=fn() { busy.get() }) |> ignore
+  }, w=200.0, h=100.0)
+  t.draw()
+  let idle_boxes = t.boxes_held().length()
+  if t.audit() != [] {
+    panic("float_button_node idle audit failed")
+  }
+  busy.set(true)
+  t.run_for(300.0)
+  let busy_boxes = t.boxes_held().length()
+  if !(busy_boxes > idle_boxes) {
+    panic("float_button_node busy ring did not mount")
+  }
+  if t.audit() != [] {
+    panic("float_button_node busy audit failed")
+  }
+  busy.set(false)
+  t.run_for(300.0)
+  let after_boxes = t.boxes_held().length()
+  if !(after_boxes == idle_boxes) {
+    panic("float_button_node busy ring leaked nodes after clearing busy")
+  }
+}

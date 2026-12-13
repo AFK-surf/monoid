@@ -334,3 +334,196 @@ fn sync_drawn_back(part : Int, pts : Array[Double], left : Double) -> Array[Arra
 
 ///|
 // moved to 00_init_order.pion: sync_out_ms
+
+///|
+/// How long the inline Home heading keeps the green completion label before fading out.
+let sync_heading_done_ms : Double = 750.0
+
+///|
+/// Reactive lifecycle for inline Home heading sync status (`sync_watch_node` +
+/// `sync_heading_words_node`): owned once by Home so virtualized/recycled heading rows never hold
+/// timers or restart delays when scrolled.
+pub struct SyncHeadingWatch {
+  said : signals::Signal[String]
+  waited : signals::Signal[Bool]
+  held : signals::Signal[Bool]
+  there : signals::Signal[Bool]
+  fade : motion::NodeWay
+}
+
+///|
+/// Whether the inline heading sync status should currently be mounted (syncing, brief green done
+/// hold, or fading out).
+pub fn SyncHeadingWatch::visible(self : SyncHeadingWatch) -> Bool {
+  self.there.get()
+}
+
+///|
+/// Bind one sync status lifecycle on `host`, matching `sync_key_node`'s `later_ms` delay,
+/// `grace_until` cold-start grace, and immediate `reset_on` clear.
+pub fn sync_watch_node(host : view::View, syncing : () -> Option[String], delay_ms? : Double, grace_until? : () -> Double, done_ms? : Double, reset_on? : () -> String, loc~ : String = "") -> SyncHeadingWatch {
+  let _ = loc
+  let delay_ms = match delay_ms {
+    Some(x) => x
+    None => sf::later_ms
+  }
+  let grace_until = match grace_until {
+    Some(x) => x
+    None => fn() { 0.0 }
+  }
+  let done_ms = match done_ms {
+    Some(x) => x
+    None => sync_heading_done_ms
+  }
+  let reset_on = match reset_on {
+    Some(x) => x
+    None => fn() { "" }
+  }
+  let immediate_at_start = delay_ms <= 0.0 && signals::untracked(syncing) is Some(_)
+  let said = signals::signal("")
+  let waited = signals::signal(false)
+  let seen = signals::signal(false)
+  let held = signals::signal(false)
+  let there = signals::signal(immediate_at_start)
+  let fade = motion::NodeWay::new(if immediate_at_start { 1.0 } else { 0.0 })
+  let off_wait : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let off_held : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let off_there : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let last_key = signals::ref_new(signals::untracked(reset_on))
+  host.reacts(fn() { (reset_on(), syncing() is Some(_)) }, fn(pair) {
+    let (rk, on) = pair
+    let switched = rk != last_key.v
+    last_key.v = rk
+    let at = host.cause_at()
+    (off_wait.v)()
+    off_wait.v = fn() { }
+    let wait_ms = if on { sf::dmax(delay_ms, grace_until() - at) } else { 0.0 }
+    if switched {
+      (off_held.v)()
+      off_held.v = fn() { }
+      (off_there.v)()
+      off_there.v = fn() { }
+      waited.set(false)
+      seen.set(false)
+      held.set(false)
+      said.set("")
+      if on && wait_ms <= 0.0 {
+        there.set(true)
+        fade.put(1.0, loc="src/sfbase/sync_key_node.pion@stillfail")
+      } else {
+        there.set(false)
+        fade.put(0.0, loc="src/sfbase/sync_key_node.pion@stillfail")
+      }
+    }
+    if on {
+      (off_held.v)()
+      off_held.v = fn() { }
+      held.set(false)
+      if wait_ms <= 0.0 {
+        said.set(signals::untracked(syncing).unwrap_or(""))
+        waited.set(true)
+        seen.set(true)
+      } else {
+        off_wait.v = host.at_moment_active(at + wait_ms, fn() {
+          said.set(signals::untracked(syncing).unwrap_or(""))
+          waited.set(true)
+          seen.set(true)
+        }, later=true, while_covered=true, loc="src/sfbase/sync_key_node.pion@stillfail")
+      }
+    } else {
+      waited.set(false)
+      if signals::untracked(fn() { seen.get() }) {
+        held.set(true)
+        off_held.v = host.at_moment(at + done_ms, fn() {
+          held.set(false)
+          seen.set(false)
+        }, loc="src/sfbase/sync_key_node.pion@stillfail")
+      }
+    }
+  })
+  host.reacts(syncing, fn(s) {
+    match s {
+      Some(words) => if signals::untracked(fn() { waited.get() }) { said.set(words) }
+      None => ()
+    }
+  })
+  let shown = fn() { waited.get() || held.get() }
+  host.reacts(shown, fn(on) {
+    (off_there.v)()
+    off_there.v = fn() { }
+    if on {
+      there.set(true)
+      fade.go_ms(host, 1.0, motion::presence_in_ms, loc="src/sfbase/sync_key_node.pion@stillfail")
+    } else if signals::untracked(fn() { there.get() }) {
+      fade.go(host, 0.0, motion::tween(sync_out_ms, ease=.Leave), loc="src/sfbase/sync_key_node.pion@stillfail")
+      off_there.v = host.at_moment(host.cause_at() + sync_out_ms, fn() { there.set(false) }, loc="src/sfbase/sync_key_node.pion@stillfail")
+    }
+  })
+  host.owns(fn() {
+    (off_wait.v)()
+    (off_held.v)()
+    (off_there.v)()
+  })
+  |> ignore
+  SyncHeadingWatch::{ said: said, waited: waited, held: held, there: there, fade: fade }
+}
+
+///|
+/// Inline heading sync indicator driven by `watch`: three mini staggered accent dots + soft
+/// shimmering status text while syncing, smoothly swapping to a green check + `刚刚更新` on
+/// completion before fading out.
+pub fn sync_heading_words_node(parent : view::View, watch : SyncHeadingWatch, loc~ : String = "") -> Unit {
+  parent.box(made_for=loc, fn(r) {
+    r
+    .row(.Is(true), loc="src/sfbase/sync_key_node.pion@stillfail")
+    .gap(.Is(5.0), loc="src/sfbase/sync_key_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfbase/sync_key_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfbase/sync_key_node.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfbase/sync_key_node.pion@stillfail")
+    .alpha(.By(fn() { sf::dmin(1.0, watch.fade.shown(r)) }), loc="src/sfbase/sync_key_node.pion@stillfail")
+    .says(.By(fn() {
+      if watch.waited.get() {
+        let label = watch.said.get()
+        if label == "" { Option::None } else { Some(view::said(.Status, label=label)) }
+      } else if watch.held.get() {
+        Some(view::said(.Status, label=sf::t("web-main.sync.justUpdated")))
+      } else {
+        Option::None
+      }
+    }), loc="src/sfbase/sync_key_node.pion@stillfail")
+    |> ignore
+    r.pick(fn() { watch.waited.get() }, at_once=true, fn(slot, active) {
+      slot
+      .row(.Is(true), loc="src/sfbase/sync_key_node.pion@stillfail")
+      .gap(.Is(5.0), loc="src/sfbase/sync_key_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfbase/sync_key_node.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfbase/sync_key_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfbase/sync_key_node.pion@stillfail")
+      |> ignore
+      if active {
+        sf::sync_dots_node(slot, size=3.5, gap=2.5, loc="src/sfbase/sync_key_node.pion@stillfail") |> ignore
+        sf::shimmer_words_node(slot, fn() { watch.said.get() }, size=.Meta, weight=500, color=fn() { sf::theme().p.muted }, loc="src/sfbase/sync_key_node.pion@stillfail") |> ignore
+      } else {
+        sf::icon_node(slot, "check", 12.0, .By(fn() { sf::theme().p.green_ink }), loc="src/sfbase/sync_key_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfbase/sync_key_node.pion@stillfail")
+        |> ignore
+        slot.box(fn(w) {
+          w
+          .shrink(.Is(1.0), loc="src/sfbase/sync_key_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfbase/sync_key_node.pion@stillfail")
+          .cuts(.Is(true), loc="src/sfbase/sync_key_node.pion@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfbase/sync_key_node.pion@stillfail")
+          .words(.By(fn() { sf::t("web-main.sync.justUpdated") }), loc="src/sfbase/sync_key_node.pion@stillfail")
+          .words_look(.By(fn() {
+            let (sz, ln) = ui::tree_theme().text_size(.Meta)
+            view::WordsLook::{ size: sz, weight: 500, line: ln, wrap: false, tracking: view::letters_own, balance: false, max_lines: 1, diagonal_fractions: false, tabular: Option::None }
+          }), loc="src/sfbase/sync_key_node.pion@stillfail")
+          .ink(.By(fn() { sf::theme().p.green_ink }), loc="src/sfbase/sync_key_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfbase/sync_key_node.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfbase/sync_key_node.pion@stillfail")
+  }, loc="src/sfbase/sync_key_node.pion@stillfail")
+  |> ignore
+}

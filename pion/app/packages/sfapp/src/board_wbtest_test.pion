@@ -1108,11 +1108,13 @@ test "大屏: a draft's chat archived is gone from the board, its draft's card n
 
 ///|
 /// The board's app on a phone over `mode` in a window `w` × `h`, the system's words at `scale`, at rest: the workspace
-/// shown named `name` where one is said, Home's list catching up where `syncing` (fix_with_syncing).
-fn board_bar_at(mode : String, w : Double, h : Double, scale? : Double, name? : String, syncing? : Bool) -> (ui::Tester, sfbase::Source) {
+/// shown named `name` where one is said, Home's list catching up where `syncing` (fix_with_syncing), or an empty
+/// day list where `empty_days` is true (exercising top-bar fallback).
+fn board_bar_at(mode : String, w : Double, h : Double, scale? : Double, name? : String, syncing? : Bool, empty_days? : Bool) -> (ui::Tester, sfbase::Source) {
   let scale = match scale { Some(x) => x, None => 1.0 }
   let name = match name { Some(x) => x, None => "" }
   let syncing = match syncing { Some(x) => x, None => false }
+  let empty_days = match empty_days { Some(x) => x, None => false }
 
   new_run()
   let base = sffixture::fixture(mode)
@@ -1121,7 +1123,22 @@ fn board_bar_at(mode : String, w : Double, h : Double, scale? : Double, name? : 
     match (topic, got.value) {
       ("workspaces", Some(v)) if name != "" =>
       sfbase::Topic::{ ..got, value: Some(match codec::parse_json(utf16::replace_first(v.stringify(), old="星火工作室", new=name)) { Ok(v2) => v2, Err(_) => v }) }
-      ("chats", Some(v)) if syncing => sfbase::Topic::{ ..got, value: Some(sffixture::fix_with_syncing(v)) }
+      ("chats", Some(v)) if syncing => {
+        let synced = sffixture::fix_with_syncing(v)
+        let out = if empty_days {
+          match synced {
+            codec::Json::Object(m) => {
+              let o = m.copy()
+              o.set("days", codec::Json::Array([]))
+              codec::Json::Object(o)
+            }
+            _ => synced
+          }
+        } else {
+          synced
+        }
+        sfbase::Topic::{ ..got, value: Some(out) }
+      }
       // (实验性功能's 对话列表看板视图 on, its key on Home's bar, in a mode not the board's: experimental_wbtest.mbt has it off)
       // (实验性功能's 对话列表看板视图 on, its key on Home's bar, in a mode not the board's: experimental_wbtest.mbt has it off)
       ("prefs", Some(.Object(m))) => {
@@ -1188,15 +1205,24 @@ test "小屏 360: Home's bar crowded: the stations' releases leave first, then �
     if !(t.squeeze_faults() == []) { panic("assert_eq failed at board_wbtest.mbt:1093") }
     if !(t.words_over_now() == []) { panic("assert_eq failed at board_wbtest.mbt:1094") }
     if !(board_bar_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:1095") }
-    // (catching up as well: 看板 leaves too, catching up stays)
+    // (catching up in inline heading mode: sync status renders beside the heading, leaving room for 看板 on the bar)
     let (t, _) = board_bar_at("home-station-updates", 320.0, 740.0, scale=scale, syncing=true)
     if !(t.query(.Button, label="筛选会话：全部") is Some(_)) { panic("assertion failed at board_wbtest.mbt:1098: expected true") }
-    if !(t.query(.Button, label="看板") is Option::None) { panic("assertion failed at board_wbtest.mbt:1099: expected true") }
+    if !(t.query(.Button, label="看板") is Some(_)) { panic("assertion failed at board_wbtest: inline heading sync frees 看板") }
     if !(t.query(.Button, label="2 台 station 有新版本") is Option::None) { panic("assertion failed at board_wbtest.mbt:1100: expected true") }
     if !(collections::arr_iter(t.semantics()).any(fn(n) { n.label == "正在同步 · 还剩 12 个对话" })) { panic("assertion failed at board_wbtest.mbt:1101: expected true") }
     if !(t.squeeze_faults() == []) { panic("assert_eq failed at board_wbtest.mbt:1102") }
     if !(t.words_over_now() == []) { panic("assert_eq failed at board_wbtest.mbt:1103") }
     if !(board_bar_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:1104") }
+    // (fallback top-bar sync when no time heading is present: 看板 leaves beside top-bar sync_key_node, which stays)
+    let (t_fb, _) = board_bar_at("home-station-updates", 320.0, 740.0, scale=scale, syncing=true, empty_days=true)
+    if !(t_fb.query(.Button, label="筛选会话：全部") is Some(_)) { panic("assertion failed at board_wbtest: fallback filter stays") }
+    if !(t_fb.query(.Button, label="看板") is Option::None) { panic("assertion failed at board_wbtest: fallback drops 看板 beside sync_key_node") }
+    if !(t_fb.query(.Button, label="2 台 station 有新版本") is Option::None) { panic("assertion failed at board_wbtest: fallback drops station updates") }
+    if !(collections::arr_iter(t_fb.semantics()).any(fn(n) { n.label == "正在同步 · 还剩 12 个对话" })) { panic("assertion failed at board_wbtest: fallback top-bar sync_key_node stays") }
+    if !(t_fb.squeeze_faults() == []) { panic("assert_eq failed at board_wbtest: fallback squeeze_faults") }
+    if !(t_fb.words_over_now() == []) { panic("assert_eq failed at board_wbtest: fallback words_over_now") }
+    if !(board_bar_faults(t_fb) == []) { panic("assert_eq failed at board_wbtest: fallback bar_faults") }
   }
   // (at 390 the room for the stations' releases beside 看板)
   let (t, _) = board_bar_at("home-station-updates", 390.0, 844.0)

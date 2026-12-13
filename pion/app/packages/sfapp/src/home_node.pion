@@ -149,9 +149,43 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
       // under it on the same glass, and under the bottom bar)
       sfpages::board_node(l, src, tips, workspace, fn() { l.window_w() }, top=fn() { (frame.under)() + sfpages::board_chips_h(l) }, foot=fn() { (frame.foot)() }, stint=stint)
     } else {
+      let current_view = fn() {
+        match workspace() {
+          Some(w) => sfbase::chats_of(src, w.id, sfbase::filter_of(src, w.id)).0
+          Option::None => Option::None
+        }
+      }
+      let heading_sync = sfbase::sync_watch_node(l, fn() {
+        if !first_shown.get() {
+          return Option::None
+        }
+        match current_view() {
+          Option::Some(pos) if pos.syncing is Some(_) =>
+          if home_inline_heading_sync(src, Option::Some(pos)) {
+            pos.syncing
+          } else {
+            Option::None
+          }
+          _ => Option::None
+        }
+      }, grace_until=fn() {
+        if first_was_hidden.untracked() && first_shown_at.v >= 0.0 {
+          first_shown_at.v + cold_sync_grace_ms
+        } else {
+          0.0
+        }
+      }, reset_on=fn() {
+        sfbase::workspace_owners_version.get() |> ignore
+        match workspace() {
+          Some(w) => w.id + "|" + sfbase::workspace_explicit_owner_of(w.id).unwrap_or("")
+          Option::None => ""
+        }
+      }, loc="src/sfapp/home_node.pion@stillfail")
       sfpages::chats_lists_node(l, src, workspace, frame, tips, stint, keep_rows=fn() {
         sfbase::app.nav.top() is .Chat(_) && shown() && !sfbase::app.nav.takes(serial)
-      })
+      }, sync_heading=(fn() { heading_sync.visible() }, fn(e) {
+        sfbase::sync_heading_words_node(e, heading_sync, loc="src/sfapp/home_node.pion@stillfail")
+      }))
     }
   }, loc="src/sfapp/home_node.pion@stillfail")
 }
@@ -237,7 +271,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       keyed() ||
       stations_said() != "" ||
       (match view() {
-        Option::Some(pos) if (match pos.syncing { Some(_) => true, _ => false }) => true
+        Option::Some(pos) if pos.syncing is Some(_) => !home_inline_heading_sync(src, Option::Some(pos))
         _ => false
       })
     }
@@ -343,7 +377,12 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
           return Option::None
         }
         match view() {
-          Option::Some(pos) if (match pos.syncing { Some(y) => true, _ => false }) => match pos.syncing { Some(y) => Some(y), _ => panic("unreachable") }
+          Option::Some(pos) if pos.syncing is Some(_) =>
+          if home_inline_heading_sync(src, Option::Some(pos)) {
+            Option::None
+          } else {
+            pos.syncing
+          }
           _ => Option::None
         }
       }, grace_until=fn() {
@@ -503,5 +542,19 @@ fn home_bell_ground(tone : String) -> ui::Color {
     "alert" => sf::mark_red
     "wait" => .Warn
     _ => sf::mark_blue
+  }
+}
+
+///|
+/// Whether phone Home currently renders a time-grouped list heading (`今天`, etc.) that hosts the
+/// inline shimmer sync status (`sync_heading_words_node`), leaving the top-left pill uncluttered.
+/// Falls back to `false` (top-bar `sync_key_node`) in board view, project-grouped mode, or an empty list.
+fn home_inline_heading_sync(src : sfbase::Source, view : Option[sfbase::ChatsView]) -> Bool {
+  if sfbase::board_on_now(src) {
+    return false
+  }
+  match view {
+    Some(pos) => !pos.grouped && !pos.days.is_empty()
+    Option::None => false
   }
 }

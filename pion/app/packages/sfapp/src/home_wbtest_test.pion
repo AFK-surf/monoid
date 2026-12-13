@@ -309,11 +309,13 @@ test "small screen home: a long workspace name gives way to syncing and transfer
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=320.0, h=740.0, platform=2, loc="src/sfapp/home_wbtest.mbt:298:11-298:100@stillfail")
   t.run_for(sf::later_ms + motion::presence_in_ms)
   let (fx, _, fw, _) = collections::opt_unwrap(t.query(.Button, label="筛选会话：全部")).rect
-  let (sync_x, _, sync_w, _) = collections::opt_unwrap(t.query(.Status, label="正在同步 · 还剩 12 个对话")).rect
+  let (sync_x, sync_y, sync_w, sync_h) = collections::opt_unwrap(t.query(.Status, label="正在同步 · 还剩 12 个对话")).rect
+  let (hx, hy, hw, hh) = collections::opt_unwrap(t.rect_of("今天"))
   let (tx, ty, tw, th) = collections::opt_unwrap(t.query(.Button, label="1 个传输 · 2% · 50 B")).rect
   let (sx, _, sw, _) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
   let (wx, wy, ww, wh) = collections::opt_unwrap(t.rect_of(long_name))
-  if !(fx + fw <= sync_x && sync_x + sync_w <= tx && tx + tw <= wx && wx + ww <= sx && sx + sw <= 320.0) { panic("assertion failed at home_wbtest.mbt:305: filter \{dmath::format_double_shortest(fx)}+\{dmath::format_double_shortest(fw)}, sync \{dmath::format_double_shortest(sync_x)}+\{dmath::format_double_shortest(sync_w)}, transfers \{dmath::format_double_shortest(tx)}+\{dmath::format_double_shortest(tw)}, name \{dmath::format_double_shortest(wx)}+\{dmath::format_double_shortest(ww)}, settings \{dmath::format_double_shortest(sx)}+\{dmath::format_double_shortest(sw)}") }
+  if !(fx + fw <= tx && tx + tw <= wx && wx + ww <= sx && sx + sw <= 320.0) { panic("assertion failed at home_wbtest.mbt:305: filter \{dmath::format_double_shortest(fx)}+\{dmath::format_double_shortest(fw)}, transfers \{dmath::format_double_shortest(tx)}+\{dmath::format_double_shortest(tw)}, name \{dmath::format_double_shortest(wx)}+\{dmath::format_double_shortest(ww)}, settings \{dmath::format_double_shortest(sx)}+\{dmath::format_double_shortest(sw)}") }
+  if !(hx + hw <= sync_x && sync_x + sync_w <= 320.0 && (sync_y + sync_h / 2.0 - (hy + hh / 2.0)).abs() <= 4.0) { panic("inline heading sync misplaced at 320pt: heading=(\{hx},\{hy},\{hw},\{hh}) sync=(\{sync_x},\{sync_y},\{sync_w},\{sync_h})") }
   if !(ww > 0.0) { panic("assertion failed at home_wbtest.mbt:309: workspace name stays in the bar: \{dmath::format_double_shortest(wx)}, \{dmath::format_double_shortest(ww)}") }
   assert_button_unclipped_in_glass_pill(t, tx, ty, tw, th)
   let arrows = t.locate("icon:chevron-down")
@@ -2427,4 +2429,33 @@ test "sidebar hover: a project set from a row's menu moves the row to its group 
     panic("\{title} stayed in \{from} while the pointer was over the sidebar, not moved to \{to} (there once it left: \{left})")
   }
   sffixture::fx_projects_reset()
+}
+
+///|
+test "small screen home: syncing with an empty list falls back to top bar sync_key_node" {
+  new_run()
+  let base = sffixture::fixture("home-syncing")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let snap = base.topic(name, params).get().snapshot()
+    if name == "chats" {
+      match snap.value {
+        Some(codec::Json::Object(m)) => {
+          let o = m.copy()
+          o.set("days", codec::Json::Array([]))
+          sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(o)) }
+        }
+        _ => snap
+      }
+    } else {
+      snap
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(sf::later_ms + motion::presence_in_ms)
+  let (fx, _, fw, _) = collections::opt_unwrap(t.query(.Button, label="筛选会话：全部")).rect
+  let (sync_x, sync_y, sync_w, _) = collections::opt_unwrap(t.query(.Status, label="正在同步 · 还剩 12 个对话")).rect
+  let (sx, _, sw, _) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
+  if !(fx + fw <= sync_x && sync_x + sync_w <= sx && sx + sw <= 390.0 && sync_y < 100.0) {
+    panic("empty syncing list did not fall back to top bar sync_key_node: fx+fw=\{fx + fw}, sync=(\{sync_x},\{sync_y},\{sync_w}), sx=\{sx}")
+  }
 }

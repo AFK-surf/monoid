@@ -49,7 +49,7 @@ pub struct NodePart {
 /// The chats' lists of the workspace in view (`workspace`) in node `v`, as `frame` says: the track the filter slides,
 /// a list's width a step (the theme's slide), the lists on it each its whole width. Tips in `tips`, pictures asked for
 /// on `stint`.
-pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], frame : ListsNodeFrame, tips : sf::TipLayer, stint : () -> Int, hovered~ : () -> Bool = fn() { false }, keep_rows? : () -> Bool, clip_inset? : () -> (Double, Double), sticky_docked? : signals::Signal[(Bool, Bool)]) -> Unit {
+pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], frame : ListsNodeFrame, tips : sf::TipLayer, stint : () -> Int, hovered~ : () -> Bool = fn() { false }, keep_rows? : () -> Bool, clip_inset? : () -> (Double, Double), sticky_docked? : signals::Signal[(Bool, Bool)], sync_heading? : (() -> Bool, (view::View) -> Unit)) -> Unit {
   let keep_rows = match keep_rows { Some(x) => x, None => fn() { false } }
 
   // (as large as what holds it gives it: over all of it, its frame's)
@@ -223,7 +223,7 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
         l.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:227:9-227:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:227:9-227:50@stillfail") |> ignore
         if i < list_filters.length() {
           let lane_sd = if i < lane_docked.length() { Some(lane_docked[i]) } else { None }
-          chats_pane_node(l, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows, hovered, sticky_docked?=lane_sd)
+          chats_pane_node(l, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows, hovered, sticky_docked?=lane_sd, sync_heading?=sync_heading)
         } else {
           (frame.others[i - list_filters.length()])(l)
         }
@@ -284,7 +284,7 @@ fn active_row_key_in(cur_days : Array[sfbase::ChatDay], cur_open : Option[sfbase
 }
 
 ///|
-fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : String, key : String, frame : ListsNodeFrame, current : () -> Bool, tips : sf::TipLayer, stint : () -> Int, keep_rows : () -> Bool, hovered : () -> Bool, sticky_docked? : signals::Signal[(Bool, Bool)]) -> Unit {
+fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : String, key : String, frame : ListsNodeFrame, current : () -> Bool, tips : sf::TipLayer, stint : () -> Int, keep_rows : () -> Bool, hovered : () -> Bool, sticky_docked? : signals::Signal[(Bool, Bool)], sync_heading? : (() -> Bool, (view::View) -> Unit)) -> Unit {
   let query = fn() { sfbase::pane_list_query(src, id, filter) }
   let pane_grouped = signals::untracked(fn() { query().group_by == "project" })
   let read = fn() { sfbase::chats_of_query(src, id, query()) }
@@ -426,6 +426,10 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     }
   })
   let days = fn() { ordered.get() }
+  let is_first_day_heading = fn(k : String) -> Bool {
+    let ds = days()
+    !ds.is_empty() && k == "h/" + ds[0].key
+  }
   // its lines' keys before its days (its room under the bar, what the frame puts at its top, its states) and whether
   // its days follow: worked out anew as what is read changes, what follows it told only where these do, not as a row's
   // words or state do
@@ -1117,13 +1121,13 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         }
         _ if k.starts_with("h/") =>
         if !pane_grouped {
-          sf::list_heading_node(line, fn() { utf16::exact_view(k, start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1275:13-1275:93@stillfail")
+          list_time_heading_node(line, fn() { utf16::exact_view(k, start=2) }, frame.at, fn() { current() && is_first_day_heading(k) }, sync_heading)
         } else {
           if frame.at != .Whole {
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1278:15-1278:61@stillfail") |> ignore
             sticky_heading_rules_node(line, fn() { k }, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None }, show_sync=fn() { current() && is_first_day_heading(k) }, sync_heading?=if frame.at == .Whole { sync_heading } else { Option::None })
         }
         _ if k.starts_with("sub/") => {
           let rest = utf16::exact_view(k, start=4)
@@ -1158,13 +1162,13 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       sf::style_node(line, fn() { sf::list_line(frame.at) }, loc="src/sfpages/sidebar_node.mbt:1327:9-1327:63@stillfail")
       if b.reused_kind() == Some(1) {
         if !pane_grouped {
-          sf::list_heading_node(line, fn() { utf16::exact_view(key(), start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1330:13-1330:97@stillfail")
+          list_time_heading_node(line, fn() { utf16::exact_view(key(), start=2) }, frame.at, fn() { current() && is_first_day_heading(key()) }, sync_heading)
         } else {
           if frame.at != .Whole {
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1333:15-1333:61@stillfail") |> ignore
             sticky_heading_rules_node(line, key, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None }, show_sync=fn() { current() && is_first_day_heading(key()) }, sync_heading?=if frame.at == .Whole { sync_heading } else { Option::None })
         }
       } else {
         row_line(line, key)
@@ -1746,7 +1750,37 @@ fn list_group_day_sub_heading_node(line : view::View, label : String, at : sf::L
 /// The header is a pressable row over its chats, so it lines up with them, not with a time heading (20 in on both sides
 /// across the whole screen): its name as far in as their titles (`@sf.list_row_in`), its chevron centred in the column
 /// their last marks stand in (`@sf.list_end_column`).
-fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : String, gkey : () -> String, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, at : sf::ListAt, tips : sf::TipLayer, on_toggle_collapse : (String) -> Unit, push_alpha? : () -> Double) -> Unit {
+fn list_time_heading_node(line : view::View, label : () -> String, at : sf::ListAt, show_sync : () -> Bool, sync_heading : Option[(() -> Bool, (view::View) -> Unit)]) -> Unit {
+  match sync_heading {
+    Option::None => sf::list_heading_node(line, label, at, loc="src/sfpages/sidebar_node.pion@stillfail")
+    Some((shown, draw)) =>
+    line.box(fn(h) {
+      sf::style_node(h, fn() { sf::theme().chat_list.heading.then(sf::list_heading_in(at)) }, loc="src/sfpages/sidebar_node.pion@stillfail")
+      h
+      .row(.Is(true), loc="src/sfpages/sidebar_node.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/sidebar_node.pion@stillfail")
+      .lies_along(.Is(.Between), loc="src/sfpages/sidebar_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.pion@stillfail")
+      |> ignore
+      sf::words_node(h, label, fn() { sf::theme().chat_list.heading_words }, loc="src/sfpages/sidebar_node.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/sidebar_node.pion@stillfail")
+      |> ignore
+      h.show(at_once=true, fn() { shown() && show_sync() }, fn(e) {
+        e
+        .row(.Is(true), loc="src/sfpages/sidebar_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail")
+        |> ignore
+        draw(e)
+      }, loc="src/sfpages/sidebar_node.pion@stillfail")
+    }, loc="src/sfpages/sidebar_node.pion@stillfail")
+    |> ignore
+  }
+}
+
+///|
+fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : String, gkey : () -> String, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, at : sf::ListAt, tips : sf::TipLayer, on_toggle_collapse : (String) -> Unit, push_alpha? : () -> Double, show_sync? : () -> Bool, sync_heading? : (() -> Bool, (view::View) -> Unit)) -> Unit {
   let day_of = fn() {
     let ds = days()
     let gk = gkey()
@@ -1759,7 +1793,11 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
   }
   line.switch_by(grouped, fn(p, is_grp) {
     if !is_grp {
-      sf::list_heading_node(p, fn() { collections::opt_map_or(day_of(), gkey(), fn(d) { d.label }) }, at, loc="src/sfpages/sidebar_node.mbt:1971:7-1971:88@stillfail")
+      let show_s = match show_sync {
+        Some(f) => f
+        None => fn() { false }
+      }
+      list_time_heading_node(p, fn() { collections::opt_map_or(day_of(), gkey(), fn(d) { d.label }) }, at, show_s, sync_heading)
     } else {
       let collapsed = fn() { sfbase::group_collapsed(src, ws, gkey()) }
       let label = fn() { collections::opt_map_or(day_of(), gkey(), fn(d) { d.label }) }
