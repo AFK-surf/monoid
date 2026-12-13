@@ -1844,7 +1844,7 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
     notice_chat_title(src, r),
     from=.Unanchored,
     tall=0.9,
-    grows=true,
+    solid_panel=true,
     live=live,
     head_end=head_end,
     gone=clear_if_same,
@@ -1892,7 +1892,7 @@ fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
     sfbase::tr("web-pages.chat.side"),
     from=.Unanchored,
     tall=0.9,
-    grows=true,
+    solid_panel=true,
     gone=fn() {
       if side_sheet_open.v > 0 {
         side_sheet_open.v = side_sheet_open.v - 1

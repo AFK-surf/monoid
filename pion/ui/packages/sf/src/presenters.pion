@@ -745,7 +745,9 @@ pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (
 /// picture (the card to share's looks).
 /// `popover`: opt in to opening as an anchored popover on Small when triggered in the upper half of the window
 /// (non-stage, non-form, non-steps, non-growing, anchored); default `false` opens as a bottom sheet on Small.
-/// `solid_panel` hides the content underneath the panel, including when it opens as a sheet.
+/// `solid_panel` hides the content underneath the panel, including when it opens as a sheet. Defaults to `tall >= 0.75`
+/// so large content bottom sheets use an opaque solid surface rather than full-viewport live liquid glass; callers that
+/// explicitly need a translucent glass sheet may pass `solid_panel=false`.
 /// `scrolls_under`: beside what opened it, a wheel that nothing in it moves goes on to the page under it, which scrolls
 /// while the panel stays where it stands (a reading aid beside what is read); a press outside still closes it.
 /// `head_end`: on a sheet, what stands at the end of its title's line (a quiet action of the whole panel's, as a panel
@@ -779,7 +781,7 @@ pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from
   let top_share = match top_share { Some(v) => v, None => 0.0 }
   let stage = match stage { Some(v) => v, None => false }
   let scrolls_under = match scrolls_under { Some(v) => v, None => false }
-  let solid_panel = match solid_panel { Some(v) => v, None => false }
+  let solid_panel = match solid_panel { Some(v) => v, None => tall >= 0.75 }
 
   present(Shows::Panel(PanelOf::{
     title: title,

@@ -1085,12 +1085,17 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           }, loc="src/controls/sheet_node.pion@ui")
           |> ignore
         }
+        let sheet_solid_ground = fn() -> Int64 {
+          let t = theme()
+          over(over(t.p.bg, alpha(0x000000FFL, 0.28 * live_dim())), alpha(t.p.card, 0.8))
+        }
         if !bare {
+          sheet.lends(sheet_solid_ground_lent, fn() {
+            if top().x.solid_panel { Some(sheet_solid_ground()) } else { Option::None }
+          })
+          |> ignore
           ground(fn(g) {
-            glass::liquid_sheet_surface_decorate(g, active=fn() { !vanished() }, solid_panel=fn() { top().x.solid_panel }, solid=fn() {
-              let t = theme()
-              over(over(t.p.bg, alpha(0x000000FFL, 0.28 * live_dim())), alpha(t.p.card, 0.8))
-            }, shadow=glass_overlay_shadow)
+            glass::liquid_sheet_surface_decorate(g, active=fn() { !vanished() }, solid_panel=fn() { top().x.solid_panel }, solid=sheet_solid_ground, shadow=glass_overlay_shadow)
             |> ignore
           })
         }
@@ -2158,4 +2163,14 @@ fn sheet_bar_row_style(v : view::View, stepped : Bool, has_custom_end : Bool) ->
   let mt_room = room(over)
   let clear_side = sheet_step_key_at + sheet_step_back_side + ui::Space::S2.px()
   ui::style(row=true, w=.Full, align=align, gap=if stepped || has_custom_end { .S2 } else { .S0 }, pl=room(if stepped { sheet_step_key_at } else { clear_side }), pr=room(if has_custom_end { sheet_step_key_at } else { clear_side }), pb=.S3, mt=mt_room)
+}
+
+///|
+/// The reactive opaque ground color of the enclosing `solid_panel` sheet for `v`, or `None` when outside a sheet or
+/// inside a translucent liquid-glass sheet.
+pub fn sheet_solid_ground_of(v : view::View) -> () -> Option[Int64] {
+  match v.lent(sheet_solid_ground_lent) {
+    Some(f) => f
+    Option::None => fn() { Option::None }
+  }
 }
