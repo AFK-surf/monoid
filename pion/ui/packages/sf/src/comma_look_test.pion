@@ -395,3 +395,15 @@ test "comma look: a touch sheet's menu row given its mark anew in place draws it
   ui::set_glass_solid(Option::None)
   presenters_reset()
 }
+
+///|
+test "comma look: solid popover enter and exit keep ground_first so words never draw over translucent panel fill" {
+  comma_look_must(comma_pop_in.ground_first, "comma_pop_in must set ground_first=true for solid surfaces")
+  comma_look_must(comma_pop_out.ground_first, "comma_pop_out must set ground_first=true for solid surfaces")
+  let early_in = comma_pop_in.at(0.3, 0.3)
+  comma_look_must(early_in.words == 0.0 && early_in.alpha > 0.0 && early_in.alpha < 1.0, "comma_pop_in hides words while panel ground is translucent")
+  let late_in = comma_pop_in.at(0.7, 0.7)
+  comma_look_must(late_in.alpha == 1.0 && late_in.words > 0.0 && late_in.words < 1.0, "comma_pop_in reaches opaque ground before words fade in")
+  let early_out = comma_pop_out.at(0.3, 0.3)
+  comma_look_must(early_out.words == 0.0 && early_out.alpha < 1.0, "comma_pop_out clears words before panel ground fades out")
+}
