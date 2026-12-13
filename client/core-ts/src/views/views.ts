@@ -1431,12 +1431,12 @@ function isMine(me: J, creator: J): boolean {
 
 /// A connect's sessions as its page shows them (ConnectView): its latest dozen, the one it delivers into, how many of
 /// its run, the ways it could change.
-function connectSessions(connect: J, sessions: J[], threads: J[]): J {
+function connectSessions(connect: J, sessions: J[], threads: J[], now: number): J {
   const id = str(get(connect, "id")) ?? "";
   const strOf = (v: J, k: string) => str(get(v, k)) ?? "";
   const at = (v: J) => (typeof get(v, "lastActiveAt") === "number" ? v.lastActiveAt : 0);
   const shown = (s: J) => {
-    const c = present.session(s);
+    const c = present.session(s, now);
     const key = strOf(c, "key");
     const thread = threads.find((th) => arr(get(th, "sessions")).some((m) => get(m, "session") === key));
     c.chat = thread !== undefined ? (get(thread, "id") ?? null) : null;
@@ -1477,7 +1477,7 @@ function connectCandidates(connect: J, connects: J[], sessions: J[], clock: pres
         format.relativeTime(at(s), clock.now, clock.offsetMin),
       ].join(" · ");
       if (others.length > 0) description += ` · ${t("core-views.connect.also_used", { names: others.join(t("core-views.list_separator")) })}`;
-      return { key: strOf(s, "key"), titleText: str(get(present.session(s), "titleText")) ?? "", description, current: strOf(s, "key") === current };
+      return { key: strOf(s, "key"), titleText: str(get(present.session(s, clock.now), "titleText")) ?? "", description, current: strOf(s, "key") === current };
     });
 }
 
@@ -4028,7 +4028,7 @@ export class Views implements Owner {
         const agent = this.agent(view.station as string, view.key as string);
         if (agent === null) return undefined;
         const live = this.value({ topic: "live", station: view.station as string, key: view.key as string });
-        return { ok: brief.card(agent, live !== undefined && "ok" in live ? live.ok : null, this.stationNames(ofAddress(view.station as string))) };
+        return { ok: brief.card(agent, live !== undefined && "ok" in live ? live.ok : null, this.stationNames(ofAddress(view.station as string)), this.#clock().now) };
       }
       case "archive":
         return archive(this, this.local, view.scope as string, this.#core.host, typeof view.q === "string" ? view.q : "", typeof view.limit === "number" ? view.limit : 0, {
@@ -5562,7 +5562,7 @@ export class Views implements Owner {
       row.watch = watch;
     } else if (watching) return null;
     row.state = present.rowState(agents);
-    if (Array.isArray(row.agents)) row.agents = row.agents.map((agent: J) => present.session(agent));
+    if (Array.isArray(row.agents)) row.agents = row.agents.map((agent: J) => present.session(agent, this.#clock().now));
     const origin = originOf(row.connect, row.origin);
     if (origin !== null) Object.assign(row, origin);
     if (isObject(row.last)) {
@@ -7636,7 +7636,7 @@ export class Views implements Owner {
     const resume = get(connect, "hubTransferPending") === true && this.#core.hubCanResume?.(scope) === true
       ? { hubCanResume: true } : {};
     const auto = connectAuto(connect);
-    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...(connectVisibility(connect) !== null ? { defaultVisibility: connectVisibility(connect) } : {}), ...connectSessions(connect, sessions, threads) } };
+    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...(connectVisibility(connect) !== null ? { defaultVisibility: connectVisibility(connect) } : {}), ...connectSessions(connect, sessions, threads, this.#clock().now) } };
   }
 
   // ── a chat ──
@@ -7884,7 +7884,7 @@ export class Views implements Owner {
     const held = (a: J) => {
       const s = agents.find((b) => get(b.session, "key") === a.key)?.session;
       const status = s !== undefined ? present.shownStatus(s) : null;
-      return status === "queued" || (status === "running" && present.waiting(s) === null) ? s : present.session(a);
+      return status === "queued" || (status === "running" && present.waiting(s) === null) ? s : present.session(a, this.#clock().now);
     };
     const sentAt = messages.reduce((at: number, m) => (typeof m.outgoing === "string" ? Math.max(at, u64(m.createdAt) ?? 0) : at), 0);
     const since = (s: unknown): boolean => {
@@ -9114,7 +9114,7 @@ export class Views implements Owner {
       }
     }
     const now = this.#core.host.nowMs();
-    const session = present.session(get(detail, "session") ?? null);
+    const session = present.session(get(detail, "session") ?? null, this.#clock().now);
     const overview = forChat
       ? this.#chatOverviewFor(station, str(get(session, "profile")))
       : this.#core.store.select({ topic: "overview", station }, agentOverviewOf);

@@ -16,7 +16,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
-import { liveClock } from "../ops/fibers.ts";
+import { liveClock, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { asNotice, CodedRefusal, code, type NoticeCode, validCode } from "../ops/notice-code.ts";
@@ -35,6 +35,7 @@ import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.
 import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
+import { recordSessionCompaction } from "./usage-compact.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
 import { ARCHIVE_POLICY, LEGACY_ARCHIVE_POLICY, hasLegacyArchivePolicy, installArchivePolicyIndex } from "./archive-policy-index.ts";
 import { hasLegacyDecisionTime, installDecisionTimeIndex } from "./legacy-decision-time.ts";
@@ -1304,14 +1305,14 @@ export class Store {
   // ── sessions ──
 
   getSession(key: string): SessionRow | null {
-    const r = this.#one("SELECT * FROM sessions WHERE key = ?", key);
+    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times FROM sessions s WHERE s.key = ?", key);
     return r ? toSession(r) : null;
   }
 
   /// The sessions of `keys` that there are, read in one statement.
   sessionsOf(keys: readonly string[]): SessionRow[] {
     if (keys.length === 0) return [];
-    return this.#all("SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?))", JSON.stringify(keys)).map(toSession);
+    return this.#all("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times FROM sessions s WHERE s.key IN (SELECT value FROM json_each(?))", JSON.stringify(keys)).map(toSession);
   }
 
   /// A session's workspace (null: the home one's), undefined where there is no such session: asked for each change
@@ -1341,7 +1342,7 @@ export class Store {
   readonly #tokenKey = new Map<string, string>();
 
   sessionByToken(token: string): SessionRow | null {
-    const r = this.#one("SELECT * FROM sessions WHERE token = ?", token);
+    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times FROM sessions s WHERE s.token = ?", token);
     return r ? toSession(r) : null;
   }
 
@@ -1556,7 +1557,11 @@ export class Store {
     const first = hasRuntimeOrderIndex(this.db)
       ? "(SELECT runtime FROM runtime_sessions INDEXED BY runtime_sessions_ordered WHERE session_key = ?9 ORDER BY at, rowid LIMIT 1), " : "";
     const reset = resetTranscript ? ", runtime_session_id = NULL, compactions = NULL, context_before = NULL" : "";
-    this.#updateSession(key, `UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8${reset} WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
+    this.#with((changes) => {
+      this.#run(`UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8${reset} WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
+      if (resetTranscript) this.#run("DELETE FROM session_compactions WHERE session = ?", key);
+      changes.push({ type: "session", key });
+    });
   }
 
   /// A session's model and effort from its next start on (null: the runtime's default).
@@ -1580,8 +1585,13 @@ export class Store {
   }
 
   /// Its runtime session compacted its context once more (on its own or by hand).
-  noteCompacted(key: string): void {
-    this.#updateSession(key, "UPDATE sessions SET compactions = COALESCE(compactions, 0) + 1 WHERE key = ?1", key);
+  noteCompacted(key: string, at?: number): void {
+    this.#with((changes) => {
+      const ts = Math.round(at ?? wall.now());
+      if (recordSessionCompaction(this.db, key, ts)) {
+        changes.push({ type: "session", key });
+      }
+    });
   }
 
   /// Whether it goes on afresh once its prompt cache is over (null: as the station is set).
@@ -1615,6 +1625,7 @@ export class Store {
   /// changes with it (read/usage.ts `usageNow`), and how often it compacted counts afresh with another.
   setRuntimeSessionId(key: string, id: string | null): void {
     this.#with((changes) => {
+      this.#run("DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)", id, key);
       this.#run("UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2", id, key);
       changes.push({ type: "session", key }, { type: "conversation", key });
     });
@@ -3489,6 +3500,7 @@ export class Store {
         this.#run("DELETE FROM pending_proposals WHERE author = ?", key);
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
         this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
+        this.#run("DELETE FROM session_compactions WHERE session = ?", key);
         this.#capAdmittedOf.delete(key);
         // Unbind surviving led children (never physically DELETE FROM opened_chats) so they become independent.
         for (const r of this.#all("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ? AND led IS NOT 0 RETURNING child_station, child", key)) {
@@ -3813,7 +3825,7 @@ export class Store {
     const branch = "SELECT * FROM (SELECT * FROM sessions WHERE COALESCE(ws, '') = ? AND key > ? ORDER BY key LIMIT ?)";
     const homeToo = ws === null && home !== null && home !== "";
     const ran = "(SELECT json_group_array(profile) FROM (SELECT profile, MIN(id) AS first FROM runtime_sessions WHERE session_key = u.key AND profile IS NOT NULL GROUP BY profile ORDER BY first))";
-    const sql = `SELECT u.*, h.station AS h_station, h.ws AS h_ws, h.thread AS h_thread, h.there AS h_there, h.at AS h_at, ${ran} AS h_ran FROM (${[branch, ...(homeToo ? [branch] : []), branch].join(" UNION ALL ")}) u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?`;
+    const sql = `SELECT u.*, CASE WHEN u.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = u.key) END AS compaction_times, h.station AS h_station, h.ws AS h_ws, h.thread AS h_thread, h.there AS h_there, h.at AS h_at, ${ran} AS h_ran FROM (${[branch, ...(homeToo ? [branch] : []), branch].join(" UNION ALL ")}) u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?`;
     const args: Arg[] = [ws ?? "", after, limit, ...(homeToo ? [home, after, limit] : []), handedWs(named ?? ""), after, limit, limit];
     const rows: SessionRow[] = [];
     const ranOf = new Map<string, string[]>();

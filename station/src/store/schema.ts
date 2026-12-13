@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   original_runtime TEXT,
   conv TEXT
 , told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER);
+CREATE TABLE IF NOT EXISTS session_compactions (
+  session TEXT PRIMARY KEY,
+  times TEXT NOT NULL
+) WITHOUT ROWID;
 -- The sessions shown (store.ts LIVE_SESSIONS): what the station's own periodic work goes over; the archived ones only grow.
 CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;
 -- Live sessions by profile (rows.ts LIVE_ON_PROFILE, LIVE_WITNESSES_ON_PROFILES): O(log N) covering seek per profile.
@@ -810,6 +814,7 @@ export function addArchiveColumns(db: DatabaseSync): void {
   for (const [column, kind] of [["archived_by", "TEXT"], ["shown_at", "INTEGER"], ["cwd", "TEXT"], ["fast", "INTEGER"], ["speed", "TEXT"], ["tui", "INTEGER"], ["afresh", "INTEGER"], ["context", "INTEGER"], ["context_before", "INTEGER"], ["profiles", "TEXT"], ["compactions", "INTEGER"]]) {
     if (!has(db, "sessions", column!)) db.exec(`ALTER TABLE sessions ADD COLUMN ${column} ${kind}`);
   }
+  db.exec("CREATE TABLE IF NOT EXISTS session_compactions (session TEXT PRIMARY KEY, times TEXT NOT NULL) WITHOUT ROWID;");
   // Came with waiting's limit, after the turns table.
   if (!has(db, "turns", "wait_seconds")) db.exec("ALTER TABLE turns ADD COLUMN wait_seconds INTEGER");
   // Came with saying what a wait is for (chat_state waiting `for`).

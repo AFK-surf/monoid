@@ -120,6 +120,27 @@ fn summary_session_json(r : Map[String, base_codec::Json]) -> Array[(String, bas
     }
     _ => ()
   }
+  match readops_core::field(r, "compaction_times") {
+    base_codec::Json::Str(s) =>
+    if s.length() > 0 {
+      match base_codec::json_parse(s) {
+        Ok(base_codec::Json::Arr(items)) => {
+          let nums : Array[base_codec::Json] = []
+          for item in items {
+            match item {
+              base_codec::Json::Num(_, _) => nums.push(item)
+              _ => ()
+            }
+          }
+          if nums.length() > 0 {
+            v.push(("compactionTimes", base_codec::json_arr(nums)))
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
   v.push(
     ("running", base_codec::json_bool(readops_chats::mb_json_eq(readops_core::field(r, "running"), base_codec::json_num(1.0)))),
   )
@@ -452,6 +473,14 @@ pub fn summary_with(
     Ok(None) => return Err(readops_core::refused_coded(404, "unknown session " + key, "station.refused.chat.gone"))
     Err(e) => return Err(e)
   }
+  match readops_core::field(row, "compactions") {
+    base_codec::Json::Num(n, _) if n > 0.0 =>
+    match db.first("SELECT times FROM session_compactions WHERE session = ?1", [base_codec::json_str(key)]) {
+      Ok(Some(cr)) => row.set("compaction_times", sql_db::row_val(cr, "times"))
+      _ => ()
+    }
+    _ => ()
+  }
   summary_with_row(known, key, row, l)
 }
 
@@ -678,8 +707,32 @@ pub fn session_list(
     }
   }
   let keys : Array[String] = []
+  let compacted_keys : Array[base_codec::Json] = []
   for i in 0..<rows.length() {
-    keys.push(readops_core::js_text(readops_core::field(rows[i], "key")))
+    let k = readops_core::js_text(readops_core::field(rows[i], "key"))
+    keys.push(k)
+    match readops_core::field(rows[i], "compactions") {
+      base_codec::Json::Num(n, _) if n > 0.0 => compacted_keys.push(base_codec::json_str(k))
+      _ => ()
+    }
+  }
+  if compacted_keys.length() > 0 {
+    let list_json = base_codec::json_stringify(base_codec::json_arr(compacted_keys))
+    match db.all("SELECT session, times FROM session_compactions WHERE session IN (SELECT value FROM json_each(?1))", [base_codec::json_str(list_json)]) {
+      Ok(crows) => {
+        let cmap : Map[String, base_codec::Json] = Map::new()
+        for cr in crows {
+          cmap.set(readops_core::js_text(sql_db::row_val(cr, "session")), sql_db::row_val(cr, "times"))
+        }
+        for i in 0..<rows.length() {
+          match cmap.get(keys[i]) {
+            Some(ts) => rows[i].set("compaction_times", ts)
+            None => ()
+          }
+        }
+      }
+      Err(_) => ()
+    }
   }
   let l = match lists_of(db, keys) {
     Ok(v) => v

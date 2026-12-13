@@ -561,7 +561,7 @@ export function fieldOf(ty: Ty, field: string): Ty | undefined {
 export function decorateItem(topic: Topic, item: unknown, c: Clock): unknown {
   // (a list's station rows say their times in words themselves, views.ts: none put in to be dropped by their shape)
   if (!ticks(topic) || topic.topic === "stations") return item;
-  return times(topic.topic === "sessions" ? session(item as J) : item, c);
+  return times(topic.topic === "sessions" ? session(item as J, c.now) : item, c);
 }
 
 export function conformTopic(topic: Topic, value: unknown): { ok: unknown } | { error: string } {
@@ -1087,7 +1087,47 @@ export function lastByMine(row: J, me: J, slackUsers: string[]): boolean | null 
 }
 
 /// A session's summary with what the clients show of it.
-export function session(s: J): J {
+const COMPACTION_RECENT_MS = 3 * 60 * 60 * 1000;
+
+export type CompactionMetrics = {
+  total: number;
+  recent: number;
+  avgMinutes: number | null;
+  level: "amber" | "red" | null;
+  badge: string | null;
+};
+
+/// Compaction count, 3-hour recent frequency, average interval, and tension level (`amber` / `red`) for a session.
+export function compactionMetrics(session: unknown, now: number): CompactionMetrics {
+  const rawCount = get(session, "compactions");
+  const total = typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount > 0 ? Math.round(rawCount) : 0;
+  const rawTimes = get(session, "compactionTimes");
+  const times: number[] = [];
+  if (Array.isArray(rawTimes)) {
+    for (const item of rawTimes) {
+      if (typeof item === "number" && Number.isFinite(item)) times.push(Math.round(item));
+    }
+    times.sort((a, b) => a - b);
+  }
+  let recent = 0;
+  if (now > 0) {
+    const cutoff = now - COMPACTION_RECENT_MS;
+    for (const ts of times) {
+      if (ts >= cutoff) recent += 1;
+    }
+  }
+  let avgMinutes: number | null = null;
+  if (times.length >= 2) {
+    const span = times[times.length - 1]! - times[0]!;
+    if (span > 0) avgMinutes = Math.max(1, Math.round(span / (times.length - 1) / 60_000));
+  }
+  const level: "amber" | "red" | null =
+    total >= 10 || recent >= 5 ? "red" : total >= 5 || recent >= 3 ? "amber" : null;
+  const badge = level !== null ? `${total > 0 ? total : recent}×` : null;
+  return { total, recent, avgMinutes, level, badge };
+}
+
+export function session(s: J, now: number): J {
   if (!isObject(s)) return s;
   const { text, tone, lead, rest } = statusOf(s);
   const o = s as J;
@@ -1107,8 +1147,10 @@ export function session(s: J): J {
   const turn = get(s, "lastTurn");
   const waitingOpen =
     strOf("runtimeSessionId") !== null && isObject(turn) && turn.endedAt == null && str(turn.declared) === "waiting";
+  const cm = compactionMetrics(s, now);
+  const { compactions: _compactions, compactionLevel: _compactionLevel, compactionBadge: _compactionBadge, ...base } = o;
   return {
-    ...o,
+    ...base,
     statusText: text,
     ...(lead !== null ? { statusLead: lead, statusRest: rest } : {}),
     tone,
@@ -1124,6 +1166,8 @@ export function session(s: J): J {
     efforts: format.efforts(runtime),
     canCompact: between && actions.includes("compact"),
     canClear: (between || waitingOpen) && actions.includes("clear"),
+    ...(cm.total > 0 ? { compactions: cm.total } : {}),
+    ...(cm.level !== null && cm.badge !== null ? { compactionLevel: cm.level, compactionBadge: cm.badge } : {}),
   };
 }
 
@@ -1958,10 +2002,10 @@ export function decorate(topic: Topic, value: unknown, c: Clock): unknown {
   const v = value as J;
   switch (topic.topic) {
     case "sessions":
-      if (Array.isArray(v)) value = v.map((s) => (shaped.has(s) ? s : session(s)));
+      if (Array.isArray(v)) value = v.map((s) => (shaped.has(s) ? s : session(s, c.now)));
       break;
     case "session":
-      if (isObject(v) && v.session !== undefined) value = { ...v, session: session(v.session) };
+      if (isObject(v) && v.session !== undefined) value = { ...v, session: session(v.session, c.now) };
       break;
     case "overview":
       if (isObject(v)) value = overview(v as J, c, typeof topic.station === "string" ? topic.station : null);

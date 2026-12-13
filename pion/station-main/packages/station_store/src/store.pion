@@ -560,6 +560,7 @@ fn delete_session_in_tx(
     ("pending_proposals", "DELETE FROM pending_proposals WHERE author = ?1"),
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
     ("cap_admitted", "DELETE FROM cap_admitted WHERE session = ?1"),
+    ("session_compactions", "DELETE FROM session_compactions WHERE session = ?1"),
     ("cloud_channel_sessions", "DELETE FROM cloud_channel_sessions WHERE chat_key = ?1"),
     ("cloud_channel_inbound", "DELETE FROM cloud_channel_inbound WHERE chat_key = ?1"),
     ("cloud_channel_outbox", "DELETE FROM cloud_channel_outbox WHERE chat_key = ?1"),

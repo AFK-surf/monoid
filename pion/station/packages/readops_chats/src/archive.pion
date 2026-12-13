@@ -80,6 +80,27 @@ pub fn session_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
     }
     _ => ()
   }
+  match readops_core::col(r, "compaction_times") {
+    Some(base_codec::Json::Str(s)) =>
+    if s.length() > 0 {
+      match base_codec::json_parse(s) {
+        Ok(base_codec::Json::Arr(items)) => {
+          let nums : Array[base_codec::Json] = []
+          for item in items {
+            match item {
+              base_codec::Json::Num(_, _) => nums.push(item)
+              _ => ()
+            }
+          }
+          if nums.length() > 0 {
+            out.push(("compactionTimes", base_codec::json_arr(nums)))
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
   readops_core::put_col(out, "runtimeSessionId", readops_core::col(r, "runtime_session_id"))
   readops_core::put_col(out, "workspace", readops_core::col(r, "workspace"))
   out.push(("cwd", readops_core::or_null(readops_core::col(r, "cwd"))))

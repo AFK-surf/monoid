@@ -36,7 +36,7 @@ import "settings"
 pub fn decide_mode(mode : String) -> Bool {
   [
     "history", "history-reading", "history-failed", "history-older", "history-older-failed", "history-details",
-    "chat-info", "chat-detail", "chat-actions", "chat-publish", "chat-agent", "chat-agent-working", "chat-agent-unsaid", "chat-agent-context", "chat-agent-compacted", "chat-peek", "chat-jobs", "chat-job", "home-jobs", "home-jobs-screens", "history-link",
+    "chat-info", "chat-detail", "chat-actions", "chat-publish", "chat-agent", "chat-agent-working", "chat-agent-unsaid", "chat-agent-context", "chat-agent-compacted", "chat-agent-compacted-amber", "chat-agent-compacted-red", "chat-bar-compacted-amber", "chat-bar-compacted-red", "chat-bar-compacted-multi", "chat-peek", "chat-jobs", "chat-job", "home-jobs", "home-jobs-screens", "history-link",
     "chat-letters-info", "chat-letters", "chat-letters-many", "chat-letters-open", "chat-letters-pop", "chat-letters-side", "chat-jobs-pop",
     "chat-jobs-bar", "chat-things", "chat-things-side", "chat-info-pulls", "chat-info-bare",
     "chat-jobs-side", "chat-history-side", "chat-history-side-working", "chat-service-side", "chat-tabs-side", "chat-model-pop", "chat-model-pop-acp", "chat-model-accounts", "chat-find", "chat-agent-card",
@@ -67,6 +67,74 @@ pub fn fix_job(id : String) -> codec::Json {
 
 ///|
 /// Its agent, its context compactable and clearable by hand (`chat-agent-unsaid`).
+pub fn fix_compaction_multi(chat : codec::Json) -> codec::Json {
+  match chat {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      let agents = settings::items(Some(chat), "agents")
+      let out : Array[codec::Json] = []
+      if agents.length() > 0 {
+        match agents[0] {
+          codec::Json::Object(am) => {
+            let a1 = am.copy()
+            let s1 = match collections::ordered_map_get_mapkey(am, "session") {
+              Some(codec::Json::Object(sm)) => sm.copy()
+              _ => collections::ordered_map_new()
+            }
+            s1.set("compactionLevel", codec::Json::String("amber"))
+            s1.set("compactionBadge", codec::Json::String("6×"))
+            a1.set("session", codec::Json::Object(s1))
+            out.push(codec::Json::Object(a1))
+
+            let a2 = am.copy()
+            let s2 = match collections::ordered_map_get_mapkey(am, "session") {
+              Some(codec::Json::Object(sm)) => sm.copy()
+              _ => collections::ordered_map_new()
+            }
+            s2.set("key", codec::Json::String("s-c2"))
+            s2.set("runtime", codec::Json::String("codex"))
+            s2.set("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai"))])))
+            s2.set("compactionLevel", codec::Json::String("red"))
+            s2.set("compactionBadge", codec::Json::String("12×"))
+            a2.set("session", codec::Json::Object(s2))
+            out.push(codec::Json::Object(a2))
+          }
+          other => out.push(other)
+        }
+      }
+      o.set("agents", codec::Json::Array(out))
+      codec::Json::Object(o)
+    }
+    other => other
+  }
+}
+
+pub fn fix_compaction_tension(chat : codec::Json, level : String, badge : String) -> codec::Json {
+  match chat {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      o.set("agents", codec::Json::Array(collections::arr_map(settings::items(Some(chat), "agents"), fn(a) {
+        match a {
+          codec::Json::Object(am) => {
+            let ao = am.copy()
+            let session = match collections::ordered_map_get_mapkey(am, "session") {
+              Some(codec::Json::Object(sm)) => sm.copy()
+              _ => collections::ordered_map_new()
+            }
+            session.set("compactionLevel", codec::Json::String(level))
+            session.set("compactionBadge", codec::Json::String(badge))
+            ao.set("session", codec::Json::Object(session))
+            codec::Json::Object(ao)
+          }
+          other => other
+        }
+      })))
+      codec::Json::Object(o)
+    }
+    other => other
+  }
+}
+
 pub fn fix_context_actions(chat : codec::Json) -> codec::Json {
   match chat {
     codec::Json::Object(m) => {
@@ -196,7 +264,22 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
       let base = fixture_chat_topic(f, name, params)
       let base = if f.mode.starts_with("chat-letters") { collections::opt_map(base, fix_with_letters) } else { base }
       if session == "s-c1" && (f.mode == "chat-agent-unsaid" || f.mode.starts_with("chat-agent-c")) {
-        Some(collections::opt_map(base, fn(b) { fix_context_actions(fix_detailed_chat(b)) }))
+        Some(collections::opt_map(base, fn(b) {
+          let detailed = fix_context_actions(fix_detailed_chat(b))
+          if f.mode == "chat-agent-compacted-amber" {
+            fix_compaction_tension(detailed, "amber", "6×")
+          } else if f.mode == "chat-agent-compacted-red" {
+            fix_compaction_tension(detailed, "red", "12×")
+          } else {
+            detailed
+          }
+        }))
+      } else if session == "s-c1" && f.mode == "chat-bar-compacted-amber" {
+        Some(collections::opt_map(base, fn(b) { fix_compaction_tension(fix_detailed_chat(b), "amber", "6×") }))
+      } else if session == "s-c1" && f.mode == "chat-bar-compacted-red" {
+        Some(collections::opt_map(base, fn(b) { fix_compaction_tension(fix_detailed_chat(b), "red", "12×") }))
+      } else if session == "s-c1" && f.mode == "chat-bar-compacted-multi" {
+        Some(collections::opt_map(base, fn(b) { fix_compaction_multi(fix_detailed_chat(b)) }))
       } else if session == "s-c1" && (f.mode == "chat-station-tag" || f.mode == "chat-actions") {
         // no agent in it yet: its station's tag in its bar (pressed by the film's step: its card beside it)
         Some(collections::opt_map(base, fn(b) { fix_no_agent(fix_detailed_chat(b)) }))
@@ -245,12 +328,32 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
     "history" => Some(Some(fix_history()))
     // (its context's tile opening what can be done to it, 31% full; compacted 3 times by its runtime session, or never)
     // (its context's tile opening what can be done to it, 31% full; compacted 3 times by its runtime session, or never)
-    "agentCard" if f.mode == "chat-agent-context" || f.mode == "chat-agent-compacted" => {
+    "agentCard" if f.mode == "chat-agent-context" || f.mode == "chat-agent-compacted" || f.mode == "chat-agent-compacted-amber" || f.mode == "chat-agent-compacted-red" => {
       let context : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x403F000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("62K / 200K")), ("level", codec::Json::String("ok"))])
+      let attention : Array[codec::Json] = []
       if f.mode == "chat-agent-compacted" {
         context.set("compacted", codec::Json::String("当前会话已压缩 3 次"))
+        context.set("compactions", codec::Json::Number(3.0, Some("3")))
+        context.set("compactionText", codec::Json::String("压缩 3 次"))
+        context.set("compactionTip", codec::Json::String("累计压缩 3 次，平均间隔 45 分钟"))
+      } else if f.mode == "chat-agent-compacted-amber" {
+        context.set("compacted", codec::Json::String("当前会话已压缩 6 次"))
+        context.set("compactions", codec::Json::Number(6.0, Some("6")))
+        context.set("compactionsRecent", codec::Json::Number(3.0, Some("3")))
+        context.set("compactionLevel", codec::Json::String("amber"))
+        context.set("compactionText", codec::Json::String("压缩 6 次"))
+        context.set("compactionTip", codec::Json::String("累计压缩 6 次，近 3 小时 3 次，平均间隔 30 分钟"))
+        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("amber")), ("text", codec::Json::String("上下文已压缩 6 次（近 3 小时 3 次），建议交接新对话"))])))
+      } else if f.mode == "chat-agent-compacted-red" {
+        context.set("compacted", codec::Json::String("当前会话已压缩 12 次"))
+        context.set("compactions", codec::Json::Number(12.0, Some("12")))
+        context.set("compactionsRecent", codec::Json::Number(6.0, Some("6")))
+        context.set("compactionLevel", codec::Json::String("red"))
+        context.set("compactionText", codec::Json::String("压缩 12 次"))
+        context.set("compactionTip", codec::Json::String("累计压缩 12 次，近 3 小时 6 次，平均间隔 22 分钟"))
+        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("red")), ("text", codec::Json::String("上下文已压缩 12 次（近 3 小时 6 次），建议交接新对话"))])))
       }
-      Some(Some(codec::Json::Object(collections::ordered_map_from_array([("work", codec::Json::String("共工作 1 小时 12 分")), ("cost", codec::Json::String("$4.20")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4056C00000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("91%")), ("level", codec::Json::String("ok"))]))), ("context", codec::Json::Object(context)), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("读了 src/ui/list.mbt"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("跑了列表的测试"))]))])), ("attention", codec::Json::Array([]))]))),)
+      Some(Some(codec::Json::Object(collections::ordered_map_from_array([("work", codec::Json::String("共工作 1 小时 12 分")), ("cost", codec::Json::String("$4.20")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4056C00000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("91%")), ("level", codec::Json::String("ok"))]))), ("context", codec::Json::Object(context)), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("读了 src/ui/list.mbt"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("跑了列表的测试"))]))])), ("attention", codec::Json::Array(attention))]))),)
     }
     "agentCard" if f.mode == "chat-agent-unsaid" =>
     Some(Some(codec::Json::Object(collections::ordered_map_from_array([("work", codec::Json::String("共工作 1 小时 12 分")), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("读了 src/ui/list.mbt"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("跑了列表的测试"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k3")), ("text", codec::Json::String("改了 src/ui/list.mbt"))]))])), ("attention", codec::Json::Array([]))]))),)

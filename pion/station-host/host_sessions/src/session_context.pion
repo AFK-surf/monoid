@@ -378,6 +378,7 @@ fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : St
   let id = base_codec::json_str(left)
   let changed = db.run("UPDATE sessions SET compactions=NULL,runtime_session_id=NULL WHERE key=?1 AND runtime_session_id=?2",[k,id])?
   if changed == 0 { return Ok(false) }
+  let _ = db.run("DELETE FROM session_compactions WHERE session=?1",[k])?
   // (its account not said, as Node's actor says none (sessions_actors `ranIn` with null): the runtime session keeps the
   // account it ran on, which the session may have left since without running on the new one yet)
   let _ = station_store::ran_in(db,key,left,None,at)?
