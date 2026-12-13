@@ -222,6 +222,7 @@ test "inbound: every steer is handed with one delivery line first (a wait over, 
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: mbox, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t", thread_id: 1L, trigger_ts: "", opening: false,
+    direct_ack: 0,
   }
   debug_assert(run.steer(user_line("<message via=\"web\">\nhi\n</message>"), 1796944006353L), "steer")
   debug_assert(run.try_steer(user_line(wait_over_prompt(30L)), 1796944006353L), "try_steer")

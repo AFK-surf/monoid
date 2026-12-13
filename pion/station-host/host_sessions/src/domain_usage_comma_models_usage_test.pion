@@ -224,6 +224,7 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
     turn: "t-pqh",
     thread_id: 1L,
     trigger_ts: "", opening: false,
+    direct_ack: 0,
   })
   let tokens = TokenQuotas::new()
   let tok_fn = fn(id : String) -> Option[String] { if id == "cc" { Some(tok_cc) } else { None } }

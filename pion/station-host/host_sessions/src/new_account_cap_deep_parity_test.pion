@@ -296,6 +296,7 @@ fn nac_fake_running(prof : String, key : String, tid : Int64) -> Running {
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: tid, trigger_ts: "",
     opening: false,
+    direct_ack: 0,
   }
 }
 

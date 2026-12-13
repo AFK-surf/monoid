@@ -172,19 +172,19 @@ fn decision_model_ids(w : World, db : sql_db::Db, data : String, ws : Option[Str
 }
 
 // A member's request of the connects (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
-fn ConnectsDoor::route(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pending : PendingOverviews) -> Option[Option[host_http::Reply]] {
+fn ConnectsDoor::route(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pending : PendingOverviews) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if !connects_route_of(ask.method,path) { return None }
   let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false,hub_enable:"",decision_models:""}
-  Some(self.take(w,db,owner,ask.viewer,call,ByMember(ask),pending))
+  Some(self.take(w,s,engine,db,owner,ask.viewer,call,ByMember(ask),pending))
 }
 
 // The station's own door's (`/admin-api/...`), as the station's owner of its home workspace.
-fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending, pending : PendingOverviews) -> Unit {
+fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending, pending : PendingOverviews) -> Unit {
   if !connects_route_of(method,path) { let _ = done.send(said_error(404,"no route " + method + " " + path)); return }
   let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true,hub_enable:"",decision_models:""}
-  match self.take(w,db,owner,viewer,call,ByStation(done),pending) { Some(r) => { let _ = done.send(r) }; None => () }
+  match self.take(w,s,engine,db,owner,viewer,call,ByStation(done),pending) { Some(r) => { let _ = done.send(r) }; None => () }
 }
 
 /// Exact predicate of pool-dispatched connects routes whose 200 response actually assembles an overview.
@@ -226,7 +226,7 @@ fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json,
 }
 
 // Answered here at once where it writes the store alone or nothing at all; else handed to the pool.
-fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, call : ConnectsCall, asker : ConnectsAsker, pending : PendingOverviews) -> Option[host_http::Reply] {
+fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, call : ConnectsCall, asker : ConnectsAsker, pending : PendingOverviews) -> Option[host_http::Reply] {
   let parts : Array[String] = []
   for p in call.path.split("/") { if p != "" { parts.push(p) } }
   let n = parts.length()
@@ -252,7 +252,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     if self.hub_enable_entry(existing,input) {
       return self.on_pool(db,pending,ConnectsCall::{..call,hub_enable:base_codec::json_stringify(existing)},asker,true)
     }
-    match apply_connect_edit(w,db,owner,self.data,asker_words,cid,input,existing) {
+    match apply_connect_edit(w,s,engine,db,owner,self.data,asker_words,cid,input,existing) {
       Err(r) => return Some(refused_reply(r))
       Ok(_) => return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
     }
@@ -357,10 +357,10 @@ fn ConnectsDoor::later(self : ConnectsDoor, db : sql_db::Db, pending : PendingOv
 }
 
 // What a route came to, on the actor (whether a chat was relayed, so what waits is delivered at once): the connects run as config.json says, the overview told, its asker answered.
-fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, connects_reload : Channel[host_connects::ConnectsCtl], publish : () -> Unit, pending : PendingOverviews) -> Bool {
+fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, connects_reload : Channel[host_connects::ConnectsCtl], publish : () -> Unit, pending : PendingOverviews) -> Bool {
   let kept = self.asks.get(done.token)
   let done = match kept {
-    Some((_,call,_)) if done.status == 200 && call.hub_enable != "" => match self.finish_enable(w,db,owner,call) {
+    Some((_,call,_)) if done.status == 200 && call.hub_enable != "" => match self.finish_enable(w,s,engine,db,owner,call) {
       Ok(_) => ConnectsDone::{..done,changed:true}
       Err(r) => ConnectsDone::{..done,status:r.status,body:station_ops::refusal_body(r.words,r.code),overview:""}
     }
@@ -410,19 +410,19 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
 }
 
 // Restores `prev` into config.json after a bound-session sync failure so config.json never diverges from SQLite.
-fn ConnectsDoor::finish_enable(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, call : ConnectsCall) -> Result[Unit,Refusal] {
+fn ConnectsDoor::finish_enable(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, call : ConnectsCall) -> Result[Unit,Refusal] {
   let existing = match base_codec::json_parse(call.hub_enable) { Ok(j) => j; Err(_) => return Err(refusal(409,"The Station connector changed. Retry the edit")) }
   let cid = field(existing,"id")
   if host_upkeep::connect_busy(w,self.data,cid) { return Err(refusal(409,"connect " + cid + " is moving to another station: edit it once it is there")) }
   let input = match base_codec::json_parse(call.body) { Ok(j) => j; Err(_) => return Err(refusal(400,"invalid JSON")) }
-  apply_connect_edit(w,db,owner,self.data,asker_of(w,self.data,call),cid,input,existing,expected=call.hub_enable,local=call.local)
+  apply_connect_edit(w,s,engine,db,owner,self.data,asker_of(w,self.data,call),cid,input,existing,expected=call.hub_enable,local=call.local)
 }
 
-fn apply_connect_edit(w : World, db : sql_db::Db, owner : TurnOwner, data : String, given : Asker, cid : String, input : base_codec::Json, existing : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
+fn apply_connect_edit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, data : String, given : Asker, cid : String, input : base_codec::Json, existing : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
   // (an automatic run's decision model one the station verified now for the connect's workspace: model_tiers.pion)
   let asker = Asker::{..given,decision_models:decision_model_ids(w,db,data,optional(field(existing,"workspace"))),profile_checks:profile_checks_from_db(db)}
   update_connect(w,data,asker,cid,input,expected=expected,local=local)?
-  match sync_single_session_bind(w,db,owner,data,cid,prop(existing,"bind")) {
+  match sync_single_session_bind(w,s,engine,db,owner,data,cid,prop(existing,"bind")) {
     Err((st,msg)) => { restore_connect_entry(w,data,cid,existing); return Err(refusal(st,msg)) }
     Ok(_) => ()
   }
@@ -450,7 +450,7 @@ fn restore_connect_entry(w : World, data : String, cid : String, prev : base_cod
 // When an existing single-session connect's `bind` changes in this PUT, propagate ONLY the changed bind fields
 // to its bound session and surface any failure to the caller (1:1 with Node `api/routes/connects.ts:296-320`).
 // Unchanged bind fields (e.g. an unrelated edit like `requireMention`) never overwrite session overrides.
-fn sync_single_session_bind(w : World, db : sql_db::Db, owner : TurnOwner, data : String, cid : String, old_bind : base_codec::Json) -> Result[Unit,(Int,String)] {
+fn sync_single_session_bind(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, data : String, cid : String, old_bind : base_codec::Json) -> Result[Unit,(Int,String)] {
   let cfg = base_codec::json_obj(read_config_obj(w,data))
   let mut next = base_codec::json_null()
   for c in connects_of(cfg) { if field(c,"id") == cid { next = c; break } }
@@ -488,7 +488,7 @@ fn sync_single_session_bind(w : World, db : sql_db::Db, owner : TurnOwner, data 
   if run.length() == 0 { return Ok(()) }
   // (a run its session cannot take refuses the edit, as connects.ts `save` refuses what `accounts.change` throws: 400;
   // the store failing to write it is the station's, 500, as `configure` failing after the save is)
-  match configure_settings(w,db,owner,bound,base_codec::json_obj(run)) {
+  match configure_settings(w,s,engine,db,owner,bound,base_codec::json_obj(run),now_switch=false) {
     Ok(_) => Ok(())
     Err(e) => Err((if e.code == -1 { 400 } else { 500 },e.message))
   }
