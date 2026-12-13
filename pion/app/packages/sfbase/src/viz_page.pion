@@ -506,6 +506,7 @@ pub struct VizFull {
   pub session : String
   pub origin : String
   pub linked : Bool
+  pub stack : Int
 }
 
 ///|
@@ -547,7 +548,7 @@ pub fn viz_open(name : String, station : String, key : String, path : String, se
     return
   }
   viz_close(display_prefix("full"))
-  viz_full.set(Some(VizFull::{ origin: origin, name: name, station: station, key: key, path: path, session: session, linked: linked }))
+  viz_full.set(Some(VizFull::{ origin: origin, name: name, station: station, key: key, path: path, session: session, linked: linked, stack: sf::claim_layer_stack() }))
 }
 
 ///|
@@ -621,16 +622,24 @@ pub fn viz_close_full() -> Unit {
 /// and download in them), the page under it as tall as the rest; a modal layer while it is open, back and Escape closing
 /// it. One that cannot be read is said so and closes.
 pub fn viz_full_layer_node(v : view::View, src : Source) -> Unit {
-  v.box(fn(layer) {
-    layer.over(.Is(true), loc="src/sfbase/viz_page.pion@stillfail") |> ignore
-    layer.pick(at_once=true, fn() { viz_full.get() }, fn(n, open) {
-      match open {
-        Some(full) => viz_full_node(n, src, full)
-        None => ()
+  v.pick(at_once=true, fn() {
+    let (w, h) = v.window()
+    if w <= 0.0 || h <= 0.0 {
+      Option::None
+    } else {
+      viz_full.get()
+    }
+  }, fn(n, open) {
+    match open {
+      Some(full) => {
+        n.over(.Is(true), loc="src/sfbase/viz_page.pion@stillfail").stacked(.Is(full.stack), loc="src/sfbase/viz_page.pion@stillfail") |> ignore
+        sf::opaque_layer_enter(full.stack)
+        n.owns(fn() { sf::opaque_layer_leave(full.stack) }) |> ignore
+        viz_full_node(n, src, full)
       }
-    }, loc="src/sfbase/viz_page.pion@stillfail")
+      None => ()
+    }
   }, loc="src/sfbase/viz_page.pion@stillfail")
-  |> ignore
 }
 
 ///|

@@ -401,6 +401,8 @@ pub fn presenters_reset() -> Unit {
   presented_items_said.clear()
   presented_said.v.set([])
   presented_count.v = 0
+  opaque_layer_stacks.set([])
+  opaque_layer_stacks.dispose()
   presented_last.v = 0
   presented_alone.v = false
   presented_how.clear()
@@ -414,6 +416,58 @@ pub fn presenters_reset() -> Unit {
   sheet_foot_covers.clear()
   sheet_foot_next.v = 0
   sheet_foot_ver.v.set(0)
+}
+
+///|
+/// Claims the next monotonic overlay stack order for this window, shared with `present()`'s serial sequence so
+/// fullscreen overlays, context menus, reader layout panels, and presenters interleave strictly by open order.
+pub fn claim_layer_stack() -> Int {
+  presented_count.v += 1
+  presented_count.v
+}
+
+///|
+/// Records an active opaque fullscreen layer at `stack` so presenters opened above it own their own scrim instead
+/// of yielding scrim ownership to a sheet or dialog hidden underneath.
+pub fn opaque_layer_enter(stack : Int) -> Unit {
+  if stack <= 0 {
+    return
+  }
+  let cur = opaque_layer_stacks.untracked()
+  if cur.contains(stack) {
+    return
+  }
+  let next : Array[Int] = []
+  for s in cur {
+    next.push(s)
+  }
+  next.push(stack)
+  opaque_layer_stacks.set(next)
+}
+
+///|
+/// Removes an opaque fullscreen layer at `stack` when it begins leaving or unmounts.
+pub fn opaque_layer_leave(stack : Int) -> Unit {
+  if stack <= 0 {
+    return
+  }
+  let cur = opaque_layer_stacks.untracked()
+  if !cur.contains(stack) {
+    return
+  }
+  opaque_layer_stacks.set(collections::arr_filter(cur, fn(s) { s != stack }))
+}
+
+///|
+fn opaque_layer_top() -> Int {
+  let stacks = opaque_layer_stacks.get()
+  let mut top = 0
+  for s in stacks {
+    if s > top {
+      top = s
+    }
+  }
+  top
 }
 
 ///|
@@ -1526,14 +1580,15 @@ fn scrim_owner(sheet : Bool) -> Int {
       _ => presented_how_of(p, sheet) != AsPopover
     }
   }
+  let opaque_top = opaque_layer_top()
   for p in presented_now.v {
-    if p.open && dims(p) {
+    if p.serial > opaque_top && p.open && dims(p) {
       return p.serial
     }
   }
   for p in presented_now.v {
     // (still drawn: told as it is let go)
-    if dims(p) && presented_drawn_said.v.has(p.serial) {
+    if p.serial > opaque_top && dims(p) && presented_drawn_said.v.has(p.serial) {
       return p.serial
     }
   }

@@ -55,6 +55,7 @@ struct Publishing {
   mut page : Option[PublishPage]
   mut copying : Bool
   mut picked : Option[Double]
+  mut stack : Int
 }
 
 ///|
@@ -109,6 +110,7 @@ pub fn open_publish(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, 
   let picked = match picked { Some(x) => x, None => Option::None }
 
   publish_reset()
+  publishing.stack = sf::claim_layer_stack()
   publishing.of.set(Some((r, thread)))
   let opened = publishing.opened.untracked() + 1
   publishing.opened.set(opened)
@@ -203,6 +205,7 @@ pub fn publish_open() -> Bool {
 pub fn publish_set(r : sfbase::ChatRef, thread : Double, preview : codec::Json) -> Unit {
   let publishing = pictures.v
   publish_reset()
+  publishing.stack = sf::claim_layer_stack()
   publishing.of.set(Some((r, thread)))
   publishing.opened.set(publishing.opened.untracked() + 1)
   publishing.preview.set(Some(preview))
@@ -485,8 +488,30 @@ fn publish_view(r : sfbase::ChatRef) -> sfbase::ChatView {
 pub fn publish_layer_node(v : view::View, src : sfbase::Source) -> Unit {
   let publishing = pictures.v
   // (over the pages, the whole of the room it is given: publish_node's; kept for dialog_out_ms while leaving)
-  v.show(at_once=true, leave=motion::dialog_out_ms, fn() { publishing.of.get() is Some(_) }, fn(n) {
+  v.show(at_once=true, leave=motion::dialog_out_ms, fn() {
+    let (w, h) = v.window()
+    w > 0.0 && h > 0.0 && publishing.of.get() is Some(_)
+  }, fn(n) {
+    let stack = publishing.stack
+    n.stacked(.Is(stack), loc="src/sfpages/publish.pion@stillfail") |> ignore
     let (look, live) = motion::overlay_presence(n, enter=motion::trans(fade=0.0, spec=motion::tween(publish_in_ms, ease=.Out), ground_first=true), exit=motion::dialog_out)
+    let opaque_entered = signals::ref_new(false)
+    n.reacts(live, fn(on) {
+      if on && !opaque_entered.v {
+        opaque_entered.v = true
+        sf::opaque_layer_enter(stack)
+      } else if !on && opaque_entered.v {
+        opaque_entered.v = false
+        sf::opaque_layer_leave(stack)
+      }
+    })
+    n.owns(fn() {
+      if opaque_entered.v {
+        opaque_entered.v = false
+        sf::opaque_layer_leave(stack)
+      }
+    })
+    |> ignore
     // (the pages under it theirs again as it begins to go;
     // leaving nodes with left_at >= 0.0 are hidden from semantics by the framework)
     sf::fullscreen_overlay_node(n, publish_close, inert=fn() { !live() }, before_dismiss=fn() { publishing.busy.untracked() }, loc="src/sfpages/publish.pion@stillfail")

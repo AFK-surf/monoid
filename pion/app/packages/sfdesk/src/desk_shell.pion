@@ -336,6 +336,7 @@ fn desk_shell_kept() -> Unit {
   sfbase::display_kept_ref(context_menus, fn() { signals::signal([]) })
   sfbase::display_kept_ref(context_now, fn() { signals::signal(0) })
   sfbase::display_kept_map(context_menus_gone)
+  sfbase::display_kept_map(context_menu_stacks)
 }
 
 ///|
