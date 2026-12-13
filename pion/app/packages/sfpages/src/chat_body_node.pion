@@ -629,7 +629,7 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
       _ => 0
     }
     let kind = match piece {
-      Some(pc) if pc.rows is Option::None && pc.upto == pc.from + 1 => pc.kind
+      Some(pc) if pc.upto == pc.from + 1 => pc.kind
       _ => 0
     }
     let live_first = if m.said && !after_first { 1 } else { 0 }
