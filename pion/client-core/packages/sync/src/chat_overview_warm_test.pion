@@ -41,7 +41,7 @@ fn cow_read(core : ClientCore, kind : String) -> String {
   match kind {
     "notices" => {
       let row = nr_json(nr_row("a", 1, "", 9, true, "U1", "hello"))
-      core.notices_rows_changed(DL_ST, [RowTold::{ id: "a", before: None, after: Some(row) }], false)
+      core.notices_rows_changed(DL_ST, [RowTold::{ counts: None, id: "a", before: None, after: Some(row) }], false)
       base_codec::json_stringify(views::notices_in_order(core.notices_items(None), core.lang))
     }
     "viewer" => {
@@ -81,6 +81,7 @@ test "chat overview: first full event, chat part and legacy reads agree for six 
     if path == "legacy" { db.verified_tables.remove("station_part") }
     for kind in kinds {
       core.notices_clear_account()
+      let _ = core.notices_items(None)
       let parsed = core.overview_parses
       let full = core.overview_cache.overviews_read
       let start = sh.ran.length()
@@ -128,9 +129,12 @@ test "chat overview: preserve access and optimistic changes and reject stale row
   pcs_must(core.warm_overview_fields(DL_ST).is_none() && core.page_viewer(DL_ST).1 == ["new"], "read external write")
   nr_told(core, [("overview-patch", "{\"set\":{\"counts\":{}}}")])
   pcs_must(core.events.rd.pc_reloaded && core.page_viewer(DL_ST).1 == ["new"], "patch reloaded external data")
+  let _ = core.db.flush_soon()
   sh.fail_commits = 1
   let bad = wire::Event::{ id: None, name: "overview", data: "{\"slackUsers\":[\"uncommitted\"]}" }
-  pcs_must(core.events.apply_sse_batch([bad]) is sql::SqlResult::Err(_), "commit fails")
+  let _ = core.events.apply_sse_batch([bad])
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "commit fails")
+  core.events.handle_deferred_commit_loss()
   pcs_must(core.events.rd.kept.is_none() && core.page_viewer(DL_ST).1 == ["new"], "read last commit")
   core.stop()
   sh.dispose()

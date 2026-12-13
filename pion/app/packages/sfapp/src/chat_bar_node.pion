@@ -225,17 +225,18 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
   // End at the list's first row. The last line or link ends at smoothstep(5/6) = 25/27 opacity.
   // The breadcrumb and the expanded title have the same padding below them, so either can be last.
   let lower_row_pad = 8.0
-  let fade_stretch = 1.2
   let collapsed_h = fn(s : view::View) { bar_foot_at(s.window_w()) + list_room }
-  // (and the room of 待处理 gone through under it while this chat is the one gone through: review_bar_node's, veiled as
-  // the bar's own)
-  let extra_h = fn(s : view::View) { state.open_way.shown(s) * state.row2_h.get() + state.crumb_h.get() + review_room(serial, stint) }
+  // `review_bar_node` is a centered floating narrow pill (not a full-width second bar row), so its height
+  // (`review_room`) is reserved on the scroll list's top cover (`narrow_shell.pion`) without pulling the
+  // full-width top ground fade down 44pt across text beside the pill.
+  let _ = serial
+  let extra_h = fn(s : view::View) { state.open_way.shown(s) * state.row2_h.get() + state.crumb_h.get() }
   sf::top_ground_fade_node(g, fn(s) { collapsed_h(s) + extra_h(s) }, fn(s) {
-    if state.crumb_h.get() > 0.0 { return fade_stretch * (list_room + lower_row_pad) }
+    if state.crumb_h.get() > 0.0 { return sf::title_fade_length(lower_row_pad, list_room) }
     let below = sf::dmax(0.0, (bar_h - sf::node_sp(s, chat_title_line)) / 2.0)
     let open = state.open_way.shown(s)
-    fade_stretch * (list_room + below + (lower_row_pad - below) * open)
-  }, smooth=true, loc="src/sfapp/chat_bar_node.pion@stillfail")
+    sf::title_fade_length(below + (lower_row_pad - below) * open, list_room)
+  }, loc="src/sfapp/chat_bar_node.pion@stillfail")
   g.reacts(can_toggle, fn(ok) {
     if !ok && state.manual_expanded.get() {
       state.manual_expanded.set(false)

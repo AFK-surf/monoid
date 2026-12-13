@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_http"
 import "host_mesh"
@@ -203,7 +204,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let lang = query_param(ask.path,"lang").unwrap_or(station_ops::core_lang(headers_in))
   let since = query_param(ask.path,"since")
   let (first,resumes) = self.first_told_ready(ask.viewer,lang,since,had_shared,overview_of)
-  let headers = [("content-type","text/event-stream"),("cache-control","no-store")]
+  let headers = [("content-type","text/event-stream"),("cache-control","no-store"),("stillfail-usage-days","1")]
   if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
   let running = query_param(ask.path,"running") == Some("1")
   let spare = running && query_param(ask.path,"spare") == Some("1")
@@ -224,23 +225,18 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   }
   let opening = StringBuilder::new()
   opening.write_string(first)
-  for key in self.live_now.keys() {
-    if self.follows_live(client,key) {
-      opening.write_string(live_now_told(key,self.live_now[key],events_now()))
-    }
-  }
+  self.opening_live(client, opening)
   if !ask.stream(200,headers,project_sse_piece(compat, opening.to_string())) { return false }
-  if !client.noping && !self.wants_ping() { self.next_ping = events_now() + PING_MS }
   let tok = ask.token()
-  self.clients.set(tok,client)
+  self.register_member(tok, client)
   self.listened = events_now()
   if let Some(lh) = live_host { attach_member_live_subs(self, tok, client, ask, lh) }
   true
 }
 
 fn MemberEvents::local_viewer(self : MemberEvents) -> host_mesh::Viewer {
-  let ws = match station_sys::read_file_strict(self.data + "/mesh/cloud.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) => field(c,"workspace"); Err(_) => "" }
+  let ws = match host_native::cloud_snapshot(self.data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => field(c,"workspace"); Err(_) => "" }
     Err(_) => ""
   }
   host_mesh::Viewer::{sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
@@ -252,8 +248,11 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
   let viewer = self.local_viewer()
   // (only sessions there are that the viewer sees: routes/events.ts `sessionExists` and `sessionSeen`)
   let live : Array[String] = []
+  let requested : Map[String, Bool] = Map::new()
   for key in query_params(path,"live") {
-    if key != "" && !live.contains(key) && self.sees(viewer,base_codec::json_obj([("session",base_codec::json_str(key))])) { live.push(key) }
+    if key == "" || requested.contains(key) { continue }
+    requested.set(key, true)
+    if self.sees(viewer,base_codec::json_obj([("session",base_codec::json_str(key))])) { live.push(key) }
   }
   let since = match query_param(path,"since") { Some(s) if s != "" => Some(s); _ => last_id }
   let first = StringBuilder::new()
@@ -301,6 +300,8 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
   let noping = query_param(path,"noping") == Some("1")
   if !noping && !self.wants_ping() { self.next_ping = events_now() + PING_MS }
   self.local_clients.set(token,LocalEventClient::{out:out,lang:lang,noping:noping,live:live})
+  if !noping { self.samples.followers.local_ping.add(token) }
+  follow_keys(self.samples.followers.local_live, token, live)
   self.listened = events_now()
   self.local_listened = true
   token
@@ -310,19 +311,21 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
 // ended, and comes back from the last id it read, told again what it missed (P2: a slow reader never holds up the
 // sessions actor).
 fn MemberEvents::to_local(self : MemberEvents, tokens : Array[Int64], text : String) -> Unit {
-  let behind : Array[Int64] = []
   for token in tokens {
     match self.local_clients.get(token) {
-      Some(c) => if !c.out.try_send(text) { c.out.stop(); behind.push(token) }
+      Some(c) => if !c.out.try_send(text) { c.out.stop(); self.gone_local(token) }
       None => ()
     }
   }
-  for token in behind { let _ = self.local_clients.remove(token) }
-  if behind.length() > 0 { self.listened = events_now() }
 }
 
 fn MemberEvents::gone_local(self : MemberEvents, token : Int64) -> Unit {
-  if self.local_clients.contains(token) { let _ = self.local_clients.remove(token); self.listened = events_now() }
+  if let Some(c) = self.local_clients.get(token) {
+    let _ = self.local_clients.remove(token)
+    if !c.noping { self.samples.followers.local_ping.drop_token(token) }
+    unfollow_keys(self.samples.followers.local_live, token, c.live)
+    self.listened = events_now()
+  }
 }
 
 fn MemberEvents::notify_status(self : MemberEvents) -> Unit {
@@ -373,20 +376,42 @@ fn MemberEvents::tell_live_at(self : MemberEvents, session : String, message : S
 // What a session's followers are told of it: the member streams that follow it and the local ones it still is seen by.
 fn MemberEvents::to_followers(self : MemberEvents, session : String, chunk : String) -> Unit {
   let members : Array[Int64] = []
-  for token in self.clients.keys() { if self.follows_live(self.clients[token], session) { members.push(token) } }
+  let target = base_codec::json_obj([("session",base_codec::json_str(session))])
+  let f = self.samples.followers
+  // The two sets are disjoint. Only subscriptions are indexed: visibility can change between steps.
+  for token in f.running.tokens {
+    if self.sees(self.clients[token].ask.viewer, target) { members.push(token) }
+  }
+  if let Some(explicit) = f.live.get(session) {
+    for token in explicit.tokens {
+      if self.sees(self.clients[token].ask.viewer, target) { members.push(token) }
+    }
+  }
   self.to_members(members, chunk)
-  if self.local_clients.length() == 0 { return }
-  let follows : Array[Int64] = []
-  for token in self.local_clients.keys() { match self.local_clients.get(token) { Some(c) if c.live.contains(session) => follows.push(token); _ => () } }
-  if follows.length() == 0 { return }
+  let follows = match f.local_live.get(session) { Some(b) => b.tokens.copy(); None => return }
   // (seen by the viewer as it is now, a session moved to another workspace meanwhile no longer: seen.ts)
-  if !self.sees(self.local_viewer(),base_codec::json_obj([("session",base_codec::json_str(session))])) { return }
+  if !self.sees(self.local_viewer(), target) { return }
   self.to_local(follows, chunk)
 }
 
-fn MemberEvents::follows_live(self : MemberEvents, client : EventClient, key : String) -> Bool {
-  if !(if client.running && !client.spare { true } else { client.live.contains(key) }) { return false }
-  self.sees(client.ask.viewer,base_codec::json_obj([("session",base_codec::json_str(key))]))
+// Multiple sessions must arrive in live_now order as before. With at most one distinct key
+// there is no ordering to preserve and no reason to enumerate other sessions (even for spare).
+fn MemberEvents::opening_live(self : MemberEvents, client : EventClient, opening : StringBuilder) -> Unit {
+  let all = client.running && !client.spare
+  let wanted : Map[String, Bool] = Map::new()
+  if !all {
+    if client.live.is_empty() { return }
+    for key in client.live { wanted.set(key, true) }
+  }
+  let keys = if all || wanted.length() > 1 { self.live_now.keys() } else { [client.live[0]] }
+  for key in keys {
+    if !all && !wanted.contains(key) { continue }
+    if let Some(now) = self.live_now.get(key) {
+      if self.sees(client.ask.viewer,base_codec::json_obj([("session",base_codec::json_str(key))])) {
+        opening.write_string(live_now_told(key,now,events_now()))
+      }
+    }
+  }
 }
 
 fn MemberEvents::to_members(self : MemberEvents, tokens : Array[Int64], text : String) -> Unit {
@@ -536,8 +561,9 @@ fn MemberEvents::config_changed(self : MemberEvents, raw : base_codec::Json) -> 
 fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
   match self.clients.get(token) {
     Some(c) => {
-      for unsub in c.live_subs { unsub() }
       let _ = self.clients.remove(token)
+      self.samples.followers.remove_member(token, c)
+      for unsub in c.live_subs { unsub() }
       self.listened = events_now()
     }
     None => ()
@@ -573,9 +599,7 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
 }
 
 fn MemberEvents::wants_ping(self : MemberEvents) -> Bool {
-  for token in self.clients.keys() { if !self.clients[token].noping { return true } }
-  for token in self.local_clients.keys() { if !self.local_clients[token].noping { return true } }
-  false
+  !self.samples.followers.ping.tokens.is_empty() || !self.samples.followers.local_ping.tokens.is_empty()
 }
 
 // How long until the streams are due a ping, a rate to be told quiet or idle log linger expires (-1: idle and nothing
@@ -615,10 +639,8 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
   self.flush_shared()
   if !self.wants_ping() || now < self.next_ping { return }
   self.next_ping = now + PING_MS
-  let members : Array[Int64] = []
-  let local : Array[Int64] = []
-  for token in self.clients.keys() { if !self.clients[token].noping { members.push(token) } }
-  for token in self.local_clients.keys() { if !self.local_clients[token].noping { local.push(token) } }
+  let members = self.samples.followers.ping.tokens.copy()
+  let local = self.samples.followers.local_ping.tokens.copy()
   self.to_members(members, ": keepalive\n\n")
   self.to_local(local, ": keepalive\n\n")
 }
@@ -745,11 +767,11 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
     }
     self.log.clear()
     self.reset_shared()
+    self.clear_streams()
     let _ = station_sys::unlink(file)
     return
   }
-  self.clients.clear()
-  self.local_clients.clear()
+  self.clear_streams()
   let fields : Array[(String,base_codec::Json)] = [("pid",base_codec::json_int(host_shim::pid())),("at",base_codec::json_int64(now)),("log",self.log.kept_json()),("local_listened",base_codec::json_bool(self.local_listened))]
   // (but what overviews the process before had told, the next takes as told as of now: none, so it tells every
   // device its overview whole, never holding one back as the same as before the overviews this host told since)

@@ -45,6 +45,9 @@ fn prepare_profile(address : String, p : base_codec::Json, lang : String, served
   ]
   match share { Some(sh) => if j_str(sh, "host") != "" { push_opt_str(fields, "host", j_opt_str(sh, "host")) }; None => () }
   push_opt_bool(fields, "serves", j_opt_bool(p, "serves"))
+  if j_opt_bool(p, "machine").unwrap_or(false) {
+    fields.push(("machine", base_codec::json_bool(true)))
+  }
   // (the row the accounts' list merges, `views.ts` `profileRowsOf`, where its decoration made one: `present`'s
   // `profile_kept`)
   match base_codec::json_get(p, "listed") {
@@ -170,13 +173,10 @@ fn kept_stations_for_profiles(
   }
   // A source without projected profiles can get its profiles from the cloud roster or
   // a nested legacy overview. Preserve that merge on its normal path.
-  let bindings = "CASE WHEN json_array_length(p.profiled,'$.machineLogins') > 0 THEN " +
-  "(SELECT json_group_array(json_object('runtime',value->'$.runtime','email',value->'$.email','machine',value->'$.machine','access',json_object('kind',value->'$.access.kind'))) " +
-  "FROM json_each(p.profiled,'$.profiles') WHERE type='object') END"
   let stmt_head = "SELECT s.address,s.confirmed,CASE WHEN r.rows IS NULL AND coalesce(json_array_length(p.profiled,'$.profiles'),0)=0 THEN s.json ELSE " +
-  "json_object('id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online','sharing',s.json->'$.sharing'," +
-  "'shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',s.json->'$.mesh'," +
-  "'machineLogins',p.profiled->'$.machineLogins','machineProfileBindings',json(" + bindings + ")) END,"
+  "json_object('id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online','sharing',p.profiled->'$.sharing'," +
+  "'shareAllowAuto',p.profiled->'$.shareAllowAuto','autoChats',p.profiled->'$.autoChats','mesh',p.profiled->'$.mesh'," +
+  "'machineLogins',p.profiled->'$.machineLogins') END,"
   let stmt_tail = " FROM station AS s LEFT JOIN station_part_profiles p ON p.address=s.address " +
   "LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/') ORDER BY s.address"
   // (the rows of a station the memo holds as they are kept now are not asked for: `?3`, what it holds; unmemoized callers keep the lean query)
@@ -293,8 +293,63 @@ fn kept_stations_for_profiles(
 }
 
 /// The list and its consumers use the same station row, with the internal window fields kept beside the list's.
+/// Rebuild v4 rows from the station part, since v5 keeps the `machine` flag needed to derive `machineProfileBindings`.
 fn profile_rows_key(lang : String) -> String {
-  "pion/1/" + lang + "/accounts-v3"
+  "pion/1/" + lang + "/accounts-v5"
+}
+
+fn machine_profile_bindings_of(items : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for item in items {
+    let row = base_codec::json_get(item, "row").unwrap_or(base_codec::json_null())
+    let fields : Array[(String, base_codec::Json)] = []
+    match base_codec::json_get(row, "runtime") {
+      Some(v) => fields.push(("runtime", v))
+      None => ()
+    }
+    match base_codec::json_get(item, "email") {
+      Some(v) => fields.push(("email", v))
+      None => ()
+    }
+    match base_codec::json_get(item, "machine") {
+      Some(v) => fields.push(("machine", v))
+      None => ()
+    }
+    let access_kind = match base_codec::json_get(row, "access") {
+      Some(a) => base_codec::json_get(a, "kind").unwrap_or(base_codec::json_null())
+      None => base_codec::json_null()
+    }
+    fields.push(("access", base_codec::json_obj([("kind", access_kind)])))
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+fn attach_machine_profile_bindings(doc : base_codec::Json, items : Array[base_codec::Json]) -> base_codec::Json {
+  let has_logins = match base_codec::json_get(doc, "machineLogins") {
+    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+    _ => false
+  }
+  if !has_logins {
+    return doc
+  }
+  match base_codec::json_get(doc, "machineProfileBindings") {
+    Some(base_codec::Json::Arr(_)) => return doc
+    _ => ()
+  }
+  match doc {
+    base_codec::Json::Obj(fs) => {
+      let next : Array[(String, base_codec::Json)] = []
+      for pair in fs {
+        if pair.0 != "machineProfileBindings" {
+          next.push(pair)
+        }
+      }
+      next.push(("machineProfileBindings", base_codec::json_arr(machine_profile_bindings_of(items))))
+      base_codec::json_obj(next)
+    }
+    _ => doc
+  }
 }
 
 /// Only immutable input objects from the same station and language can share a prepared row.
@@ -420,7 +475,7 @@ pub fn profile_station_parts(
       None => ()
     }
     // (its part as the memo holds it where its text is the same)
-    let doc = match kept {
+    let base_doc = match kept {
       Some(m) => {
         seen.set(r.address, true)
         match m.docs.get(r.address) {
@@ -435,7 +490,12 @@ pub fn profile_station_parts(
       }
       None => parse_json_or_null(r.json)
     }
-    out.push((r.address, doc, prepared_items_of(prepared, r.address, doc, lang, served, decorate, shown)))
+    let items = prepared_items_of(prepared, r.address, base_doc, lang, served, decorate, shown)
+    let doc = match prepared.get(r.address) {
+      Some(prep_items) => attach_machine_profile_bindings(base_doc, prep_items)
+      None => base_doc
+    }
+    out.push((r.address, doc, items))
   }
   match kept {
     Some(m) => {

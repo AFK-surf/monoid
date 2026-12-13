@@ -3255,6 +3255,14 @@ export function createPionRuntime(options = {}) {
       pion_cur_tid, pion_alloc, pion_alloc_uninit,
       pion_rc_inc, pion_rc_dec, pion_rc_dec_slow, pion_rc_freeze, pion_rc_immortalize,
       pion_rt_trim: () => {},
+      pion_rt_trim_thread: () => {},
+      pion_rt_allocator_stats: (out, count) => {
+        const p = pNum(out);
+        const n = Number(count);
+        if (!p || n <= 0) return;
+        syncViews();
+        for (let i = 0; i < n; i++) dv.setBigInt64(p + i * 8, 0n, true);
+      },
       pion_panic, pion_panic_oob, pion_debug_assert,
 
       // Math & C libm functions emitted directly by qbe.pion
@@ -3426,65 +3434,4 @@ export async function runWasmFile(wasmPath, args = [], options = {}) {
     } catch {}
   }
   return runWasmBytes(wasmBytes, args, { fs, crypto, inspector, ...options });
-}
-
-// CLI Runner: `node runtime/pion_wasm_rt.mjs <app.wasm> [args...]`
-if (IS_NODE_ENV && process.argv[1]) {
-  const urlMod = getBuiltin("node:url");
-  const pathMod = getBuiltin("node:path");
-  const fsMod = getBuiltin("node:fs");
-  const safeRealpath = (fsObj, pathObj, p) => {
-    try {
-      return fsObj ? fsObj.realpathSync(p) : pathObj.resolve(p);
-    } catch {
-      return pathObj.resolve(p);
-    }
-  };
-  if (urlMod && pathMod) {
-    if (safeRealpath(fsMod, pathMod, urlMod.fileURLToPath(import.meta.url)) === safeRealpath(fsMod, pathMod, process.argv[1])) {
-      const wasmPath = process.argv[2];
-      if (!wasmPath) {
-        process.stderr.write("usage: node pion_wasm_rt.mjs <module.wasm> [args...]\n");
-        process.exit(2);
-      }
-      const progArgs = process.argv.slice(2);
-      try {
-        const fs = fsMod || getBuiltin("node:fs");
-        const wasmBytes = fs.readFileSync(wasmPath);
-        if (wasmBytes.byteLength <= SYNC_INSTANTIATE_LIMIT) {
-          const { exitCode } = runWasmBytesSync(wasmBytes, progArgs, { fs });
-          process.exitCode = exitCode | 0;
-        } else {
-          runWasmBytes(wasmBytes, progArgs, { fs }).then(
-            ({ exitCode }) => { process.exitCode = exitCode | 0; },
-            (err) => {
-              process.stderr.write((err && err.stack ? err.stack : String(err)) + "\n");
-              process.exitCode = 1;
-            },
-          );
-        }
-      } catch (err) {
-        process.stderr.write((err && err.stack ? err.stack : String(err)) + "\n");
-        process.exit(1);
-      }
-    }
-  } else {
-    (async () => {
-      const { fileURLToPath } = await import("node:url");
-      const pathAsync = await import("node:path");
-      const fsAsync = await import("node:fs");
-      if (safeRealpath(fsAsync, pathAsync, fileURLToPath(import.meta.url)) !== safeRealpath(fsAsync, pathAsync, process.argv[1])) return;
-      const wasmPath = process.argv[2];
-      if (!wasmPath) {
-        process.stderr.write("usage: node pion_wasm_rt.mjs <module.wasm> [args...]\n");
-        process.exit(2);
-      }
-      const progArgs = process.argv.slice(2);
-      const { exitCode } = await runWasmFile(wasmPath, progArgs);
-      process.exitCode = exitCode | 0;
-    })().catch((err) => {
-      process.stderr.write((err && err.stack ? err.stack : String(err)) + "\n");
-      process.exitCode = 1;
-    });
-  }
 }

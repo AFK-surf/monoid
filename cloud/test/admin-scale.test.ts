@@ -1,5 +1,5 @@
 // The console a page at a time (src/directory/admin-pages.ts): the first page's counts, each list's pages and one
-// user's or workspace's own read are what the core's views make of the whole lists (client/core-ts/src/views/admin.ts),
+// user's or workspace's own read are what the console's views make of the whole lists (web/src/admin/views/admin.ts),
 // as the console puts them together (web/src/admin/pages.ts); pages neither repeat nor miss a row; what is asked wrong
 // is refused; a key reads them by its scopes; and the reads go by their indexes.
 import assert from "node:assert/strict";
@@ -9,9 +9,10 @@ import { harness } from "./harness.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
-/** A module of the core or the console's, untyped here: each is checked by its own tsconfig, not the cloud's. */
+/** A module of the console's, untyped here: each is checked by its own tsconfig, not the cloud's. */
 const untyped = (path: string): Promise<J> => import(path);
-const { list, overview, user, workspace } = await untyped("../../client/core-ts/src/views/admin.ts");
+await untyped("../../test/admin-words.ts");
+const { list, overview, user, workspace } = await untyped("../../web/src/admin/views/admin.ts");
 const { overviewOf, pagedView, pagesValue, userLists, workspaceLists } = await untyped("../../web/src/admin/pages.ts");
 type Page = { now: number; all: number; total: number; counts: Record<string, number>; filter: string; sort: string; next_cursor: string | null; has_more: boolean; [rows: string]: J };
 
@@ -49,7 +50,7 @@ async function seeded(spec = SPEC) {
 /** An answer of an object, as plain values. */
 const plain = (v: unknown): J => JSON.parse(JSON.stringify(v));
 
-/** Every page of `name` as asked, `limit` at a time, of the Directory itself (as many as the core's checks ask, more
+/** Every page of `name` as asked, `limit` at a time, of the Directory itself (as many as the console's checks ask, more
  * than an account's requests a minute let through the API: what that adds is held by the tests after this). */
 async function pages(directory: J, name: string, ask: { q?: string; filter?: string; sort?: string }, limit: number): Promise<Page[]> {
   const out: Page[] = [];
@@ -77,7 +78,7 @@ const SORTS: Record<string, (string | undefined)[]> = {
 };
 const QUERIES = ["", "acme", "user1 example", "ΟΔΥΣΣΕΑΣ", "i̇lkay", "st00001"];
 
-for (const which of ["users", "workspaces", "invite-codes"]) for (const [searching, half] of [[false, 0], [false, 1], [true, 0], [true, 1]] as const) test(`${which}' pages${searching ? " searched" : ""} (${half + 1} of 2) are the core's list of the whole: the same rows in the same order, counted the same, none twice or missed`, async () => {
+for (const which of ["users", "workspaces", "invite-codes"]) for (const [searching, half] of [[false, 0], [false, 1], [true, 0], [true, 1]] as const) test(`${which}' pages${searching ? " searched" : ""} (${half + 1} of 2) are the console's list of the whole: the same rows in the same order, counted the same, none twice or missed`, async () => {
   const { h } = await seeded({ ...SPEC, users: 100, workspaces: 60, codes: 60, pending: 12 });
   try {
     const now = h.now();
@@ -102,11 +103,11 @@ for (const which of ["users", "workspaces", "invite-codes"]) for (const [searchi
             const expected = list(name, whole[name], q, filter === "all" ? null : filter, sort ?? null, 1_000_000, now);
             for (const limit of q === "" && filter === "all" ? [37, 50] : [50]) {
               const read = await pages(directory, name, { q, filter, sort }, limit);
-              // The console's view of them (store.ts): the core's list of the rows read, as the cloud counted the whole.
+              // The console's view of them (store.ts): the console's list of the rows read, as the cloud counted the whole.
               const made = pagedView(list(name, pagesValue(name, read), "", null, expected.sort, 1_000_000, now), read.at(-1)!);
               assert.deepEqual(made.rows, expected.rows, `${label} limit=${limit}`);
               assert.deepEqual({ ...made, rows: [] }, { ...expected, rows: [], more: false }, `${label} limit=${limit}`);
-              // Its first page, as the console shows it first, is the core's first rows.
+              // Its first page, as the console shows it first, is the console's first rows.
               const first = pagedView(list(name, pagesValue(name, read.slice(0, 1)), "", null, expected.sort, 1_000_000, now), read[0]!);
               assert.deepEqual(first, list(name, whole[name], q, filter === "all" ? null : filter, sort ?? null, limit, now), `${label} first ${limit}`);
               // The rows a page holds are the list's whole records, read alone.
@@ -153,7 +154,7 @@ test("what the first page and a list's first page read of SQLite stays the same 
   }
 });
 
-test("the first page's counts are the core's overview of the four whole lists", async () => {
+test("the first page's counts are the console's overview of the four whole lists", async () => {
   const { h, get } = await seeded();
   try {
     const now = h.now();
@@ -169,7 +170,7 @@ test("the first page's counts are the core's overview of the four whole lists", 
   }
 });
 
-test("one user's or workspace's own read is what the core makes of the whole lists; one not there is 404", async () => {
+test("one user's or workspace's own read is what the console makes of the whole lists; one not there is 404", async () => {
   const { h, get, admin } = await seeded();
   try {
     const now = h.now();
@@ -500,7 +501,7 @@ const drift = async (directory: J): Promise<J[]> => plain(await directory.sqlRow
   FROM station_members sm JOIN stations s ON s.id = sm.station WHERE sm.workspace = workspaces.id AND (sm.rig IS NULL OR sm.rig = 1)) AS machines
   FROM workspaces WHERE latest_seen IS NOT NULL AND latest_seen IS NOT machines`));
 
-/** The workspaces' pages by activity (`filter`), `limit` at a time, are the core's list of the whole. */
+/** The workspaces' pages by activity (`filter`), `limit` at a time, are the console's list of the whole. */
 async function activeAsCore(h: J, directory: J, filter: string, limit: number, label: string) {
   const now = h.now();
   const whole = { workspaces: plain(await directory.adminWorkspaces()) };

@@ -1556,5 +1556,106 @@ fn rv_run_all_checks(
     Err(e) => return Err(e)
   }
 
+  rv_check_around(db, client, data_dir)?
+  passed = passed + 1
   Ok(passed)
+}
+
+// Exercise the same SQLite projection for a timestamp lookup and an explicit range.
+fn rv_check_around(db : sql_db::Db, client : builders_core::ShellClient, data_dir : String) -> Result[Unit, String] {
+  rv_run_sql(db, "ALTER TABLE threads ADD COLUMN cloud_evicted_at INTEGER", [])?
+  rv_run_sql(db, "INSERT INTO threads(id, surface, cloud_evicted_at) VALUES(71,'chat',NULL),(72,'chat',NULL),(73,'chat',1),(74,'chat',NULL)", [])?
+  rv_run_sql(
+    db,
+    "WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<200) " +
+    "INSERT INTO entries(thread,n,kind,author_kind,author,ts,at,text,target) " +
+    "SELECT 71,n,CASE n WHEN 99 THEN 'edit' WHEN 100 THEN 'legacy' ELSE 'message' END,'person','a@example.com'," +
+    "'t'||n,n,'row '||n,CASE n WHEN 99 THEN 98 END FROM nums",
+    [],
+  )?
+  rv_run_sql(
+    db,
+    "INSERT INTO entries(thread,n,kind,author_kind,author,ts,at,text) VALUES " +
+    "(72,1,'message','person','a@example.com','t100',1,'same ts')," +
+    "(72,80,'message','person','a@example.com','001.0200',2,'sparse')," +
+    "(72,128,'message','person','a@example.com','near',3,'near')," +
+    "(72,130,'message','person','a@example.com','far',4,'far')," +
+    "(74,9223372036854775756,'message','person','a@example.com','edge',1,'edge')," +
+    "(74,9223372036854775806,'message','person','a@example.com','high',2,'high')," +
+    "(74,9223372036854775807,'message','person','a@example.com','max',3,'max')",
+    [],
+  )?
+  let ask = fn(thread : Int, params : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj([("args", base_codec::json_obj([("thread", base_codec::json_int(thread)), ("params", params)]))])
+  }
+  let page = fn(thread : Int, params : base_codec::Json) -> Result[base_codec::Json, String] {
+    match readops_views::thread_entries(db, client, data_dir, "/", ask(thread, params)) {
+      Ok(v) => Ok(v)
+      Err(e) => Err("entries: " + readops_core::read_error_message(e))
+    }
+  }
+  let around = fn(ts : String) -> base_codec::Json {
+    base_codec::json_obj([("from", base_codec::json_str("1")), ("to", base_codec::json_str("1")), ("aroundTs", base_codec::json_str(ts))])
+  }
+  let pair = fn(ts : String) -> base_codec::Json {
+    base_codec::json_arr([base_codec::json_str("aroundTs"), base_codec::json_str(ts)])
+  }
+  let cases = [
+    (71, "t1", 1, 1, 50, 200),
+    (71, "t100", 100, 50, 149, 200),
+    (71, "t200", 200, 150, 200, 200),
+    (72, "t100", 1, 1, 50, 130),
+    (72, "001.0200", 80, 30, 129, 130),
+    // The existing fixture includes a card, an agent identity, proposals and deferred files.
+    (2, "1002", 2, 1, 3, 3),
+  ]
+  for i in 0..<cases.length() {
+    let (thread, ts, n, lo, hi, last) = cases[i]
+    let got = page(thread, around(ts))?
+    let range = page(thread, base_codec::json_obj([("from", base_codec::json_str(lo.to_string())), ("to", base_codec::json_str(hi.to_string()))]))?
+    rv_assert_true(readops_core::json_val(range, "seq") is None, "range has no seq")?
+    rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(got, "seq")), n.to_string(), "aroundTs seq " + ts)?
+    rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(got, "last")), last.to_string(), "aroundTs last " + ts)?
+    let expected = readops_core::json_val_or_null(range, "entries")
+    let actual = readops_core::json_val_or_null(got, "entries")
+    rv_assert_true(sql_db::stringify_json(actual) == sql_db::stringify_json(expected), "aroundTs range projection " + ts)?
+  }
+  let high = page(74, around("high"))?
+  rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(high, "seq")), "9223372036854775806", "exact high seq")?
+  match readops_core::json_val(high, "entries") {
+    Some(base_codec::Json::Arr(xs)) => rv_assert_true(xs.length() == 3, "high window includes both ends without overflow")?
+    _ => return Err("high window missing")
+  }
+  for ts in ["t99", "missing", "001.02", " 001.0200", "t1"] {
+    let on_dense = ts == "t99" || ts == "missing"
+    let miss = page(if on_dense { 71 } else { 72 }, around(ts))?
+    let last = if on_dense { "200" } else { "130" }
+    rv_assert_eq_str(sql_db::stringify_json(miss), "{\"last\":" + last + ",\"entries\":[],\"seq\":null}", "miss " + ts)?
+  }
+  let first = page(71, base_codec::json_arr([pair("t1"), pair("t100")]))?
+  rv_assert_eq_str(sql_db::stringify_json(first), sql_db::stringify_json(page(71, around("t1"))?), "first ts wins")?
+  let plain = page(71, base_codec::json_obj([]))?
+  for params in [base_codec::json_arr([pair(""), pair("t1")]), base_codec::json_obj([("aroundTs", base_codec::json_int(1))])] {
+    rv_assert_eq_str(sql_db::stringify_json(page(71, params)?), sql_db::stringify_json(plain), "empty or non-string ts")?
+  }
+  let bad = base_codec::json_obj([("from", base_codec::json_str("1")), ("aroundTs", base_codec::json_str("t1"))])
+  match readops_views::thread_entries(db, client, data_dir, "/", ask(71, bad)) {
+    Err(readops_core::ReadError::Refused(400, "Provide from and to together")) => ()
+    _ => return Err("aroundTs bypassed paging validation")
+  }
+  match readops_views::thread_entries(db, client, data_dir, "/", ask(73, bad)) {
+    Err(readops_core::ReadError::Refused(503, msg)) => rv_assert_eq_str(msg, readops_core::CLOUD_CHAT_PENDING + "[73]", "archived before paging")?
+    _ => return Err("aroundTs bypassed cloud archive")
+  }
+  match readops_views::thread_entries(db, client, data_dir, "/", ask(75, bad)) {
+    Err(readops_core::ReadError::RefusedCoded(404, _, _)) => ()
+    _ => return Err("aroundTs bypassed unknown thread")
+  }
+  let letters = fn(params : base_codec::Json) -> Result[String, String] {
+    match readops_views::thread_letters(db, client, data_dir, "/", ask(2, params)) {
+      Ok(v) => Ok(sql_db::stringify_json(v))
+      Err(e) => Err(readops_core::read_error_message(e))
+    }
+  }
+  rv_assert_eq_str(letters(base_codec::json_arr([pair("missing")]))?, letters(base_codec::json_arr([]))?, "letters ignore aroundTs")
 }

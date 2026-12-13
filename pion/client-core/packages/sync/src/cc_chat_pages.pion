@@ -352,6 +352,7 @@ fn ClientCore::read_letters_k(self : ClientCore, st : String, th : Int, to : Int
   }
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
+  let cut = self.revision_cut(st)
   let path = "/threads/" + th.to_string() + "/letters?from=1&to=" + to.to_string()
   let _ = self.rt.fork_quiet_named("letters:" + st + ":" + th.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     (tr.request_k)("GET", path, [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
@@ -360,7 +361,11 @@ fn ClientCore::read_letters_k(self : ClientCore, st : String, th : Int, to : Int
           effect::Exit::Succeeded(reply) => if reply.status >= 200 && reply.status < 300 {
             match base_codec::json_parse(bytes_to_str(reply.body)) {
               base_codec::JsonParseResult::Ok(j) => {
-                self.letters_put(st, th, j)
+                if self.station_events(st) is Some(ev) && ev.revisions.stale(th, cut) {
+                  self.read_letters_k(st, th, to, key)
+                } else {
+                  self.letters_put(st, th, j)
+                }
                 true
               }
               _ => false
@@ -396,7 +401,9 @@ fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base
   if items.length() == 0 {
     return
   }
-  match store::log_put(self.db, "letter", st, th, items) {
+  match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::log_put(self.db, "letter", st, th, items)
+  }) {
     sql::SqlResult::Ok(_) => self.page_thread_changed(st, th)
     sql::SqlResult::Err(_) => ()
   }
@@ -408,24 +415,38 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => return
   }
-  self.letters_put(st, id, data)
-  // (how many it has and how far its log goes, in its summary; read again where that cannot be said)
-  let held = match self.page_summary(st, id) {
-    Some((s, _)) => s
-    None => return
+  let letters = present::cj_arr(data, "letters")
+  if letters.length() == 0 {
+    return
   }
-  match thread_after_letters(held, present::cj_arr(data, "letters")) {
-    Some(next) => if !present::cj_eq(next, held) {
-      match store::put_thread_json(self.db, st, id, base_codec::json_stringify(next)) {
-        sql::SqlResult::Ok(_) => self.page_thread_changed(st, id)
-        sql::SqlResult::Err(_) => ()
+  let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    self.letters_put(st, id, data)
+    // (how many it has and how far its log goes, in its summary; read again where that cannot be said)
+    let held = match self.page_summary(st, id) {
+      Some((s, _)) => s
+      None => return sql::SqlResult::Ok(())
+    }
+    if self.station_events(st) is Some(ev) {
+      let last = j_int(held, "lettersLast")
+      for row in letters {
+        let n = j_int(row, "n")
+        if n > 0 && n <= last { ev.revisions.moved(id) }
       }
     }
-    None => match self.station_events(st) {
-      Some(ev) => ev.dirty_threads.set(id, true)
-      None => ()
+    match thread_after_letters(held, letters) {
+      Some(next) => if !present::cj_eq(next, held) {
+        match store::put_thread_json(self.db, st, id, base_codec::json_stringify(next)) {
+          sql::SqlResult::Ok(_) => self.page_thread_changed(st, id)
+          sql::SqlResult::Err(_) => ()
+        }
+      }
+      None => match self.station_events(st) {
+        Some(ev) => ev.dirty_threads.set(id, true)
+        None => ()
+      }
     }
-  }
+    sql::SqlResult::Ok(())
+  })
 }
 
 /// A thread's summary after letters told of it (`thread-after.ts` `threadAfterLetters`): how many it has and how far
@@ -873,16 +894,7 @@ pub fn ClientCore::page_topic_hidden(self : ClientCore, topic : protocol::Topic)
     _ => return
   }
   let st = self.page_station(topic_text(topic, "station"))
-  for t in self.all_active_topics() {
-    if chat_page_topic_names().contains(t.name) && self.page_station(topic_text(t, "station")) == st {
-      match t.param("thread") {
-        Some(base_codec::Json::Num(n, _)) => if n.to_int() == th {
-          return
-        }
-        _ => ()
-      }
-    }
-  }
+  if self.page_held(st, th) { return }
   let tk = st + "\u{1}" + th.to_string()
   self.chat_page_reads.things_probes.remove(tk)
   self.chat_page_reads.wholes.remove(tk)

@@ -32,7 +32,8 @@ test("read positions, names, keeping and dismissing", async () => {
   const { store, chat, slack, ask } = rig();
   assert.deepEqual(await ask("PUT", `/threads/${chat.id}/read`, { n: 1 }), [200, { viewer: "a@x", thread: chat.id, n: 1 }]);
   assert.deepEqual(await ask("PUT", `/threads/${chat.id}/read`, { n: 0 }), [200, { viewer: "a@x", thread: chat.id, n: 1 }]);
-  assert.equal((await ask("PUT", `/threads/${chat.id}/read`, { n: 1.5 }))[0], 400);
+  assert.deepEqual(await ask("PUT", `/threads/${chat.id}/read`, { n: 1.5 }), [400, { error: "n must be an integer", errorCode: { key: "station.admin.badN" } }]);
+  assert.deepEqual(await ask("PUT", `/threads/${chat.id}/read`, { n: "x" }), [400, { error: "n must be an integer", errorCode: { key: "station.admin.badN" } }]);
   assert.equal((await ask("PUT", `/threads/${chat.id}/read`, "{")).join(), [400, { error: "invalid JSON" }].join());
   assert.deepEqual(await ask("PUT", `/threads/999/read`, { n: 1 }), [404, { error: "unknown thread 999", errorCode: { key: "station.refused.chat.gone" } }]);
   assert.deepEqual(await ask("PUT", `/threads/${chat.id}/title`, { title: "  named  " }), [200, { op: "thread", id: String(chat.id) }]);
@@ -45,7 +46,8 @@ test("read positions, names, keeping and dismissing", async () => {
   assert.equal((await ask("PUT", `/threads/${chat.id}/dismissed`, { n: 1 }))[0], 404);
   assert.deepEqual(await ask("PUT", `/threads/${chat.id}/dismissed`, { n: 2 }), [200, { dismissed: { thread: chat.id, n: 2 } }]);
   const [n] = store.insertMessage({ ...newMessage(chat.id, "1.4", "agent", "s1", "deploy?"), card: { type: "options", options: [{ label: "no", action: "close" }] } });
-  assert.equal((await ask("PUT", `/threads/${chat.id}/closed-card`, { n }))[0], 400);
+  assert.deepEqual(await ask("PUT", `/threads/${chat.id}/closed-card`, { n }), [400, { error: "option must be one the agent offered", errorCode: { key: "station.admin.badOption" } }]);
+  for (const bad of [0, "x", 1.5]) assert.deepEqual(await ask("PUT", `/threads/${chat.id}/closed-card`, { n: bad, option: "no" }), [400, { error: "n must be an integer", errorCode: { key: "station.admin.badN" } }]);
   assert.deepEqual(await ask("PUT", `/threads/${chat.id}/closed-card`, { n, option: " no " }), [200, { closedCard: { thread: chat.id, n } }]);
   assert.equal(store.readPosition("a@x", chat.id), n);
 });

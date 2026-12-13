@@ -11,6 +11,8 @@ import { readdir, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { LANGS, type Lang, langOf, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
+import { threadCommand } from "../sessions/args.ts";
+import type { ServedTarget } from "../sessions/hub.ts";
 import { wall } from "../ops/fibers.ts";
 import { pidAlive } from "../platform/processes.ts";
 import { MbProcess } from "../read/mb-reader.ts";
@@ -215,7 +217,7 @@ export class Served {
   /// (admin.ts `claimSay`, `saidElsewhere`).
   says: {
     claim(viewer: any, path: string, key: string | null, lang: Lang): Promise<{ kept: Handled } | { refused: Handled } | { ts: string; settle: (answer: Handled | null) => void }>;
-    said(thread: number, n: number, text: string, row: Record<string, unknown>): void;
+    said(thread: number, n: number, text: string, row: Record<string, unknown>, targets?: ServedTarget[]): void;
   } | undefined;
   /// What settles each claim's key once its answer is here, by its program and the claim's number (each program numbers
   /// its own from 0).
@@ -615,7 +617,7 @@ export class Served {
     batch.seen.add(n);
   }
 
-  async #claim(server: Server, said: { claim: number; conn: number; path: string; key?: string | null; lang?: string }) {
+  async #claim(server: Server, said: { claim: number; conn: number; path: string; key?: string | null; lang?: string; enqueue?: boolean; candidate?: string }) {
     const n = said.claim;
     const viewer = this.#viewerOf(Number(said.conn));
     const give = (m: Record<string, unknown>) => server.process.postMessage({ claimed: n, ...m });
@@ -631,7 +633,8 @@ export class Served {
       if (claims === undefined) this.#claims.set(server.process, (claims = new Map()));
       claims.set(n, got.settle);
       try {
-        give({ ts: got.ts });
+        // Older programs send no candidate, even for commands. They leave delivery to Node.
+        give(said.enqueue ? { ts: got.ts, command: threadCommand(said.candidate ?? "") !== null } : { ts: got.ts });
       } catch (e) {
         claims.delete(n);
         got.settle(null);
@@ -642,14 +645,19 @@ export class Served {
     }
   }
 
-  #said(server: Server, said: { said: { thread: number; n: number; text: string; row: Record<string, unknown> } | null; of: number; answer?: { status: number; headers: Record<string, string>; text: string } }) {
+  #said(server: Server, said: { said: { thread: number; n: number; text: string; row: Record<string, unknown>; targets?: ServedTarget[] } | null; of: number; answer?: { status: number; headers: Record<string, string>; text: string } }) {
     const claims = this.#claims.get(server.process);
     const settle = claims?.get(said.of);
-    claims?.delete(said.of);
+    if (!settle) return;
+    claims!.delete(said.of);
+    // Keep the committed answer even if a listener fails or the program exits during notification.
+    settle(said.answer === undefined ? null : { status: said.answer.status, headers: said.answer.headers, body: Buffer.from(said.answer.text) });
+    if (said.said === null) return;
+    const { thread, n, text, row, targets } = said.said;
     try {
-      if (said.said !== null) this.says?.said(said.said.thread, said.said.n, said.said.text, said.said.row);
-    } finally {
-      settle?.(said.answer === undefined ? null : { status: said.answer.status, headers: said.answer.headers, body: Buffer.from(said.answer.text) });
+      this.says?.said(thread, n, text, row, targets);
+    } catch {
+      log.warn("served", "could not notify the station of a saved message", { thread, n });
     }
   }
 

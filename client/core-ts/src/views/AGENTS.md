@@ -37,7 +37,7 @@ Rules only (under 16 KB): how a rule is carried out is in the code and its comme
 - Only `genesisPerson` runs handover. Another owner's device takes over only after 14 days past the genesis or if `genesisPerson` is no longer an owner (`mayHandOver`). Show it as 安全模式的升级 (pending row: 完成安全模式的升级), never "handover".
 - Never wait for offline or outdated member app devices before handover. Devices below the floor get `movedTooOld` on next contact and rejoin after updating.
 - Post-move, a person's existing device adds missing chain-named devices to their log. Unbound members bind via `bind` piggybacking on their next personal-lock action in one prompt (`bindsFor`).
-- Once all named stations advertise `rootout`, the `root` person is an ordinary member (`rules/AGENTS.md` `~root`).
+- Once all named stations advertise `rootout`, the `root` person is an ordinary member (`pion/rules/AGENTS.md` `~root`).
 - Tests: `client/core-ts/test/lock-moved-state.test.ts`, `lock-statements-made.test.ts`, `lock-handover.test.ts`, `lock-handover-crowd.test.ts`, `lock-handover-crowd-reads.test.ts`, `lock-handover-model.test.ts`, `lock-left-out.test.ts`, `lock-pair-modes-faults.test.ts`, `lock-state-invariants.test.ts`.
 
 ## The vault
@@ -52,5 +52,5 @@ Rules only (under 16 KB): how a rule is carried out is in the code and its comme
 
 - Devices keep each workspace's records (`client/core-ts/src/presets-kept.ts` `presetRecords`, stars in `choice` `ws:<ws>:liked`) and carry them to stations (`client/core-ts/src/views/presets.ts`) through the one shared merge (`client/core-ts/src/preset-records.ts`, never duplicated). Progress settings (`client/core-ts/src/views/progress.ts`, one for all the person's workspaces) and the board's drafts (`client/core-ts/src/views/board-drafts.ts`) are carried the same way.
 - Apply local changes at once; carry on link open, on `presets`/`stars` events and on edit, never on a timer, sending only strictly newer records (what is owed on a resumed stream). Trim kept deletions with `goneKept` so a station never drops one sent; claim an ownerless legacy deletion only for a preset this device owns.
-- An older station (`GET /presets/kept` answers `no route`) is never PUT to: use the legacy endpoints (chats by id when listed, else `presetCopy`).
+- Carry presets and stars only after a successful read. A failed read stays owed, including `no route`. Open chats with the picked `presetCopy`.
 - Own presets show by default, others' on press (`OTHERS_WAIT_MS` caps a slow station): usable and copyable (`preset.copy`), never editable.

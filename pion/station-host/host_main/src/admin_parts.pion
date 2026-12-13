@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "host_http"
@@ -27,7 +28,7 @@ fn parts_err(code : Int, msg : String) -> host_http::Reply {
 }
 
 fn parts_read_json(w : World, path : String) -> Option[base_codec::Json] {
-  match fs_read(w, path) {
+  match host_native::station_text(w, path) {
     Ok(text) => match base_codec::json_parse(text) { Ok(v) => Some(v); Err(_) => None }
     Err(_) => None
   }

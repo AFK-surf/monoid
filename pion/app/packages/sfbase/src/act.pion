@@ -128,11 +128,19 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
     acting.doing.put(key, true)
     acting.failed.remove(key, loc="src/sfbase/act.pion@stillfail")
   }
+  let archive = if call == "chat.archive" {
+    let target = Some(params)
+    let r = ChatRef::{ station: settings::text(target, "station"), session: settings::text(target, "session"), title: "", station_name: "" }
+    Some(acted_here_archive(r, settings::flag(target, "archived")))
+  } else {
+    Option::None
+  }
   if at_once && done != "" {
     toast_later(done, action=done_action, run=done_run)
     ui::haptic(.Confirm)
   }
   (src.call)(call, params, fn(res) {
+    if archive is Some(action) { acted_here_done(action, res is Ok(_)) }
     // A late answer from a previous account must not clear the new account's action or tell it the result.
     if current is Some(check) && !check() { return }
     if key != "" {
@@ -240,6 +248,18 @@ fn doing_of(d : codec::Json, calls : Array[String], on : Array[(String, String)]
 }
 
 ///|
+/// A hidden chat leaves the ordinary list. Undo and a failed hide put it back.
+pub fn acted_here_hide(r : ChatRef, hidden : Bool) -> String {
+  acted_here_row(if hidden { "hide" } else { "unhide" }, r, fn(x) { (x.hidden == Some(true)) == hidden }, absent=hidden)
+}
+
+///|
+/// The archive, the undo tray and the chat page all change the same row.
+pub fn acted_here_archive(r : ChatRef, archived : Bool) -> String {
+  acted_here_row(if archived { "archive" } else { "restore" }, r, fn(_) { !archived }, absent=archived)
+}
+
+///|
 /// What the toast saying a chat went into the archive offers (its 撤销): the chat archived by `params` (the
 /// `chat.archive` asked) back in the list, said at once (the core's list has it back), or why not.
 pub fn archive_undo(src : Source, params : collections::OrderedMap[String, codec::Json]) -> () -> Unit {
@@ -287,6 +307,7 @@ pub fn chat_move_key(station : String, session : String) -> String {
 /// Keep the chosen destination until the action hands over to the core. The row watcher reports the outcome
 /// independently. It cannot own a lock, since a quick move or an older station may have no intermediate row.
 struct ChatMoveAsk {
+  action : String
   station : String
   owner : String
   name : String
@@ -297,12 +318,14 @@ fn chat_moves_revoke(matches : (String, String) -> Bool) -> Unit {
   for entry in signals::untracked(fn() { acting.moves.iter().collect() }) {
     let (key, a) = entry
     if matches(a.owner, a.station) {
+      acted_here.remove(a.action)
       acting.moves.remove(key, loc="src/sfbase/act.pion@stillfail")
       acting.doing.remove(key, loc="src/sfbase/act.pion@stillfail")
     }
   }
   for key in collections::ordered_map_keys_iter(chat_move_watchers).collect() {
     if collections::ordered_map_get_mapkey(chat_move_watchers, key) is Some(w) && matches(w.owner, w.station) {
+      acted_here.remove(w.action)
       chat_move_stop_watch(key)
     }
   }
@@ -320,7 +343,8 @@ pub fn chat_move_shown(station : String, session : String, actual : Option[ChatM
 /// Start the same action for the picker and a retry, watching its row only once accepted.
 pub fn chat_move_ask(src : Source, station : String, session : String, to : String, name : String, prev_at : Double, params : codec::Json) -> Unit {
   let key = chat_move_key(station, session)
-  let ask = ChatMoveAsk::{ station, owner: workspace_owner_of(settings::workspace_of(station)), name }
+  let action = acted_here_moved(station, session, to)
+  let ask = ChatMoveAsk::{ action, station, owner: workspace_owner_of(settings::workspace_of(station)), name }
   let current = fn() { signals::untracked(fn() { acting.moves.get(key) is Some(a) && physical_equal(a, ask) }) }
   acting.moves.put(key, ask)
   act(src, sf::t("web-pages.stations.move.menu"), key, "move.start", params, current=current,
@@ -330,7 +354,30 @@ pub fn chat_move_ask(src : Source, station : String, session : String, to : Stri
       acting.moves.remove(key, loc="src/sfbase/act.pion@stillfail")
       chat_move_watch(src, station, session, to, name, prev_at)
     },
-    failed=fn() { acting.moves.remove(key, loc="src/sfbase/act.pion@stillfail") })
+    failed=fn() {
+      acting.moves.remove(key, loc="src/sfbase/act.pion@stillfail")
+      acted_here_done(action, false)
+  })
+}
+
+///|
+/// The request and its watcher share this key.
+fn move_acted(station : String, session : String) -> String {
+  "move\u{1}" + station + "\u{1}" + session
+}
+
+///|
+/// The old row can disappear before the destination row arrives. Only the requested station counts.
+pub fn acted_here_moved(station : String, session : String, to : String) -> String {
+  let key = move_acted(station, session)
+  let ws = settings::workspace_of(station)
+  let destination = fn(x : ChatItem) {
+    x.station != station && settings::workspace_of(x.station) == ws && (to == "" || x.station == to || x.station.ends_with("/" + to))
+  }
+  acted_here_start(key, fn(x) { x.session == session && (x.station == station || destination(x)) }, fn(rows) {
+    collections::arr_any(rows, fn(x) { destination(x) && x.moving is None })
+  })
+  key
 }
 
 ///|

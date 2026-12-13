@@ -9,13 +9,15 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
+import { Accounts } from "../src/accounts/index.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { routeOf, statusOf, statusServer } from "../src/api/status.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { Refused } from "../src/mesh/bus.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Fibers } from "../src/ops/fibers.ts";
-import { PoolHostManaged, Sharing, type SharingDeps } from "../src/share/index.ts";
+import { PoolHostManaged, Sharing, portable, type SharingDeps } from "../src/share/index.ts";
+import { Store } from "../src/store/store.ts";
 import { agyToken } from "../src/agents/agy.ts";
 import { composeOutside, hostRecordMessage, OUTSIDE_SHARE_METHODS, parsePoolConfig, poolCapped, PoolConfigError, poolHealth, PoolNotKept, namedTold, POOL_STATE_BUDGET, poolStateWithin, quotaSummary, targetsSaid, workspaceCounts } from "../src/share/pool.ts";
 import { saveClaudeToken } from "../src/accounts/oauth.ts";
@@ -733,6 +735,99 @@ test("one consumer station of two workspaces borrows from one pool for each apar
   } finally {
     delete rosters[CUST2];
   }
+});
+
+test("local settings follow the same pool copy through refresh and clear on replacement, narrowing or revocation", async (t) => {
+  all.clear();
+  const second = "cust-two";
+  rosters[second] = [C];
+  const allowedModels = ["claude-sonnet-4", "claude-opus-4"];
+  const pool = station(A, [{ ...SUB, modelPolicy: "allowlist", allowedModels, contextDefault: 400_000, maxConcurrentSessions: 3 }]);
+  const profileHome = join(pool.data, SUB.home);
+  const accountFile = join(profileHome, ".claude.json");
+  mkdirSync(profileHome, { recursive: true });
+  writeFileSync(accountFile, JSON.stringify({ oauthAccount: { emailAddress: "first@example.com" } }));
+  const cust = station(C);
+  const store = Store.open(":memory:", null);
+  const accounts = new Accounts({
+    data: cust.data, store, config: cust.config, machine: null, checkOnStart: false, quota: null,
+    workspaces: () => [CUST, second],
+    shared: {
+      status: async () => ({ check: null, quota: null }),
+      view: (profile, workspace) => cust.sharing.profileView(profile, workspace),
+    },
+  });
+  t.after(async () => {
+    delete rosters[second];
+    await accounts.close();
+    store.close();
+    await Promise.all([pool, cust].map(async (s) => {
+      await s.sharing.close();
+      rmSync(s.data, { recursive: true, force: true });
+    }));
+  });
+
+  await cust.sharing.putPoolConfig(parsePoolConfig({
+    role: "consumer", revision: 1,
+    trusted_hosts: [{ station: A, workspace: POOL }, { station: A, workspace: POOL, consumer_workspace: second }],
+  }));
+  const target = { workspace: CUST, station: C };
+  const targets = [target, { workspace: second, station: C }];
+  const share = "sh-00112233445566778899";
+  const lease = { profile_id: SUB.id, share_id: share, targets };
+  await pool.sharing.putPoolConfig(parsePoolConfig({ role: "pool", revision: 1, leases: [lease] }));
+  await settle(pool, cust);
+  const copy = borrowedCopy(cust);
+  assert.ok(copy);
+  assert.deepEqual(copy.share.workspaces, [CUST, second]);
+  assert.equal(copy.share.email, "first@example.com");
+  assert.deepEqual(copy.allowedModels, allowedModels);
+  const owner = { sub: "owner", email: "owner@example.com", name: "", role: "owner", workspace: CUST, device: "owner-device", home: true };
+  store.setProfileCheck(copy.id, { state: "ok", detail: "ok", models: allowedModels, checkedAt: 1000 });
+  await accounts.putProfile(copy.id, {
+    expectedPolicy: "allowlist", disableModels: ["claude-sonnet-4"],
+    maxConcurrentSessions: 2, contextDefault: 200_000,
+  }, owner, "en");
+  const exported = portable(borrowedCopy(cust));
+  assert.equal(exported.share, undefined);
+  assert.equal(exported.poolLocal, undefined);
+  assert.deepEqual(exported.allowedModels, allowedModels);
+
+  const profile = accounts.profiles().find((p) => p.id === copy.id)!;
+  assert.deepEqual(profile.allowedModels, ["claude-opus-4"]);
+  assert.deepEqual(profile.upstreamAllowedModels, allowedModels);
+  assert.equal((await cust.sharing.claimBorrowedSlot(profile, "sess-1", false, CUST)).ok, true);
+  assert.equal((await cust.sharing.lendClaude(profile)).token, "token-of-claude-sub-1");
+  cust.sharing.releaseBorrowedSlot("sess-1");
+
+  await pool.config.updateDurable((raw) => { raw.profiles[0].contextDefault = 300_000; });
+  await settle(pool, cust);
+  assert.equal(borrowedCopy(cust).contextDefault, 300_000);
+  assert.deepEqual(borrowedCopy(cust).share.poolLocal, {
+    disabledModels: ["claude-sonnet-4"], maxConcurrentSessions: 2, contextDefault: 200_000,
+  });
+
+  writeFileSync(accountFile, JSON.stringify({ oauthAccount: { emailAddress: "second@example.com" } }));
+  await pool.config.updateDurable((raw) => { raw.profiles[0].name = "Updated account"; });
+  await settle(pool, cust);
+  assert.equal(borrowedCopy(cust).share.email, "second@example.com");
+  assert.equal(borrowedCopy(cust).share.poolLocal, undefined);
+  await accounts.putProfile(copy.id, { maxConcurrentSessions: 2 }, owner, "en");
+
+  await pool.sharing.putPoolConfig(parsePoolConfig({ role: "pool", revision: 2, leases: [{ ...lease, targets: [target] }] }));
+  await settle(pool, cust);
+  assert.deepEqual(borrowedCopy(cust).share.workspaces, [CUST]);
+  assert.equal(borrowedCopy(cust).share.poolLocal, undefined);
+  await accounts.putProfile(copy.id, { maxConcurrentSessions: 1 }, owner, "en");
+  assert.equal(borrowedCopy(cust).share.poolLocal.maxConcurrentSessions, 1);
+
+  await pool.sharing.putPoolConfig(parsePoolConfig({ role: "pool", revision: 3, leases: [] }));
+  await settle(pool, cust);
+  assert.equal(borrowedCopy(cust), undefined);
+  await pool.sharing.putPoolConfig(parsePoolConfig({ role: "pool", revision: 4, leases: [{ ...lease, targets: [target] }] }));
+  await settle(pool, cust);
+  assert.equal(borrowedCopy(cust)?.share.id, share);
+  assert.equal(borrowedCopy(cust).share.poolLocal, undefined);
 });
 
 test("a pool's share never takes the place of a profile of the consumer's own going by the same share", async () => {
@@ -1938,4 +2033,67 @@ test("a pool.json's managers' hosts from before records outlive a config written
   made.push(seventh);
   assert.deepEqual((seventh as any).pool.records[CUST].member.hosts.map((h: any) => h.station), [A], "the one of a known workspace made a record");
   assert.deepEqual((seventh as any).pool.legacyHosts.map((h: any) => h.station), [E], "the one of no workspace known kept aside");
+});
+
+test("poolGone waits for profileGone retirement after writing config.json before confirming heard", async () => {
+  all.clear();
+  const pool = station(A, [SUB]);
+  const calls: { id: string; workspaces?: readonly string[]; stillInConfig: boolean }[] = [];
+  let releaseRetire!: () => void;
+  const retireGate = new Promise<void>((r) => { releaseRetire = r; });
+  let consumer!: Station;
+  consumer = station(C, [], undefined, {
+    profileGone: async (id, workspaces) => {
+      const stillInConfig = (consumer.config.raw()?.profiles ?? []).some((p: any) => p.id === id);
+      calls.push({ id, workspaces, stillInConfig });
+      await retireGate;
+    },
+  });
+  await consumer.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "consumer", trusted_hosts: [{ station: A, workspace: POOL, name: "Pool" }] }));
+  await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, share_id: "sh-retire000001", targets: [{ workspace: CUST, station: C }] }] }));
+  await settle(pool, consumer);
+  assert.equal((consumer.config.raw()?.profiles ?? []).length, 1, "borrowed copy placed");
+
+  // Send poolGone directly and verify it waits on profileGone before resolving { heard: true }.
+  let answered = false;
+  const goneP = consumer.sharing.handleOutside(A, { method: "share.changed", id: "sh-retire000001", gone: true, from: POOL, pool: true }, CUST).then((res) => {
+    answered = true;
+    return res;
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(calls.length, 1, "profileGone invoked");
+  assert.equal(calls[0]!.stillInConfig, false, "config.json already updated before retirement");
+  assert.equal(answered, false, "poolGone does not confirm heard before retirement completes");
+  releaseRetire();
+  const res = await goneP;
+  assert.deepEqual(res, { heard: true });
+});
+
+test("poolState reports sorted deduped pending_revocations even when role is none, omits when empty, and trims display fields first", async () => {
+  all.clear();
+  const pool = station(A, [SUB]);
+  const s0 = await pool.sharing.poolState();
+  assert.equal("pending_revocations" in s0, false, "omitted when empty");
+
+  // Populate owed directly while role is "none".
+  (pool.sharing as any).pool.role = "none";
+  (pool.sharing as any).pool.owed = {
+    "sh-bbbbbbbbbbbb": [`${OTHER}/${D}`, `${CUST}/${C}`, `${CUST}/${C}`],
+    "sh-aaaaaaaaaaaa": [`${OTHER}/${D}`, `${CUST}/${C}`],
+  };
+  const s1 = await pool.sharing.poolState();
+  assert.deepEqual(s1.pending_revocations, [
+    { share_id: "sh-aaaaaaaaaaaa", workspace: CUST, station: C },
+    { share_id: "sh-aaaaaaaaaaaa", workspace: OTHER, station: D },
+    { share_id: "sh-bbbbbbbbbbbb", workspace: CUST, station: C },
+    { share_id: "sh-bbbbbbbbbbbb", workspace: OTHER, station: D },
+  ]);
+
+  // Budget enforcement: trims display fields (check_text) before pending_revocations.
+  const acct = { label: "x", check_text: "y".repeat(500_000), active_targets: [] };
+  const out: any = { role: "pool", accounts: [acct], borrowed_leases: [], pending_revocations: [...s1.pending_revocations] };
+  poolStateWithin(out, new Map());
+  assert.ok(Buffer.byteLength(JSON.stringify(out)) <= POOL_STATE_BUDGET);
+  assert.equal(acct.check_text, null, "display field trimmed first");
+  assert.equal(out.pending_revocations.length, 4, "pending_revocations preserved over display fields");
 });

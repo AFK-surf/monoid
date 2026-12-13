@@ -286,12 +286,16 @@ fn ClientCore::vault_merge_join(self : ClientCore, h : VaultHeldEdit, a : base_c
     (Some(v), Some(s)) => (v, s)
     _ => return
   }
-  if !checked && !self.vault_join_fits(lock, a) {
-    return
-  }
   let had = match h.get_in("joins", vid) {
     Some(m) => base_codec::json_get(m, sub)
     None => None
+  }
+  match had {
+    Some(x) if vault_json_exact_equal(x, a) => return
+    _ => ()
+  }
+  if !checked && !self.vault_join_fits(lock, a) {
+    return
   }
   let over = match had {
     None => true
@@ -317,13 +321,17 @@ fn ClientCore::vault_merge_join_dismiss(self : ClientCore, h : VaultHeldEdit, d 
     Some(x) => x
     None => return
   }
-  let v = h.get_in("vaults", vid)
-  if !checked && !self.vault_join_dismiss_valid(l, v, d) {
-    return
-  }
   let had = match h.get_in("joinDismisses", vid) {
     Some(m) => base_codec::json_get(m, sub)
     None => None
+  }
+  match had {
+    Some(x) if vault_json_exact_equal(x, d) => return
+    _ => ()
+  }
+  let v = h.get_in("vaults", vid)
+  if !checked && !self.vault_join_dismiss_valid(l, v, d) {
+    return
   }
   let over = match had {
     None => true
@@ -691,11 +699,10 @@ fn ClientCore::vault_backfill_joins(self : ClientCore, address : String, known :
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => return
   }
-  match self.vault_box_for(h, lock, device, sub) {
-    Some(mine) => if self.vault.box != Some(vj_field(mine, "box")) { return }
+  let mine_box = match self.vault_box_for(h, lock, device, sub) {
+    Some(mine) => if self.vault.box == Some(vj_field(mine, "box")) { vj_text(mine, "box") } else { return }
     None => return
   }
-  let mine_box = match self.vault_box_for(h, lock, device, sub) { Some(c) => vj_text(c, "box"); None => "" }
   let said_joins = match known { Some(r) => r.joins; None => [] }
   let said_dismisses = match known { Some(r) => r.dismisses; None => [] }
   for f in h.map("joins") {
@@ -709,21 +716,26 @@ fn ClientCore::vault_backfill_joins(self : ClientCore, address : String, known :
       Some(x) => if vj_true(x, "deleted") || vault_members(x).contains(sub) { continue }
       None => ()
     }
-    if vj_field(a, "device") != Some(device) || vj_field(a, "box") != Some(mine_box) || vault_core::join_ask_ok(lock, codec_to_form(a), false, checks=self.vault_verify_crypto()).is_some() {
-      continue
-    }
-    if vj_field(a, "state") == Some("pending") && vj_num(a, "at") <= self.vault_join_dismiss_floor(lock, h, v, vid, sub) {
+    if vj_field(a, "device") != Some(device) || vj_field(a, "box") != Some(mine_box) {
       continue
     }
     let mut there = false
     for j in said_joins {
       if vj_field(j, "vault") == Some(vid) && vj_field(j, "sub") == Some(sub) && vj_num(j, "at") >= vj_num(a, "at") {
         there = true
+        break
       }
     }
-    if !there {
-      let _ = self.vault_send(address, "PUT", "/vault/joins", a, fn(_s : Int, _b : base_codec::Json) -> Unit { () })
+    if there {
+      continue
     }
+    if vault_core::join_ask_ok(lock, codec_to_form(a), false, checks=self.vault_verify_crypto()).is_some() {
+      continue
+    }
+    if vj_field(a, "state") == Some("pending") && vj_num(a, "at") <= self.vault_join_dismiss_floor(lock, h, v, vid, sub) {
+      continue
+    }
+    let _ = self.vault_send(address, "PUT", "/vault/joins", a, fn(_s : Int, _b : base_codec::Json) -> Unit { () })
   }
   for f in h.map("joinDismisses") {
     let vid = f.0
@@ -736,18 +748,20 @@ fn ClientCore::vault_backfill_joins(self : ClientCore, address : String, known :
     }
     for g in vj_fields(Some(f.1)) {
       let d = g.1
-      if !self.vault_join_dismiss_valid(lock, Some(v), d) {
-        continue
-      }
       let mut there = false
       for x in said_dismisses {
         if vj_field(x, "vault") == Some(vid) && vj_field(x, "sub") == vj_field(d, "sub") && vj_num(x, "upTo") >= vj_num(d, "upTo") {
           there = true
+          break
         }
       }
-      if !there {
-        let _ = self.vault_send(address, "PUT", "/vault/joins/dismiss", d, fn(_s : Int, _b : base_codec::Json) -> Unit { () })
+      if there {
+        continue
       }
+      if !self.vault_join_dismiss_valid(lock, Some(v), d) {
+        continue
+      }
+      let _ = self.vault_send(address, "PUT", "/vault/joins/dismiss", d, fn(_s : Int, _b : base_codec::Json) -> Unit { () })
     }
   }
 }

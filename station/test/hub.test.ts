@@ -1057,6 +1057,337 @@ test("a failed start takes its pending message when a profile is made available 
   await r.close();
 });
 
+function assertUnavailableAccountNotice(r: Rig, m: ReturnType<typeof message>, key: string, reason: string) {
+  const thread = r.thread(m.channel, m.threadTs);
+  const [last] = r.store.entriesBefore(thread.id, null, 1);
+  const words = `⚠️ 无法启动 agent：${reason}`;
+  assert.equal(r.chat.lastText(), words);
+  assert.equal(last?.text, words);
+  assert.deepEqual(last?.noticeCode, {
+    key: "station.notice.cannotStartWhy",
+    args: { why: { key, args: { runtime: "Claude Code" } } },
+    failed: true,
+  });
+}
+
+test("borrowed profile withdrawal disposes an idle process and regrant delivers its pending input", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
+    const promptsBeforeWithdrawal = old.prompts.length;
+    await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+    old.complete();
+    await settle();
+    assert.equal(r.hub.processState(key), "warm");
+
+    const copy = r.raw.profiles[0];
+    r.edit((raw) => { raw.profiles = raw.profiles.filter((p: { id: string }) => p.id !== "cc"); });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(old.disposed, "deleting the last copy retires the idle runtime without another message");
+    assert.equal(r.claude.count(), 1);
+
+    await r.accept(reply(m, "9999.1", "please continue"));
+    await settle();
+    assert.equal(r.hub.readProcesses().get(key), "coldFailed");
+    assert.equal(r.store.pendingMessages(key).length, 1);
+    assert.equal(r.claude.count(), 1);
+    assert.equal(old.prompts.length, promptsBeforeWithdrawal);
+    assert.equal(old.steers.length, 0);
+    assertUnavailableAccountNotice(r, m, "station.refused.profile.noneForRuntime", "这台 station 还没有可运行 Claude Code 的 Profile，请先在 Profile 中添加一个，再试一次");
+    r.edit((raw) => { raw.profiles.push(copy); });
+    r.hub.profilesChanged();
+    await settle();
+    const next = r.claude.last();
+    assert.notEqual(next, old);
+    assert.equal(next.options.profile.id, "cc");
+    assert.equal(next.prompts.length, 1);
+    assert.match(next.prompts[0]!, /please continue/);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+  } finally { await r.close(); }
+});
+
+for (const { name, availability, reason, notice } of [
+  {
+    name: "disabled",
+    availability: { enabled: false },
+    reason: "能运行 Claude Code 的账号都已停用，请先启用一个账号再试。",
+    notice: "station.session.allProfilesDisabled",
+  },
+  {
+    name: "withheld from the workspace",
+    availability: { withheld: ["home"] },
+    reason: "此 workspace 的对话没有可运行 Claude Code 的 Profile：请 station 所属 workspace 的管理员为某个 Profile 勾选此 workspace",
+    notice: "station.session.noProfileHere",
+  },
+]) {
+  test(`borrowed profile withdrawal explains why the existing local account is ${name}`, async () => {
+    const r = new Rig({ workspaces: ["home"] });
+    try {
+      r.edit((raw) => {
+        raw.profiles[0].share = { borrowed: true, workspaces: ["home"] };
+        raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude", models: ["opus"], ...availability });
+      });
+      r.hub.profilesChanged();
+      const m = message();
+      await r.accept(m);
+      await settle();
+      const key = sessionKey("cl", m.channel, m.threadTs);
+      const old = r.claude.last();
+      assert.equal(old.options.profile.id, "cc");
+      await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+      old.complete();
+      await settle();
+      const promptsBeforeWithdrawal = old.prompts.length;
+
+      r.edit((raw) => { raw.profiles = raw.profiles.filter((p: { id: string }) => p.id !== "cc"); });
+      r.hub.profilesChanged();
+      await settle();
+      assert.ok(old.disposed);
+      await r.accept(reply(m, "9999.1", "please continue"));
+      await settle();
+
+      assert.equal(r.claude.count(), 1);
+      assert.equal(old.prompts.length, promptsBeforeWithdrawal);
+      assert.equal(old.steers.length, 0);
+      assert.equal(r.store.pendingMessages(key).length, 1);
+      assertUnavailableAccountNotice(r, m, notice, reason);
+    } finally { await r.close(); }
+  });
+}
+
+test("borrowed profile withdrawal moves the next message to an existing local account for the same model", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.edit((raw) => {
+      raw.profiles[0].share = { borrowed: true, workspaces: ["home"] };
+      raw.profiles[0].models = ["opus"];
+      raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude", models: ["opus"] });
+    });
+    r.hub.profilesChanged();
+    const [key, thread] = await newSession(r.hub, { ...chat(), ws: "home", model: "opus", profile: "cc" });
+    r.store.setSessionProfile(key, "cc", false, null);
+    sayIn(r.hub, thread.id, "local", "first input");
+    await settle();
+    const old = r.claude.last();
+    assert.equal(old.options.profile.id, "cc");
+    assert.ok(r.hub.profilesIn("home").some((p) => p.id === "local-claude"));
+    await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+    old.complete();
+    await settle();
+    const promptsBeforeWithdrawal = old.prompts.length;
+
+    r.edit((raw) => { raw.profiles = raw.profiles.filter((p: { id: string }) => p.id !== "cc"); });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(old.disposed);
+    assert.equal(r.claude.count(), 1);
+
+    sayIn(r.hub, thread.id, "local", "please continue");
+    await settle();
+    assert.equal(r.claude.count(), 2);
+    assert.equal(old.prompts.length, promptsBeforeWithdrawal);
+    assert.equal(old.steers.length, 0);
+    const next = r.claude.last();
+    assert.equal(next.options.profile.id, "local-claude");
+    assert.equal(next.prompts.length, 1);
+    assert.match(next.prompts[0]!, /please continue/);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal narrows a copy only in the workspace removed from its scope", async () => {
+  const r = new Rig({ workspaces: ["home", "joined"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home", "joined"] }; });
+    r.hub.profilesChanged();
+    const [home, homeThread] = await newSession(r.hub, chat());
+    const [joined, joinedThread] = await newSession(r.hub, { ...chat(), ws: "joined" });
+    sayIn(r.hub, homeThread.id, "local", "home turn");
+    sayIn(r.hub, joinedThread.id, "local", "joined turn");
+    await settle();
+    const homeAgent = opened(r.claude, home)!;
+    const joinedAgent = opened(r.claude, joined)!;
+    for (const [key, agent] of [[home, homeAgent], [joined, joinedAgent]] as const) {
+      assert.equal(agent.options.profile.id, "cc");
+      await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+      agent.complete();
+    }
+    await settle();
+
+    r.edit((raw) => { raw.profiles[0].share.workspaces.splice(1, 1); });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(joinedAgent.disposed);
+    assert.ok(!homeAgent.disposed);
+    sayIn(r.hub, homeThread.id, "local", "another home turn");
+    await settle();
+    assert.equal(r.claude.count(), 2);
+    assert.match(homeAgent.prompts[1]!, /another home turn/);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal stops the active turn and delivers queued input on an eligible account", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const m = message({ text: "original request" });
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
+    assert.ok(old.busyNow);
+    old.unsteerable = true;
+    await r.accept(reply(m, "9999.1", "one more thing"));
+    await settle();
+    assert.equal(r.store.pendingMessages(key).length, 1);
+
+    r.edit((raw) => {
+      raw.profiles[0].share.workspaces = [];
+      raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude" });
+    });
+    r.hub.profilesChanged();
+    await settle();
+    assert.equal(old.aborts, 1);
+    assert.equal(r.store.pendingMessages(key).length, 1);
+    old.end({ kind: "aborted" });
+    await settle();
+    assert.ok(old.disposed);
+    const next = r.claude.last();
+    assert.equal(next.options.profile.id, "local-claude");
+    assert.deepEqual(next.prompts.map((prompt) => prompt.includes("one more thing")), [true]);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+    await r.hub.actors.get(key)!.profileWithdrawn("cc");
+    assert.equal(next.aborts, 0, "a delayed withdrawal for the former account leaves the replacement running");
+    assert.ok(!next.disposed);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal with no replacement stops the turn and delivers only queued input after regrant", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const m = message({ text: "original request" });
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
+    assert.match(old.prompts[0]!, /original request/);
+    old.unsteerable = true;
+    await r.accept(reply(m, "9999.1", "queued follow-up"));
+    await settle();
+
+    const copy = r.raw.profiles[0];
+    r.edit((raw) => { raw.profiles = raw.profiles.filter((p: { id: string }) => p.id !== "cc"); });
+    r.hub.profilesChanged();
+    await settle();
+    assert.equal(old.aborts, 1);
+    old.end({ kind: "aborted" });
+    await settle();
+    assert.ok(old.disposed);
+    assert.equal(r.claude.count(), 1);
+    assert.equal(r.hub.readProcesses().get(key), "coldFailed");
+    assert.equal(r.store.pendingMessages(key).length, 1);
+    assert.match(r.chat.lastText() ?? "", /无法启动 agent/);
+
+    r.edit((raw) => { raw.profiles.push(copy); });
+    r.hub.profilesChanged();
+    await settle();
+    const next = r.claude.last();
+    assert.equal(r.claude.count(), 2);
+    assert.equal(next.options.profile.id, "cc");
+    assert.equal(next.prompts.length, 1);
+    assert.match(next.prompts[0]!, /queued follow-up/);
+    assert.doesNotMatch(next.prompts[0]!, /original request|Check where you were/);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal retires a waiting process but preserves its wait and background work context", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock, workspaces: ["home"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
+    await r.call(key, "chat_state", { kind: "waiting", seconds: 60, for: "background checks" });
+    old.tasks = [{ id: "b1", kind: "command", description: "run checks" }];
+    old.complete();
+    await settle();
+    assert.ok(!old.disposed);
+
+    r.edit((raw) => {
+      raw.profiles[0].share.workspaces = [];
+      raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude" });
+    });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(old.disposed, "the waiting process no longer has access to its old account");
+    assert.deepEqual([r.store.lastTurn(key)?.declared, r.claude.count()], ["waiting", 1]);
+
+    await time.adjust(61_000);
+    await settle();
+    const next = r.claude.last();
+    assert.equal(next.options.profile.id, "local-claude");
+    assert.match(next.prompts[0]!, /waiting on work you started/);
+    assert.match(next.prompts[0]!, /run checks/);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal rejects an opening process before it gets its first prompt", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const open = r.claude.open.bind(r.claude);
+    r.claude.open = async (options, listener) => {
+      if (options.profile.id === "cc") {
+        entered.resolve();
+        await release.promise;
+      }
+      return open(options, listener);
+    };
+    const m = message({ text: "deliver this once" });
+    await r.accept(m);
+    await given(entered.promise, "the original account is opening");
+    const key = sessionKey("cl", "C1", m.threadTs);
+    assert.equal(r.store.pendingMessages(key).length, 1);
+
+    r.edit((raw) => {
+      raw.profiles[0].share.workspaces = [];
+      raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude" });
+    });
+    r.hub.profilesChanged();
+    release.resolve();
+    await settle();
+    const old = r.claude.sessions[0]!;
+    const next = r.claude.last();
+    assert.ok(old.disposed);
+    assert.deepEqual(old.prompts, []);
+    assert.equal(next.options.profile.id, "local-claude");
+    assert.equal(next.prompts.length, 1);
+    assert.match(next.prompts[0]!, /deliver this once/);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+  } finally {
+    release.resolve();
+    await r.close();
+  }
+});
+
 test("a profile made available while a start is failing retries after that failure", async () => {
   const r = new Rig();
   r.hub.profilesChanged();
@@ -1878,6 +2209,7 @@ test("a post over a message the agent has not read is held back, then sent as wr
   const said = () => r.said(r.thread("C1", m.threadTs).id).filter((x) => x.text === "Done.");
   const held = await r.call(key, "chat_post", { to, text: "Done.", kind: "all_done", done: "构建修好了，CI 已通过" });
   assert.match(held, /^Not posted: a message you had not read came in .*\(ts 9999\.3\).*Held as (held-\d+)/, held);
+  assert.match(held, /it comes to you next/);
   const id = held.match(/Held as (held-\d+)/)![1]!;
   assert.equal(said().length, 0, "nothing went up");
   assert.equal(r.store.listTurns(key).at(-1)?.summary.declared ?? null, null, "no state was recorded");
@@ -3974,18 +4306,16 @@ test("a deleted profile's sessions go on on another, and stop when no other can 
   const key = sessionKey("cl", "C1", m.threadTs);
   r.edit(withProfile("cc2", "another", ["opus"]));
   r.hub.store.setSessionProfile(key, "cc", true);
-  // Deleted while a turn runs on it: that turn goes on, the next runs on the other one, kept to it no longer.
+  // Deleted while a turn runs on it: that turn is aborted immediately and resumed on the replacement, unpinned.
   const running = r.claude.last();
   r.edit((raw) => (raw.profiles = raw.profiles.filter((p: any) => p.id !== "cc")));
   await r.hub.profileGone("cc");
+  await settle();
+  assert.equal(running.aborts, 1, "the running turn is aborted immediately");
+  running.end({ kind: "aborted" });
+  await settle();
+  assert.ok(running.disposed, "its process ended after abort");
   assert.deepEqual([r.session(key).profile, r.session(key).profilePinned], ["cc2", false]);
-  assert.ok(!running.disposed && running.aborts === 0, "the running turn is not cut off");
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "done", kind: "final" });
-  running.complete();
-  await settle();
-  await r.accept({ ...say("<@UBOT> once more"), threadTs: m.threadTs });
-  await settle();
-  assert.ok(running.disposed, "its process ended before the next turn");
   const moved = r.claude.last();
   assert.equal(moved.options.profile.id, "cc2");
   // The last one that runs it deleted too: its turn is stopped and its process does not start another.
@@ -4000,6 +4330,150 @@ test("a deleted profile's sessions go on on another, and stop when no other can 
   assert.ok(moved.disposed, "not left running on the deleted profile");
   assert.equal(r.claude.last(), moved, "no process started without a profile");
   await r.close();
+});
+
+test("a held post during profile handover waits for the new run, even when resent", async () => {
+  const r = new Rig();
+  try {
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const to = `C1/${m.threadTs}`;
+    const thread = r.thread("C1", m.threadTs).id;
+    const old = r.claude.last();
+    const turn = r.hub.actors.get(key)!.currentTurnId();
+    assert.ok(turn);
+    r.edit(withProfile("cc2", "another", ["opus"]));
+    r.hub.store.setSessionProfile(key, "cc2", false);
+    await r.hub.actors.get(key)!.changed();
+    await settle();
+    assert.equal(r.session(key).profile, "cc2");
+    assert.equal(r.hub.actors.get(key)!.currentTurnId(), turn);
+    assert.deepEqual([r.claude.count(), old.busy(), old.disposed, old.aborts], [1, true, false, 0]);
+    assert.equal(r.store.hasPending(key), false);
+
+    await r.accept(reply(m, "9999.6", "check the release notes"));
+    await settle();
+    const text = "Build report ready.";
+    const ending = { kind: "all_done", done: "Finished the build report" };
+    const before = r.store.pendingBefore.bind(r.store);
+    let queries = 0;
+    r.store.pendingBefore = (...args) => { queries++; return before(...args); };
+    const held = await r.call(key, "chat_post", { to, text, ...ending });
+    r.store.pendingBefore = before;
+    assert.equal(queries, 1);
+    assert.match(held, /^Not posted: no state was recorded\. Held as held-\d+\./);
+    const send = held.match(/Held as (held-\d+)/)![1]!;
+    assert.ok(matches(held, [`This turn cannot receive the pending messages in ${to} (ts 9999.6)`,
+      "Do not wait or retry here", "Save your work safely and end this turn normally", "In the next turn",
+      "after receiving and reading", "still fits as written", `send="${send}"`, "ID is gone", "write a new post"]), held);
+    assert.doesNotMatch(held, /comes? to you next|check the release notes|all_done|waiting/);
+    old.reads();
+    await settle();
+    assert.equal(await r.call(key, "chat_post", { to, send, ...ending }), held);
+    assert.deepEqual(r.store.pendingBefore(key, thread, Number.MAX_SAFE_INTEGER), ["9999.6"]);
+    assert.equal(r.store.lastTurn(key)!.declared, null);
+    assert.equal(r.hub.actors.get(key)!.currentTurnId(), turn);
+    assert.deepEqual([old.aborts, old.disposed, r.claude.count()], [0, false, 1]);
+    assert.ok(!r.chat.texts().includes(text));
+
+    old.complete();
+    await settle();
+    assert.equal(old.disposed, true);
+    assert.equal(r.claude.count(), 2);
+    const original = r.store.listTurns(key).find((t) => t.id === turn)!.summary;
+    assert.deepEqual([original.outcome, original.declared], ["completed", null]);
+    const next = r.claude.last();
+    assert.equal(next.options.profile.id, "cc2");
+    assert.ok(next.busy());
+    assert.notEqual(r.hub.actors.get(key)!.currentTurnId(), turn);
+    const copies = (s: typeof old) => [...s.prompts, ...s.steers].join("\n").split("check the release notes").length - 1;
+    assert.deepEqual([copies(old), copies(next), r.store.hasPending(key)], [0, 1, false]);
+    assert.ok(!r.chat.texts().includes(text));
+    next.reads();
+    await settle();
+    assert.match(await r.call(key, "chat_post", { to, send }), /^Posted to /);
+    assert.equal(r.store.lastTurn(key)!.declared, null, "the held state was discarded");
+    assert.equal(r.chat.texts().filter((s) => s === text).length, 1);
+    await assert.rejects(r.call(key, "chat_post", { to, send }), /no held post/);
+  } finally { await r.close(); }
+});
+
+test("a held post during profile handover distinguishes delivered unread from pending in its own thread", async () => {
+  const r = new Rig();
+  try {
+    const a = message(), b = message({ channel: "C2" });
+    await r.accept(a, "team");
+    await settle();
+    const key = r.store.binding("team")!;
+    const old = r.claude.last();
+    const to = `C1/${a.threadTs}`;
+    await r.accept(reply(a, "9999.4", "already steered"), "team");
+    await settle();
+    assert.ok(old.steers.some((s) => s.includes("already steered")));
+    r.hub.profileLoginChanged("cc");
+    await settle();
+    await r.accept(b, "team");
+    await settle();
+    assert.equal(r.store.pendingCount(key), 1);
+    const held = await r.call(key, "chat_post", { to, text: "Update for A" });
+    assert.match(held, /\(ts 9999\.4\), and it comes to you next/);
+    const send = held.match(/Held as (held-\d+)/)![1]!;
+    await r.accept(reply(a, "9999.5", "still pending"), "team");
+    await settle();
+    const mixed = await r.call(key, "chat_post", { to, send });
+    assert.ok(matches(mixed, [`Held as ${send}`, `pending messages in ${to} (ts 9999.5)`,
+      "Read the messages already delivered (ts 9999.4) in this turn", "end this turn normally"]), mixed);
+    assert.ok(!mixed.includes(b.ts));
+    assert.ok(!old.steers.some((s) => s.includes("still pending")));
+    old.reads();
+    await settle();
+    const pending = await r.call(key, "chat_post", { to, send });
+    assert.match(pending, /cannot receive .*\(ts 9999\.5\)/);
+    assert.doesNotMatch(pending, /9999\.4|already delivered/);
+    assert.equal(r.store.pendingCount(key), 2);
+    assert.equal(old.aborts, 0);
+    await r.hub.stop(key);
+    await settle();
+    assert.equal(old.aborts, 1);
+    old.end({ kind: "aborted" });
+    await settle();
+    assert.equal(r.store.listTurns(key)[0]!.summary.outcome, "aborted");
+    assert.ok(!r.teamChat.texts().includes("Update for A"));
+  } finally { await r.close(); }
+});
+
+test("a held post keeps the ordinary guidance with a legacy mirror or no current turn", async () => {
+  const r = new Rig();
+  try {
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const actor = r.hub.actors.get(key)!;
+    const mirror = actor.mirrored.bind(actor);
+    const states: Parameters<typeof mirror>[0][] = [];
+    actor.mirrored = (state) => { states.push(state); mirror(state); };
+    r.hub.profileLoginChanged("cc");
+    await settle();
+    await r.accept(reply(m, "9999.7", "next run"));
+    await settle();
+    actor.mirrored = mirror;
+    const current = states.at(-1)!;
+    assert.ok(current.turn && current.agent !== null);
+    const legacy = { ...current };
+    Reflect.deleteProperty(legacy, "stale");
+    const to = `C1/${m.threadTs}`;
+    for (const state of [legacy, { ...current, turn: null }, { ...current, agent: null }]) {
+      mirror(state);
+      const held = await r.call(key, "chat_post", { to, text: "Update" });
+      assert.match(held, /^Not posted: .*\(ts 9999\.7\), and it comes to you next.*Held as held-\d+/);
+    }
+    mirror(current);
+    assert.equal(r.store.pendingCount(key), 1);
+    assert.ok(!r.chat.texts().includes("Update"));
+  } finally { await r.close(); }
 });
 
 test("a deleted profile moves no session nobody is using: it picks another at its next turn, said then", async () => {
@@ -4036,10 +4510,16 @@ test("a disabled profile cannot run a new or pinned session, and its existing se
     await r.accept(m);
     await settle();
     const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
     r.edit(withProfile("cc2", "another", ["opus"]));
     r.hub.store.setSessionProfile(key, "cc", true);
     r.edit((raw) => { raw.profiles.find((p: any) => p.id === "cc").enabled = false; });
     await r.hub.profileGone("cc");
+    await settle();
+    assert.equal(old.aborts, 1);
+    old.end({ kind: "aborted" });
+    await settle();
+    assert.ok(old.disposed);
     assert.deepEqual([r.session(key).profile, r.session(key).profilePinned], ["cc2", false]);
     assert.ok(!r.hub.profilesIn(null).some((p) => p.id === "cc"));
     assert.throws(() => r.hub.accounts.change(key, { profile: "cc" }), /停用/);
@@ -4048,6 +4528,83 @@ test("a disabled profile cannot run a new or pinned session, and its existing se
     assert.equal(r.session(next).profile, "cc2");
     r.edit((raw) => { delete raw.profiles.find((p: any) => p.id === "cc").enabled; });
     assert.ok(r.hub.profilesIn(null).some((p) => p.id === "cc"), "enabled again without deleting its settings");
+  } finally { await r.close(); }
+});
+
+test("unified profilesChanged retires local disabled, paused, and withheld waiting sessions and calls driver retireProfile only when unavailable everywhere", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock, workspaces: ["home", "joined"] });
+  try {
+    const retiredHosts: string[] = [];
+    (r.claude as any).retireProfile = async (id: string) => { retiredHosts.push(id); };
+    r.hub.profilesChanged();
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const waitProc = r.claude.last();
+    await r.call(key, "chat_state", { kind: "waiting", seconds: 60, for: "checks" });
+    waitProc.complete();
+    await settle();
+    assert.ok(!waitProc.disposed);
+
+    // Withhold cc from home only (still allowed in joined): retires home's waiting process, preserves waiting, does NOT kill shared host.
+    r.edit((raw) => {
+      raw.profiles[0].withheld = ["home"];
+      raw.profiles.push({ id: "cc2", runtime: "claude", home: "homes/cc2" });
+    });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(waitProc.disposed, "withheld waiting process retired immediately");
+    assert.equal(r.store.lastTurn(key)?.declared, "waiting", "waiting state preserved");
+    assert.deepEqual(retiredHosts, [], "shared driver host not retired while still allowed in joined workspace");
+
+    // Disable cc everywhere: shared driver host IS retired.
+    r.edit((raw) => { raw.profiles[0].enabled = false; });
+    r.hub.profilesChanged();
+    await settle();
+    assert.deepEqual(retiredHosts, ["cc"], "driver retireProfile called when disabled everywhere");
+  } finally { await r.close(); }
+});
+
+test("profileGone waits for an in-flight retirement started by profilesChanged even after processProfile clears", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.hub.profilesChanged();
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const proc = r.claude.last();
+    await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+    proc.complete();
+    await settle();
+    assert.ok(!proc.disposed);
+
+    let releaseDispose!: () => void;
+    let disposeStarted!: () => void;
+    const disposeEntered = new Promise<void>((res) => { disposeStarted = res; });
+    const disposeGate = new Promise<void>((res) => { releaseDispose = res; });
+    const origDispose = proc.dispose.bind(proc);
+    proc.dispose = async () => {
+      disposeStarted();
+      await disposeGate;
+      await origDispose();
+    };
+
+    r.edit((raw) => { raw.profiles = []; });
+    r.hub.profilesChanged();
+    await disposeEntered;
+
+    let goneResolved = false;
+    const goneP = r.hub.profileGone("cc").then(() => { goneResolved = true; });
+    await new Promise((res) => setTimeout(res, 30));
+    assert.equal(goneResolved, false, "profileGone must not resolve while profilesChanged retirement dispose is still in flight");
+
+    releaseDispose();
+    await goneP;
+    assert.equal(goneResolved, true);
+    assert.ok(proc.disposed);
   } finally { await r.close(); }
 });
 
@@ -4389,7 +4946,7 @@ test("an account spent with none to move to is said once; what wakes it waits fo
   await settle();
   assert.equal(allPrompts().length, 2);
   assert.equal(untimed(allPrompts()[1]!), GO_ON_AFTER_REFILL);
-  // Spent again (the refill read wrong): still said only once, and it waits again (an hour, none known now).
+  // Spent again (the refill read wrong): still said only once, and it waits again (2h exponential backoff, none known now).
   r.hub.accounts.setHealth(() => ({}));
   r.claude.last().end(spent);
   await settle();
@@ -4406,6 +4963,9 @@ test("an account spent with none to move to is said once; what wakes it waits fo
   r.claude.last().end(spent);
   await settle();
   assert.equal(said().length, 2, "told the person who asked");
+  await time.adjust(HOUR);
+  await settle();
+  assert.equal(allPrompts().length, 3, "does not wake before the 2h backoff elapses");
   await time.adjust(HOUR);
   await settle();
   assert.equal(untimed(allPrompts()[3]!), GO_ON_AFTER_REFILL);

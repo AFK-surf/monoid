@@ -10,6 +10,7 @@ import "mesh"
 import "outbox"
 import "sql"
 import "store"
+import "views"
 
 pub enum ConnectionState {
   Disconnected(String)
@@ -689,6 +690,8 @@ pub struct StationEvents {
   mut jobs_snapshot_inflight : Int
   mut jobs_sse_journal_overflow : Bool
   jobs_sse_journal : Array[(Int64, StagedJobOp)]
+  revisions : RevisionReads
+  mut on_revision_due : (Int) -> Unit
   dirty_threads : Map[Int, Bool]
   mut resync_needed : Int
   mut marks_dirty_count : Int
@@ -722,9 +725,11 @@ pub struct StationEvents {
   mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
-  mut on_rows_untracked : (String) -> Unit
+  mut on_rows_untracked : (String, Option[(Int64, Int64)]) -> Unit
   mut on_rows_archived : (String, Bool, Bool) -> Unit
-  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool) -> Unit
+  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool, (Int64, Int64)) -> Unit
+  mut count_read : Option[(String) -> views::CountRead]
+  mut rows_told_counts : Option[views::CountRead]
   mut chat_gen_of : Option[() -> Int64]
   rows_told : Array[RowTold]
   // where each row is among them, by its id
@@ -733,6 +738,7 @@ pub struct StationEvents {
   mut rows_told_archived_touched : Bool
   mut rows_told_archived_projects : Bool
   mut rows_told_archived_tags : Bool
+  mut rows_told_db_gen : Int64
   mut rows_told_chat_gen : Int64
   mut rows_told_chat_writes : Int64
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
@@ -768,6 +774,8 @@ pub struct StationEvents {
   mut wants_open : Option[Array[String]]
   handoff : StreamHandoff
   mut live_rates_supported : Bool
+  // whether its stream says it reads usage by day: none till a stream of this run opened
+  mut usage_days_supported : Option[Bool]
   live_rates : Map[String, Double]
   // the logins whose terminals the stream asks for (`login=…`: `station/topics.ts` `#wanted`'s `logins`)
   mut wants_logins : Array[String]
@@ -799,6 +807,7 @@ pub struct StationEvents {
   mut heard_commit_timer : Option[(() -> Unit) -> (() -> Unit)]
   mut heard_soon_losses : Int64
   mut heard_pending_commit : Bool
+  mirror : MirrorSoon
   // the readings afresh under way, by their epoch: the lists each has yet to read
   heard_readings : Map[Int, Map[String, Bool]]
   // whether a job's card is shown (`Data.jobShown`): one over that was never held is written only then
@@ -878,6 +887,8 @@ pub fn StationEvents::new(
     jobs_snapshot_inflight: 0,
     jobs_sse_journal_overflow: false,
     jobs_sse_journal: [],
+    revisions: RevisionReads::new(),
+    on_revision_due: fn(_) {},
     dirty_threads: Map::new(),
     resync_needed: 0,
     marks_dirty_count: 0,
@@ -900,9 +911,11 @@ pub fn StationEvents::new(
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
-    on_rows_untracked: fn(_st : String) -> Unit {},
+    on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)]) -> Unit {},
     on_rows_archived: fn(_st : String, _proj : Bool, _tags : Bool) -> Unit {},
-    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit {},
+    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool, _span : (Int64, Int64)) -> Unit {},
+    count_read: None,
+    rows_told_counts: None,
     chat_gen_of: None,
     rows_told: [],
     rows_told_at: Map::new(),
@@ -910,6 +923,7 @@ pub fn StationEvents::new(
     rows_told_archived_touched: false,
     rows_told_archived_projects: false,
     rows_told_archived_tags: false,
+    rows_told_db_gen: -1L,
     rows_told_chat_gen: -1L,
     rows_told_chat_writes: 0L,
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
@@ -935,6 +949,7 @@ pub fn StationEvents::new(
     wants_open: Some([]),
     handoff: StreamHandoff::new(),
     live_rates_supported: false,
+    usage_days_supported: None,
     live_rates: Map::new(),
     wants_logins: [],
     wants_logs: [],
@@ -952,6 +967,7 @@ pub fn StationEvents::new(
     heard_commit_timer: None,
     heard_soon_losses: db.soon_rollback_count(),
     heard_pending_commit: false,
+    mirror: MirrorSoon::new(db),
     heard_readings: Map::new(),
     job_shown: fn(_st : String, _id : String) -> Bool { false },
     closed_jobs: store::ClosedJobsCount::new(),
@@ -1246,17 +1262,10 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
   self.on_entry_numbers = fn(_, _, _) -> Unit {}
+  self.on_revision_due = fn(_) {}
   self.on_entries_committed = fn(_, _, _) -> Unit {}
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
-  self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
-  self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit { }
-  self.chat_gen_of = None
-  self.rows_told_untracked = false
-  self.rows_told_archived_touched = false
-  self.rows_told_archived_projects = false
-  self.rows_told_archived_tags = false
-  self.rows_told_chat_gen = -1L
-  self.rows_told_chat_writes = 0L
+  self.clear_row_callbacks()
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
   self.admitted_gate = None
   self.serving_link_getter = None

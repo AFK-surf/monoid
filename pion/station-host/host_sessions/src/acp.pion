@@ -138,7 +138,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     // (the station's tools told elsewhere since it opened, a station of another port taking it up: its session opened
     // again on this process with the tools as they are now, a new one where it will not load; never hand an HTTP URL
     // to a proxied or unknown-transport Antigravity process)
-    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !spec.mcp_config_json.unwrap_or("").contains("unix://")) {
+    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !station_drivers::acp_mcp_all_unix(spec.mcp_config_json.unwrap_or(""))) {
       return Err("proxied Antigravity process cannot fall back to HTTP MCP")
     }
     if spec.runtime is Acp && p.generic_caps is Null { return Err("ACP MCP address changed; reopen the harness") }

@@ -70,7 +70,7 @@ fn ClientCore::move_unconfirmed(self : ClientCore, station : String) -> String {
 /// `anyMoveAsked`.
 fn ClientCore::any_move_asked(self : ClientCore, station : String) -> Bool {
   match self.device_pages.moves_asked.get(station) {
-    Some(m) => m.keys().length() > 0
+    Some(m) => m.length() > 0
     None => false
   }
 }
@@ -233,7 +233,7 @@ fn ClientCore::moving_sessions_named(self : ClientCore, name : String, params : 
   match name {
     "session.stop" | "session.cancelRetry" | "session.retry" | "session.reassign" |
     "session.warm" | "session.evict" | "session.compact" | "session.clear" |
-    "session.delete" | "session.settings" | "widget.setState" => add(cj_string(params, "key"))
+    "session.delete" | "session.deletePreview" | "session.settings" | "widget.setState" => add(cj_string(params, "key"))
     _ => ()
   }
   if name == "move.start" && cj_string(params, "module") == Some("chats") {
@@ -500,7 +500,7 @@ fn ClientCore::moves_asked_confirmed(self : ClientCore, station : String, done :
       None => ()
     }
   }
-  if by.keys().length() == 0 {
+  if by.length() == 0 {
     self.device_pages.moves_asked.remove(station)
   }
   if changed {
@@ -514,7 +514,7 @@ fn ClientCore::move_asked_let_go(self : ClientCore, station : String, session : 
     Some(by) => match by.get(session) {
       Some(asked) => {
         for member in asked.members { by.remove(member) }
-        if by.keys().length() == 0 { self.device_pages.moves_asked.remove(station) }
+        if by.length() == 0 { self.device_pages.moves_asked.remove(station) }
       }
       None => ()
     }
@@ -555,7 +555,7 @@ fn ClientCore::moves_asked_heard(self : ClientCore, station : String, part : bas
       None => ()
     }
   }
-  if by.keys().length() == 0 {
+  if by.length() == 0 {
     self.device_pages.moves_asked.remove(station)
   }
 }

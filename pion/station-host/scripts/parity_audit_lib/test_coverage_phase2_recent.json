@@ -3,6 +3,23 @@
   "domain": "phase2_recent",
   "files": [
     {
+      "ts_file": "station/test/inbox-state.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/inbox_state_test.pion",
+          "test": "inbox state is a person's own, LWW merged per key, bounded, and notifies only its sub"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-marks-drafts.test.ts",
+          "test": "blackbox HTTP: progress-prefs (GET/PUT /progress rev resolution, isolation, validation, index plan)"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "GET/PUT /inbox-state LWW merge, expired snooze GC, 256-entry cap, 403/400/413 validation, member/workspace isolation, and inboxState event push covered in host_sessions unit tests and blackbox HTTP e2e."
+    },
+    {
       "ts_file": "station/test/pool-login-browser.test.ts",
       "status": "partial",
       "pion_tests": [

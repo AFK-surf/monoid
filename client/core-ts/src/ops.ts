@@ -64,12 +64,27 @@ export function encode(text: string): string {
   return out;
 }
 
-const CLOUD_SERVICES = ["workspace", "invitation", "loginSession", "account", "admin"];
+const CLOUD_SERVICES = ["workspace", "invitation", "loginSession", "account"];
 
 /// What each operation takes (`field:type`, `field?:type` when it may be left out; types: string, number, boolean,
 /// strings, json), station operations first: the contract the UIs' bindings are made from (scripts/operations.ts:
 /// web/src/core/operations.ts, the Android app's data/Operations.kt). It names exactly what `request` reads of the
 /// params, besides `station` and `account`.
+/// The keys `targets` (`session.delete`'s plan: `[{station, keys}]`) gives `station`, in its order.
+function ownSubchats(targets: unknown, station: string): unknown[] {
+  if (!Array.isArray(targets)) return [];
+  const out: unknown[] = [];
+  for (const g of targets) {
+    if (!isObject(g) || g.station !== station || !Array.isArray(g.keys)) continue;
+    if (typeof g.hop === "number" && g.hop > 0) continue;
+    for (const k of g.keys) {
+      if (typeof k === "string" && k !== "") out.push(k);
+      else if (isObject(k) && typeof k.key === "string" && k.key !== "") out.push(k);
+    }
+  }
+  return out;
+}
+
 export const PARAMS: Record<string, string> = {
   "session.stop": "key:string",
   "session.cancelRetry": "key:string thread:number seq:number",
@@ -82,8 +97,9 @@ export const PARAMS: Record<string, string> = {
   "mcpServers.reload": "name?:string",
   "search.setPersonal": "personal:boolean",
   "network.setCongestion": "congestion:string",
-  "copies.setSettings": "mode?:string stations?:strings acceptOthers?:boolean uploadMbps?:number evictArchivedAfterDays?:number s3?:json",
-  "copies.testS3": "id?:string endpoint?:string region?:string bucket?:string prefix?:string forcePathStyle?:boolean accessKeyId?:string secretAccessKey?:string encryptionKey?:string",
+  "copies.compact": "",
+  "copies.setSettings": "mode?:string stations?:strings acceptOthers?:boolean uploadMbps?:number evictArchivedAfterDays?:number s3?:json forceRemovePending?:boolean expectedS3Version?:string forceRemoveToken?:string",
+  "copies.testS3": "id?:string endpoint?:string region?:string bucket?:string prefix?:string forcePathStyle?:boolean includeTranscripts?:boolean accessKeyId?:string secretAccessKey?:string encryptionKey?:string",
   "copies.restore": "origin:string gen:string fromStation?:string fromS3?:string",
   "copies.history": "limit?:number",
   "copies.handoff": "origin:string thread:number key?:string runtime?:string model?:string",
@@ -107,7 +123,8 @@ export const PARAMS: Record<string, string> = {
   "session.evict": "key:string",
   "session.compact": "key:string",
   "session.clear": "key:string readBack?:boolean",
-  "session.delete": "key:string",
+  "session.delete": "key:string cascade?:boolean targets?:json keptByPreview?:boolean",
+  "session.deletePreview": "key:string",
   "session.settings": "key:string runtime?:string profile?:string profiles?:strings model?:string effort?:string fast?:boolean speed?:string tui?:boolean context?:number repick?:boolean afresh?:boolean",
   "chat.archive": "archived?:boolean session:string thread?:number",
   "chat.keep": "kept?:boolean thread:number",
@@ -172,6 +189,12 @@ export const PARAMS: Record<string, string> = {
   "weixin.verify": "id:string code:string",
   "weixin.cancelRegistration": "id:string",
   "weixin.createConnect": "weixin:json bind?:json mode?:string requireMention?:boolean owner?:json",
+  "telegram.verify": "botToken:string",
+  "telegram.createConnect": "telegram:json bind?:json mode?:string requireMention?:boolean owner?:json",
+  "telegram.pair": "id:string",
+  "telegram.cancelPairing": "id:string",
+  "telegram.unbind": "id:string user:string",
+  "telegram.setToken": "id:string botToken:string",
   "comma.createConnect": "line:string bind?:json",
   "group.createConnect": "group:json bind?:json mode?:string requireMention?:boolean owner?:json",
   "slack.verify": "connect?:string install?:string appToken?:string botToken?:string",
@@ -295,31 +318,6 @@ export const PARAMS: Record<string, string> = {
   "account.removePicture": "",
   "account.referral": "",
   "account.claimReferral": "code:string",
-  "admin.me": "",
-  "admin.createCode": "note?:string days?:number beta?:boolean",
-  "admin.revokeCode": "code:string",
-  "admin.setBeta": "user:string on?:boolean",
-  "admin.setMayCreate": "user:string on?:boolean",
-  "admin.block": "user:string on?:boolean",
-  "admin.setPending": "email:string beta?:boolean may_create?:boolean",
-  "admin.removePending": "email:string",
-  "admin.deleteWorkspace": "workspace:string",
-  "admin.createWorkspace": "name:string owners:strings members:number stations:number",
-  "admin.setLimits": "workspace:string members?:number stations?:number reset?:boolean",
-  "admin.addOwners": "workspace:string emails:strings",
-  "admin.removeAdded": "workspace:string email:string",
-  "admin.enroll": "workspace:string name:string",
-  "admin.feedbackStatus": "id:string status?:string",
-  "admin.feedbackReply": "id:string text:string",
-  "admin.relayToken": "name:string url?:string target?:string",
-  "admin.relayTokenRevoke": "id:string",
-  "admin.relayPut": "url:string name:string target?:string",
-  "admin.relayRemove": "url:string",
-  "admin.createKey": "name:string days?:number scopes?:strings",
-  "admin.revokeKey": "id:string",
-  "admin.hubSet": "url?:string mode?:string",
-  "admin.hubRotateKey": "",
-  "admin.workspaceSetHub": "workspace:string enabled:boolean",
 };
 
 type HubFields = Record<string, unknown>;
@@ -518,12 +516,21 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("PUT", () => "/search/settings", p.pick(["personal"]), OVERVIEW);
     case "network.setCongestion":
       return op("PUT", () => "/network/settings", p.pick(["congestion"]), OVERVIEW);
+    case "copies.compact":
+      return op("POST", () => "/copies/compact", {}, NONE);
     // Configure backup targets (station mode/selection, acceptOthers, upload rate, and external R2/S3 targets).
-    case "copies.setSettings":
-      return op("PUT", () => "/copies/settings", p.pick(["mode", "stations", "acceptOthers", "uploadMbps", "evictArchivedAfterDays", "s3"]), OVERVIEW);
+    case "copies.setSettings": {
+      const body = p.pick(["mode", "stations", "acceptOthers", "uploadMbps", "evictArchivedAfterDays", "s3", "forceRemovePending"]);
+      // The app sends this token only after it shows the station's refusal.
+      const token = p.word("forceRemoveToken");
+      if (token) body.forceRemoveToken = token;
+      const expected = p.word("expectedS3Version");
+      if (expected) body.expectedS3Version = expected;
+      return op("PUT", () => "/copies/settings", body, OVERVIEW);
+    }
     // Test connectivity and credentials for an R2/S3 backup target without saving.
     case "copies.testS3":
-      return op("POST", () => "/copies/s3/test", p.pick(["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "accessKeyId", "secretAccessKey", "encryptionKey"]), NONE);
+      return op("POST", () => "/copies/s3/test", p.pick(["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "includeTranscripts", "accessKeyId", "secretAccessKey", "encryptionKey"]), NONE);
     // A lost station's chats restored into a new one (the overview's `copies.offers`), from a station or S3/R2 target
     // that keeps them (its station's replica/copies.ts), by the workspace's owners and admins.
     case "copies.restore": {
@@ -620,8 +627,18 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("POST", () => `/sessions/${p.at("key")}/compact`, null, session("key"));
     case "session.clear":
       return op("POST", () => `/sessions/${p.at("key")}/clear`, p.has("readBack") ? p.pick(["readBack"]) : null, session("key"));
-    case "session.delete":
-      return op("DELETE", () => `/sessions/${p.at("key")}`, null, session("key"));
+    // `cascade`: the sub-chats it leads go too, as `session.deletePreview` planned them (`targets`), each station's by
+    // `POST /sessions/delete`: session-delete.ts makes those requests, the other stations' first. What goes here is
+    // its own station's part alone: the chat with what `targets` says of that station's sub-chats.
+    case "session.delete": {
+      if (!p.bool("cascade")) return op("DELETE", () => `/sessions/${p.at("key")}`, null, session("key"));
+      const subchats = p.has("targets") ? ownSubchats(p.value("targets"), p.str("station")) : [];
+      const body = p.bool("keptByPreview") ? { root: p.str("key"), keepRoot: true, subchats } : { root: p.str("key"), subchats };
+      return op("POST", () => "/sessions/delete", body, session("key"));
+    }
+    // What deleting it would take with it (session-delete.ts walks the stations from this first ask), nothing changed.
+    case "session.deletePreview":
+      return op("POST", () => "/sessions/subchats", { keys: [p.str("key")] }, NONE);
     case "session.settings":
       return op("POST", () => `/sessions/${p.at("key")}/settings`, p.pick(["runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "repick", "afresh"]), session("key"));
     case "chat.archive": {
@@ -702,9 +719,7 @@ function stationOp(name: string, params: unknown): Request | null {
     }
     case "session.new":
       return op("POST", () => "/sessions", p.pick(["runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "preset"]), { kind: "session", key: null });
-    // The workspace's presets on the station: what a chat starts knowing, chosen as it is opened. A person's own are
-    // made, changed and deleted on the device and carried to the stations (views/presets.ts, core/calls.ts `presets`):
-    // these requests are what is still sent to a station from before (one that serves no /presets/kept), as before.
+    // Public station operations. The client's own preset calls are handled locally (views/presets.ts).
     case "preset.add":
       return op("POST", () => "/presets", { name: p.str("name"), dirs: p.value("dirs"), instructions: p.word("instructions") ?? "", ...p.pick(["autoStation", "stations", "model"]) }, { kind: "presets" });
     case "preset.put":
@@ -816,6 +831,20 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("DELETE", () => `/weixin/registrations/${p.at("id")}`, null, OVERVIEW);
     case "weixin.createConnect":
       return op("POST", () => "/weixin/connects", p.pick(["weixin", "bind", "mode", "requireMention", "owner"]), { kind: "connect", id: null });
+    // Telegram bots (@BotFather): a token checked, a connect made with its first pairing code, pairing codes made and
+    // withdrawn, a user unbound, and the same bot's token replaced.
+    case "telegram.verify":
+      return op("POST", () => "/telegram/verify", p.pick(["botToken"]), NONE);
+    case "telegram.createConnect":
+      return op("POST", () => "/telegram/connects", p.pick(["telegram", "bind", "mode", "requireMention", "owner"]), { kind: "connect", id: null });
+    case "telegram.pair":
+      return op("POST", () => `/telegram/connects/${p.at("id")}/pairings`, null, OVERVIEW);
+    case "telegram.cancelPairing":
+      return op("DELETE", () => `/telegram/connects/${p.at("id")}/pairings`, null, OVERVIEW);
+    case "telegram.unbind":
+      return op("DELETE", () => `/telegram/connects/${p.at("id")}/users/${p.at("user")}`, null, OVERVIEW);
+    case "telegram.setToken":
+      return op("PUT", () => `/telegram/connects/${p.at("id")}/token`, p.pick(["botToken"]), OVERVIEW);
     case "slack.verify":
       return op("POST", () => "/slack/verify", p.pick(["connect", "install", "appToken", "botToken"]), NONE);
     case "slack.makeApp":
@@ -1167,62 +1196,6 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("GET", () => "/v1/me/referral", null);
     case "account.claimReferral":
       return op("POST", () => "/v1/me/referral/claim", p.pick(["code"]));
-    case "admin.me":
-      return op("GET", () => "/v1/admin/me", null);
-    case "admin.createCode":
-      return op("POST", () => "/v1/admin/invite-codes", p.pick(["note", "days", "beta"]));
-    case "admin.revokeCode":
-      return op("POST", () => `/v1/admin/invite-codes/${p.at("code")}/revoke`, null);
-    case "admin.setBeta":
-      return op("POST", () => `/v1/admin/users/${p.at("user")}/beta`, { on: p.bool("on") });
-    case "admin.setMayCreate":
-      return op("POST", () => `/v1/admin/users/${p.at("user")}/may-create`, { on: p.bool("on") });
-    case "admin.block":
-      return op("POST", () => `/v1/admin/users/${p.at("user")}/block`, { on: p.bool("on") });
-    case "admin.setPending":
-      return op("POST", () => "/v1/admin/pending", p.pick(["email", "beta", "may_create"]));
-    case "admin.removePending":
-      return op("POST", () => "/v1/admin/pending/remove", p.pick(["email"]));
-    case "admin.deleteWorkspace":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/delete`, null);
-    case "admin.createWorkspace":
-      return op("POST", () => "/v1/admin/workspaces", p.pick(["name", "owners", "members", "stations"]));
-    case "admin.setLimits":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/limits`, p.pick(["members", "stations", "reset"]));
-    // Owners the admin puts in (a company whose owner left); an email added not signed in yet taken back.
-    case "admin.addOwners":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/owners`, p.pick(["emails"]));
-    case "admin.removeAdded":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/added/remove`, p.pick(["email"]));
-    case "admin.enroll":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/enrollments`, { ...p.pick(["name"]), lang: current() });
-    case "admin.feedbackStatus":
-      return op("POST", () => `/v1/admin/feedback/${p.at("id")}/status`, p.pick(["status"]));
-    // The team's reply to the chat a report came from (shown to its people, never to a station or its agents).
-    case "admin.feedbackReply":
-      return op("POST", () => `/v1/admin/feedback/${p.at("id")}/reply`, p.pick(["text"]));
-    // The cloud's list of relays (cloud/src/relay-registry.ts): a token for a relay to put itself on it with, and the
-    // command its machine runs; one taken off it, the ways into it with it.
-    case "admin.relayToken":
-      return op("POST", () => "/v1/admin/relays/token", p.pick(["name", "url", "target"]));
-    case "admin.relayTokenRevoke":
-      return op("POST", () => "/v1/admin/relays/token/revoke", p.pick(["id"]));
-    case "admin.relayPut":
-      return op("POST", () => "/v1/admin/relays/put", p.pick(["url", "name", "target"]));
-    case "admin.relayRemove":
-      return op("POST", () => "/v1/admin/relays/remove", p.pick(["url"]));
-    case "admin.createKey": {
-      const body = p.pick(["name", "days", "scopes"]);
-      return op("POST", () => (body.scopes !== undefined ? "/v1/admin/keys/scoped" : "/v1/admin/keys"), body);
-    }
-    case "admin.revokeKey":
-      return op("POST", () => `/v1/admin/keys/${p.at("id")}/revoke`, null);
-    case "admin.hubSet":
-      return op("POST", () => "/v1/admin/hub", p.pick(["url", "mode"]));
-    case "admin.hubRotateKey":
-      return op("POST", () => "/v1/admin/hub/rotate-key", null);
-    case "admin.workspaceSetHub":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/hub`, { enabled: p.bool("enabled") });
     default:
       return null;
   }

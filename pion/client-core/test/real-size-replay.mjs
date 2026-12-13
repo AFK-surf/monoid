@@ -3,6 +3,9 @@
 // and the cloud said, raw (HTTP answers, event-stream events, host readings, the app's calls), each as `parity_cli`
 // takes it; then what the app asks. Nothing here reads `client/core-ts`: the corpus carries all of it, so the core's
 // CI checkout (sparse, no `client/core-ts/test`, no packages installed) replays it with a built `parity_cli` alone.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,6 +34,65 @@ export function loadRealSize(dir = REAL_SIZE_DIR) {
   const corpus = JSON.parse(unpacked(fs.readFileSync(new URL("corpus.json.br", dir))));
   if (corpus.version !== CORPUS_VERSION) throw new Error(`real-size corpus version ${corpus.version}, this replay reads ${CORPUS_VERSION}`);
   return corpus;
+}
+
+// A station tells only the thread number. The client must ask for the summary, then the bounded page.
+export function attachmentChange(station, summary, page, reply, event) {
+  const thread = summary.id;
+  const path = "/threads/" + thread;
+  return [
+    reply(path, { ...summary, entryRevision: page.revisedThrough }, station),
+    reply(path + "/entries?revisedAfter=0&limit=8", page, station),
+    event(station, "chat-changed", { thread }),
+  ];
+}
+
+// The long chat has two corrections far apart. Read the seed independently of the measured core.
+export function checkRevisionInput(file, steps) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const station = "ws/maple", thread = 2002;
+    const { json, last, read, unread } = db.prepare("SELECT json, last, read, unread FROM thread WHERE station=? AND id=?").get(station, thread);
+    const summary = { ...JSON.parse(json), last, read, unread, entryRevision: 2 };
+    const original = db.prepare("SELECT json FROM entry WHERE station=? AND thread=? AND n=?");
+    const entries = [1, 1598].map((n) => ({
+      ...JSON.parse(original.get(station, thread, n).json),
+      attachments: [{ name: "report.html", path: ".stillfail/uploads/report.html", size: 3, inlinePreview: "new" }],
+    }));
+    assert.deepEqual(steps, [
+      { op: "budget.stationReply", args: { station, path: "/threads/2002", body: summary } },
+      { op: "budget.stationReply", args: { station, path: "/threads/2002/entries?revisedAfter=0&limit=8", body: { last: 1600, entries, revisedThrough: 2 } } },
+      { op: "budget.stationEvent", args: { station, event: "chat-changed", body: { thread } } },
+    ]);
+  } finally {
+    db.close();
+  }
+}
+
+// The outline may stay the same. A matching frame alone cannot prove the correction reached either row.
+export function checkRevisionApplied(file, steps) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const { station, body: { entries, revisedThrough } } = steps[1].args;
+    const { thread } = steps[2].args.body;
+    const row = db.prepare("SELECT e.json, p.json AS source FROM entry e LEFT JOIN entry_preview p USING (station, thread, n) WHERE e.station=? AND e.thread=? AND e.n=?");
+    for (const entry of entries) {
+      const { json, source } = row.get(station, entry.thread, entry.n);
+      const [{ inlinePreview, ...meta }] = entry.attachments;
+      if (inlinePreview === undefined) {
+        assert.deepEqual(JSON.parse(json), entry);
+        continue;
+      }
+      const marker = [entry.n, createHash("sha256").update(inlinePreview).digest("hex")];
+      assert.deepEqual(JSON.parse(json), { ...entry, attachments: [{ ...meta, inlinePreview: marker }] });
+      assert.deepEqual(JSON.parse(source), { 0: inlinePreview });
+    }
+    const doc = db.prepare("SELECT json FROM station WHERE address=? AND kind=?");
+    assert.deepEqual(JSON.parse(doc.get(station, "memory\nattachmentRevision/" + thread).json), [revisedThrough, 0]);
+    assert.equal(doc.get(station, "memory\nattachmentPending/" + thread), undefined);
+  } finally {
+    db.close();
+  }
 }
 
 const seedCache = new Map();
@@ -306,10 +368,19 @@ export async function replayed(pion, corpus, seedDir = REAL_SIZE_DIR, out = null
           // (what went out while the clock came to the cause is held as it comes)
           await r.advanceTo(before);
           await take();
+          const correction = cause === "attachmentRevision";
+          const unansweredBefore = correction ? await r.step({ op: "budget.unanswered", args: {} }) : null;
           if (told === null) target.push({ at: `${cause}/${run}`, diff: [["told", ["its raw input", "none given"]]] });
           else await r.steps(told);
           await r.advanceTo(at);
           const reached = await take();
+          if (correction) {
+            assert.equal(at, before);
+            checkRevisionApplied(r.file, told);
+            // The first drain must finish the correction without an extra frame or an unanswered request.
+            assert.deepEqual(await r.drained(), []);
+            assert.deepEqual(await r.step({ op: "budget.unanswered", args: {} }), unansweredBefore);
+          }
           for (const [name, { value }] of Object.entries(after)) {
             expected.set(name, value);
             reached.add(name);

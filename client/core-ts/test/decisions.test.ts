@@ -5,6 +5,7 @@ import { conform } from "../src/conform.ts";
 import * as d from "../src/decisions.ts";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
 import { rowStateLine } from "../src/present.ts";
+import { deepFreeze } from "../src/util.ts";
 import { shownMessage } from "../src/views/views.ts";
 
 holdLanguage();
@@ -146,6 +147,57 @@ test("a_rows_card_is_read_from_its_card_else_its_decision", () => {
   assert.equal(d.ofMessage({ options: [] }), null);
   assert.deepEqual(d.cardShown({ type: "text", placeholder: " sk_… " }), { type: "text", placeholder: "sk_…" });
   shape("MessageCard", d.cardShown(d.ofMessage({ options: [{ label: "A" }] })));
+});
+
+test("invalid asks fall through in order, but a dismissed or someone else's ask wins its place", () => {
+  const creator = { email: "lin@example.com" };
+  const other = { email: "ana@example.com" };
+  const need = { seq: 8, message: { text: "Help" }, decider: other.email };
+  const row = { creator, card: textCard(-1), decision: decision(0, false), need };
+  deepFreeze(row);
+  assert.equal(d.pending(row).seq, 0);
+  assert.equal(d.attention(row, creator), "wait");
+  assert.equal(d.attention(row, other), "busy");
+  assert.equal(d.attention({ ...row, opener: { led: true } }, creator, "block"), "busy");
+  const dismissed = { ...row, decision: decision(0, true) };
+  assert.ok(d.letGo(dismissed));
+  assert.equal(d.attention(dismissed, other, "block"), null);
+  const fallback = { ...row, decision: decision(1.5, false) };
+  assert.equal(d.pending(fallback), null);
+  assert.equal(d.waits(fallback), false);
+  assert.equal(d.forViewer(fallback, other).seq, 8);
+  assert.equal(d.attention(fallback, other), "wait");
+  assert.equal(d.attention(fallback, creator), "busy");
+  assert.equal(d.asked({ ...fallback, need: { ...need, seq: "8" } }), null);
+  assert.equal(d.asked({ ...fallback, need: { seq: 8 } }), null);
+});
+
+test("each public answer owns its message, card and options, including the old options beside the card", () => {
+  const creator = { email: "lin@example.com" };
+  const card = { seq: 5, message: { text: "Choose" }, card: { type: "options", options: [{ label: "A" }] } };
+  for (const row of [
+    { creator, card },
+    { creator, decision: card },
+    { creator, decision: decision(6, false) },
+    { creator, need: { seq: 7, message: { text: "Help" } } },
+  ]) {
+    deepFreeze(row);
+    const original = d.asked(row);
+    const copies = [d.asked(row), d.forViewer(row, creator), d.undecided(row)[0]];
+    if (!("need" in row)) copies.push(d.ofRow(row), d.pending(row));
+    for (const copy of copies) {
+      assert.deepEqual(copy, original);
+      copy.message.text = "edited";
+      copy.card.type = "edited";
+      if (copy.card.options) copy.card.options[0].label = "edited";
+      if (copy.options) {
+        assert.deepEqual(copy.options, original.options);
+        copy.options[0].label = "changed separately";
+        assert.equal(copy.card.options[0].label, "edited");
+      }
+    }
+    assert.deepEqual(d.asked(row), original);
+  }
 });
 
 test("a_vault_requests_card_says_the_request_and_how_it_ended", () => {
@@ -577,16 +629,32 @@ test("a plugin ask's card says which plugin, its module's size and how it ended,
 
 test("quick_options_are_a_plain_cards_few_short_answers_the_recommended_last", () => {
   const opts = (labels: J[]) => ({ type: "options", options: labels });
-  assert.deepEqual(d.quickOptions(opts([{ label: "合", recommended: true }, { label: " 先不合 " }, { label: "" }])), ["先不合", "合"]);
+  assert.deepEqual(d.quickOptions(opts([{ label: "合", recommended: true }, { label: " 先不合 " }, { label: "" }])), { labels: ["先不合", "合"] });
   // too many, one too long, none, a text card, a station's approval, an ask of a vault item
   assert.equal(d.quickOptions(opts([1, 2, 3, 4, 5].map((n) => ({ label: `选 ${n}` })))), null);
   assert.equal(d.quickOptions(opts([{ label: "好" }, { label: "x".repeat(d.QUICK_LONGEST + 1) }])), null);
-  assert.deepEqual(d.quickOptions(opts([{ label: "x".repeat(d.QUICK_LONGEST) }])), ["x".repeat(d.QUICK_LONGEST)]);
+  assert.deepEqual(d.quickOptions(opts([{ label: "x".repeat(d.QUICK_LONGEST) }])), { labels: ["x".repeat(d.QUICK_LONGEST)] });
   assert.equal(d.quickOptions(opts([])), null);
-  // (one that says more of itself: read on the card, in its chat)
-  assert.equal(d.quickOptions(opts([{ label: "删库", detail: "不可恢复" }, { label: "先不" }])), null);
-  assert.deepEqual(d.quickOptions(opts([{ label: "好", detail: "  " }])), ["好"]);
+  // (one that says more of itself: its detail with it, read before it is pressed; "" for one that says none)
+  assert.deepEqual(d.quickOptions(opts([{ label: "删库", detail: "不可恢复" }, { label: "先不" }])), { labels: ["删库", "先不"], details: ["不可恢复", ""] });
+  assert.deepEqual(d.quickOptions(opts([{ label: "好", detail: "  " }])), { labels: ["好"] });
   assert.equal(d.quickOptions({ type: "text" }), null);
   assert.equal(d.quickOptions({ ...opts([{ label: "确认", action: "close", id: "confirm" }]), move: { station: "s" } }), null);
   assert.equal(d.quickOptions({ ...opts([{ label: "同意" }]), vault: { request: "r" } }), null);
+  for (const ask of ["password", "signin", "adb", "rig", "plugin", "mcpServer", "retire"]) {
+    assert.equal(d.quickOptions({ ...opts([{ label: "同意", detail: "d" }]), [ask]: { id: "x" } }), null, ask);
+  }
+});
+
+test("a_quick_answers_detail_is_cut_to_its_bar_never_between_a_characters_halves", () => {
+  assert.equal(d.quickDetail("x".repeat(d.QUICK_DETAIL)), "x".repeat(d.QUICK_DETAIL));
+  const long = d.quickDetail("y".repeat(d.QUICK_DETAIL + 5));
+  assert.equal(long, "y".repeat(d.QUICK_DETAIL - 1) + "…");
+  assert.equal(long.length, d.QUICK_DETAIL);
+  // a character of two halves across the cut is left out whole
+  const pair = d.quickDetail("z".repeat(d.QUICK_DETAIL - 2) + "😀😀😀");
+  assert.equal(pair, "z".repeat(d.QUICK_DETAIL - 2) + "…");
+  assert.ok(!/[\ud800-\udbff]…/.test(pair));
+  const recommended = d.quickOptions({ type: "options", options: [{ label: "合", recommended: true, detail: "x".repeat(80) }, { label: "等等" }] });
+  assert.deepEqual(recommended, { labels: ["等等", "合"], details: ["", "x".repeat(d.QUICK_DETAIL - 1) + "…"] });
 });

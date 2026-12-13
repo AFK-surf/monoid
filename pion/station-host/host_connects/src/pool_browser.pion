@@ -123,6 +123,13 @@ struct PoolChrome {
 
 fn pool_default_fit() -> BrowserViewFit { BrowserViewFit::{width:1280,height:900,scale:1.0} }
 
+fn PoolChrome::new(socket : Int64, wake : Int, browser : PoolBrowserHandle, life : LoginPageLife, port : Option[Int]) -> PoolChrome {
+  PoolChrome::{socket,wake,browser,life,port,keys:Mutex::new(Map::new()),
+    tabs:Map::new(),order:[],sessions:Map::new(),policies:PoolPolicies::new(),events:[],overflow:false,next:0,context:"",active:"",primary:"",pending:"",
+    viewer:None,pointers:None,buttons:0,click:None,held_keys:Map::new(),fit:pool_default_fit(),sent:0,picture:"",width:0,height:0,quality:78,
+    last_tabs:"",last_state:"",last_cursor:"",cursor_request:None,cursor_after:0L,dirty:true}
+}
+
 // Chromium can load a service worker's first script outside Fetch. Reject registration in pool documents.
 let POOL_NO_SERVICE_WORKER : String = "if (typeof ServiceWorkerContainer !== 'undefined') { Object.defineProperty(ServiceWorkerContainer.prototype, 'register', {value: () => Promise.reject(new DOMException('Service workers are disabled during pool sign-in', 'SecurityError')), configurable: false, writable: false}); }"
 
@@ -264,8 +271,18 @@ fn PoolChrome::events_now(self : PoolChrome) -> Result[Unit,String] {
   if self.overflow { Err("too many browser events") } else { Ok(()) }
 }
 
+// A pool tab opens behind in a window of its own, as the station's browser opens tabs (chrome_user_tabs).
+fn pool_tab_create_args(context : String) -> Array[(String,base_codec::Json)] {
+  [input_word("url","about:blank"),input_word("browserContextId",context),("newWindow",base_codec::json_bool(true)),("background",base_codec::json_bool(true))]
+}
+
+// Headless Chromium paints no screencast frame for a tab hidden behind another, so a tab is brought forward before it is cast.
+fn pool_tab_activate_args(id : String) -> Array[(String,base_codec::Json)] {
+  [input_word("targetId",id)]
+}
+
 fn PoolChrome::open_tab(self : PoolChrome, url : String) -> Result[String,String] {
-  let page = self.ask("","Target.createTarget",[input_word("url","about:blank"),input_word("browserContextId",self.context),("background",base_codec::json_bool(true))])?
+  let page = self.ask("","Target.createTarget",pool_tab_create_args(self.context))?
   let id = tab_string(page,"targetId")
   self.events_now()?
   // Chrome can answer createTarget before the matching auto-attach event.
@@ -349,10 +366,7 @@ fn run_pool_chrome(w : World, ws : String, ask : LoginPageAsk, browser : PoolBro
     let _ = ready.send(Err("the browser is stopping"))
     return
   }
-  let self = PoolChrome::{socket,wake,browser,life:ask.life,port:ask.pool_port,keys:Mutex::new(Map::new()),
-    tabs:Map::new(),order:[],sessions:Map::new(),policies:PoolPolicies::new(),events:[],overflow:false,next:0,context:"",active:"",primary:"",pending:"",
-    viewer:None,pointers:None,buttons:0,click:None,held_keys:Map::new(),fit:pool_default_fit(),sent:0,picture:"",width:0,height:0,quality:78,
-    last_tabs:"",last_state:"",last_cursor:"",cursor_request:None,cursor_after:0L,dirty:true}
+  let self = PoolChrome::new(socket,wake,browser,ask.life,ask.pool_port)
   let opened = self.start(ask.home,ask.url)
   let _ = ready.send(opened)
   if opened.is_ok() { self.run() }
@@ -475,6 +489,7 @@ fn PoolChrome::start_cast(self : PoolChrome) -> Result[Unit,String] {
   self.width = (fit.width.to_double()*fit.scale+0.5).to_int()
   self.height = (fit.height.to_double()*fit.scale+0.5).to_int()
   self.quality = 78
+  let _ = self.ask("","Target.activateTarget",pool_tab_activate_args(tab.id))
   let _ = self.ask(tab.session,"Emulation.setDeviceMetricsOverride",[input_int("width",fit.width),input_int("height",fit.height),input_num("deviceScaleFactor",fit.scale),("mobile",base_codec::json_bool(false))])?
   self.send_json(1,[input_int("width",self.width),input_int("height",self.height),input_num("dpr",fit.scale)])
   self.send_json(4,[input_word("shape","default")])
@@ -569,7 +584,10 @@ fn PoolChrome::action(self : PoolChrome, action : PoolBrowserAction) -> Result[U
     }
     PoolBrowserAction::Switch(id) => self.select(id)?
     PoolBrowserAction::Close(id) => {
-      if id != self.primary && self.tabs.contains(id) { let _ = self.ask("","Target.closeTarget",[input_word("targetId",id)])? }
+      if id != self.primary && self.tabs.contains(id) {
+        if id == self.active { self.select(self.primary)? }
+        let _ = self.ask("","Target.closeTarget",[input_word("targetId",id)])?
+      }
     }
   }
   Ok(())

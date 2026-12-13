@@ -413,7 +413,7 @@ export function noticeCodes(catalog, root = ROOT) {
   const problems = [];
   for (const [key, e] of Object.entries(table)) {
     if (catalog.partOf[key] !== "station") problems.push(`${key} is not a key of station.json`);
-    for (const m of Object.keys(e)) if (!["external", "profileAction", "software", "pill", "short", "mark"].includes(m)) problems.push(`${key}: ${m} is read by no client`);
+    for (const m of Object.keys(e)) if (!["external", "profileAction", "software", "pill", "short", "mark", "openedChat"].includes(m)) problems.push(`${key}: ${m} is read by no client`);
     for (const m of ["pill", "short"]) if (e[m] !== undefined && !has(e[m])) problems.push(`${key}: its ${m} ${e[m]} is not in ${CATALOG_DIR}`);
   }
   if (problems.length) throw new Error(`gen-pion-i18n: ${NOTICE_CODES}:\n  ${problems.join("\n  ")}`);
@@ -446,6 +446,7 @@ function noticeClassFn(table) {
       `pill: ${pionStr(e.pill ?? "")}`,
       `short: ${pionStr(e.short ?? "")}`,
       `mark: ${pionStr(e.mark ?? "")}`,
+      `opened_chat: ${e.openedChat === true}`,
     ];
     lines.push(`    ${pionStr(k)} => Some(NoticeCodeClass::{ ${fields.join(", ")} })`);
   }

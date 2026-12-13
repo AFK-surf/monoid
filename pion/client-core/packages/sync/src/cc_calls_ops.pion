@@ -25,8 +25,8 @@ pub fn ClientCore::set_cloud_op_executor(
 }
 
 /// A call answered later: its span and its row on `doing` settled (`finish_call`), its answer sent.
-fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
-  self.finish_call(ev)
+fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent, coalesced : Bool = false) -> Unit {
+  self.finish_call(ev, coalesced=coalesced)
   let (j, b) = self.encode_call_event(ev)
   self.emit_wire_out(j, bytes=b)
 }
@@ -155,13 +155,14 @@ fn ClientCore::station_display_name(self : ClientCore, st : String) -> String {
     i if i >= 0 => st.slice(i + 1, st.length())
     _ => st
   }
-  let listed = list_workspace_stations(self.db, ws)
-  for i in 0..<listed.length() {
-    if listed[i].id == sid && listed[i].name.length() > 0 {
-      return listed[i].name
-    }
+  if ws.length() == 0 || self.db.is_closed() { return sid }
+  self.ensure_search_chat_observer()
+  // A name can be requested during page assembly. On an unchecked
+  // database read the row again even if the page holds a previous copy.
+  match self.station_searches.workspace_kept(self.db, ws, use_held=false) {
+    sql::SqlResult::Ok(record) => record.display_name(ws, sid)
+    sql::SqlResult::Err(_) => sid
   }
-  sid
 }
 
 /// `^station\.[a-zA-Z]+\.[a-zA-Z.]+$` (`requests.ts` `httpError`).
@@ -390,6 +391,9 @@ fn ClientCore::call_station_read(
   let lang = self.lang
   let still_readable = fn() -> Bool { self.station_op_readable(st, ws, gen, epoch, is_write) }
   let fence_err = fn() -> protocol::CoreError { self.station_op_fence_err(st, ws, is_write) }
+  let use_etag_cache = !is_write
+  let etag_key = etag_cache_key(canon, gen.to_int64(), req.path)
+  let cached_etag = if use_etag_cache { self.etag_cache.peek(etag_key) } else { None }
   // (waited on until it is answered: what is brought after everything else yields to it)
   let waiting = self.status_begin(st, req.method, req.path)
   // (what the read on its way may hold on the wire: `ReadCap`, one a request, its fallback's its own)
@@ -398,7 +402,15 @@ fn ClientCore::call_station_read(
     caps[0].wire(n)
     self.status_receive(waiting, n.to_int64())
   }
-  let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let finish = fn(
+    ex : effect::Exit[HttpReply],
+    fk : (effect::Exit[Unit]) -> Unit,
+    eff_method : String,
+    eff_path : String,
+    eff_etag_key : String,
+    eff_cached : Option[EtagCacheEntry],
+    eff_use_cache : Bool,
+  ) -> Unit {
     self.status_end(waiting, 0L)
     if !still_readable() {
       self.reply_later(protocol::CoreEvent::Err(id, fence_err()))
@@ -425,17 +437,43 @@ fn ClientCore::call_station_read(
         }
       }
       effect::Exit::Succeeded(reply) =>
-      if reply.status >= 200 && reply.status < 300 {
+      if reply.status == 304 && eff_use_cache {
+        match eff_cached {
+          Some(entry) => {
+            let _ = self.etag_cache.touch(eff_etag_key)
+            protocol::CoreEvent::Ok(id, shape_station_answer(lang, eff_method, eff_path, entry.json, self.rt.now(), self.utc_offset_min), None)
+          }
+          None => protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin))
+        }
+      } else if reply.status >= 200 && reply.status < 300 {
+        let raw = bytes_to_str(reply.body)
         let parsed = if reply.body.length() == 0 && (reply.status == 204 || reply.status == 205 || is_write) {
           base_codec::JsonParseResult::Ok(base_codec::json_obj([]))
         } else {
-          base_codec::json_parse(bytes_to_str(reply.body))
+          base_codec::json_parse(raw)
         }
         match parsed {
-          base_codec::JsonParseResult::Ok(value) => protocol::CoreEvent::Ok(id, shape_station_answer(lang, req.method, req.path, value, self.rt.now(), self.utc_offset_min), None)
+          base_codec::JsonParseResult::Ok(value) if call_name == "copies.compact" && (reply.status != 202 || !j_bool(value, "accepted")) =>
+          protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
+          base_codec::JsonParseResult::Ok(value) => {
+            if eff_use_cache {
+              match etag_header_of(reply.headers) {
+                Some(tag) => {
+                  let _ = self.etag_cache.put(eff_etag_key, EtagCacheEntry::{ etag: tag, raw: raw, json: value, bytes: reply.body.length() })
+                }
+                None => {
+                  let _ = self.etag_cache.delete(eff_etag_key)
+                }
+              }
+            }
+            protocol::CoreEvent::Ok(id, shape_station_answer(lang, eff_method, eff_path, value, self.rt.now(), self.utc_offset_min), None)
+          }
           base_codec::JsonParseResult::Err(_) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
         }
       } else {
+        if eff_use_cache && reply.status >= 400 && reply.status < 500 {
+          let _ = self.etag_cache.delete(eff_etag_key)
+        }
         protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin))
       }
     }
@@ -476,13 +514,19 @@ fn ClientCore::call_station_read(
     fk(effect::Exit::Succeeded(()))
   }
   // (a write asked at once rather than queued, `memory.put`: its body as JSON)
-  let (headers, body) = match req.body {
+  let (base_headers, body) = match req.body {
     Some(b) => ([("accept", "application/json"), ("content-type", "application/json")], base_codec::json_stringify(b).to_bytes())
     None => ([("accept", "application/json")], Bytes::new(0))
   }
   let parent = self.client_reports.parent_header()
   match parent {
-    Some(p) => headers.push(("traceparent", p))
+    Some(p) => base_headers.push(("traceparent", p))
+    None => ()
+  }
+  let headers : Array[(String, String)] = []
+  for h in base_headers { headers.push(h) }
+  match cached_etag {
+    Some(entry) => headers.push(("if-none-match", entry.etag))
     None => ()
   }
   let _ = self.rt.fork_quiet_named("station-read:" + st + ":" + call_name, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -496,11 +540,23 @@ fn ClientCore::call_station_read(
     read_json_reply_k(streams, req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       match (ex, req.fallback) {
         (effect::Exit::Succeeded(reply), Some(fb)) if reply.status == 404 && still_readable() => {
+          if use_etag_cache {
+            let _ = self.etag_cache.delete(etag_key)
+          }
           caps[0] = ReadCap::json()
-          read_json_reply_k(streams, fb.method, fb.path, headers, if fb.method == "GET" { Bytes::new(0) } else { body },
-            fn(ex2 : effect::Exit[HttpReply]) -> Unit { finish(ex2, fk) }, still_readable, cap=caps[0])
+          let fb_use_cache = fb.method == "GET"
+          let fb_key = etag_cache_key(canon, gen.to_int64(), fb.path)
+          let fb_cached = if fb_use_cache { self.etag_cache.peek(fb_key) } else { None }
+          let fb_headers : Array[(String, String)] = []
+          for h in base_headers { fb_headers.push(h) }
+          match fb_cached {
+            Some(entry) => fb_headers.push(("if-none-match", entry.etag))
+            None => ()
+          }
+          read_json_reply_k(streams, fb.method, fb.path, fb_headers, if fb.method == "GET" { Bytes::new(0) } else { body },
+            fn(ex2 : effect::Exit[HttpReply]) -> Unit { finish(ex2, fk, fb.method, fb.path, fb_key, fb_cached, fb_use_cache) }, still_readable, cap=caps[0])
         }
-        _ => finish(ex, fk)
+        _ => finish(ex, fk, req.method, req.path, etag_key, cached_etag, use_etag_cache)
       }
     }, still_readable, cap=caps[0])
   })

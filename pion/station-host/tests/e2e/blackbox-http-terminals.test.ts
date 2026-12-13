@@ -120,8 +120,9 @@ test("blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 
     const vNewReader = new LineReader(vNew);
     const vNewHead = await vNewReader.line();
     assert.equal(vNewHead.status, 403, JSON.stringify(vNewHead));
-    const vNewBody = JSON.parse((await vNewReader.rest()).toString("utf8"));
-    assert.equal(vNewBody.errorCode, undefined, JSON.stringify(vNewBody));
+    // The exact bytes, as station/test/terminals.test.ts says them (`refusal()`: what follows the head line, no code).
+    const vNewText = (await vNewReader.rest()).toString("utf8");
+    assert.equal(vNewText, '{"error":"a read-only member does not open a terminal"}');
 
     // 3b. Owner opens a real PTY terminal.
     const s1 = await homeOwner.conn.openBi();
@@ -251,8 +252,8 @@ test("blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 
       const h17Reader = new LineReader(s17);
       const h17 = await h17Reader.line();
       assert.equal(h17.status, 429, `17th terminal must be rejected 429, got ${JSON.stringify(h17)}`);
-      const h17Body = JSON.parse((await h17Reader.rest()).toString("utf8"));
-      assert.deepEqual(h17Body.errorCode, { key: "station.refused.terminal.limit", args: { limit: 16 } }, JSON.stringify(h17Body));
+      const h17Text = (await h17Reader.rest()).toString("utf8");
+      assert.equal(h17Text, '{"error":"a station keeps 16 terminals at most: end one first","errorCode":{"key":"station.refused.terminal.limit","args":{"limit":16}}}');
     } finally {
       for (const eid of extraIds) {
         await ask(homeOwner, "POST", `/terminals/${eid}/end`, {});

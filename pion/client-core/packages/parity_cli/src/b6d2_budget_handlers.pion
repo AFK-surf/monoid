@@ -127,7 +127,11 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
                 None =>
                 match replies.get(path.split("&asOf=")[0]) {
                   Some(workload) => Some(workload)
-                  None => replies.get(path.split("?")[0])
+                  None =>
+                  match replies.get(path.split("&compact=")[0]) {
+                    Some(pace) => Some(pace)
+                    None => replies.get(path.split("?")[0])
+                  }
                 }
               }
             }
@@ -368,6 +372,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     let rows : Array[sync::RowTold] = []
     for row in get_arr(args, "rows") {
       rows.push(sync::RowTold::{
+        counts: None,
         id: j_s(row, "id"),
         before: base_codec::json_get(row, "before"),
         after: base_codec::json_get(row, "after"),
@@ -788,6 +793,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   sess.core.keep_time()
   // (started as the runtime starts it once signed in, `core_runtime`'s `sess.core.start()`: the core is live)
   sess.live = j_b(args, "live")
+  sess.core.set_frame_driven(fn() -> Bool { sess.live })
   if sess.live {
     sess.core.start()
   }

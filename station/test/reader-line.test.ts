@@ -1,6 +1,7 @@
 // The readers' two lines (read/pool.ts): what the station tells is read by its own reader, whatever devices ask; among
 // what devices ask, bulk reads leave room for a chat's.
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,7 +9,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { catalog, learn } from "../src/accounts/catalog.ts";
 import { wall } from "../src/ops/fibers.ts";
-import { MbReader, type Ask } from "../src/read/mb-reader.ts";
+import { log } from "../src/ops/log.ts";
+import { MbReader, Said, type Ask } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE } from "./reference.ts";
@@ -225,6 +227,69 @@ for (const first of ["entries", "usageWorkload"]) test(`a single gap and a bulk 
   drain();
   await Promise.all(asked);
   assert.deepEqual(starts.map((s) => s.at), [0, 0]);
+});
+
+for (const [kind, page] of [
+  ["range", { from: "201", to: "250", aroundTs: "001.0200" }],
+  ["gap", { aroundTs: "message-7", after: "1", limit: "50" }],
+] as const) {
+  for (const shape of ["object", "pairs"]) for (const first of ["entries", "usageWorkload"]) {
+    test(`aroundTs ${kind} as ${shape} starts beside a slow aggregate with ${first} first`, async (t) => {
+      const { readers, starts, drain } = moved(t);
+      const args = { thread: 7, params: shape === "pairs" ? Object.entries(page) : { ...page } };
+      const original = structuredClone(args);
+      const entries = () => readers.read("entries", args, "en");
+      const aggregate = () => readers.read("usageWorkload", {}, "en");
+      const asked = first === "entries" ? [entries(), aggregate()] : [aggregate(), entries()];
+      assert.equal(drain(), 5001);
+      await Promise.all(asked);
+      assert.deepEqual(starts.map((s) => s.at), [0, 0]);
+      const { thread, params } = starts.find((s) => s.ask.op === "entries")!.ask.args;
+      assert.deepEqual({ thread, params }, original);
+      assert.deepEqual(args, original);
+    });
+  }
+}
+
+test("an aroundTs page waits behind an interactive read", async (t) => {
+  const { readers, starts, drain } = moved(t);
+  const asked = [
+    readers.read("usageWorkload", {}, "en"),
+    readers.read("thread", {}, "en"),
+    readers.read("entries", { params: { from: "1", to: "500", aroundTs: "t" } }, "en"),
+    readers.read("entries", { params: { before: "9" } }, "en"),
+  ];
+  assert.equal(drain(), 5003);
+  await Promise.all(asked);
+  assert.deepEqual(starts.slice(2).map(({ ask, at }) => [ask.args.params, at]), [
+    [{ before: "9" }, 1], [{ from: "1", to: "500", aroundTs: "t" }, 2],
+  ]);
+});
+
+test("aroundTs cannot promote letters, background reads or a page without a bounded fallback", async (t) => {
+  const { readers, starts, drain } = moved(t);
+  const range = { from: "1", to: "50", aroundTs: "t" };
+  const bulk = [
+    { ...range, aroundTs: "" }, { ...range, aroundTs: 1 }, { ...range, aroundTs: null },
+    { ...range, to: "501" }, { ...range, from: "01" }, { ...range, limit: "1" },
+    { from: "1", to: "50", unknown: "t" }, { after: "1", aroundTs: "t" },
+    { after: "1", limit: "501", aroundTs: "t" }, { after: "1", limit: 50, aroundTs: "t" },
+    [["from", "1"], ["to", "50"], ["aroundTs", "t"], ["aroundTs", "u"]],
+    [["after", "1"], ["aroundTs", "t"], ["aroundTs", "u"]],
+    [["after", "1"], ["limit", "50"], ["aroundTs", "t", "u"]],
+  ];
+  const asked = [
+    readers.read("usageWorkload", {}, "en"),
+    ...bulk.map((params) => readers.read("entries", { params }, "en")),
+    readers.read("letters", { params: range }, "en"),
+    readers.read("entries", { params: range }, "en", { background: true }),
+    readers.read("thread", {}, "en"),
+  ];
+  assert.equal(drain(), 5000 + asked.length - 1);
+  await Promise.all(asked);
+  assert.deepEqual(starts.slice(0, 2).map((s) => s.ask.op), ["usageWorkload", "thread"]);
+  assert.equal(starts[2].at, 5000);
+  assert.equal(starts.at(-1)!.ask.op, "entries");
 });
 
 test("with one reader a bounded page still waits and can be cancelled", async (t) => {
@@ -506,26 +571,26 @@ test("a background session list keeps a reader free for an interactive read", { 
   } finally { await open(asked); }
 });
 
-test("changed sharedChats is interactive while legacy changed chats, sessions and threads stay bulk", { timeout: 30_000 }, async () => {
+test("changed sharedChats is interactive while other changed ops stay bulk", { timeout: 30_000 }, async () => {
   const { readers, state, args, started, open } = gated(2);
-  // Two bulk usage reads: one runs, one waits, leaving the second reader reserved for interactive reads.
+  // Two bulk usage reads: one runs, one waits, leaving the second reader reserved for interactive and bounded reads.
   const asked = [readers.read("usage", args(true), "en"), readers.read("usage", args(true), "en")];
   try {
     await started(1);
     // POST /changed/shared (`changed` with `op: "sharedChats"`) takes the reserved interactive reader immediately.
     assert.equal(await readers.read("changed", { ...args(false), op: "sharedChats" }, "en"), "{}");
     assert.equal(Atomics.load(state, 0), 2, "sharedChats ran beside the held bulk read");
-    // Legacy POST /changed/chats, /changed/sessions, /changed/threads stay bulk and must NOT jump onto the reserved reader.
-    for (const op of ["chats", "sessions", "threads"] as const) {
+    // Other changed ops (chats/sessions/threads/usage) stay bulk and must NOT jump onto the reserved reader.
+    for (const op of ["chats", "sessions", "threads", "usage"] as const) {
       asked.push(readers.read("changed", { ...args(false), op }, "en"));
     }
     assert.equal(await readers.read("thread", args(false), "en"), "{}");
-    assert.equal(Atomics.load(state, 0), 3, "legacy changed lists waited behind bulk while interactive thread ran");
+    assert.equal(Atomics.load(state, 0), 3, "bulk changed ops waited behind bulk while interactive thread ran");
   } finally {
     const settled = await open(asked);
     assert.ok(settled.every((s) => s.status === "fulfilled"));
   }
-  assert.equal(Atomics.load(state, 0), 7);
+  assert.equal(Atomics.load(state, 0), 8);
 });
 
 test("the mesh's scope directory is read beside a slow statistics read, before a bulk read waiting", { timeout: 30_000 }, async () => {
@@ -1260,4 +1325,175 @@ rl.on("line", (line) => {
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const privateText = "fixture-private-text";
+const success = { body: Buffer.from(privateText) };
+const ready = { openedMs: 0, loadedMs: 0, slowUs: 200000 };
+const times = { readerUs: 2300000, readerCpuUs: 410000, attachUs: 310000 };
+const timingKeys = ["readerUs", "readerCpuUs", "attachUs", "readerUnderUs"];
+
+// One pool slot, with its two clocks and its worker replies under test control.
+function timedReader(t: TestContext) {
+  let now = 0;
+  const asks: Ask[] = [];
+  const logs: { message: string; fields: Record<string, unknown> }[] = [];
+  class Endpoint extends EventEmitter {
+    postMessage(ask: Ask) { asks.push(ask); now += 3; }
+    async terminate() { return 0; }
+    async getHeapStatistics() { return { used_heap_size: 0 }; }
+  }
+  const worker = new Endpoint();
+  const dir = mkdtempSync(join(tmpdir(), "reader-timing-"));
+  const readers = new Readers(dir, 1, () => worker);
+  t.after(() => { readers.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.mock.method(wall, "now", () => now);
+  t.mock.method(wall, "mono", () => now);
+  t.mock.method(wall, "after", () => () => {});
+  t.mock.method(log, "warn", (_area: string, message: string, fields: Record<string, unknown>) => logs.push({ message, fields }));
+  const slow = () => logs.filter(row => row.message === "a read went slowly").map(row => row.fields);
+  return { asks, worker, logs, readers, slow, at: (ms: number) => { now = ms; } };
+}
+
+for (const childSlow of [true, false]) test("one slot: first callback late and next read queued, measured child slow=" + childSlow, async t => {
+  const f = timedReader(t);
+  const first = f.readers.read("policyChecks", { hint: privateText }, "en");
+  const second = f.readers.read("threadList", {}, "en");
+  assert.deepEqual(f.asks.map(a => a.op), ["policyChecks"]);
+  f.at(1200);
+  f.worker.emit("message", { ready: { ...ready, extra: privateText } });
+  // The same dispatch and delivery on both paths. Only the child's duration changes.
+  f.at(3000);
+  f.worker.emit("message", { id: f.asks[0].id, ...success, ...(childSlow ? times : {}) });
+  assert.deepEqual(f.asks.map(a => a.op), ["policyChecks", "threadList"]);
+  f.at(3004);
+  f.worker.emit("message", { id: f.asks[1].id, ...success });
+  assert.deepEqual(await Promise.all([first, second]), [privateText, privateText]);
+  assert.deepEqual(f.slow().map(r => [r.op, r.waitedMs, r.ms]), [["policyChecks", 0, 3000], ["threadList", 2997, 4]]);
+  assert.equal(f.logs.length, 3);
+  const [firstWarning, secondWarning] = f.slow();
+  assert.deepEqual([firstWarning.giveToPostMs, firstWarning.giveToReadyMs, firstWarning.giveToAnswerMs], [3, 1200, 3000]);
+  assert.deepEqual([secondWarning.giveToPostMs, secondWarning.giveToReadyMs, secondWarning.giveToAnswerMs, secondWarning.readerUnderUs], [3, undefined, 4, 200000]);
+  const child = Object.fromEntries(Object.entries(firstWarning).filter(([key]) => timingKeys.includes(key)));
+  assert.deepEqual(child, childSlow ? times : { readerUnderUs: 200000 });
+  assert.ok(!JSON.stringify(f.logs).includes(privateText));
+});
+
+test("ready capability, legacy answers, malformed timing and both errors", async t => {
+  const cases = [
+    ["no handshake", undefined, success, {}],
+    ["old reader", { openedMs: 0, loadedMs: 0 }, success, {}],
+    ["invalid startup time", { ...ready, loadedMs: -1 }, success, {}],
+    ["invalid threshold", { ...ready, slowUs: "200000" }, success, {}],
+    ["old text reply", ready, { text: privateText }, {}],
+    ["unknown field", ready, { ...success, extra: privateText }, {}],
+    ["invalid elapsed time", ready, { ...success, readerUs: privateText }, {}],
+    ["CPU without elapsed time", ready, { ...success, readerCpuUs: 1 }, {}],
+    ["attach longer than elapsed time", ready, { ...success, ...times, attachUs: 3100000 }, {}],
+    ["elapsed time outside clock tolerance", ready, { ...success, readerUs: 3001001 }, {}],
+    ["elapsed time at clock tolerance", ready, { ...success, readerUs: 3001000 }, { readerUs: 3001000 }],
+    ["CPU at clock tolerance", ready, { ...success, readerUs: 200000, readerCpuUs: 201000 }, { readerUs: 200000, readerCpuUs: 201000 }],
+    ["invalid etag", ready, { ...success, etag: 4 }, {}],
+    ["CPU outside tolerance", ready, { ...success, readerUs: 300000, readerCpuUs: 900000 }, { readerUs: 300000 }],
+    ["uncoded failure", ready, { status: 500, error: privateText, ...times }, times],
+    ["coded failure", ready, { status: 404, error: privateText, errorCode: { key: "station.refused.chat.gone" } }, { readerUnderUs: 200000 }],
+    ["invalid error code", ready, { status: 404, error: privateText, errorCode: privateText }, {}],
+    ["SQL without elapsed time", ready, { ...success, sql: "synthetic fingerprint" }, {}],
+  ] as const;
+  for (const [name, cap, answer, expected] of cases) await t.test(name, async sub => {
+    const f = timedReader(sub);
+    const result = f.readers.read("policyChecks", {}, "en").then(() => "ok", () => "error");
+    if (cap !== undefined) f.worker.emit("message", { ready: cap });
+    f.at(3000);
+    f.worker.emit("message", { id: f.asks[0].id, ...answer });
+    assert.equal(await result, "status" in answer ? "error" : "ok");
+    assert.equal(f.slow().length, 1);
+    const child = Object.fromEntries(Object.entries(f.slow()[0]).filter(([key]) => timingKeys.includes(key)));
+    assert.deepEqual(child, expected);
+    assert.ok(!JSON.stringify(f.logs).includes(privateText));
+  });
+});
+
+test("synchronous reply precedes post return", async t => {
+  const f = timedReader(t);
+  t.mock.method(f.worker, "postMessage", (ask: Ask) => {
+    f.worker.emit("message", { ready });
+    f.at(3000);
+    f.worker.emit("message", { id: ask.id, ...success });
+  });
+  assert.equal(await f.readers.read("policyChecks", {}, "en"), privateText);
+  assert.equal(f.slow().length, 1);
+  assert.equal(f.slow()[0].giveToAnswerMs, 3000);
+  assert.ok(!("giveToPostMs" in f.slow()[0]));
+});
+
+test("retired reader ignores late answer", async t => {
+  const f = timedReader(t);
+  const stop = new AbortController();
+  const rejected = assert.rejects(f.readers.read("policyChecks", {}, "en", { signal: stop.signal }), /cancel/i);
+  f.worker.emit("message", { ready });
+  f.at(3000);
+  stop.abort();
+  f.worker.emit("message", { id: f.asks[0].id, ...success, ...times });
+  f.worker.emit("exit", 0);
+  await rejected;
+  assert.deepEqual(f.slow(), []);
+});
+
+test("an unsolicited id receives no timing", t => {
+  const f = timedReader(t);
+  void f.readers.read("policyChecks", {}, "en").catch(() => {});
+  f.worker.emit("message", { ready });
+  f.at(3000);
+  f.worker.emit("message", { id: f.asks[0].id + 1, ...success });
+  assert.deepEqual(f.slow(), []);
+});
+
+test("background queue time alone leaves the slow warning count unchanged", async t => {
+  const f = timedReader(t);
+  const a = f.readers.read("policyChecks", {}, "en");
+  const b = f.readers.read("threadList", {}, "en", { background: true });
+  f.worker.emit("message", { ready });
+  f.at(3000);
+  f.worker.emit("message", { id: f.asks[0].id, ...success });
+  f.at(3004);
+  f.worker.emit("message", { id: f.asks[1].id, ...success });
+  await Promise.all([a, b]);
+  assert.deepEqual(f.slow().map(r => r.op), ["policyChecks"]);
+});
+
+for (const [name, initial] of [
+  ["legacy then advertised", { ready: { loadedMs: 0, openedMs: 0 } }],
+  ["mixed envelope", { ready, id: 99 }],
+  ["malformed then advertised", { ready: null }],
+  ["two advertisements", { ready }],
+] as const) test("duplicate handshake keeps duration unknown: " + name, async t => {
+  const f = timedReader(t);
+  const pending = f.readers.read("policyChecks", {}, "en");
+  f.worker.emit("message", initial);
+  f.worker.emit("message", { ready });
+  f.at(3000);
+  f.worker.emit("message", { id: f.asks[0].id, ...success });
+  await pending;
+  assert.equal(f.slow().length, 1);
+  assert.ok(!("readerUnderUs" in f.slow()[0]));
+});
+
+test("Said passes a zero byte frame immediately with an empty Buffer", async t => {
+  const f = timedReader(t);
+  const pending = f.readers.readBytes("policyChecks", {}, "en");
+  const said = new Said(frame => {
+    assert.ok(frame && typeof frame === "object");
+    if ("body" in frame) {
+      assert.ok(Buffer.isBuffer(frame.body));
+      assert.equal(frame.body.length, 0);
+      assert.ok(!("bytes" in frame));
+    }
+    f.worker.emit("message", frame);
+  });
+  said.push(Buffer.from(JSON.stringify({ ready }) + "\n"));
+  f.at(3000);
+  said.push(Buffer.from(JSON.stringify({ id: f.asks[0].id, bytes: 0 }) + "\n"));
+  assert.equal((await pending).length, 0);
+  assert.equal(f.slow()[0].readerUnderUs, 200000);
 });

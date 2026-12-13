@@ -1,7 +1,7 @@
 import preact from "@preact/preset-vite";
 import { vanillaExtractPlugin } from "@vanilla-extract/vite-plugin";
 import { execFileSync } from "node:child_process";
-import { readFileSync, renameSync, rmSync } from "node:fs";
+import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { adminPlugins } from "./admin-build.ts";
@@ -18,15 +18,6 @@ function buildNumber(): string | null {
   } catch {
     return null;
   }
-}
-
-/** The PostHog project the core's worker sends what people use to (client/core-ts/src/use-counts.ts): {host, key} of the
- *  file STILLFAIL_POSTHOG names (cloud/deploy.py gives it), else none and nothing is sent. */
-function posthog(): { host: string; key: string } | undefined {
-  const path = process.env.STILLFAIL_POSTHOG;
-  if (!path) return undefined;
-  const { host, key } = JSON.parse(readFileSync(path, "utf8")) as { host: string; key: string };
-  return { host, key };
 }
 
 // Two builds of one client. Default (or --mode cloud): still.fail cloud's web app at /, into dist/cloud-web, the static
@@ -85,10 +76,8 @@ export default defineConfig(({ command, mode }) => {
       __BUILD__: JSON.stringify(build),
       // Where a station's web services are shown (cloud/src/preview.ts); the dev rig gives its own.
       __PREVIEW_ORIGIN__: JSON.stringify(process.env.STILLFAIL_PREVIEW_ORIGIN ?? "https://preview.still.fail"),
-      // Where the core counts what people use to (client/core-ts/src/use-counts.ts).
-      __STILLFAIL_POSTHOG__: JSON.stringify(posthog()) ?? "undefined",
     },
-    // The core's worker (src/core/worker.ts) is a module worker: the TypeScript core, SQLite's and iroh's wasm.
+    // The core's worker (src/core/worker.ts) is a module worker: the Pion Wasm core, SQLite's and iroh's wasm.
     worker: { format: "es" },
     // SQLite's WASM build finds its .wasm beside its module (new URL(…, import.meta.url)): not prebundled in dev.
     optimizeDeps: { exclude: ["@sqlite.org/sqlite-wasm"] },
@@ -97,8 +86,6 @@ export default defineConfig(({ command, mode }) => {
       dedupe: ["preact"],
       alias: [
         uiAlias,
-        { find: "@stillfail/core-ts/web", replacement: here("../client/core-ts/src/hosts/web.ts") },
-        { find: "@stillfail/core-ts/admin", replacement: here("../client/core-ts/src/views/admin.ts") },
       ],
     },
     build: {

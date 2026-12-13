@@ -240,7 +240,8 @@ fn Shell::call_raw_k(
   let releases_handle = (waking && (op == "stream.open" || op == "ws.open")) || op == "iroh.bind" || op == "conn.openBi" || op == "conn.openUni" || op == "conn.acceptBi"
   let changes_relay_access = relay_access_changed(op)
   let reads_relay_access = op == "iroh.relayStatus"
-  if !releases_handle && !changes_relay_access && !reads_relay_access && !waking && seen.is_none() {
+  let sends_text = op == "ws.send" && bytes.is_none()
+  if !releases_handle && !changes_relay_access && !reads_relay_access && !waking && !sends_text && seen.is_none() {
     done.wait_k(k)
     return
   }
@@ -267,6 +268,7 @@ fn Shell::call_raw_k(
         self.waiting.remove(id)
         self.give_up(id)
       }
+      effect::Exit::Interrupted if sends_text => self.waiting.remove(id)
       _ => ()
     }
     match seen { Some(settled) => settled(ex); None => () }

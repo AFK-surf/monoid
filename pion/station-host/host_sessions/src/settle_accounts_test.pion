@@ -167,3 +167,56 @@ test "Codex handover: keep the named thread when the new runtime cleared it, but
   debug_assert(field(prop(changed[id], "turnIds"), "a") == "", "do not steer an unrelated thread")
   db.close()
 }
+
+test "settle shared Codex: late worker keeps stopping turn as CODEX_LEFT_PENDING while skipping switching and clearing" {
+  let owner = wt_test_owner(scratch("settle-late-stopping"))
+  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "cc") + ".9"
+  let assigned : Array[(String, String, String)] = [
+    ("s-stop", "t-stop", "r-stop"),
+    ("s-switch", "t-switch", "r-switch"),
+    ("s-clear", "t-clear", "r-clear"),
+    ("s-norm", "t-norm", "r-norm"),
+  ]
+  owner.accounts.set("cc", AccountRunner::{ ..arh_account(), id: id, assigned: assigned.to_imm() })
+  owner.active.set("s-stop", Running::{ ..hr_mk_running("t-stop", 1L, None, opening=false), profile: "cc" })
+  owner.active.set("s-switch", Running::{ ..hr_mk_running("t-switch", 2L, None, opening=false), profile: "cc" })
+  owner.active.set("s-clear", Running::{ ..hr_mk_running("t-clear", 3L, None, opening=false), profile: "cc" })
+  owner.active.set("s-norm", Running::{ ..hr_mk_running("t-norm", 4L, None, opening=false), profile: "cc" })
+  owner.stopping.set("s-stop", "t-stop")
+  owner.switching.set("s-switch", "t-switch")
+  owner.clearing.set("s-clear", ("t-clear", false))
+  let pending : Map[String, Bool] = Map::new()
+  pending.set("cc", true)
+  let left : Map[String, Bool] = Map::new()
+  let told : Map[String, String] = Map::new()
+  keep_unreported_codex(owner, pending, left, told)
+  debug_assert(left.contains("s-stop"), "stopping turn must be kept fail-open on late worker")
+  debug_assert(told.get("s-stop") == Some(CODEX_LEFT_PENDING + id + "\tr-stop"), "stopping turn tagged CODEX_LEFT_PENDING")
+  debug_assert(left.contains("s-norm"), "normal turn kept")
+  debug_assert(told.get("s-norm") == Some(CODEX_LEFT_ON + id + "\tr-norm"), "normal turn tagged CODEX_LEFT_ON")
+  debug_assert(!left.contains("s-switch") && !told.contains("s-switch"), "switching turn still skipped")
+  debug_assert(!left.contains("s-clear") && !told.contains("s-clear"), "clearing turn still skipped")
+}
+
+test "Codex handover: top-level agent.profile fallback selects matching profile when host.profile is absent" {
+  let db = hr_open_db(scratch("codex-top-profile"))
+  afb_seed_session(db, "a", "claude", "next", None)
+  debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='a'").is_ok(), "running")
+  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "cc")
+  let turns : Map[String, String] = Map::new()
+  turns.set("a", "ta")
+  let runtimes : Map[String, (String, String)] = Map::new()
+  runtimes.set("a", ("ta", "codex"))
+  // Node snapshot with top-level profile only (no host.profile)
+  let agents_top : Map[String, String] = Map::new()
+  agents_top.set("a", "{\"host\":{\"runner\":\"" + id + "\"},\"profile\":\"cc\",\"threadId\":\"old\",\"turnId\":\"remote\"}")
+  let wanted = codex_left_wanted(db, agents_top, handed_turns=Some(turns), runtimes~).unwrap_or(Map::new())
+  debug_assert(wanted.contains(id), "runner id present")
+  debug_assert(field(wanted[id], "profile") == "cc", "top-level profile fallback picked cc, got " + field(wanted[id], "profile"))
+  // When host.profile is present, it takes precedence over top-level profile
+  let agents_both : Map[String, String] = Map::new()
+  agents_both.set("a", "{\"host\":{\"runner\":\"" + id + "\",\"profile\":\"cc\"},\"profile\":\"other\",\"threadId\":\"old\",\"turnId\":\"remote\"}")
+  let wanted_both = codex_left_wanted(db, agents_both, handed_turns=Some(turns), runtimes~).unwrap_or(Map::new())
+  debug_assert(field(wanted_both[id], "profile") == "cc", "host.profile takes precedence over top-level profile")
+  db.close()
+}

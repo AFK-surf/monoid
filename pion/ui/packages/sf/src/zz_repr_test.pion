@@ -63,6 +63,8 @@ fn CountLook::repr(self : CountLook) -> String {
 fn CountTone::repr(self : CountTone) -> String {
   match self {
     CountTone::CountRed => "CountRed"
+    CountTone::CountWarn => "CountWarn"
+    CountTone::CountBlue => "CountBlue"
     CountTone::CountAccent => "CountAccent"
   }
 }

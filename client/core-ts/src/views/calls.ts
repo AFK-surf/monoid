@@ -21,7 +21,7 @@ import type { SpanContext } from "../trace.ts";
 import { StationAddr } from "../station/addr.ts";
 import { ofAddress } from "../workspace.ts";
 import { MOVED } from "../station/requests.ts";
-import type { SendTraceHandle } from "../station/send-trace.ts";
+import type { SendFailure, SendTraceHandle } from "../station/send-trace.ts";
 import { arr as arrU, get as getU, hex, isObject, utf8 } from "../util.ts";
 import { keptCode } from "../notice-code.ts";
 import { PENDING_PREFIX, sentAs, type Change } from "./local.ts";
@@ -155,11 +155,11 @@ export class ViewCalls {
     return item.trace;
   }
 
-  #failPendingTraces(queueKey: string): void {
+  #failPendingTraces(queueKey: string, why: SendFailure): void {
     for (const [id, item] of [...this.#pendingTraces]) {
       if (item.queueKey !== queueKey) continue;
       this.#pendingTraces.delete(id);
-      item.trace.failed();
+      item.trace.failed(why);
     }
   }
 
@@ -264,14 +264,17 @@ export class ViewCalls {
     return Effect.gen({ self: this }, function* () {
       let entry = this.#local.outboxGet(station, thread, id);
       if (entry === undefined) {
-        trace?.failed();
+        trace?.failed("outbox_missing");
         return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_outbox")));
       }
       let restoring = false;
+      // (the step it is at: where it failed, if it fails, said as its trace's `error.type`)
+      const stage: { step: SendFailure } = { step: "waiting_station" };
       const result = yield* Effect.result(Effect.gen({ self: this }, function* () {
         // Its station down: not tried (each try waits for a station that is not there), sent once it is reached.
         if ((!this.#inner.stations.reachable(station) || this.#inner.stations.down(station)) && !this.#inner.stations.sleeping(station)) return yield* Effect.fail(new CoreError("mesh", t("core-misc.call.waitingStation")));
         if (entry.uploads?.length) {
+          stage.step = "upload_failed";
           const files = yield* this.#inner.composers.uploaded(station, entry.uploads, retry);
           // The user may discard the queued message while its uploads are running.
           if (!this.#local.outboxGet(station, thread, id)) return null;
@@ -286,8 +289,10 @@ export class ViewCalls {
           }
         }
         if (!this.#local.outboxGet(station, thread, id)) return null;
+        stage.step = "invalid_station";
         yield* parse(station);
         if (typeof entry.restore === "string") {
+          stage.step = "restore_failed";
           restoring = true;
           yield* this.#restore(station, thread, entry.restore, ctx);
           restoring = false;
@@ -297,14 +302,19 @@ export class ViewCalls {
           entry = this.#local.outboxGet(station, thread, id)!;
         }
         this.#local.outboxDelivering(station, thread, id);
+        stage.step = "post_failed";
         return yield* this.#inner.stations.post(station, thread, sentAs(entry), ctx, typeof entry.idem === "string" ? entry.idem : undefined);
       }));
+      // (where it failed, for its trace alone: its POST refused where the station's answer said a status, else the step
+      // it was at; the Hub not waking the station says none)
+      const failedAt = (failure: CoreError): SendFailure => stage.step === "post_failed" && failure.status !== undefined ? "post_refused" : stage.step;
       // If the chat moved while its POST was out, the answer belongs to the copy there (views/moved.ts).
       const now = this.#local.outboxGet(station, thread, id) === undefined ? this.#inner.data.chatNow(station, { thread }) : null;
       const there = now !== null && now.thread !== null && this.#local.outboxGet(now.station, now.thread, id) !== undefined ? now : null;
       if (result._tag === "Success") {
         if (result.success === null) {
-          trace?.failed();
+          // (gone from its outbox meanwhile: whether the person dropped it is not known here)
+          trace?.failed("outbox_missing");
           return null;
         }
         if (there !== null) {
@@ -330,7 +340,7 @@ export class ViewCalls {
         if (current?.state === "sending" && current.seq == null && current.idem === entry.idem) {
           this.#local.outboxState(at, lane, id, result.failure.message, false, false, keptCode(result.failure));
         }
-        trace?.failed();
+        trace?.failed(failedAt(result.failure));
         return yield* Effect.fail(result.failure);
       }
       if (there !== null) return yield* this.deliver(there.station, there.thread!, id, ctx, retry, trace);
@@ -347,7 +357,7 @@ export class ViewCalls {
       // station): sent again, it would be refused again.
       // Not reached (no answer at all): sent again once its station is (`stationBack`).
       this.#local.outboxState(station, thread, id, result.failure.message, !restoring && result.failure.status === 400, result.failure.status === undefined && unreachedCode(result.failure), keptCode(result.failure));
-      trace?.failed();
+      trace?.failed(failedAt(result.failure));
       return yield* Effect.fail(result.failure);
     });
   }
@@ -369,7 +379,7 @@ export class ViewCalls {
     // Its station down as it was asked for: asked once it is reached again (`stationBack`).
     if ((!this.#inner.stations.reachable(station) || this.#inner.stations.down(station)) && !this.#inner.stations.sleeping(station)) {
       this.#local.pendingFailed(key, t("core-misc.call.waitingStation"), true);
-      this.#failPendingTraces(`p:${key}`);
+      this.#failPendingTraces(`p:${key}`, "waiting_station");
       return;
     }
     this.#inner.runner.fork(
@@ -390,7 +400,7 @@ export class ViewCalls {
           // The station may have made the chat before its connection went away. It recognizes this request by its
           // client key, so the first message can continue to that same chat when the station comes back.
           this.#local.pendingFailed(key, made.failure.message, made.failure.status === undefined && unreachedCode(made.failure), keptCode(made.failure));
-          this.#failPendingTraces(`p:${key}`);
+          this.#failPendingTraces(`p:${key}`, "pending_failed");
           return;
         }
         const [session, thread, answer] = made.success;
@@ -435,7 +445,7 @@ export class ViewCalls {
             return;
           }
           this.#local.firstFailed(station, key, made.failure.message, keptCode(made.failure));
-          this.#failPendingTraces(`f:${station}\u0000${key}`);
+          this.#failPendingTraces(`f:${station}\u0000${key}`, "first_send_failed");
           return;
         }
         for (const [id] of this.#local.firstMade(station, key, made.success)) {
@@ -579,7 +589,7 @@ export class ViewCalls {
     };
     handlers.chatsWindow = (_inner, call) => {
       const c = call as Of<"chatsWindow">;
-      return Effect.sync(() => (views.setChatsWindow(c.list, c.rows), null));
+      return Effect.sync(() => (views.setChatsWindow(c.list, c.rows, c.group, c.groupRows), null));
     };
     handlers.chatWindow = (_inner, call) => {
       const c = call as Of<"chatWindow">;
@@ -698,11 +708,11 @@ export class ViewCalls {
         else if (pending === null) {
           const uploads = local.pendingDiscard(c.session, c.id);
           if (uploads.length > 0) inner.composers.release(uploads);
-          this.#takeTrace(c.id)?.failed();
+          this.#takeTrace(c.id)?.failed("discarded");
         } else if (local.firstWaits(c.station, c.session)) {
           const uploads = local.firstDiscard(c.station, c.session, c.id);
           if (uploads.length > 0) inner.composers.release(uploads);
-          this.#takeTrace(c.id)?.failed();
+          this.#takeTrace(c.id)?.failed("discarded");
         } else return Effect.fail(CoreError.invalid(t("core-misc.call.no_chat")));
         return Effect.succeed(null);
       });
@@ -779,17 +789,19 @@ export class ViewCalls {
       return Effect.gen(function* () {
         yield* ready(c.station);
         const card = yield* self.#pendingCard(c.station, c.thread, c.seq);
-        const picked = decisions.resolveOption(card, c.option);
-        if (picked === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
-        if (picked.closes) {
+        const pickedOptions = c.options ?? (c.option !== undefined ? [c.option] : []);
+        const picked = decisions.resolveOptions(card, pickedOptions);
+        if (picked === null || picked.length === 0) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
+        if (picked.length === 1 && picked[0]!.closes) {
+          const single = picked[0]!;
           // (the card's own label and its id: the station keeps and decides by those, not by the words shown here)
-          const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: picked.label, ...(picked.id !== undefined ? { optionId: picked.id } : {}) });
+          const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: single.label, ...(single.id !== undefined ? { optionId: single.id } : {}) });
           const change = local.changing(c.station, c.thread, "", { card: null, decision: null }, null, c.seq);
           const result = yield* Effect.result(handlers.op!(inner, { kind: "op", op }, progress, at, ctx));
           local.changed(change, result._tag === "Success", inner.data.rowsRev(c.station));
           return yield* settle(result);
         }
-        const answer = decisions.answer(card, c.option);
+        const answer = decisions.answer(card, pickedOptions);
         if (answer === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
         const [text, quotes] = answer;
         return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null, [], c.serialized === true), ctx, at);

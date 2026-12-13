@@ -194,7 +194,7 @@ pub fn answer_read_at_with_cancel(
     ("op", base_codec::json_str(op)), ("args", base_codec::json_obj(fields)), ("lang", base_codec::json_str(lang)),
     ("names", base_codec::json_arr(named)), ("processes", base_codec::json_arr([])), ("clientKeys", base_codec::json_arr([])),
   ])
-  let reader = reader_data::Reader::new(builders_core::ShellClient::new(), data, "/")
+  let reader = reader_data::Reader::new(builders_core::ShellClient::new(), data, "/", memory_cache=Some(conn.memory_cache))
   // (the reads that price calls price them as the catalog says too, as read/pool.ts hands each reader `catalog`)
   if op == "usage" || op == "outflowUsage" { load_catalog_into_reader_state(reader.state, data) }
   let mut got : Result[reader_data::ReadResult, readops_core::ReadError] = Err(readops_core::ReadError::App("not read"))
@@ -539,8 +539,8 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
   let id = http::url_decode(parts[2].replace("+", "%2B"))
   let (keys, why) = match parts[1] {
     "sessions" => {
-      // (the batch routes beside the sessions, never a session's key: hub.ts `resume-interrupted`, `dismiss-interrupted`)
-      if parts.length() == 3 && method == "POST" && (id == "resume-interrupted" || id == "dismiss-interrupted") { return None }
+      // (the batch routes beside the sessions, never a session's key: hub.ts `resume-interrupted`, `dismiss-interrupted`, `subchats`, `delete`)
+      if parts.length() == 3 && method == "POST" && (id == "resume-interrupted" || id == "dismiss-interrupted" || id == "subchats" || id == "delete") { return None }
       if session_seen(db, viewer, id, here=true) { return None }
       ([id], "no such chat in this workspace")
     }
@@ -610,11 +610,12 @@ let READ_INDEXES_MADE : AtomicInt = AtomicInt::new(0)
 // The indexes members' reads go by, as store.ts installs them when the store opens; one installed on a store that had
 // chats before is filled lazily/in-background by ReadIndexBuilder without blocking startup or hot handover.
 pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
+  match install_progress_last_post(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_attachment_changes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_list_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_binding_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_card_post_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_cc_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_session_chat_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_cc_and_session_chat_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_archive_mark_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_card_outcomes(db) { Err(e) => return Err(e.message); Ok(_) => () }

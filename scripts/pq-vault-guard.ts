@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Mechanical guardrail for hybrid X25519 + ML-KEM-768 vault & password-manager boxes:
-// 1. Verifies SSOT constants in `shared/box-keys.ts` stay aligned across MoonBit `rules/`, Pion `pion/rules/`,
+// 1. Verifies SSOT constants in `shared/box-keys.ts` stay aligned across Pion `pion/rules/`,
 //    `pion/station-main`, `pion/station-host`, `pion/client-core`, and Rust `client/shell`.
 // 2. Verifies every production `vault_core::{box_public, seal_with, try_seal_with, open_seal}` and
 //    `passwords_core::seal_password_secret` call in `pion/client-core/packages/sync/src/cc_*.pion`
@@ -96,10 +96,6 @@ export function checkRepository(root: string): { checkedFiles: number; errors: G
   let checkedFiles = 0;
 
   const mustContain: Array<[string, RegExp, string]> = [
-    ["rules/src/vault/vault.mbt", new RegExp(`"${HYBRID_BOX_PREFIX}"`), `missing ${HYBRID_BOX_PREFIX} in MoonBit rules`],
-    ["rules/src/vault/vault.mbt", new RegExp(`==\\s*${HYBRID_BOX_KEY_LEN}\\b`), `missing length ${HYBRID_BOX_KEY_LEN} in MoonBit rules`],
-    ["rules/src/vault/vault.mbt", new RegExp(`b64\\(field\\(v,\\s*"recovery"\\),\\s*${SEALED_WRAPPED_MAX_B64}\\)`), `recovery max b64 must be ${SEALED_WRAPPED_MAX_B64} in MoonBit rules`],
-    ["rules/src/vault/vault.mbt", new RegExp(`b64\\(field\\(k,\\s*"wrapped"\\),\\s*${SEALED_WRAPPED_MAX_B64}\\)`), `wrapped max b64 must be ${SEALED_WRAPPED_MAX_B64} in MoonBit rules`],
     ["pion/rules/packages/vault/src/vault.pion", new RegExp(`"${HYBRID_BOX_PREFIX}"`), `missing ${HYBRID_BOX_PREFIX} in Pion rules`],
     ["pion/rules/packages/vault/src/vault.pion", new RegExp(`==\\s*${HYBRID_BOX_KEY_LEN}\\b`), `missing length ${HYBRID_BOX_KEY_LEN} in Pion rules`],
     ["pion/rules/packages/vault/src/vault.pion", new RegExp(`b64\\(field\\(v,\\s*"recovery"\\),\\s*${SEALED_WRAPPED_MAX_B64}\\)`), `recovery max b64 must be ${SEALED_WRAPPED_MAX_B64} in Pion rules`],

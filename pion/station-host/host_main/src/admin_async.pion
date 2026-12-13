@@ -301,9 +301,9 @@ fn run_admin_task(
     // (on this pool's thread, never the upkeep actor's: its feed and runtimes' versions take seconds)
     // (the updates' reading, asked and waited for: updates.ts `check`, then what it says)
     CheckUpdates(_, updates, done) => {
-      let reply = match updates.ask(120000L, fn(r : Channel[Result[Unit, (Int, String)]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::CheckNow("", r) }) {
+      let reply = match updates.ask(120000L, fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::CheckNow("", r) }) {
         Ok(_) => host_http::Reply::{ status: 200, body: base_codec::json_stringify(updates.view(w, data, "")) }
-        Err((status, e)) => upkeep_err(status, e)
+        Err((status, e, _)) => upkeep_err(status, e)
       }
       let _ = done.send(reply)
     }

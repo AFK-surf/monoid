@@ -98,6 +98,7 @@ const NOT_MEASURED: Record<string, string> = Object.fromEntries(
     "people-since",
     "post-blocks",
     "recent-chat",
+    "replica-attachment",
     "replica-carry",
     "replica-chat",
     "replica-export",

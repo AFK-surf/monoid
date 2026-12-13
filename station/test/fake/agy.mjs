@@ -11,7 +11,7 @@
 // reach as it starts), nothing written. FAKE_AGY_UNREACHED: session/new and session/load never answered, its --log-file
 // saying the lookups of its backend failed (as 1.5.18 does with its way out down: 20 s a lookup); "exit": the process
 // writes that as initialize comes and ends by itself, nothing answered.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -32,7 +32,7 @@ if (args[0] !== 'acp') await signIn();
 // `agy models` on a sign-in that ran out: renewed in place, written back with its token and way of signing in alone (as
 // a renewal may leave the rest out).
 function renew() {
-  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, userProfile: process.env.USERPROFILE ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null }) + '\n');
+  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, userProfile: process.env.USERPROFILE ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null }) + '\n');
   const path = join(process.env.ANTIGRAVITY_GEMINI_DIR, 'antigravity-cli', 'antigravity-oauth-token');
   const had = JSON.parse(readFileSync(path, 'utf8'));
   writeFileSync(path, JSON.stringify({ token: { ...had.token, access_token: 'renewed', expiry: new Date(Date.now() + 3600_000).toISOString() }, auth_method: had.auth_method }));
@@ -40,6 +40,14 @@ function renew() {
   process.exit(0);
 }
 async function printUsage() {
+  // FAKE_AGY_CHILD (a FIFO): a process of its own left running as `agy`'s updater is (1.5.30: `--bg-updater`, then
+  // `agy --version`), holding the FIFO open for writing until it ends, started before anything is said.
+  if (process.env.FAKE_AGY_CHILD) {
+    const child = spawn(process.execPath, ['-e', "require('fs').openSync(process.argv[1], 'w'); process.stdout.write('ready\\n'); setInterval(() => {}, 1 << 30);", process.env.FAKE_AGY_CHILD], { stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((ready) => child.stdout.once('data', ready));
+    child.stdout.destroy();
+    child.unref();
+  }
   if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, userProfile: process.env.USERPROFILE ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, key: process.env.GEMINI_API_KEY ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
   if (process.env.FAKE_AGY_SIGNED_OUT) {
     process.stdout.write('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth\n\nWaiting for authentication (timeout 60s)...\n');
@@ -91,7 +99,7 @@ async function printUsage() {
   process.exit(0);
 }
 async function signIn() {
-  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME, unifiedLogin: process.env.AGY_UNIFIED_LOGIN ?? null, remote: process.env.SSH_CONNECTION ?? null, key: process.env.GEMINI_API_KEY ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
+  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME, unifiedLogin: process.env.AGY_UNIFIED_LOGIN ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, remote: process.env.SSH_CONNECTION ?? null, key: process.env.GEMINI_API_KEY ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
   if (!process.stdin.isTTY) { process.stderr.write('not a terminal\n'); process.exit(1); }
   process.stdin.setRawMode(true);
   if (process.env.SSH_CLIENT) {
@@ -113,6 +121,14 @@ async function signIn() {
     await new Promise(() => {});
   }
   const url = 'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&code_challenge=311aMcnjlIZigwJvlJ11zPjRZcH3mLzipvgAYB_hEgc&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=Jn-JRaj4nQfYyaCSr9NcnA';
+  // FAKE_AGY_UNIFIED: as a later `agy` that no longer heeds AGY_UNIFIED_LOGIN=0. "menu": its unified sign-in asked instead
+  // of the way to sign in; "plan" / "plan-for": the old way, but once its code went in a plan to pick (without or with
+  // the account named).
+  const unified = process.env.FAKE_AGY_UNIFIED ?? '';
+  if (unified === 'menu') {
+    process.stdout.write('\u001b[?1049h Sign in to your account\n\n > 1. Continue with Google\n   2. Use enterprise SSO\n');
+    await new Promise(() => {});
+  }
   process.stdout.write('\u001b[?1049h Welcome to the Antigravity CLI. You are currently not signed in.\n\n Select login method:\n > 1. Google OAuth\n2. Use a Google Cloud project\n');
   let typed = '';
   let step = 'menu';
@@ -175,6 +191,9 @@ async function signIn() {
       } else if (step === 'cloud') {
         step = 'gcp-code';
         codeAsked();
+      } else if (step === 'code' && line !== 'bad' && unified.startsWith('plan')) {
+        step = 'plan';
+        process.stdout.write(`\u001b[2J ${unified === 'plan-for' ? 'Select a plan for lin@example.com:' : 'Select a plan:'}\n > 1. Google AI Pro\n   2. Google AI Ultra\n`);
       } else if (step === 'code' && line !== 'bad') {
         token({ token: { access_token: `ya29.${line}`, token_type: 'Bearer' }, auth_method: 'oauth', id_token_email: 'someone@gmail.com' });
         step = 'in';

@@ -332,7 +332,7 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   .basis(.Is(Some(0.0)), loc="src/sfpages/side_chat.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfpages/side_chat.pion@stillfail")
   |> ignore
-  let in_sheet = side_in_sheet(v)
+  let ground_of = side_ground_of(v)
   v.pick(fn() { side_active_draft(r) }, at_once=true, fn(holder, draft) {
     let fresh = side_fresh_of(draft)
     holder
@@ -350,7 +350,7 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       |> ignore
       new_chat_node(n, src, w, NewChatNodeFrame::{
         core: sfbase::settings_core(src, w),
-        ground: fn(_) { side_ground(in_sheet) },
+        ground: fn(_) { ground_of() },
         width: fn() { room.width() },
         apart: fn() { false },
         pane: fn() { Option::None },
@@ -377,6 +377,25 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 /// that its head and what is under it are one ground), else the chat's page's.
 pub fn side_ground(in_sheet : Bool) -> Int64 {
   if in_sheet { 0L } else { sf::theme().p.bg }
+}
+
+///|
+/// The reactive ground a side chat in `v` is drawn on: inside a `solid_panel` sheet, that sheet's exact opaque solid
+/// ground (square-cornered, seamless with the header and ready for opaque occlusion); inside a translucent glass sheet,
+/// `0L`; outside a sheet, the chat page's `theme().p.bg`.
+pub fn side_ground_of(v : view::View) -> () -> Int64 {
+  let in_sheet = side_in_sheet(v)
+  let sheet_ground = sf::sheet_solid_ground_of(v)
+  fn() {
+    if in_sheet {
+      match sheet_ground() {
+        Some(c) => c
+        Option::None => 0L
+      }
+    } else {
+      sf::theme().p.bg
+    }
+  }
 }
 
 ///|

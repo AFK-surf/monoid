@@ -208,7 +208,8 @@ fn codex_left_wanted(db : sql_db::Db, agents : Map[String,String], live~ : Array
     let id = if named.starts_with("codex-") { named } else { codex_profile_runner(saved, live) }
     // A session can move to another account while its turn still runs on the old one.
     // Older snapshots only name the runner. Check the open turn before using the session's account.
-    let actual = field(prop(agent, "host"), "profile")
+    let host_profile = field(prop(agent, "host"), "profile")
+    let actual = if host_profile != "" { host_profile } else { field(agent, "profile") }
     let profile = if codex_runner_matches(id, actual) { actual } else if codex_runner_matches(id, saved) { saved } else {
       match db.first("SELECT profile FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
         Ok(Some(t)) if codex_runner_matches(id, text_column(t, "profile")) => text_column(t, "profile")
@@ -378,7 +379,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     codex_restore_interrupt(interrupts, turn, turn_stop, stopping, switching.get(key) == Some(turn), pending)
     let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
     followed.push((CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop, service_tier: "" }, field(remote_ids, key)))
-    owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
+    owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0 })
     owner.borrow.adopt_slot(w, owner.data, key, profile)
   }
   owner.borrow.sync_local_active(owner)

@@ -712,7 +712,6 @@ fn HubWrappedStation::attempt_k(
         }, head_timeout_ms=head_timeout_ms)
       }
       effect::Exit::Failed(effect::EffectError::Custom(code)) if code == HUB_TIMEOUT => k(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
-      effect::Exit::Failed(_) if !fresh => k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }

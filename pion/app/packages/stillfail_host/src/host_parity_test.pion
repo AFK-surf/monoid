@@ -8,7 +8,7 @@
 //   exactly: a non-NUL-terminated slice whose bytes are `local_station` routes, a prefix, a longer name
 //   or `local_station_act` asked as `said` do not.
 // - On Apple (`platform == 0 | 1`), `stillfail_reports_apple.m` (`pion_sf_apple_tell`) handles
-//   `reporting` by returning `-1` when no PostHog key is present in `Info.plist` (whereas
+//   `reporting` by returning `-1` outside a real app bundle (whereas
 //   `pion_stillfail_stub.c` returns `0`), and takes multi-byte UTF-8 (CJK, emoji) whole.
 
 import "host"
@@ -88,11 +88,11 @@ test "stillfail_host attaches core_linked, UTF-8 local_station bridge, and Apple
   if plat == 0 || plat == 1 {
     let rep = stillfail::host_tell_call("reporting", "", "", 0, 0)
     if rep != -1 {
-      panic("expected stillfail_reports_apple.m reporting == -1 without Info.plist PostHog key, got: " + rep.to_string())
+      panic("expected stillfail_reports_apple.m reporting == -1 outside an app bundle, got: " + rep.to_string())
     }
     let hello = stillfail::host_tell_call("hello", "", "", 0, 0)
     if hello != 0 {
-      panic("expected stillfail_reports_apple.m hello == 0 without Info.plist PostHog key, got: " + hello.to_string())
+      panic("expected stillfail_reports_apple.m hello == 0 outside an app bundle, got: " + hello.to_string())
     }
     let tp = stillfail::host_tell_call("theme_pref", "", "", 0, 0)
     if tp < 0 || tp > 2 {

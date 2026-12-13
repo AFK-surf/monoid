@@ -13,7 +13,7 @@ import { deepFreeze, isObject } from "../src/util.ts";
 import {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, PEOPLE, CHAT_MESSAGES, DRIVE, LETTERS_COUNT, JOB, JOB_LOG_LINES, OPENS, OTHER_WORKSPACE, OUTLINED, PEEKS, PLAIN_WORKSPACE, SEARCH, UP, VAULT_ITEM, cardCame, changelogFeed, changelogReleased,
   chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, thingsHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
-  netOf, outlinedEdit, outlinedLog, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
+  netOf, outlinedEdit, outlinedLog, outlinedRevision, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, telegramMoved, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
   usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf, withInlineReport,
 } from "./real-size.ts";
 import { workloadWindow } from "../src/views/usage-workload.ts";
@@ -26,6 +26,7 @@ import { driveCount, kindOf } from "../src/drive.ts";
 import { Notices } from "../src/notices.ts";
 import { screensView } from "../src/screens.ts";
 import { terminalsView } from "../src/terminals.ts";
+import * as revisions from "../src/station/attachment-revisions.ts";
 import { sharedPlace } from "../src/station/rows-made.ts";
 import type { Store, Value } from "../src/store.ts";
 import { type FakeHost, flush } from "../src/testing.ts";
@@ -185,8 +186,12 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
 /// rows its room shows and a screen more, rounded up to ten, the same 30 on 小屏 (390×844, rows of 66) and on a wide
 /// screen (1280×800, rows of 54); `WINDOW_STEP` more as one is scrolled near its foot (`window_step`: a screen of rows,
 /// 20 at least).
-export const WINDOWS: Record<string, number> = { "chats": 30, "chats mine": 30, "chats grouped": 25 };
+export const WINDOWS: Record<string, number> = { "chats": 30, "chats mine": 30, "chats grouped": 26 };
 export const WINDOW_STEP = 20;
+/// A list grouped by project scrolled near its foot holds each group's first rows already (views.ts `GroupPaging`): what
+/// shows it more is a group's 还有 N 个对话 pressed (pion/app sfbase `chats_expand_group_query`: the group a step more,
+/// the window as many more), told so as it is grown: `project:board`, of every size of the workspace.
+export const WINDOW_GROUPS: Record<string, { group: string; groupRows: number }> = { "chats grouped": { group: "project:board", groupRows: WINDOW_STEP } };
 
 /// Those measured with the chat's six pages loaded (`CHAT_MESSAGES`), the rest with its last alone.
 export const LONG = new Set(["chat six pages", "chat compact six pages"]);
@@ -402,6 +407,14 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean; 
         workspaces: inner.workspaces, now: () => host.nowMs(), emailOf: (ws) => (ws === "ws" ? "me@x.com" : null),
         members: (ws) => ((data.shared({ topic: "workspace", workspace: ws }) as J)?.members ?? []),
         slackUsers: (station) => ((data.shared({ topic: "overview", station }) as J)?.slackUsers ?? []),
+        stationNameOf: (station) => {
+          const at = station.indexOf("/");
+          if (at < 0) return null;
+          const ws = station.slice(0, at);
+          const sid = station.slice(at + 1);
+          const st = ((data.shared({ topic: "workspace", workspace: ws }) as J)?.stations ?? []).find((s: J) => s?.id === sid);
+          return typeof st?.name === "string" && st.name !== "" ? st.name : null;
+        },
       });
       devices = new Devices({
         host, store, rigs: () => ({ devices: () => [] }) as unknown as Rigs, personal: () => null as unknown as PersonalLock,
@@ -611,7 +624,7 @@ export const CAUSES: Record<string, Cause> = {
   // The chats' lists scrolled near their foot: each told a window a step more (the rows added go out, not the list).
   grown: {
     run: ({ t }) => {
-      for (const [name, rows] of Object.entries(WINDOWS)) t.window(topicOf(name), rows + WINDOW_STEP);
+      for (const [name, rows] of Object.entries(WINDOWS)) t.window(topicOf(name), rows + WINDOW_STEP, WINDOW_GROUPS[name]);
     },
   },
   // Another station gone down.
@@ -653,6 +666,9 @@ export const CAUSES: Record<string, Cause> = {
   login: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "login")) },
   archiving: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "archiving")) },
   off: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "off")) },
+  // Willow's Telegram connect: the code used by a second person (its users). A new code for it reaches no topic asked
+  // here: only the wizard's `connectFlow` (a form's, in NOT_MEASURED) carries the overview's pairing.
+  telegramPaired: { run: ({ t, base }) => t.set(overview("ws/willow"), telegramMoved(base)) },
   // A preset of Maple's changed on another device (its `presets` event, read again).
   preset: { run: ({ t, base }) => t.set({ topic: "presets", station }, presetsChanged(base, t.host.nowMs())) },
   // One of the person's presets changed on another device of theirs, carried here as a station told it
@@ -723,6 +739,21 @@ export const CAUSES: Record<string, Cause> = {
         const w = workloadWindow(days, undefined, base, () => 0);
         t.set({ topic: "stationWorkload", station, from: w.from, to: w.to, stepMs: w.stepMs }, workloadOf(base, 0, days, 1));
       }
+    },
+  },
+  // The station corrects a file on an existing row of the long chat. Use the same pending
+  // document, page validation and update as sync, including the original kept beside the entry.
+  attachmentRevision: {
+    run: ({ t, base }) => {
+      const { station, thread } = OUTLINED;
+      const db = t.data.of(station)!;
+      const answer = outlinedRevision(base);
+      revisions.check(db, station, thread);
+      const summary = { ...db.thread(station, thread), id: thread, entryRevision: answer.revisedThrough };
+      t.data.putThread(station, summary);
+      revisions.remember(db, station, thread, summary, true);
+      const page = revisions.page(answer, thread, 0, 0)!;
+      revisions.apply(db, station, thread, 0, page.items, page.through);
     },
   },
 };

@@ -1037,15 +1037,14 @@ pub fn ClientCore::with_opened(
   session : Option[String],
   lang : String,
   draw : Option[DrawReads] = None,
+  listed : Option[views::ListedChatRead] = None,
 ) -> base_codec::Json {
-  let rec = self.chat_opened_record(station, thread, session)
-  let row = match rec {
-    Some(r) => parse_lineage_json(r.json)
-    None => base_codec::Json::Null
-  }
-  let active = match rec {
-    Some(r) => r.archived == 0
-    None => false
+  let (row, active) = match views::projected_listed_chat(listed, self.db, station, thread) {
+    Some((_, doc)) => (doc, true)
+    None => match self.chat_opened_record(station, thread, session) {
+      Some(r) => (parse_lineage_json(r.json), r.archived == 0)
+      None => (base_codec::Json::Null, false)
+    }
   }
   let lineage = if active { row } else { self.archived_lineage(station, thread, row) }
   let related = self.with_chat_lineage(value, station, lineage, lang, draw)

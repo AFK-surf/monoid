@@ -73,11 +73,17 @@ pub fn Viewer::markable(self : Viewer) -> Bool {
 /// go as it has gone; another opened (a step to the one beside it) another node.
 /// `stage`: how big the room it is laid out in is (the window's, less what the shell keeps clear of the system's bars),
 /// what its picture is fitted to, as it changes.
-pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double)) -> Unit {
+pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double), sides? : () -> (Double, Double)) -> Unit {
+  let sides = match sides { Some(f) => f, None => fn() { (0.0, 0.0) } }
+  let src = preview_reads(src)
   // (at once: it comes and goes with the viewer's own flight and fade, so the layer has no way of its own; let go as the
   // viewer leaving is, it would set out on one long after anything shows of it)
   // (made again as its station says it makes no preview of it: told of in its picture's place, Viewer::big_previewed)
   v.pick(at_once=true, fn() {
+    let (w, h) = v.window()
+    if w <= 0.0 || h <= 0.0 {
+      return (0, false)
+    }
     match tree_viewer() {
       Some(vw) => (vw.serial, vw.no_preview.get())
       Option::None => (0, false)
@@ -88,8 +94,8 @@ pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double))
       // (over the pages, the whole of the room it is given: not one more of what is laid out after them)
       // (over the pages, the whole of the room it is given: not one more of what is laid out after them)
       Some(vw) if serial > 0 && vw.serial == serial => {
-        n.over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-        n.box(fn(layer) { image_layer(layer, src, vw, stage) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+        n.over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail").stacked(.Is(vw.stack), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+        n.box(fn(layer) { image_layer(layer, src, vw, stage, sides) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
       }
       _ => ()
     }
@@ -98,7 +104,7 @@ pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double))
 
 ///|
 /// Viewer `vw`'s layer, node `n` (viewer_node's).
-fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double, Double)) -> Unit {
+fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double, Double), sides : () -> (Double, Double)) -> Unit {
   let root = n
   // (a picture's bars and the ways beside it, shown or hidden by a tap, there or gone at once at its moment)
   sf::viewer_bars_at_once_lend(n, fn(at) {
@@ -181,6 +187,16 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   vw.tree_layers += 1
   let layer = vw.tree_layers
   vw.in_tree = true
+  let opaque_entered = signals::ref_new(false)
+  n.reacts(fn() { vw.occupies_screen() }, fn(on) {
+    if on && !opaque_entered.v {
+      opaque_entered.v = true
+      sf::opaque_layer_enter(vw.stack)
+    } else if !on && opaque_entered.v {
+      opaque_entered.v = false
+      sf::opaque_layer_leave(vw.stack)
+    }
+  })
   n.reacts(live, fn(active) {
     if !active {
       close_viewer_info(serial=vw.serial)
@@ -188,6 +204,10 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   })
   n.owns(fn() {
     if vw.tree_layers == layer {
+      if opaque_entered.v {
+        opaque_entered.v = false
+        sf::opaque_layer_leave(vw.stack)
+      }
       close_viewer_info(serial=vw.serial)
       vw.in_tree = false
       (vw.hold_off)()
@@ -370,10 +390,11 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     .over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail")
     .row(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail")
     .padding(.By(fn() {
+      let (left, right) = sides()
       if vw.played() && sf::player_fills_native(player_width(r.window_w())) {
-        (0.0, 0.0, 0.0, 0.0)
+        (left, 0.0, right, 0.0)
       } else {
-        (0.0, 0.0, sf::native_clear(), 0.0)
+        (left, 0.0, sf::dmax(right, sf::native_clear()), 0.0)
       }
     }), loc="src/sfbase/viewer_tree.pion@stillfail")
     |> ignore

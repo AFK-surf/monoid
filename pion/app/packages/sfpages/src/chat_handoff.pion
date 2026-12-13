@@ -197,9 +197,16 @@ fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) 
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }
   v.box(fn(card) {
     sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/chat_handoff.pion@stillfail")
-    let pad_in = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
+    let pad_in = fn() { paint::capsule_in(sf::card_corner, sf::theme().items.mark) }
+    let btn_in = fn() {
+      if sf::comma_look() {
+        sf::look_corner(sf::card_corner) - sf::comma_control_corner
+      } else {
+        sf::card_corner - sf::row_corner
+      }
+    }
     card
-    .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/chat_handoff.pion@stillfail")
+    .radius(.Is(sf::look_corner(sf::card_corner)), loc="src/sfpages/chat_handoff.pion@stillfail")
     .padding(.By(fn() { (pad_in(), pad_in(), pad_in(), pad_in()) }), loc="src/sfpages/chat_handoff.pion@stillfail")
     |> ignore
     card.box(fn(line) {
@@ -245,10 +252,25 @@ fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) 
       |> ignore
     }, loc="src/sfpages/chat_handoff.pion@stillfail")
     |> ignore
-    // (the way on, under the words on a line of its own, from where the words start: a button that reads as one at
-    // any width, never squeezed beside them)
+    // (the way on, under the words on a line of its own: indented to the words on wide screens, concentric with the
+    // card's lower corners on narrow/touch screens, and able to wrap within the card so long locales never overflow)
     card.show(others, at_once=true, fn(go) {
-      go.padding(.By(fn() { (sf::theme().items.mark + ui::Space::S1_5.px(), ui::Space::S2.px(), 0.0, 0.0) }), loc="src/sfpages/chat_handoff.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
+      let flush = fn() { sf::theme().touch || sf::layout(go.window_w()) is sf::Layout::Small }
+      go
+      .margin(.By(fn() {
+        if flush() {
+          let out = sf::dmax(0.0, pad_in() - btn_in())
+          (-out, 0.0, -out, -out)
+        } else {
+          (0.0, 0.0, 0.0, 0.0)
+        }
+      }), loc="src/sfpages/chat_handoff.pion@stillfail")
+      .padding(.By(fn() {
+        let indent = if flush() { 0.0 } else { sf::theme().items.mark + ui::Space::S1_5.px() }
+        (indent, ui::Space::S2.px(), 0.0, 0.0)
+      }), loc="src/sfpages/chat_handoff.pion@stillfail")
+      .lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_handoff.pion@stillfail")
+      |> ignore
       pressed.v = Some(sf::button_node(go, fn() { sf::t("web-pages.chat.handoff.menu") }, fn() {
         guard signals::untracked(fn() { (here.view)().thread }) is Some(thread) else { return }
         let from = match pressed.v {
@@ -256,7 +278,7 @@ fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) 
           _ => sf::at_point(0.0, 0.0)
         }
         open_chat_handoff(src, r, thread, from=from)
-      }, icon="move", loc="src/sfpages/chat_handoff.pion@stillfail"))
+      }, icon="move", wrap=true, loc="src/sfpages/chat_handoff.pion@stillfail"))
     }, loc="src/sfpages/chat_handoff.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/chat_handoff.pion@stillfail")

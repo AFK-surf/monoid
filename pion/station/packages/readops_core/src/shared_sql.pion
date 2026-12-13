@@ -64,7 +64,7 @@ pub let SHARES_OF_SQL : String = "SELECT * FROM chat_shares WHERE session IN (SE
 
 pub let OPENERS_OF_SQL : String = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, p.title AS parent_title FROM opened_chats o LEFT JOIN sessions p ON o.parent_station = '' AND p.key = o.parent WHERE o.child_station = '' AND o.child IN (SELECT value FROM json_each(?))"
 
-pub let OPENED_OF_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child WHERE o.parent_station = '' AND o.parent IN (SELECT value FROM json_each(?)) ORDER BY o.created_at, o.rowid"
+pub let OPENED_OF_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child WHERE o.parent_station = '' AND (o.child_station <> '' OR c.key IS NOT NULL) AND o.parent IN (SELECT value FROM json_each(?)) ORDER BY o.created_at, o.rowid"
 
 pub let SHOWN_SESSIONS_SQL : String = "SELECT * FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC"
 
@@ -72,9 +72,9 @@ pub let WAITING_JOBS_ALL_SQL : String = "SELECT DISTINCT session_key FROM jobs I
 
 pub let WAITING_JOBS_OF_SQL : String = "SELECT DISTINCT session_key FROM jobs INDEXED BY jobs_state WHERE state = 'running' AND watch = 0\n  AND session_key IN (SELECT value FROM json_each(?1))"
 
-pub let WAITING_LED_ALL_SQL : String = "SELECT DISTINCT o.parent FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n  WHERE o.parent_station = '' AND o.led = 1 AND c.archived_at IS NULL\n  AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped'))"
+pub let WAITING_LED_ALL_SQL : String = "SELECT DISTINCT o.parent FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n  WHERE o.parent_station = '' AND o.led = 1 AND c.archived_at IS NULL\n  AND (o.child_station <> '' OR c.key IS NOT NULL)\n  AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped'))"
 
-pub let WAITING_LED_OF_SQL : String = "SELECT DISTINCT o.parent FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n  WHERE o.parent_station = '' AND o.led = 1 AND c.archived_at IS NULL\n  AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped'))\n  AND o.parent IN (SELECT value FROM json_each(?1))"
+pub let WAITING_LED_OF_SQL : String = "SELECT DISTINCT o.parent FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n  WHERE o.parent_station = '' AND o.led = 1 AND c.archived_at IS NULL\n  AND (o.child_station <> '' OR c.key IS NOT NULL)\n  AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped'))\n  AND o.parent IN (SELECT value FROM json_each(?1))"
 
 pub let SAID_BATCH_SQL : String = "SELECT t.value AS thread,\n       e.n, e.author_kind, e.author,\n       s.said_n, s.said_other_n, s.said_other_known,\n       CASE WHEN e.author_kind = 'person' THEN (\n         SELECT o.author_kind FROM entries o WHERE o.thread = t.value AND o.n = CASE\n           WHEN s.said_n = e.n AND s.said_other_known = 1 THEN s.said_other_n\n           WHEN g.ready = 1 AND g.author = e.author THEN g.other_n END\n       ) END AS other_kind,\n       g.author AS guard_author, g.other_n AS guard_other_n, g.ready AS guard_ready\n  FROM json_each(?1) t\n  LEFT JOIN entries e ON e.thread = t.value\n    AND e.n = (SELECT MAX(n) FROM entries INDEXED BY entries_said WHERE thread = t.value AND kind = 'message' AND letter IS NULL)\n  LEFT JOIN thread_state s ON s.thread = t.value\n  LEFT JOIN said_state_guard g ON g.thread = t.value"
 

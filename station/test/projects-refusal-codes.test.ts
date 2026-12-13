@@ -3,9 +3,9 @@
 // host_sessions/src/projects_refusal_test.pion (and the black-box blackbox-http-refusals.test.ts). The routes are the
 // real ones over a real store and hub.
 //
-// Known difference, older than the codes (kept, not fixed here): where a tag is both too long and holds a comma, Node
-// checks the length first (`tagTooLong`, store/rows.ts) and Pion the characters first (`tagChars`, station_store
-// util.pion); and Pion's tag words carry no `: <tag>` and say "at most 3 tags allowed" (Node: "are allowed").
+// Known difference, older than the codes (kept, not fixed here): Pion's tag words carry no `: <tag>` and say "at most 3
+// tags allowed" (Node: "are allowed"). A tag both too long and holding a comma is `tagTooLong` on both (the length is
+// checked first: store/rows.ts, station_store util.pion).
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -84,9 +84,10 @@ test("PUT /threads/:t/classification: nameTooLong, nameChars, tagTooLong, tagCha
     const many = await call("PUT", path, { tags: ["a", "b", "c", "d"] });
     assert.equal(many.status, 400);
     assert.equal(bytes(many), said("at most 3 tags are allowed", "station.refused.project.tooManyTags", { limit: 3 }));
-    // (Node checks a tag's length before its characters)
+    // (a tag's length is checked before its characters, in Pion too: tagTooLong, never tagChars)
     const both = await call("PUT", path, { tags: ["y,".repeat(30)] });
     assert.match(bytes(both), /"key":"station\.refused\.project\.tagTooLong"/);
+    assert.doesNotMatch(bytes(both), /tagChars/);
     // negatives: words with no key stay text alone
     const notString = await call("PUT", path, { project: 3 });
     assert.equal(bytes(notString), said("project must be a string or null"));

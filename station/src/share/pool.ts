@@ -203,7 +203,7 @@ export function workspaceCounts(all: SaidTarget[]): { workspace: string; told: n
 /// of those stations again as fit (sought by halves). Else, against what nothing above brings within it: none of them,
 /// fewer `borrowed_leases`, fewer `workspace_counts` an account, no `named_told`, fewer accounts.
 /// `said`: each account's stations, named and of whole workspaces alone.
-export function poolStateWithin(out: { role?: string; workspace_name?: string; accounts: Json[]; borrowed_leases?: Json[] }, said: Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>): void {
+export function poolStateWithin(out: { role?: string; workspace_name?: string; accounts: Json[]; borrowed_leases?: Json[]; pending_revocations?: Json[] }, said: Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>): void {
   const over = () => Buffer.byteLength(JSON.stringify(out)) > POOL_STATE_BUDGET;
   if (!over()) return;
   const told = new Map<Json, SaidTarget[]>();
@@ -251,6 +251,11 @@ export function poolStateWithin(out: { role?: string; workspace_name?: string; a
   }
   say(0);
   while (over() && Array.isArray(out.borrowed_leases) && out.borrowed_leases.length > 0) out.borrowed_leases = out.borrowed_leases.slice(0, Math.floor(out.borrowed_leases.length / 2));
+  while (over() && Array.isArray(out.pending_revocations) && out.pending_revocations.length > 0) {
+    const half = Math.floor(out.pending_revocations.length / 2);
+    if (half === 0) delete out.pending_revocations;
+    else out.pending_revocations = out.pending_revocations.slice(0, half);
+  }
   let counts = POOL_COUNTS_MOST;
   while (over() && counts > 0) {
     counts = Math.floor(counts / 2);

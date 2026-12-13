@@ -23,6 +23,9 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
         res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box))
+        // (however the supervision ended, a signal or the launcher gone too: the presence socket first, before the
+        // drains the stop goes on with, presence_retire.pion; a launcher's handover already retired it)
+        p.retire_presence(control.handover.load() == 1)
         host_runtime::cancel(probe_stop)
         probe_box.stop()
       })
@@ -280,7 +283,9 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       }
       Ok(true)
     },
-    on_channel_ready: fn() -> Result[Bool, String] { control.read(w, data, dir) },
+    on_channel_ready: fn() -> Result[Bool, String] {
+      control.read(w, data, dir, on_retire=fn(handover : Bool) -> Unit { match plane { Some(p) => p.retire_presence(handover); None => () } })
+    },
     poll_carried: fn(now_us : Int64) -> Int64 { control.poll_carried_deadline(now_us, carried_deadline) },
     answer_requests: fn() -> Unit { answer_requests(w, data, dir, cpu_profile=cpu_profile) },
     log_err: fn(msg : String) -> Unit { io_eprintln(w, msg) },
@@ -515,12 +520,18 @@ fn Launcher::handle_control_line(
   on_freeze_passwords : () -> Option[json::JsonValue],
   on_apply_passwords : (json::JsonValue) -> Unit,
   on_warn : (String) -> Unit = fn(_ : String) -> Unit {},
+  on_retire : (Bool) -> Unit = fn(_ : Bool) -> Unit {},
 ) -> Result[Bool, String] {
   let m = json::parse(line)?
   match string_field(m, "op") {
-    "stop" => return Ok(false)
+    "stop" => {
+      on_retire(false)
+      return Ok(false)
+    }
     "hup" => on_hup()
     "handover" => {
+      // (the presence socket first, before the carry and the drains: the next process connects meanwhile)
+      on_retire(true)
       if self.carries {
         let cur = self.carried.lock()
         let out_val = match cur {
@@ -592,7 +603,7 @@ fn Launcher::handle_control_line(
   Ok(true)
 }
 
-fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Result[Bool,String] {
+fn Launcher::read(self : Launcher, w : World, data : String, dir : String, on_retire : (Bool) -> Unit = fn(_ : Bool) -> Unit {}) -> Result[Bool,String] {
   let chunk = tcp_read(w,self.fd,8192)
   if chunk == "" {
     self.finish_pending_vault()
@@ -626,6 +637,7 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       on_warn=fn(msg : String) -> Unit {
         host_upkeep::station_log_warn(w, "vault", msg, [])
       },
+      on_retire=on_retire,
     )?
     if !keep { return Ok(false) }
   }

@@ -37,9 +37,7 @@ import { Store } from "./store.ts";
 import { topicScopeOf } from "./auth-gen.ts";
 import { CloudSync } from "./sync/cloud.ts";
 import { Priority, Scheduler } from "./sync/scheduler.ts";
-import { Kind, SAMPLE, Tracer, service } from "./trace.ts";
-import { UseCounts, builtSink, type UsageSink } from "./use-counts.ts";
-import { ownBuild } from "./station/oldest.ts";
+import { Kind, SAMPLE, Tracer } from "./trace.ts";
 import { spent, spentClock, spentSince, sqliteTotalBy, turnBegin, turnEnd } from "./spent.ts";
 import { boundedKept, checkWith, keepVerified } from "./vault/verified.ts";
 import { Wakes, WakingHost } from "./wake.ts";
@@ -49,6 +47,7 @@ import { install as installScreens, screenViewAuthOf } from "./screens.ts";
 import { install as installTerminals, terminalViewAuthOf } from "./terminals.ts";
 import { install as installFarview, farviewViewAuthOf } from "./farview.ts";
 import { install as installScheduling } from "./scheduling.ts";
+import { install as installSessionDelete } from "./session-delete.ts";
 import { Composers, install as installComposer } from "./composer.ts";
 import { StationsSync } from "./station/sync.ts";
 import { SendTrace } from "./station/send-trace.ts";
@@ -63,7 +62,6 @@ import { ViewCalls } from "./views/calls.ts";
 import { Attend } from "./attend.ts";
 import { Attention } from "./attention.ts";
 import { Pills } from "./pill.ts";
-import { AdminRelays } from "./sync/admin-relays.ts";
 import type { Choose } from "./choose.ts";
 import { installChoose } from "./choose-calls.ts";
 import { install as installShareIn } from "./share-in.ts";
@@ -96,6 +94,7 @@ import * as presetCalls from "./views/presets.ts";
 import * as projectCalls from "./views/projects.ts";
 import * as boardDraftCalls from "./views/board-drafts.ts";
 import * as progressCalls from "./views/progress.ts";
+import * as inboxStateCalls from "./views/inbox-state.ts";
 import * as workspaceSettingsCalls from "./views/workspace-settings.ts";
 import * as gitIdentityCalls from "./views/git-identity.ts";
 import * as movedChats from "./views/moved.ts";
@@ -149,8 +148,6 @@ export type Options = {
   /// Who the accounts are with (account-provider.ts): still.fail cloud unless the embedding app gives another
   /// (`commaAccountProvider`, comma.ts).
   account?: AccountProviderFactory;
-  /// Where what people use is counted to (use-counts.ts): the project this build was given unless a test gives its own.
-  usage?: UsageSink | null;
   /// What the start spent before the core, where its host measured it.
   boot?: Boot;
 };
@@ -166,10 +163,6 @@ export class Inner {
   /// When the core's own first step began (the host's monotonic ms; -1: not yet): the start's span's zero
   /// (`startTrace`), what the app's first page is timed from too (`app.first_page` `since_core_ms`).
   startedAt = -1;
-  /// What people use, counted for still.fail's PostHog project where the app says so (use-counts.ts).
-  useCounts!: UseCounts;
-  /// What app the UI said it is (`client.device`'s `app`): the counts' `app`.
-  deviceApp = "";
   /// Whether client telemetry (error/metric/send-trace spans) is enabled; controlled by `client.reports` (null: not yet
   /// told, the spans made then kept on this device until it is: trace.ts `Tracer.setOn`).
   reporting: boolean | null = null;
@@ -218,6 +211,8 @@ export class Inner {
   boardDrafts!: boardDraftCalls.BoardDraftViews;
   /// How a person's agents are asked for progress, as their devices carry it (views/progress.ts).
   progress!: progressCalls.ProgressViews;
+  /// Per-person inbox triage state (dismissed + snoozed) carried across stations (views/inbox-state.ts).
+  inboxState!: inboxStateCalls.InboxStateViews;
   /// Workspace-wide shared settings carried across each workspace's stations (views/workspace-settings.ts).
   workspaceSettings!: workspaceSettingsCalls.WorkspaceSettingsViews;
   /// A person's own Git commit identity carried across all stations of their workspaces (views/git-identity.ts).
@@ -362,12 +357,6 @@ export class Core {
       inner.tracer = new Tracer(inner.host, inner.runner, options.sample ?? SAMPLE, TRACES, options.reports ?? null);
       inner.reporting = options.reports ?? null;
       inner.sendTrace = new SendTrace(inner.tracer, inner.runner, () => inner.host.monotonicMs(), () => inner.reporting !== false);
-      inner.useCounts = new UseCounts(inner.host, inner.runner, options.usage === undefined ? builtSink() : options.usage, () => inner.accounts.list()[0]?.sub ?? null, () => ({
-        app: inner.deviceApp !== "" ? inner.deviceApp : service.os === "browser" ? "web" : "",
-        os: service.os,
-        build: ownBuild(),
-      }));
-      prefs.setCounted(inner.useCounts.sends);
       prefs.setTraced((options.sample ?? SAMPLE) > 0);
       spentClock(() => inner.host.monotonicMs());
       sqliteTotalBy(() => inner.host.sqlTotal?.()?.us ?? null);
@@ -515,7 +504,6 @@ export class Core {
       store.setShaped((path, error) => console.warn(`[shape] dropped ${path}: ${error}`));
       store.setHeld((topic, forUi) => {
         if (topic.topic === "draft") return inner.composers.readDraft(String(topic.station), String(topic.chat));
-        if (topic.topic === "admin" && inner.cloudSync.adminDenial(String(topic.account))) return undefined;
         return forUi ? inner.data.held(topic) : inner.data.shared(topic);
       }, (topic) => inner.data.release(topic));
       inner.data.onChange((topic) => {
@@ -549,6 +537,7 @@ export class Core {
       installTerminals();
       installFarview();
       installScheduling();
+      installSessionDelete();
       inner.composers = new Composers(inner);
       installComposer();
       inner.views = new Views(envOf(inner));
@@ -595,6 +584,7 @@ export class Core {
       projectCalls.install(inner);
       inner.boardDrafts = boardDraftCalls.install(inner);
       inner.progress = progressCalls.install(inner);
+      inner.inboxState = inboxStateCalls.install(inner);
       inner.workspaceSettings = workspaceSettingsCalls.install(inner);
       inner.gitIdentity = gitIdentityCalls.install(inner);
       movedChats.install(inner);
@@ -873,10 +863,6 @@ export class Core {
       inner.router.owners.push(fontFiles);
       handlers.fonts = (_i, call) => fontFiles.run((call as Extract<Call, { kind: "fonts" }>).call);
       hooks.device = (_inner, facts) => inner.changelog.device(facts);
-      const adminRelays = new AdminRelays(inner);
-      inner.router.owners.push(adminRelays);
-      inner.cloudSync.onRelayLoad = (sub) => adminRelays.told(sub);
-      inner.cloudSync.onAdminSubList = (sub, prefix) => adminRelays.told(sub, prefix);
       inner.router.owners.push(new Pills(inner.store, inner.runner, () => inner.host.nowMs(), (station) => inner.views.stationName(station)));
       // The stations every account reaches are linked, as the workspaces say (once a burst of changes settles).
       let reconciling = false;
@@ -1317,8 +1303,6 @@ export class Core {
       return;
     }
     // Under way from now until it answers, for every page to show where it is (doing.ts).
-    // What people use (use-counts.ts): each call by its name, but what the UI says of itself (`client.*`).
-    if (!name.startsWith("client.")) inner.useCounts.used(name);
     let doing: number | null = null;
     if (asked !== null && counts(call, name)) {
       doing = inner.doing.start(name, asked, inner.host.nowMs());
@@ -1586,6 +1570,9 @@ export function callAuthTarget(
     case "scheduling":
       // (read-only: what the workspace's stations say of its policy, asked under its permissions)
       return { protectedWrite: false, workspace: ofAddress(call.call.stations[0]!) };
+    case "sessionDelete":
+      // (the preview reads; deleting with them writes on each station of the chat's workspace)
+      return { protectedWrite: call.call.kind === "cascade", workspace: ofAddress(call.call.station) };
     case "farview": {
       if (call.call.kind === "view") {
         return { protectedWrite: false, workspace: ofAddress(call.call.station) };

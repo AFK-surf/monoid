@@ -11,15 +11,9 @@
 # The core the native UI runs on (`STILLFAIL_CORE`, `pion/app/packages/core/native/pion_core_engine.h`):
 #   pion (default)  `packages/stillfail_host`: `pion/client-core` (`core_runtime`) and the Rust shell linked in, zero
 #                   Hermes; macOS and Linux build an executable.
-#   ts              `packages/stillfail_host_ts`: the UI alone as a static library on every platform (default
-#                   out/libstillfail_ui_ts_<platform>.a), for an app that links its own `client/hermes-host/core_api.h`
-#                   core (`client/core-ts` in Hermes: apple_core.mm, linux_core.c, win_core.c, android_core.c). It
-#                   leaves only `core_api.h`'s names (and `mb_core_data_dir` off Apple) undefined, and defines no
-#                   `mb_core_*`, `pion_core_runtime_*` or `sf_shell_*`. The web always uses the page's core.
-#   dual            every native platform: `packages/stillfail_host_dual`, the Pion core's library (as `pion`) with its
-#                   host compiled `-DSTILLFAIL_CORE_DUAL`, always a static library (default
-#                   out/libstillfail_ui_dual_<platform>.a), for the platform's script to link beside the Hermes core
-#                   (`client/hermes-host/{android_core.c,apple_core.mm,linux_core.c,win_core.c}` built
+#   dual            iOS alone: `packages/stillfail_host_dual`, the Pion core's library (as `pion`) with its host
+#                   compiled `-DSTILLFAIL_CORE_DUAL`, a static library (default out/libstillfail_ui_dual_<platform>.a),
+#                   for `ios.sh` to link beside the Hermes core (`client/hermes-host/apple_core.mm` built
 #                   `-DSTILLFAIL_CORE_DUAL`: `link-stillfail.sh`): each process runs one of them. The web has no Hermes:
 #                   it runs the page's core whatever this says.
 #
@@ -27,10 +21,10 @@
 #   PIONC              Path to pionc binary (default: pionc on PATH or ~/.pion/bin/pionc)
 #   STILLFAIL_SHELL_DIR Directory containing prebuilt libstillfail_shell.{a,so,lib}
 #   BUILD_MODE         --release (default) or --dev
-#   STILLFAIL_RERECORD 1 with STILLFAIL_CORE=ts: `packages/stillfail_host_rerecord` (scripted runs opted into, for
-#                      `scripts/rerecord.sh` alone; no release builds it)
+#   STILLFAIL_RERECORD 1 on Linux: `packages/stillfail_host_rerecord` (the Pion core's app with scripted runs opted
+#                      into, for `scripts/rerecord.sh` alone; no release builds it)
 #   PIONC_JOBS         pionc --jobs (default: pionc's own)
-#   STILLFAIL_CORE     pion (default), ts or dual (above)
+#   STILLFAIL_CORE     pion (default) or dual (iOS, above)
 #   STILLFAIL_STATICLIB 1: macOS and Linux build the Pion core's app as a static library too (link-stillfail.sh)
 #   PION_WASM_OPT      web: the wasm-opt pionc runs on the release wasm (else `wasm-opt`/`moon-wasm-opt` on PATH or
 #                      ~/.moon/bin). A release web build without one fails: unoptimized it is ~6 MB larger raw.
@@ -74,19 +68,19 @@ PIONC_BIN="$(find_pionc)"
 OUT_ROOT="${OUT_ROOT:-$APP_DIR/out}"
 STILLFAIL_CORE="${STILLFAIL_CORE:-pion}"
 case "$STILLFAIL_CORE" in
-  pion) HOST_PKG="$APP_DIR/packages/stillfail_host"; LIB_TAG=""; CORE_LINK="" ;;
-  ts)   HOST_PKG="$APP_DIR/packages/stillfail_host_ts"; LIB_TAG="_ui_ts"; CORE_LINK="the app's core_api.h core (STILLFAIL_CORE=ts)"
+  pion) HOST_PKG="$APP_DIR/packages/stillfail_host"; LIB_TAG=""; CORE_LINK=""
         # (STILLFAIL_RERECORD=1: the same with scripted runs opted into, packages/stillfail_host_rerecord: rerecord.sh's)
         [ "${STILLFAIL_RERECORD:-}" != 1 ] || { HOST_PKG="$APP_DIR/packages/stillfail_host_rerecord"; LIB_TAG="_ui_rerecord"; } ;;
-  dual) HOST_PKG="$APP_DIR/packages/stillfail_host_dual"; LIB_TAG="_ui_dual"; CORE_LINK="libstillfail_shell.so and the Hermes core (STILLFAIL_CORE=dual)" ;;
-  *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion, ts or dual, not $STILLFAIL_CORE" >&2; exit 2 ;;
+  dual)
+    case "$PLATFORM" in ios|ios-sim|web) ;; *) echo "build-stillfail.sh: STILLFAIL_CORE=dual is iOS's alone, not $PLATFORM's" >&2; exit 2 ;; esac
+    HOST_PKG="$APP_DIR/packages/stillfail_host_dual"; LIB_TAG="_ui_dual"; CORE_LINK="libstillfail_shell.a and the Hermes core (STILLFAIL_CORE=dual)" ;;
+  *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion or dual (iOS), not $STILLFAIL_CORE" >&2; exit 2 ;;
 esac
 
-# STILLFAIL_CORE=ts or dual on macOS and Linux: the UI's static library, for the app to link with its own core (both
-# cores' for dual); and with STILLFAIL_STATICLIB=1 (link-stillfail.sh's) the Pion core's app as one
-# (STILLFAIL_CORE=pion), which the platform's script links with the shell as the app's own way of linking says
-# (mac-app.sh, linux.sh), never pionc's executable.
-build_ts_staticlib() {
+# With STILLFAIL_STATICLIB=1 (link-stillfail.sh's) on macOS and Linux, the Pion core's app as a static library, which
+# the platform's script links with the shell as the app's own way of linking says (mac-app.sh, linux.sh), never
+# pionc's executable.
+build_staticlib() {
   out="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_$1.a}"
   mkdir -p "$(dirname "$out")"
   "$PIONC_BIN" build $BUILD_MODE --emit-staticlib "$out" "$HOST_PKG"
@@ -105,8 +99,8 @@ resolve_shell_dir() {
 
 case "$PLATFORM" in
   macos)
-    if [ "$STILLFAIL_CORE" != pion ] || [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
-      build_ts_staticlib macos
+    if [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
+      build_staticlib macos
       exit 0
     fi
     ARCH="$(uname -m)"
@@ -147,8 +141,8 @@ case "$PLATFORM" in
     ;;
 
   linux)
-    if [ "$STILLFAIL_CORE" != pion ] || [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
-      build_ts_staticlib linux
+    if [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
+      build_staticlib linux
       exit 0
     fi
     ARCH="$(uname -m)"
@@ -196,11 +190,10 @@ case "$PLATFORM" in
       SYSROOT_ARGS="--sysroot $ANDROID_NDK_SYSROOT"
     fi
     # shellcheck disable=SC2086
-    # invar's android_host.c starts the app through `invar_main` (`Java_dev_invar_Native_start`). Over the Pion core,
+    # invar's android_host.c starts the app through `invar_main` (`Java_dev_invar_Native_start`):
     # `stillfail_host_android.c`'s `invar_main` sets the core's package constants under the lock `CoreHost.startAlone`
     # takes too (a push's process, or the core started ahead, may start it first) before pionc's entry sets the rest.
-    ENTRY=invar_main
-    [ "$STILLFAIL_CORE" = ts ] || ENTRY=stillfail_pion_main
+    ENTRY=stillfail_pion_main
     "$PIONC_BIN" build $BUILD_MODE \
       --target android_arm64 \
       --entry-symbol "$ENTRY" \
@@ -253,6 +246,13 @@ case "$PLATFORM" in
       --target wasm32 \
       "$APP_DIR/packages/stillfail_web" \
       -o "$OUT/stillfail_web.wasm"
+    if [ "${STILLFAIL_NO_CORE_WASM:-0}" != "1" ]; then
+      "$PIONC_BIN" build $BUILD_MODE \
+        --target wasm32 \
+        "$REPO_ROOT/pion/client-core/packages/core_runtime" \
+        -o "$OUT/core.wasm"
+      chmod u+w "$OUT/core.wasm"
+    fi
     if [ -z "${INVAR_WEB_DIR:-}" ]; then
       INVAR_REV="$(awk '/^name = "host_web"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
       INVAR_WEB_DIR="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$INVAR_REV/web"
@@ -267,6 +267,28 @@ case "$PLATFORM" in
       fi
       chmod u+w "$2"
     }
+    if [ "${STILLFAIL_NO_CORE_WASM:-0}" != "1" ]; then
+      CORE_WASM_RT="${PION_WASM_RT:-}"
+      if [ -z "$CORE_WASM_RT" ]; then
+        PIONC_REAL="$(readlink -f "$PIONC_BIN" 2>/dev/null || printf '%s\n' "$PIONC_BIN")"
+        PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_REAL")" && pwd)"
+        for cand in \
+          "$PIONC_DIR/../share/pion/pion_wasm_rt.mjs" \
+          "$PIONC_DIR/pion_wasm_rt.mjs" \
+          "$PIONC_DIR/../runtime/pion_wasm_rt.mjs"
+        do
+          if [ -f "$cand" ]; then
+            CORE_WASM_RT="$cand"
+            break
+          fi
+        done
+      fi
+      if [ -z "$CORE_WASM_RT" ] || [ ! -f "$CORE_WASM_RT" ]; then
+        echo "build-stillfail.sh: pion_wasm_rt.mjs not found beside $PIONC_BIN (set PION_WASM_RT or STILLFAIL_NO_CORE_WASM=1)" >&2
+        exit 1
+      fi
+      put_js "$CORE_WASM_RT" "$OUT/pion_wasm_rt.mjs"
+    fi
     for f in host.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
       if [ ! -f "$INVAR_WEB_DIR/$f" ]; then
         echo "build-stillfail.sh: $INVAR_WEB_DIR/$f not found (set INVAR_WEB_DIR to the pinned invar checkout's web/)" >&2
@@ -337,7 +359,9 @@ case "$PLATFORM" in
     cp -f "$APP_DIR/web/index.html" "$OUT/index.html"
     JS_HOW="as is"
     [ -z "$ESBUILD_BIN" ] || JS_HOW="minified"
-    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ghostty-vt.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
+    CORE_WASM_MSG=""
+    [ "${STILLFAIL_NO_CORE_WASM:-0}" = "1" ] || CORE_WASM_MSG="core.wasm + pion_wasm_rt.mjs + "
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ${CORE_WASM_MSG}ghostty-vt.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
     ;;
 
   *)

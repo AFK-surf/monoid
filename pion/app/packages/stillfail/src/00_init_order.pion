@@ -19,15 +19,6 @@ let bar_switch_longest_ms : Double = 3000.0
 // origin: bar_timing.mbt:12:1:37:37
 let bar_switch_follow_ms : Double = 500.0
 
-// origin: hang_gate.mbt:19:1:24:24
-let hangs_most : Int = 20
-
-// origin: hang_gate.mbt:22:1:30:30
-let hangs_span_ms : Double = 600000.0
-
-// origin: hang_gate.mbt:25:1:28:28
-let unsent_by_most : Int = 16
-
 // origin: main.mbt:10:1:33:52
 let dumped : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
@@ -207,9 +198,6 @@ let reported : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: reports.mbt:17:1:36:48
 let host_has_reports : signals::Ref[Bool] = signals::ref_new(false)
-
-// origin: reports.mbt:21:1:28:28
-let hang_gate : HangGate = HangGate::new()
 
 // origin: reports.mbt:25:1:33:45
 let max_hang_ms : signals::Ref[Double] = signals::ref_new(0.0)

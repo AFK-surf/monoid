@@ -10,6 +10,7 @@
 // (`chat_find_fill`); a row is found only once made under the key in force (the core's own and its language's).
 import "base_codec"
 import "sql"
+import "shell"
 
 /// The table (owner `station`, `id`; `key` the core and language it was made under, '' while marked; compact integer
 /// `rowid` used as `cid` in `chat_find_gram`; `gram_made` whether this row's grams are currently indexed).
@@ -661,11 +662,9 @@ pub fn chat_find_drive(
   sql::SqlResult::Ok(ChatFindDrive::Gram(gram_kind, best_gram))
 }
 
-/// The `rows`th row under `key` of `span` in a walk's order, read of the index alone: where a part of a walk ends.
-/// None where fewer are there.
-pub fn chat_find_part_end(
-  db : sql::Sql, key : String, span : ChatFindSpan, rows : Int,
-) -> sql::SqlResult[Option[ChatFindAt]] {
+fn chat_find_boundary(
+  db : sql::Sql, key : String, span : ChatFindSpan, rows : Int, columns : String,
+) -> sql::SqlResult[Array[Array[base_codec::Json]]] {
   let params : Array[base_codec::Json] = []
   let p = fn(v : base_codec::Json) -> String {
     params.push(v)
@@ -674,11 +673,53 @@ pub fn chat_find_part_end(
   let k = p(base_codec::json_str(key))
   let between = chat_find_span_sql(p, span, alias="f")
   let off = p(base_codec::json_int(rows - 1))
-  match db.all(
-    "SELECT f.last_active, f.station, f.id FROM chat_find AS f INDEXED BY chat_find_recent WHERE f.key = " + k + between +
+  db.all(
+    "SELECT f.last_active, " + columns + " FROM chat_find AS f INDEXED BY chat_find_recent WHERE f.key = " + k + between +
     " ORDER BY f.last_active DESC, f.station, f.id LIMIT 1 OFFSET " + off,
     params=params,
-  ) {
+  )
+}
+
+/// A page often fills above the boundary. Keep the index rowid only
+/// until this same turn knows whether it needs the complete key.
+pub fn chat_find_top_time(
+  db : sql::Sql, key : String, rows : Int,
+) -> sql::SqlResult[Option[(Int64, Int64)]] {
+  match chat_find_boundary(db, key, CHAT_FIND_ALL, rows, "f.rowid") {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => {
+      if rs.length() == 0 { return sql::SqlResult::Ok(None) }
+      match (sql::col_opt_int64(rs[0], 0), sql::col_opt_int64(rs[0], 1)) {
+        (Some(la), Some(row)) => sql::SqlResult::Ok(Some((la, row)))
+        _ => sql::SqlResult::Err(shell::ShellError::{ message: "invalid chat search boundary" })
+      }
+    }
+  }
+}
+
+// Read the key in the same turn as the edge. Only a complete key may
+// become a cursor for the next turn.
+pub fn chat_find_tie_key(db : sql::Sql, key : String, la : Int64, row : Int64) -> sql::SqlResult[(String, String)] {
+  let rs = match db.all("SELECT station, id FROM chat_find WHERE rowid = ?1 AND key = ?2 AND last_active = ?3",
+    params=[base_codec::json_int64(row), base_codec::json_str(key), base_codec::json_int64(la)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(r) => r
+  }
+  if rs.length() == 1 {
+    match (sql::col_opt_text(rs[0], 0), sql::col_opt_text(rs[0], 1)) {
+      (Some(st), Some(id)) => return sql::SqlResult::Ok((st, id))
+      _ => ()
+    }
+  }
+  sql::SqlResult::Err(shell::ShellError::{ message: "missing chat search boundary" })
+}
+
+/// The `rows`th row under `key` of `span` in a walk's order, read of the index alone: where a part of a walk ends.
+/// None where fewer are there.
+pub fn chat_find_part_end(
+  db : sql::Sql, key : String, span : ChatFindSpan, rows : Int,
+) -> sql::SqlResult[Option[ChatFindAt]] {
+  match chat_find_boundary(db, key, span, rows, "f.station, f.id") {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) =>
     sql::SqlResult::Ok(if rs.length() == 0 { None } else {

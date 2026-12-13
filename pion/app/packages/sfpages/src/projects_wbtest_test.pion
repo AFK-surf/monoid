@@ -944,7 +944,14 @@ test "project detail blocks rename while unsaved draft is dirty or info save is 
   if !(rename_calls.v == 0) { panic("assert_eq failed at projects_wbtest.mbt:1198") }
   // 3. Complete save -> now 项目名称 opens rename dialog cleanly
   match held_save.v {
-    Some(done) => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
+    Some(done) => {
+      let entry = codec::Json::Object(collections::ordered_map_from_array([
+        ("note", codec::Json::String("Initial note")),
+        ("refs", codec::Json::Array([codec::Json::String("https://github.com/AFK-surf/monoid"), codec::Json::String("https://example.com/new")])),
+      ]))
+      let projects = codec::Json::Object(collections::ordered_map_from_array([("monoid", entry)]))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("projects", projects)]))))
+    }
     Option::None => ()
   }
   t.run_for(ui::move_most_ms)
@@ -1403,33 +1410,30 @@ test "projects list row and project detail show breathing yellow ring when all r
 }
 
 ///|
-test "grouped list load_more stays reachable when expanded group has >=8 rows and next page lands in collapsed group (Astra M3)" {
+/// A group of `n` rows of `items` (each `c-<prefix><i>`, "<Title> Chat <i>") of project `proj`, as the core sends it.
+fn m3_group(proj : String, title : String, prefix : String, count : Int, n : Int) -> codec::Json {
+  let items : Array[codec::Json] = []
+  for i in 0..<n {
+    items.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-" + prefix + i.to_string())), ("session", codec::Json::String("c-" + prefix + i.to_string())), ("title", codec::Json::String(title + " Chat " + i.to_string())), ("station", codec::Json::String("ws/s1")), ("stationName", codec::Json::String("S1")), ("project", codec::Json::String(proj))])))
+  }
+  let zero = codec::Json::Number(0.0, Option::None)
+  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("project:" + proj)), ("kind", codec::Json::String("project")), ("label", codec::Json::String(proj)), ("project", codec::Json::String(proj)), ("chatCount", codec::Json::Number(count.to_double(), Option::None)), ("runningCount", zero), ("alertCount", zero), ("askingCount", zero), ("unreadCount", zero), ("items", codec::Json::Array(items))]))
+}
+
+///|
+test "grouped list: a collapsed group takes none of the window, a group's 还有 N 个对话 grows it in place and nothing else is pressed to load (Astra M3)" {
   sfbase::projects_reset()
   sfbase::reset()
   reset()
   sf::set_words(sfbase::fill)
   let ws = "ws-load-more-m3"
-  let page = signals::signal(1)
-  let mk_chat = fn(id : String, title : String, proj : String) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("session", codec::Json::String(id)), ("title", codec::Json::String(title)), ("station", codec::Json::String("ws/s1")), ("stationName", codec::Json::String("S1")), ("project", codec::Json::String(proj))]))
-  }
-  let a_items : Array[codec::Json] = []
-  for i in 0..<8 {
-    a_items.push(mk_chat("c-a" + i.to_string(), "Alpha Chat " + i.to_string(), "alpha"))
-  }
+  // what the core says: alpha's first 5 of 8, beta collapsed (its 40 take none of the window), gamma's one; alpha
+  // told 25 rows, all 8 of it
+  let alpha_rows = signals::signal(5)
+  let calls : Array[codec::Json] = []
   let grouped_json = fn() -> codec::Json {
-    let p = page.get()
-    let b_count = if p >= 3 { 120 } else if p >= 2 { 80 } else { 40 }
-    let b_items : Array[codec::Json] = []
-    for i in 0..<b_count {
-      b_items.push(mk_chat("c-b" + i.to_string(), "Beta Chat " + i.to_string(), "beta"))
-    }
-    let groups : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("project:alpha")), ("kind", codec::Json::String("project")), ("label", codec::Json::String("alpha")), ("project", codec::Json::String("alpha")), ("chatCount", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("runningCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("alertCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("askingCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unreadCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", codec::Json::Array(a_items))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("project:beta")), ("kind", codec::Json::String("project")), ("label", codec::Json::String("beta")), ("project", codec::Json::String("beta")), ("chatCount", codec::Json::Number(b_items.length().to_double(), Option::None)), ("runningCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("alertCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("askingCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unreadCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", codec::Json::Array(b_items))]))]
-    if p >= 4 {
-      groups.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("project:gamma")), ("kind", codec::Json::String("project")), ("label", codec::Json::String("gamma")), ("project", codec::Json::String("gamma")), ("chatCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("runningCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("alertCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("askingCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unreadCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", codec::Json::Array([mk_chat("c-g1", "Gamma Chat 1", "gamma")]))])))
-    }
-    let more_n = if p == 1 { 81.0 } else if p == 2 { 41.0 } else if p == 3 { 1.0 } else { 0.0 }
-    codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("more", codec::Json::Number(more_n, Option::None)), ("days", codec::Json::Array([])), ("groups", codec::Json::Array(groups))]))
+    let groups = [m3_group("alpha", "Alpha", "a", 8, alpha_rows.get()), m3_group("beta", "Beta", "b", 40, 0), m3_group("gamma", "Gamma", "g", 1, 1)]
+    codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array(groups))]))
   }
   let base_src = proj_test_source(fn(name, params) {
     if name == "prefs" {
@@ -1444,9 +1448,16 @@ test "grouped list load_more stays reachable when expanded group has >=8 rows an
       Option::None
     }
   })
-  let src : sfbase::Source = sfbase::Source::{ ..base_src, call: fn(cmd, _params, done) {
+  let src : sfbase::Source = sfbase::Source::{ ..base_src, call: fn(cmd, params, done) {
     if cmd == "chats.window" {
-      page.set(page.untracked() + 1)
+      calls.push(params)
+      match params {
+        codec::Json::Object(o) => match collections::ordered_map_get_mapkey(o, "groupRows") {
+          Some(codec::Json::Number(n, _)) => alpha_rows.set(collections::int_min(8, n.to_int()))
+          _ => ()
+        }
+        _ => ()
+      }
     }
     done(Ok(codec::Json::Object(collections::ordered_map_new())))
   } }
@@ -1479,31 +1490,136 @@ test "grouped list load_more stays reachable when expanded group has >=8 rows an
     |> ignore
   }, w=320.0, h=900.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest.mbt:1743:11-1776:4@stillfail")
   t.run_for(ui::move_most_ms)
-  // Initial bottom reach auto-grows once into collapsed Beta (page 1 -> 2), leaving Alpha expanded (8 rows),
-  // Beta collapsed, Gamma still unloaded, and more > 0: load_more MUST remain visible (not gated by vis_rows < 8)!
-  let p_after_mount = page.untracked()
-  if !(p_after_mount <= 2) { panic("assertion failed at projects_wbtest.mbt:1781: initial mount should not exhaust pages before user clicks load_more: p=\{p_after_mount}") }
-  if !(t.find("Alpha Chat 7") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1782: expected true") }
-  if !(t.find("Beta Chat 1") is Option::None) { panic("assertion failed at projects_wbtest.mbt:1783: expected true") }
-  if !(t.find("Gamma Chat 1") is Option::None) { panic("assertion failed at projects_wbtest.mbt:1784: expected true") }
-  let lm1 = t.query(.Button, label=sf::t("web-pages.projects.load_more"))
-  if !(lm1 is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1786: load_more missing when alpha has 8 visible rows and beta is collapsed") }
-  // Click load_more -> next page adds chats strictly into collapsed Beta (visible rows stay 8), more > 0 -> load_more MUST stay!
+  // every group seen at once: the collapsed beta takes none of the first page, gamma after it
+  if !(t.find("Alpha Chat 4") is Some(_)) { panic("alpha's first five shown") }
+  if !(t.find("Alpha Chat 5") is Option::None) { panic("alpha's sixth not yet") }
+  if !(t.find("Beta Chat 0") is Option::None) { panic("beta collapsed") }
+  if !(t.find("Gamma Chat 0") is Some(_)) { panic("gamma shown below the collapsed beta at once") }
+  // no load-more of the whole list: only each open group's own 还有 N 个对话
+  if !(t.find(sf::t("web-main.projects.group_more", args=[("n", "3")])) is Some(_)) { panic("alpha's 还有 3 个对话") }
+  let gamma_y = match t.find("Gamma Chat 0") { Some((_, y)) => y; None => panic("gamma") }
+  let alpha_y = match t.find("Alpha Chat 0") { Some((_, y)) => y; None => panic("alpha") }
   t.click(.Button, label=sf::t("web-pages.projects.load_more"))
   t.run_for(ui::move_most_ms)
-  if !(page.untracked() == (p_after_mount + 1)) { panic("assert_eq failed at projects_wbtest.mbt:1790") }
-  if !(t.find("Gamma Chat 1") is Option::None) { panic("assertion failed at projects_wbtest.mbt:1791: expected true") }
-  let lm2 = t.query(.Button, label=sf::t("web-pages.projects.load_more"))
-  if !(lm2 is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1793: load_more disappeared after page landed solely in collapsed group beta") }
-  // Click load_more until group C (gamma) is reached -> more=0 hides load_more and Gamma Chat 1 is visible!
-  while page.untracked() < 4 {
-    t.click(.Button, label=sf::t("web-pages.projects.load_more"))
-    t.run_for(ui::move_most_ms)
+  // told the group's rows a step more, and the window as many more than all it holds
+  if calls.length() != 1 { panic("one chats.window, got \{calls.length()}") }
+  let said = match calls[0] { codec::Json::Object(o) => o; _ => panic("params") }
+  if collections::ordered_map_get_mapkey(said, "group") != Some(codec::Json::String("project:alpha")) { panic("group: project:alpha") }
+  if collections::ordered_map_get_mapkey(said, "groupRows") != Some(codec::Json::Number(25.0, Option::None)) { panic("groupRows: 5 + 20") }
+  match collections::ordered_map_get_mapkey(said, "rows") {
+    Some(codec::Json::Number(n, _)) => if n < 26.0 { panic("rows: what it holds and a step, got \{n}") }
+    _ => panic("rows")
   }
-  if !(page.untracked() == 4) { panic("assert_eq failed at projects_wbtest.mbt:1799") }
-  if !(t.find("gamma") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1800: group C (gamma) must become reachable") }
-  if !(t.find("Gamma Chat 1") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1801: Gamma Chat 1 must become visible") }
-  if !(t.query(.Button, label=sf::t("web-pages.projects.load_more")) is Option::None) { panic("assertion failed at projects_wbtest.mbt:1802: expected true") }
+  // alpha grown in place: the list stays grouped, nothing above it moved, gamma still below it
+  if !(t.find("Alpha Chat 7") is Some(_)) { panic("alpha's eighth shown in place") }
+  match t.find("Alpha Chat 0") { Some((_, y)) => if y != alpha_y { panic("alpha's first row stays put") }; None => panic("alpha") }
+  match t.find("Gamma Chat 0") { Some((_, y)) => if !(y > gamma_y) { panic("gamma kept below alpha") }; None => panic("gamma kept") }
+  if !(t.find("Beta Chat 0") is Option::None) { panic("beta still collapsed") }
+  if !(t.query(.Button, label=sf::t("web-pages.projects.load_more")) is Option::None) { panic("alpha whole: no more button") }
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "archiving the active chat inside a collapsed project group keeps its undo row across frames" {
+  sfbase::reset()
+  reset()
+  sfbase::projects_reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-collapsed-undo"
+  let chats_ver = signals::signal(1)
+  let archived = signals::signal(false)
+  let active_chat = sfbase::ChatRef::{ station: "s1", session: "b-open", title: "Beta Open Chat", station_name: "st1" }
+  sfbase::nav_over_home([sfbase::Page::Chat(active_chat)])
+  let grouped_json = fn() {
+    let _ = chats_ver.get()
+    let beta_items : Array[codec::Json] = if archived.get() {
+      []
+    } else {
+      [
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("b-open")),
+          ("session", codec::Json::String("b-open")),
+          ("title", codec::Json::String("Beta Open Chat")),
+          ("station", codec::Json::String("s1")),
+          ("stationName", codec::Json::String("st1")),
+          ("project", codec::Json::String("beta")),
+          ("lastActiveAt", codec::Json::Number(1700000000000.0, Option::None)),
+        ])),
+      ]
+    }
+    let beta_count = if archived.get() { 1.0 } else { 2.0 }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("projects", codec::Json::True),
+      ("projectsWritable", codec::Json::True),
+      ("days", codec::Json::Array([])),
+      ("groups", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("key", codec::Json::String("project:beta")),
+          ("kind", codec::Json::String("project")),
+          ("label", codec::Json::String("beta")),
+          ("project", codec::Json::String("beta")),
+          ("chatCount", codec::Json::Number(beta_count, Option::None)),
+          ("items", codec::Json::Array(beta_items)),
+        ])),
+      ])),
+    ]))
+  }
+  let src = proj_test_source(fn(name, params) {
+    if name == "prefs" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("listGroups", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("project"))]))),
+        ("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("{\"d\":false,\"x\":[\"project:beta\"]}"))]))),
+      ])))
+    } else if name == "chats" {
+      if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("project")) {
+        Some(grouped_json())
+      } else {
+        Some(codec::Json::Object(collections::ordered_map_from_array([("projects", codec::Json::True), ("days", codec::Json::Array([]))])))
+      }
+    } else {
+      Option::None
+    }
+  })
+  let ws_obj = sfbase::Workspace::{ id: ws, name: "Undo WS", emoji: "", icon: "", email: "" }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Option::None })
+    let frame = ListsNodeFrame::{
+      top: fn() { 0.0 },
+      under: fn() { 0.0 },
+      foot: fn() { 0.0 },
+      ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] },
+      after: fn(_, _) { [] },
+      others: [],
+      shown: fn() { 0 },
+      at: .Side,
+      watched: fn() { true },
+      section_rows: fn() { (2, 2) },
+      section_chrome_bottom: fn() { 0.0 },
+      section_chrome_suppress: fn() { false },
+    }
+    root.box(fn(o) {
+      o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest.mbt:1767:9-1767:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest.mbt:1767:9-1767:50@stillfail") |> ignore
+      chats_lists_node(o, src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 })
+    }, loc="src/sfpages/projects_wbtest.mbt:1766:7-1769:9@stillfail") |> ignore
+  }, w=320.0, h=600.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest.mbt:1743:11-1776:4@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("Beta Open Chat") is Some(_)) { panic("active chat shown in collapsed beta") }
+  // Archive the active chat: register archived_here as chat_row.pion does and remove the row from the topic
+  archived_here.set(Some(ArchivedHere::{ name: "s1/b-open", n: 1, undo: fn() { }, toast: fn() { }, undone: false }))
+  archived.set(true)
+  chats_ver.set(2)
+  // Step multiple frames past frame 2 (well within 5s undo window): undo button must stay visible!
+  t.run_for(400.0)
+  let undo_lbl = sf::t("android-chat.archived.undo")
+  if !(t.find(undo_lbl) is Some(_)) { panic("archive undo row vanished in collapsed group") }
+  archived_here.set(Option::None)
   sfbase::projects_reset()
   sfbase::reset()
   reset()

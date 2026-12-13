@@ -72,6 +72,7 @@ fn video_fixture_work(run : (Array[String], Int) -> Result[String, String]) -> P
     deadline: 0L,
     run,
     hash: fn(path : String, ms : Int) -> Option[String] { poster_hash(path, -1, ms) },
+    thumb: fn(path : String, thumbs : String, ms : Int) -> Option[String] { image_thumb_meta(path, thumbs, -1, ms) },
   }
 }
 

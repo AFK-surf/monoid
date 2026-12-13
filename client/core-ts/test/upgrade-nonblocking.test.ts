@@ -368,6 +368,7 @@ test("a chat index and trigger of an older schema are made again after the first
   // The schema of a core from before: `chat_group` without `waiting` (#11326), a trigger not this core's, and
   // `chat_tag` behind what `chat` says.
   sql.exec(`
+    DROP INDEX chat_visible;
     DROP INDEX chat_group;
     CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
     DROP TRIGGER chat_tag_drop;
@@ -393,7 +394,14 @@ test("a chat index and trigger of an older schema are made again after the first
   assert.deepEqual(projects(), [["P", 15], ["Q", 15]]);
   assert.deepEqual(tagsNow(), [], "chat_tag as it was until made again");
 
+  const p = { stations: [ST], mine: false, hidden: 0 as const, watching: false, threads: [], sessions: [], limit: 3 };
+  const window = () => reopened.data.chatWindow(CHAT_READS.window, p, { ...p, unread: false, projectMode: 0 }).map((r) => r.id);
+  const db = reopened.data.of(ST)!;
+  assert.equal(db.chatIndexReady("chat_visible"), false);
+  assert.deepEqual(window(), ["c29", "c28", "c27"]);
   await run(reopened.data.logNumbersEnsured);
+  assert.equal(db.chatIndexReady("chat_visible"), true);
+  assert.deepEqual(window(), ["c29", "c28", "c27"]);
   reopened.runner.shutdown();
   assert.match(String(sql.all("SELECT sql FROM sqlite_master WHERE name = 'chat_group'")[0]?.[0]), /\bwaiting\b/, "chat_group made after the first views");
   assert.deepEqual(tagsNow(), [["red", 10]], "chat_tag made again after the first views");

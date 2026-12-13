@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "host_runtime"
@@ -217,8 +218,8 @@ fn drive_parent_dir(path : String) -> String {
 }
 
 fn read_config_json(data : String) -> Option[base_codec::Json] {
-  match read_file_bytes(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(v) => Some(v); Err(_) => None }
+  match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(v) => Some(v); Err(_) => None }
     Err(_) => None
   }
 }

@@ -425,7 +425,14 @@ function connectsOf(station: number): J[] {
     group: { server: "3f9a1c0e7d2b4a6f8e1c3b5a7d9f2e4c6b8a0d1f3e5c7b9a2d4f6e8c0a1b8b0d", relays: ["https://relay-tokyo.group.example"], botName: "Claude", memberId: `m-${station}`, device: "7c1e9a3f5b2d4c6e8a0f1b3d5c7e9a2f4b6d8c0e1a3f5b7d9c2e4a6f8b0d1c3e", joining: false },
     connection: { state: "connected" }, createdBy: { id: pick(PEOPLE, station + 5).email, name: pick(PEOPLE, station + 5).name }, sessions: 4 + station, session: null,
   };
-  return station === 0 ? [slack(1), slack(2), slack(3), feishu, group] : station % 2 === 0 ? [slack(1), slack(2), slack(3), feishu] : [slack(1), slack(2), feishu];
+  const telegram: J = {
+    id: "c-telegram-1", name: "Telegram 助手", team: null, enabled: true, kind: "telegram", mode: "multi-session", requireMention: true, bind: { runtime: "claude", model: null, effort: null, profile: null },
+    slack: { appToken: "", botToken: "" },
+    telegram: { botId: "7012345678", username: "still_fail_bot", botName: "still.fail", hasToken: true, link: "https://t.me/still_fail_bot", users: [{ id: "555000111", name: "Alice", by: PEOPLE[0].email }] },
+    connection: { state: "connected" }, createdBy: { id: PEOPLE[0].email, name: PEOPLE[0].name }, sessions: 3 + station, session: null,
+  };
+  // Telegram sits on station 1, not 0: station 0's `station` topic has ~95 B left under the 32 KB bar, and a sixth connect row there tips it.
+  return station === 0 ? [slack(1), slack(2), slack(3), feishu, group] : station % 2 === 0 ? [slack(1), slack(2), slack(3), feishu] : station === 1 ? [slack(1), slack(2), feishu, telegram] : [slack(1), slack(2), feishu];
 }
 
 function decisionsOf(now: number, station: number, profiles: J[]): J {
@@ -474,6 +481,7 @@ export function overviewOf(now: number, station: number): J {
   return {
     viewer: { via: "mesh", email: PEOPLE[0].email, name: PEOPLE[0].name, sub: "s1", role: "owner", workspace: "ws", device: "d-phone-1" },
     connects: connectsOf(station),
+    telegramPairings: station === 1 ? [{ connect: "c-telegram-1", code: "K7M2QX9P", link: "https://t.me/still_fail_bot?start=K7M2QX9P", expiresAt: 1_700_000_600_000 }] : [],
     profiles,
     processes: Array.from({ length: running + 2 }, (_, i) => ({
       pgid: 41000 + station * 100 + i, startedAt: now - (i + 1) * 23 * MIN, runtime: i % 3 === 0 ? "codex" : "claude", label: pick(TITLES, station * 5 + i), rssMb: 180 + i * 37.5,
@@ -668,10 +676,14 @@ function rowOf(now: number, station: number, i: number, archived = false): J {
           ? { project: "monoid", tags: ["bug"] }
           : i % 40 === 20
             ? { project: pick(["monoid", "invar", "farview", "board", "cue"], Math.floor(i / 40) + station) }
-            : i % 40 === 21
-              ? { project: "" }
-              : {}),
-    ...(i > 20 && i % 40 === 22 ? { tags: [pick(["bug", "feat", "perf", "docs"], Math.floor(i / 40) + station)] } : {}),
+            : !archived && i >= 20 && i % 12 === 10
+              ? { project: "board" }
+              : !archived && i >= 20 && i % 16 === 15
+                ? { project: pick(["invar", "farview", "cue"], Math.floor(i / 16) + station) }
+              : i % 40 === 21
+                ? { project: "" }
+                : {}),
+    ...((i === 77 && station === 0) || (i > 20 && !(i === 62 && station === 0) && i % 40 === 22) ? { tags: [pick(["bug", "feat", "perf", "docs"], Math.floor(i / 40) + station)] } : {}),
   };
   if (archived) row.archived = { at: at + DAY, by: "auto", alone: true };
   // (those whose agent asks a person wait on its card, every other one a vault item's request; the chat's its last)
@@ -815,6 +827,13 @@ function outlinedEntry(now: number, n: number, at = now - (OUTLINED_ENTRIES - n 
   if (k % 19 === 0) return { ...head, authorKind: "person", ...who, text: "", attachments: [{ name: `photo-${n}.jpg`, path: `.stillfail/uploads/${n}-photo.jpg`, size: 812_331 + n, width: 3024, height: 4032 }] };
   const text = k % 6 === 0 ? pick(SHORT, k) : k % 6 === 1 ? pick(MEDIUM, k) : k % 6 === 5 ? pick(LONG, k) : pick(LINES, k);
   return { ...head, authorKind: "person", ...who, text };
+}
+
+/// The same two corrected entries for the sync write and both Pion replays.
+export function outlinedRevision(base: number) {
+  const file = { name: "report.html", path: ".stillfail/uploads/report.html", size: 3, inlinePreview: "new" };
+  const entries = [1, OUTLINED_ENTRIES - 2].map((n) => ({ ...outlinedEntry(base, n), attachments: [file] }));
+  return { last: OUTLINED_ENTRIES, entries, revisedThrough: 2 };
 }
 
 /// What the device holds of the long chat (made at `now`): its entries by number.
@@ -1392,6 +1411,17 @@ export function overviewMoved(base: number, at: number, what: "decided" | "updat
   const ad = o.automaticDecisions;
   const made = { ...ad.recent[0], id: 9010, session: keyOf(0, 11), title: pick(TITLES, 11), at, label: "已完成", accepted: true, elapsedMs: 3100 };
   return { ...o, automaticDecisions: { ...ad, recent: [made, ...ad.recent.slice(0, -1)], policy: { ...ad.policy, checked: ad.policy.checked + 1 } } };
+}
+
+/// What Willow says of its Telegram connect as it moves: the code used by a second person, who is then listed among the
+/// connect's users, the code gone.
+export function telegramMoved(base: number): J {
+  const o = overviewOf(base, 1);
+  return {
+    ...o,
+    telegramPairings: [],
+    connects: o.connects.map((c: J) => (c.kind === "telegram" ? { ...c, telegram: { ...c.telegram, users: [...c.telegram.users, { id: "555000222", name: "Bob", by: PEOPLE[1].email }] } } : c)),
+  };
 }
 
 /// The person's presets as the device carries them (src/presets-kept.ts): Maple's two and one made on Willow, one of

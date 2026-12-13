@@ -14,7 +14,7 @@ struct MarkedRow {
   decision_seq : Option[Int]
   login : Option[String]
   /// Its card's answers where 待处理 answers it in its row (`decisions.ts` `quickOptions`).
-  quick : Option[Array[String]]
+  quick : Option[Quick]
   last_seq : Option[Int]
   waits : Bool
   system : Bool
@@ -38,15 +38,47 @@ struct MarkedRow {
 let quick_most : Int = 4
 let quick_longest : Int = 24
 
+/// The longest an answer's `detail` is said in 待处理's row, in UTF-16 units (`decisions.ts` `QUICK_DETAIL`).
+let quick_detail_longest : Int = 60
+
 /// How many of a workspace's 待处理 carry their answers, the first as it lists them (`decisions.ts` `QUICK_ITEMS`).
-let quick_items : Int = 8
+let quick_items : Int = 6
+
+/// A card's answers in 待处理's row and, where any says more of itself, each one's detail (`decisions.ts` `Quick`).
+pub struct Quick {
+  labels : Array[String]
+  details : Option[Array[String]]
+}
+
+/// A detail as 待处理's row says it (`decisions.ts` `quickDetail`): at most `quick_detail_longest` UTF-16 units, cut
+/// short with "…" and never between the two halves of a character.
+pub fn quick_detail(detail : String) -> String {
+  if utf16_len(detail) <= quick_detail_longest {
+    return detail
+  }
+  let bs = detail.to_bytes()
+  let room = quick_detail_longest - 1
+  let mut units = 0
+  let mut i = 0
+  while i < bs.length() {
+    let b = bs[i].to_int()
+    let (n, u) = if b < 0x80 { (1, 1) } else if b < 0xE0 { (2, 1) } else if b < 0xF0 { (3, 1) } else { (4, 2) }
+    if units + u > room {
+      break
+    }
+    units += u
+    i += n
+  }
+  detail.slice(0, if i > bs.length() { bs.length() } else { i }) + "…"
+}
 
 /// A card's answers as 待处理 offers them in its row, or `None` where it is answered in its chat (`decisions.ts`
 /// `quickOptions`): an agent's own options card (none of a station's approvals, nor an ask of a vault item, a password,
 /// a sign-in, a phone, a rig or a plugin) of 1 to `quick_most` labelled answers each at most `quick_longest` UTF-16
-/// units long and none saying more of itself (a `detail`), as its chat shows them (the recommended last).
-pub fn quick_options(card : base_codec::Json) -> Option[Array[String]] {
-  if j_str(card, "type") != "options" || system_card_kind(card) is Some(_) {
+/// units long, as its chat shows them (the recommended last); where any says more of itself (a `detail`), each one's
+/// (`quick_detail`, "" for one that says none).
+pub fn quick_options(card : base_codec::Json) -> Option[Quick] {
+  if j_str(card, "type") != "options" || j_bool(card, "multiple") || system_card_kind(card) is Some(_) {
     return None
   }
   for ask in ["vault", "password", "signin", "adb", "rig", "plugin"] {
@@ -54,20 +86,24 @@ pub fn quick_options(card : base_codec::Json) -> Option[Array[String]] {
       return None
     }
   }
-  let normal : Array[String] = []
-  let recommended : Array[String] = []
+  let normal : Array[(String, String)] = []
+  let recommended : Array[(String, String)] = []
   for o in j_arr(card, "options") {
     let label = match trimmed_str(o, "label") {
       Some(l) => l
       None => continue
     }
-    if utf16_len(label) > quick_longest || trimmed_str(o, "detail") is Some(_) {
+    if utf16_len(label) > quick_longest {
       return None
     }
+    let detail = match trimmed_str(o, "detail") {
+      Some(d) => quick_detail(d)
+      None => ""
+    }
     if j_bool(o, "recommended") {
-      recommended.push(label)
+      recommended.push((label, detail))
     } else {
-      normal.push(label)
+      normal.push((label, detail))
     }
   }
   for l in recommended {
@@ -76,7 +112,17 @@ pub fn quick_options(card : base_codec::Json) -> Option[Array[String]] {
   if normal.length() == 0 || normal.length() > quick_most {
     return None
   }
-  Some(normal)
+  let labels : Array[String] = []
+  let details : Array[String] = []
+  let mut said = false
+  for o in normal {
+    labels.push(o.0)
+    details.push(o.1)
+    if o.1.length() > 0 {
+      said = true
+    }
+  }
+  Some(Quick::{ labels, details: if said { Some(details) } else { None } })
 }
 
 /// Match TS `decisions.ts` `system(card)`: login cards and station/vault/device ask cards are never settled by
@@ -486,6 +532,8 @@ struct MarksWorkspace {
   watching_tone : Option[String]
   item_count : Int
   item_tone : Option[String]
+  /// Turned off on this device's notifications page (`marks.ts` `marks`: `muted`, nothing on the badge).
+  muted : Bool
   has_items : Bool
   items : base_codec::Json
   mut cached_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
@@ -1102,6 +1150,7 @@ pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec:
   match prefs_m.get("failsGone") { Some(v) => fields.push(("failsGone", v)); None => () }
   match prefs_m.get("openChat") { Some(v) => fields.push(("openChat", v)); None => () }
   match prefs_m.get("lastChat") { Some(v) => fields.push(("lastChat", v)); None => () }
+  match prefs_m.get("experimental") { Some(v) => fields.push(("experimental", v)); None => () }
   let doc = base_codec::json_obj(fields)
   if !db.is_read_only() {
     memo.db_id = db.id

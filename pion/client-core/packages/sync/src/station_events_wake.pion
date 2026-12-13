@@ -998,6 +998,9 @@ pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true
   self.drop_wait()
   self.last_event_id = None
   self.heard_pending_commit = false
+  self.mirror.pending_commit = false
+  self.mirror.soon_commits = self.db.soon_commit_count()
+  self.mirror.soon_losses = self.db.soon_rollback_count()
   self.cursor = store::EventCursor::new(None)
   self.heard_readings.clear()
   self.clear_shared_reconciliation()
@@ -1026,6 +1029,10 @@ pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true
   self.jobs_snapshot_inflight = 0
   self.jobs_sse_journal_overflow = false
   self.jobs_sse_journal.clear()
+  self.revisions.running.clear()
+  self.revisions.stream += 1
+  self.revisions.changed.clear()
+  self.revisions.floor = self.revisions.cut
   self.dirty_threads.clear()
   self.resync_needed = 0
   self.marks_dirty_count = 0

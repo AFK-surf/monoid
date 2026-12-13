@@ -773,7 +773,13 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   let (left, told) = settle_runner_reports(owner, box, wait_ms, fn(req : Request) -> Unit {
     match followed_taken(owner, Some(req)) {
       Some(Written(key, turn)) => match owner.active.get(key) {
-        Some(r) if r.turn == turn => match acknowledge(db, owner, key, r, wall_now()) { Err(err) => log_err(err.message); _ => () }
+        Some(r) if r.turn == turn => {
+          if r.direct_in_flight() {
+            r.clear_direct_written()
+          } else {
+            match acknowledge(db, owner, key, r, wall_now()) { Err(err) => log_err(err.message); _ => () }
+          }
+        }
         _ => ()
       }
       Some(Read(key, turn)) => { let _ = handle_turn_read(db, owner, key, turn) }

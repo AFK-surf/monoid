@@ -488,12 +488,15 @@ fn peer_claim_files(data : String, peer : String, from : String, to : String, ws
         }
       }
     }
+    let fields = [
+      ("path",base_codec::json_str(nodepath::join(sep,[up_dir,copy_name]))),
+      ("name",base_codec::json_str(head_chars(name,200))),
+      ("size",base_codec::json_int64(size)),
+    ]
+    add_upload_facts(fields, upload_facts(ro))
     let _ = ro.close()
     written.push(copy_name)
-    list.push(base_codec::json_obj([
-      ("path",base_codec::json_str(nodepath::join(sep,[up_dir,copy_name]))),("name",base_codec::json_str(head_chars(name,200))),
-      ("size",base_codec::json_int64(size)),
-    ]))
+    list.push(base_codec::json_obj(fields))
   }
   Ok(PeerClaims::{attachments:base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list))),claimed:claimed,dest:dest,written:written})
 }

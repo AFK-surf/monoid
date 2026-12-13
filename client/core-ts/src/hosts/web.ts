@@ -11,12 +11,13 @@ import { HostError } from "../error.ts";
 import type { BindOptions, Iroh } from "../iroh.ts";
 import { type BoundEndpoint, wrapIroh } from "../iroh-bindings.ts";
 import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type DuplexSocket, type Host, type HttpRequest, type HttpResponse, type Pull, type Sql, type SqlMeterTable, type SqlTurnTop, type StreamResponse, type SqlError } from "../host.ts";
-import { type WasmCapi, type WasmDb, WasmSql, WEB_METER, setWebSqlStrict, webSqlError } from "./wasm-sql.ts";
-export { type WasmCapi, type WasmDb, type WasmStmt, WasmSql, WEB_METER, setWebSqlStrict, wasmCapiOf } from "./wasm-sql.ts";
+import { type WasmSqlite, type WasmSql, openWasmDb, memoryWasmDb, WEB_METER, setWebSqlStrict, webSqlError } from "./wasm-sql.ts";
+export { type WasmSqlite, type WasmCapi, type WasmDb, type WasmStmt, WasmSql, WEB_METER, setWebSqlStrict, wasmCapiOf } from "./wasm-sql.ts";
 import { t } from "../i18n.ts";
 import type { ClientId, CoreMessage } from "../protocol.ts";
 import { service } from "../trace.ts";
 import { setOwnBuild, setOwnBuiltAt } from "../station/oldest.ts";
+import { WebStorage } from "./web-idb.ts";
 import { collate } from "./collate.ts";
 import { makeDuplexInbox } from "./duplex-inbox.ts";
 import { pictureRelay, relayedPicture } from "../picture-relay.ts";
@@ -24,96 +25,15 @@ import { pictureRelay, relayedPicture } from "../picture-relay.ts";
 /// Shared values frozen where they are shared (util.ts `checkShared`): the web's development build turns it on.
 export { checkShared } from "../util.ts";
 
-const DATABASE = "stillfail-core";
-const VERSION = 2;
-const STORE = "values";
-const RECORDS = "records";
-
 /// What client/iroh-wasm's module gives (web/src/core/iroh-pkg).
 export type IrohModule = { bind(options: { secretKey: Uint8Array; relayUrls: string[]; relayEntries?: { entry: string; relay: string }[]; relayAllowlist?: string[]; relayToken?: string; backupKeepAliveMs?: number; backupIdleMs?: number }): Promise<unknown> };
 
-export type WasmSqlite = {
-  /// A database file in the pool by its path, made if it is not there.
-  open(path: string): WasmDb;
-  memory(): WasmDb;
-  /// A file of the pool gone (false: it was not there).
-  unlink(path: string): boolean;
-  /// Room in the pool for this many files more than it holds.
-  reserve(files: number): Promise<void>;
-  capi?: WasmCapi;
-};
-
-
 const failed = (e: unknown) => new HostError(e instanceof Error ? e.message : e instanceof DOMException ? e.message : String(e));
-
-/// One request's result.
-function done<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(new HostError(request.error?.message ?? t("core-misc.host.idb.failed")));
-  });
-}
-
-/// Once a write is durable, not merely queued.
-function committed(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(new HostError(tx.error?.message ?? t("core-misc.host.idb.unwritten")));
-    tx.onabort = () => reject(new HostError(tx.error?.message ?? t("core-misc.host.idb.unwritten")));
-  });
-}
-
-type Rows = [string, [IDBValidKey, unknown][]][];
-
-/// Opens `name` (at `version`, or the one it has). One not there yet is made (its stores, filled with `rows`) only
-/// when `create`; otherwise the upgrade is aborted, which leaves no database behind, and it is null.
-function openAt(name: string, version: number | undefined, rows: Rows, create: boolean): Promise<IDBDatabase | null> {
-  return new Promise((resolve, reject) => {
-    const request = version === undefined ? indexedDB.open(name) : indexedDB.open(name, version);
-    let absent = false;
-    request.onupgradeneeded = (event) => {
-      const tx = request.transaction;
-      if (!tx) return;
-      if (event.oldVersion === 0 && !create) {
-        absent = true;
-        tx.abort();
-        return;
-      }
-      // Version 1 made `values`; version 2 adds `records`. Each store is made if it is not there yet.
-      const db = request.result;
-      for (const store of [STORE, RECORDS]) if (!db.objectStoreNames.contains(store)) db.createObjectStore(store);
-      if (event.oldVersion === 0) {
-        for (const [store, items] of rows) {
-          const os = tx.objectStore(store);
-          for (const [key, value] of items) os.put(value, key);
-        }
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => {
-      if (absent) resolve(null);
-      else reject(new HostError(request.error?.message ?? t("core-misc.host.idb.failed")));
-    };
-  });
-}
-
-async function openDatabase(): Promise<IDBDatabase> {
-  if (typeof indexedDB === "undefined") throw HostError.said(t("core-misc.host.idb.missing"));
-  let db = await openAt(DATABASE, VERSION, [], false);
-  if (!db) db = await openAt(DATABASE, VERSION, [], true);
-  if (!db) throw HostError.said(t("core-misc.host.idb.unopened"));
-  // Another tab upgrading the schema later must not be blocked by us.
-  const opened = db;
-  opened.onversionchange = () => opened.close();
-  return opened;
-}
-
-const bytesOf = (v: unknown): Uint8Array => (v instanceof Uint8Array ? v : v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v as ArrayLike<number>));
 
 export class WebHost implements Host {
   readonly #emit: (client: ClientId, message: unknown) => void;
   readonly #testChannel: boolean;
-  #db: Promise<IDBDatabase> | null = null;
+  readonly #storage = new WebStorage(t);
   readonly #sqlite: () => Promise<WasmSqlite>;
   #loaded: WasmSqlite | null = null;
   #loading: Promise<WasmSqlite> | null = null;
@@ -266,37 +186,8 @@ export class WebHost implements Host {
 
   resetConnections(): void {}
 
-  /// The database, opened once on first use; a failed open is tried again by the next use, and one the browser
-  /// closed under us (storage cleared, Safari evicting) is opened again.
-  #tx(store: string, mode: IDBTransactionMode): Effect.Effect<IDBTransaction, HostError> {
-    return Effect.tryPromise({
-      try: async () => {
-        this.#db ??= openDatabase();
-        let db: IDBDatabase;
-        try {
-          db = await this.#db;
-        } catch (e) {
-          this.#db = null;
-          throw e;
-        }
-        try {
-          return db.transaction(store, mode);
-        } catch {
-          this.#db = openDatabase();
-          return (await this.#db).transaction(store, mode);
-        }
-      },
-      catch: failed,
-    });
-  }
-
   storageGet(key: string): Effect.Effect<Uint8Array | null, HostError> {
-    return Effect.flatMap(this.#tx(STORE, "readonly"), (tx) =>
-      Effect.tryPromise({ try: async () => {
-        const value = await done(tx.objectStore(STORE).get(key));
-        return value === undefined ? null : bytesOf(value);
-      }, catch: failed }),
-    );
+    return Effect.tryPromise({ try: async () => (await this.#storage.get(key)) ?? null, catch: failed });
   }
 
   storageGetVerified(key: string, sha256: string): Effect.Effect<{ bytes: Uint8Array; verified: boolean } | "damaged" | null, HostError> {
@@ -328,35 +219,16 @@ export class WebHost implements Host {
   }
 
   storageSet(key: string, value: Uint8Array): Effect.Effect<void, HostError> {
-    return Effect.flatMap(this.#tx(STORE, "readwrite"), (tx) =>
-      Effect.tryPromise({ try: () => {
-        tx.objectStore(STORE).put(value, key);
-        return committed(tx);
-      }, catch: failed }),
-    );
+    return Effect.tryPromise({ try: () => this.#storage.set(key, value), catch: failed });
   }
 
   storageDelete(key: string): Effect.Effect<void, HostError> {
-    return Effect.flatMap(this.#tx(STORE, "readwrite"), (tx) =>
-      Effect.tryPromise({ try: () => {
-        tx.objectStore(STORE).delete(key);
-        return committed(tx);
-      }, catch: failed }),
-    );
+    return Effect.tryPromise({ try: () => this.#storage.delete(key), catch: failed });
   }
 
   /// The former records store, read once (db/import.ts).
   legacyRead(range: DbRange): Effect.Effect<[string, Uint8Array][], HostError> {
-    return Effect.flatMap(this.#tx(RECORDS, "readonly"), (tx) =>
-      Effect.tryPromise({ try: async () => {
-        const store = tx.objectStore(RECORDS);
-        const bounds = IDBKeyRange.bound([range.table, range.from], [range.table, range.to], false, true);
-        // Both in key order, in one transaction: they line up.
-        const keys = await done(store.getAllKeys(bounds));
-        const values = await done(store.getAll(bounds));
-        return keys.map((k, i) => [String((k as IDBValidKey[])[1]), bytesOf(values[i])] as [string, Uint8Array]);
-      }, catch: failed }),
-    );
+    return Effect.tryPromise({ try: () => this.#storage.legacyRead(range), catch: failed });
   }
 
   /// An account's database: `/<name>.sqlite3` in the pool of OPFS files (room made for it and its journal).
@@ -383,20 +255,7 @@ export class WebHost implements Host {
   openDb(name: string): Effect.Effect<Sql, HostError | SqlError> {
     return Effect.tryPromise({
       try: async () => {
-        const sqlite = await this.#load();
-        await sqlite.reserve(2);
-        const db = sqlite.open(`/${name}.sqlite3`);
-        try {
-          // One worker holds the pool's files (worker.ts): the lock is ours alone; no WAL (no shared memory here).
-          // Cap page cache to 4 MiB so WASM linear memory stays bounded.
-          db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -4096;");
-        } catch (e) {
-          try {
-            db.close();
-          } catch {}
-          throw e;
-        }
-        const sql = new WasmSql(db, sqlite.capi);
+        const sql = await openWasmDb(await this.#load(), name);
         this.#open.get(name)?.close();
         this.#open.set(name, sql);
         return sql as Sql;
@@ -412,7 +271,7 @@ export class WebHost implements Host {
   }
 
   memoryDb(): Sql | undefined {
-    return this.#loaded ? new WasmSql(this.#loaded.memory(), this.#loaded.capi) : undefined;
+    return this.#loaded ? memoryWasmDb(this.#loaded) : undefined;
   }
 
   deleteDb(name: string): Effect.Effect<void, HostError> {

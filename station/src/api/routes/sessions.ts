@@ -103,7 +103,7 @@ async function file(tools: Tools, r: Request, key: string, name: string, thumb: 
   if ("status" in found) {
     if (found.status !== 404) return found;
     const deferred = deferredOf(tools, key, name);
-    if (deferred === null) return (await fromCloud(tools, key, name)) ?? found;
+    if (deferred === null) return (await fromCloud(tools, key, name, thumb !== null)) ?? found;
     const hub = tools.agents!.hub;
     if (thumb === "1" && deferred.file.thumbUrl) {
       try {
@@ -139,7 +139,7 @@ async function file(tools: Tools, r: Request, key: string, name: string, thumb: 
 /// in its upload directory first (as sending it again does), so its parts are read from there. Its path and type, or the
 /// answer to give instead. When `allowDeferred` is true (explicit file/part reads), an unfetched deferred platform file
 /// is downloaded on demand; video posters pass `false` so viewing a chat never downloads an unplayed video.
-async function onDisk(tools: Tools, r: Request, key: string, name: string, allowDeferred = true): Promise<{ path: string; type: string } | Answer> {
+async function onDisk(tools: Tools, r: Request, key: string, name: string, allowDeferred = true, part?: { offset: number; length: number }): Promise<{ path: string; type: string } | Answer> {
   let found = await uploaded(tools, r, key, name);
   if ("status" in found) {
     if (!allowDeferred || found.status !== 404) return found;
@@ -147,6 +147,15 @@ async function onDisk(tools: Tools, r: Request, key: string, name: string, allow
     if (deferred === null) {
       // In its conversation's cloud archive: back in its upload directory first (with the rest of its session's).
       try {
+        if (part) {
+          const base = name.split(/[/\\]/).at(-1) ?? "";
+          const got = base && await tools.agents?.hub.cloudArchive?.attachment(key, base, true);
+          if (got && got.display) {
+            return answered(got.kind || mime(base), got.display.subarray(part.offset, part.offset + part.length), {
+              "stillfail-preview": String(got.version ?? 0), "stillfail-total": String(got.size),
+            });
+          }
+        }
         if (!(await broughtBack(tools, key))) return found;
       } catch (e) {
         return thrownAnswer(e, 502);
@@ -175,17 +184,17 @@ async function onDisk(tools: Tools, r: Request, key: string, name: string, allow
 }
 
 /// A file sent in session `key`'s chat that its conversation's cloud archive holds (replica/cloud-archive.ts): its bytes
-/// as they are read and decrypted, nothing put on the disk (a thumbnail asked gets the file itself); null when the
+/// as they are read and decrypted, nothing put on the disk; null when the
 /// archive holds none of that name; an archive not reached is said as such.
-async function fromCloud(tools: Tools, key: string, name: string): Promise<Answer | null> {
+async function fromCloud(tools: Tools, key: string, name: string, preview: boolean): Promise<Answer | null> {
   const cloud = tools.agents?.hub.cloudArchive ?? null;
   if (cloud === null) return null;
   const base = name.split(/[/\\]/).at(-1) ?? "";
   if (base === "") return null;
   try {
-    const got = await cloud.attachment(key, base);
+    const got = await cloud.attachment(key, base, preview);
     if (got === null) return null;
-    return answered(mime(base), got.body);
+    return answered(got.kind || mime(base), got.body);
   } catch (e) {
     return thrownAnswer(e, 502);
   }
@@ -238,7 +247,7 @@ async function rangeAnswer(path: string, type: string, offset: number, length: n
 async function part(tools: Tools, r: Request, key: string): Promise<Answer> {
   const range = rangeOf(r);
   if (range === null) return genericError(400, "invalid offset or length");
-  const found = await onDisk(tools, r, key, param(r, "name") ?? "");
+  const found = await onDisk(tools, r, key, param(r, "name") ?? "", true, param(r, "thumb") === "2" ? range : undefined);
   if ("status" in found) return found;
   if (param(r, "thumb") !== "2") return rangeAnswer(found.path, found.type, range.offset, range.length);
   const made = tools.data === undefined ? null : await preview(found.path, thumbsDir(tools.data));

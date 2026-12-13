@@ -236,18 +236,20 @@ test "b6c1b pace: subscribe, use v2 revisions, refetch a foreign base and reread
   core.attach_station_transport(st, b6b_sim_with_http(stream, station))
   core.start()
   rt.advance(10)
-  let path = "/profiles/pace?v=2"
+  let path = "/profiles/pace?v=2&compact=1"
   ch_must(station.count("GET", path) == 0, "opening without an overview does not read pace")
   let _ = ch_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"" + CH_WS + "\"}}")
   let _ = rt.run_ready()
   station.answer("GET", path, 200, "{\"profiles\":{\"p1\":{\"quotas\":[],\"spend\":[]}},\"rev\":\"r:1\",\"nowAt\":20}")
   let _ = rt.run_ready()
-  let first = store::get_station_doc(core.db, st, kind="memory\nprofilePace")
+  let first = store::get_profile_pace(core.db, st)
   match first {
-    sql::SqlResult::Ok(Some(row)) => ch_must(j_int(shape_parse(row.json), "nowAt") == 20, "the existing station table holds the pace document")
+    sql::SqlResult::Ok(Some(row)) => ch_must(j_int(shape_parse(row.body), "nowAt") == 20, "the dedicated profile_pace table holds the pace document")
     _ => panic("pace document absent")
   }
   b6b_event(core, "usage", "{}")
+  rt.advance(30000)
+  let _ = rt.run_ready()
   station.answer("GET", path + "&sinceRev=r%3A1", 200, "{\"delta\":true,\"base\":\"foreign\",\"rev\":\"r:2\",\"keep\":[],\"profiles\":{}}")
   let _ = rt.run_ready()
   station.answer("GET", path, 200, "{\"profiles\":{\"p1\":{\"quotas\":[],\"spend\":[{\"hour\":1,\"scope\":\"\",\"weight\":2}]}},\"rev\":\"r:3\",\"nowAt\":50,\"speedHours\":[{\"at\":0,\"model\":\"claude-opus-5-5\",\"output\":500,\"ms\":1000}]}")
@@ -260,8 +262,8 @@ test "b6c1b pace: subscribe, use v2 revisions, refetch a foreign base and reread
   // (written as a link's memory writes a key it wrote within the minute: its latest, once the minute is over)
   rt.advance(60000)
   let _ = core.drain_frame()
-  match store::get_station_doc(core.db, st, kind="memory\nprofilePace") {
-    sql::SqlResult::Ok(Some(row)) => ch_must(j_int(shape_parse(row.json), "nowAt") == 50, "the newest pace can be read back from SQLite")
+  match store::get_profile_pace(core.db, st) {
+    sql::SqlResult::Ok(Some(row)) => ch_must(j_int(shape_parse(row.body), "nowAt") == 50, "the newest pace can be read back from SQLite")
     _ => panic("updated pace document absent")
   }
   core.stop()

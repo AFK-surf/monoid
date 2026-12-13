@@ -22,6 +22,7 @@ import { run } from "./run.ts";
 import { base, chatsOf, entry, overview, session, started, stationHost, stationLater, stationReplies, status, threadView, type Answers } from "./station-fixture.ts";
 import { apply as applyOps } from "../src/delta.ts";
 import { conform } from "../src/conform.ts";
+import { qr } from "../src/qr.ts";
 import { CoreError } from "../src/error.ts";
 import { ConnectFlows, pickOf, tokensOf } from "../src/forms.ts";
 import * as present from "../src/present.ts";
@@ -3738,6 +3739,18 @@ test("connect_wizard_offers_feishu_where_its_station_has_it_and_adds_a_scanned_b
   core.close();
 });
 
+// (the connects' list and the app's wizard read `platforms` from the overview's kept part, `station_part.connects`: SQL, not `connectPlatforms`)
+test("the_connects_part_of_an_overview_offers_telegram_where_its_station_has_it", async () => {
+  const { core } = await choosing();
+  withFeishu(core, []);
+  const platforms = () => (core.inner.data.overviewConnects("ws/st") as J).platforms;
+  assert.deepEqual(platforms(), ["slack", "feishu"], "a station from before the Telegram connect does not offer it");
+  const at = { topic: "overview", station: "ws/st" };
+  core.inner.data.set(at, { ...(structuredClone(core.inner.store.get(at)) as J), weixin: true, telegram: true, comma: true, group: true });
+  assert.deepEqual(platforms(), ["slack", "feishu", "weixin", "telegram", "comma", "group"], "in the wizard's order (`connectPlatforms`)");
+  core.close();
+});
+
 test("connect_wizard_offers_comma_where_its_station_has_it_and_adds_a_connect_of_the_line_comma_shows", async () => {
   const { host, core } = await choosing();
   stationReplies(host, (req) => {
@@ -3970,6 +3983,121 @@ test("connect_wizard_offers_weixin_qr_pin_verify_and_rebind", async () => {
   withWeixin([{ ...rebindWaiting, state: "done", botId: "bot_wx2@im.bot", connectId: "wx-bot" }]);
   await host.settle();
   assert.deepEqual([flow.value(rebindTopic).step, flow.value(rebindTopic).weixin.connect], ["done", "wx-bot"]);
+  core.close();
+});
+
+test("connect_wizard_checks_a_telegram_token_makes_the_connect_and_shows_its_pairing_code", async () => {
+  const { host, core } = await choosing();
+  const token = "123456789:xAH_0123456789abcdefghijklmnopqrstuv";
+  const at = { topic: "overview", station: "ws/st" };
+  const withOverview = (extra: J) => core.inner.data.set(at, { ...(structuredClone(core.inner.store.get(at)) as J), ...extra });
+  const pairing = { connect: "mybot", code: "K7Q2M9XA", link: "https://t.me/my_bot?start=K7Q2M9XA", expiresAt: 1_790_000_600_000 };
+  const identity = { botId: "123456789", username: "my_bot", botName: "My Bot", canJoinGroups: true, readsAllGroupMessages: false };
+  let hook: string | null = "https://hook.example/tg";
+  let refuse = true;
+  stationReplies(host, (req) => {
+    const path = req.url.replace("https://stillfail.test/admin/api", "");
+    if (req.method === "POST" && path === "/telegram/verify") return { identity, webhook: hook, errors: [] };
+    if (req.method === "POST" && path === "/telegram/connects") {
+      if (refuse) return status(400, { error: "Telegram did not accept this token" });
+      return { id: "mybot", pairing, overview: { ...(structuredClone(core.inner.store.get(at)) as J), telegram: true, connects: [{ id: "mybot", kind: "telegram", telegram: { botId: "123456789", username: "my_bot", hasToken: true, link: "https://t.me/my_bot", users: [] } }] } };
+    }
+    if (req.method === "POST" && path === "/telegram/connects/mybot/pairings") return { ...pairing, code: "NEWCODE22", overview: structuredClone(core.inner.store.get(at)) };
+    return undefined;
+  });
+  const ui = core.connect();
+  const topic = connectTopic("telegram");
+  const form = { station: "ws/st", form: "telegram" };
+  withOverview({ telegram: true, telegramPairings: [] });
+  await ask(host, core, ui, 1, "connect.flow.open", form);
+  const flow = core.inner.forms.connects;
+  let view = flow.value(topic);
+  assert.deepEqual([view.step, view.platforms], ["platform", ["slack", "telegram"]]);
+  flow.go(topic, ui, "telegramBind");
+  await ask(host, core, ui, 2, "pick.set", { station: "ws/st", of: "connect-new:telegram", model: "gpt-6-astra", runtime: "codex" });
+  await ask(host, core, ui, 3, "pick.save", { station: "ws/st", of: "connect-new:telegram" });
+  flow.go(topic, ui, "telegramToken");
+  view = flow.value(topic);
+  assert.deepEqual([view.step, view.back, view.number, view.total, view.telegram.canVerify], ["telegramToken", "telegramBind", 3, 4, false]);
+  const shaped = present.decorate(topic, structuredClone(view), { now: 0, offsetMin: 0 });
+  assert.ok("ok" in conform("ConnectFlowView", shaped), JSON.stringify(conform("ConnectFlowView", shaped)));
+  // Nothing is made before the token is checked, nor sent while it does not read as a bot's.
+  await assert.rejects(ask(host, core, ui, 4, "connect.flow.verify", form));
+  await ask(host, core, ui, 5, "connect.flow.edit", { ...form, input: { telegram: { token } } });
+  await assert.rejects(ask(host, core, ui, 6, "connect.flow.create", form));
+  await ask(host, core, ui, 7, "connect.flow.verify", form);
+  assert.deepEqual(stationPosted(host, "/telegram/verify"), [{ botToken: token }]);
+  view = flow.value(topic);
+  assert.deepEqual([view.telegram.verified, view.telegram.identity.username, view.telegram.webhook], [true, "my_bot", "https://hook.example/tg"]);
+  // A webhook is removed only when the person says so.
+  await assert.rejects(ask(host, core, ui, 8, "connect.flow.create", form));
+  // Another token is another bot: what was found goes.
+  await ask(host, core, ui, 9, "connect.flow.edit", { ...form, input: { telegram: { token: `${token}x` } } });
+  view = flow.value(topic);
+  assert.deepEqual([view.telegram.verified, view.telegram.identity ?? null, view.telegram.webhook], [false, null, null]);
+  await ask(host, core, ui, 10, "connect.flow.edit", { ...form, input: { telegram: { token, takeOver: true } } });
+  await ask(host, core, ui, 11, "connect.flow.verify", form);
+  assert.equal(flow.value(topic).telegram.verified, true);
+  // The station refuses: its words stand, and adding is tried again.
+  await assert.rejects(ask(host, core, ui, 12, "connect.flow.create", form));
+  view = flow.value(topic);
+  assert.deepEqual([view.step, typeof view.telegram.error, view.telegram.creating], ["telegramToken", "string", false]);
+  refuse = false;
+  await ask(host, core, ui, 13, "connect.flow.create", form);
+  const made = stationPosted(host, "/telegram/connects").at(-1);
+  assert.deepEqual([made.telegram, made.bind.runtime, made.mode, made.requireMention], [{ botToken: token, takeOverWebhook: true }, "codex", "multi-session", true]);
+  view = flow.value(topic);
+  assert.deepEqual([view.step, view.back, view.telegram.connect, view.telegram.token, view.telegram.pairing.code, view.telegram.error], ["telegramPair", "close", "mybot", "", "K7Q2M9XA", null]);
+  assert.equal(view.telegram.identity.username, "my_bot");
+  assert.deepEqual(view.telegram.qr, qr(pairing.link), "the code's link is drawn as a QR code");
+  // The pairing step follows the station: a newer code, and who has paired as they do.
+  withOverview({ telegramPairings: [{ ...pairing, code: "SECOND22" }], connects: [{ id: "mybot", kind: "telegram", telegram: { botId: "123456789", username: "my_bot", hasToken: true, link: "https://t.me/my_bot", users: [{ id: "987", name: "@alice", by: "me@example.com" }] } }] });
+  await host.settle();
+  view = flow.value(topic);
+  assert.deepEqual([view.telegram.pairing.code, view.telegram.users.map((u: J) => u.name)], ["SECOND22", ["@alice"]]);
+  // The code was used (or cancelled): the station no longer says it, and the wizard never shows it again, neither the one
+  // it was first given nor the one the overview had since
+  withOverview({ telegramPairings: [] });
+  await host.settle();
+  view = flow.value(topic);
+  assert.equal(view.telegram.pairing, undefined, "no used code is shown again");
+  assert.equal(view.telegram.qr, undefined, "nor its QR code");
+  // A code just asked for is shown before any overview has it
+  await ask(host, core, ui, 14, "connect.flow.pair", form);
+  assert.equal(stationPosted(host, "/telegram/connects/mybot/pairings").length, 1);
+  assert.equal(flow.value(topic).telegram.pairing.code, "NEWCODE22");
+  // ... until an overview has shown it once and then not
+  withOverview({ telegramPairings: [{ ...pairing, code: "NEWCODE22" }] });
+  await host.settle();
+  assert.equal(flow.value(topic).telegram.pairing.code, "NEWCODE22");
+  withOverview({ telegramPairings: [] });
+  await host.settle();
+  assert.equal(flow.value(topic).telegram.pairing, undefined, "a code the station let go is gone");
+  core.close();
+});
+
+test("telegram_pair_answers_the_code_with_its_link_as_a_qr_code_and_leaves_the_station_answer_alone", async () => {
+  const { host, core } = await choosing();
+  const answer = { connect: "mybot", code: "K7Q2M9XA", link: "https://t.me/my_bot?start=K7Q2M9XA", expiresAt: 1_790_000_600_000 };
+  const sent = structuredClone(answer);
+  stationReplies(host, (req) => (req.method === "POST" && req.url.endsWith("/telegram/connects/mybot/pairings") ? answer : undefined));
+  const ui = core.connect();
+  const out = await ask(host, core, ui, 1, "telegram.pair", { station: "ws/st", id: "mybot" });
+  assert.deepEqual(out, { ...sent, qr: qr(sent.link) });
+  assert.deepEqual(answer, sent, "the station's own answer is not written into");
+  core.close();
+});
+
+test("telegram_pair_leaves_qr_out_where_the_link_cannot_be_drawn", async () => {
+  const { host, core } = await choosing();
+  // (a link too long for any QR code: `qr` gives none, and the answer carries no `qr` field at all, as the Pion core's)
+  const answer = { connect: "mybot", code: "K7Q2M9XA", link: `https://t.me/my_bot?start=${"K".repeat(4000)}`, expiresAt: 1_790_000_600_000 };
+  assert.equal(qr(answer.link), null, "the link cannot be drawn");
+  stationReplies(host, (req) => (req.method === "POST" && req.url.endsWith("/telegram/connects/mybot/pairings") ? answer : undefined));
+  const ui = core.connect();
+  const out = await ask(host, core, ui, 1, "telegram.pair", { station: "ws/st", id: "mybot" });
+  assert.deepEqual(out, answer);
+  assert.equal("qr" in (out as object), false, "no qr field, not a null one");
   core.close();
 });
 

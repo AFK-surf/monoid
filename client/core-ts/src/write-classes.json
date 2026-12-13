@@ -1,5 +1,5 @@
 {
- "about": "How each operation a UI can name (client/core-ts/src/ops.ts PARAMS) and each call either core answers by name (the Pion core's dispatchers and what they hand the name to, client/core-ts/src/core/calls.ts parseCall) is shown, held by scripts/check-structure.mjs rule 7. put: shown at once over its station's overview or agents' memory (cc_puts.pion, cc_put_specs.pion PUT_OPS). watermark: a read mark shown at once. outbox: a message kept and sent behind. overlay: a chat's row, or a workspace's name, changed at once over what was said. carried: a record kept here and carried to the stations (or the operation that carries one). server: shown only as its station or the cloud answers, under the reason why. todo: could be shown at once and is not yet (TODO_MOST, which only falls). read: asks, changes nothing. local: this device's alone. stream: live input to an open view.",
+ "about": "How each operation a UI can name (client/core-ts/src/ops.ts PARAMS) and each call either core answers by name (the Pion core's dispatchers and what they hand the name to, client/core-ts/src/core/calls.ts parseCall) is shown, held by scripts/check-structure.mjs rule 7. put: shown at once over its station's overview or agents' memory (cc_puts.pion, cc_put_specs.pion PUT_OPS). watermark: a read mark shown at once. outbox: a message kept and sent behind. overlay: a chat's row, project info or a workspace's name, changed at once over what was said. Only the Pion core previews project.* writes. carried: a record kept here and carried to the stations (or the operation that carries one). server: shown only as its station or the cloud answers, under the reason why. todo: could be shown at once and is not yet (TODO_MOST, which only falls). read: asks, changes nothing. local: this device's alone. stream: live input to an open view.",
  "put": [
   "archiving.save",
   "autoChats.save",
@@ -44,6 +44,9 @@
   "chat.xshareAdd",
   "decision.close",
   "decision.dismiss",
+  "project.merge",
+  "project.rename",
+  "project.updateInfo",
   "workspace.rename",
   "workspace.renameStation"
  ],
@@ -54,6 +57,8 @@
   "gitIdentity.retry",
   "gitIdentity.set",
   "gitIdentity.setMine",
+  "inbox.dismiss",
+  "inbox.snooze",
   "preset.add",
   "preset.copy",
   "preset.delete",
@@ -65,11 +70,7 @@
   "widget.setState",
   "workspaceSettings.set"
  ],
- "todo": [
-  "project.merge",
-  "project.rename",
-  "project.updateInfo"
- ],
+ "todo": [],
  "server": {
   "it is signed into a lock or coordinated by the cloud's CAS, or asks a device's or its owner's approval: only the answer says it holds": [
    "adb.decide",
@@ -163,6 +164,7 @@
    "connect.flow.create",
    "connect.flow.go",
    "connect.flow.make",
+   "connect.flow.pair",
    "connect.flow.register",
    "connect.flow.verify",
    "connect.putSlackApp",
@@ -205,6 +207,11 @@
    "slack.removeConfigToken",
    "slack.tokens.verify",
    "slack.verify",
+   "telegram.cancelPairing",
+   "telegram.createConnect",
+   "telegram.pair",
+   "telegram.setToken",
+   "telegram.verify",
    "vault.acceptTofu",
    "vault.confirmRecovery",
    "vault.create",
@@ -236,6 +243,7 @@
    "session.delete",
    "slack.dropApp",
    "software.uninstall",
+   "telegram.unbind",
    "vault.delete",
    "vault.deleteItem",
    "workspace.delete",
@@ -267,6 +275,7 @@
    "connect.hubVerify",
    "connect.move",
    "connect.reconnect",
+   "copies.compact",
    "copies.handoff",
    "copies.restore",
    "copies.retire",
@@ -346,32 +355,6 @@
   "it is checked against what it was made from (`baseHash`): a conflict is the station's to say": [
    "memory.put"
   ],
-  "the operator console's: the cloud's own records, changed only as it says": [
-   "admin.addOwners",
-   "admin.block",
-   "admin.createCode",
-   "admin.createKey",
-   "admin.createWorkspace",
-   "admin.deleteWorkspace",
-   "admin.enroll",
-   "admin.feedbackReply",
-   "admin.feedbackStatus",
-   "admin.hubRotateKey",
-   "admin.hubSet",
-   "admin.relayPut",
-   "admin.relayRemove",
-   "admin.relayToken",
-   "admin.relayTokenRevoke",
-   "admin.removeAdded",
-   "admin.removePending",
-   "admin.revokeCode",
-   "admin.revokeKey",
-   "admin.setBeta",
-   "admin.setLimits",
-   "admin.setMayCreate",
-   "admin.setPending",
-   "admin.workspaceSetHub"
-  ],
   "what it shows is the station's reading of what was asked (a rule parsed into its own words, the chats checked again under a policy): only it can say it": [
    "automaticDecisions.policy",
    "proposal.resolve",
@@ -392,7 +375,6 @@
   "account.doc",
   "account.referral",
   "accounts",
-  "admin.me",
   "archive.filters",
   "cache.usage",
   "chat.around",
@@ -488,6 +470,7 @@
   "screen.view",
   "search.chats",
   "search.messages",
+  "session.deletePreview",
   "session.transcript",
   "sessions.list",
   "settings.get",

@@ -64,15 +64,16 @@ fn ClientCore::frame_noted(self : ClientCore, ev : CoreEvent) -> Unit {
 pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protocol::Topic) -> Bool)] {
   let out : Array[(String, (protocol::Topic) -> Bool)] = []
   // a transcript read or told, a live view, a session's detail or a station's sessions changed (`cc_transcript.pion`)
-  let (sessions_touched, stations_listed) = self.take_transcripts_touched()
+  // (a chat page told only of those whose change it may read: not a timeline read alone, `transcript_touch`)
+  let (sessions_touched, chat_sessions, stations_listed) = self.take_transcripts_touched()
   // (what was said in Slack, kept with the transcripts: the chats shown and the histories naming its people:
   // `cc_elsewhere.pion`)
   let (slack, slack_names) = self.take_slack_touched()
   // (what the vaults hold changed: the chats shown answer their vault cards by it, `cc_vault_views.pion`)
   let vault_cards = self.take_vault_touched()
-  if vault_cards || slack.length() > 0 || sessions_touched.length() > 0 {
+  if vault_cards || slack.length() > 0 || chat_sessions.length() > 0 {
     out.push(("chat", fn(topic : protocol::Topic) -> Bool {
-      vault_cards || self.chat_reads_touched(topic, sessions_touched, slack, slack_names)
+      vault_cards || self.chat_reads_touched(topic, chat_sessions, slack, slack_names)
     }))
   }
   if slack_names.length() > 0 || sessions_touched.length() > 0 {
@@ -102,7 +103,7 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
   for key in self.frame_touched.threads.keys() { deps.changed(key) }
   self.frame_touched.threads.clear()
   for pair in slack { deps.changed("said:" + tk(self.page_station(pair.0), pair.1)) }
-  for pair in sessions_touched { deps.changed("said:" + tk(self.page_station(pair.0), pair.1)) }
+  for pair in chat_sessions { deps.changed("said:" + tk(self.page_station(pair.0), pair.1)) }
   for st in slack_names.keys() { deps.changed("names:" + self.page_station(st)) }
   // `chat_agent` and `chat_tag` made again after the first views (`cc_jobs_kept.pion`): what reads them read again
   // (`data.ts` tells every read as `db/account.ts` `ensureLogNumberStep` remakes them)

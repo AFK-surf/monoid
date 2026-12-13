@@ -948,6 +948,7 @@ struct Asked {
   remote_from : Int64
   remote_runs : Bool
   metadata : Bool
+  parts : Option[String]
 }
 
 pub fn remote_runs_since(
@@ -1091,7 +1092,11 @@ fn usage_answer_parts(
   words : base_codec::Json,
 ) -> Result[UsageAnswer, readops_core::ReadError] {
   let viewer = readops_local::viewer_of(a.viewer)
-  let visible = match readops_local::usage_groups(db, a.from, a.to, a.offset, viewer) {
+  let groups = match a.parts {
+    Some(keys) => daily_groups(db, a, viewer, keys)
+    None => readops_local::usage_groups(db, a.from, a.to, a.offset, viewer)
+  }
+  let visible = match groups {
     Ok(gs) => gs
     Err(e) => return Err(e)
   }
@@ -1262,6 +1267,14 @@ fn usage_answer_parts(
           ]),
         ),
       )
+    }
+    // Day bodies contain only the rows and their thread titles. Attribution uses
+    // the first usable owner in the entire window and belongs to the index.
+    if a.parts.is_some() {
+      return Ok(UsageAnswer::{
+        fields: [("rows", base_codec::json_arr(rows)), ("threads", base_codec::json_obj(threads))],
+        profiles: None,
+      })
     }
     let owners_map : Map[String, String] = Map::new()
     let owner_sessions : Array[String] = []
@@ -1870,6 +1883,7 @@ fn usage_page_parts(
   state : readops_core::ReaderState,
   data : String,
   ask : base_codec::Json,
+  parts : Option[String],
 ) -> Result[UsageAnswer, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
   let viewer = match readops_core::json_val(args, "viewer") {
@@ -1955,6 +1969,7 @@ fn usage_page_parts(
     remote_from: remote_from,
     remote_runs: remote_runs,
     metadata: true,
+    parts,
   }
   usage_answer_parts(
     db,
@@ -1976,14 +1991,30 @@ pub fn usage_page_json_str(
   data : String,
   ask : base_codec::Json,
 ) -> Result[String, readops_core::ReadError] {
-  match usage_page_parts(db, state, data, ask) {
+  let args = readops_core::json_val_or_null(ask, "args")
+  let daily = readops_core::json_val(args, "daily")
+  let parts = match daily {
+    Some(Str("blocks")) => match readops_core::json_val(args, "parts") {
+      Some(Str(keys)) if valid_usage_parts(keys) => Some(keys)
+      _ => return Err(readops_core::ReadError::App("invalid usage parts"))
+    }
+    Some(Str("index")) => None
+    None => None
+    _ => return Err(readops_core::ReadError::App("invalid usage request"))
+  }
+  match usage_page_parts(db, state, data, ask, parts) {
+    Ok(ans) if daily.is_some() => match big_given(readops_core::json_val(args, "tz")) {
+      Ok(tz) => daily_answer(ans, args, tz, parts)
+      Err(e) => Err(e)
+    }
     Ok(ans) => Ok(serialize_usage_answer_with(ans, sql_db::stringify_json, js_json::stringify))
     Err(e) => Err(e)
   }
 }
 
-/// A span of usage read at once, at most (ops-usage.ts SPAN_MAX_MS).
-let SPAN_MAX_MS : Double = 31.0 * 24.0 * 60.0 * 60000.0
+/// A span of usage read at once, at most (ops-usage.ts SPAN_MAX_MS): a Comma connect's build reads from the start of
+/// the day 31 days ago until now, up to 32 days.
+let SPAN_MAX_MS : Double = 32.0 * 24.0 * 60.0 * 60000.0
 
 /// outflow.ts `outflowUsage` (`outflow.read` v1 `usage`).
 pub fn outflow_usage(

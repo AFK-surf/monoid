@@ -113,7 +113,10 @@ test "pc batch: remove before reading a returning member and repair each account
   let key = b6b_required(pcb_ok(store::pc_key_of(db, address, "p-1")))
   let kept = pcs_kept(core)
   // Exercise the overlap directly. The station supplies the same profile again after it was removed.
-  let t = PcTouched::{ allowed: Map::new(), heads: Map::new(), addresses: [address], shares: ["absent"], hosts: [], gone: [(address, "p-1")], rows: [], changed: true }
+  let t = PcTouched::new(true)
+  pc_push_new(t.addresses, t.addresses_seen, address)
+  pc_push_new(t.shares, t.shares_seen, "absent")
+  t.gone.push((address, "p-1"))
   pcb_ok(core.pc_regroup(b, OPS_WS, roster, t))
   pcb_ok(b.commit())
   pcs_must(pcs_kept(core) == kept, "membership restored after deletion")
@@ -134,4 +137,87 @@ test "pc batch: remove before reading a returning member and repair each account
     pcs_must(pcs_kept(core) == kept, "restored " + change)
   }
   core.stop()
+}
+
+test "profile foreground: a failure inside the second account insert rolls back every batch" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  let kept = pcs_kept(core)
+  let gen = pcs_int(core, "SELECT gen FROM pc_view_gen")
+  let made = core.pc.made.get(OPS_WS)
+  let ps = pf_many(1, 128)
+  ps[128] = pcs_sub("p-1-128", "Last", "s1-128@example.com", true)
+  // Stop on the 96th new account, after the profiles, members and first 64 accounts were written.
+  pcb_ok(core.db.exec("CREATE TEMP TRIGGER stop_batch BEFORE INSERT ON pc_account WHEN (SELECT count(*) FROM pc_account WHERE rep_pid LIKE 'p-1-%') = 95 BEGIN SELECT RAISE(ABORT, 'stop batch'); END"))
+  pcs_write(core, 1, pcs_overview(ps, 1))
+  let start = s.ran.length()
+  pcs_turns(rt)
+  let end = s.ran.length()
+  let profiles = "INSERT OR REPLACE INTO pc_profile "
+  let members = "INSERT OR REPLACE INTO pc_account_member "
+  let accounts = "INSERT OR REPLACE INTO pc_account "
+  pcs_must(pcs_asked(s, start, end, profiles) == 3 && pcs_asked(s, start, end, members) == 3, "129 profiles and members")
+  pcs_must(pcs_asked(s, start, end, accounts) == 2 && pcs_asked(s, start, end, "ROLLBACK") == 1, "second account insert failed")
+  pcs_must(pcs_kept(core) == kept && pcs_int(core, "SELECT gen FROM pc_view_gen") == gen, "all rows and generation rolled back")
+  pcs_must(core.pc.made.get(OPS_WS) == made && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1 && !core.pc.scheduled.contains(OPS_WS), "still marked, no automatic retry")
+  pcb_ok(core.db.exec("DROP TRIGGER stop_batch"))
+  let retry = s.ran.length()
+  core.pc_settle_soon(OPS_WS)
+  pcs_turns(rt)
+  pcs_must(pcs_asked(s, retry, s.ran.length(), accounts) == 3 && pcs_int(core, "SELECT count(*) FROM pc_account") == 129, "retry wrote the last partial batch")
+  pcs_same_as_whole(core, rt, "batch retry")
+
+  // The email still orders this account after a rename. Disabling it changes the seed's available stations.
+  for disable in [false, true] {
+    let change = if disable { "disable" } else { "rename" }
+    ps[95] = if disable {
+      j_set_field(ps[95], "enabled", base_codec::json_bool(false))
+    } else {
+      j_set_field(ps[95], "name", base_codec::json_str("Renamed"))
+    }
+    let hot = s.ran.length()
+    pf_station_profiles(core, rt, 1, ps)
+    let done = s.ran.length()
+    for head in [profiles, accounts, members] {
+      let want = if head == profiles || (head == accounts && disable) { 1 } else { 0 }
+      let n = pcs_asked(s, hot, done, head)
+      pcs_must(n == want, change + ": " + n.to_string() + " statements for " + head)
+      for i in hot..<done {
+        if s.ran[i].starts_with(head) { pcs_must(!s.ran[i].contains("), ("), change + ": one row for " + head) }
+      }
+    }
+    let avail = pcs_int(core, "SELECT json_array_length(seed, '$.avail') FROM pc_account WHERE rep_pid = 'p-1-95'")
+    pcs_must(avail == (if disable { 0 } else { 1 }), change + ": available stations")
+    pcs_same_as_whole(core, rt, change)
+  }
+  core.stop()
+}
+
+test "profile foreground: the first profile of an id owns its allow list until replaced, removed or migrated" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  let host = pcs_lent("host")
+  let share = b6b_required(base_codec::json_get(host, "share"))
+  let offered = j_set_field(host, "share", j_set_field(share, "allow", base_codec::json_arr([base_codec::json_str("st2")])))
+  let empty = j_set_field(host, "share", j_set_field(share, "allow", base_codec::json_arr([])))
+  let allowed = "SELECT count(*) FROM pc_share_allow"
+  let profiles = "SELECT count(*) FROM pc_profile"
+  pf_station_profiles(core, rt, 1, [offered, empty])
+  pcs_must(pcs_int(core, profiles) == 1 && pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid='lend' AND station='st2'") == 1, "a duplicate cannot revoke")
+  pcs_same_as_whole(core, rt, "first grants")
+  pf_station_profiles(core, rt, 1, [empty, offered])
+  pcs_must(pcs_int(core, profiles) == 1 && pcs_int(core, allowed) == 0, "the next first revokes, a duplicate cannot grant")
+  pcs_same_as_whole(core, rt, "first revokes")
+  pf_station_profiles(core, rt, 1, [offered])
+  pcs_must(pcs_int(core, allowed) == 1, "granted again")
+  pf_station_profiles(core, rt, 1, [])
+  pcs_must(pcs_int(core, profiles) == 0 && pcs_int(core, allowed) == 0, "removing a profile removes its grants")
+  pf_station_profiles(core, rt, 1, [offered])
+  pcs_must(pcs_int(core, allowed) == 1, "grant before migration")
+  mt_run(core.db, "UPDATE meta SET value='old' WHERE key='kept pc_accounts'")
+  core.stop()
+  core.db.close()
+  let next = dk_open(rt, s, FileStation::new())
+  pcs_must(pcs_int(next, profiles) == 0 && pcs_int(next, allowed) == 0 && pcs_int(next, "SELECT count(*) FROM pc_dirty") == 1, "migration resets both tables and marks the station")
+  next.stop()
 }

@@ -309,7 +309,7 @@ export const MeshLive = Layer.effectDiscard(
             for (const thread of titled) store?.retitled(thread);
             store?.told(changes);
           };
-          served.says = { claim: (viewer, path, key, lang) => admin.claimSay(viewer, path, key, lang), said: (thread, n, text, row) => admin.saidElsewhere(thread, n, text, row) };
+          served.says = { claim: (viewer, path, key, lang) => admin.claimSay(viewer, path, key, lang), said: (...args) => admin.saidElsewhere(...args) };
           // (a program that ended or missed liveness probes is taken off live routes at once, and put back once healthy
           // or replaced on a fresh socket path; the front pushes updates to existing connections via conn.routes)
           served.onRoutes = (paths, ack) => void route(ALPN, paths, FRONT_ROUTES, ack).catch(() => {});
@@ -406,6 +406,8 @@ export const MeshLive = Layer.effectDiscard(
     yield* Effect.forkScoped(keptRunning(run));
     // (LIFO: closes the bus before keptRunning is interrupted so shutdown never leaves peers detached waiting MESH_WAIT_MS)
     yield* Effect.addFinalizer(() => Effect.sync(() => peers.close()));
+    // Run once on station shutdown, while the last transport is still attached.
+    yield* Effect.addFinalizer(() => Effect.promise(async () => { await side.beforePeersClose?.(); }));
   }),
 );
 

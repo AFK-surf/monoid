@@ -8,6 +8,7 @@ import type { HubEventStream } from "../api/events.ts";
 // here: who is let in (the credentials still.fail cloud signs, the locks) and what a request is answered (the routes).
 import type { Admin } from "../api/admin.ts";
 import { langOfCore, queryPairs, refusalFields } from "../api/request.ts";
+import { applyUniversalS1aGetTag } from "../api/s1a-tag.ts";
 import { CodedRefusal, type NoticeCode, code } from "../ops/notice-code.ts";
 import { BUILD_HEADER, COUNTED_FROM, buildOf, coreTooOld } from "../api/oldest.ts";
 import { LOGS_ANY_FROM_BUILD, LOGS_BEFORE, MOVED_FROM_BUILD, ROOT_OUT_FROM_BUILD, SETTINGS_FROM_BUILD } from "../../../shared/moved-from.ts";
@@ -1268,17 +1269,20 @@ async function handledOf(m: Pick<Members, "cloud" | "admin" | "up">, method: str
   // The workspace lock (cloud/lock.ts): the station's, here where the device that brings it is known.
   if (route === "/lock") {
     const [status, said] = lockRoute(m.cloud, method, at < 0 ? [] : queryPairs(rest.slice(at + 1)), body, viewer);
-    return { handled: await kept(status, said), headers, rest };
+    const handled = applyUniversalS1aGetTag(method, rest, headers, viewer, langOfCore(headers), await kept(status, said));
+    return { handled, headers, rest };
   }
   // The workspace's ways (mesh/ways.ts): read by its members' devices, changed from the app's 连接方式.
   if (route === "/ways") {
     const [status, said] = waysRoute(m.cloud, method, body, viewer);
-    return { handled: json(status, said), headers, rest };
+    const handled = applyUniversalS1aGetTag(method, rest, headers, viewer, langOfCore(headers), json(status, said));
+    return { handled, headers, rest };
   }
   // The stations' names and marks (mesh/station-marks.ts): read by its members' devices, this station's own changed.
   if (route === "/station-marks" || route === "/station-mark") {
     const [status, said] = stationMarksRoute(m.cloud, method, body, viewer, route === "/station-mark");
-    return { handled: json(status, said), headers, rest };
+    const handled = applyUniversalS1aGetTag(method, rest, headers, viewer, langOfCore(headers), json(status, said));
+    return { handled, headers, rest };
   }
   const lockPart = /^\/lock\/(person|devices|device-keys|bodies|logs|heads|given)$/.exec(route);
   if (lockPart) {
@@ -1288,7 +1292,8 @@ async function handledOf(m: Pick<Members, "cloud" | "admin" | "up">, method: str
     }
     const [status, said] = lockPartRoute(m.cloud, lockPart[1]!, method, body, viewer);
     const handled = await kept(status, said);
-    return { handled: lockPart[1] === "person" && method === "GET" ? tagged(handled, headers) : handled, headers, rest };
+    if (lockPart[1] === "person" && method === "GET") return { handled: tagged(handled, headers), headers, rest };
+    return { handled: applyUniversalS1aGetTag(method, rest, headers, viewer, langOfCore(headers), handled), headers, rest };
   }
   const handled = await m.admin.handle({
     method,

@@ -7,6 +7,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // What takes a chat's page made as nodes elsewhere in its list (the old list's to_latest and list_after's go-to, as
@@ -168,6 +169,15 @@ fn chat_reader_at(s : view::Sight[String], rs : ChatBodyNow, place : view::ListP
   while j < rs.keys.length() {
     let k = rs.keys[j]
     match collections::opt_map(rs.get(k), fn(row) { row.entry }) {
+      Some(.NoticeGroup(g)) if !first || s.tall - s.into > top - cover + 0.5 || (k == s.last && slice >= s.last_slice) => {
+        let top = at
+        return Some(ChatReaderAt::{
+          seq: g.first_seq,
+          off: sfbase::kept_place_of(top, cover),
+          piece: -1,
+          piece_off: sfbase::kept_place_of(top, cover),
+        })
+      }
       Some(.Said(m)) if !first || s.tall - s.into > top - cover + 0.5 || (k == s.last && slice >= s.last_slice) => {
         let top = at
         // (a slice of a long message: that slice's top as well, and the whole message's by how far down it the slice
@@ -186,6 +196,14 @@ fn chat_reader_at(s : view::Sight[String], rs : ChatBodyNow, place : view::ListP
                 Some(sp) => {
                   let at = sfbase::kept_place_of(sp - s.into, cover)
                   return Some(ChatReaderAt::{ seq: next.seq, off: at, piece: if rs.slices(qk) > 1 { 0 } else { -1 }, piece_off: at })
+                }
+                Option::None => break
+              }
+              Some(.NoticeGroup(g)) =>
+              match place.span_between(s.first, qk, from_slice=s.slice, measured=true) {
+                Some(sp) => {
+                  let at = sfbase::kept_place_of(sp - s.into, cover)
+                  return Some(ChatReaderAt::{ seq: g.first_seq, off: at, piece: -1, piece_off: at })
                 }
                 Option::None => break
               }
@@ -240,6 +258,7 @@ fn chat_bottom_in_sight(s : view::Sight[String], rs : ChatBodyNow) -> Double {
   while i >= 0 {
     match collections::opt_map(rs.get(rs.keys[i]), fn(row) { row.entry }) {
       Some(.Said(m)) => return m.seq
+      Some(.NoticeGroup(g)) => return g.last_notice_seq
       _ => ()
     }
     if rs.keys[i] == s.first {
@@ -338,26 +357,16 @@ fn chat_piece_sought(rs : ChatBodyNow, k : String, row : ChatBodyRow, m : sfbase
 /// The window's first and greatest seq (a local message can have a negative seq), and the first row
 /// at target, falling back to the first notice folding it. Only the chosen row needs its message.
 fn chat_jump_target(rs : ChatBodyNow, target : Double) -> (Option[Double], Option[Double], Option[String]) {
-  let mut first : Option[Double] = None
-  let mut last : Option[Double] = None
-  let mut at : Option[String] = None
-  let mut folded : Option[String] = None
-  for k in rs.keys {
-    guard rs.said_seqs(k) is Some((seq, end)) else { continue }
-    if first is None {
-      first = Some(seq)
-    }
-    match last {
-      Some(l) if seq <= l => ()
-      _ => last = Some(seq)
-    }
-    if seq == target && at is None {
-      at = Some(k)
-    } else if folded is None && seq < target && target <= end {
-      folded = Some(k)
+  let index = rs.seq_index()
+  if index.exact.get(target) is Some(pair) {
+    return (index.first, index.greatest, Some(pair.0))
+  }
+  for fold in index.folds {
+    if fold.0 < target && target <= fold.1 {
+      return (index.first, index.greatest, Some(fold.2))
     }
   }
-  (first, last, if at is Some(_) { at } else { folded })
+  (index.first, index.greatest, None)
 }
 
 ///|
@@ -546,7 +555,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     match ext_want {
       Some(ext_key) if ext_key != "" => {
         let sk = "s:" + ext_key
-        if collections::arr_search(rs.keys, sk) is Some(_) {
+        if rs.index_of(sk) is Some(_) {
           sfbase::go_tos.remove(chat)
           sfbase::go_to_elsewhere.remove(chat)
           sfbase::go_to_passages.remove(chat)
@@ -563,7 +572,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           let off = sfbase::kept_place_of(signals::untracked(top) - c - gap, c)
           let in_sight = match jump.sight.untracked() {
             Some((first, last, _)) =>
-            match (collections::arr_search(rs.keys, first), collections::arr_search(rs.keys, sk), collections::arr_search(rs.keys, last)) {
+            match (rs.index_of(first), rs.index_of(sk), rs.index_of(last)) {
               (Some(a), Some(i), Some(b)) => a <= i && i <= b
               _ => false
             }
@@ -584,11 +593,55 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     }
     let (first, last, found) = chat_jump_target(rs, target)
     let at = collections::opt_bind(found, fn(k) {
-      guard rs.get(k) is Some(row) && row.entry is .Said(m) else { return None }
-      Some((k, m, row))
+      match rs.get(k) {
+        Some(row) => match row.entry {
+          .Said(m) => Some((k, m, row, Option::None))
+          .NoticeGroup(g) => {
+            let picked : Option[(Int, sfbase::Message)] = if g.items.length() > 0 {
+              let mut hit = (0, g.items[0])
+              for idx, item in g.items {
+                if item.seq == target || (item.seq <= target && target <= item.notice_last_seq) {
+                  hit = (idx, item)
+                  break
+                }
+              }
+              Some(hit)
+            } else {
+              match row.group_loader {
+                Some(l) => (l.find_target)(target)
+                Option::None => Option::None
+              }
+            }
+            match picked {
+              Some((idx, m)) => Some((k, m, row, Some((g.first_ts, g.count, idx))))
+              Option::None => None
+            }
+          }
+          _ => None
+        }
+        None => None
+      }
     })
     match at {
-      Some((k, m, row)) => {
+      Some((k, m, row, group_hit)) => {
+        // Jumping to a notice inside a collapsed NoticeGroup automatically expands it to a bounded <=20 window holding target and marks target sought.
+        match group_hit {
+          Some((first_ts, count, idx)) => {
+            let gk = "ng:" + first_ts
+            let win_start = if idx + notice_group_page <= count {
+              idx - idx % notice_group_page
+            } else if count > notice_group_page {
+              count - notice_group_page
+            } else {
+              0
+            }
+            let win_end = if win_start + notice_group_page < count { win_start + notice_group_page } else { -1 }
+            notice_group_windows.put(gk, (win_start, win_end))
+            notice_group_sought.put(gk, m.ts)
+            notices_open.put(gk, true)
+          }
+          Option::None => ()
+        }
         // When jumping to an external `elsewhere` row whose `"s:<key>"` isn't in this window yet (e.g. many agent
         // replies separate the anchor person message from the external message), step forward one window via
         // `chat.around` before falling back to the anchor row.
@@ -668,7 +721,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         // measured as it shows); one out of sight, its place only counted, there at once: `glide`)
         let in_sight = match jump.sight.untracked() {
           Some((first, last, _)) =>
-          match (collections::arr_search(rs.keys, first), collections::arr_search(rs.keys, k), collections::arr_search(rs.keys, last)) {
+          match (rs.index_of(first), rs.index_of(k), rs.index_of(last)) {
             (Some(a), Some(i), Some(b)) => a <= i && i <= b
             _ => false
           }
@@ -693,7 +746,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           }
         }
         jump.put.set(1)
-        chat_stand(jump, place, k, stand_at, c, slice=pk, glide=back is Option::None && in_sight, sought=back is Option::None)
+        chat_stand(jump, place, k, stand_at, c, slice=pk, glide=back is Option::None && in_sight && group_hit is Option::None, sought=back is Option::None)
       }
       Option::None if first is Some(f) && last is Some(l) && target >= f && target <= l => give_up(true)
       // (past all the device holds of the chat, none said to come after it: not on the device yet (a notification
@@ -739,7 +792,27 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
       }
     }
   }
-  v.reacts(fn() { ((rows.keys)(), sfbase::go_tos_said.get()) }, fn(_) { goes() })
+  v.reacts(fn() {
+    let ks = (rows.keys)()
+    let said = sfbase::go_tos_said.get()
+    let (gv, tail_hi) = if collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) {
+      let mut hi = -1.0
+      let mut i = ks.length() - 1
+      while i >= 0 {
+        match (rows.seqs.read)(ks[i]) {
+          Some((_, end)) => {
+            hi = end
+            break
+          }
+          None => i -= 1
+        }
+      }
+      ((rows.groups_ver)(), hi)
+    } else {
+      (0, -1.0)
+    }
+    (ks, gv, tail_hi, said)
+  }, fn(_) { goes() })
   // (a message waited for past the chat's end, the reader's hand on the list meanwhile: let go of, unsaid)
   v.reacts(fn() { scroll.in_hand() }, fn(held) {
     if held && jump.beyond >= 0.0 && collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(jump.beyond) {
@@ -953,6 +1026,9 @@ fn chat_floats_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef
 /// in and out over float_ms.
 fn chat_float_stand(stand : view::View, jump : ChatJump, chat : String) -> Unit {
   stand.row(.Is(true), loc="src/sfpages/chat_jump_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/chat_jump_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/chat_jump_node.pion@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/chat_jump_node.pion@stillfail") |> ignore
+  // (laid out alone, as big as its column gives it whatever it holds: what moves or comes and goes on it (its capsule's
+  // buttons, its way over the count) laid out again from it, never the page round it, a frame of a scroll at a time)
+  stand.lays_out_alone() |> ignore
   // (none at rest: bound once a column has first set off on such a way, at that cause, never before)
   let bound = signals::ref_new(false)
   stand.reacts(fn() { sfbase::column_set_off_count() > 0 }, fn(going) {
@@ -1220,7 +1296,14 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   let room = match room { Some(x) => x, None => fn() { 0.0 } }
   let bar = match bar { Some(x) => x, None => top }
 
+  // (what it last said held across no auth boundary of the chat's workspace: sfbase's workspace_auth_epoch)
+  let rail_ws = match utf16::find(r.station, "/") {
+    Some(i) => utf16::slice(r.station, 0, i)
+    None => r.station
+  }
+  let said_epoch = signals::ref_new(-1)
   let said = signals::computed(fn(was) {
+    let epoch = sfbase::workspace_auth_epoch(rail_ws)
     // (its outline asked only where the rail asks it and has room for it: chat_rail_said's own guard, before the topic)
     guard (src.asks_outline)() && rail_fits(width()) else { return None }
     match view().thread {
@@ -1231,11 +1314,15 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // first answer, never the rail let go of and made again; sfbase's asked_again.mbt)
         if t.value is Option::None && t.error is Option::None && (src.asks_outline)() && rail_fits(width()) {
           match was {
-            Some(Some(prev)) => return Some(prev)
+            Some(Some(prev)) if epoch == said_epoch.v => return Some(prev)
             _ => ()
           }
         }
-        chat_rail_said(src, outline, view, width)
+        let now = chat_rail_said(src, outline, view, width)
+        if now is Some(_) {
+          said_epoch.v = epoch
+        }
+        now
       }
       Option::None => Option::None
     }
@@ -1480,7 +1567,12 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
     // (each post asked about seen among the rows in sight: shown while any of them is not, as the old page's
     // asks_in_view, every one in view to hide it; the one the chat's end says it stands on (the core's `stateAsk`)
     // seen where that line is, not its post, as ask_rows_of has it)
-    let seen : Array[Double] = []
+    let ask_set : Map[Double, Bool] = Map::new()
+    for a in asks {
+      ask_set.set(a, true)
+    }
+    let need = ask_set.length()
+    let seen : Map[Double, Bool] = Map::new()
     match rs.index_of(first) {
       Some(start) => {
         let reversed = match rs.index_of(last) {
@@ -1492,11 +1584,21 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
           while i < rs.keys.length() {
             let k = rs.keys[i]
             match collections::opt_map(rs.get(k), fn(row) { row.entry }) {
-              Some(sfbase::Entry::Said(m)) if asks.contains(m.seq) && v.state_ask != Some(m.seq) && !seen.contains(m.seq) && // (what it asks under its last slice: seen where that is, the last in sight's only where it is that slice)
-              (k != last || last_slice >= rs.slices(k) - 1) => seen.push(m.seq)
+              Some(sfbase::Entry::Said(m)) if ask_set.contains(m.seq) && v.state_ask != Some(m.seq) && !seen.contains(m.seq) && // (what it asks under its last slice: seen where that is, the last in sight's only where it is that slice)
+              (k != last || last_slice >= rs.slices(k) - 1) => {
+                seen.set(m.seq, true)
+                if seen.length() == need {
+                  break
+                }
+              }
               Some(.State(_, _, _)) =>
               match v.state_ask {
-                Some(seq) if asks.contains(seq) && !seen.contains(seq) => seen.push(seq)
+                Some(seq) if ask_set.contains(seq) && !seen.contains(seq) => {
+                  seen.set(seq, true)
+                  if seen.length() == need {
+                    break
+                  }
+                }
                 _ => ()
               }
               _ => ()
@@ -1510,7 +1612,7 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
       }
       Option::None => ()
     }
-    collections::arr_iter(asks).any(fn(a) { !seen.contains(a) })
+    seen.length() < need
   }
 }
 

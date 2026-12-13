@@ -114,7 +114,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   let picked = self.choose_picked_one(scope_ws)
   let chosen = [
     base_codec::json_str(kept),
-    match picked { Some((p, at, _)) => base_codec::json_arr([p, base_codec::json_str(at)]); None => base_codec::Json::Null },
+    match picked { Some((p, at)) => base_codec::json_arr([p, base_codec::json_str(at)]); None => base_codec::Json::Null },
     or_null(self.choose_lent_for(addr, "new")),
   ]
   // Only automatic assignment depends on the pool. With a fixed station the background
@@ -157,7 +157,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
     None => self.choose_me_workspace_name(scope_ws)
   }
   let block : Array[base_codec::Json] = [base_codec::json_arr(roster), base_codec::json_bool(joined), row, base_codec::json_str(here)]
-  match self.choose_profiles_shown(addr) {
+  match self.choose_readable_profiles(addr) {
     None => {
       block.push(base_codec::json_str("unread"))
       block.push(self.choose_choice(scope_ws, id))
@@ -183,7 +183,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       block.push(present::picked_value(r))
       // (a preset binding a model this station does not run: its own `problem`)
       match picked {
-        Some((p, _, _)) =>
+        Some((p, _)) =>
         match present::preset_binds(p) {
           (Some(pm), _) => block.push(base_codec::json_bool(self.choose_runs_bound(addr, pm)))
           _ => ()

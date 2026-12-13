@@ -61,7 +61,7 @@ test "overview work: preserve profile details, listed fields and prepared rows" 
       full.push(shown)
       listed.push(row)
     }
-    let key = "pion/1/" + lang + "/accounts-v3"
+    let key = "pion/1/" + lang + "/accounts-v5"
     let _ = views::rewrite_kept_profiles(core.db, DL_ST, key, lang, present::fm_served, fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,lang) })
     let rows = match core.db.all("SELECT rows FROM profile_row WHERE address=? AND key=?",params=[base_codec::json_str(DL_ST),base_codec::json_str(key)]) {
       sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0],0)
@@ -158,7 +158,7 @@ test "overview work: commit and roll back the prepared rows and account digests"
   let rt = effect::Runtime::new()
   let (core,s) = pcs_open(rt,2)
   let db = core.db
-  let _ = pcb_ok(views::rewrite_kept_profiles(db,DL_ST,"pion/1/en/accounts-v3","en",present::fm_served,fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,"en") }))
+  let _ = pcb_ok(views::rewrite_kept_profiles(db,DL_ST,"pion/1/en/accounts-v5","en",present::fm_served,fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,"en") }))
   let from = s.ran.length()
   or_patch(core,[("sharing",base_codec::json_bool(true))])
   pcs_turns(rt)
@@ -169,11 +169,15 @@ test "overview work: commit and roll back the prepared rows and account digests"
   let _ = pcb_ok(db.run("INSERT OR IGNORE INTO pc_dirty(address) VALUES (?)",params=[base_codec::json_str(DL_ST)]))
   core.pc_settle(OPS_WS)
   pcs_must(core.pc.slice_skips == before + 1,"generation hit")
+  let _ = db.flush_soon()
   s.fail_commits = 1
   let event = wire::Event::{id:None,name:"overview-patch",data:"{\"set\":{\"sharing\":false}}"}
-  pcs_must(core.events.apply_sse_batch([event]) is sql::SqlResult::Err(_),"write rolled back")
+  let _ = core.events.apply_sse_batch([event])
+  pcs_must(db.flush_soon() is sql::SqlResult::Err(_),"write rolled back")
+  core.events.handle_deferred_commit_loss()
   pcs_must(core.events.rd.prepared.is_none() && core.warm_overview_fields(DL_ST).is_none(),"no uncommitted row")
   or_patch(core,[("sharing",base_codec::json_bool(false))])
+  let _ = db.flush_soon()
   s.fail_commits = 1
   core.pc_settle(OPS_WS)
   pcs_must(!core.pc.station_gens.contains(DL_ST) && !core.pc.profile_sums.contains(DL_ST),"settle rolled back")
@@ -190,5 +194,124 @@ test "overview work: commit and roll back the prepared rows and account digests"
   core.pc.forget_parsed(OPS_WS)
   core.choose.drop_workspace(OPS_WS,[DL_ST])
   pcs_must(!core.pc.station_gens.contains(DL_ST) && !core.pc.profile_sums.contains(DL_ST) && !core.choose.checked_scanned.contains(DL_ST),"workspace dropped")
+  s.dispose()
+}
+
+test "overview work: patch fit-check skips untouched valid fields and keeps edited or malformed fields" {
+  let doc = base_codec::json_obj([
+    ("connects", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c1"))])])),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station"))])])),
+    ("processes", base_codec::json_arr([base_codec::json_obj([("pgid", base_codec::json_int(1))])])),
+    ("automaticDecisions", base_codec::json_obj([("canEdit", base_codec::json_bool(true))])),
+    ("archiving", base_codec::json_obj([("enabled", base_codec::json_bool(false))])),
+    ("counts", base_codec::json_obj([("running", base_codec::json_int(1))])),
+  ])
+  let ed_counts : Map[String, Option[base_codec::Json]] = Map::new()
+  ed_counts.set("counts", Some(base_codec::json_obj([("running", base_codec::json_int(2))])))
+  let trimmed = overview_for_fit_check(doc, true, true, None, Some(ed_counts))
+  pcs_must(present::cj_arr(trimmed, "connects").length() == 0, "untouched connects emptied")
+  pcs_must(present::cj_arr(trimmed, "updates").length() == 0, "untouched updates emptied")
+  pcs_must(present::cj_arr(trimmed, "processes").length() == 0, "untouched processes emptied")
+  pcs_must(base_codec::json_get(trimmed, "automaticDecisions").is_none(), "untouched automaticDecisions skipped")
+  pcs_must(base_codec::json_get(trimmed, "archiving").is_none(), "untouched archiving skipped")
+  // Editing archiving must keep both archiving and automaticDecisions (present_archiving reads automaticDecisions).
+  let ed_arch : Map[String, Option[base_codec::Json]] = Map::new()
+  ed_arch.set("archiving", Some(base_codec::json_obj([("enabled", base_codec::json_bool(true))])))
+  let kept_arch = overview_for_fit_check(doc, true, true, None, Some(ed_arch))
+  pcs_must(base_codec::json_get(kept_arch, "automaticDecisions").is_some(), "automaticDecisions kept when archiving edited")
+  pcs_must(base_codec::json_get(kept_arch, "archiving").is_some(), "edited archiving kept")
+  // Malformed untouched field fails closed (returns full value).
+  let bad_doc = present::cj_with(doc, "connects", base_codec::json_str("not-an-array"))
+  let checked_bad = overview_for_fit_check(bad_doc, true, true, None, Some(ed_counts))
+  pcs_must(present::cj_string(checked_bad, "connects") == Some("not-an-array"), "malformed untouched connects preserved")
+  // End-to-end equivalence on a full valid overview and on a malformed edited field.
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let full = store::station_part_parsed(mm_overview(""))
+  let full_trimmed = overview_for_fit_check(full, true, true, None, Some(ed_counts))
+  pcs_must(present::overview_fits(full_trimmed, clock, DL_ST) == present::cj_is_obj(present::overview_shown(full, clock, DL_ST)) && present::overview_fits(full_trimmed, clock, DL_ST), "valid full overview fits end-to-end")
+  let bad_counts = present::cj_with(full, "counts", base_codec::json_int(7))
+  let bad_trimmed = overview_for_fit_check(bad_counts, true, true, None, Some(ed_counts))
+  pcs_must(present::overview_fits(bad_trimmed, clock, DL_ST) == present::cj_is_obj(present::overview_shown(bad_counts, clock, DL_ST)) && !present::overview_fits(bad_trimmed, clock, DL_ST), "malformed edited counts fails end-to-end")
+}
+
+test "overview work: derive machineProfileBindings from kept rows without json_each" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  let raw_profiles : Array[base_codec::Json] = [
+    pcs_sub("p-sub", "Claude Sub", "lin@example.com", true),
+    present::cj_merge(
+      pcs_sub("p-mach", "Codex Machine", "mach@example.com", true),
+      pwt_json("{\"runtime\":\"codex\",\"machine\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\"}}"),
+    ),
+  ]
+  for i in 0..<16 {
+    raw_profiles.push(present::cj_merge(
+      pcs_sub("p-api-" + i.to_string(), "API " + i.to_string(), "api" + i.to_string() + "@example.com", true),
+      pwt_json("{\"runtime\":\"opencode\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\"}}"),
+    ))
+  }
+  let logins : Array[base_codec::Json] = [
+    pwt_json("{\"runtime\":\"claude\",\"email\":\"LIN@example.com\",\"loggedIn\":true,\"plan\":\"max\"}"),
+    pwt_json("{\"runtime\":\"codex\",\"email\":\"free@example.com\",\"loggedIn\":true,\"plan\":\"plus\"}"),
+    pwt_json("{\"runtime\":\"claude\",\"email\":\"other@example.com\",\"loggedIn\":true,\"plan\":\"pro\"}"),
+  ]
+  or_patch(core, [
+    ("profiles", base_codec::json_arr(raw_profiles)),
+    ("machineLogins", base_codec::json_arr(logins)),
+    ("sharing", base_codec::json_bool(true)),
+  ])
+  pcs_turns(rt)
+
+  let expected_offered = base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, raw_profiles)))
+  let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, "en") }
+  let memo = views::ProfilePartsMemo::new()
+
+  // Cold profile_station_parts read (writes accounts-v5 rows and populates memo).
+  let cold_from = s.ran.length()
+  let cold_parts = pcb_ok(views::profile_station_parts(core.db, OPS_WS, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true, memo=Some(memo)))
+  pcs_must(cold_parts.length() == 1, "one station part on cold read")
+  let cold_doc = cold_parts[0].1
+  pcs_must(present::cj_true(cold_doc, "sharing"), "sharing projected from p.profiled")
+  let cold_bindings = present::cj_arr(cold_doc, "machineProfileBindings")
+  pcs_must(cold_bindings.length() == raw_profiles.length(), "cold bindings length matches profiles")
+  pcs_must(base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, cold_bindings))) == expected_offered, "cold logins_offered matches raw profiles")
+  pcs_must(pcs_asked(s, cold_from, s.ran.length(), "json_each") == 0, "cold profile_station_parts runs no json_each")
+
+  // Second read loads the kept accounts-v5 row into ProfilePartsMemo; third read is a true warm memo hit.
+  let _ = pcb_ok(views::profile_station_parts(core.db, OPS_WS, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true, memo=Some(memo)))
+  let parsed_before = memo.parsed()
+  let warm_from = s.ran.length()
+  let warm_parts = pcb_ok(views::profile_station_parts(core.db, OPS_WS, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true, memo=Some(memo)))
+  pcs_must(memo.parsed() == parsed_before, "warm read hits ProfilePartsMemo without re-parsing")
+  pcs_must(pcs_asked(s, warm_from, s.ran.length(), "json_each") == 0, "warm profile_station_parts runs no json_each")
+  let warm_bindings = present::cj_arr(warm_parts[0].1, "machineProfileBindings")
+  pcs_must(base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, warm_bindings))) == expected_offered, "warm logins_offered matches raw profiles")
+  let mut warm_steps = 0L
+  for i in warm_from..<s.ran.length() {
+    if s.ran[i].contains("LEFT JOIN station_part_profiles") {
+      warm_steps += s.ran_steps[i]
+    }
+  }
+  pcs_must(warm_steps > 0L && warm_steps < 500L, "warm kept_stations_for_profiles SQLite steps stay bounded low: " + warm_steps.to_string())
+
+  // project_profiles consumer also derives machineProfileBindings without json_each.
+  let proj_from = s.ran.length()
+  let proj = pcb_ok(views::project_profiles(
+    core.db, OPS_WS, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true,
+    offered_logins=Some(present::logins_offered),
+  ))
+  pcs_must(pcs_asked(s, proj_from, s.ran.length(), "json_each") == 0, "project_profiles runs no json_each")
+  let proj_logins = present::cj_arr(proj, "machineLogins")
+  pcs_must(proj_logins.length() == 1, "project_profiles emits one station machineLogins entry")
+  pcs_must(base_codec::json_stringify(present::cj_at(proj_logins[0], "logins")) == expected_offered, "project_profiles logins match raw profiles")
+
+  // Updating profiles alone (without changing machineLogins or r.json) must refresh machineProfileBindings on the same memo.
+  raw_profiles.push(pcs_sub("p-sub-2", "Claude Sub 2", "other@example.com", true))
+  or_patch(core, [("profiles", base_codec::json_arr(raw_profiles))])
+  pcs_turns(rt)
+  let updated_parts = pcb_ok(views::profile_station_parts(core.db, OPS_WS, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true, memo=Some(memo)))
+  let updated_bindings = present::cj_arr(updated_parts[0].1, "machineProfileBindings")
+  let updated_expected = base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, raw_profiles)))
+  pcs_must(base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, updated_bindings))) == updated_expected, "updated profile refreshes memoized machineProfileBindings")
   s.dispose()
 }

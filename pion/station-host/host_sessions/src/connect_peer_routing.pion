@@ -23,7 +23,11 @@ let LOAD_PER_CORE_FULL : Double = 1.5
 let CONNECT_DESCRIBE_METHOD : String = "describe"
 let CONNECT_DESCRIBE_TIMEOUT_MS : Int64 = 1500L
 
-let AWAY_TOLD : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+// The threads told of a refusal or an away station (`away_key_of`), each with the order it was marked in: at most
+// `AWAY_TOLD_MAX`, the oldest dropped (a thread dropped is told once more at worst).
+let AWAY_TOLD : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+let AWAY_SEQ : AtomicInt = AtomicInt::new(0)
+let AWAY_TOLD_MAX : Int = 4096
 let INFLIGHT_DISPATCH : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 let RR_CURSOR : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 let THREAD_ROUTE_GATES : Mutex[Map[String, Array[PendingInboundItem]]] = Mutex::new(Map::new())
@@ -384,18 +388,35 @@ fn away_key_of(ws : String, connect_id : String, channel : String, thread_ts : S
 }
 
 fn away_told_clear(key : String) -> Unit {
-  AWAY_TOLD.with_lock(fn(m : Map[String, Bool]) -> Unit { let _ = m.remove(key) })
+  AWAY_TOLD.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(key) })
 }
 
 fn away_told_should_post(key : String, is_mention : Bool) -> Bool {
+  let seq = AWAY_SEQ.fetch_add(1) + 1
   let mut should = false
-  AWAY_TOLD.with_lock(fn(m : Map[String, Bool]) -> Unit {
-    if is_mention || m.get(key) != Some(true) {
-      m.set(key, true)
+  AWAY_TOLD.with_lock(fn(m : Map[String, Int]) -> Unit {
+    if is_mention || m.get(key).is_none() {
+      m.set(key, seq)
       should = true
+      if m.length() > AWAY_TOLD_MAX {
+        let mut oldest = ""
+        let mut at = seq
+        for k in m.keys() {
+          let n = m.get(k).unwrap_or(seq)
+          if n < at { at = n; oldest = k }
+        }
+        if oldest != "" { let _ = m.remove(oldest) }
+      }
     }
   })
   should
+}
+
+// How many threads are marked as told.
+fn away_told_count() -> Int {
+  let mut n = 0
+  AWAY_TOLD.with_lock(fn(m : Map[String, Int]) -> Unit { n = m.length() })
+  n
 }
 
 fn inflight_get(connect_id : String, station : String) -> Int {
@@ -438,6 +459,13 @@ fn station_display_name(plane : host_mesh::PlaneInbox, ws : String, station_id :
   }
 }
 
+// Why a notice could not be posted in its thread: its words, and whether the platform can never take one there (a
+// Telegram chat that is gone, a bot blocked or kicked). Only Telegram says; the others' posts are best effort.
+struct RouteNoticeFail {
+  text : String
+  never : Bool
+}
+
 fn post_connect_route_notice(
   w : World,
   data : String,
@@ -450,7 +478,23 @@ fn post_connect_route_notice(
   text : String,
   groups : Option[host_connects::GroupBridge],
 ) -> Unit {
-  if channel == "" || thread_ts == "" || text == "" { return }
+  let _ = post_connect_route_notice_told(w, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups)
+}
+
+// `post_connect_route_notice`, telling a Telegram notice's failure (a durable cursor waits for it: connects_live.pion).
+fn post_connect_route_notice_told(
+  w : World,
+  data : String,
+  home_ws : String,
+  ws : String,
+  connect_id : String,
+  kind : String,
+  channel : String,
+  thread_ts : String,
+  text : String,
+  groups : Option[host_connects::GroupBridge],
+) -> Result[Unit, RouteNoticeFail] {
+  if channel == "" || thread_ts == "" || text == "" { return Ok(()) }
   let marked = "\u{200b}" + text
   if kind == "slack" {
     let _ = host_connects::slack_post_message(w, data, connect_id, ws, home_ws, channel, thread_ts, marked)
@@ -458,7 +502,14 @@ fn post_connect_route_notice(
     let _ = host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None)
   } else if kind == "group" {
     let _ = group_call_post(w, groups, connect_id, ws, channel, thread_ts, marked, [], None)
+  } else if kind == "telegram" {
+    // (nothing stops a notice: the pool job holds no stop of its own)
+    match telegram_peer_post_typed(w, data, connect_id, host_runtime::CancelToken::new(), channel, thread_ts, "", marked, [], None) {
+      Ok(_) => ()
+      Err(e) => return Err(RouteNoticeFail::{ text: e.text, never: e.never })
+    }
   }
+  Ok(())
 }
 
 /// Concurrently probes all remote stations in `pool` using `"describe"` within a single 1.5 s deadline

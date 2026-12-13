@@ -142,12 +142,14 @@ fn resume_deferred_failover(
   owner.inbox_changed = true
 }
 
-// A host can fill its last place between selection and the claim. Try a different account in the
-// same pool. With none available, keep the turn until the host frees a slot or the cap expires.
+// An internal follow-up continuing an existing context must wait for that account's slot.
+// After a real failure, a new target with no context yet can still give way to another
+// account in the pool if the host filled its last slot between selection and the claim.
 fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, launch : PendingFailover, now : Int64) -> PendingFailover {
   let row = launch.row
   let profile = text_column(row, "profile")
   if row_flag(row, "profile_pinned").unwrap_or(true) || cap_admitted(db, key) == profile { return launch }
+  if cap_has_context(db, row, key, profile) { return launch }
   let tried : Array[String] = []
   for p in launch.tried { tried.push(p) }
   if !tried.contains(profile) { tried.push(profile) }
@@ -173,11 +175,11 @@ fn settle_borrowed_failover_waiters(w : Option[World], s : Option[Scope], engine
     let _ = pending.remove(key)
     let next = match owner.borrow.slot_capped.get(key) {
       // Clear the deadline here: waits_slot can return early when a slot is already held.
-      Some((_, at)) if at + SLOT_CAPPED_TTL_MS <= cap_now => {
+      Some(d) if d.at + SLOT_CAPPED_TTL_MS <= cap_now => {
         let _ = owner.borrow.slot_capped.remove(key)
         launch
       }
-      Some((profile, _)) if profile == text_column(launch.row, "profile") => borrowed_after_cap(w, db, owner, key, launch, now)
+      Some(d) if d.profile == text_column(launch.row, "profile") => borrowed_after_cap(w, db, owner, key, launch, now)
       _ => launch
     }
     resume_deferred_failover(w, s, engine, db, owner, key, next, now)
@@ -189,7 +191,7 @@ fn borrowed_cap_delay(owner : TurnOwner, now : Int64) -> Int64 {
   if owner.failover.pending_borrowed_failover.length() == 0 { return delay }
   for key in owner.borrow.slot_capped.keys() {
     if !owner.failover.pending_borrowed_failover.contains(key) { continue }
-    let left = owner.borrow.slot_capped[key].1 + SLOT_CAPPED_TTL_MS - now
+    let left = owner.borrow.slot_capped[key].at + SLOT_CAPPED_TTL_MS - now
     if left <= 0L { return 0L }
     if delay < 0L || left < delay { delay = left }
   }

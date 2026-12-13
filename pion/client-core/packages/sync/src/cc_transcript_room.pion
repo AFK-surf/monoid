@@ -164,29 +164,28 @@ pub fn ClientCore::transcript_room_written(self : ClientCore) -> Unit {
 /// The transcripts a page or notification watch reads (`<station>\n<session>`), each once.
 pub fn ClientCore::transcripts_shown(self : ClientCore) -> Array[String] {
   let out : Array[String] = []
-  for t in self.all_active_topics() {
-    if t.name != "live" && t.name != "history" && t.name != "agentCard" {
-      continue
-    }
-    let st = topic_text(t, "station")
-    let key = topic_text(t, "key")
-    if st.length() > 0 && !out.contains(tk(st, key)) && self.transcript_watched(st, key) {
-      out.push(tk(st, key))
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(k : String) {
+    if !seen.contains(k) {
+      seen.set(k, true)
+      out.push(k)
     }
   }
-  // (and those a chat shown reads what was said in Slack of: `#sources`' `live`)
-  for p in self.chat_watched_pairs() {
-    if p.0.length() > 0 && !out.contains(tk(p.0, p.1)) {
-      out.push(tk(p.0, p.1))
+  for t in self.stream_topics(StreamGroup::Shown) {
+    let st = topic_text(t, "station")
+    let key = topic_text(t, "key")
+    let k = tk(st, key)
+    if st.length() > 0 && !seen.contains(k) && self.transcript_watched(st, key) {
+      add(k)
     }
+  }
+  for p in self.chat_watched_pairs() {
+    if p.0.length() > 0 { add(tk(p.0, p.1)) }
   }
   for name in self.transcripts.watch_sources.keys() {
     match self.transcripts.watch_sources.get(name) {
       Some((station, keys)) if self.can_read_station_key(station, "chats:" + station) => {
-        for key in keys {
-          let k = tk(station, key)
-          if !out.contains(k) { out.push(k) }
-        }
+        for key in keys { add(tk(station, key)) }
       }
       _ => ()
     }

@@ -9,33 +9,33 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatMarks | station | 00976c5ed791b4d0 | steps": 2413,
   "chatMarks | station | 00976c5ed791b4d0 | stepsMax": 2413,
   "chatMarks | station | 0e9e6305c6872319 | calls": 150,
+  "chatMarks | station | 193d683b09d5e9fa | steps": 5718,
+  "chatMarks | station | 193d683b09d5e9fa | stepsMax": 5718,
   "chatMarks | station | 1bece64ab1029aa2 | steps": 1368,
   "chatMarks | station | 1bece64ab1029aa2 | stepsMax": 1368,
-  "chatMarks | station | 313294b377a5db3e | calls": 150,
   "chatMarks | station | 3151ed7eb1245907 | steps": 5708,
   "chatMarks | station | 3151ed7eb1245907 | stepsMax": 5708,
   "chatMarks | station | 4daf2f34ced0d5c5 | steps": 775,
   "chatMarks | station | 4daf2f34ced0d5c5 | stepsMax": 775,
-  "chatMarks | station | 56e069b5ab60b29b | steps": 779,
-  "chatMarks | station | 56e069b5ab60b29b | stepsMax": 779,
+  "chatMarks | station | a8350288862f585d | steps": 780,
+  "chatMarks | station | a8350288862f585d | stepsMax": 780,
   "chatMarks | station | 65e812284111cee6 | calls": 150,
   "chatMarks | station | 680cde19871eaf8e | steps": 776,
   "chatMarks | station | 680cde19871eaf8e | stepsMax": 776,
-  "chatMarks | station | 78b46a3dfb28fb3e | calls": 300,
   "chatMarks | station | 7fbcd9c7825705cf | calls": 150,
   "chatMarks | station | 9d40629f0f79431b | steps": 776,
   "chatMarks | station | 9d40629f0f79431b | stepsMax": 776,
-  "chatMarks | station | a45795232eaad9ad | calls": 150,
   "chatMarks | station | ae0497b08333943b | steps": 2733,
   "chatMarks | station | ae0497b08333943b | stepsMax": 2733,
   "chatMarks | station | bd6cb4c4c4179514 | calls": 150,
   "chatMarks | station | c1b408d73c06da3d | calls": 150,
-  "chatMarks | station | d4afb9fe0f3f3b5b | calls": 300,
   "chatMarks | station | d7e18ac7d395aa3c | steps": 1367,
   "chatMarks | station | d7e18ac7d395aa3c | stepsMax": 1367,
   "chatMarks | station | f019f66c6d0b9d01 | calls": 150,
   "chatMarks | station | f674a9fce8e713e4 | steps": 3318,
   "chatMarks | station | f674a9fce8e713e4 | stepsMax": 3318,
+  "chatMarks | station | fe5a6a31b3cedb87 | steps": 4667,
+  "chatMarks | station | fe5a6a31b3cedb87 | stepsMax": 4667,
   "chatMarks | station | ipc-ask-bytes | steps": 7930,
   "chatRows | station | ipc-ask-bytes | steps": 7986,
   "entries | station | ipc-ask-bytes | steps": 7956,
@@ -78,34 +78,34 @@ export const KNOWN_TEN: Record<string, number> = {
   "chatMarks | station | 00976c5ed791b4d0 | steps": 8013,
   "chatMarks | station | 00976c5ed791b4d0 | stepsMax": 8013,
   "chatMarks | station | 0e9e6305c6872319 | calls": 500,
+  "chatMarks | station | 193d683b09d5e9fa | steps": 19018,
+  "chatMarks | station | 193d683b09d5e9fa | stepsMax": 19018,
   "chatMarks | station | 1bece64ab1029aa2 | steps": 4518,
   "chatMarks | station | 1bece64ab1029aa2 | stepsMax": 4518,
-  "chatMarks | station | 313294b377a5db3e | calls": 500,
   "chatMarks | station | 3151ed7eb1245907 | fullscan": 499,
   "chatMarks | station | 3151ed7eb1245907 | steps": 19008,
   "chatMarks | station | 3151ed7eb1245907 | stepsMax": 19008,
   "chatMarks | station | 4daf2f34ced0d5c5 | steps": 2525,
   "chatMarks | station | 4daf2f34ced0d5c5 | stepsMax": 2525,
-  "chatMarks | station | 56e069b5ab60b29b | steps": 2529,
-  "chatMarks | station | 56e069b5ab60b29b | stepsMax": 2529,
+  "chatMarks | station | a8350288862f585d | steps": 2530,
+  "chatMarks | station | a8350288862f585d | stepsMax": 2530,
   "chatMarks | station | 65e812284111cee6 | calls": 500,
   "chatMarks | station | 680cde19871eaf8e | steps": 2526,
   "chatMarks | station | 680cde19871eaf8e | stepsMax": 2526,
-  "chatMarks | station | 78b46a3dfb28fb3e | calls": 1000,
   "chatMarks | station | 7fbcd9c7825705cf | calls": 500,
   "chatMarks | station | 9d40629f0f79431b | steps": 2526,
   "chatMarks | station | 9d40629f0f79431b | stepsMax": 2526,
-  "chatMarks | station | a45795232eaad9ad | calls": 500,
   "chatMarks | station | ae0497b08333943b | steps": 9033,
   "chatMarks | station | ae0497b08333943b | stepsMax": 9033,
   "chatMarks | station | bd6cb4c4c4179514 | calls": 500,
   "chatMarks | station | c1b408d73c06da3d | calls": 500,
-  "chatMarks | station | d4afb9fe0f3f3b5b | calls": 1000,
   "chatMarks | station | d7e18ac7d395aa3c | steps": 4517,
   "chatMarks | station | d7e18ac7d395aa3c | stepsMax": 4517,
   "chatMarks | station | f019f66c6d0b9d01 | calls": 500,
   "chatMarks | station | f674a9fce8e713e4 | steps": 11018,
   "chatMarks | station | f674a9fce8e713e4 | stepsMax": 11018,
+  "chatMarks | station | fe5a6a31b3cedb87 | steps": 15517,
+  "chatMarks | station | fe5a6a31b3cedb87 | stepsMax": 15517,
   "chatMarks | station | ipc-ask-bytes | steps": 26480,
   "chatRows | station | ipc-ask-bytes | steps": 26536,
   "chats archived | station | 040e5703f35418a2 | fullscan": 4999,
@@ -192,19 +192,19 @@ export const WHY: Record<string, string> = {
     "Reads thread_state, merged whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "0e9e6305c6872319":
     "Runs once a chat more as the station grows: an N+1 (entries). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "193d683b09d5e9fa":
+    "Its steps a run grow with the station (thread_sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "1bece64ab1029aa2":
     "Its steps a run grow with the station (chat_shares, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "2fda11798f46633f":
     "Reads recent_chat_rows whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "313294b377a5db3e":
-    "Runs once a chat more as the station grows: an N+1 (dismissed). Mender: the database performance line, ordering it by what core.held shows in use.",
   "3151ed7eb1245907":
     "Reads sessions whole (a full scan); its steps a run grow with the station (sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
   "35ccfaa0daad98c2":
     "Reads sessions, json_each whole (a full scan); its steps a run grow with the station (sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "4daf2f34ced0d5c5":
     "Its steps a run grow with the station (muted_chats, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "56e069b5ab60b29b":
+  "a8350288862f585d":
     "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "5a4596b2c11cecbd":
     "Reads sessions whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
@@ -214,8 +214,6 @@ export const WHY: Record<string, string> = {
     "Runs once a chat more as the station grows: an N+1 (entries). Mender: the database performance line, ordering it by what core.held shows in use.",
   "680cde19871eaf8e":
     "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "78b46a3dfb28fb3e":
-    "Runs once a chat more as the station grows: an N+1 (threads). Mender: the database performance line, ordering it by what core.held shows in use.",
   "7d84ac30a11bab4c":
     "Reads threads, reads whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "7fbcd9c7825705cf":
@@ -228,8 +226,6 @@ export const WHY: Record<string, string> = {
     "Reads sessions whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "9d40629f0f79431b":
     "Its steps a run grow with the station (reads, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "a45795232eaad9ad":
-    "Runs once a chat more as the station grows: an N+1 (kept_chats). Mender: the database performance line, ordering it by what core.held shows in use.",
   "a5616f5e4815ea8e":
     "Reads entries, page whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "ade3d86c9f7aedc3":
@@ -246,8 +242,6 @@ export const WHY: Record<string, string> = {
     "Reads threads, thread_state, entries whole (a full scan); its steps a run grow with the station (threads, thread_state, entries). Mender: the database performance line, ordering it by what core.held shows in use.",
   "d1f64df17eff7e82":
     "Reads deliveries, letter_deliveries whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "d4afb9fe0f3f3b5b":
-    "Runs once a chat more as the station grows: an N+1 (thread_sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
   "d7e18ac7d395aa3c":
     "Its steps a run grow with the station (pending_cards, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "dbab52dbdc3b393a":
@@ -260,6 +254,8 @@ export const WHY: Record<string, string> = {
     "Reads thread_people whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "fe4b6c3c4472e53d":
     "Reads sessions whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "fe5a6a31b3cedb87":
+    "Its steps a run grow with the station (threads, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "ipc-ask-bytes":
     "Reads that take the full ask still get all names, processes and client keys. Their requests grow with the station. Mender: the database performance line, ordering it by what core.held shows in use.",
 };

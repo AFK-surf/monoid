@@ -70,6 +70,12 @@ pub struct WideFrame {
   pub mut rail_drag : signals::Signal[Option[(String, Double, Double)]]
   pub mut editing : signals::Signal[Bool]
   pub mut attention_open : signals::Signal[Bool]
+  /// 待处理's filter in this window (attention_side_node's, attention_page_node's): its tab (all | action | done) and
+  /// the workspace it lists ("" every one heard of, else that one alone, heard of or not).
+  pub mut attention_tab : signals::Signal[String]
+  pub mut attention_ws : signals::Signal[String]
+  pub mut attention_snoozed_open : signals::Signal[Bool]
+  pub mut attention_pick : signals::Signal[String]
   pub mut jobs_open : signals::Signal[Bool]
   pub mut keys_open : signals::Signal[Bool]
   pub mut tape : signals::Signal[Bool]
@@ -174,6 +180,10 @@ fn wide_reset() -> Unit {
   transfers_from.v = Option::None
   wide.editing.set(false)
   wide.attention_open.set(false)
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+  wide.attention_pick.set("")
   wide.jobs_open.set(false)
   wide.keys_open.set(false)
   wide.tape.set(false)
@@ -494,7 +504,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
         |> ignore
         // (beside the system's tabs none; else all of its height)
         r.show(fn() { !sf::native_on() }, fn(m) {
-          m.grow(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail") |> ignore
+          m.grow(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/frame.pion@stillfail") |> ignore
           rail(m)
         }, loc="src/sfdesk/frame.pion@stillfail")
       }, loc="src/sfdesk/frame.pion@stillfail")
@@ -1104,7 +1114,7 @@ fn side_group(src : sfbase::Source, ws : String) -> String {
     "remote" if railed.contains("remote") => "remote"
     "profiles" if railed.contains("profiles") => "profiles"
     "stations" if railed.contains("stations") => "stations"
-    "chats" | "archive" => "chats"
+    "chats" | "archive" | "attention" => "chats"
     p if railed.contains(p) => "chats"
     _ => "settings"
   }

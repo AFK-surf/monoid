@@ -40,6 +40,16 @@ export function WeixinLogo({ size = 16 }: { size?: number; strokeWidth?: number 
   );
 }
 
+/** Telegram's mark in its own blue: the official logo's paper plane in white on a disc (its gradient as one colour). */
+export function TelegramLogo({ size = 16 }: { size?: number; strokeWidth?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="telegram-logo">
+      <path fill="#26A5E4" d="M12 0C18.6274 0 24 5.3726 24 12C24 18.6274 18.6274 24 12 24C5.3726 24 0 18.6274 0 12C0 5.3726 5.3726 0 12 0Z" />
+      <path fill="#FFFFFF" d="M5.432 11.873C8.93 10.349 11.263 9.344 12.43 8.859C15.763 7.473 16.455 7.232 16.906 7.224C17.006 7.222 17.228 7.247 17.371 7.364C17.493 7.462 17.526 7.595 17.542 7.689C17.558 7.782 17.578 7.995 17.562 8.161C17.382 10.058 16.6 14.663 16.203 16.788C16.034 17.688 15.703 17.989 15.383 18.019C14.686 18.083 14.157 17.558 13.482 17.116C12.425 16.423 11.829 15.992 10.804 15.317C9.619 14.536 10.387 14.107 11.062 13.406C11.239 13.222 14.309 10.429 14.369 10.176C14.376 10.144 14.383 10.026 14.313 9.964C14.243 9.901 14.139 9.923 14.064 9.94C13.958 9.964 12.271 11.079 9.003 13.285C8.524 13.614 8.09 13.774 7.701 13.766C7.273 13.757 6.449 13.524 5.836 13.325C5.084 13.08 4.487 12.951 4.539 12.536C4.566 12.32 4.864 12.099 5.432 11.873Z" />
+    </svg>
+  );
+}
+
 /**
  * The agent runtimes' marks: Claude's in its orange, OpenAI's (Codex), DeepSeek Harness's, xAI's (Grok Build), Cursor's and
  * Devin's in the text colour. Claude's, OpenAI's and Cursor's paths from simple-icons (CC0); DeepSeek Harness's from its

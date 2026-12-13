@@ -64,13 +64,17 @@ fn ClientCore::kept_file(self : ClientCore, st : String, session : String, name 
   }
   let r = rows[0]
   if at - sql::col_int64(r, 1) >= FILE_SHOWN_EVERY {
-    let _ = self.db.run(FILE_KEPT_USED, [kj_int(at), kj_str(st), kj_str(session), kj_str(name), kj_str(kind)])
+    let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Int] {
+      self.db.run(FILE_KEPT_USED, [kj_int(at), kj_str(st), kj_str(session), kj_str(name), kj_str(kind)])
+    })
   }
   Some((sql::col_text(r, 0), sql::col_text(r, 2)))
 }
 
 fn ClientCore::drop_kept_file(self : ClientCore, st : String, session : String, name : String, kind : String) -> Unit {
-  match self.db.run(FILE_KEPT_DROP, [kj_str(st), kj_str(session), kj_str(name), kj_str(kind)]) {
+  match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Int] {
+    self.db.run(FILE_KEPT_DROP, [kj_str(st), kj_str(session), kj_str(name), kj_str(kind)])
+  }) {
     sql::SqlResult::Ok(changed) => if changed > 0 {
       self.forget_drawn_file(st, session, Some(name))
       self.chat_told_again()
@@ -85,40 +89,64 @@ pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, n
     return
   }
   let at = (self.drive_kept.now)()
-  match self.db.exec(FILE_KEPT_DDL) {
-    sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(_) => return
-  }
-  match self.db.run(FILE_KEPT_PUT, [kj_str(st), kj_str(session), kj_str(name), kj_str(kind), kj_str(type_), kj_int(bytes.length().to_int64()), kj_int(at), kj_str(bytes)]) {
-    sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(_) => return
-  }
-  self.forget_drawn_file(st, session, Some(name))
-  let mut total = match self.db.all(FILE_KEPT_TOTAL, []) {
-    sql::SqlResult::Ok(r) => if r.length() > 0 { sql::col_int64(r[0], 0) } else { 0L }
-    sql::SqlResult::Err(_) => 0L
-  }
-  if total <= FILES_KEPT {
+  let put_params = [kj_str(st), kj_str(session), kj_str(name), kj_str(kind), kj_str(type_), kj_int(bytes.length().to_int64()), kj_int(at), kj_str(bytes)]
+  let evicted : Array[(String, String, String)] = []
+  let mut kept_ok = false
+  let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    if !self.db.verified_tables.contains("file_kept") {
+      match self.db.exec(FILE_KEPT_DDL) {
+        sql::SqlResult::Ok(_) => if !self.db.is_read_only() { self.db.verified_tables.set("file_kept", true) }
+        sql::SqlResult::Err(_) => return sql::SqlResult::Ok(())
+      }
+    }
+    let put_res = match self.db.run(FILE_KEPT_PUT, put_params) {
+      sql::SqlResult::Ok(n) => sql::SqlResult::Ok(n)
+      sql::SqlResult::Err(e) if e.message.contains("no such table") => {
+        self.db.verified_tables.remove("file_kept")
+        match self.db.exec(FILE_KEPT_DDL) {
+          sql::SqlResult::Ok(_) => {
+            if !self.db.is_read_only() { self.db.verified_tables.set("file_kept", true) }
+            self.db.run(FILE_KEPT_PUT, put_params)
+          }
+          sql::SqlResult::Err(de) => sql::SqlResult::Err(de)
+        }
+      }
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+    match put_res {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(_) => return sql::SqlResult::Ok(())
+    }
+    kept_ok = true
+    let mut total = match self.db.all(FILE_KEPT_TOTAL, []) {
+      sql::SqlResult::Ok(r) => if r.length() > 0 { sql::col_int64(r[0], 0) } else { 0L }
+      sql::SqlResult::Err(_) => 0L
+    }
+    if total <= FILES_KEPT {
+      return sql::SqlResult::Ok(())
+    }
+    let rows = match self.db.all(FILE_KEPT_OLDEST, []) {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(_) => return sql::SqlResult::Ok(())
+    }
+    for i in 0..<rows.length() {
+      if total * FILES_KEPT_TO_DEN <= FILES_KEPT * FILES_KEPT_TO_NUM {
+        break
+      }
+      let r = rows[i]
+      let _ = self.db.run(FILE_KEPT_DROP, [r[0], r[1], r[2], r[3]])
+      evicted.push((sql::col_text(r, 0), sql::col_text(r, 1), sql::col_text(r, 2)))
+      total = total - sql::col_int64(r, 4)
+    }
+    sql::SqlResult::Ok(())
+  })
+  if kept_ok {
+    self.forget_drawn_file(st, session, Some(name))
+    for ev in evicted {
+      self.forget_drawn_file(ev.0, ev.1, Some(ev.2))
+    }
     self.chat_told_again()
-    return
   }
-  let rows = match self.db.all(FILE_KEPT_OLDEST, []) {
-    sql::SqlResult::Ok(r) => r
-    sql::SqlResult::Err(_) => {
-      self.chat_told_again()
-      return
-    }
-  }
-  for i in 0..<rows.length() {
-    if total * FILES_KEPT_TO_DEN <= FILES_KEPT * FILES_KEPT_TO_NUM {
-      break
-    }
-    let r = rows[i]
-    let _ = self.db.run(FILE_KEPT_DROP, [r[0], r[1], r[2], r[3]])
-    self.forget_drawn_file(sql::col_text(r, 0), sql::col_text(r, 1), Some(sql::col_text(r, 2)))
-    total = total - sql::col_int64(r, 4)
-  }
-  self.chat_told_again()
 }
 
 /// A chat's file whole (`requests.ts` `file` through `whole-file.ts` `wholeFile`/`once`): one read for every asker of

@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
 import type { Env, Found, Host, HostSample, Platform, ProcessIdentity, ProcessInfo } from "./index.ts";
+import { unixPaths } from "./paths.ts";
 import { holder, installJobCli, jobCliFound, osCpuTicks } from "./processes.ts";
 import { cmdlineUsesProfile, elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isPageSize, isMonoidStationVm, parseF64, parseLsof, parseAuxvPageSize, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procIdentityOf, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
 
@@ -111,17 +112,6 @@ export function isBackgroundWrapperExecFailure(
     return (code === 126 || code === 127 || code === 1) && stderrLines.some((l) => isBackgroundWrapperStderrLine(command, l));
   }
   return false;
-}
-
-/// files.rs `clean` on Unix: the path absolute (a leading `/`), `.` and `..` worked out lexically.
-function clean(path: string): string {
-  const out: string[] = [];
-  for (const part of path.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") out.pop();
-    else out.push(part);
-  }
-  return `/${out.join("/")}`;
 }
 
 /// When `pid` started (ms): from its elapsed time as ps says it ([[dd-]hh:]mm:ss). Not waited on: under memory pressure
@@ -775,23 +765,7 @@ export const unix: Platform = {
     return rss;
   },
 
-  paths: {
-    separator: "/",
-    sep: "/",
-    clean,
-    key: (path) => path,
-    within: (path, dir) => dir === "/" || path === dir || path.startsWith(`${dir}/`),
-    isRootName: () => false,
-    rooted: (path) => path.startsWith("/"),
-    join: (base, given) => (given.startsWith("/") || base === "" ? given : base.endsWith("/") ? base + given : `${base}/${given}`),
-    relativeIn(root, path) {
-      // Path::strip_prefix: whole components of the root.
-      if (path === root) return "";
-      const prefix = root.endsWith("/") ? root : `${root}/`;
-      return path.startsWith(prefix) ? path.slice(prefix.length) : null;
-    },
-    isDrivePath: () => false,
-  },
+  paths: unixPaths,
 
   async disks(home) {
     const found: { name: string; path: string }[] = [];

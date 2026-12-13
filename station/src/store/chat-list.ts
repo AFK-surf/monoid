@@ -10,16 +10,17 @@ export type ChatListFilter = { model?: string; createdBy?: string; archived?: bo
 
 /// A chat with a home belongs there; otherwise it belongs to any of its sessions' workspaces, or the home workspace
 /// when it has none. Unknown sessions, and sessions with no workspace, belong to the home workspace too.
-const SCOPED_CHATS = `FROM threads t
+const CHAT_FROM = `FROM threads t
   LEFT JOIN sessions h ON h.key = t.home
   LEFT JOIN thread_state s ON s.thread = t.id
-  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'
-  WHERE ?1 IS NULL OR CASE
+  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'`;
+const CHAT_SCOPE = `?1 IS NULL OR CASE
     WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1
     WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?1
     ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session
                  WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?1)
   END`;
+const SCOPED_CHATS = `${CHAT_FROM}\n  WHERE ${CHAT_SCOPE}`;
 const CHAT_ORDER = "ORDER BY COALESCE(e.at, t.created_at) DESC, COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC";
 export const RECENT_CHAT_LIST = `SELECT t.id, COUNT(*) OVER () AS total ${SCOPED_CHATS} ${CHAT_ORDER} LIMIT ?3`;
 const SEARCH_CHAT_MEMBERS = `(SELECT json_group_array(json_object('session', x.session, 'connect', x.connect, 'joinedAt', x.joined_at,
@@ -36,6 +37,25 @@ export const SEARCH_CHAT_LIST = `SELECT t.*, e.at AS said_at,
 // A reader with an unfinished old edit lookup gets each summary separately through its bounded read.
 export const SEARCH_CHAT_LIST_KEYS = `SELECT t.*, e.at AS said_at, ${SEARCH_CHAT_MEMBERS}
   ${SCOPED_CHATS} ${CHAT_ORDER}`;
+// Count and page the same narrow keys in one snapshot. An empty page still has the count row.
+// The outer join must restore the order, including the final tie breaker.
+const PAGE_ORDER = "ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC";
+const SEARCH_CHAT_PAGE = `WITH scoped AS MATERIALIZED (
+  SELECT t.id, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said, t.created_at
+  ${CHAT_FROM}
+  WHERE (${CHAT_SCOPE})
+    AND (?3 IS NULL OR (CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ?3)
+    AND (?4 IS NULL OR (t.hidden_at IS NOT NULL OR
+      (h.archived_at IS NOT NULL AND EXISTS (
+        SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home))) = ?4)
+), page AS MATERIALIZED (
+  SELECT p.* FROM scoped p ${PAGE_ORDER} LIMIT ?5 OFFSET ?6
+)
+SELECT c.page_total, t.*, ${SEARCH_CHAT_MEMBERS}
+FROM (SELECT COUNT(*) AS page_total FROM scoped) c
+LEFT JOIN page p ON TRUE
+LEFT JOIN threads t ON t.id = p.id
+${PAGE_ORDER}`;
 const SEARCH_CHAT_TEXTS_BATCH = `SELECT CAST(j.value AS INTEGER) AS id,
     CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = s.thread AND m.n = s.said_n), '') END AS said_text,
     (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = s.thread AND m.n = s.person_n) AS first_text
@@ -87,6 +107,24 @@ export function matchesChatFilter(
   return true;
 }
 
+// Leave coercions and text / member matching to the original JS path.
+function pageStatement(db: DatabaseSync, limit: number, filter?: ChatListFilter) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500 ||
+    (filter !== undefined && (filter === null || typeof filter !== "object" || Array.isArray(filter))) ||
+    filter?.model !== undefined || filter?.createdBy !== undefined ||
+    (filter?.offset !== undefined && (!Number.isInteger(filter.offset) || filter.offset < 0 || filter.offset > 0x7fffffff)) ||
+    (filter?.archived !== undefined && typeof filter.archived !== "boolean") ||
+    (filter?.project !== undefined && (typeof filter.project !== "string" || !filter.project.isWellFormed()))) return null;
+  try {
+    return db.prepare(SEARCH_CHAT_PAGE);
+  } catch (error) {
+    // Only the two columns introduced by the page predicate may be missing on an old database.
+    if (error instanceof Error && (error as { errcode?: number }).errcode === 1 &&
+      (error.message === "no such column: t.project" || error.message === "no such column: t.hidden_at")) return null;
+    throw error;
+  }
+}
+
 /// Search needs the titles and latest words of every chat in scope, but not its people, unread count or letters. Keep
 /// only matched chats for the page, and count the rest without sending all of their details back to the hub.
 export function searchChats(db: DatabaseSync, ws: string | null, home: string | null, limit: number, query: string,
@@ -100,10 +138,18 @@ export function searchChats(db: DatabaseSync, ws: string | null, home: string | 
   const sessions = new Map<string, ChatListSession>();
   let total = 0;
   const candidates: { row: Record<string, unknown>; thread: ReturnType<typeof toThread>; members: SearchMember[] }[] = [];
-  for (const row of db.prepare(needTextsInSql ? SEARCH_CHAT_LIST : SEARCH_CHAT_LIST_KEYS).iterate(ws, home)) {
+  const page = query === "" ? pageStatement(db, limit, filter) : null;
+  const rows = page
+    ? page.iterate(ws, home, filter?.project ?? null, filter?.archived === undefined ? null : Number(filter.archived), limit, offset)
+    : db.prepare(needTextsInSql ? SEARCH_CHAT_LIST : SEARCH_CHAT_LIST_KEYS).iterate(ws, home);
+  for (const row of rows) {
+    if (page) {
+      total = row.page_total as number;
+      if (row.id === null) continue;
+    }
     const thread = toThread(row);
     const members = JSON.parse(row.members as string) as SearchMember[];
-    if (!matchesChatFilter(thread, members, filter)) continue;
+    if (!page && !matchesChatFilter(thread, members, filter)) continue;
     candidates.push({ row, thread, members });
   }
   const batchTexts = new Map<number, SearchSummary>();
@@ -127,8 +173,8 @@ export function searchChats(db: DatabaseSync, ws: string | null, home: string | 
       const haystack = `${titles.join(" ")} ${saidText ?? ""} ${members.map((m) => m.session).join(" ")}`.toLowerCase();
       if (!haystack.includes(query)) continue;
     }
-    total++;
-    if (total > offset && threads.length < limit) {
+    if (!page) total++;
+    if (page || (total > offset && threads.length < limit)) {
       if (query === "" && thread.title === null && thread.autoTitle === null) {
         if (summary) firstText = summary(thread.id).firstText;
         else {

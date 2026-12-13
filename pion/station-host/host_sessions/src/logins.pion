@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_runtime"
 import "host_shim"
@@ -329,16 +330,16 @@ fn Logins::place(self : Logins, id : String) -> String {
 
 // This station: its id and name.
 fn Logins::here(self : Logins) -> (String,String) {
-  match station_sys::read_file_strict(self.data + "/mesh/cloud.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) => (field(c,"station"),field(c,"name")); _ => ("","") }
+  match host_native::cloud_snapshot(self.data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => (field(c,"station"),field(c,"name")); _ => ("","") }
     Err(_) => ("","")
   }
 }
 
 // The link that opens a login in a person's client (logins/module.ts `loginLink`): none on a control plane without pages.
 fn Logins::link(self : Logins, ws : Option[String], id : String) -> Option[String] {
-  let cloud = match station_sys::read_file_strict(self.data + "/mesh/cloud.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) => c; _ => return None }
+  let cloud = match host_native::cloud_snapshot(self.data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => c; _ => return None }
     Err(_) => return None
   }
   let origin = field(cloud,"origin")

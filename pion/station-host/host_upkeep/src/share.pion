@@ -336,6 +336,8 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   }
   for pending in self.lending.mar { pending.reply.tell(Err("station stopping")) }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
+  for bl in self.lending.borrow_waiting { bl.to.tell(Err("station stopping")) }
+  self.lending.borrow_waiting.clear()
   for tok in self.copilot_leases.pending.keys() { self.copilot_leases.pending[tok].req.answer(Err("station stopping")) }
   for peer in self.auto_describing.keys() {
     for req in self.auto_describing[peer] { req.answer(Err("station stopping")) }
@@ -529,6 +531,12 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
   self.rosters = match result { Ok(a) => parse_rosters(a.json()); Err(_) => no_rosters() }
   self.keep_seen()
   if !self.rosters.known || self.rosters.station == "" || self.rosters.removed { self.pending = true; return }
+  if self.lending.borrow_waiting.length() > 0 {
+    let pending : Array[PendingBorrowLend] = []
+    for bl in self.lending.borrow_waiting { pending.push(bl) }
+    self.lending.borrow_waiting.clear()
+    for bl in pending { self.borrow_lend(w,bl.id,bl.ws,bl.rejected,bl.to,waited=true) }
+  }
   self.follow_skills(w)
   let mut auto_pruned = false
   for peer in self.state.auto_peers.keys() {
@@ -602,6 +610,8 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
   // What this station borrows: fetched when its host said it changed, asked once a run, taken away when its host left.
   for id in self.state.borrowed.keys() {
     let had = base_codec::json_obj(self.state.borrowed[id])
+    // Pool copies taken over from Node belong to the external lease, outside this roster.
+    if jstr(had,"kind") == "profile" && jtrue(had,"pool") { continue }
     let host = jstr(had,"host")
     if !self.host_there(self.state.borrowed[id]) {
       sh_log(w,"share: the station a share was from left the workspace; its copy is taken away: " + id)

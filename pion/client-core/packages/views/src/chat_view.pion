@@ -148,9 +148,9 @@ fn localize_system_option(
   }
 }
 
-/// Sort options so the recommended option appears last (matching `shapes/chat.ts MessageCard`); a station approval
-/// card's options in the viewer's language (`decisions.ts` `optionsShown`). An option without a label is left out, and
-/// its words are trimmed.
+/// Sort options so the recommended option appears last for single-select (original order kept when
+/// `card.multiple == true`); a station approval card's options in the viewer's language (`decisions.ts` `optionsShown`).
+/// An option without a label is left out, and its words are trimmed.
 fn project_card_options(
   card : base_codec::Json,
   lang : String = "zh",
@@ -159,6 +159,7 @@ fn project_card_options(
   if raw_opts.length() == 0 {
     return None
   }
+  let keep_order = j_bool(card, "multiple")
   let normal : Array[base_codec::Json] = []
   let recommended : Array[base_codec::Json] = []
   for i in 0..<raw_opts.length() {
@@ -178,13 +179,13 @@ fn project_card_options(
     if is_rec {
       of.push(("recommended", base_codec::json_bool(true)))
     }
-    // (`decisions.ts` `optionsShown`: only an agent-provided `action: "close"`, as `resolve_card_option` reads it)
+    // (`decisions.ts` `optionsShown`: only an agent-provided `action: "close"`, as `resolve_card_options` reads it)
     let closes = j_str(o, "action") == "close"
     if closes {
       of.push(("closes", base_codec::json_bool(true)))
     }
     let built = base_codec::json_obj(of)
-    if is_rec {
+    if !keep_order && is_rec {
       recommended.push(built)
     } else {
       normal.push(built)
@@ -221,60 +222,6 @@ pub struct CardChoice {
   pub shown_label : String
   pub id : Option[String]
   pub closes : Bool
-}
-
-/// The option of an options card (an entry's `card`) a viewer picked, named by the words it was shown in, the card's
-/// own label, or its id (`decisions.ts` `resolveOption`). The words shown win over another option's own label, then
-/// the id. `None` for a card of another type (or of none) or an option it does not have.
-pub fn resolve_card_option(
-  card_raw : base_codec::Json,
-  option : String,
-  lang : String = "zh",
-) -> Option[CardChoice] {
-  match base_codec::json_get(card_raw, "type") {
-    // (`decisions.ts` `kind`: a card that names no type is none of options; a row's `decision` is named one by
-    // `card_of_row`)
-    Some(base_codec::Json::Str("options")) => ()
-    _ => return None
-  }
-  let want = option.trim()
-  if want.length() == 0 {
-    return None
-  }
-  let all = j_arr(card_raw, "options")
-  let known : Array[CardChoice] = []
-  for i in 0..<all.length() {
-    let o = all[i]
-    let label = match trimmed_str(o, "label") {
-      Some(l) => l
-      None => continue
-    }
-    let id = match system_option_id(card_raw, o, i, all) {
-      Some(id) => Some(id)
-      None => trimmed_str(o, "id")
-    }
-    let shown = match localize_system_option(card_raw, o, i, all, lang) {
-      Some((l, _)) => trimmed_or(l, label)
-      None => label
-    }
-    known.push(CardChoice::{ label, shown_label: shown, id, closes: j_str(o, "action") == "close" })
-  }
-  for k in known {
-    if k.shown_label == want {
-      return Some(k)
-    }
-  }
-  for k in known {
-    if k.id == Some(want) {
-      return Some(k)
-    }
-  }
-  for k in known {
-    if k.label == want {
-      return Some(k)
-    }
-  }
-  None
 }
 
 /// The card a message carries (`decisions.ts` `ofMessage`): its `card` where that names its type, a password ask's
@@ -334,7 +281,12 @@ fn project_card(
     None
   }
   match opts {
-    Some(arr) => out.push(("options", base_codec::json_arr(arr)))
+    Some(arr) => {
+      out.push(("options", base_codec::json_arr(arr)))
+      if j_bool(card, "multiple") {
+        out.push(("multiple", base_codec::json_bool(true)))
+      }
+    }
     None => ()
   }
   if ctype == "text" {
@@ -923,6 +875,8 @@ pub fn project_chat(
   }
   let kept : Map[Int, ShownMessage] = Map::new()
   let times_kept : Map[Int, MessageMade] = Map::new()
+  // A station offer is tied to the merged message, before blocked_under can remove rows. Never send its code.
+  let cap_choices : Array[Int64] = []
 
   for i in 0..<raw_entries.length() {
     let (n, raw) = raw_entries[i]
@@ -1205,6 +1159,11 @@ pub fn project_chat(
       }
       let code = if text == j_str(raw,"text") { own_code } else { None }
       put_notice_fields(mf, raw, text, notice_ctx, lang, code=code)
+      match code {
+        Some(c) if author_kind != "system" && is_cap_choice(c) && j_opt_str(raw, "ts").is_some() &&
+        (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(thread.to_int64())) => cap_choices.push(n.to_int64())
+        _ => ()
+      }
     }
     let value = base_codec::json_obj(mf)
     messages.push(value)
@@ -1283,7 +1242,7 @@ pub fn project_chat(
   }
   cards_in_messages(messages, pending, sending, lang, pending_system=row_system)
   let under = blocked_under(messages)
-  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
+  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cap_choices=cap_choices)
   // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
   // run of notices is not folded across one.
   let own_thread = match thread_rec {

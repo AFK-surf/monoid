@@ -453,19 +453,34 @@ let notice_pill_leading : ui::Leading = .L7
 // origin: chat_notice_pill_node.mbt:276:1:31:31
 fn notice_pill() -> ui::Style {
   style_kept(10, fn() {
-    let base = ui::css("max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
-    if comma_look_set.untracked() { base.then(ui::style(radius=.Exact(comma_control_corner))) } else { base }
+    if comma_look_set.untracked() {
+      ui::css("max_w=Full px=S1_5 py=S0_5 radius=Md")
+    } else {
+      ui::css("max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
+    }
   })
 }
 
 // origin: chat_notice_pill_node.mbt:280:1:36:36
 fn notice_pill_open() -> ui::Style {
-  style_kept(11, fn() { notice_pill().then(ui::css("radius=Xl1_5")) })
+  style_kept(11, fn() {
+    if comma_look_set.untracked() {
+      ui::css("max_w=Full px=S3 py=S1_5 radius=Md bg=Hover")
+    } else {
+      notice_pill().then(ui::css("radius=Xl1_5"))
+    }
+  })
 }
 
 // origin: chat_notice_pill_node.mbt:284:1:38:38
 fn notice_pill_failed() -> ui::Style {
-  style_kept(12, fn() { notice_pill().then(ui::css("bg=Over(Bg, DangerBg)")) })
+  style_kept(12, fn() {
+    if comma_look_set.untracked() {
+      notice_pill()
+    } else {
+      notice_pill().then(ui::css("bg=Over(Bg, DangerBg)"))
+    }
+  })
 }
 
 // origin: chat_notice_pill_node.mbt:288:1:43:43
@@ -1960,6 +1975,8 @@ let md_table_piece_rows : Int = 4
 // origin: markdown_node.mbt:210:1:33:33
 let md_list_piece_items : Int = 3
 
+let md_quote_piece_blocks : Int = 3
+
 // origin: markdown_node.mbt:1760:1:38:38
 fn code_tray_key_look() -> ui::Style {
   css_kept(117, "bg=Surface border=B0_5 border_color=Line")
@@ -2136,6 +2153,7 @@ let menu_confirm_w : Double = 296.0
 let menu_none : MenuItem = MenuItem::{
   label: "",
   icon: "",
+  mark: Option::None,
   danger: false,
   disabled: true,
   chosen: Option::None,
@@ -2145,6 +2163,7 @@ let menu_none : MenuItem = MenuItem::{
   quick: false,
   select: fn() { },
   submenu: Option::None,
+  submenu_panel: Option::None,
 }
 
 // origin: menu_node.mbt:1047:1:36:36
@@ -3340,7 +3359,7 @@ fn top_share_body() -> ui::Style {
 let panel_list_fade : Double = 24.0
 
 // origin: panel_node.mbt:13:1:49:68
-let presented_popovers : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+let presented_popovers : ui::WindowSlot[collections::OrderedMap[Int, view::View]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
 // origin: panel_node.mbt:514:1:55:55
 let floating_sheet_lent : view::Lent[FloatingSheet] = view::Lent::new()
@@ -3481,16 +3500,16 @@ let chooser_gap : Double = 6.0
 let menu_check_w : Double = 14.0
 
 // origin: parts.mbt:248:1:43:43
-let menu_open : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+let menu_open : ui::WindowSlot[String] = ui::WindowSlot::new(fn() { "" }, same=fn(a, b) { a == b })
 
 // origin: parts.mbt:254:1:45:45
-let menu_open_by : signals::Keyed[String] = signals::keyed()
+let menu_open_by : ui::WindowSlot[signals::Keyed[String]] = ui::WindowSlot::new(fn() { signals::keyed() })
 
 // origin: parts.mbt:258:1:44:56
-let menu_open_at : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
+let menu_open_at : ui::WindowSlot[(Double, Double)] = ui::WindowSlot::new(fn() { (0.0, 0.0) })
 
 // origin: parts.mbt:264:1:43:43
-let menu_going : signals::Keyed[String] = signals::keyed()
+let menu_going : ui::WindowSlot[signals::Keyed[String]] = ui::WindowSlot::new(fn() { signals::keyed() })
 
 // origin: parts.mbt:352:5:27:27
 pub let menu_w : Double = 180.0
@@ -4316,19 +4335,22 @@ let window_tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option:
 let foot_fills_lent : view::Lent[Bool] = view::Lent::new()
 
 // origin: presented_rest.mbt:10:1:58:77
-let presented_sheet_rests : collections::OrderedMap[Int, (Bool) -> Double] = collections::ordered_map_new()
+let presented_sheet_rests : ui::WindowSlot[collections::OrderedMap[Int, (Bool) -> Double]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
 // origin: presented_rest.mbt:14:1:39:51
 let presented_sheet_next : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: presented_rest.mbt:20:1:43:55
-let presented_sheet_ended : signals::Ref[Double] = signals::ref_new(-1.0)
+let presented_sheet_ended : ui::WindowSlot[Double] = ui::WindowSlot::new(fn() { -1.0 }, same=fn(a, b) { a == b })
 
 // origin: presenters.mbt:348:1:45:57
 let presented_now : signals::Ref[Array[Presented]] = signals::ref_new([])
 
 // origin: presenters.mbt:352:1:34:46
 let presented_count : signals::Ref[Int] = signals::ref_new(0)
+
+// kept across runs: put back by presenters_reset
+let opaque_layer_stacks : ui::WindowSlot[Array[Int]] = ui::WindowSlot::new(fn() { [] }, same=fn(a, b) { a == b })
 
 // origin: presenters.mbt:357:1:33:45
 let presented_last : signals::Ref[Int] = signals::ref_new(0)
@@ -4358,7 +4380,7 @@ let presented_held : signals::Ref[Bool] = signals::ref_new(false)
 let presented_window_of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
 // origin: presenters.mbt:1026:1:33:45
-let panel_body_now : signals::Ref[Int] = signals::ref_new(0)
+let panel_body_now : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
 
 // origin: presenters.mbt:1030:1:36:36
 fn sheet_column_box() -> ui::Style {
@@ -4434,10 +4456,12 @@ pub let sheet_most : Double = 0.94
 let sheet_long_pick : Double = 0.66
 
 // origin: presenters.mbt:2156:1:33:45
-let sheet_win_h : signals::Ref[Double] = signals::ref_new(0.0)
+let sheet_win_h : ui::WindowSlot[Double] = ui::WindowSlot::new(fn() { 0.0 }, same=fn(a, b) { a == b })
 
 // origin: presenters.mbt:2161:1:49:49
 let sheet_win_lent : view::Lent[() -> Double] = view::Lent::new()
+
+let sheet_solid_ground_lent : view::Lent[() -> Option[Int64]] = view::Lent::new()
 
 // origin: presenters.mbt:2191:1:38:38
 let sheet_grows_to : Array[Double] = [0.55, sheet_most]
@@ -4517,10 +4541,16 @@ let quote_prose_runs_look : view::RunsLook = view::RunsLook::{ ..view::runs_plai
 let readings : collections::OrderedMap[String, Reading] = collections::ordered_map_new()
 
 // origin: reader.mbt:304:1:46:53
-let layout_open : signals::Signal[Option[String]] = signals::signal(Option::None)
+let layout_open : ui::WindowSlot[Option[String]] = ui::WindowSlot::new(fn() { None })
+
+// kept across runs: put back by readings_reset (viewer_reset), as a run begins (run_begin)
+let layout_stack : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
+
+// kept across runs: put back by readings_reset (viewer_reset), as a run begins (run_begin)
+let layout_open_pending : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
 // origin: reader.mbt:310:1:42:42
-let panels_told : signals::Signal[Int] = signals::signal(0)
+let panels_told : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
 
 // origin: reader.mbt:493:5:36:36
 pub let reader_still_ms : Double = 800.0
@@ -8143,6 +8173,9 @@ fn offers_row_on() -> ui::Style {
   style_kept(436, fn() { offers_row().then(ui::css("bg=Hover")) })
 }
 
+// A row of offers lined up by its first line (offers_node's `first_line`).
+let offers_row_first : ui::Style = ui::style(align=.AFirstLine)
+
 // origin: tokens.mbt:3039:5:33:33
 // origin-probes: mbt_div_probe=3039:59
 pub let row_top_in_y : Double = row_corner - mouse_head_h / 2.0
@@ -8572,7 +8605,10 @@ let init_run_begins : Unit = {
 }
 
 // origin: viewer_host.mbt:72:1:36:55
-let host_told : signals::Ref[Option[ViewerHost]] = signals::ref_new(Option::None)
+let host_told : ui::WindowSlot[Option[ViewerHost]] = ui::WindowSlot::new(fn() { Option::None })
+
+// monoid-process-global: fallback ViewerHost for calls before Tester::new/set_view_app or secondary windows
+let host_told_default : signals::Ref[Option[ViewerHost]] = signals::ref_new(Option::None)
 
 // origin: viewer_steps_node.mbt:6:1:55:55
 let viewer_steps_move_lent : view::Lent[() -> Unit] = view::Lent::new()

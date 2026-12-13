@@ -81,6 +81,21 @@ export type WorkspaceReads = {
   there: (station: string, op: string, args: Json) => Promise<string>;
 };
 
+const DAY_MS = 24 * 60 * 60_000;
+
+/// An `outflowUsage` answer, refused where any row is short of what is indexed: a partial answer must not make this
+/// station's previously indexed rows look absent.
+function usageAnswer(text: string): Json {
+  const usage = JSON.parse(text);
+  const nullableText = (value: unknown) => value === null || typeof value === "string";
+  if (!Array.isArray(usage?.rows) || usage.rows.some((row: Json) =>
+    typeof row?.day !== "string" || typeof row?.session !== "string" || typeof row?.runtime !== "string" ||
+    !nullableText(row?.person) || !nullableText(row?.account) || !nullableText(row?.model))) {
+    throw new Error("that station's usage answer is incomplete");
+  }
+  return usage;
+}
+
 /// One station's usage (when `includeUsage`) and chats of the workspace from `from` until `to`, by `ask`; with `moved`
 /// (not whole), only the chats that moved, by key, and `gone` those asked that it no longer gives. A station from before
 /// keys answers every chat (no `gone`): taken as a whole read of it, its pages read on. Without `chats`, none of its
@@ -92,16 +107,20 @@ async function stationRows(
   includeUsage = true,
   moved?: Moved,
   readChats = true,
+  usageFrom = from,
 ): Promise<{ usage?: Json; chats: Json[]; gone?: number[] }> {
   let usage: Json | undefined;
   if (includeUsage) {
-    usage = JSON.parse(await ask("outflowUsage", { from, to, tz: 0 }));
-    // A partial answer must not make this station's previously indexed rows look absent.
-    const nullableText = (value: unknown) => value === null || typeof value === "string";
-    if (!Array.isArray(usage?.rows) || usage.rows.some((row: Json) =>
-      typeof row?.day !== "string" || typeof row?.session !== "string" || typeof row?.runtime !== "string" ||
-      !nullableText(row?.person) || !nullableText(row?.account) || !nullableText(row?.model))) {
-      throw new Error("that station's usage answer is incomplete");
+    usage = usageAnswer(await ask("outflowUsage", { from: usageFrom, to, tz: 0 }));
+    // A station from before reads 31 days at most, a day short of what a build reads after midnight (stats.ts
+    // buildFrom): the rest read once more, from where it stopped. (Gone once stations from before are: 7 days after
+    // this ships.)
+    if (typeof usage.to === "number" && usage.to > usageFrom && usage.to < to) {
+      // (its days apart from the first part's: the first part ends at the start of a UTC day)
+      if (usage.to % DAY_MS !== 0) throw new Error("that station's usage answer is incomplete");
+      const tail = usageAnswer(await ask("outflowUsage", { from: usage.to, to, tz: 0 }));
+      if (tail.from !== usage.to || tail.to !== to) throw new Error("that station's usage answer is incomplete");
+      usage = { ...usage, to, rows: [...usage.rows, ...tail.rows], people: { ...usage.people, ...tail.people } };
     }
   }
   if (!readChats) return includeUsage ? { usage, chats: [], gone: [] } : { chats: [], gone: [] };
@@ -138,13 +157,14 @@ export function workspaceRead(w: WorkspaceReads): Read {
     const includeUsage = options?.usage !== false;
     const moved = options?.moved;
     const usageOf = options?.usageOf;
+    const usageFrom = options?.usageFrom ?? from;
     const chatsOf = (at: string) => moved === undefined || moved.has(at);
     const reads = (at: string) => chatsOf(at) || usageOf?.has(at) === true;
     const usageAt = (at: string) => includeUsage || usageOf?.has(at) === true;
     const of = w.of();
     const ws = of === null ? {} : { ws: of };
     const stations: StationRows[] = [];
-    if (reads("")) stations.push(await stationRows((op, args) => w.here(op, { ...args, ...ws }), from, to, usageAt(""), moved?.get(""), chatsOf("")));
+    if (reads("")) stations.push(await stationRows((op, args) => w.here(op, { ...args, ...ws }), from, to, usageAt(""), moved?.get(""), chatsOf(""), usageFrom));
     const unread: string[] = [];
     const named = moved === undefined ? null : [...moved.keys(), ...(usageOf ?? [])];
     const others = of === null || (named !== null && named.every((at) => at === "")) ? [] : (await w.others()).filter(reads);
@@ -156,7 +176,7 @@ export function workspaceRead(w: WorkspaceReads): Read {
         const station = others[at];
         if (station === undefined) return;
         try {
-          results[at] = { station, ...(await stationRows((op, args) => w.there(station, op, args), from, to, usageAt(station), moved?.get(station), chatsOf(station))) };
+          results[at] = { station, ...(await stationRows((op, args) => w.there(station, op, args), from, to, usageAt(station), moved?.get(station), chatsOf(station), usageFrom)) };
         } catch {
           // Keep this station's previous rows when it cannot answer.
         }

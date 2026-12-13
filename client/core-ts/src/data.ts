@@ -7,9 +7,10 @@
 // out; each database's writer says which topics a burst changed, and the store pushes what changed (keyed deltas).
 import { Deferred, Effect, Fiber, Queue, Semaphore } from "effect";
 import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } from "./db/schema.ts";
+import { usageDetails } from "./db/usage-days.ts";
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { Maint, type MaintEvent, type Quiet, type Task, errorKind, keptKey, keptOf, specOf } from "./db/maintenance.ts";
-import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
+import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type ProfilePaceRecord, type RowChange, frozen } from "./db/account.ts";
 import {
   chatFindOutsideFallback,
   chatFindRankedFallback,
@@ -22,13 +23,16 @@ import type { SyncTagRecord } from "./db/docs.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
 import {
   CHAT_READS,
+  JOB_CHAT_READS,
   chatKeys,
   chatWindowRowCompare,
+  visibleWindow,
   matchesChatGroupLatest,
   matchesChatWindow,
   type ChatGroupLatestMatchSpec,
   type ChatKeys,
   type ChatRead,
+  type NamedMany,
   type ChatWindowFilter,
   type ChatWindowMatchSpec,
   type ReadKey,
@@ -83,7 +87,7 @@ export const HEARD_FLUSH_MS = 5_000;
 export const TRANSCRIPT_FLUSH_MS = 2_000;
 
 /// The topics whose values are held here.
-const HELD = new Set(["workspace", "overview", "session", "chatRows", "sessions", "threads", "archivedRows", "jobs", "job", "slackApp", "stationUsage", "loginSessions", "admin", "draft", "prefs", "drive", "drivePlace"]);
+const HELD = new Set(["workspace", "overview", "session", "chatRows", "sessions", "threads", "archivedRows", "jobs", "job", "slackApp", "stationUsage", "loginSessions", "draft", "prefs", "drive", "drivePlace"]);
 
 /// What a folder of a station's drive is kept as among the station's documents (the `drive` topic).
 export const driveDoc = (root: string, path: string) => `drive\n${root}\n${path}`;
@@ -636,7 +640,7 @@ const CHAT_ANSWERS_KEPT = 1024;
 /// or archiving/renaming 1 sub-chat queries SQLite only for the changed/new pairs rather than all N pairs.
 const NAMED_PAIRS_KEPT = 2048;
 
-type NamedBest = { station: string; archived: boolean; id: string; ord: number; title: string | null; thread: number | null; archivedMark: boolean };
+type NamedBest = { station: string; archived: boolean; id: string; ord: number; title: string | null; thread: number | null; archivedMark: boolean; mine: boolean };
 
 type WindowCacheEntry = ChatWindowMatchSpec & {
   readonly db: AccountDb;
@@ -755,7 +759,7 @@ export class Data {
   /// Each declared read's answer as its statement gave it, by its database, statement and parameters, with the
   /// revisions of its keys it was read at (`at`): taken again, no statement run, while those are the same (#chatRows).
   readonly #chatAnswers = new Map<string, { at: string; rows: readonly SqlRow[] }>();
-  /// Per-pair cache for `chatNamedMany` / `chatLinkedMany`, validated by each pair's `#queryReads` revision and its
+  /// Per-read, per-pair cache for chat links and jobs, validated by each pair's `#queryReads` revision and its
   /// station's `$station-reset` revision so incremental growth or 1-chat edits query SQLite only for stale pairs.
   readonly #namedPairs = new Map<string, { rev: number; resetRev: number; best: NamedBest | null }>();
   /// Per-query live top-K window caches (`chatWindow`), auto-cleaned when no reactive view reads them.
@@ -1378,8 +1382,6 @@ export class Data {
     const slackStations = new Set<string>();
     for (const [table, station, id] of changes.logs.values()) {
       this.#tellQuery({ topic: "$log", table, station, id });
-      // (what is found of what was said on the station: a search's)
-      if (table === "entry") this.#tellQuery({ topic: "$said", station });
       if (table === "slack") {
         this.#tellQuery({ topic: "$slack-said", station, session: id });
         slackStations.add(station);
@@ -1682,13 +1684,24 @@ export class Data {
               break;
             }
           } else {
-            if (entry.rows.length === entry.limit && a.pinnedAt === null) {
-              const tail = entry.rows[entry.limit - 1]!;
-              const tailPin = typeof tail.cols[0] === "number";
-              const tailLa = typeof tail.cols[1] === "number" ? tail.cols[1] : 0;
-              if (tailPin || a.lastActive < tailLa) continue;
-            }
             if (pinSame && a.lastActive === b.lastActive && a.ord === b.ord) continue;
+            if (entry.rows.length === entry.limit) {
+              // An eligible row outside a full window can displace only its tail. Keep the old array
+              // intact and use the new cutoff for the very next change in this burst.
+              const next: ChatFound = { station, archived: a.archived, id, cols: [a.pinnedAt, a.lastActive, a.ord], record: undefined };
+              const tail = entry.limit - 1;
+              if (chatWindowRowCompare(next, entry.rows[tail]!, entry.place) >= 0) continue;
+              let lo = 0, hi = tail;
+              while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (chatWindowRowCompare(next, entry.rows[mid]!, entry.place) < 0) hi = mid;
+                else lo = mid + 1;
+              }
+              entry.rows = entry.rows.slice(0, tail);
+              entry.rows.splice(lo, 0, next);
+              touched = true;
+              continue;
+            }
             entry.dirty = true;
             touched = true;
             break;
@@ -1878,7 +1891,6 @@ export class Data {
       return this.verifiedOf(s("station"))?.draft(s("station"), s("chat"));
     }
     if (topic.topic === "loginSessions") return this.#dbs.get(s("account"))?.accountDoc("login_sessions");
-    if (topic.topic === "admin") return this.#dbs.get(s("account"))?.accountDoc(`admin/${s("list")}`);
     if (topic.topic === "workspace") return this.#ofWorkspace(s("workspace"))?.workspace(s("workspace"));
     const station = typeof topic.station === "string" ? topic.station : null;
     if (station === null) return undefined;
@@ -1891,7 +1903,7 @@ export class Data {
         if (this.#overlaid(station)) return this.shown(topic);
         return this.#rawOverview(topic);
       case "stationUsage":
-        return db.stationDoc(station, "usage");
+        return usageDetails(db, station);
       case "drive":
         return db.stationDoc(station, driveDoc(s("root"), s("path")));
       case "session":
@@ -1975,13 +1987,23 @@ export class Data {
       if (del !== null && del.includes("profiles")) return false;
       const baseProfiles = set !== null && Object.prototype.hasOwnProperty.call(set, "profiles") ? set.profiles : prev.profiles;
       if (!Array.isArray(baseProfiles)) return false;
-      const nextProfiles = baseProfiles.slice();
+      const pending = new Map<string, unknown>();
       for (const item of profilesPatch.set) {
         if (!isObject(item) || typeof item.id !== "string" || item.id === "") return false;
-        const idx = nextProfiles.findIndex((p) => isObject(p) && p.id === item.id);
-        if (idx < 0) return false;
-        nextProfiles[idx] = item;
+        pending.set(item.id, item);
       }
+      // Only the first occurrence in the base is replaced. Never edit the held snapshot or the caller's set.
+      const nextProfiles = baseProfiles.slice();
+      for (let i = 0; i < baseProfiles.length; i++) {
+        const row = baseProfiles[i];
+        if (!isObject(row) || typeof row.id !== "string") continue;
+        const item = pending.get(row.id);
+        if (item === undefined) continue;
+        nextProfiles[i] = item;
+        pending.delete(row.id);
+        if (pending.size === 0) break;
+      }
+      if (pending.size > 0) return false;
       patchedProfiles = nextProfiles;
     }
     // (a station tells its machine's, disk's, processes' and copies' raw values with every patch, `OVERVIEW_REFRESH_KEYS`:
@@ -2212,7 +2234,6 @@ export class Data {
       return;
     }
     if (topic.topic === "loginSessions") return void this.#dbs.get(s("account"))?.putAccountDoc("login_sessions", value, at, topic);
-    if (topic.topic === "admin") return void this.#dbs.get(s("account"))?.putAccountDoc(`admin/${s("list")}`, value, at, topic);
     if (topic.topic === "workspace") return this.#ofWorkspace(s("workspace"))?.putWorkspace(s("workspace"), value, at);
     const station = typeof topic.station === "string" ? topic.station : null;
     if (station === null) return;
@@ -2335,7 +2356,11 @@ export class Data {
     if (topic.topic === "stationUsage") {
       const station = String(topic.station);
       const db = this.of(station);
-      if (db && db.stationDoc(station, "usage") !== undefined) db.dropStationDoc(station, "usage", topic);
+      this.#clearUsageRollupFallback(station);
+      db?.batch(() => {
+        db.dropStationDoc(station, "usage_index", topic);
+        db.dropStationDoc(station, "usage", topic);
+      });
       return;
     }
     if (topic.topic === "drive") {
@@ -2361,15 +2386,71 @@ export class Data {
     return this.of(station)?.stationDoc(station, `${MEMORY}${key}`);
   }
 
+  profilePace(station: string): ProfilePaceRecord | undefined {
+    return this.of(station)?.profilePace(station);
+  }
+
+  putProfilePace(station: string, rec: ProfilePaceRecord, dropLegacy = false): void {
+    this.of(station)?.putProfilePace(station, rec, dropLegacy);
+  }
+
+  dropProfilePace(station: string): void {
+    this.of(station)?.dropProfilePace(station);
+  }
+
   preloadStationMemory(workspace: string, key: string, addresses: readonly string[]): void {
     if (addresses.length === 0) return;
     this.of(workspace)?.preloadWorkspaceStationDocs(workspace, `${MEMORY}${key}`, addresses);
+  }
+
+  /// Each station's kept workload window nearest `[from, to)` of `stepMs` (docs.ts `nearestWindowDocs`), by address:
+  /// what a window just moved on shows while it is read.
+  /// Read once a workspace and window for every station asked (each station's kept, as found: none too); a station's
+  /// read again as a window of its that could be nearest this one is written (`keepStationMemory`), so stations
+  /// answering one by one read it no more.
+  nearestStationWindows(workspace: string, addresses: readonly string[], from: number, to: number, stepMs: number): Map<string, unknown> {
+    if (addresses.length === 0) return new Map();
+    const window = `${from}\n${to}\n${stepMs}`;
+    const at = `${workspace}\u0001${window}`;
+    let known = this.#nearestWindows.get(at);
+    if (known === undefined) {
+      if (this.#nearestWindows.size >= 16) this.#nearestWindows.delete(this.#nearestWindows.keys().next().value!);
+      this.#nearestWindows.set(at, (known = { ws: workspace, window, from, to, stepMs, found: new Map(), asked: new Set() }));
+    }
+    const ask = addresses.filter((a) => !known!.asked.has(a));
+    if (ask.length > 0) {
+      const found = this.of(workspace)?.nearestWindowDocs(ask, `${MEMORY}workload\n`, from, to, stepMs) ?? new Map();
+      for (const a of ask) {
+        known.asked.add(a);
+        if (found.has(a)) known.found.set(a, found.get(a));
+      }
+    }
+    const out = new Map<string, unknown>();
+    for (const a of addresses) if (known.found.has(a)) out.set(a, known.found.get(a));
+    return out;
+  }
+
+  readonly #nearestWindows = new Map<string, { ws: string; window: string; from: number; to: number; stepMs: number; found: Map<string, unknown>; asked: Set<string> }>();
+
+  /// `station`'s nearest windows let go of where one of its could be another now: every one (`window` null), or those
+  /// of the workspace and step a window of `window` (`<from>\n<to>\n<step>`) overlaps on their grid.
+  #nearestForget(station: string, window: string | null): void {
+    const ws = ofAddress(station);
+    const [wFrom, wTo, wStep] = window === null ? [NaN, NaN, NaN] : window.split("\n").map(Number);
+    for (const e of this.#nearestWindows.values()) {
+      if (e.ws !== ws) continue;
+      if (window !== null && (e.window === window || e.stepMs !== wStep || !(wFrom! < e.to && wTo! > e.from) || (wFrom! - e.from) % wStep! !== 0)) continue;
+      e.asked.delete(station);
+      e.found.delete(station);
+    }
   }
 
   /// `undefined`: none any more.
   keepStationMemory(station: string, key: string, value: unknown, soonMs?: number): void {
     const db = this.of(station);
     if (!db) return;
+    // (a window of the station kept anew that could be nearest another: that one is read again, of this station alone)
+    if (key.startsWith("workload\n")) this.#nearestForget(station, key.slice("workload\n".length));
     if (value !== undefined) {
       const write = () => db.putStationDoc(station, `${MEMORY}${key}`, value, this.#host.nowMs(), null, false);
       if (soonMs !== undefined) db.soon(soonMs, write);
@@ -2379,14 +2460,21 @@ export class Data {
 
   boundStationMemory(station: string, prefix: string, most: number): void {
     this.of(station)?.boundStationDocs(station, `${MEMORY}${prefix}`, most);
+    if ("workload\n".startsWith(prefix) || prefix.startsWith("workload")) this.#nearestForget(station, null);
   }
 
   /// Best-effort cleanup of persisted station memory entries matching any of `prefixes` across `ws` (or all workspaces when `ws === null`).
   clearStationMemory(ws: string | null, prefixes: readonly string[]): void {
+    const clearPace = prefixes.some((p) => p === "" || "profilePace".startsWith(p));
     for (const db of this.#dbs.values()) {
       for (const prefix of prefixes) {
         db.dropWorkspaceStationDocs(ws, `${MEMORY}${prefix}`);
       }
+      if (clearPace) db.dropWorkspaceProfilePace(ws);
+    }
+    // (the windows found nearest gone with what they were found of)
+    if (prefixes.some((p) => "workload\n".startsWith(p) || p.startsWith("workload"))) {
+      for (const [at, e] of this.#nearestWindows) if (ws === null || e.ws === ws) this.#nearestWindows.delete(at);
     }
   }
 
@@ -2408,6 +2496,7 @@ export class Data {
   put(table: string, key: string, value: unknown, confirmed = true): void {
     const [db, k] = this.#recordAt(table, key);
     if (db === "device") return void this.device.put(table, key, value);
+    if (db === null && table === "presetRecords") throw new Error("presetRecords: no database");
     if (db === null) return;
     const topic = this.#recordTopic(table, key, db, k);
     if (table === "me") return void db.putAccountDoc("me", value, confirmed ? this.#host.nowMs() : null, topic);
@@ -2471,13 +2560,17 @@ export class Data {
     if (table === "stationMarks") return [this.#ofWorkspace(key) ?? null, [key, "stationMarks"]];
     // The systems its stations run on as their host readings said (station-os.ts): in the workspace's, by its id.
     if (table === "stationOs") return [this.#ofWorkspace(key) ?? null, [key, "stationOs"]];
-    // Its person's presets as the device carries them, and which of its stations are from before (presets-kept.ts):
+    // Its person's presets as the device carries them, and what it owes each station (presets-kept.ts):
     // in the workspace's, by its id.
     if (table === "presetRecords") return [this.#ofWorkspace(key) ?? null, [key, "presetRecords"]];
     // Its person's drafts of 待派发 as the device carries them (views/board-drafts.ts): in the workspace's, by its id.
     if (table === "boardDrafts") return [this.#ofWorkspace(key) ?? null, [key, "boardDrafts"]];
     // How its person's agents are asked for progress, as the device carries it (views/progress.ts): in the workspace's, by its id.
     if (table === "progressPrefs") return [this.#ofWorkspace(key) ?? null, [key, "progressPrefs"]];
+    // Per-person inbox triage state (dismissed + snoozed), carried across stations (views/inbox-state.ts).
+    if (table === "inboxState") return [this.#ofWorkspace(key) ?? null, [key, "inboxState"]];
+    // Persistent recent notices ring buffer (50 items per workspace, notices.ts).
+    if (table === "noticesHistory") return [this.#ofWorkspace(key) ?? null, [key, "noticesHistory"]];
     // Its person's Git commit identity (user.name / user.email) as the device carries it across their stations (views/git-identity.ts): in the workspace's, by its id.
     if (table === "gitIdentityPrefs") return [this.#ofWorkspace(key) ?? null, [key, "gitIdentityPrefs"]];
     // Workspace-wide settings as its stations keep them (views/workspace-settings.ts): in the workspace's, by its id.
@@ -2556,8 +2649,8 @@ export class Data {
   // ── a station's rows ──
 
   /// Whether a station's list has been read.
-  listed(station: string, kind: ListKind): boolean {
-    const known = this.of(station)?.listed(station, kind) ?? false;
+  listed(station: string, kind: ListKind, withPart = false): boolean {
+    const known = this.of(station)?.listed(station, kind, withPart) ?? false;
     if (tracking()) {
       const key = `${kind}\u0000${station}`;
       let read = this.#listReads.get(key);
@@ -2683,15 +2776,16 @@ export class Data {
     );
   }
 
-  /// Whether `station`'s account DB is writable and has an active maintainer that can backfill `usage.rollup`.
-  canBackfillUsageRollup(station: string): boolean {
+  /// Whether `station`'s account DB is writable and has an active maintainer that can backfill `usage.rollup`, the table of
+  /// the window of `days` made (a 30 days' one that could not be made reads the 60 days as before, never waits on it).
+  canBackfillUsageRollup(station: string, days = 7): boolean {
     const db = this.of(station);
     return (
       db !== undefined &&
       !db.readOnly &&
       !db.full &&
       !db.failedWrite() &&
-      db.kept.keeps(BESIDE.usageRollup) &&
+      db.kept.keeps(days === 30 ? BESIDE.usageRollup30 : BESIDE.usageRollup) &&
       this.#maints.has(db) &&
       !this.#usageRollupFailed.has(db)
     );
@@ -2711,13 +2805,31 @@ export class Data {
     }
   }
 
-  putUsageWithTag(station: string, value: unknown, confirmed = true, tag?: SyncTagRecord | null, reuseFrozen = false): void {
+  /// Whether it was written down (false: no database for it, one only read, or SQLite refused it). `whole`: read whole then, in that zone,
+  /// said in a few bytes beside the 60 days (`usage_meta`, in their transaction; nothing made of them says it), the 60
+  /// days kept as the station said them; a part leaves it as it is.
+  putUsageWithTag(station: string, value: unknown, confirmed = true, tag?: SyncTagRecord | null, reuseFrozen = false, whole?: { at: number; tz: number }): boolean {
     const db = this.of(station);
-    if (!db) return;
+    if (!db) return false;
     this.#clearUsageRollupFallback(station);
+    const from = isObject(value) && typeof get(value, "from") === "number" ? (get(value, "from") as number) : null;
     const at = confirmed ? this.#host.nowMs() : null;
-    db.putStationDoc(station, "usage", value, at, { topic: "stationUsage", station }, true, tag, reuseFrozen);
-    this.#usageRollupFailed.delete(db);
+    // (the two rows in the one transaction: neither is written where it cannot begin; taken only where SQLite took
+    // them, so a write refused leaves what it would have covered pending)
+    let applied = false;
+    db.batch(() => {
+      if (whole !== undefined && from !== null) db.putStationDoc(station, "usage_meta", { wholeAt: whole.at, tz: whole.tz, from }, null, null, false);
+      db.putStationDoc(station, "usage", value, at, { topic: "stationUsage", station }, true, tag, reuseFrozen);
+      applied = !db.failedWrite();
+    });
+    if (applied) this.#usageRollupFailed.delete(db);
+    return applied;
+  }
+
+  /// When `station`'s usage was confirmed, and when what is held (`heldFrom` its `from`) was last read whole and in what
+  /// zone (`docs.ts` `usageConfirmedWhole`): read as a read of it is decided, never as it is written.
+  usageConfirmedWhole(station: string, heldFrom: number | null): { confirmed: number | null; wholeAt: number | null; tz: number | null } {
+    return this.of(station)?.usageConfirmedWhole(station, heldFrom) ?? { confirmed: null, wholeAt: null, tz: null };
   }
 
   hasOverviewDoc(station: string): boolean {
@@ -2914,12 +3026,18 @@ export class Data {
   }
 
   /// Live-maintained top-K chat list window (`CHAT_READS.window*`): filters below-cutoff and non-matching writes
-  /// without waking subscribers or querying SQLite, and maintains monotonic in-window `lastActive` bumps in RAM.
-  chatWindow<P extends { stations: string[] }>(read: ChatRead<P>, p: P, filter: ChatWindowFilter): ChatFound[] {
+  /// without waking subscribers or querying SQLite, and maintains promotions into or within the window in RAM.
+  chatWindow<P extends { stations: string[] }>(read: ChatRead<P>, p: P, filter: ChatWindowFilter, counts?: ReadonlyMap<string, { n: number }>): ChatFound[] {
+    const query = (db: AccountDb, sub: P, params?: SqlValue[]) => {
+      if (read.visible && db.chatIndexReady("chat_visible") && filter.hidden === 0 && !filter.watching && !filter.unread && filter.tag === undefined && filter.projectMode === 0) {
+        return visibleWindow(read.visible, filter, sub.stations, counts, db.chatIndexReady(filter.mine ? "chat_mine" : "chat_recent"), (sql, values) => db.chatCounted({ ...read, sql }, sub, values));
+      }
+      return foundOf(db.chatCounted(read, sub, params));
+    };
     const by = this.#stationsByDb(p.stations);
     if (!tracking()) {
       const out: ChatFound[] = [];
-      for (const [db, stations] of by) out.push(...foundOf(db.chatCounted(read, { ...p, stations })));
+      for (const [db, stations] of by) out.push(...query(db, { ...p, stations }));
       return out;
     }
     for (let i = 0; i < p.stations.length; i++) {
@@ -2966,7 +3084,7 @@ export class Data {
         this.#chatWindows.set(key, entry);
       }
       if (entry.dirty) {
-        entry.rows = foundOf(db.chatCounted(read, subP, params));
+        entry.rows = query(db, subP, params);
         entry.dirty = false;
       }
       entry.signal.get();
@@ -3199,7 +3317,9 @@ export class Data {
   /// Resolves `CHAT_READS.namedMany` winners per `(station, req_id)`, reusing per-pair cached results validated by each
   /// pair's `#queryReads` revision and its station's `$station-reset` revision so incremental `opened` growth or 1-chat
   /// updates query SQLite only for missing/stale pairs.
-  #namedManyResolve(targets: readonly (readonly [station: string, id: string])[]): Map<string, NamedBest> {
+  #namedManyResolve(targets: readonly (readonly [station: string, id: string])[], read: ChatRead<NamedMany> = CHAT_READS.namedMany): Map<string, NamedBest> {
+    const agents = read === JOB_CHAT_READS.agent;
+    const links = read === CHAT_READS.namedMany;
     const best = new Map<string, NamedBest>();
     const pairs: [string, string][] = [];
     const asked = new Set<string>();
@@ -3217,37 +3337,41 @@ export class Data {
       }
     }
     if (pairs.length === 0) return best;
-    for (let i = 0; i < stations.length; i++) {
-      const st = stations[i]!;
-      void this.listed(st, "chats");
-      void this.listed(st, "archived");
+    if (!agents) {
+      for (const st of stations) {
+        void this.listed(st, "chats");
+        void this.listed(st, "archived");
+      }
     }
     const collectRows = (rows: readonly SqlRow[], into: Map<string, NamedBest>) => {
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i]!;
         const st = String(r[0]);
-        const archived = r[1] === 1;
+        const archived = !agents && r[1] === 1;
         const id = String(r[2]);
-        const reqId = String(r[3]);
-        const ord = Number(r[4]);
+        const reqId = String(r[agents ? 1 : 3]);
+        const ord = Number(r[agents ? 3 : 4]);
         const k = `${st}\u0001${reqId}`;
         const was = into.get(k);
-        if (was === undefined || namedBefore({ archived, id }, ord, was, was.ord, reqId)) {
+        // An agent match has no preferred id. Order only by ord and id.
+        if (was === undefined || (agents ? ord < was.ord || (ord === was.ord && id < was.id) : namedBefore({ archived, id }, ord, was, was.ord, reqId))) {
+          const title = r[agents ? 4 : 5];
           into.set(k, {
             station: st,
             archived,
             id,
             ord,
-            title: typeof r[5] === "string" ? r[5] : null,
-            thread: u64(r[6]) ?? null,
-            archivedMark: r[7] === 1,
+            title: typeof title === "string" ? title : null,
+            thread: links ? u64(r[6]) ?? null : null,
+            archivedMark: links && r[7] === 1,
+            mine: !links && r[agents ? 5 : 6] === 1,
           });
         }
       }
     };
     if (!tracking()) {
       for (const [db, list] of this.#stationsByDb(stations)) {
-        collectRows(db.chatCounted(CHAT_READS.namedMany, { stations: list, pairs }), best);
+        collectRows(db.chatCounted(read, { stations: list, pairs }), best);
       }
       return best;
     }
@@ -3264,11 +3388,11 @@ export class Data {
       const pair = pairs[i]!;
       const st = pair[0];
       const id = pair[1];
-      const keyRead = this.#trackKey(readKeyStr(CHAT_READS.namedMany.name, [st, id]));
+      const keyRead = this.#trackKey(readKeyStr(read.name, [st, id]));
       const db = stationDb.get(st);
       if (db === undefined) continue;
       const resetRev = stationReset.get(st)!.revision;
-      const cacheKey = `${db.name}\u0000${st}\u0000${id}`;
+      const cacheKey = `${read.name}\u0000${db.name}\u0000${st}\u0000${id}`;
       const cached = this.#namedPairs.get(cacheKey);
       if (cached !== undefined && cached.rev === keyRead.revision && cached.resetRev === resetRev) {
         if (this.#namedPairs.size > NAMED_PAIRS_KEPT / 2) {
@@ -3290,7 +3414,7 @@ export class Data {
     if (missMeta.length > 0) {
       const fresh = new Map<string, NamedBest>();
       for (const [db, bucket] of missesByDb) {
-        collectRows(db.chatCounted(CHAT_READS.namedMany, { stations: [...bucket.stations], pairs: bucket.pairs }), fresh);
+        collectRows(db.chatCounted(read, { stations: [...bucket.stations], pairs: bucket.pairs }), fresh);
       }
       for (let i = 0; i < missMeta.length; i++) {
         const [k, cacheKey, rev, resetRev] = missMeta[i]!;
@@ -3455,6 +3579,7 @@ export class Data {
                 extraLeaveOut,
                 (st, id) => db.chatCached(st, id),
                 (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+                !settled.reading && !db.readOnly,
               );
             })();
       for (const h of found) hits.push(h);
@@ -3652,14 +3777,24 @@ export class Data {
     return out;
   }
 
-  /// The chat a job's session is in (its job's row names none): the one its link names (as chatTitled finds it), else
-  /// the first listed it is among the agents of (`chat_agent`: a chat's second agent's task); its id, its title,
-  /// whether it is archived and the viewer's own, of their columns, no record read.
-  chatOfJob(station: string, session: string): { id: string; title: string | null; archived: boolean; mine: boolean } | undefined {
-    void this.listed(station, "chats");
-    void this.listed(station, "archived");
-    const f = this.chatFound(CHAT_READS.named, { station, id: session }, () => false)[0] ?? this.chatFound(CHAT_READS.agent, { station, session }, () => false)[0];
-    return f === undefined ? undefined : { id: f.id, title: typeof f.cols[0] === "string" ? f.cols[0] : null, archived: f.archived, mine: f.cols[1] === 1 };
+  /// The chats named by jobs. Only sessions without a named chat depend on chat_agent.
+  chatsOfJobs(targets: readonly (readonly [station: string, session: string])[]) {
+    const byStation = new Map<string, [string, string][]>();
+    for (const [station, session] of targets) {
+      const list = byStation.get(station);
+      if (list) list.push([station, session]);
+      else byStation.set(station, [[station, session]]);
+    }
+    const found = new Map<string, NamedBest>();
+    for (const list of byStation.values()) {
+      const named = this.#namedManyResolve(list, JOB_CHAT_READS.named);
+      for (const [key, row] of named) found.set(key, row);
+      const missing = list.filter(([station, session]) => !named.has(`${station}\u0001${session}`));
+      if (missing.length > 0) {
+        for (const [key, row] of this.#namedManyResolve(missing, JOB_CHAT_READS.agent)) found.set(key, row);
+      }
+    }
+    return (station: string, session: string) => found.get(`${station}\u0001${session}`);
   }
 
   chatOfThread(station: string, thread: number): unknown {
@@ -3762,6 +3897,13 @@ export class Data {
   overviewOrigin(station: string): unknown {
     this.#readQuery({ topic: "$overview-origin", station });
     return this.of(station)?.overviewOrigin(station);
+  }
+
+  /// Lightweight summary of station-level connect/profile alerts (`station_part.alerts`), read by `workspaceMarks`
+  /// without touching `station_part_profiles` or full overviews.
+  overviewAlerts(station: string): unknown {
+    this.#readQuery({ topic: "$overview-alerts", station });
+    return this.of(station)?.overviewAlerts(station);
   }
 
   /// What a chat's page reads of a station's overview (account.ts overviewChat, schema.ts OVERVIEW_CHAT), kept beside
@@ -4145,7 +4287,8 @@ export class Data {
     this.#maints.set(db, maint);
     for (const task of db.maintTasks()) {
       if (task.name === "chat.find" && this.#chatFind !== null) continue;
-      maint.add(task);
+      if (task.name === "md.swap") maint.add({ ...task, ended: () => maint.add(db.logBytesTask()) });
+      else maint.add(task);
     }
     if (this.#chatFind !== null && !db.readOnly && db.chatFindVerified && db.chatFind.hasLeft(db.sql, this.#chatFind.key())) {
       maint.add(db.chatFindTask(this.#chatFind.key, this.#chatFind.maker, this.#chatFind.onSettled));
@@ -4614,8 +4757,8 @@ export class Data {
   }
 
   /// Items into a log, by number (an entry's `n`, a transcript item's index). `cutAfter`: nothing past it is kept.
-  putItems(table: LogTable, station: string, id: string, items: [number, unknown][], cutAfter: number | null = null): void {
-    this.of(station)?.putLog(table, station, id, items, cutAfter);
+  putItems(table: LogTable, station: string, id: string, items: [number, unknown][], cutAfter: number | null = null, replaced?: (n: number) => void): void {
+    this.of(station)?.putLog(table, station, id, items, cutAfter, false, replaced);
   }
 
   /// Items onto a transcript as the sync brings them: where nothing reads it, their commit may wait

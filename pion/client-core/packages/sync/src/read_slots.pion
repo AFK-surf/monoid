@@ -1,0 +1,148 @@
+// How many of one kind of read go out at once across every station (`/usage`, `/usage/workload`), the rest waiting
+// their turn in the order they asked, one place a key (a station, a window). A place is taken only by the read about to
+// go, and given back however it ends; a key whose turn came is only woken (`turns`): its place is kept for it until it
+// takes it or settles, so nothing that never runs ever holds one. 1:1 with `client/core-ts/src/station/read-slots.ts`.
+
+/// At most this many `/usage` reads out at once (`read-slots.ts` `MAX_CONCURRENT_USAGE`).
+pub let MAX_CONCURRENT_USAGE : Int = 3
+/// At most this many `/usage/workload` reads out at once (`read-slots.ts` `MAX_CONCURRENT_WORKLOAD`).
+pub let MAX_CONCURRENT_WORKLOAD : Int = 3
+/// At most this many `/profiles/pace` reads out at once (`read-slots.ts` `MAX_CONCURRENT_PACE`).
+pub let MAX_CONCURRENT_PACE : Int = 3
+/// At most this many stations running background reconnect reads at once (`read-slots.ts` `MAX_CONCURRENT_RECONNECT_BG`).
+pub let MAX_CONCURRENT_RECONNECT_BG : Int = 3
+/// At most this many archived-chat page reads out at once across stations (`read-slots.ts` `MAX_CONCURRENT_ARCHIVE`).
+pub let MAX_CONCURRENT_ARCHIVE : Int = 3
+
+pub struct ReadSlots {
+  most : Int
+  out : Map[String, Bool]
+  /// Keys whose turn came, not taken yet: each counts as a place out till it takes it or settles.
+  waking : Map[String, Bool]
+  waiting : Array[String]
+  /// The most ever out at once (tests and benchmarks).
+  mut peak : Int
+}
+
+pub fn ReadSlots::new(most : Int) -> ReadSlots {
+  ReadSlots::{ most: most, out: Map::new(), waking: Map::new(), waiting: [], peak: 0 }
+}
+
+fn rs_index(arr : Array[String], key : String) -> Int {
+  for i in 0..<arr.length() {
+    if arr[i] == key {
+      return i
+    }
+  }
+  -1
+}
+
+fn rs_remove_at(arr : Array[String], at : Int) -> Unit {
+  let kept : Array[String] = []
+  for i in 0..<arr.length() {
+    if i != at {
+      kept.push(arr[i])
+    }
+  }
+  arr.clear()
+  for k in kept {
+    arr.push(k)
+  }
+}
+
+/// A place for `key`, by the read about to go: taken (true; already its own, true), else `key` waits its turn (once)
+/// and false.
+pub fn ReadSlots::take(self : ReadSlots, key : String) -> Bool {
+  self.waking.remove(key)
+  if self.out.contains(key) {
+    return true
+  }
+  if self.out.length() + self.waking.length() < self.most {
+    self.out.set(key, true)
+    if self.out.length() > self.peak {
+      self.peak = self.out.length()
+    }
+    return true
+  }
+  if rs_index(self.waiting, key) < 0 {
+    self.waiting.push(key)
+  }
+  false
+}
+
+pub fn ReadSlots::holds(self : ReadSlots, key : String) -> Bool {
+  self.out.contains(key)
+}
+
+pub fn ReadSlots::waits(self : ReadSlots, key : String) -> Bool {
+  rs_index(self.waiting, key) >= 0 || self.waking.contains(key)
+}
+
+pub fn ReadSlots::out_count(self : ReadSlots) -> Int {
+  self.out.length()
+}
+
+/// `key`'s place given back (none held: nothing).
+pub fn ReadSlots::release(self : ReadSlots, key : String) -> Unit {
+  self.out.remove(key)
+}
+
+/// A woken key's task ended (ran or was dropped): its place, if it did not take it, is free again.
+pub fn ReadSlots::settle(self : ReadSlots, key : String) -> Unit {
+  self.waking.remove(key)
+}
+
+/// The keys whose turn came, in the order they asked, as many as places are free: each woken (its place kept for it
+/// till it takes it or settles), for its owner to ask again.
+pub fn ReadSlots::turns(self : ReadSlots) -> Array[String] {
+  let turn : Array[String] = []
+  while self.out.length() + self.waking.length() < self.most && self.waiting.length() > 0 {
+    let k = self.waiting[0]
+    rs_remove_at(self.waiting, 0)
+    self.waking.set(k, true)
+    turn.push(k)
+  }
+  turn
+}
+
+/// `key` let go of (its station dropped, its page gone), out, woken or waiting.
+pub fn ReadSlots::forget(self : ReadSlots, key : String) -> Unit {
+  let at = rs_index(self.waiting, key)
+  if at >= 0 {
+    rs_remove_at(self.waiting, at)
+  }
+  self.waking.remove(key)
+  self.out.remove(key)
+}
+
+/// Every key `matches` says let go of (a workspace dropped, the account gone).
+pub fn ReadSlots::forget_where(self : ReadSlots, matches : (String) -> Bool) -> Unit {
+  let still : Array[String] = []
+  for k in self.waiting {
+    if !matches(k) {
+      still.push(k)
+    }
+  }
+  self.waiting.clear()
+  for k in still {
+    self.waiting.push(k)
+  }
+  let gone : Array[String] = []
+  for k in self.waking.keys() {
+    if matches(k) { gone.push(k) }
+  }
+  for k in self.out.keys() {
+    if matches(k) { gone.push(k) }
+  }
+  for k in gone {
+    self.waking.remove(k)
+    self.out.remove(k)
+  }
+}
+
+/// Everything let go of (the account switched): no place out, none woken or waiting.
+pub fn ReadSlots::clear(self : ReadSlots) -> Unit {
+  self.out.clear()
+  self.waking.clear()
+  self.waiting.clear()
+}

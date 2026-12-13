@@ -212,11 +212,11 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
       }
       case "clientReports":
         inner.reporting = call.on;
-        inner.useCounts.setOn(call.on);
         inner.tracer.setOn(call.on);
+        // (turned off: the sends out are dropped, never said)
+        if (!call.on) inner.sendTrace.close();
         return Effect.succeed({});
       case "clientShown":
-        inner.useCounts.shown(call.page);
         return Effect.succeed({});
       // (on a cellular network as on any: no transcript is read but those shown, sync.ts `#transcriptSpared`)
       case "clientNetwork":
@@ -270,9 +270,7 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
             const wsMatch = /^\/v1\/workspaces\/([^/]+)/.exec(op.path.split("?")[0]!);
             const wsId = wsMatch ? decodeURIComponent(wsMatch[1]!) : null;
             const preReadGen = wsId !== null ? inner.store.authGen.workspaceAuthGen(wsId) : undefined;
-            const asked = op.path === "/v1/admin/me" && op.method === "GET"
-              ? inner.cloudSync.adminMe(sub, ctx)
-              : inner.provider.request(sub, op.method, op.path, op.body, ctx);
+            const asked = inner.provider.request(sub, op.method, op.path, op.body, ctx);
             const bounded = roster || adding || enrolling
               ? Effect.flatMap(Effect.timeoutOption(asked, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.succeed(o.value) : Effect.fail(cloudSilent()))) // timer: a deadline on what a call waits for
               : asked;
@@ -328,8 +326,6 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
         return Effect.try({
           try: () => {
             prefs.device(inner.data, call.facts);
-            const app = isObject(call.facts) ? call.facts.app : undefined;
-            if (typeof app === "string") inner.deviceApp = app;
             inner.adb.deviceTold();
             hooks.device?.(inner, call.facts);
             const build = isObject(call.facts) ? call.facts.build : undefined;

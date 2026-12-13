@@ -6,7 +6,7 @@
 // functions). What the hub reads of an actor at once (where it stands, its queue run out) is what the program last
 // told of it (`mirror`). Its time is the hub's clock: said with every line (`now`), its waits that clock's (`after`,
 // told `due`), so a test's TestClock moves them as the rest.
-import { MINUTES_LEAST } from "../../../client/core-ts/src/progress-prefs.ts";
+import { MINUTES_LEAST } from "../../../shared/progress-prefs.ts";
 import { Clock, Effect, Fiber } from "effect";
 import { log } from "../ops/log.ts";
 import { Said, stationLang } from "../ops/i18n.ts";
@@ -36,6 +36,7 @@ type Mirror = {
   queued: number;
   seen: number;
   turn: string | null;
+  stale?: boolean;
   warm: boolean;
   deferredEnd: boolean;
   codexUpdate: boolean;
@@ -568,6 +569,7 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
         active: (error as any).active,
         cap: (error as any).cap,
         protection: Boolean((error as any).protection),
+        wait: (error as any).wait && { ...(error as any).wait, profileId: (error as any).profileId },
       }
     : {};
   return {
@@ -625,12 +627,18 @@ export class MbActor {
   /// Its runtime sessions, by the number the program knows each by.
   /// `heard`: how many requests its token had made of the station's tools as it was opened (none for one taken up).
   /// `nudgeHeard`: how many requests its token had made when the previous undeclared turn ended (checked after a nudge).
-  readonly #agents = new Map<number, { generation: number; session: AgentSession; heard?: number; nudgeHeard?: number }>();
+  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; model: string | null; turnStartedAt?: number; heard?: number; nudgeHeard?: number }>();
+  #turnStartedAt?: number;
   #generation = 0;
   #closed = false;
   #draining = false;
   #onHandoverOpenAborted: (() => void) | null = null;
   #warming = 0;
+  // A stop can already be waiting in the actor's queue while its current task awaits a borrowed slot.
+  #interrupts = 0;
+  acceptsCapMove(): boolean {
+    return !this.#closed && !this.#draining && this.#interrupts === 0;
+  }
   #compacting = 0;
   /// What is being read and formatted for it (`pendingAndFormat`): given up at once on a stop or a suspension.
   #formatAbort: AbortController | null = null;
@@ -655,7 +663,7 @@ export class MbActor {
     this.runtime = runtime;
     this.#deps = deps;
     this.#onStateChange = onStateChange;
-    this.#mirror = { queued: 0, seen: 0, turn: null, warm: false, deferredEnd: false, codexUpdate: false, agent: null, idleSince: program.now(), notices: 0, waiting: false, refill: false, toolsRetry: false, startFailed: false, unread: [], identity: null, runtime, closed: false };
+    this.#mirror = { queued: 0, seen: 0, turn: null, stale: false, warm: false, deferredEnd: false, codexUpdate: false, agent: null, idleSince: program.now(), notices: 0, waiting: false, refill: false, toolsRetry: false, startFailed: false, unread: [], identity: null, runtime, closed: false };
     this.#post({ runtime });
   }
 
@@ -667,7 +675,10 @@ export class MbActor {
   #call(method: string, args: Json[] = []): Promise<Json> {
     if (this.#closed) return Promise.resolve(null);
     this.#sent++;
-    return this.#program.call(this.key, method, args, this);
+    const result = this.#program.call(this.key, method, args, this);
+    if (method !== "stop" && method !== "stopFromSlack" && method !== "suspend" && method !== "dispose") return result;
+    this.#interrupts++;
+    return result.finally(() => { this.#interrupts--; });
   }
 
   /// What it had been given that its model had not read, read as its model is asked (`requesting`): so at once here,
@@ -708,6 +719,14 @@ export class MbActor {
     return this.#mirror.agent !== null ? "warm" : "cold";
   }
 
+  /// The account of the process itself. The session row may already name its next account.
+  processProfile(): string | null {
+    const handle = this.#mirror.agent;
+    if (handle !== null) return this.#agents.get(handle)?.profile ?? null;
+    // A successful open is registered here before the actor mirrors its new handle.
+    return this.#agents.size === 1 ? this.#agents.values().next().value?.profile ?? null : null;
+  }
+
   startFailed(): boolean {
     return this.#mirror.startFailed && this.processState() !== "running";
   }
@@ -732,6 +751,12 @@ export class MbActor {
 
   currentTurnId(): string | null {
     return this.#mirror.turn;
+  }
+
+  /// A stale agent can finish its turn but cannot take new deliveries (pump_steer_k).
+  hasStaleTurn(): boolean {
+    const { stale, turn, agent, closed } = this.#mirror;
+    return stale === true && turn !== null && agent !== null && !closed;
   }
 
   listener(generation: number): (event: RuntimeEvent) => void {
@@ -795,6 +820,8 @@ export class MbActor {
   }
   /// `now`: a person changed its run while a turn ran, which is stopped and taken up again on the new run.
   changed(restart = false, now = false) { return this.#call("changed", now ? [restart, true] : [restart]).then(() => undefined); }
+  /// A borrowed account ceased to serve this chat's workspace. Retire its process even during a wait.
+  profileWithdrawn(id: string) { return this.#call("changed", [true, true, id]).then(() => undefined); }
   /// Ends its process if idle; `force` (its session archived) even with work left in its background (`holding`).
   evict(force = false) { return this.#call("evict", [force]).then(() => undefined); }
   async compact(say = false): Promise<string | null> {
@@ -885,6 +912,8 @@ export class MbActor {
       this.#agents.set(handle, {
         generation: this.#generation,
         session: agent,
+        profile,
+        model: snap.identity?.model ?? null,
         ...(heard === undefined ? {} : { heard }),
         ...(nudgeHeard === undefined ? {} : { nudgeHeard }),
       });
@@ -893,6 +922,7 @@ export class MbActor {
         ...this.#mirror,
         agent: handle,
         turn: snap.turn?.id ?? null,
+        stale: snap.stale === true,
         warm: snap.turn == null && hasDeferred,
         deferredEnd: hasDeferred,
         idleSince: this.#program.now() - (snap.idleMs ?? 0),
@@ -990,6 +1020,14 @@ export class MbActor {
     return true;
   }
 
+  /// A turn of the process of `generation` completed: told with the profile and model that process ran on (the
+  /// session's row may already name the next).
+  #succeeded(generation: number) {
+    const agent = [...this.#agents.values()].find((a) => a.generation === generation);
+    if (agent === undefined) this.#deps.turnSucceeded?.(this.key);
+    else this.#deps.turnSucceeded?.(this.key, agent.profile, agent.model, agent.turnStartedAt);
+  }
+
   #event(generation: number, event: RuntimeEvent) {
     if (this.#closed) return;
     if (this.#adopting?.generation === generation) {
@@ -1006,7 +1044,7 @@ export class MbActor {
           this.#routing.cleared = true;
         }
       } else if (event.type === "turnEnded") {
-        if (event.outcome.kind === "completed") this.#deps.turnSucceeded?.(this.key);
+        if (event.outcome.kind === "completed") this.#succeeded(generation);
         this.#routing.outcome = event.outcome;
       }
       return;
@@ -1030,7 +1068,7 @@ export class MbActor {
       return;
     }
     if (event.type === "turnEnded") {
-      if (event.outcome.kind === "completed") this.#deps.turnSucceeded?.(this.key);
+      if (event.outcome.kind === "completed") this.#succeeded(generation);
       // What it wrote last is read (off the main thread) and told before the turn is said to be over.
       const read = ++this.#next;
       this.#reads.set(read, this.#deps.live?.turnEnded(this.key));
@@ -1094,6 +1132,7 @@ export class MbActor {
     const [part, name] = dot < 0 ? [f, ""] : [f.slice(0, dot), f.slice(dot + 1)];
     if (part === "store") {
       if (typeof store[name] !== "function") return null;
+      if (name === "startTurn") this.#turnStartedAt = this.#program.now();
       if (name === "markDelivered" || name === "markUndelivered") {
         return store[name](args[0], args[1]);
       }
@@ -1122,6 +1161,10 @@ export class MbActor {
           return null;
         default:
           if (typeof session[name] !== "function") return null;
+          if (name === "send" || name === "compact") {
+            const entry = this.#agents.get(handle);
+            if (entry) entry.turnStartedAt = this.#turnStartedAt ?? this.#program.now();
+          }
           return (await session[name](...rest)) ?? null;
       }
     }
@@ -1238,16 +1281,18 @@ export class MbActor {
         const runtime = opened.identity.runtime;
         this.runtime = runtime;
         const handle = this.#program.allocHandle(this);
-        this.#agents.set(handle, { generation, session: opened.session, ...(heard === undefined ? {} : { heard }) });
+        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, model: opened.identity.model, ...(heard === undefined ? {} : { heard }) });
         this.#route(opened.session, generation);
         const { session: _, ...rest } = opened;
         return { ...rest, handle, runtime };
       }
       case "retune": {
         const [handle, profile, restart, holding] = args;
-        const session = this.#agents.get(handle)?.session;
-        if (!session) return null;
-        return retuneAgent(deps, this.key, session, this.runtime, profile, restart, holding);
+        const entry = this.#agents.get(handle);
+        if (!entry) return null;
+        const retuned = await retuneAgent(deps, this.key, entry.session, this.runtime, profile, restart, holding);
+        if (retuned !== null) entry.model = retuned.model;
+        return retuned;
       }
       case "profileId": return (deps.acquireRunOn ? await deps.acquireRunOn(this.key, args[0] === true, true, args[1] === true) : deps.runOn(this.key, args[0] === true, true, args[1] === true)).id;
       // A process this station opened whose turn ended saying nothing, that never once reached the station's tools

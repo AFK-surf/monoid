@@ -18,7 +18,9 @@ import "json"
 
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
 extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
+extern "C" fn host_disable_sqlite_memstatus() -> Int
 extern "C" fn host_local_mode() -> Int
+extern "C" fn host_tune_allocator(arena_max : Int) -> Int
 extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
 extern "C" fn host_status_listener(path : Ptr) -> Int
@@ -54,8 +56,8 @@ fn validate_run_startup_json(
     _ => data + "/config.json"
   }
   let mut lang = station_ops::lang_of(None)
-  match station_sys::read_file_strict(cfg_path) {
-    Ok(b) => match station_ops::parse_json_text(cfg_path, b.to_string(), lang, station_ops::stillfail_product(), program) {
+  match host_native::station_snapshot(host_native::StationFile::Config, cfg_path) {
+    Ok(b) => match station_ops::parse_json_text(cfg_path, b.raw, lang, station_ops::stillfail_product(), program) {
       Ok(doc) => {
         match base_codec::json_get(doc, "language") {
           Some(Str(s)) if s != "" => lang = station_ops::lang_of(Some(s))
@@ -71,8 +73,8 @@ fn validate_run_startup_json(
     Err(_) => ()
   }
   let cloud_path = data + "/mesh/cloud.json"
-  match station_sys::read_file_strict(cloud_path) {
-    Ok(b) => match station_ops::parse_json_text(cloud_path, b.to_string(), lang, station_ops::stillfail_product(), program) {
+  match host_native::station_snapshot(host_native::StationFile::Cloud, cloud_path) {
+    Ok(b) => match station_ops::parse_json_text(cloud_path, b.raw, lang, station_ops::stillfail_product(), program) {
       Ok(_) => ()
       Err(inv) => {
         write_handoff(inv.message)
@@ -113,6 +115,7 @@ fn is_pion_reader_direct_args(args : Array[String]) -> Bool {
 }
 
 pub fn main(w : World) -> Int {
+  station_cloud::set_home_gen_reader(Some(host_native::cloud_home_gen))
   station_rules_bridge::set_mldsa87_verifier(Some(fn(pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
     host_mesh::verify_release_signature("ML-DSA-87", pk, sig, msg)
   }))
@@ -185,65 +188,28 @@ pub fn main(w : World) -> Int {
   let cli_args = normalize_cli_args(raw_cli_args)
   match find_main_subcommand(cli_args) {
     Some("run") => {
+      let _ = host_tune_allocator(2)
+      // Configure SQLite before it initializes and before the host starts threads.
+      // If SQLite has already initialized, keep its settings and continue.
+      let _ = host_disable_sqlite_memstatus()
       if env_get(w, "STILLFAIL_PION_SESSIONS_HOST") == Some("0") {
         return error(w, "STILLFAIL_PION_SESSIONS_HOST=0 is no longer supported; in-process sessions host is required")
       }
       let _ = host_local_mode()
       let env = collect_full_env()
       let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
-      let app = opt(args, "--app").unwrap_or(".")
-      let reports = host_upkeep::ErrorReports::new(
-        host_upkeep::built_key_for_app(app),
-        fn() -> Bool {
-          match station_sys::read_file_strict(data + "/config.json") {
-            Ok(b) => match base_codec::json_parse(b.to_string()) {
-              Ok(doc) => match base_codec::json_get(doc, "telemetry") {
-                Some(t) => base_codec::json_get(t, "errors") is Some(Bool(true))
-                None => false
-              }
-              Err(_) => false
-            }
-            Err(_) => false
-          }
-        },
-        fn() -> Option[String] {
-          match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-            Ok(b) => match base_codec::json_parse(b.to_string()) {
-              Ok(doc) => match base_codec::json_get(doc, "station") {
-                Some(Str(id)) if id != "" => Some(id)
-                _ => None
-              }
-              Err(_) => None
-            }
-            Err(_) => None
-          }
-        },
-        env.get("HOME").unwrap_or(""),
-        fn() -> Int64 { clock_now_ms(w) },
-        on_warn=fn(msg : String) -> Unit { io_eprintln(w, msg) },
-      )
-      host_upkeep::set_station_error_listener(Some(fn(msg : String, err : Option[String]) -> Unit {
-        reports.report(msg, err)
-      }))
       let dir = data + "/run"
       if !fs_mkdir_p(w, dir) {
-        reports.report("cannot create run directory", None)
-        host_upkeep::set_station_error_listener(None)
-        reports.shutdown()
         return error(w, "cannot create run directory")
       }
       match validate_run_startup_json(args, data, dir, env.get("STILLFAIL_CONFIG"), args[0]) {
         Ok(_) => ()
-        Err(msg) => {
-          host_upkeep::set_station_error_listener(None)
-          reports.shutdown()
-          return error(w, msg)
-        }
+        Err(msg) => return error(w, msg)
       }
       let ver = version(w, args)
       let home = env.get("HOME").unwrap_or("")
       let reported_err = AtomicInt::new(0)
-      let code = match run(w, args, data, dir, home, reported_err) {
+      match run(w, args, data, dir, home, reported_err) {
         Ok(c) => c
         Err(e) => {
           record_node_crash(
@@ -256,9 +222,6 @@ pub fn main(w : World) -> Int {
           1
         }
       }
-      host_upkeep::set_station_error_listener(None)
-      reports.shutdown()
-      code
     }
     Some(cmd) if is_cli_command(cmd) => run_station_cli(w, args, cmd, cli_args)
     _ => {
@@ -523,7 +486,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (the workspaces' mesh directory, mesh/scope-sync.ts: relay records and announcements kept level with each peer)
     let mesh_dir = host_mesh::MeshDirHandle::start(w,owners,data,host_mesh::seed_hex(key.seed),plane)
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
-    let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+    let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
+    host_upkeep::refresh_delete_routes(w, data, origin=station_id, startup=true)
     let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
     // (a lost station's copy brought here: the station started again to take it back, copies_restore.pion)
     let restarts = copies.restarts
@@ -630,7 +594,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let launcher_handed_over = control.handed_over
     let status_procs = host_sessions::StatusProcesses::new()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver) {
         Err(e) => { host_upkeep::station_log_error(w, "sessions", "sessions actor failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -658,10 +622,14 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
       read_indexes_bg = Some(bg)
       spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token) })
+      // The second worker can take a fresh deletion while the first waits for S3.
+      for _ in 0..<2 {
+        spawn(owners, fn() -> Unit { host_upkeep::run_cloud_deletes(w, data, station_id, token) })
+      }
       spawn(owners, fn() -> Unit { host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { if sessions.try_send(host_sessions::Request::Told("changed", rows, "{}", "")) { host_sessions::wake() } }) })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
-      spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp)) })
+      spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp), sessions=Some(sessions)) })
       let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
       let _ = plane.member_duplex(duplex_queue)
       let duplex_connects = connects.clone()
@@ -837,8 +805,8 @@ extern "C" fn host_open_fds() -> Int
 extern "C" fn host_rss_bytes() -> Int64
 
 fn standalone_mcp_ports(data : String, home_dir : String) -> Result[Array[Int], String] {
-  let named_mcp = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  let named_mcp = match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(j) => match base_codec::json_get(j, "http") {
         Some(h) => match base_codec::json_get(h, "port") {
           Some(base_codec::Json::Null) | None => None

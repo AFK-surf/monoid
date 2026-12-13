@@ -527,7 +527,7 @@ fn LocalOutbox::load_outbox_rows(self : LocalOutbox, rows : Array[store::OutboxR
 
 fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
   let mut all_pending_ok = false
-  let prows = match store::list_all_pending(self.db) {
+  let prows = match store::list_pending_unlisted(self.db) {
     sql::SqlResult::Ok(rs) => {
       all_pending_ok = true
       rs
@@ -939,8 +939,19 @@ pub fn LocalOutbox::send_message(
   }
   on_kept()
   self.outbox.tell(CoreEvent::OutboxQueued(st, thread, client_key, text))
-  if !self.online || self.wait_for_station(st) || self.transport_for(st).is_none() {
-    self.send_failed(st, Some(thread), None, client_key)
+  // (the same reads in the same order as before: the first that holds is why its send ends)
+  let blocked = if !self.online {
+    Some(SendFailure::Offline)
+  } else if self.wait_for_station(st) {
+    Some(SendFailure::WaitingStation)
+  } else if self.transport_for(st).is_none() {
+    Some(SendFailure::StationUnregistered)
+  } else {
+    None
+  }
+  match blocked {
+    Some(why) => self.send_failed(st, Some(thread), None, client_key, why)
+    None => ()
   }
   if self.online {
     self.pump_thread(rt, st, thread)
@@ -970,9 +981,10 @@ fn LocalOutbox::mark_message_transient_failed(
   msg : OutboxMessage,
   code : String,
   recovery : String,
+  why : SendFailure,
   error_code~ : Option[base_codec::Json] = None,
 ) -> Unit {
-  self.send_failed(msg.station, Some(msg.thread), None, msg.client_key)
+  self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, why)
   msg.state = "failed"
   msg.unreached = true
   msg.error = Some(code)
@@ -1002,6 +1014,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         msg,
         "station_unregistered",
         station_unregistered_hint(msg.station),
+        SendFailure::StationUnregistered,
       )
       return
     }
@@ -1009,7 +1022,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   // A known sleeping station can be woken by this write. Ordinary offline messages wait for reconnect.
   if self.wait_for_station(msg.station) {
     self.in_flight_threads.remove(fk)
-    self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station))
+    self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station), SendFailure::WaitingStation)
     return
   }
   // (its words go up as a file first: sent once it is up)
@@ -1074,11 +1087,14 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         }
         _ => ()
       }
+      // (a Hub that could not wake the station answers for it below as a 403, but nothing reached the station)
+      let unanswered = ex is effect::Exit::Failed(_)
       let ex = station_http_outcome(ex)
       match (self.send_reports, ex) {
         (Some(r), effect::Exit::Succeeded(reply)) if reply.status >= 200 && reply.status < 300 => r.send_ack(send, rt.now())
-        (Some(r), effect::Exit::Succeeded(reply)) if reply.status != 409 => r.send_failed(send, rt.now())
-        (Some(r), effect::Exit::Failed(_)) => r.send_failed(send, rt.now())
+        (Some(r), effect::Exit::Succeeded(reply)) if reply.status != 409 =>
+        r.send_failed(send, if unanswered { SendFailure::PostFailed } else { SendFailure::PostRefused }, rt.now())
+        (Some(r), effect::Exit::Failed(_)) => r.send_failed(send, SendFailure::PostFailed, rt.now())
         _ => ()
       }
       if self.outbox_entry(msg.station, msg.thread, msg.client_key).is_none() {
@@ -1092,7 +1108,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(_) => {
           // Transient network drop: mark `failed` + `unreached` and STOP pumping this thread (strict FIFO!).
-          self.mark_message_transient_failed(msg, "network_error", network_error_hint(msg.station))
+          self.mark_message_transient_failed(msg, "network_error", network_error_hint(msg.station), SendFailure::PostFailed)
           k(effect::Exit::Succeeded(()))
         }
         effect::Exit::Succeeded(reply) => {
@@ -1136,7 +1152,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
           } else if !self.keep_moving_refusal(rt, msg.station, msg.thread, msg.client_key, reply, send) {
             // Answered (a 4xx refusal, a 5xx): kept failed as the station said, never sent again by the link coming up.
             if reply.status == 409 {
-              match self.send_reports { Some(r) => r.send_failed(send, rt.now()); None => () }
+              match self.send_reports { Some(r) => r.send_failed(send, SendFailure::PostRefused, rt.now()); None => () }
             }
             self.keep_refused_send(rt, msg, reply.status, reply.body)
           }

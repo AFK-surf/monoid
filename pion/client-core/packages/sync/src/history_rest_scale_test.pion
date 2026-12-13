@@ -278,7 +278,7 @@ fn hrs_sweep(each : Bool) -> Unit {
   let mut windows = 0
   for i in start..<sh.ran.length() {
     let q = sh.ran[i]
-    if q.starts_with("SELECT id, listed FROM thread") { scans += 1 }
+    if q.starts_with("SELECT id, listed FROM thread") || q.starts_with("SELECT id FROM thread INDEXED BY thread_listed_id") { scans += 1 }
     if q.starts_with("SELECT n FROM entry") && q.contains("ORDER BY n DESC LIMIT ?") { windows += 1 }
     hrs_must(!q.contains("SELECT min(n), max(n), count(*) FROM entry"), "no full scan")
   }

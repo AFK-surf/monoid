@@ -106,6 +106,7 @@ pub fn ClientCore::attach_station_transport(
     Some(es) => Some(es.with_build(self.build_said).with_client_trace(station, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(station) })))
     None => None
   }
+  self.project_transport_changed(target_ws, station)
   self.local_outbox.register_traced_station_transport(station, transport)
   match streams {
     Some(x) => self.set_station_streams(station, x)
@@ -271,7 +272,22 @@ pub fn ClientCore::set_extra_subs_provider(
   self : ClientCore,
   provider : () -> Array[protocol::Topic],
 ) -> Unit {
+  self.extra_indexed = false
   self.extra_subs_provider = Some(provider)
+}
+
+/// The order belongs to the runtime. Retain only its ids and the plain
+/// topics, never its session, subscriptions or their open traces.
+pub fn ClientCore::set_runtime_subs_provider(self : ClientCore, ids : () -> Array[Int64]) -> Unit {
+  let topics = self.runtime_holders
+  self.extra_indexed = true
+  self.extra_subs_provider = Some(fn() -> Array[protocol::Topic] {
+    let out : Array[protocol::Topic] = []
+    for id in ids() {
+      if topics.get(id) is Some(t) { out.push(t) }
+    }
+    out
+  })
 }
 
 /// Real station-admitted credential epoch of the CURRENT serving link for `station`.
@@ -707,6 +723,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.client_reports.station_traces.remove(station)
   self.forget_station_contact(station)
   let st_ws = self.resolve_station_workspace(station)
+  self.project_transport_changed(st_ws, station)
   self.profiles_overview.forget_station(st_ws, station)
   self.forget_profile_rows_workspace(st_ws)
   self.profile_parts.forget_station(station)
@@ -716,6 +733,10 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.other_presets_reads.remove(station)
   self.drive_transfers.reads.remove(station)
   self.profile_pace_reads.remove(station)
+  self.pace_slots.forget(station)
+  self.pace_pump()
+  self.etag_cache.forget_station(station)
+  self.reconnect_bg_forget(station)
   match self.software_batches.get(station) {
     Some(batch) => self.software_batch_stale(batch)
     None => ()
@@ -819,6 +840,8 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
+  self.puts_let_go(self.drop_project_lanes(None))
+  self.projects_info.clear()
   self.minute_clock.on = false
   self.minute_clock.let_go()
   self.hub_samplers_let_go()
@@ -828,6 +851,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
   self.archive_forget_where(fn(_st : String) -> Bool { true })
   self.run_epoch += 1L
+  self.history.clear_thread_lists()
   // (the account's gates and what waits for them: nothing read again on a core stopped)
   self.limited_forget()
   self.restore_check_seqs.clear()
@@ -845,7 +869,14 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.station_resources.clear()
   self.pause_station_contacts()
   self.chat_move_reads.clear()
+  self.flush_profile_pace_writes()
+  self.flush_notices_saves()
   self.profile_pace_reads.clear()
+  self.pace_slots.clear()
+  self.etag_cache.clear()
+  self.reconnect_bg_clear()
+  self.archive_slots_clear()
+  self.pace_write_due.clear()
   self.profiles_overview.clear()
   self.clear_profile_rows_memos()
   self.attention_made.clear()
@@ -859,6 +890,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.workspace_marks.clear()
   self.cache_usage_requests.clear()
   self.cache_usage_read = None
+  // (the new chat page's parse of the presets kept: read again as the core starts again)
+  self.choose.presets_held = None
   self.chat_pages.clear()
   self.opened_kept.clear()
   self.transcripts.histories.clear()
@@ -870,6 +903,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None
   self.on_station_shown = None
+  self.frame_driven = None
   // (nothing waits behind the workspace in view once the session stops)
   self.in_view_waits_let_go()
   // (the jobs' count lets go of its way back to this core: `start` arms it again)
@@ -920,6 +954,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
       None => ()
     }
   }
+  let _ = self.db.flush_soon()
   self.status.cancel_look()
 }
 

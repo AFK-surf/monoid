@@ -5,33 +5,22 @@
 
 /// `<way> | <knob> | <fingerprint> | <kind>`: the most of its measure with the knob three times.
 export const KNOWN_RUN = {
-  "archive | stations | 3813b73ae9f00691 | calls": 15,
+  "archive | stations | 3cf891224572cdc2 | calls": 15,
   "archive | stations | cbf769503e95152e | calls": 15,
-  "chats grouped | stations | 35618379633fe8d7 | steps": 138,
-  "chats grouped | stations | 35618379633fe8d7 | stepsMax": 138,
   "chats grouped | stations | 67fabeb8c86340ff | steps": 138,
   "chats grouped | stations | 67fabeb8c86340ff | stepsMax": 138,
-  "chats grouped | stations | 73f69479692acd80 | calls": 15,
   "chats grouped | stations | c27b1b70758d45ad | steps": 137,
   "chats grouped | stations | c27b1b70758d45ad | stepsMax": 137,
   "chats grouped | stations | c8b32b2cb609ee07 | steps": 138,
   "chats grouped | stations | c8b32b2cb609ee07 | stepsMax": 138,
-  "chats grouped | stations | cbf769503e95152e | calls": 15,
-  "chats mine | stations | 35618379633fe8d7 | steps": 138,
-  "chats mine | stations | 35618379633fe8d7 | stepsMax": 138,
   "chats mine | stations | 67fabeb8c86340ff | steps": 138,
   "chats mine | stations | 67fabeb8c86340ff | stepsMax": 138,
-  "chats mine | stations | 73f69479692acd80 | calls": 15,
   "chats mine | stations | c27b1b70758d45ad | steps": 137,
   "chats mine | stations | c27b1b70758d45ad | stepsMax": 137,
   "chats mine | stations | c8b32b2cb609ee07 | steps": 138,
   "chats mine | stations | c8b32b2cb609ee07 | stepsMax": 138,
-  "chats mine | stations | cbf769503e95152e | calls": 15,
-  "chats | stations | 35618379633fe8d7 | steps": 138,
-  "chats | stations | 35618379633fe8d7 | stepsMax": 138,
   "chats | stations | 67fabeb8c86340ff | steps": 138,
   "chats | stations | 67fabeb8c86340ff | stepsMax": 138,
-  "chats | stations | 73f69479692acd80 | calls": 15,
   "chats | stations | c27b1b70758d45ad | steps": 137,
   "chats | stations | c27b1b70758d45ad | stepsMax": 137,
   "chats | stations | c8b32b2cb609ee07 | steps": 138,
@@ -41,15 +30,10 @@ export const KNOWN_RUN = {
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 1522,
   "fleet | chats | 27b20984e9467050 | steps": 529,
   "fleet | chats | 27b20984e9467050 | stepsMax": 632,
-  "fleet | chats | 483854e5a678ceb7 | steps": 155,
-  "fleet | chats | 483854e5a678ceb7 | stepsMax": 186,
-  "fleet | profiles | 77240084ef9a2993 | steps": 2088,
-  "fleet | profiles | 77240084ef9a2993 | stepsMax": 2088,
   "fleet | stations | 27b20984e9467050 | calls": 15,
-  "fleet | stations | 483854e5a678ceb7 | calls": 15,
-  "fleet | stations | 77240084ef9a2993 | steps": 2798,
-  "fleet | stations | 77240084ef9a2993 | stepsMax": 2798,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
+  "fleet | stations | a011e9354ec6a5d1 | steps": 791,
+  "fleet | stations | a011e9354ec6a5d1 | stepsMax": 791,
   "modelCache | stations | * | perOutSteps": 11121,
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | steps": 9747,
@@ -59,7 +43,6 @@ export const KNOWN_RUN = {
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 15,
   "search | stations | 73f69479692acd80 | calls": 27,
-  "search | stations | 7c4f6c846217003a | calls": 27,
   "search | stations | bbab11d12e271074 | calls": 27,
   "search | stations | c98d03fcc610badc | calls": 24,
   "settings | stations | 42302604cbbbd0eb | steps": 481,
@@ -81,23 +64,17 @@ export const KNOWN_RUN = {
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN = {
-  "archive | stations | 3813b73ae9f00691 | calls": 50,
+  "archive | stations | 3cf891224572cdc2 | calls": 50,
   "archive | stations | cbf769503e95152e | calls": 50,
-  "chats grouped | stations | * | perOutCalls": 109,
-  "chats grouped | stations | * | perOutSteps": 273396,
-  "chats grouped | stations | 35618379633fe8d7 | stepsPerG": 418,
   "chats grouped | stations | 67fabeb8c86340ff | stepsPerG": 418,
   "chats grouped | stations | c27b1b70758d45ad | stepsPerG": 417,
   "chats grouped | stations | c8b32b2cb609ee07 | stepsPerG": 418,
-  "chats mine | stations | * | perOutCalls": 108,
   "chats mine | stations | * | perOutSteps": 50624,
-  "chats mine | stations | 35618379633fe8d7 | stepsPerG": 418,
   "chats mine | stations | 67fabeb8c86340ff | stepsPerG": 418,
   "chats mine | stations | c27b1b70758d45ad | stepsPerG": 417,
   "chats mine | stations | c8b32b2cb609ee07 | stepsPerG": 418,
   "chats | stations | * | perOutCalls": 108,
   "chats | stations | * | perOutSteps": 86693,
-  "chats | stations | 35618379633fe8d7 | stepsPerG": 418,
   "chats | stations | 67fabeb8c86340ff | stepsPerG": 418,
   "chats | stations | c27b1b70758d45ad | stepsPerG": 417,
   "chats | stations | c8b32b2cb609ee07 | stepsPerG": 418,
@@ -105,16 +82,11 @@ export const KNOWN_TEN = {
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 5022,
   "fleet | chats | 27b20984e9467050 | steps": 1782,
   "fleet | chats | 27b20984e9467050 | stepsMax": 2124,
-  "fleet | chats | 483854e5a678ceb7 | steps": 483,
-  "fleet | chats | 483854e5a678ceb7 | stepsMax": 576,
-  "fleet | profiles | 77240084ef9a2993 | steps": 6008,
-  "fleet | profiles | 77240084ef9a2993 | stepsMax": 6008,
   "fleet | stations | 27b20984e9467050 | calls": 50,
   "fleet | stations | 27b20984e9467050 | stepsMax": 416,
-  "fleet | stations | 483854e5a678ceb7 | calls": 50,
-  "fleet | stations | 77240084ef9a2993 | steps": 9203,
-  "fleet | stations | 77240084ef9a2993 | stepsMax": 9203,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
+  "fleet | stations | a011e9354ec6a5d1 | steps": 2541,
+  "fleet | stations | a011e9354ec6a5d1 | stepsMax": 2541,
   "modelCache | stations | * | perOutSteps": 32133,
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 32133,
   "modelCache/h6 | stations | * | perOutSteps": 32133,
@@ -129,7 +101,6 @@ export const KNOWN_TEN = {
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 43,
   "search | stations | 73f69479692acd80 | calls": 55,
-  "search | stations | 7c4f6c846217003a | calls": 55,
   "search | stations | bbab11d12e271074 | calls": 55,
   "search | stations | c98d03fcc610badc | calls": 80,
   "settings | stations | 386796e4d2692cf3 | steps": 341,
@@ -178,9 +149,7 @@ export const WHY = {
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "27b20984e9467050":
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Ten times (fleet, stations): the most steps of one station's run (204 → 416), under SLACK and STEP_FREE at three times. Mender: the database performance line.",
-  "35618379633fe8d7":
-    "Its steps a run grow with the data (pending, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
-  "3813b73ae9f00691":
+  "3cf891224572cdc2":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "386796e4d2692cf3":
     "The workspace's preferences read whole (workspace_pref by workspace): they grow with its stations (a run 125 → 341 at ten times), under STEP_FREE at three. Mender: the database performance line.",
@@ -188,22 +157,18 @@ export const WHY = {
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "42302604cbbbd0eb":
     "Its steps a run grow with the data (station). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "483854e5a678ceb7":
-    "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "52d7e567bb4eb7e2":
     "Its steps a run grow with the data (json_each, station). Ten times (modelCache/h6, stations): its steps a run (3351 → 32133) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "67fabeb8c86340ff":
     "Its steps a run grow with the data (draft, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "73f69479692acd80":
     "Run once a station or a row more as the data grows (station_part). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "77240084ef9a2993":
-    "The chat list's counts (count, state) of every station in one statement, over every listed chat of each by chat_listed. Counted as read: linear in the chats; to become a count kept as rows are written. Mender: the database performance line, ordering it by what core.held shows in use.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "7c4f6c846217003a":
-    "Run once a station or a row more as the data grows (changing). Mender: the database performance line, ordering it by what core.held shows in use.",
   "9d10c05ed93a7a74":
     "A station's row part (station_part.row). otherPresets at fifty stations reads one station's row again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
+  "a011e9354ec6a5d1":
+    "Per-station overview and kept profile row scan for fleet (`kept_stations_for_profiles`), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "bbab11d12e271074":
     "Run once a station or a row more as the data grows (draft). Mender: the database performance line, ordering it by what core.held shows in use.",
   "c14fb781a9157e72":

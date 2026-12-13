@@ -11,6 +11,7 @@ import { nOf } from "../entries.ts";
 import { beginsItem } from "../history.ts";
 import { t } from "../i18n.ts";
 import { topicKey, topicStation, type Topic } from "../protocol.ts";
+import { encode } from "../ops.ts";
 import { terms } from "../refs.ts";
 import type { Owner } from "../core/routing.ts";
 import type { Value } from "../store.ts";
@@ -18,7 +19,7 @@ import { Priority } from "../sync/scheduler.ts";
 import { equal, get, isObject, parseJson } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import { StationAddr } from "./addr.ts";
-import { PAGE, TRANSCRIPT_PAGE, entriesOf, lettersOf, transcriptOf } from "./channel-kinds.ts";
+import { PAGE, TRANSCRIPT_PAGE, aroundPage, entriesOf, lettersOf, transcriptOf } from "./channel-kinds.ts";
 import { type StationsSync, retryAfter, stepShown } from "./sync.ts";
 import type { LinkNet } from "./wire.ts";
 import { screenCard, screensChanged, screensView } from "../screens.ts";
@@ -80,6 +81,7 @@ export type LeftAt = { at: number; offset: number | null };
 /// `jumpGen`: the jumps asked of it (`latest`, `around`), counted as each is asked: one answered moves it only while none
 /// was asked after it, a page after or before only while none was asked since it was (Pion `ChatPage.jump_gen`).
 type Window = { first: number; last: number | null; at: number | null; atOffset: number | null; caught: number; jumpGen?: number };
+type Jump = { key: string; window: Window | undefined; jump: number };
 
 export function placeKey(station: string, thread: number): string {
   return `place/${station}/${thread}`;
@@ -95,6 +97,8 @@ export class StationTopics implements Owner {
   readonly #sync: StationsSync;
   /// Each open thread topic's window.
   readonly #windows = new Map<string, Window>();
+  /// A quote may be asked before a window exists. Keep only the lookup still in flight.
+  readonly #quotes = new Map<string, symbol>();
   /// Each live topic's first item shown (history.older moves it back).
   readonly #firsts = new Map<string, number>();
   /// Each live topic's last frozen timeline slice, reused across pure steps/phase/usage/rate flushes when the
@@ -172,7 +176,7 @@ export class StationTopics implements Owner {
 
   /// What the station topics shown want of each station's stream: host samples, the logs shown, open live sessions, and rates.
   #wanted(address: string): { host: boolean; logs: [string, number][]; logins: string[]; open: string[]; rates: boolean } {
-    const topics = this.#core.store.liveTopics().filter((t) => t.station === address);
+    const topics = this.#core.store.streamTopics(address);
     const liveHost =
       this.#core.store.subscribed({ topic: "host", station: address }) ||
       this.#core.store.inUse({ topic: "net", station: address }) ||
@@ -307,6 +311,8 @@ export class StationTopics implements Owner {
     if (topic.topic === "memory") this.#sync.memoryShown(station);
     // The presets: read each time shown (the directories offered move as chats work), and as one changes.
     if (topic.topic === "presets") this.#sync.presetsShown(station);
+    // A Slack connect's app: read each time shown (cached value displays immediately while conditional GET refreshes).
+    if (topic.topic === "slackApp" && typeof topic.connect === "string" && topic.connect !== "") this.#sync.slackAppShown(station, topic.connect);
     // The accounts' last hours: read each time the Profile overview shows them, and as the station tells they changed.
     if (topic.topic === "profilePace") this.#sync.paceShown(station);
     // What moves to another station: read each time shown, and as its station says it changed.
@@ -352,9 +358,13 @@ export class StationTopics implements Owner {
 
   idle(topic: Topic): void {
     // (a thread no one shows: its own range read let go of at once, its window kept; shown again, asked again)
-    if (topic.topic === "thread" && this.#bringReads.has(topicKey(topic))) {
-      this.#letGoBringRead(topicKey(topic));
-      this.#idleLetGo.add(topicKey(topic));
+    if (topic.topic === "thread") {
+      const key = topicKey(topic);
+      this.#quotes.delete(key);
+      if (this.#bringReads.has(key)) {
+        this.#letGoBringRead(key);
+        this.#idleLetGo.add(key);
+      }
     }
     if (topic.topic === "stationSearch") this.#sync.searchPaused(topic);
     if (topic.topic === "archivedRows") {
@@ -388,6 +398,7 @@ export class StationTopics implements Owner {
     if (topic.topic === "chatPeek") this.#sync.link(station)?.errors.delete(key);
     this.#core.scheduler.prioritize(key, null);
     this.#windows.delete(key);
+    this.#quotes.delete(key);
     this.#bringing.delete(key);
     this.#gapTried.delete(key);
     this.#gapMisses.delete(key);
@@ -1319,10 +1330,14 @@ export class StationTopics implements Owner {
     return w ? [tk, w] : null;
   }
 
-  /// A jump asked of `window` (`latest`, `around`), counted as it is asked: its count.
-  #jump(window: Window): number {
-    window.jumpGen = (window.jumpGen ?? 0) + 1;
-    return window.jumpGen;
+  /// A new jump supersedes even a lookup begun before the thread opened. Count jumps
+  /// on the window as before so a late page cannot move it either.
+  #jump(station: string, id: number): Jump {
+    const key = topicKey({ topic: "thread", station, thread: id });
+    this.#quotes.delete(key);
+    const window = this.#windows.get(key);
+    if (window) window.jumpGen = (window.jumpGen ?? 0) + 1;
+    return { key, window, jump: window?.jumpGen ?? 0 };
   }
 
   /// Whether `window` is still its thread's and no jump was asked of it since `jump`: what a call asked before it read
@@ -1422,61 +1437,114 @@ export class StationTopics implements Owner {
   /// what it shows stops at a gap.
   latest(station: string, id: number): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      const found = this.#window(station, id);
-      if (!found) return;
-      // (asked now: a jump asked before it, still on its way, moves nothing once it comes)
-      const jump = this.#jump(found[1]);
+      const { key, window, jump } = this.#jump(station, id);
+      if (!window) return;
       const latest = this.#latest(station, id);
-      if (found[1].last === null && this.#shownLast(station, id, found[1].first, latest) >= latest) return;
+      if (window.last === null && this.#shownLast(station, id, window.first, latest) >= latest) return;
       yield* this.#sync.channels.range(entriesOf(station, id), Math.max(1, latest - PAGE + 1), latest, { quiet: false });
-      if (!this.#stands(found[0], found[1], jump)) return;
+      if (!this.#stands(key, window, jump)) return;
       const held = this.#core.data.logRange("entry", station, String(id), Math.max(1, latest - PAGE), latest);
       let first = latest;
       while (first > 1 && held.has(first - 1) && first > latest - PAGE + 1) first--;
-      found[1].first = first;
-      found[1].last = null;
-      found[1].at = null;
-      found[1].atOffset = null;
-      found[1].caught = latest;
+      window.first = first;
+      window.last = null;
+      window.at = null;
+      window.atOffset = null;
+      window.caught = latest;
       this.#core.store.invalidate({ topic: "thread", station, thread: id });
     });
   }
 
+  /// Ask for the quote on the first missing page. Only a station that sent that ordinary page
+  /// instead can need another read. Give way and check progress on every page as in bring.
+  #quote(station: string, id: number, ts: string, current: () => boolean): Effect.Effect<number | null | undefined, CoreError> {
+    const channel = entriesOf(station, id);
+    return Effect.acquireUseRelease(
+      Effect.sync(() => this.#core.scheduler.foregroundBegin(station)),
+      () => Effect.gen({ self: this }, function* () {
+        if (!this.#sync.link(station) || !this.#sync.reachable(station) || !current()) return null;
+        const lookup: { page?: ReturnType<typeof aroundPage> } = {};
+        const first = yield* Effect.orElseSucceed(this.#sync.channels.readNext(channel, {
+          current,
+          suffix: `&aroundTs=${encode(ts)}`,
+          page: (answer) => {
+            lookup.page = aroundPage(answer, id, ts);
+            return lookup.page === undefined ? undefined : lookup.page?.items ?? [];
+          },
+        }), () => false);
+        if (!current()) return null;
+        const { page } = lookup;
+        if (page === null) return yield* Effect.fail(new CoreError("bad_response", t("station.core.incompleteReply")));
+        if (page !== undefined) return page.seq;
+        if (first) {
+          while (yield* Effect.orElseSucceed(this.#sync.channels.readNext(channel, { current }), () => false)) {
+            // Only a page that filled part of the gap earns another read.
+          }
+        }
+        return undefined;
+      }),
+      (end) => Effect.sync(end),
+    );
+  }
+
   /// The window of a chat about its entry `seq`, or the message said at `ts` (`chat.around`: a message found in it, one
   /// a quote quotes, to be shown): a page before it and one after, read now where not held; a message by its time looked
-  /// for on the device, and where it is not there, in what of the chat is not on it yet (`bring`, while its station
-  /// answers). The chat's list goes to it by itself (the UI's to do): answered with its number, null where the chat has
-  /// it nowhere (the window as it was).
+  /// for on the device, then at the station on the first read the chat needs. The chat's list goes to it by itself
+  /// (the UI's to do): answered with its number, null where the chat has it nowhere (the window as it was).
   around(station: string, id: number, seq: number | null, ts: string | null = null): Effect.Effect<{ seq: number | null }, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      // (asked now, the window open now: a jump asked before it, still on its way, moves nothing once it comes; one asked
-      // after it, or the window let go of while its time is looked for, wins)
-      const opened = this.#window(station, id);
-      const jump = opened ? this.#jump(opened[1]) : 0;
-      let at = seq;
-      if (at === null && ts !== null) {
-        at = this.#core.data.messageAt(station, id, ts);
-        if (at === null) {
-          yield* this.bring(station, id);
-          at = this.#core.data.messageAt(station, id, ts);
-        }
-      }
-      if (at === null) return { seq: null };
-      const found = this.#window(station, id);
+      const start = this.#jump(station, id);
+      const { key, window: opened, jump } = start;
+      const { data, store } = this.#core;
+      const at = seq ?? (ts === null ? null : data.messageAt(station, id, ts));
+      if (at !== null) return yield* this.#aroundSeq(station, id, start, at, false);
+      if (ts === null) return { seq: null };
+
+      const topic = { topic: "thread", station, thread: id };
+      const db = data.of(station);
+      const gen = store.readGen(topic);
+      const token = Symbol();
+      const current = () => {
+        const now = store.readGen(topic);
+        return this.#quotes.get(key) === token && db !== undefined && data.of(station) === db
+          && now.authGen === gen.authGen && now.vaultGen === gen.vaultGen && store.isAuthorized(topic)
+          && (!opened || (store.inUse(topic) && this.#stands(key, opened, jump)));
+      };
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => this.#quotes.set(key, token)),
+        () => Effect.gen({ self: this }, function* () {
+          const resolved = yield* this.#quote(station, id, ts, current);
+          if (!current()) return { seq: null };
+          const n = resolved === undefined ? data.messageAt(station, id, ts) : resolved;
+          if (n === null) return { seq: null };
+          return yield* this.#aroundSeq(station, id, start, n, resolved !== undefined, current);
+        }),
+        () => Effect.sync(() => {
+          if (this.#quotes.get(key) === token) this.#quotes.delete(key);
+        }),
+      );
+    });
+  }
+
+  #aroundSeq(station: string, id: number, start: Jump, at: number, quoted: boolean, current?: () => boolean): Effect.Effect<{ seq: number | null }, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const { key } = start;
+      const window = start.window ?? this.#windows.get(key);
       const latest = this.#latest(station, id);
-      if (!found || at < 1 || at > latest) return { seq: null };
-      if (opened && !this.#stands(opened[0], opened[1], jump)) return { seq: null };
-      const window = found[1];
-      const mine = (window.jumpGen ?? 0);
-      // Already in what it shows unbroken, and not at its edge: left as it is (what is around it is on the page).
-      const end = this.#shownLast(station, id, window.first, window.last ?? latest);
-      const atEnd = window.last === null && end >= (this.#core.data.logEnds("entry", station, String(id))?.max ?? 0);
-      if (at >= window.first && at <= end && (at - window.first >= AROUND || window.first === 1) && (end - at >= AROUND || atEnd)) return { seq: at };
+      if (!window || at < 1 || at > latest) return { seq: null };
+      const mine = start.window ? start.jump : (window.jumpGen ?? 0);
+      if (current ? !current() : !this.#stands(key, window, mine)) return { seq: null };
       const from = Math.max(at - PAGE, 1);
       const to = Math.min(at + PAGE - 1, latest);
-      // (a valid answer without some of it: about what is held of it, as Pion's `settle`; the entry itself not had, none)
-      yield* this.#sync.channels.range(entriesOf(station, id), from, to, { quiet: false, allowPartial: true });
-      if (!this.#stands(found[0], window, mine)) return { seq: null };
+      // A directed reply can itself close a gap in the current window. Settle on the run
+      // around its anchor even when that made the anchor visible. Never chase its holes.
+      if (!quoted) {
+        const end = this.#shownLast(station, id, window.first, window.last ?? latest);
+        const atEnd = window.last === null && end >= (this.#core.data.logEnds("entry", station, String(id))?.max ?? 0);
+        if (at >= window.first && at <= end && (at - window.first >= AROUND || window.first === 1) && (end - at >= AROUND || atEnd)) return { seq: at };
+        yield* this.#sync.channels.range(entriesOf(station, id), from, to, { quiet: false, allowPartial: true }, current);
+        if ((current && !current()) || !this.#stands(key, window, mine)) return { seq: null };
+      }
       const held = this.#core.data.logRange("entry", station, String(id), from, to);
       if (!held.has(at)) return { seq: null };
       let first = at;

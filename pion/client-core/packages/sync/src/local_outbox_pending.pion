@@ -364,6 +364,11 @@ fn LocalOutbox::stage_entry_reconcile_in_burst(
   sql::SqlResult::Ok(())
 }
 
+/// Whether the current transaction staged any pending-chat or entry reconciliation updates.
+pub fn LocalOutbox::has_staged_pending(self : LocalOutbox) -> Bool {
+  !self.staged.pending.is_empty() || !self.staged.entries.is_empty()
+}
+
 /// Apply staged `reconcile_pending_chat_in_burst` and `reconcile_entry_in_burst` memory updates ONLY after `Burst.in_tx` commits.
 pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect::Runtime] = None) -> Unit {
   let stage = self.staged
@@ -586,7 +591,7 @@ pub fn LocalOutbox::ask_new_chat(
   now : Int64,
   station : String,
 ) -> Result[Unit, String] {
-  if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() || self.chat_of_client_key(station, key).is_some() {
+  if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() || self.chat_of_client_key(station, key).is_some() || self.pending_row_from_db(station, key).is_some() {
     return Err("newChat.create: a key already used")
   }
   let op = PendingChatOp::{ station, client_key: key, title: "", created_at: now, ask: Some(ask), made: None, failed: None, failed_code: None, listed: false, making: true, unsent: false, queue: [] }
@@ -620,6 +625,29 @@ pub fn LocalOutbox::pending_of(self : LocalOutbox, key : String) -> Option[Pendi
   }
 }
 
+/// O(1) primary-key lookup for a historical `listed: true` pending row not preloaded at startup.
+pub fn LocalOutbox::pending_row_from_db(self : LocalOutbox, station : String, key : String) -> Option[PendingChatOp] {
+  if !key.starts_with(PENDING_PREFIX) || station.length() == 0 {
+    return None
+  }
+  match self.db.all(store::sql_pending_one(), params=[base_codec::json_str(key), base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 =>
+    match base_codec::json_parse(sql::col_text(rows[0], 2)) {
+      base_codec::JsonParseResult::Ok(pj) => Some(pending_op_of_row(station, key, pj))
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// O(1) primary-key lookup for a historical `listed: true` pending row's `made` target `(session, thread)`.
+pub fn LocalOutbox::pending_made_from_db(self : LocalOutbox, station : String, key : String) -> Option[(String, Int)] {
+  match self.pending_row_from_db(station, key) {
+    Some(op) => op.made
+    None => None
+  }
+}
+
 /// A chat asked for here on `station`: None when it is none; `Some(None)` while not made; its thread once made
 /// (`views/local.ts` `pendingThread`).
 pub fn LocalOutbox::pending_thread(self : LocalOutbox, station : String, key : String) -> Option[Option[Int]] {
@@ -634,9 +662,17 @@ pub fn LocalOutbox::pending_thread(self : LocalOutbox, station : String, key : S
       }
     }
     None =>
-    match self.chat_of_client_key(station, key, active_only=true) {
-      Some((_, th)) if th > 0 => Some(Some(th))
-      _ => None
+    match self.pending_row_from_db(station, key) {
+      Some(op) =>
+      match op.made {
+        Some((_, th)) => Some(Some(th))
+        None => Some(None)
+      }
+      None =>
+      match self.chat_of_client_key(station, key, active_only=true) {
+        Some((_, th)) if th > 0 => Some(Some(th))
+        _ => None
+      }
     }
   }
 }

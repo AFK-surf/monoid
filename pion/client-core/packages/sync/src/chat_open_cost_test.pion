@@ -111,13 +111,14 @@ fn co_workspace() -> String {
 }
 
 /// A core on its own real SQLite over a workspace of two stations: chat 7 (`parent-0`) of 30 messages, each agent's
-/// with `files` files, which opened 20 chats, and chat 8 (`parent-1`) which opened 10 of them.
-fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, files : Int) -> ClientCore {
+/// with `files` files, which opened 20 chats, and chat 8 (`parent-1`) which opened 10 of them; its station `SimStation`
+/// unless the test answers it itself (`transport`).
+fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, files : Int, transport : Option[StationTransport] = None) -> ClientCore {
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("chat open cost: open: " + e.message)
   }
-  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, transport.unwrap_or(SimStation::new(rt).transport()), fn() -> Unit {})
   core.membership.set_unauthenticated(false)
   let _ = core.membership.bind_station(CO_WS, CO_ST)
   let _ = core.membership.bind_station(CO_WS, "ws/b")
@@ -148,6 +149,7 @@ fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, f
   let entries : Array[base_codec::Json] = []
   for k in 1..<31 { entries.push(co_entry(k, files)) }
   let _ = core.events.apply_thread_entries(7, base_codec::json_obj([("last", base_codec::json_int(30)), ("entries", base_codec::json_arr(entries))]))
+  let _ = core.db.flush_soon()
   core
 }
 
@@ -448,6 +450,7 @@ test "a chat's opening counts where its Markdown went: read afresh, then rows of
   co_must(core.md_fresh_chars() > fresh_from, "read afresh")
   co_must(n(first, from, "md.trees") == 0L, "no tree read of md_kept: " + n(first, from, "md.trees").to_string())
   core.flush_all_md_stores()
+  let _ = core.db.flush_soon()
   // (another core of the account, as the app started again: 20 rows read, their bytes, 20 trees read of them)
   let cold = co_open(rt, s, "acct-counts", 0)
   let at = cold.spent_counts()

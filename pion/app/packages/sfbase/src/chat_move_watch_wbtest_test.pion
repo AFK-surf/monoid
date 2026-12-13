@@ -175,9 +175,11 @@ test "chat_move_watch cannot lock a chat without an intermediate row or notify a
   (answers[1])(Ok(codec::Json::Null))
   if chat_move_watchers.length() != 2 { panic("missing watches") }
   workspace_owner_set("ws", "second")
+  if acted_here.get(move_acted("ws/s1", "k")) is Some(_) { panic("a watched move survived an owner change") }
   if chat_move_watchers.length() != 1 || !collections::ordered_map_contains_mapkey(chat_move_watchers, "other/s1:k") { panic("revoked the wrong workspace") }
   ask("ws/s1")
   workspace_owner_set("ws", "third")
+  if acted_here.get(move_acted("ws/s1", "k")) is Some(_) { panic("a pending move survived an owner change") }
   if chat_move_asked("ws/s1", "k") { panic("request survived owner change") }
   ask("ws/s1")
   account_principal_set("third")

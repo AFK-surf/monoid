@@ -193,15 +193,30 @@ function summarizeGitError(stderr?: string): string {
   return cleanText.length <= REPO_GIT_ERR_SUMMARY_MAX ? cleanText : `${cleanText.slice(0, REPO_GIT_ERR_SUMMARY_MAX - 3)}...`;
 }
 
-/// Runs a local git command in `dir` with interactive prompts disabled and a hard timeout, `background` as the
-/// system's background work (platform.backgrounded). git runs as a group of its own and is ended whole at the
-/// deadline: `gc` starts `repack` and `pack-objects`, which a kill of git alone leaves running (holding its stdout, so
-/// it would not even be heard to close). git looks no higher than `dir` (`GIT_CEILING_DIRECTORIES` its parent, made
-/// absolute: git ignores a relative one): a clone whose `.git` is broken would otherwise be read as the repository holding
-/// the data directory, and pruned. `input`, if any, is its standard input.
+/// Git upkeep is capped at `dir` so a broken shared clone cannot fall through to its enclosing repository.
 export const runRepoGit: RepoGitRun = (dir, args, timeoutMs = REPO_GIT_TIMEOUT_MS, background = false, input) =>
-  new Promise((resolve) => {
-    const env = { ...startEnv(), GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oStrictHostKeyChecking=accept-new", GIT_CEILING_DIRECTORIES: dirname(absolute(dir)) };
+  runGit(dir, args, timeoutMs, background, input, false);
+
+/// Read-only attachment checks may discover enclosing repositories. Ignore inherited Git overrides.
+export function runUploadGit(dir: string, args: string[], timeoutMs: number): Promise<RepoGitResult> {
+  return runGit(dir, args, timeoutMs, false, undefined, true);
+}
+
+function runGit(dir: string, args: string[], timeoutMs: number, background: boolean, input: string | undefined, uploadLookup: boolean): Promise<RepoGitResult> {
+  return new Promise((resolve) => {
+    const env = startEnv();
+    if (uploadLookup) {
+      for (const name of Object.keys(env)) {
+        if (name.toUpperCase().startsWith("GIT_")) delete env[name];
+      }
+      env.LC_ALL = "C";
+      env.GIT_DISCOVERY_ACROSS_FILESYSTEM = "1";
+    } else {
+      env.GIT_CEILING_DIRECTORIES = dirname(absolute(dir));
+    }
+    env.GIT_NO_LAZY_FETCH = "1";
+    env.GIT_TERMINAL_PROMPT = "0";
+    env.GIT_SSH_COMMAND = "ssh -oBatchMode=yes -oStrictHostKeyChecking=accept-new";
     const [program, argv] = background ? platform.backgrounded("git", ["-C", dir, ...args]) : ["git", ["-C", dir, ...args]];
     const child = startCommand(program, argv, { env, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     if (input !== undefined) {
@@ -246,6 +261,7 @@ export const runRepoGit: RepoGitRun = (dir, args, timeoutMs = REPO_GIT_TIMEOUT_M
       if (stderr.length < REPO_GIT_STDERR_MAX) stderr += d.slice(0, REPO_GIT_STDERR_MAX - stderr.length);
     });
   });
+}
 
 export type RepoBranchCleanupSummary = {
   repo: string;

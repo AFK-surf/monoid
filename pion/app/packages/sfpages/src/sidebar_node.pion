@@ -106,6 +106,8 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
     |> ignore
     p
     .grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:107:5-108:19@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail")
     .min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:107:5-109:31@stillfail")
     // (gone by half way, what the search finds coming in after: never the lists' words and its seen one over another)
     .alpha(.By(fn() { sf::dmax(0.0, 1.0 - 2.0 * away()) }), loc="src/sfpages/sidebar_node.mbt:107:5-111:55@stillfail")
@@ -218,7 +220,7 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
       // own, kept by the list's key: list_scroll)
       // (at once: a list made as it is first shown, or as the filter's menu opens, takes no way down the lane)
       lane.show(fn() { shown_once[i].get() }, at_once=true, fn(l) {
-        l.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:227:9-227:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:227:9-227:50@stillfail") |> ignore
+        l.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:227:9-227:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:227:9-227:50@stillfail") |> ignore
         if i < list_filters.length() {
           let lane_sd = if i < lane_docked.length() { Some(lane_docked[i]) } else { None }
           chats_pane_node(l, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows, hovered, sticky_docked?=lane_sd)
@@ -366,8 +368,11 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     (stamp.v, held, stint(), sfbase::chats_live_query(src, id, query()), syncing, hover)
   }, fn(at) {
     let days = seen.v
-    let hover = at.5
-    let hold = hover || (at.1 && !sfbase::viewer_moved(key, days))
+    // (a group's 还有 N 个对话 pressed: what the core says of the list next is put in at once, the hand on it or not, so
+    // the group shows the rows asked for in place of waiting for the hand to leave)
+    let pressed = at.0 != said_stamp.v && sfbase::take_group_expanded(id, signals::untracked(query), days)
+    let hover = at.5 && !pressed
+    let hold = hover || (at.1 && !pressed && !sfbase::viewer_moved(key, days))
     // A hold only affects incoming changes. On release, restore the order only if we published while held.
     if at.0 == said_stamp.v &&
     (hold || !said_hold.v) &&
@@ -381,7 +386,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     let let_go = at.0 == said_stamp.v && said_hold.v && !hold
     // A new pane starts with its current query, even if the mouse never left the sidebar.
     let undo = if hover { motion.undo_slot() } else { None }
-    let shown = sfbase::held_order(key, days, hold && said_stamp.v >= 0, hover=hover, undo?=undo)
+    let shown = sfbase::held_order(key, days, hold && said_stamp.v >= 0, hover=hover, undo?=undo, current=signals::untracked(current))
     said_stamp.v = at.0
     said_hold.v = hold
     let by_name : collections::OrderedMap[String, sfbase::ChatItem] = collections::ordered_map_new()
@@ -545,31 +550,31 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     }
   })
   |> ignore
-  // its lines' keys: those before its days, its visible days (collapse applied AFTER held_order), optional load_more, its foot
-  let keys = fn() {
+  // Count the rows as we apply collapse to the held order. Include the active chat and undo rows.
+  let column = signals::computed_ref(fn(_) {
     let (lead, has_days) = lead_lines.get()
     let out = lead.copy()
+    let mut row_count = 0
     if has_days {
+      let mlines = motion.lines(day_lines.get())
       if !is_grouped.get() {
-        out.extend(motion.lines(day_lines.get()))
-
+        for lk in mlines {
+          out.push(lk)
+          if lk.starts_with("r/") {
+            row_count += 1
+          }
+        }
       } else {
-        // Walk `motion.lines(day_lines.get())` so archived-undo rows stay visible in grouped mode too.
         // Keep the currently active chat visible even when its project group is collapsed.
         let cur_days = days()
         let active_row_key = active_row_key_in(cur_days, kept_open.get())
-        let mlines = motion.lines(day_lines.get())
         let mut cur_collapsed = false
-        let mut any_collapsed = false
         let mut kept_now = ""
         let mut prev_listed = false
         let prev_kept = collapsed_kept.v
         for lk in mlines {
           if lk.starts_with("h/") {
             cur_collapsed = sfbase::group_collapsed(src, id, utf16::exact_view(lk, start=2))
-            if cur_collapsed {
-              any_collapsed = true
-            }
             out.push(lk)
           } else if lk.starts_with("sub/") || lk.starts_with("gmore/") {
             if !cur_collapsed {
@@ -582,13 +587,17 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             if lk == prev_kept {
               prev_listed = true
             }
-            if !cur_collapsed || lk == active_row_key || motion.gone_item(lk) is Some(_) {
+            // (a row going from a collapsed group shows going only where it showed: the chat kept open in it, or its
+            // archive undo row; the core sends a collapsed group none of its other rows, so those go hidden cleanly)
+            if !cur_collapsed || lk == active_row_key || (lk == prev_kept && motion.gone_item(lk) is Some(_)) || collections::ordered_map_contains_mapkey(motion.undo_lines, lk) {
               out.push(lk)
+              row_count += 1
             }
           } else {
             out.push(lk)
           }
         }
+        // Repeated reads of the same retained row leave both kept_moves and collapsed_kept unchanged.
         if kept_now != prev_kept {
           let until = v.cause_at() + ui::move_most_ms
           kept_moves.clear()
@@ -601,15 +610,37 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
           }
           collapsed_kept.v = kept_now
         }
-        // Reachability when any group is collapsed and more rows remain beyond the current window (a subsequent page
-        // can land exclusively inside collapsed groups without growing visible keys, so near_foot alone cannot advance).
-        if more.get() > 0 && any_collapsed {
-          out.push("load_more")
-        }
       }
     }
     out.push("foot")
-    out
+    (out, row_count)
+  }, loc="src/sfpages/sidebar_node.pion@stillfail")
+  let keys = fn() { column.get().0 }
+  // Both est_by and the scrollbar follow changes to the font scale and theme.
+  let step = fn() { sf::list_row_step(v, frame.at) }
+  // During a hover, a page can replace unloaded rows with rows that the held order hides.
+  // Keep the old count within that range until the pointer leaves.
+  let bar_rows = signals::computed(fn(was : Option[(sfbase::ListQuery, Int)]) -> (sfbase::ListQuery, Int) {
+    let q = query()
+    let shown = column.get().1
+    let left = collections::int_max(0, more.get())
+    if !is_grouped.get() {
+      // In time order, held_order appends the next page as more decreases by the same count.
+      return (q, shown + left)
+    }
+    guard read().0 is Some(raw) else { return (q, shown) }
+    // (the core counts what each open group has within its share not shown, `more`: every page comes at the foot)
+    let (extra, held) = sfbase::project_rows_remaining(src, id, days(), raw, left)
+    let rows = shown + extra
+    let count = match was {
+      Some((previous, old)) if previous == q => collections::int_clamp(old, min=rows, max=rows + held)
+      _ => rows
+    }
+    (q, count)
+  }, loc="src/sfpages/sidebar_node.pion@stillfail")
+  let bar_items : view::BarItems[String] = view::BarItems::{
+    counts: fn(k) { k.starts_with("r/") },
+    total: fn() { (bar_rows.get().1.to_double(), step()) },
   }
   // (each row's chat by its name, as the days have it now: what reads it told only as that row's chat changes)
   let item_of = fn(name : String) -> Option[sfbase::ChatItem] { rows.get(name) }
@@ -676,7 +707,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     )
   }, fn(_) {
     if !signals::untracked(current) ||
-    signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() }) ||
+    signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() || sidebar_warm_should_skip(scroll.in_hand(), scroll.goes_on()) }) ||
     warm_queued.v {
       return
     }
@@ -685,7 +716,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       warm_queued.v = false
       if !v.alive() ||
       !signals::untracked(current) ||
-      signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() }) ||
+      signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() || sidebar_warm_should_skip(scroll.in_hand(), scroll.goes_on()) }) ||
       !ui::words_ahead_able() {
         return
       }
@@ -721,10 +752,11 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         let start = if vis_start + vis_count > 2 { vis_start + vis_count - 2 } else { 0 }
         let heading_look = ui::style_words(l.heading_words)
         let heading_tab = ui::style_tabular(l.heading_words)
+        let warm_start_ms = hostapi::wall_ms()
         let mut idx = 0
         let mut count = 0
         for d in days() {
-          if count >= 20 {
+          if sidebar_warm_budget_reached(count, hostapi::wall_ms() - warm_start_ms) {
             break
           }
           let mut day_warmed = false
@@ -734,7 +766,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             if cur < start {
               continue
             }
-            if count >= 20 {
+            if sidebar_warm_budget_reached(count, hostapi::wall_ms() - warm_start_ms) {
               break
             }
             if !day_warmed {
@@ -803,7 +835,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             }
           }
         }
-        ui::words_ahead_flush()
+        if count > 0 {
+          ui::words_ahead_flush()
+        }
       })
     })
   })
@@ -843,7 +877,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       list_fade.go_from(v, 0.05, 1.0, motion::tween(motion::presence_in_ms, ease=.Out), loc="src/sfpages/sidebar_node.mbt:964:9-964:89@stillfail")
     }
   }, at_start=false)
-  v.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:969:3-969:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:969:3-969:44@stillfail").alpha(.By(fn() { list_fade.shown(v) }), loc="src/sfpages/sidebar_node.mbt:969:3-969:83@stillfail") |> ignore
+  v.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:969:3-969:18@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:969:3-969:44@stillfail").alpha(.By(fn() { list_fade.shown(v) }), loc="src/sfpages/sidebar_node.mbt:969:3-969:83@stillfail") |> ignore
   // (a chat's row in line `line`, its key as it is now (`key`: "r/" and its name, another's as the row is taken for
   // another, View::scrolls_window's reused): as its chat is now, the last it was where it is gone from the list (its
   // archive's 撤销 offered in its line, made again as that is scrolled back to))
@@ -928,7 +962,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   // Register virtualized bidirectional section stacking ONLY in project-grouped mode so flat mode keeps
   // zero extra nodes, zero extra bindings, and zero NodeId shift.
   if pane_grouped {
-    list_place.set_sections(fn(k) { k.starts_with("h/") }, tail=fn(k) { k == "load_more" || k == "foot" }, top_edge=frame.top, bottom_edge=frame.foot, rows=frame.section_rows, air=fn(_) { 0.0 }, chrome=fn(host, read_chrome) {
+    list_place.set_sections(fn(k) { k.starts_with("h/") }, tail=fn(k) { k == "foot" }, top_edge=frame.top, bottom_edge=frame.foot, rows=frame.section_rows, air=fn(_) { 0.0 }, chrome=fn(host, read_chrome) {
       section_chrome_node(host, read_chrome, frame, days, fn() { is_grouped.get() }, list_place, top_edge_key, bot_edge_key, top_push_key, top_push_by, bot_push_key, bot_push_by, sticky_docked?=sticky_docked)
     })
   }
@@ -938,7 +972,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       .Flow | .Active => on_toggle_collapse(gk)
     }
   }
-  v.scrolls_window(scroll, keys, est=signals::untracked(fn() { sf::theme().chat_list.row_h }), bar=ui::tree_scroll_bar(), top_covered=frame.top, bar_clear=fn() { ((frame.top)(), (frame.foot)()) }, place=list_place, comes=fn(k) {
+  v.scrolls_window(scroll, keys, est_by=step, bar=ui::tree_scroll_bar(), bar_items=bar_items, top_covered=frame.top, bar_clear=fn() { ((frame.top)(), (frame.foot)()) }, place=list_place, comes=fn(k) {
     if motion.comes(k) || kept_moving(k) {
       true
     } else {
@@ -1026,14 +1060,6 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         }
         "wait" => list_waiting_node(line, src, read, frame.at, tips, stint)
         "empty" => list_empty_node(line, src, id, read, filter, frame.at, unread=fn() { query().unread })
-        "load_more" =>
-        sf::action_box_node(line, fn() { sf::t("web-pages.projects.load_more") }, fn(_) {
-          sfbase::chats_grow_query(src, id, signals::untracked(query), signals::untracked(fn() { held_rows.get() }), signals::untracked(fn() { more.get() }))
-        }, fn(r) {
-          r.row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1214:13-1214:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1214:13-1214:55@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar_node.mbt:1214:13-1214:111@stillfail") |> ignore
-          sf::words_node(r, fn() { sf::t("web-pages.projects.load_more") }, fn() { proj_summary_words }, loc="src/sfpages/sidebar_node.mbt:1215:13-1215:107@stillfail") |> ignore
-        }, loc="src/sfpages/sidebar_node.mbt:1211:11-1216:13@stillfail")
-        |> ignore
         _ if k.starts_with("gmore/") => {
           let gkey = utf16::exact_view(k, start=6)
           let day_of = fn() {
@@ -1046,17 +1072,24 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             None
           }
           sf::action_box_node(line, fn() { sf::t("web-pages.projects.load_more") }, fn(_) {
-            match signals::untracked(day_of) {
-              Some(d) =>
-              match d.group_kind {
-                "project" =>
-                match d.group_project {
-                  Some(p) if p != "" => sfbase::set_project_filter(id, .Named(p))
-                  _ => ()
+            // (shown more of in place, a step more, the groups after it kept below: not the project alone)
+            let raw_group = signals::untracked(fn() {
+              let mut found : Option[sfbase::ChatDay] = Option::None
+              match read().0 {
+                Some(raw) => {
+                  for d in raw.days {
+                    if d.key == gkey {
+                      found = Some(d)
+                      break
+                    }
+                  }
                 }
-                "unclassified" | "cross" => sfbase::set_project_filter(id, .Unclassified)
-                _ => ()
+                Option::None => ()
               }
+              found
+            })
+            match raw_group {
+              Some(d) => sfbase::chats_expand_group_query(src, id, signals::untracked(query), gkey, d.items.length(), signals::untracked(fn() { held_rows.get() }), d.chat_count - d.items.length())
               None => ()
             }
           }, fn(r) {
@@ -1117,16 +1150,21 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     |> ignore
   }, reused=fn(k) {
     if k.starts_with("r/") && motion.gone_item(k) is Option::None {
-      Some(0)
+      let name = utf16::exact_view(k, start=2)
+      let code = match signals::untracked(fn() { item_of(name) }) {
+        Some(item) => home_row_shape(item)
+        Option::None => 0
+      }
+      Some(code)
     } else if k.starts_with("h/") {
-      Some(1)
+      Some(100)
     } else {
       Option::None
     }
   }, make_reused=fn(b, key) {
     b.box(fn(line) {
       sf::style_node(line, fn() { sf::list_line(frame.at) }, loc="src/sfpages/sidebar_node.mbt:1327:9-1327:63@stillfail")
-      if b.reused_kind() == Some(1) {
+      if b.reused_kind() == Some(100) {
         if !pane_grouped {
           sf::list_heading_node(line, fn() { utf16::exact_view(key(), start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1330:13-1330:97@stillfail")
         } else {
@@ -1143,6 +1181,36 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     |> ignore
   })
   |> ignore
+}
+
+///|
+/// Maximum offscreen rows and wall-clock milliseconds prewarmed in a single
+/// idle `after_drawn_frame` callback so `frame-end` never spikes during scrolls.
+let sidebar_warm_row_budget : Int = 4
+
+///|
+let sidebar_warm_ms_budget : Double = 1.5
+
+///|
+fn sidebar_warm_should_skip(in_hand : Bool, goes_on : Bool) -> Bool {
+  in_hand || goes_on
+}
+
+///|
+fn sidebar_warm_budget_reached(count : Int, elapsed_ms : Double) -> Bool {
+  count >= sidebar_warm_row_budget || elapsed_ms >= sidebar_warm_ms_budget
+}
+
+///|
+/// Structural shape bucket for recycled Home chat rows so rows with matching
+/// title-mark, state/last line, and station-mark subtrees reuse without teardown.
+fn home_row_shape(item : sfbase::ChatItem) -> Int {
+  let has_tone = sfbase::row_tone(item) != ""
+  let has_state = item.state_text is Some(_) || item.decision_text is Some(_)
+  let line_bucket = if !has_state { 0 } else if has_tone { 2 } else { 1 }
+  let has_station = if sf::has_station_mark(item.station_emoji, item.station_icon) { 2 } else { 0 }
+  let has_origin = if item.connect && item.offline is Option::None && item.reconnecting is Option::None { 1 } else { 0 }
+  line_bucket * 4 + has_station + has_origin
 }
 
 ///|

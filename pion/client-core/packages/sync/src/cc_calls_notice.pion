@@ -25,7 +25,7 @@ fn ClientCore::call_notice_claim(self : ClientCore, id : Int64, params : base_co
   }
   let show = self.notice_claim(param_str(p, "id"))
   if show {
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "notify" })
+    self.push_topic_changes("notify")
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("show", base_codec::json_bool(show))]), None))
 }
@@ -156,10 +156,11 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
     Some(th) => self.notice_bring_thread(id, st, th, seq, fence)
     None => {
       // (a chat not held yet: found in its session's detail, its threads)
+      let cut = self.revision_cut(st)
       let sent = self.station_get_k(st, history_session_path(session), "session", fn(got : StationGot) -> Unit {
         let said = match got {
           StationGot::Answered(status, body) => {
-            self.session_detail_took(st, session, status, body)
+            self.session_detail_took(st, session, status, body, cut=cut)
             if status >= 200 && status < 300 { body } else { base_codec::json_null() }
           }
           StationGot::NotAnswered(_) => base_codec::json_null()
@@ -275,11 +276,12 @@ fn ClientCore::notice_bring_thread(self : ClientCore, id : Int64, st : String, t
     sql::SqlResult::Ok(Some(_)) => return self.notice_bring_entries(id, st, th, seq, fence)
     _ => ()
   }
+  let summary_cut = self.revision_cut(st)
   let sent = self.station_get_k(st, "/threads/" + th.to_string(), "thread", fn(got : StationGot) -> Unit {
     match got {
       StationGot::Answered(status, view) =>
       if status >= 200 && status < 300 {
-        let _ = self.put_station_thread_summary(st, th, view)
+        let _ = self.put_station_thread_summary(st, th, view, cut=summary_cut)
       }
       StationGot::NotAnswered(_) => ()
     }
