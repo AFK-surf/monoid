@@ -204,6 +204,8 @@ export class Store {
   /// Authoritative `(account, workspace)` authorization generation and independent per-vault lock generation tracker.
   readonly authGen = new AuthGenTracker();
   readonly #topics = new Map<string, Entry>();
+  // Only the lists StationTopics reads for /events. The lifetime is the entry's, including its idle grace.
+  readonly #streamTopics = new Map<string, Map<string, Topic>>();
   readonly #subscriptions = new Map<string, Topic>();
   /// A keyed subscriber's `from` (`client/id` to the id of the client's other subscription), till its first value goes.
   readonly #from = new Map<string, RequestId>();
@@ -568,7 +570,7 @@ export class Store {
   }
 
   /// A topic owns its signal nodes for precisely as long as the store owns the topic.
-  #newEntry(topic: Topic): Entry {
+  #newEntry(key: string, topic: Topic): Entry {
     let entry: Entry;
     const usage = signal(0, () => this.#release(topic));
     const input = signal<ReactiveInput>({ mode: "direct" });
@@ -605,6 +607,16 @@ export class Store {
       authGen: this.authGen.authGenOf(topic),
       vaultGen: this.authGen.vaultGenOf(topic),
     };
+    this.#topics.set(key, entry);
+    const station = topic.station;
+    if (typeof station === "string" && (topic.topic === "host" || topic.topic === "jobLog" || topic.topic === "machineLoginScreen" || topic.topic === "live")) {
+      let group = this.#streamTopics.get(station);
+      if (!group) {
+        group = new Map();
+        this.#streamTopics.set(station, group);
+      }
+      group.set(key, topic);
+    }
     return entry;
   }
 
@@ -643,10 +655,7 @@ export class Store {
     }
     let entry = this.#topics.get(key);
     const started = entry === undefined;
-    if (!entry) {
-      entry = this.#newEntry(topic);
-      this.#topics.set(key, entry);
-    }
+    if (!entry) entry = this.#newEntry(key, topic);
     const resumed = entry.idle !== null;
     const authorized = this.#isAuthorized(topic);
     // Its last client output predates changes made while the page was closed, or a generation boundary.
@@ -832,10 +841,7 @@ export class Store {
     const id = ++this.#watchCount;
     let entry = this.#topics.get(key);
     const started = entry === undefined;
-    if (!entry) {
-      entry = this.#newEntry(topic);
-      this.#topics.set(key, entry);
-    }
+    if (!entry) entry = this.#newEntry(key, topic);
     const resumed = entry.idle !== null;
     entry.watchers.push([id, onChange]);
     entry.idle = null;
@@ -975,10 +981,7 @@ export class Store {
     let entry = this.#topics.get(key);
     if (tracking()) {
       const started = entry === undefined;
-      if (!entry) {
-        entry = this.#newEntry(topic);
-        this.#topics.set(key, entry);
-      }
+      if (!entry) entry = this.#newEntry(key, topic);
       entry.usage.get();
       const resumed = entry.idle !== null;
       entry.idle = null;
@@ -1195,6 +1198,12 @@ export class Store {
   /// Topics with at least one subscriber (or within their eviction grace).
   liveTopics(): Topic[] {
     return [...this.#topics.values()].map((e) => e.topic);
+  }
+
+  /// A snapshot in liveTopics order. The caller still decides which live sessions are currently watched.
+  streamTopics(station: string): Topic[] {
+    const group = this.#streamTopics.get(station);
+    return group ? [...group.values()] : [];
   }
 
   #scheduleEmit(topic: Topic): void {
@@ -1744,6 +1753,11 @@ export class Store {
     if (!entry || entry.idle !== idle) return;
     // Gone before its source hears: what the source asks of the live topics then no longer has it.
     this.#topics.delete(key);
+    const station = entry.topic.station;
+    if (typeof station === "string") {
+      const group = this.#streamTopics.get(station);
+      if (group?.delete(key) && group.size === 0) this.#streamTopics.delete(station);
+    }
     if (ASKED_BY_WORDS.has(topic.topic)) {
       const kind = wordsKind(topic);
       if (this.#wordsLetGo.get(kind)?.key === key) this.#wordsLetGo.delete(kind);
@@ -1766,6 +1780,7 @@ export class Store {
       entry.job = undefined;
     }
     this.#topics.clear();
+    this.#streamTopics.clear();
     this.#subscriptions.clear();
     this.#from.clear();
     this.#have.clear();

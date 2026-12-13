@@ -345,16 +345,12 @@ fn ClientCore::machine_logins_link_moved(self : ClientCore, st : String) -> Unit
 
 /// The logins whose terminals are shown of `st` (`#wanted`'s `logins`): sorted, each once.
 fn ClientCore::machine_login_screens_shown(self : ClientCore, st : String) -> Array[String] {
-  let out : Array[String] = []
-  let topics = self.all_active_topics()
-  for i in 0..<topics.length() {
-    if topics[i].name == "machineLoginScreen" && topic_text(topics[i], "station") == st {
-      let id = topic_text(topics[i], "id")
-      if id.length() > 0 && !out.contains(id) {
-        out.push(id)
-      }
-    }
+  let seen : Map[String, Bool] = Map::new()
+  for topic in self.stream_topics(StreamGroup::Logins(st)) {
+    let id = topic_text(topic, "id")
+    if id != "" { seen.set(id, true) }
   }
+  let out = seen.keys()
   out.sort()
   out
 }
