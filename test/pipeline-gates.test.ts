@@ -612,3 +612,124 @@ test("the evaluator reads GitHub's rules: case-blind ==, implied success() over 
   assert.equal(runs("true", { ...ctx, cancelled: true }), false);
   assert.equal(runs("always() && true", { ...ctx, cancelled: true }), true);
 });
+
+// --- the Pion builders' git credentials, and the waits and budgets cut by run time -----------------------------------
+const mainNatives = readFileSync(new URL("../.github/workflows/main-natives-linux.yml", import.meta.url), "utf8");
+const stationMain = readFileSync(new URL("../.github/workflows/pion-station-main.yml", import.meta.url), "utf8");
+const PION_TOKEN_ENV = "PION_TOKEN: ${{ secrets.PION_TOKEN }}";
+// Each step of a block running `native.ts ensure`, its own lines (a step starts at `      - `).
+const ensureSteps = (block: string) => block.split(/^(?=      - )/m).filter((s) => /node scripts\/native\.ts ensure/.test(s));
+const jobNames = (text: string) => [...text.matchAll(/^  ([\w-]+):\n/gm)].map((m) => m[1]!);
+
+test("natives: every job that may build pion-reader, station-pion, cli or pion-harness gives its ensure PION_TOKEN", () => {
+  // (a cold pion.lock checkout of the private darkskygit/precomp2 is refused anonymously with HTTP 403: run 49125458235)
+  const builders: Record<string, [string, string[]]> = {
+    "pipeline.yml": [pipeline, [
+      "natives-build-linux", "natives-readers-linux", "natives-mac", "natives-mac-reader", "natives-mac-station-pion",
+      "natives-mac-main",
+    ]],
+    "main-natives-linux.yml": [mainNatives, [
+      "publish", "publish-readers", "publish-mac", "publish-mac-reader", "publish-mac-station-pion",
+    ]],
+  };
+  // What builds none of them: Rust alone, or only fetches what a natives job published.
+  const others = new Set([
+    "natives-mac-shell-station", "publish-mac-shell-station",
+    "station-host-sessions", "station-host-macos", "station-host-macos-sessions", "station-host-macos-build",
+  ]);
+  // Jobs sharing an anchored step list (`steps: *…`) are checked through the job holding the anchor.
+  const aliases: Record<string, string> = {
+    "natives-build": "hosted-build-steps", "natives-linux-readers": "hosted-reader-steps",
+    "natives-win-reader": "hosted-reader-steps", "natives-win-reader-main": "hosted-reader-steps",
+    "natives-harness": "hosted-reader-steps",
+  };
+  for (const [file, [text, jobs]] of Object.entries(builders)) {
+    for (const job of jobs) {
+      const steps = ensureSteps(jobBlock(text, job));
+      assert.ok(steps.length > 0, `${file} ${job} runs native.ts ensure`);
+      for (const step of steps) assert.ok(step.includes(PION_TOKEN_ENV), `${file} ${job}: its ensure step's env has PION_TOKEN`);
+    }
+    for (const job of jobNames(text)) {
+      const block = jobBlock(text, job);
+      const alias = block.match(/^    steps: \*([\w-]+)$/m)?.[1];
+      if (alias) {
+        const holder = jobNames(text).find((j) => new RegExp(`^    steps: &${alias}$`, "m").test(jobBlock(text, j)));
+        assert.ok(holder, `${file} ${job}: the anchor ${alias} is in this file`);
+        if (ensureSteps(jobBlock(text, holder)).length > 0) {
+          assert.equal(aliases[job], alias, `${file} ${job}: its shared steps run native.ts ensure, so are known here`);
+        }
+        continue;
+      }
+      if (ensureSteps(block).length === 0 || jobs.includes(job)) continue;
+      assert.ok(others.has(job), `${file} ${job} runs native.ts ensure: list it with the Pion builders (PION_TOKEN) or as building none`);
+    }
+  }
+  assert.match(jobBlock(pipeline, "natives-build-linux"), /^    steps: &hosted-build-steps$/m);
+  assert.match(jobBlock(pipeline, "natives-readers-linux"), /^    steps: &hosted-reader-steps$/m);
+});
+
+test("beta-station: wait-natives waits out a cold publisher: 12 minutes, its deadline 695 s, still failing fast", () => {
+  const wait = jobBlock(betaStation, "wait-natives");
+  assert.match(wait, /^    timeout-minutes: 12$/m);
+  assert.match(wait, /echo "JOB_END=\$\(\( \$\(date \+%s\) \+ 695 \)\)" >> "\$GITHUB_ENV"/);
+  assert.ok(695 <= 12 * 60 - 5 - 10, "the deadline ends before the runner cuts the job");
+  assert.match(wait, /grace=30/);
+  assert.match(wait, /if \[ "\$pipe_active" = 0 \] && \[ "\$mn_active" = 0 \]; then/);
+  const timeouts = readFileSync(new URL("../scripts/ci-timeouts.py", import.meta.url), "utf8");
+  assert.match(timeouts, /^    \("beta-station\.yml", "wait-natives"\): 12,$/m);
+});
+
+test("station-host-macos-build saves its CAS with 35 s left, as its 25 s reserve and ~10 s upload need", () => {
+  const build = jobBlock(pipeline, "station-host-macos-build");
+  const budget = build.split(/^(?=      - )/m).find((s) => s.includes("id: cas-save-budget"));
+  assert.ok(budget, "cas-save-budget step present");
+  assert.match(budget, /if \[ "\$left" -ge 35 \]; then/);
+  assert.match(budget, /35s needed/);
+  assert.doesNotMatch(budget, /\b75\b/);
+  assert.match(build, /slot: pipeline-station-host-macos-build, .*reserve: '25' \}/);
+});
+
+test("pion-station-main: station-host-sessions and station-host-upkeep run every host_upkeep suite, each once", () => {
+  const sessions = jobBlock(stationMain, "station-host-sessions");
+  const upkeep = jobBlock(stationMain, "station-host-upkeep");
+  const gate = "needs.pion-main-unit.outputs.host_upkeep == 'true'";
+  assert.ok(sessions.includes(gate) && upkeep.includes(gate), "both run under the plan's host_upkeep");
+  assert.match(sessions, /^    needs: \[pion-main-unit, wait-shell\]$/m);
+  assert.match(upkeep, /^    needs: \[pion-main-unit, wait-shell\]$/m);
+  const suites: [string, RegExp][] = [
+    ["hub_rig", /pionc build pion\/station-host\/tests\/hub_rig /],
+    ["host_mesh/host_connects unit", /pionc test --json --package host_mesh --package host_connects pion\/station-host/],
+    ["host_upkeep contract", /pionc build pion\/station-host\/host_upkeep\/tests\/contract /],
+    ["host_upkeep integration", /node pion\/station-host\/host_upkeep\/tests\/integration\.mjs /],
+    ["replica_heap_bounded", /node pion\/station-host\/host_upkeep\/tests\/replica_heap_bounded\.mjs /],
+    ["vault rebox", /pionc run pion\/station-host\/host_vault\/tests -- "\$rebox_db" rebox/],
+    ["vault feature6", /pionc run pion\/station-host\/host_vault\/tests -- "\$f6_dir" feature6/],
+    ["runtime", /pionc run pion\/station-host\/tests\/runtime /],
+    ["streams", /pionc run pion\/station-host\/tests\/streams /],
+    ["plugins", /pionc run pion\/station-host\/host_plugins\/tests /],
+    ["host_upkeep unit", /pionc test --json --package host_upkeep pion\/station-host/],
+    ["connects", /pionc build pion\/station-host\/host_connects\/tests /],
+    ["devices", /pionc run pion\/station-host\/host_devices\/tests\/integration /],
+    ["mesh presence tools", /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/],
+  ];
+  const count = (text: string, re: RegExp) => text.split("\n").filter((l) => re.test(l)).length;
+  for (const [name, re] of suites) {
+    assert.equal(count(sessions, re) + count(upkeep, re), 1, `${name} runs in exactly one of the two jobs`);
+  }
+  for (const flag of ["--core-only --without-comma-ws", "--linux-desktop-media", "--comma-ws", "--tail-only", "--read-lane-only"]) {
+    assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
+  }
+  // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the
+  // host_upkeep contract and the vault, runtime, streams and plugins contracts are station-host-sessions'.
+  for (const re of [/pionc build pion\/station-host\/host_upkeep\/tests\/contract /, /pionc run pion\/station-host\/host_vault\/tests /,
+    /pionc run pion\/station-host\/tests\/runtime /, /pionc run pion\/station-host\/tests\/streams /, /pionc run pion\/station-host\/host_plugins\/tests /]) {
+    assert.ok(count(sessions, re) > 0, `${re} in station-host-sessions`);
+  }
+  assert.match(sessions, /archive-rs:linux-x64/);
+  assert.match(sessions, /echo "ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)" >> "\$GITHUB_ENV"/);
+  // The Node suites never see the git credentials the Pion builds are given.
+  for (const m of sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/\S+\.mjs/g)) {
+    const before = sessions.slice(Math.max(0, m.index! - 200), m.index!);
+    assert.match(before, /env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+bash scripts\/with-timeout\.sh "\$deadline" $/);
+  }
+});
