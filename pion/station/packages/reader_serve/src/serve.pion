@@ -1306,7 +1306,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
       let got = paths[i]
       let (groute, _) = split_query(got)
       let one_res = if batched(groute) {
-        self.read_path(who, lang, words, "/admin/api" + got, None)
+        self.read_path(who, lang, words, "/admin/api" + got, None, allow_get_etag=false)
       } else {
         Ok(Done::Text(400, generic_json(400, "not read in a batch: " + groute)))
       }
@@ -1320,7 +1320,14 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
           self.start_fallback(stream_id)
           return
         }
-        Ok(Done::Text(status, text)) | Ok(Done::Tagged(status, text, _)) => {
+        Ok(Done::Text(status, text)) => {
+          if i > 0 {
+            answers.write_string(",")
+          }
+          let body_str = if text == "" { "\"\"" } else { text }
+          answers.write_string("{\"status\":" + status.to_string() + ",\"body\":" + body_str + "}")
+        }
+        Ok(Done::Tagged(status, _tag, text)) => {
           if i > 0 {
             answers.write_string(",")
           }
@@ -1345,7 +1352,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
   if is_mark {
     match self.mark(who, method, path, body, words, lang) {
       Ok(Done::Text(status, text)) => self.send_whole_and_close(stream_id, headers, status, text.to_bytes())
-      Ok(Done::Tagged(status, text, etag)) => self.send_whole_and_close(stream_id, headers, status, text.to_bytes(), etag=if etag.length() > 0 { Some(etag) } else { None })
+      Ok(Done::Tagged(status, tag, text)) => self.send_whole_and_close(stream_id, headers, status, text.to_bytes(), etag=if tag.length() > 0 { Some(tag) } else { None })
       Ok(Done::Give) => self.start_fallback(stream_id)
       Err(err) => {
         (self.note)("serve: a request failed: " + err)
@@ -1876,6 +1883,7 @@ fn ServeRunner::read_path(
   posted : Option[(Bytes, Array[String])],
   req_headers : base_codec::Json = base_codec::json_null(),
   runtimes : Array[String] = [],
+  allow_get_etag : Bool = true,
 ) -> Result[Done, String] {
   let (route, query) = split_query(path)
   let pairs = query_pairs(query)
@@ -1973,7 +1981,7 @@ fn ServeRunner::read_path(
           None => ()
         }
       }
-      if posted.is_none() {
+      if posted.is_none() && allow_get_etag {
         let canonical = readops_core::canonical_s1a_path(path)
         let clean_route = readops_core::canonical_s1a_path(route)
         if canonical.length() > 0 && clean_route != "/events" {
@@ -2293,7 +2301,14 @@ fn ServeRunner::mark(
       ],
       titled=Some([thread]),
     )
-    return self.read_path(who, lang, words, "/admin/api/threads/" + sql_db::stringify_json(thread), None)
+    return self.read_path(
+      who,
+      lang,
+      words,
+      "/admin/api/threads/" + sql_db::stringify_json(thread),
+      None,
+      allow_get_etag=false,
+    )
   }
   if what == "dismissed" {
     let n_val = match builders_core::json_get_last(input, "n") {

@@ -566,9 +566,11 @@ test("`--serve` as its golden answers: framing, viewer gating, local reads, batc
         JSON.stringify({ gets: [`/threads/${fix.thread}`, "/sessions/s0", "/chats"] }),
       ))!;
       assert.equal(batchOk.head.status, 200);
+      assert.equal(batchOk.head.headers.etag, undefined, `${label}: POST /batch must not emit universal GET ETag`);
       const batchParsed = JSON.parse(batchOk.text);
       assert.equal(batchParsed.answers.length, 3);
       assert.equal(batchParsed.answers[0].status, 200);
+      assert.equal(batchParsed.answers[0].body?.id, fix.thread, `${label}: POST /batch answer body must be real JSON`);
       assert.equal(batchParsed.answers[1].status, 200);
       assert.equal(batchParsed.answers[2].status, 400);
 
@@ -730,6 +732,7 @@ test("`--serve` as its golden answers: framing, viewer gating, local reads, batc
         JSON.stringify({ title: emoji85 }),
       ))!;
       assert.equal(threadTitle.head.status, 200);
+      assert.equal(threadTitle.head.headers.etag, undefined, `${label}: PUT /threads/:id/title must not emit universal GET ETag`);
       assert.equal(JSON.parse(threadTitle.text).title, emoji80);
 
       // Lone UTF-16 surrogate in authorized write JSON must be strictly rejected with 400 (DB title untouched)
