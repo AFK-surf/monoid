@@ -112,11 +112,22 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
     Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok((raw, gap)) => {
-        p.has_gap = gap
-        sql::SqlResult::Ok(raw)
+        if raw.length() == 0 && gap && p.last.is_none() {
+          p.first = None
+          p.has_gap = false
+          p.at = None
+          p.at_offset = None
+          store::read_chat_entries(md, th, now, rows=rows, weighted=p.weighted)
+        } else {
+          p.has_gap = gap
+          sql::SqlResult::Ok(raw)
+        }
       }
     }
-    None => store::read_chat_entries(md, th, now, rows=rows, weighted=p.weighted)
+    None => {
+      p.has_gap = false
+      store::read_chat_entries(md, th, now, rows=rows, weighted=p.weighted)
+    }
   }
   match result {
     sql::SqlResult::Ok(raw) => {

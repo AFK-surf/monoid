@@ -271,6 +271,19 @@ fn ChatOpenSyncState::mark_slot_opened(self : ChatOpenSyncState, slot : ChatOpen
   }
 }
 
+fn ChatOpenSyncState::mark_slot_waiting(self : ChatOpenSyncState, slot : ChatOpenSlot) -> Unit {
+  slot.opened = false
+  let key = cos_slot_key(slot.station, slot.thread)
+  match self.waiting_by_station.get(slot.station) {
+    Some(bucket) => bucket.set(key, true)
+    None => {
+      let bucket : Map[String, Bool] = Map::new()
+      bucket.set(key, true)
+      self.waiting_by_station.set(slot.station, bucket)
+    }
+  }
+}
+
 fn ChatOpenSyncState::has_waiting_station(self : ChatOpenSyncState, st : String) -> Bool {
   match self.waiting_by_station.get(st) {
     Some(bucket) => {
@@ -503,8 +516,8 @@ pub fn ClientCore::prepare_chat_open_sync(
   }
   let slot = self.chat_open_slot_for(st, th)
 
-  // Fast path: once opened in this subscription lifecycle, perform ZERO SQL scans on refreshes unless
-  // recovering from `capped_offline` or boosting a newly started `catching` epoch (`P1-5`).
+  // Fast path: once opened in this subscription lifecycle, perform ZERO SQL scans on non-empty opened pages
+  // unless recovering from `capped_offline`, recovering an empty-opened page, or boosting a newly started `catching` epoch (`P1-5`).
   if slot.opened {
     if online && self.has_unboosted_catching_epoch(st, th, slot) {
       let has_summary = match store::get_thread(self.db, st, th) {
@@ -560,9 +573,16 @@ pub fn ClientCore::prepare_chat_open_sync(
       let latest = self.chat_latest(st, th)
       if span_max > 0 && span_max < latest {
         self.schedule_chat_open_after(st, th, span_max)
+      } else if span_max == 0 {
+        self.chat_open_sync.mark_slot_waiting(slot)
       }
     }
-    return None
+    if slot.opened {
+      self.maybe_reset_empty_opened_page(st, th, slot)
+    }
+    if slot.opened {
+      return None
+    }
   }
 
   // (its summary and the highest entry held read once for all of the opening's questions: `chat_latest`,
@@ -571,10 +591,6 @@ pub fn ClientCore::prepare_chat_open_sync(
     sql::SqlResult::Ok(r) => r
     _ => None
   }
-  let known_chat = summary_rec.is_some() || (match store::get_chat_by_thread(self.db, st, th) {
-    sql::SqlResult::Ok(Some(_)) => true
-    _ => false
-  })
   let held_max = match store::log_max_n(self.db, "entry", st, th) {
     sql::SqlResult::Ok(n) => n
     _ => 0
@@ -662,7 +678,7 @@ pub fn ClientCore::prepare_chat_open_sync(
 
   // Branch 2: Cold chat (`!has_span`, or retrying missing cold `summary` after partial fallback, `chat-reconnect.test.ts` `[1]-[4]`).
   if !has_span || (summary_rec.is_none() && slot.retry_attempt > 0 && !slot.cold_done) {
-    if known_chat && latest == 0 {
+    if summary_rec.is_some() && latest == 0 {
       self.chat_open_sync.mark_slot_opened(slot)
       self.sync_page_waiting_hook(st)
       return None
@@ -672,12 +688,18 @@ pub fn ClientCore::prepare_chat_open_sync(
       self.sync_page_waiting_hook(st)
       return None
     }
-    if !online {
-      if known_chat {
+    let has_outbox = !has_span && self.thread_has_outbox(st, th)
+    if has_outbox {
+      if online {
+        self.schedule_chat_open_cold(st, th, summary_rec.is_none(), read_parent)
+      } else {
+        slot.capped_offline = true
         self.chat_open_sync.mark_slot_opened(slot)
-        self.sync_page_waiting_hook(st)
-        return None
       }
+      self.sync_page_waiting_hook(st)
+      return None
+    }
+    if !online {
       self.sync_page_waiting_hook(st)
       return Some(protocol::CoreEvent::Waiting(id))
     }
