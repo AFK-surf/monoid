@@ -425,3 +425,47 @@ test("weixin_thread_addresses_parse_consistently", () => {
   assert.equal(f.splitThread("wxid_abc123/wxid_other999"), null);
   assert.equal(f.splitThread("wx_legacy_bad/wx_legacy_bad"), null);
 });
+
+test("a projection looks no further than needed and retains both first matches", () => {
+  const reads: number[] = [];
+  const raw = [
+    { channel: "A/B", threadTs: "C" }, { channel: "A", threadTs: "B/C" },
+    { channel: "C", threadTs: "1.0", channelName: 1 }, { channel: "C", channelName: "" },
+    { channel: "C", threadTs: "1.0", channelName: "later" }, { channel: "", threadTs: "" },
+  ];
+  const places = new f.ThreadPlaces(new Proxy(raw, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads.push(Number(key));
+      return Reflect.get(target, key, receiver);
+    },
+  }), true);
+  assert.equal(f.place(places, "bad", 0, new Map()), null);
+  assert.deepEqual(reads, []);
+  assert.equal(places.find("A/B", "C"), raw[0]);
+  assert.deepEqual(reads, [0]);
+  assert.equal(places.find("C"), raw[3]);
+  assert.deepEqual(reads, [0, 1, 2, 3]);
+  assert.equal(places.find("A", "B/C"), raw[1]);
+  assert.equal(places.find("missing"), undefined);
+  assert.equal(places.find("C", "1.0"), raw[2]);
+  assert.equal(places.find("C"), raw[3]);
+  assert.equal(places.find("", ""), raw[5]);
+  assert.equal(places.find("C", ""), undefined);
+  assert.deepEqual(reads, [0, 1, 2, 3, 4, 5]);
+});
+
+test("a first channel lookup includes rows that exact lookups passed", () => {
+  let reads = 0;
+  const first = { channel: "C", get channelName() { reads++; return ""; } };
+  const last = { channel: "C", threadTs: "2.0", channelName: "later" };
+  const tail = { channel: "D", channelName: "tail" };
+  const places = new f.ThreadPlaces([{ channel: "C", channelName: 1 }, first, last, tail]);
+  assert.equal(places.find("C", "2.0"), last);
+  assert.equal(reads, 0);
+  assert.equal(places.find("C"), first);
+  assert.equal(places.find("D"), tail);
+  assert.equal(places.find("missing"), undefined);
+  assert.equal(places.find("C"), first);
+  assert.equal(places.find("C", "2.0"), last);
+  assert.equal(reads, 1);
+});

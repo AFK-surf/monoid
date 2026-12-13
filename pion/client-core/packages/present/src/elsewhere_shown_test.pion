@@ -219,3 +219,33 @@ test "is_external_bot distinguishes tagged bots, Slack B-ids, USLACKBOT, Comma a
   esh_must(is_external_bot(Some("<@U_KNOWN_BOT>"), false, known), "known bot must be classified as external bot")
   esh_must(!is_external_bot(Some("U09HUMAN1"), false, known), "normal human user must not be classified as external bot")
 }
+
+test "sent_elsewhere remembers a channel's first string name and each agent's own address" {
+  let session = esh_json("{\"agentText\":\"Shared\"}")
+  let threads = [
+    esh_json("{\"channel\":\"C1\",\"threadTs\":\"1.0\"}"),
+    esh_json("{\"channel\":\"C1\",\"channelName\":9}"),
+    esh_json("{\"channel\":\"C1\",\"channelName\":\"\",\"surface\":\"comma:c\"}"),
+    esh_json("{\"channel\":\"C1\",\"channelName\":\"ops\",\"threadTs\":\"2.0\",\"surface\":\"slack:T1\"}"),
+    esh_json("{\"channel\":\"C1\",\"channelName\":\"later\",\"threadTs\":\"2.0\",\"surface\":\"group:g\"}"),
+    esh_json("{\"channel\":\"C2\"}"),
+  ]
+  let said : Array[Said] = []
+  for to in ["C1/1.0", "C1", "C1/9.0", "C1/bad", "C1/2.0", "C1/1.0", "C2/null", "C2/9.0"] {
+    let i = said.length()
+    said.push(esh_said(i, true, i.to_double(), to, "note", None, None, i >= 6))
+  }
+  let agents = [
+    ElsewhereAgent::{ key: "a", session, threads, said },
+    ElsewhereAgent::{ key: "b", session, threads: [esh_json("{\"channel\":\"C1\",\"threadTs\":\"2.0\",\"channelName\":\"other\"}")], said: [esh_said(0, true, 8.0, "C1/2.0", "note", None, None, false)] },
+  ]
+  let overview = esh_json("{\"connects\":[{\"connection\":{\"state\":\"connected\",\"workspace\":{\"teamId\":\"T1\",\"team\":\"First\"}}}]}")
+  let cx = ElsewhereContext::{ ..esh_cx([], false, false, []), overview }
+  let out = sent_elsewhere(agents, cx)
+  let names : Array[String] = []
+  for row in out { names.push(hw_s(hw_at(row, "place"), "name")) }
+  esh_must(names == ["#C1", "Comma", "#C1", "Comma", "First#ops", "#C1", "#C2", "#other"], names.join(","))
+  esh_must(hw_flag(out[6], "failed"), "raw refused destination with no ts")
+  let outline = outline_places(threads, place_workspaces(overview))
+  esh_must(hw_s(outline.elsewhere("C1", "en"), "name") == "#ops", "outline skips empty names")
+}
