@@ -377,7 +377,7 @@ fn handle_open_failure_failover(
       Some(pair) => pair
       None => return false
     }
-    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported: false }
+    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
     return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
   }
   if is_open_auth_error(err) {

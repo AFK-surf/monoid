@@ -281,6 +281,7 @@ fn handle_finish_display_open(
 fn handle_ask_phone_grant_for_mcp(
   w : World,
   s : Scope,
+  cfg : DevicesConfig,
   actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   actor_token : host_runtime::CancelToken,
   store : DevicesStore,
@@ -532,7 +533,7 @@ fn handle_ask_phone_grant_for_mcp(
     link: None,
     told_link: None,
   }
-  match store.create_phone_request_with_card(pending_req, at_ms) {
+  match store.create_phone_request_with_card(pending_req, at_ms, words=Some(host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)))) {
     Ok(saved) => {
       let shown = phone_request_shown_json(store, saved)
       emit_device_event(event_subs, DeviceEvent::{

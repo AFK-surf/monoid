@@ -121,7 +121,7 @@ fn start_nudge_with(
 ) -> Result[Unit, String] {
   let launch = PendingFailover::{
     row: srow, turn, prompt: user_line(words), tried: [], pending: None,
-    thread_id: run.thread_id, trigger_ts: run.trigger_ts, unsupported: false, on_start,
+    thread_id: run.thread_id, trigger_ts: run.trigger_ts, unsupported_from: None, on_start,
   }
   begin_failover_result(w, s, e, db, owner, key, launch, now)
 }

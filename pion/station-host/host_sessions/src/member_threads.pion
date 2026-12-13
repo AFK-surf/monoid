@@ -22,7 +22,9 @@ fn thread_view(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::M
 fn ensure_conversation_chat_in_db(db : sql_db::Db, key : String, email : String, given : String, now : Int64) -> Result[(Int64,Bool),sql_db::SqlError] {
   let anchor = sql_db::conversation_of(db,key)?
   db.tx(fn(t : sql_db::Db) -> Result[(Int64,Bool),sql_db::SqlError] {
-    match t.first("SELECT id FROM threads WHERE home = ?1 ORDER BY id LIMIT 1",[base_codec::json_str(anchor)])? {
+    // (its own still.fail chat: a platform's thread this host names the session's home too is not one, as Node's
+    // `homeChat` never meets one, platform threads being no session's home there)
+    match t.first("SELECT id FROM threads WHERE home = ?1 AND surface NOT LIKE '%:%' ORDER BY id LIMIT 1",[base_codec::json_str(anchor)])? {
       Some(r) => return Ok((row_id(r,"id")?,false))
       None => ()
     }

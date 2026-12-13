@@ -189,13 +189,7 @@ fn CapQueue::enqueue_and_notice(
       "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5)",
       [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id)],
     )?
-    let msg = station_store::NewMessage::{
-      thread: thread, ts: None, author_kind: "station", author: "station",
-      agent_identity: None, text: Some(text), attachments: None, quotes: None,
-      declared: None, client: None, card: None, options: None, proposal: None, at: now_ms,
-    }
-    let (next_n, _) = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
-    let ts = station_store::format_message_ts(now_ms, next_n)
+    let (next_n, ts) = station_says_in_tx(t, key, thread, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))?
     let _ = t.run(
       "UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4",
       [sql_db::int64_to_json(thread), sql_db::int64_to_json(next_n), base_codec::json_str(ts), base_codec::json_str(turn_id)],

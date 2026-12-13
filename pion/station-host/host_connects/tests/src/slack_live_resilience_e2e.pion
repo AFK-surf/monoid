@@ -227,6 +227,9 @@ fn test_slack_working_clear_not_skipped_by_stands_at_e2e(w : World, _base : Stri
                     sig_act = st.active_seen
                   }
                   "{\"ok\":true}"
+                } else if path == "/chat.postMessage" && w7_form_param(body, "text").starts_with("<http") && w7_form_param(body, "text").ends_with(">\u{2063}") {
+                  // (the station's word of where a new chat is followed, said first in its thread: hub.ts)
+                  "{\"ok\":true,\"ts\":\"8999999.000100\"}"
                 } else if path == "/chat.postMessage" {
                   st.next_post_seq += 1
                   sig_post = st.next_post_seq

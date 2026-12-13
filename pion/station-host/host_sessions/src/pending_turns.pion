@@ -977,6 +977,8 @@ fn preturn_prepare_turn(
   let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms) { Some(p) => p; None => return false }
   match w_opt {
     Some(w) => {
+      // (a chat its platform's user began waits a while for whose it is: starter_email.pion)
+      if starter_email_waits(owner, db, row, now_ms) { return false }
       if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws")) { return false }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return false }
       if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return false }

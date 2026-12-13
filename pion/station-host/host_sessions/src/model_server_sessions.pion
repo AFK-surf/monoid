@@ -229,7 +229,7 @@ fn handle_model_server_ready_with(
   sid : String,
   res : Result[String, String],
   deliver_fn : (Array[String]) -> Unit,
-  post_notice_fn : (Int64, String) -> Unit,
+  post_notice_fn : (String, Int64, String) -> Unit,
 ) -> Unit {
   let waiting_keys : Array[String] = []
   for key in owner.model_servers.served_waiting.keys() {
@@ -264,7 +264,7 @@ fn handle_model_server_ready_with(
         let _ = owner.model_servers.served_addresses.remove(key)
         match db.first("SELECT id FROM threads WHERE home=?1 ORDER BY id ASC LIMIT 1", [base_codec::json_str(key)]) {
           Ok(Some(r)) => match row_id(r, "id") {
-            Ok(tid) => post_notice_fn(tid, err_msg)
+            Ok(tid) => post_notice_fn(key, tid, err_msg)
             Err(_) => ()
           }
           _ => ()
@@ -308,7 +308,7 @@ fn handle_model_server_ready(
         Ok(_) => ()
       }
     },
-    fn(tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, tid, msg) },
+    fn(key : String, tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, key, tid, msg) },
   )
 }
 

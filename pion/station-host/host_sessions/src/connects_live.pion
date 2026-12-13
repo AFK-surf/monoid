@@ -522,7 +522,10 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       away_told_clear(away_key_of(ws.unwrap_or(""), ev.connect_id, ev.channel, ev.thread_ts))
       for item in said { cloud_notify_said_entries(w, db, data, owner, item.0, [item.1], now) }
       for key in made { chat_made(owner, key, now) }
-      remote_meta_warm_inbound(owner.stop, data, ws.unwrap_or(""), ev.connect_id, ev.author, owner.box)
+      match w { Some(world) => say_new_session_link(world, db, owner, local_desc, ev, made, now); None => () }
+      // (who said it, by the email their platform says of them, asked as it comes: starter_email.pion)
+      let kind = { let k = ev.kind; let dash = k.index_of("-"); if dash > 0 { k.slice(0, dash) } else { k } }
+      let _ = ask_starter_email(owner.stop, data, ws.unwrap_or(""), ev.connect_id, kind, ev.author, owner.box, now)
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
       let visibility = if ev.kind == "slack-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
       // (a chat already there that a new session joined keeps its listing: only one this message began is asked of)
@@ -543,6 +546,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
         Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
         _ => connect_refused_settled(owner, home, ev, e)
       }
+      match w { Some(world) if !e.starts_with(CONNECT_REFUSED) => say_session_failed(world, db, owner, ev, e); _ => () }
       false
     }
   }
@@ -927,42 +931,16 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                 Err(e) => Err(e)
                 Ok((staged_files, cleanup)) => {
                   staged_cleanup = cleanup
-                  let remote = if job.is_plugin { None } else { remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, if job.is_slack && job.slack_card_raw.is_some() { job.slack_card_raw } else { job.card_raw }, staged_files, edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to) }
-                  if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_plugin {
-                    // (through the driver holding it, on this station or another: plugin_connect_peer.pion)
-                    if staged_files.length() > 0 || job.edit_ts_opt.is_some() { Err("a plugin's connect takes text and cards alone") } else { plugin_post_out(job) }
-                  } else if job.is_group {
-                    group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, edit_ts=job.edit_ts_opt)
-                  } else if job.is_comma {
-                    let card_opt = match job.card_raw {
-                      Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
-                      None => None
+                  let posted = post_to_connect_thread(w, job, staged_files)
+                  posted_attachments = posted.attachments
+                  match posted.weixin_partial {
+                    Some(outcome) => {
+                      let pseq = persist_weixin_partial_outbound(w, job, outcome)
+                      if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, 0L, pseq, None)) { wake() }
                     }
-                    comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, staged_files)
-                  } else if job.is_weixin {
-                    let outcome = weixin_post_job_message(w, job.stop, job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, job.session_workspace, drive_state=job.drive_state, session_key=job.session)
-                    if outcome.ok {
-                      posted_attachments = outcome.delivered_attachments_json
-                      Ok(outcome.last_id)
-                    } else {
-                      if outcome.delivered_text || outcome.delivered_attachments_json.is_some() {
-                        let pseq = persist_weixin_partial_outbound(w, job, outcome)
-                        if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, 0L, pseq, None)) { wake() }
-                      }
-                      Err(outcome.error)
-                    }
-                  } else if job.is_telegram {
-                    telegram_post_job_message(w, job, staged_files)
-                  } else if job.is_slack {
-                    slack_post_with_files(w, job, staged_files)
-                  } else {
-                    let card_opt = match job.card_raw {
-                      Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
-                      None => None
-                    }
-                    let (feishu_reply_ts, feishu_in_thread, feishu_card_ts) = resolve_feishu_reply_target(job.data, job.connect_id, job.reply_ts_opt, job.explicit_reply_to)
-                    host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, staged_files, card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
+                    None => ()
                   }
+                  posted.res
                 }
               }
               cleanup_connect_staged(staged_cleanup)
