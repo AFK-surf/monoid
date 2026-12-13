@@ -21,7 +21,6 @@ struct MarLink {
   mut read : Int64
   mut lease : d::CredentialLease
   mut settings : String
-  now : () -> Int64
   background : () -> Bool
 }
 
@@ -80,8 +79,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
     prop(exec,"base_url"),prop(exec,"auth"),prop(exec,"headers"),
   ])).to_bytes())
   let cold = !p.opened && input.resume != ""
-  let expiring = match self.lease.expires_at_ms { Some(at) => at-(self.now)() <= 300000L; None => false }
-  let refresh = cold || (p.opened && (expiring || settings != self.settings))
+  let refresh = cold || (p.opened && settings != self.settings)
   if !follow && field(exec,"profile_id") != self.profile { return Err("MAR requires an admitted profile") }
   p.opening = !follow
   let mut initial = if p.opened { self.rpc("status",b::json_obj([]))? } else {
@@ -208,7 +206,7 @@ fn mar_agent(w : World, io : AgentIo, taken : Bool, runner : String, snap : Stri
   let parser = parse_mar::Session::new(state.get("turn"),state.get("live"))
   parser.id = p.session
   let link = MarLink::{p,parser,profile,cwd,revision:json_int64_field(saved,"config_revision"),last:0L,read:0L,
-    lease:d::external_credential_lease(profile),settings:field(saved,"settings"),now:fn() -> Int64 { clock_now_ms(w) },
+    lease:d::external_credential_lease(profile),settings:field(saved,"settings"),
     background: fn() -> Bool { !(prop(profile_entry_json(w,first.data,profile),"backgroundOnMessage") is Bool(false)) }}
   let expired = fn() -> Bool { d::credential_lease_expired(link.lease,clock_now_ms(w),0L) }
   Ok(WarmAgent::{

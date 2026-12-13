@@ -98,6 +98,7 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
       _ => None
     }
   }
+  let cut = self.revision_cut(st)
   let sent = self.station_get_k(st, path, "chat-open-after", fn(got : StationGot) -> Unit {
     let cur = match mine() {
       Some(s) => s
@@ -110,9 +111,13 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
     }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
+        if self.station_events(st) is Some(ev) && ev.revisions.stale(th, cut) {
+          self.schedule_chat_open_after(st, th, after_seq)
+          return
+        }
         let came = present::hw_arr(body, "entries").length()
         let ok = match self.station_events(st) {
-          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true) {
+          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true, cut=cut) {
             sql::SqlResult::Ok(_) => true
             sql::SqlResult::Err(_) => false
           }

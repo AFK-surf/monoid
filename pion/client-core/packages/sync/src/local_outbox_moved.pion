@@ -324,7 +324,7 @@ fn LocalOutbox::keep_moving_refusal(self : LocalOutbox, rt : effect::Runtime, st
   if let Some(slot) = self.message_slot(st, th, client_key) {
     let m = slot.value
     if m.state == "sending" && m.seq.is_none() {
-      match self.send_reports { Some(r) => r.send_failed(send, rt.now()); None => () }
+      match self.send_reports { Some(r) => r.send_failed(send, SendFailure::PostRefused, rt.now()); None => () }
       self.keep_refused_send(rt, m, reply.status, reply.body)
       return true
     }

@@ -469,14 +469,6 @@ fn unheld(text : String, bytes : Option[Bytes]) -> Bool {
 }
 
 ///|
-/// The messages let be unread since this was last asked, for ids nothing held, by what the ids were (`topic stations`,
-/// `call screen.view`; `?` one let go of longer ago), the most first: how many, their length in all
-/// (Client::unheld_said).
-pub fn unheld_said() -> Array[(String, Int, Int)] {
-  client.unheld_said()
-}
-
-///|
 /// The message receive_said read and left for the frame, with what it read of it: `receive`, handed the same text as
 /// the frame is built, reads it no second time.
 // kept across runs: taken by the `receive` it was left for, another's put in its place
@@ -565,9 +557,8 @@ fn parsed_count(text : String, now : Double) -> Unit {
 }
 
 ///|
-/// A finger drags what a window shows now (the app's frames say it as each is built: stillfail's reports): what the
-/// core says within wire_moving_ms of it is counted apart (parsed_said). Said again each frame it goes on; a finger
-/// held still, lifted, or the app gone from the front says nothing more, so what comes after is not counted so.
+/// Mark a touch move or a pressed mouse move on the decode clock. Foreground parses from this instant
+/// through the next 100 ms (inclusive) count as moving, even if no frame is built in that time.
 pub fn set_wire_moving() -> Unit {
   wire_moving_at.v = decode_now_ms()
 }

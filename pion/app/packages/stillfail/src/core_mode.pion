@@ -10,7 +10,7 @@ import "ui"
 // `stillfail_host_android.c`'s on Android, `stillfail_host_dual.c`'s elsewhere),
 // set going as the app starts: 设置 › 实验性功能's 纯 Pion 核心 (`sfbase::core_mode_host`), and where this build fell
 // back to Hermes as it started and the person was not told, as the app is up (`boot_ready`), a toast saying so and one
-// `core_pion_fallback` event to the host's reports and the core's Cloud Trace (its reason and build), then told seen.
+// `core_pion_fallback` event to Cloud Trace when allowed, then told seen.
 // An app carrying one core answers 0 to all of it: no row, nothing said.
 
 ///|
@@ -44,8 +44,8 @@ fn core_mode_boot_ready() -> Unit {
 
 ///|
 /// This build's fallback told where the switch (`tell`, `detail`: the host's `host_tell` and `host_detail`) says the
-/// person was not told yet, then told seen, so once: its reason and build (`core_mode_fallback`) to the host's reports
-/// (`core_pion_fallback`) and, where the person lets errors be reported (`reporting`), to the core's Cloud Trace as
+/// person was not told yet. Where reporting is allowed, send the reason and build
+/// to Cloud Trace as
 /// `client.error` (`source: "core_pion_fallback"`). Cloud Trace mirroring is best-effort for signed-in sessions with
 /// reporting enabled (signed-out sessions drop telemetry batches in the core); because the fallback notice runs on
 /// Hermes, its OTLP resource carries `stillfail.core_kind="ts"`, so queries must aggregate across cores by
@@ -62,7 +62,6 @@ fn core_mode_fallback_tell(
   }
   let fallback = detail("core_mode_fallback")
   if fallback != "" {
-    tell("core_pion_fallback", fallback) |> ignore
     if reporting() {
       core::call(
         "client.error",

@@ -43,7 +43,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       match self.router.take_answered_retained() {
         Some(_) => {
           let key = protocol::topic_key(topic)
-          self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+          self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key }, topic_key=Some(key))
         }
         None => ()
       }
@@ -101,9 +101,6 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
-  if !call_name.starts_with("client.") {
-    self.use_count_call(call_name)
-  }
   let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
   // kept till it is answered: cc_moving_gate.pion)
@@ -265,6 +262,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
       None => ()
     }
   }
+  if is_projects_call(call_name) {
+    return self.call_projects(id, call_name, params)
+  }
   // (a write its engine did not show at once goes as any write: under way on `doing`)
   self.doing_not_shown_at_once(id, call_name, params)
   if is_picker_call(call_name) {
@@ -276,6 +276,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if is_scheduling_call(call_name) {
     return self.call_scheduling(id, call_name, params)
   }
+  if is_session_delete_call(call_name, params) {
+    return self.call_session_delete(id, call_name, params)
+  }
   if is_choose_call(call_name) {
     return self.call_choose(id, call_name, params)
   }
@@ -284,9 +287,6 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
   if is_credential_changing_op(call_name) && call_name != "signin.fill" {
     return self.call_direct_profile_login_op(req, id, call_name, params)
-  }
-  if is_projects_call(call_name) {
-    return self.call_projects(id, call_name, params)
   }
   if is_adb_call(call_name) {
     return self.call_adb(id, call_name, params)

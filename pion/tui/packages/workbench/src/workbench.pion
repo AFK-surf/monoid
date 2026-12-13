@@ -216,7 +216,7 @@ fn Workbench::clear_chat(self : Workbench, actions : Array[Action]) -> Unit {
 
 pub fn Workbench::open_chat(self : Workbench, target : ChatTarget, seq : Option[Int64] = None) -> Array[Action] {
   if target.station == "" || (target.session == "" && target.thread <= 0L) { return [] }
-  self.layout.pane = widgets::Pane::Chat
+  self.layout.pane = widgets::Pane::Main
   self.chat_focus = true
   self.overlay = Overlay::None
   if self.filter is Filter::Board { self.filter = Filter::All }

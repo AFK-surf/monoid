@@ -5,7 +5,8 @@
 // each (mb-actor.ts) that answers it with these.
 import { presetCopyOf, presetInstructions } from "./presets.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
-import { markNotice } from "./chat.ts";
+import { markNotice, sessionKey, type ChatSurface } from "./chat.ts";
+import { capChoiceNotice } from "./accounts.ts";
 import { sessionSkills } from "./agent-home.ts";
 import { extractSlashInvocations, formatSkillInvocations, type ResolvedSkill } from "./skills.ts";
 import { writeFile } from "node:fs/promises";
@@ -146,9 +147,10 @@ export type SessionStore = {
 };
 
 /// A chat surface, as far as a session uses one (chat/mod.rs `ChatSurface`).
-export type Surface = {
+export type Surface = Pick<ChatSurface, "platform" | "sessionLink"> & {
   post(thread: { channel: string; threadTs: string }, text: string, files: unknown[]): Promise<string>;
   userName?(user: string): Promise<string | null>;
+  userHandle?(user: string): Promise<string | null>;
   working?(thread: { channel: string; threadTs: string }, messageTs: string | null, status: string, page?: string | null): void;
   standsAt?(thread: { channel: string; threadTs: string }, stands: { kind: "done" | "need" | "left"; words: string | null } | null): void;
   mention?(user: string): string;
@@ -179,6 +181,9 @@ export type SessionDeps = {
   /// its process has work going in the background, kept on its account unless that cannot run it; `across`: before a turn, so another
   /// runtime's when none of its own can run it, accounts.ts `runOn`; `forceCap`: bypasses account concurrency caps).
   runOn(key: string, holding?: boolean, across?: boolean, forceCap?: boolean): Profile & { spelling?(model: string): string | null };
+  /// Explicitly change the subscription of a queued turn, if its notice and another slot are still current.
+  /// `ahead` counts live waiters on the source account before this chat, or -1 before its queue is restored.
+  reassignCap?(key: string, thread: number, seq: number, ahead: number): Promise<boolean>;
   /// Async version of `runOn` that claims a cross-station concurrency slot when the chosen profile is borrowed.
   acquireRunOn?(key: string, holding?: boolean, across?: boolean, forceCap?: boolean): Promise<Profile & { spelling?(model: string): string | null }>;
   /// Releases an in-flight / borrowed concurrency slot claim if opening or starting a turn fails before running.
@@ -393,7 +398,22 @@ export async function postNotice(deps: SessionDeps, key: string, text: string, p
     return false;
   }
   try {
-    const ts = await chat.post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
+    const { channel, threadTs } = latest.thread;
+    let outgoing = text;
+    if (capChoiceNotice(notice?.key) && latest.connect !== INTERNAL_CONNECT && latest.thread.surface !== STILLFAIL_SURFACE) {
+      // Only this thread's own session may share its page. A single-session connect or a handoff can lead elsewhere.
+      const label = tr(stationLang(), "station.slack.viewSession");
+      const page = key === sessionKey(latest.connect, channel, threadTs) ? deps.pageOf?.(key) : undefined;
+      let hint = label;
+      if (page) {
+        // A queued turn has no Feishu status card to carry its link.
+        const via = chat.platform?.();
+        if (via === "feishu" || via === "lark") hint = `${label} ${page}`;
+        else hint = chat.sessionLink ? chat.sessionLink(page, label) ?? label : `<${page}|${label}>`;
+      }
+      outgoing += `\n${hint}`;
+    }
+    const ts = await chat.post({ channel, threadTs }, markNotice(outgoing), []);
     const [n] = store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, profile, runtime, attachments: [], quotes: [], declared: null, client: null, card: null, options: null, agentIdentity: null, ...(change !== undefined ? { change } : {}), ...(notice ? { notice } : {}) });
     recorded?.([latest.thread.id, n, ts]);
     return true;
@@ -562,9 +582,12 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     if (afresh !== null) {
       log.info("session", "going on in a new runtime session on another account", { session: key, left: row.runtimeSessionId, profile: profile.id });
       agent = await open(base);
-      told.afresh = afresh;
       const from = store.runtimeSessionSource ? store.runtimeSessionSource(key, row.runtimeSessionId!) ?? undefined
         : store.runtimeSessionSources?.(key).find((s) => s.id === row.runtimeSessionId);
+      // A local prewarm on another account needs a new process, but has no conversation to read back.
+      const prewarmed = from !== undefined && from.runtime === row.runtime && !!from.profile && from.profile !== profile.id
+        && !row.cwd && !how.readBack && !store.hasTurns(key);
+      if (!prewarmed) told.afresh = afresh;
       if (from === undefined || from.runtime === row.runtime) resumable = (await deps.carrySubagents?.(row.runtimeSessionId!, agent.id(), profile, subagents)) ?? [];
     } else if (row.runtimeSessionId) {
       try {
@@ -668,6 +691,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
   const heard = new Set(store.heardThreads(key, threads));
   const newThreads = new Set<number>(threads.filter((t) => !heard.has(t)));
   const names = new Map<string, string>();
+  const handles = new Map<string, string>();
   for (const m of said) {
     if (names.has(m.message.author)) continue;
     if (m.message.authorKind === "agent") {
@@ -679,6 +703,8 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
     if (m.message.authorKind !== "person") continue;
     const name = await deps.chat(m.connect)?.userName?.(m.message.author).catch(() => null);
     if (name) names.set(m.message.author, name);
+    const handle = await deps.chat(m.connect)?.userHandle?.(m.message.author).catch(() => null);
+    if (handle) handles.set(m.message.author, handle);
   }
   // What the agent is called in each connect these came through: the bot's name there and its mention.
   const selves = new Map<string, string>();
@@ -743,7 +769,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
         return next;
       })
     : said;
-  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred);
+  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred, handles);
   if (deps.sessionSkills) {
     const humanTexts = said
       .filter((m) => m.message?.authorKind === "person" && typeof m.message?.text === "string")

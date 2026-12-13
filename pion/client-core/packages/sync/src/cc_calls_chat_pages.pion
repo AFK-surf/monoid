@@ -201,6 +201,8 @@ fn ClientCore::read_entries_page_k(
   path : String,
   k : (Result[Unit, protocol::CoreError]) -> Unit,
   waited : Bool = false,
+  around : Option[AroundTime] = None,
+  targeted : Bool = false,
 ) -> Option[RequestHandle] {
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
   let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
@@ -234,6 +236,7 @@ fn ClientCore::read_entries_page_k(
   // (what comes after the account or the workspace's access changed is not written)
   // (nor while its workspace's permissions are confirmed again: `PendingAuthConfirm`)
   // (nor where what it read would be put over an entry walk begun after it: `entry_current`)
+  let cut = self.revision_cut(station)
   let bound = self.entry_walk(station)
   let stands = fn() -> Bool {
     self.entry_current(station, bound) && self.account_epoch == epoch && self.station_read_open(station) && self.auth.workspace_auth_gen(ws) == gen
@@ -268,14 +271,40 @@ fn ClientCore::read_entries_page_k(
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {
         match base_codec::json_parse(bytes_to_str(reply.body)) {
-          base_codec::JsonParseResult::Ok(j) =>
-          match events {
-            Some(ev) =>
-            match ev.apply_thread_entries(thread, j) {
-              sql::SqlResult::Ok(_) => Ok(())
-              sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+          base_codec::JsonParseResult::Ok(j) => {
+            let page = match around {
+              Some(a) => {
+                // An ordinary page already on its way can still fill its gap
+                // after a newer jump in the same window. A targeted reply cannot.
+                a.reply = match a.token {
+                  Some((p, _)) if !self.chat_page_is(station, thread, p) => AroundReply::Missing
+                  // Only the GET carrying aroundTs gives seq its lookup meaning.
+                  _ if !targeted => AroundReply::Ordinary
+                  Some((p, jump)) if p.jump_gen != jump && base_codec::json_get(j, "seq").is_some() => AroundReply::Missing
+                  _ => around_reply(j, thread, a.ts)
+                }
+                a.reply
+              }
+              None => AroundReply::Ordinary
             }
-            None => Err(offline)
+            match page {
+              AroundReply::Invalid => Err(protocol::CoreError::{ code: "bad_response", message: "malformed_thread_entries" })
+              AroundReply::Missing => Ok(())
+              _ => match events {
+                Some(ev) => {
+                  if ev.revisions.stale(thread, cut) {
+                    if around is Some(a) { a.reply = AroundReply::Ordinary }
+                    let _ = self.read_entries_page_k(station, thread, path, k, waited=waited, around=around)
+                    return
+                  }
+                  match ev.apply_thread_entries(thread, j, around_found=page is AroundReply::Found(_), cut=cut) {
+                    sql::SqlResult::Ok(_) => Ok(())
+                    sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+                  }
+                }
+                None => Err(offline)
+              }
+            }
           }
           base_codec::JsonParseResult::Err(_) => Err(protocol::CoreError::{ code: "bad_response", message: "malformed_thread_entries" })
         }
@@ -364,6 +393,7 @@ fn ClientCore::chat_page_jump(self : ClientCore, p : ChatPage) -> Int {
 /// `(st, th)`'s window let go of (its last subscription gone): its page calls on their way answered `cancelled` and
 /// their reads let go of at once.
 fn ClientCore::chat_page_let_go(self : ClientCore, st : String, th : Int) -> Unit {
+  self.end_unpaged_arounds(st, th, true)
   let key = chat_page_key(st, th)
   match self.chat_pages.get(key) {
     Some(p) => {
@@ -655,6 +685,7 @@ fn ClientCore::call_chat_latest(self : ClientCore, id : Int64, params : base_cod
   }
   self.page_entries_said(page, st, th, base_rows)
   // (asked now: a jump asked before it, still on its way, moves nothing once it comes)
+  self.end_unpaged_arounds(st, th, false)
   let jump = self.chat_page_jump(page)
   let latest = self.chat_latest(st, th)
   if page.last.is_none() && page.shown_last() >= latest {
@@ -692,6 +723,84 @@ fn ClientCore::call_chat_latest(self : ClientCore, id : Int64, params : base_cod
   None
 }
 
+// Only the first gap read can answer the time directly. An absent seq belongs
+// to the ordinary page protocol, including its progress and retry rules.
+enum AroundReply {
+  Ordinary
+  Missing
+  Found(Int)
+  Invalid
+}
+
+struct AroundTime {
+  ts : String
+  token : Option[(ChatPage, Int)]
+  mut sent : Bool
+  mut reply : AroundReply
+}
+
+// No page existed to take a jump token. A later jump or the last
+// unsubscribe ends just these calls, even while the first view is waiting.
+fn ClientCore::end_unpaged_arounds(self : ClientCore, st : String, th : Int, closing : Bool) -> Unit {
+  for id in self.open_calls.calls.keys() {
+    match self.open_calls.calls.get(id) {
+      Some(c) if c.station == st && c.before_page == Some(th) => {
+        if closing {
+          self.open_call_answer(c, protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: i18n::tr(self.lang, "core-misc.call.cancelled") }))
+        } else {
+          self.open_call_answer(c, chat_around_answer(id, None))
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+fn ClientCore::around_overtaken(self : ClientCore, st : String, th : Int, around : Option[AroundTime]) -> Bool {
+  match around {
+    Some(a) => match a.token {
+      Some((p, jump)) => self.chat_page_jumped(st, th, p, jump)
+      None => false
+    }
+    None => false
+  }
+}
+
+// Validate the entire projection before any writes. The ordinary validator
+// checks the safe last and every thread and n, including their numeric syntax.
+fn around_reply(j : base_codec::Json, thread : Int, ts : String) -> AroundReply {
+  let seq = match base_codec::json_get(j, "seq") {
+    None => return AroundReply::Ordinary
+    Some(v) => v
+  }
+  let rows = match base_codec::json_get(j, "entries") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() <= 2 * CHAT_PAGE => xs
+    _ => return AroundReply::Invalid
+  }
+  if !is_valid_thread_entries_payload(j, thread) { return AroundReply::Invalid }
+  if seq is base_codec::Json::Null {
+    return if rows.length() == 0 { AroundReply::Missing } else { AroundReply::Invalid }
+  }
+  let last = j_int64(j, "last")
+  let at = match strict_non_neg_json_int_bounded(seq, MAX_I32_JSON_INT) {
+    Some(n) if n > 0L && n <= last => n
+    _ => return AroundReply::Invalid
+  }
+  let mut prev = 0L
+  let mut found = false
+  for row in rows {
+    let n = j_int64(row, "n")
+    if n <= prev || n > last || n < at - CHAT_PAGE.to_int64() || n >= at + CHAT_PAGE.to_int64() {
+      return AroundReply::Invalid
+    }
+    if n == at {
+      found = proto_str(row, "kind") == Some("message") && proto_str(row, "ts") == Some(ts)
+    }
+    prev = n
+  }
+  if found { AroundReply::Found(at.to_int()) } else { AroundReply::Invalid }
+}
+
 fn chat_around_answer(id : Int64, seq : Option[Int]) -> protocol::CoreEvent {
   let value = match seq { Some(n) => base_codec::json_int(n); None => base_codec::Json::Null }
   protocol::CoreEvent::Ok(id, base_codec::json_obj([("seq", value)]), None)
@@ -714,6 +823,7 @@ fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_cod
       let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
       // (every page of `bring` and the window's own read held as one call: its cancel lets go of the read on its way
       // and asks no further page)
+      self.end_unpaged_arounds(st, th, false)
       let c = self.open_call_begin(id, st)
       // (the window open now holds it from its first step: let go of with it, its jump asked now, not as its time is
       // found: one asked meanwhile wins)
@@ -722,14 +832,22 @@ fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_cod
           p.calls.push(c)
           Some((p, self.chat_page_jump(p)))
         }
-        None => None
-      }
-      let ev = self.bring_step(id, st, th, self.account_epoch, ws, self.auth.workspace_auth_gen(ws), fn() -> Option[protocol::CoreEvent] {
-        match store::message_at(self.db, st, th, ts) {
-          Some(n) => self.chat_around_seq(id, st, th, n, call=Some(c), token=token)
-          None => Some(chat_around_answer(id, None))
+        None => {
+          c.before_page = Some(th)
+          None
         }
-      }, call=Some(c))
+      }
+      let around = AroundTime::{ ts, token, sent: false, reply: AroundReply::Ordinary }
+      let ev = self.bring_step(id, st, th, self.account_epoch, ws, self.auth.workspace_auth_gen(ws), fn() -> Option[protocol::CoreEvent] {
+        match around.reply {
+          AroundReply::Found(n) => self.chat_around_seq(id, st, th, n, call=Some(c), token=token, fetched=true)
+          AroundReply::Ordinary => match store::message_at(self.db, st, th, ts) {
+            Some(n) => self.chat_around_seq(id, st, th, n, call=Some(c), token=token)
+            None => Some(chat_around_answer(id, None))
+          }
+          _ => Some(chat_around_answer(id, None))
+        }
+      }, call=Some(c), around=Some(around))
       match ev {
         // (answered now: held open no more)
         Some(_) => {
@@ -744,7 +862,7 @@ fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_cod
 }
 
 /// `token`: the window and the jump an `around` of a time took as it was asked (its own, not one taken now).
-fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : Int, at : Int, call : Option[OpenCall] = None, token : Option[(ChatPage, Int)] = None) -> Option[protocol::CoreEvent] {
+fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : Int, at : Int, call : Option[OpenCall] = None, token : Option[(ChatPage, Int)] = None, fetched : Bool = false) -> Option[protocol::CoreEvent] {
   let answer = fn(seq : Option[Int]) -> protocol::CoreEvent { chat_around_answer(id, seq) }
   let latest = self.chat_latest(st, th)
   if at < 1 || at > latest {
@@ -761,6 +879,7 @@ fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : 
       (p, j)
     }
     None => {
+      if call.is_none() { self.end_unpaged_arounds(st, th, false) }
       let p = self.open_chat_page(st, th, self.requested_chat_rows(st, Some(th), None) > 0)
       (p, self.chat_page_jump(p))
     }
@@ -769,7 +888,7 @@ fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : 
   let first = page.first.unwrap_or(1)
   let end = page.shown_last()
   // already in it, and not at its edge: left as it is
-  if at >= first && at <= end && (at - first >= CHAT_AROUND || first == 1) && (end - at >= CHAT_AROUND || end >= latest) {
+  if !fetched && at >= first && at <= end && (at - first >= CHAT_AROUND || first == 1) && (end - at >= CHAT_AROUND || end >= latest) {
     return Some(answer(Some(at)))
   }
   let from = if at - CHAT_PAGE < 1 { 1 } else { at - CHAT_PAGE }
@@ -788,7 +907,8 @@ fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : 
     self.chat_page_moved(st, th, held[lo], if held[hi] < latest { Some(held[hi]) } else { None })
     answer(Some(at))
   }
-  if self.entry_window_numbers(st, th, from, to, to >= latest).length() >= to - from + 1 {
+  // A time lookup already fetched this range. Settle on the held run even if the reply was sparse.
+  if fetched || self.entry_window_numbers(st, th, from, to, to >= latest).length() >= to - from + 1 {
     return Some(settle())
   }
   self.chat_page_read(id, st, th, "/threads/" + th.to_string() + "/entries?from=" + from.to_string() + "&to=" + to.to_string(), fn(c : OpenCall, r : Result[Unit, protocol::CoreError]) -> Unit {

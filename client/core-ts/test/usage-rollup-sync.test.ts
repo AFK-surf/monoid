@@ -117,6 +117,16 @@ function makeRichStationUsage(now: number, offset: number, stationIdx: number, c
   };
 }
 
+/// What a station answers `url` with of `doc`: the days from its `from` on (a part), its history only where asked.
+function partOf(doc: J, url: string, offset: number): J {
+  const q = new URL(url, "http://station.local").searchParams;
+  const asked = Number(q.get("from"));
+  if (!Number.isFinite(asked) || asked <= Number(doc.from)) return doc;
+  const day = dayOf(asked, offset).day;
+  const { history, ...rest } = doc;
+  return { ...rest, from: asked, rows: (doc.rows as J[]).filter((r) => String(r.day) >= day), ...(q.get("history") === "1" ? { history } : {}) };
+}
+
 function assertDeepClose(actual: unknown, expected: unknown, pathStr: string): void {
   if (typeof actual === "number" && typeof expected === "number") {
     if (Number.isNaN(actual) && Number.isNaN(expected)) return;
@@ -352,7 +362,7 @@ test("usage sync: full 60d If-None-Match 304, P2-3 remoteRuns=0&remoteFrom, and 
       requests.push({ url: req.url, inm });
       if (inm === etag) return new Raw({ status: 304, headers: [["etag", etag]], body: new Uint8Array(0) });
       const hasNoRr = req.url.includes("remoteRuns=0");
-      const body = hasNoRr ? docNoRr : doc;
+      const body = partOf(hasNoRr ? docNoRr : doc, req.url, offset);
       return new Raw({ status: 200, headers: [["content-type", "application/json"], ["etag", etag]], body: new TextEncoder().encode(JSON.stringify(body)) });
     });
 
@@ -366,21 +376,34 @@ test("usage sync: full 60d If-None-Match 304, P2-3 remoteRuns=0&remoteFrom, and 
     assert.ok(requests[0]!.url.includes(`historyFrom=${range.from}`), "initial fetch includes history range");
     assert.equal(core.inner.data.syncTag(ST, "usage")?.etag, etag);
 
-    // 2. Reconnect snapshot sends full 60d with saved If-None-Match and receives 304.
+    // 2. Reconnect snapshot reads only the days since the read confirmed (today), unconditionally the first time, its
+    // own ETag kept for that path; the next reconnect sends it and receives 304 (0 B).
     host.advance(10_000);
     core.inner.stations.snapshot(ST);
     await host.settle();
     assert.equal(requests.length, 2);
-    assert.ok(requests[1]!.url.includes(`from=${from}`), `expected full 60d conditional request, got ${requests[1]!.url}`);
-    assert.equal(requests[1]!.inm, etag, "sends saved ETag on reconnect");
+    const yesterday = dayOf(today.from - 1, offset);
+    assert.ok(requests[1]!.url.includes(`from=${yesterday.from}&`), `expected yesterday and today, got ${requests[1]!.url}`);
+    assert.ok(requests[1]!.url.includes("history=1"), "a reconnect's part carries the history its days are checked against");
+    assert.equal(requests[1]!.inm, undefined, "first part read is unconditional");
+    assert.equal(core.inner.data.syncTag(ST, "usage")?.scope, new URL(requests[1]!.url).pathname.replace(/^\/admin\/api/, "") + new URL(requests[1]!.url).search, "part's ETag kept for its path");
+    host.advance(10_000);
+    core.inner.stations.snapshot(ST);
+    await host.settle();
+    assert.equal(requests.length, 3);
+    assert.equal(requests[2]!.url, requests[1]!.url, "same part again");
+    assert.equal(requests[2]!.inm, etag, "sends the part's saved ETag on reconnect");
+    const heldPart = core.inner.data.shared({ topic: "stationUsage", station: ST }) as J;
+    assert.equal(heldPart.from, from, "what is held still covers the 60 days");
+    assert.equal((heldPart.rows as J[]).length, (docNoRr.rows as J[]).length, "the part replaced its days, no day twice");
 
     // 3. Opening fleet while usage lacks remoteRuns triggers refetch WITHOUT remoteRuns=0.
     etag = '"usage-tag-with-rr"';
     subscribe(core, ui, 2, { topic: "fleet", scope: "ws" });
     await host.settle();
-    assert.equal(requests.length, 3, `expected 3 requests, got ${JSON.stringify(requests)}`);
-    assert.ok(!requests[2]!.url.includes("remoteRuns=0"), `fleet refetch must omit remoteRuns=0: ${requests[2]!.url}`);
-    assert.ok(requests[2]!.url.includes("remoteFrom="), `fleet refetch must include remoteFrom: ${requests[2]!.url}`);
+    assert.equal(requests.length, 4, `expected 4 requests, got ${JSON.stringify(requests)}`);
+    assert.ok(!requests[3]!.url.includes("remoteRuns=0"), `fleet refetch must omit remoteRuns=0: ${requests[3]!.url}`);
+    assert.ok(requests[3]!.url.includes("remoteFrom="), `fleet refetch must include remoteFrom: ${requests[3]!.url}`);
     const heldAfterFleet = core.inner.data.shared({ topic: "stationUsage", station: ST }) as J;
     assert.ok(Array.isArray(heldAfterFleet.remoteRuns), "held doc now has remoteRuns");
 
@@ -535,7 +558,7 @@ test("P2-5: cold restart across true local midnight (+24h) hits persisted usage_
         body: new TextEncoder().encode(JSON.stringify(body)),
       });
     }
-    // Day 2: return fresh full 60d doc including Day 2 row!
+    // Day 2: the days asked of a fresh 60d doc including Day 2 row!
     requests.push({ url: req.url, inm, status: 200 });
     const day2Str = localDay(nowCur, offset);
     const day2From = dayOf(nowCur, offset).from - 59 * 86_400_000;
@@ -567,7 +590,7 @@ test("P2-5: cold restart across true local midnight (+24h) hits persisted usage_
     return new Raw({
       status: 200,
       headers: [["content-type", "application/json"], ["etag", etag2]],
-      body: new TextEncoder().encode(JSON.stringify(day2Doc)),
+      body: new TextEncoder().encode(JSON.stringify(partOf(day2Doc, req.url, offset))),
     });
   });
 
@@ -625,8 +648,9 @@ test("P2-5: cold restart across true local midnight (+24h) hits persisted usage_
     assert.equal(reqUrl.searchParams.get("remoteRuns"), "0", "usage-only sends remoteRuns=0");
     const expectedRemoteFrom2 = expectedToday2.from - 8 * 86_400_000;
     assert.equal(reqUrl.searchParams.get("remoteFrom"), String(expectedRemoteFrom2), "next-day remoteFrom");
-    assert.equal(reqUrl.searchParams.get("sinceVersion"), null, "cross-midnight reconnect fetches full 60d without sinceVersion");
-    assert.equal(Number(reqUrl.searchParams.get("from")), expectedFrom2, "cross-midnight reconnect asks new 60d from");
+    assert.equal(reqUrl.searchParams.get("sinceVersion"), null, "cross-midnight reconnect sends no sinceVersion");
+    assert.equal(reqUrl.searchParams.get("history"), "1", "a part across midnight carries the history");
+    assert.equal(Number(reqUrl.searchParams.get("from")), dayOf(dayOf(now1, offset).from - 1, offset).from, "cross-midnight reconnect asks only from the day before the one last confirmed");
     // Final merged doc has from == expectedFrom2 and includes Day 2 row!
     const merged = core2.inner.data.shared({ topic: "stationUsage", station: ST }) as J;
     assert.equal(merged.from, expectedFrom2, "doc covers Day 2 60d start");
@@ -1079,13 +1103,19 @@ test("Round 4 P1-4 + P2-2: three-state 304 CAS handles read-only DB without refe
       return new Raw({ status: 200, headers: [["content-type", "application/json"], ["etag", etag1]], body: new TextEncoder().encode(JSON.stringify(docFull)) });
     }
     if (reqNum === 2) {
-      // Req 2 sends If-None-Match: etag1; simulate local overwrite with same `from` and 0 rows (clears sync_tag!) BEFORE 304 arrives!
+      // Req 2: a reconnect reads its last days, its ETag kept for its path.
+      return new Raw({ status: 200, headers: [["content-type", "application/json"], ["etag", etag1]], body: new TextEncoder().encode(JSON.stringify(partOf(docFull, req.url, offset))) });
+    }
+    if (reqNum === 3) {
+      // Req 3 sends If-None-Match: etag1; simulate local overwrite with same `from` and 0 rows (clears sync_tag!) BEFORE 304 arrives!
+      assert.equal(req.headers.find(([k]) => k.toLowerCase() === "if-none-match")?.[1], etag1, "part read again conditionally");
       const overwritten = { ...docFull, rows: [] };
       core.inner.data.putUsageWithTag(ST, overwritten, false, null, true);
       assert.equal(core.inner.data.syncTag(ST, "usage"), null, "local overwrite cleared sync_tag");
       return new Raw({ status: 304, headers: [["etag", etag1]], body: new Uint8Array(0) });
     }
-    // Req 3: Refetch triggered after CAS returned "mismatch" on stale 304!
+    // Req 4: Refetch (60 days whole) triggered after CAS returned "mismatch" on stale 304!
+    assert.ok(req.url.includes(`from=${from60}&`), `stale 304 refetches whole: ${req.url}`);
     return new Raw({ status: 200, headers: [["content-type", "application/json"], ["etag", '"r4-etag-2"']], body: new TextEncoder().encode(JSON.stringify(docFull)) });
   });
 
@@ -1093,6 +1123,9 @@ test("Round 4 P1-4 + P2-2: three-state 304 CAS handles read-only DB without refe
   subscribe(core, ui, 1, { topic: "usage", scope: "ws", days: 7 });
   await host.settle();
   assert.equal(reqNum, 1);
+  core.inner.stations.snapshot(ST);
+  await host.settle();
+  assert.equal(reqNum, 2);
 
   // Measure SQLite json_extract / SELECT json FROM station during clean same-day 304 CAS:
   const acctSql = [...host.sqls.values()].find((s) => {
@@ -1118,10 +1151,10 @@ test("Round 4 P1-4 + P2-2: three-state 304 CAS handles read-only DB without refe
   assert.equal(core.inner.data.touchStationConfirmedIfTagMatches(ST, "usage", now + 1500, etag1, scopeBefore), "error", "P1-4: SQL write error returns 'error'");
   acctSql.run = origRun;
 
-  // Trigger req 2 (sends If-None-Match: etag1, then local overwrite clears tag before 304 returns) -> CAS returns "mismatch" and triggers 1 refetch!
+  // Trigger req 3 (sends If-None-Match: etag1, then local overwrite clears tag before 304 returns) -> CAS returns "mismatch" and triggers 1 refetch!
   core.inner.stations.snapshot(ST);
   await host.settle();
-  assert.equal(reqNum, 3, `P1-4: stale 304 must reject CAS and trigger 1 refetch, got reqNum=${reqNum}`);
+  assert.equal(reqNum, 4, `P1-4: stale 304 must reject CAS and trigger 1 refetch, got reqNum=${reqNum}`);
   assert.equal(core.inner.data.syncTag(ST, "usage")?.etag, '"r4-etag-2"', "P1-4: fresh refetch restored authoritative data & new etag");
   assert.ok((core.inner.data.shared({ topic: "stationUsage", station: ST }) as J).rows.length > 0, "P1-4: 0-row overwritten doc was not confirmed");
   await core.close();
@@ -1132,9 +1165,9 @@ test("Round 4 P1-4 + P2-2: three-state 304 CAS handles read-only DB without refe
   stationReplies(host, (req) => {
     if (!req.url.includes("/admin/api/usage?")) return undefined;
     roReqs++;
-    const inm = req.headers.find(([k]) => k.toLowerCase() === "if-none-match")?.[1];
-    assert.equal(inm, '"r4-etag-2"', "read-only DB sends persisted If-None-Match");
-    return new Raw({ status: 304, headers: [["etag", '"r4-etag-2"']], body: new Uint8Array(0) });
+    // What is held was confirmed whole: a cold start reads only today's part (unconditionally: its tag is the 60 days').
+    assert.ok(req.url.includes(`from=${dayOf(today.from - 1, offset).from}&`), `read-only DB reads yesterday and today: ${req.url}`);
+    return new Raw({ status: 200, headers: [["content-type", "application/json"], ["etag", '"r4-part"']], body: new TextEncoder().encode(JSON.stringify(partOf(docFull, req.url, offset))) });
   });
   signIn(host);
   host.takeEmitted();
@@ -1150,7 +1183,7 @@ test("Round 4 P1-4 + P2-2: three-state 304 CAS handles read-only DB without refe
     await host.time.pass(5000);
     await host.settle();
     apply(host, valsRo);
-    assert.equal(roReqs, 1, `P1-4: read-only DB receiving 304 must send strictly 1 request (no refetch loop), got ${roReqs}`);
+    assert.equal(roReqs, 1, `P1-4: read-only DB must send strictly 1 request (no refetch loop), got ${roReqs}`);
     const roView = valsRo.get(1) as { tiles?: { value: string }[] };
     assert.ok(roView?.tiles?.[0]?.value && roView.tiles[0].value !== "$0.00", "P1-4: read-only DB displays cached total");
   } finally {
@@ -1342,13 +1375,17 @@ test("Round 5 P1-1: SQLite trigger abort on 304 confirmed UPDATE returns 'error'
     reqCount++;
     const inm = req.headers.find(([k]) => k.toLowerCase() === "if-none-match")?.[1];
     if (inm === etag1) return new Raw({ status: 304, headers: [["etag", etag1]], body: new Uint8Array(0) });
-    return new Raw({ status: 200, headers: [["content-type", "application/json"], ["etag", etag1]], body: new TextEncoder().encode(JSON.stringify(docFull)) });
+    return new Raw({ status: 200, headers: [["content-type", "application/json"], ["etag", etag1]], body: new TextEncoder().encode(JSON.stringify(partOf(docFull, req.url, offset))) });
   });
 
   const ui = core.connect();
   subscribe(core, ui, 1, { topic: "usage", scope: "ws", days: 7 });
   await host.settle();
   assert.equal(reqCount, 1);
+  // (a reconnect reads the last days with the history, kept on their own ETag: the next is conditional)
+  core.inner.stations.snapshot(ST);
+  await host.settle();
+  assert.equal(reqCount, 2);
   const tagBefore = core.inner.data.syncTag(ST, "usage")!;
   assert.equal(tagBefore.etag, etag1);
 

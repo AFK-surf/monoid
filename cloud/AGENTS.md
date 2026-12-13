@@ -17,6 +17,7 @@
   first. The stations say theirs on their presence sockets (`ways.put`), the newest record kept (`#waysPut`). A
   station's chats, sessions, runtime accounts and usage are the station's; the cloud never holds them nor passes a
   request on to a station (the root AGENTS.md, No way into a station from outside).
+- The API Worker supplies the compiled rules module at startup. Keep Wasm instantiation and RNG calls out of module evaluation.
 - Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
   (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed
   only when it changed), the static web, admin, preview, status and site. Their
@@ -79,7 +80,7 @@
   an explicit `force` on its own delete; disconnecting, deleting a workspace or an account is refused while any is
   left, and only the operator's delete goes past them (`src/directory/l4es.ts` `managedGuard`).
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
-  (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
+  (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked by `pion/rules` Wasm (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Both locks always use linear CAS. For personal locks,
   conflicting writes return 409 with `{ head, entries }`, and replacing an active genesis requires explicit
   `replace: <currentGenesis>` (while a terminally retired active chain may be replaced by a fresh active `seq === 0`
@@ -109,7 +110,7 @@
   requires 1..64 Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
   from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)
   and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Plaintext moved-workspace
-  statement bodies never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`), so Cloud cannot derive the
+  statement bodies never enter `cloud/` (they stay workspace-only per `pion/rules/AGENTS.md`), so Cloud cannot derive the
   moved station roster; full moved-roster completeness (`lackingOf === 0`, verified receipts from EVERY in-force
   `inForce.f.stations` member, post-DELETE re-check) and per-station fail-closed pinning are enforced by Client Core
   and stations (which also works when the root owner's account has been deleted). Once a chain moved (`moved` its last entry)

@@ -32,13 +32,13 @@ import {
   ASKED, CAUSES, LONG, WINDOWS, WINDOW_STEP, held, topicOf,
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, CHAT_MESSAGES, JOB, JOB_LOG_LINES, LETTERS_COUNT, MOVES_ASKED, OUTLINED, PEOPLE, STATIONS, UP,
   changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, thingsHeld, liveStepped, messageAdded, more, othersPresetsOf,
-  outlinedEdit, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
+  outlinedEdit, outlinedRevision, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
   chatArchived, chatRenamed, DRIVE, driveAdded, SEARCH, subchatSearchOf,
-  devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, netOf, resourcesOf,
+  devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, telegramMoved, netOf, resourcesOf,
   boardDraftsChanged, changelogReleased, othersPresetsChanged, presetRecordsChanged, presetsChanged,
 } from "../../../client/core-ts/test/real-size-corpus-names.ts";
 import { buildPion } from "../test/parity-b6d2-budgets-support.mjs";
-import { CORPUS_VERSION, REAL_SIZE_DIR, SECURE_FIELDS_OF, SECURE_NAMES, differences, replayed, packed, steady, unpacked } from "../test/real-size-replay.mjs";
+import { CORPUS_VERSION, REAL_SIZE_DIR, SECURE_FIELDS_OF, SECURE_NAMES, attachmentChange, differences, replayed, packed, steady, unpacked } from "../test/real-size-replay.mjs";
 
 // (the client core's own `effect`, the one its sources run on: `Attend.load`)
 const { Effect } = await import(new URL("../../../client/core-ts/node_modules/effect/dist/index.js", import.meta.url).href);
@@ -133,7 +133,8 @@ const DOWN_SAID = "unreachable";
 /// taken up, the same for both cores: a station's `thread` event asks the searches of it shown again
 /// `SEARCH_STALE_MS` (2000) after (`station/sync.ts:261`, `#searchStale` `:1687`), each once its words settled,
 /// `SEARCH_SETTLE_MS` (150) more (`:258`, `searchShown` `:1641`).
-const MS = { subchat: 2200 };
+// Drain the in-place correction at the same instant, before the next minute refreshes unrelated pages.
+const MS = { subchat: 2200, attachmentRevision: 0 };
 
 /// Causes the rig runs otherwise than a core would, each with why, run so instead.
 const RUN = {
@@ -899,6 +900,12 @@ const reply = (path, body, station = CHAT.station) => ({ op: "budget.stationRepl
 const TOLD = {
   // (the chat of four weeks: what is said in it as its station tells a thread's entries, `thread` `{ id, entries }`)
   agent: ({ base }) => [1, 2].map((more) => event(OUTLINED.station, "thread", { id: OUTLINED.thread, entries: [outlinedWorking(base, more)[1]] })),
+  attachmentRevision: (h) => {
+    const { station, thread } = OUTLINED;
+    const threads = fixtureOf(h).find(([topic]) => topic.topic === "threads" && topic.station === station)[1];
+    const summary = threads.find((row) => row.id === thread);
+    return attachmentChange(station, summary, outlinedRevision(h.base), reply, event);
+  },
   edit: ({ base }, _long, at) => [event(OUTLINED.station, "thread", { id: OUTLINED.thread, entries: [outlinedEdit(base, at)[1]] })],
   said: ({ base }, _long, at) => [event(OUTLINED.station, "thread", { id: OUTLINED.thread, entries: [outlinedSaid(base, at)[1]] })],
   // (the dev server's log a line longer, as its `job-log` event says it for each way it is asked: station/sync.ts)
@@ -1003,6 +1010,8 @@ const TOLD = {
   login: (h, long, at) => [event(CHAT.station, "overview", overviewMoved(h.base, at, "login"))],
   archiving: (h, long, at) => [event(CHAT.station, "overview", overviewMoved(h.base, at, "archiving"))],
   off: ({ t }) => [event(CHAT.station, "overview", t.data.get({ topic: "overview", station: CHAT.station }))],
+  // (Willow's overview told again whole: the Telegram code used by a second person)
+  telegramPaired: (h) => [event("ws/willow", "overview", telegramMoved(h.base))],
   // (the workspace as the cloud lists it again: its `workspace` event read, GET /v1/workspaces/:id)
   member: (h) => [{ op: "budget.cloudWorkspace", args: { value: memberJoined(h.base), shortFixtureIds: true } }],
   // (its `devices` event: station/src/api/devices.ts)
@@ -1027,8 +1036,11 @@ const TOLD = {
     event(CHAT.station, "projects", { workspace: "ws" }),
   ],
   // (still.fail cloud says a release is out: the changelog's feed read again, answered with an entry more)
-  // (Maple's machine as its `/resources` stream tells it, and one more reading of the connection to it: `RUN.sample`)
+  // (Maple's machine as its `/resources` stream tells it, and one more reading of the connection to it: `RUN.sample`;
+  // GET /resources answering that reading from then on, as the station's `followed` answers its latest: the stream,
+  // silent `RESOURCES_SILENT_MS`, is opened again and told what it answers first, never the rig's first reading)
   sample: (h) => [
+    reply("/resources", resourcesOf(h.base, 0, 1)),
     { op: "budget.streamEvent", args: { station: CHAT.station, path: "/resources", event: "resources", body: resourcesOf(h.base, 0, 1) } },
     { op: "budget.netReading", args: { station: CHAT.station, ...h.net.readings.at(-1) } },
   ],
@@ -1064,10 +1076,10 @@ async function corpusOf({ causes = true, seeded = true } = {}) {
       h.t.store.runner.shutdown();
     }
   }
-  // The causes one after another on each run's rig, as the app goes on showing its pages while each happens (`down`
-  // last: a station gone stays gone): what each sends each page it reaches, and what the pages then hold. One rig a run,
+  // Willow stays down once lost. Only Maple's attachment correction follows, keeping every earlier sample at its
+  // original time. Each cause records what it sends each page it reaches and what the pages then hold. One rig a run,
   // not one a cause (real-size-asked.ts `causesOfAll`), so the replay opens each run once.
-  const order = [...Object.keys(CAUSES).filter((cause) => cause !== "down" && cause !== "modelToggle"), "down"];
+  const order = [...Object.keys(CAUSES).filter((cause) => cause !== "down" && cause !== "modelToggle" && cause !== "attachmentRevision"), "down", "attachmentRevision"];
   for (const [run, long] of causes ? Object.entries(RUNS) : []) {
     const { h, first } = await rig(long);
     try {
@@ -1090,7 +1102,10 @@ async function corpusOf({ causes = true, seeded = true } = {}) {
         told(new Map(h.t.host.takeEmitted().filter(([, m]) => m.id <= h.names.length).map(([, m]) => [m.id, [m]])));
         h.t.host.takeEmitted();
         await f();
-        await h.t.host.time.pass(ms, 100);
+        // (in 10 ms steps: what a timer wakes runs at its step's end, and the Pion replay runs it at the timer's own
+        // time. A page made again as the minute moves on says its times in words of then; 100 ms steps put that up to
+        // 100 ms later than the Pion core's, past a half second's rounding: `31 秒前` here, `30 秒前` there)
+        await h.t.host.time.pass(ms, 10);
         const out = new Map();
         for (const [, m] of h.t.host.takeEmitted()) out.set(m.id, [...(out.get(m.id) ?? []), m]);
         return out;

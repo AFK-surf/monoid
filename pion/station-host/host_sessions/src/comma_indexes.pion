@@ -323,26 +323,60 @@ fn comma_peer_read_here(
   comma_read_here_at(data, db, op, base_codec::json_obj(fields), words, now_ms)
 }
 
+// One station's `outflowUsage` from `from` until `to` by `ask` (peer.ts `usageAnswer`), refused where any row is short of
+// what is indexed: a partial answer must not make the station's rows kept from before look absent.
+fn comma_usage_answer(ask : (String, base_codec::Json) -> Result[String, String], from : Int64, to : Int64) -> Result[base_codec::Json, String] {
+  let u = match base_codec::json_parse(ask("outflowUsage", base_codec::json_obj([("from", base_codec::json_int64(from)), ("to", base_codec::json_int64(to)), ("tz", base_codec::json_int(0))]))?) { Ok(j) => j; Err(_) => return Err("that station's usage answer is incomplete") }
+  let rows = match prop(u, "rows") { Arr(rs) => rs; _ => return Err("that station's usage answer is incomplete") }
+  for r in rows {
+    let text_or_null = fn(k : String) -> Bool { match base_codec::json_get(r, k) { Some(Str(_)) | Some(Null) => true; _ => false } }
+    if !(prop(r, "day") is Str(_)) || !(prop(r, "session") is Str(_)) || !(prop(r, "runtime") is Str(_)) || !text_or_null("person") || !text_or_null("account") || !text_or_null("model") {
+      return Err("that station's usage answer is incomplete")
+    }
+  }
+  Ok(u)
+}
+
 // One station's usage (when `usage`) and chats of the workspace from `from` until `to` by `ask` (peer.ts `stationRows`):
 // an answer short of any of it is refused, so a station's rows kept from before are not taken for gone.
-fn comma_station_rows(ask : (String, base_codec::Json) -> Result[String, String], station : Option[String], from : Int64, to : Int64, usage : Bool) -> Result[StationRows, String] {
-  match comma_station_rows_keyed(ask, station, from, to, usage, None) { Ok((r, _)) => Ok(r); Err(e) => Err(e) }
+fn comma_station_rows(ask : (String, base_codec::Json) -> Result[String, String], station : Option[String], from : Int64, to : Int64, usage : Bool, usage_from : Option[Int64] = None) -> Result[StationRows, String] {
+  match comma_station_rows_keyed(ask, station, from, to, usage, None, usage_from=usage_from) { Ok((r, _)) => Ok(r); Err(e) => Err(e) }
 }
 
 // `comma_station_rows`, by key when `keys` (`{threads, sessions}`): only the chats that moved, and the asked ones it
 // says are gone (Some). A station from before keys answers every chat (no `gone`): taken as a whole read of it (None),
 // its pages read on. Without `chats`, none of its chats is read (its spending alone) and none is gone.
-fn comma_station_rows_keyed(ask : (String, base_codec::Json) -> Result[String, String], station : Option[String], from : Int64, to : Int64, usage : Bool, keys : Option[base_codec::Json], chats : Bool = true) -> Result[(StationRows, Option[Array[base_codec::Json]]), String] {
+// `usage_from`: when set, `outflowUsage` reads from it while `outflowChats` keeps `from`.
+fn comma_station_rows_keyed(ask : (String, base_codec::Json) -> Result[String, String], station : Option[String], from : Int64, to : Int64, usage : Bool, keys : Option[base_codec::Json], chats : Bool = true, usage_from : Option[Int64] = None) -> Result[(StationRows, Option[Array[base_codec::Json]]), String] {
+  let u_from = usage_from.unwrap_or(from)
   let used = if usage {
-    let u = match base_codec::json_parse(ask("outflowUsage", base_codec::json_obj([("from", base_codec::json_int64(from)), ("to", base_codec::json_int64(to)), ("tz", base_codec::json_int(0))]))?) { Ok(j) => j; Err(_) => return Err("that station's usage answer is incomplete") }
-    let rows = match prop(u, "rows") { Arr(rs) => rs; _ => return Err("that station's usage answer is incomplete") }
-    for r in rows {
-      let text_or_null = fn(k : String) -> Bool { match base_codec::json_get(r, k) { Some(Str(_)) | Some(Null) => true; _ => false } }
-      if !(prop(r, "day") is Str(_)) || !(prop(r, "session") is Str(_)) || !(prop(r, "runtime") is Str(_)) || !text_or_null("person") || !text_or_null("account") || !text_or_null("model") {
-        return Err("that station's usage answer is incomplete")
+    let u = comma_usage_answer(ask, u_from, to)?
+    // A station from before reads 31 days at most, a day short of what a build reads after midnight
+    // (`comma_build_from`): the rest read once more, from where it stopped (peer.ts `stationRows`). (Gone once stations
+    // from before are: 7 days after this ships.)
+    match base_codec::json_get(u, "to") {
+      Some(Num(d, _)) if d > u_from.to_double() && d < to.to_double() => {
+        let cut = d.to_int64()
+        // (its days apart from the first part's: the first part ends at the start of a UTC day)
+        if cut.to_double() != d || cut % COMMA_DAY_MS != 0L { return Err("that station's usage answer is incomplete") }
+        let tail = comma_usage_answer(ask, cut, to)?
+        match (base_codec::json_get(tail, "from"), base_codec::json_get(tail, "to")) {
+          (Some(Num(f, _)), Some(Num(t, _))) if f == d && t == to.to_double() => ()
+          _ => return Err("that station's usage answer is incomplete")
+        }
+        let rows : Array[base_codec::Json] = []
+        for part in [u, tail] { match prop(part, "rows") { Arr(rs) => { for r in rs { rows.push(r) } }; _ => () } }
+        let people : Array[(String, base_codec::Json)] = []
+        for part in [u, tail] { match prop(part, "people") { Obj(ps) => { for kv in ps { base_codec::json_obj_set(people, kv.0, kv.1) } }; _ => () } }
+        let fields : Array[(String, base_codec::Json)] = []
+        match u { Obj(fs) => { for kv in fs { fields.push(kv) } }; _ => () }
+        base_codec::json_obj_set(fields, "to", base_codec::json_int64(to))
+        base_codec::json_obj_set(fields, "rows", base_codec::json_arr(rows))
+        base_codec::json_obj_set(fields, "people", base_codec::json_obj(people))
+        Some(base_codec::json_obj(fields))
       }
+      _ => Some(u)
     }
-    Some(u)
   } else { None }
   if !chats { return Ok((StationRows::{ station: station, usage: used, chats: [] }, Some([]))) }
   let chats : Array[base_codec::Json] = []
@@ -460,12 +494,13 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let still_valid = fn() -> Bool { comma_build_scope_still_valid_ver(data, initial_home, initial_ver, stopping) }
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(is_home))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
+  let usage_from = if !usage && spent_list(spent).length() > 0 { comma_recent_usage_from(now) } else { from }
   let rdb = ix(sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000))?
   let mine = comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
     let fs = match args { Obj(f) => f; _ => [] }
     fs.push(("ws", of))
     comma_read_here(w, data, rdb, op, base_codec::json_obj(fs))
-  }, None, from, now, usage || spent_has(spent, ""))
+  }, None, from, now, usage || spent_has(spent, ""), usage_from=Some(usage_from))
   rdb.close()
   let stations = [mine?]
   let unread : Array[String] = []
@@ -486,14 +521,14 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
         _ => ()
       }
       if peer_ids.length() > 0 {
-        let (peer_rows, peer_unread) = comma_fetch_with_pool(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent), pool=pool)
+        let (peer_rows, peer_unread) = comma_fetch_with_pool(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent), pool=pool, usage_from=Some(usage_from))
         for r in peer_rows { stations.push(r) }
         for u in peer_unread { unread.push(u); unread_ids.push(u) }
       }
     }
     None => ()
   }
-  let from_day = comma_day_of(from)
+  let from_day = comma_day_of(usage_from)
   if !still_valid() {
     return Ok((0, 0, 0))
   }
@@ -537,6 +572,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   let still_valid = fn() -> Bool { comma_build_scope_still_valid_ver(data, initial_home, initial_ver, stopping) }
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(initial_home == ws))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
+  let usage_from = if spent_list(spent).length() > 0 { comma_recent_usage_from(now) } else { from }
   let keys_of = fn(m : base_codec::Json) -> Option[base_codec::Json] { if prop(m, "whole") is Bool(true) { None } else { Some(m) } }
   let stations : Array[StationRows] = []
   let gone : Array[(String, Option[Array[base_codec::Json]])] = []
@@ -550,7 +586,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
         let fs = match args { Obj(f) => f; _ => [] }
         fs.push(("ws", of))
         comma_read_here(w, data, rdb, op, base_codec::json_obj(fs))
-      }, None, from, now, spent_has(spent, ""), match m { Some(j) => keys_of(j); None => None }, chats=m is Some(_))
+      }, None, from, now, spent_has(spent, ""), match m { Some(j) => keys_of(j); None => None }, chats=m is Some(_), usage_from=Some(usage_from))
       rdb.close()
       let (rows, g) = mine?
       stations.push(rows)
@@ -570,7 +606,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
         if prop(roster, "stations") is Arr(sts) { for st in sts { ids.set(field(st, "id"), true) } }
         let wanted : Array[String] = []
         for id in peers { if ids.contains(id) { wanted.push(id) } }
-        let (rows, missing) = comma_fetch_with_pool(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), moved=Some(changes), gone=gone, pool=pool)
+        let (rows, missing) = comma_fetch_with_pool(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), moved=Some(changes), gone=gone, pool=pool, usage_from=Some(usage_from))
         for r in rows { stations.push(r) }
         for id in missing { unread.push(id); unread_ids.push(id) }
       }
@@ -586,7 +622,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
     idb,
     stations,
     unread,
-    comma_day_of(from),
+    comma_day_of(usage_from),
     false,
     valid=still_valid,
     sleep_retry=fn(ms : Int64) -> Unit {

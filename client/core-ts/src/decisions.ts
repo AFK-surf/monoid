@@ -413,19 +413,35 @@ export function led(row: J): boolean {
   return get(get(row, "opener"), "led") === true;
 }
 
-export function forViewer(row: J, me: J): J | null {
+// Public answers are independent copies. A view reading a frozen row can borrow its nested values.
+type Access = "read" | "copy";
+
+function openAsk(d: J): J | null {
+  return d !== null && !dismissed(d) ? d : null;
+}
+
+function viewerAsk(row: J, me: J, access: Access): J | null {
   if (led(row)) return null;
-  const d = asked(row);
-  if (d === null || dismissed(d)) return null;
+  const d = openAsk(selectAsk(row, access));
+  if (d === null) return null;
   const who = decider(d.card, get(row, "creator"));
   return who !== null && present.isViewer(me, who, []) ? d : null;
+}
+
+export function forViewer(row: J, me: J): J | null {
+  return viewerAsk(row, me, "copy");
+}
+
+/// For workspace marks only. The card belongs to the row and is read-only, including its options.
+export function readForViewer(row: J, me: J): { readonly seq: number; readonly card: unknown } | null {
+  return viewerAsk(row, me, "read");
 }
 
 /// What a chat asks that no one has decided and the viewer has not let go, the oldest first: its card still waiting,
 /// else the message one of its agents needs a person with. A station gives one at most.
 export function undecided(row: J): J[] {
-  const d = asked(row);
-  return d === null || dismissed(d) ? [] : [d];
+  const d = openAsk(asked(row));
+  return d === null ? [] : [d];
 }
 
 /// One of them for the bar above the chat's composer (`ChatView.asks`): the post it is about, whether it is a card
@@ -441,11 +457,15 @@ export function askOf(row: J, d: J, me: J): J {
 }
 
 export function asked(row: J): J | null {
-  const card = ofRow(row);
+  return selectAsk(row, "copy");
+}
+
+function selectAsk(row: J, access: Access): J | null {
+  const card = selectCard(row, access);
   if (card !== null) return card;
   const need = get(row, "need");
   if (u64(get(need, "seq")) === undefined || !isObject(get(need, "message"))) return null;
-  const v = structuredClone(need);
+  const v = access === "copy" ? structuredClone(need) : { ...need };
   // (whom its agent asks: the person it answered, as its station says, `decider`; else whoever started the chat)
   const asks = trimmed(get(need, "decider"));
   v.card = asks !== null ? { type: "text", assignee: asks } : { type: "text" };
@@ -485,12 +505,17 @@ export function question(text: string): string {
 
 /// The card a row waits on, as its station gives it.
 export function ofRow(row: J): J | null {
-  const hasSeq = (v: J) => u64(get(v, "seq")) !== undefined;
+  return selectCard(row, "copy");
+}
+
+function selectCard(row: J, access: Access): J | null {
   const card = get(row, "card");
-  if (card !== undefined && hasSeq(card) && isObject(get(card, "card"))) return structuredClone(card);
+  if (u64(get(card, "seq")) !== undefined && isObject(get(card, "card"))) return access === "copy" ? structuredClone(card) : card;
   const decision = get(row, "decision");
-  if (decision === undefined || !hasSeq(decision)) return null;
+  if (u64(get(decision, "seq")) === undefined) return null;
+  if (access === "read") return isObject(decision.card) ? decision : { ...decision, card: optionsCard(decision.options) };
   const v = structuredClone(decision);
+  // Legacy callers can edit the two lists independently.
   if (!isObject(v.card)) v.card = optionsCard(structuredClone(decision.options ?? null));
   return v;
 }
@@ -508,18 +533,22 @@ export function dismissed(card: J): boolean {
 }
 
 export function pending(row: J): J | null {
-  const c = ofRow(row);
-  return c !== null && !dismissed(c) ? c : null;
+  return openAsk(ofRow(row));
+}
+
+/// For the row's state line only. Borrow the pending card's words without copying its message. A need is not a card.
+export function readPending(row: J): { readonly text?: unknown; readonly message?: unknown } | null {
+  return openAsk(selectCard(row, "read"));
 }
 
 export function waits(row: J): boolean {
-  return pending(row) !== null;
+  return readPending(row) !== null;
 }
 
 /// The viewer let go of what the chat asks (its card, or what its agent needs a person for): nothing in it waits for
 /// them, though its agent still stands asking.
 export function letGo(row: J): boolean {
-  const d = asked(row);
+  const d = selectAsk(row, "read");
   return d !== null && dismissed(d);
 }
 
@@ -555,11 +584,11 @@ export function startedBy(row: J, me: J): boolean {
 /// `state` is its agents' (present.rowState), before a let-go ask is taken off it. With `asks` false what it asks is
 /// left out, as though let go (the bell's after an answer from here; the `chat.tone` column, made with no viewer).
 export function attention(row: J, me: J, state: string | null = present.rowState(arr(get(row, "agents"))), asks = true): "alert" | "wait" | "busy" | "done" | null {
-  if (asks && forViewer(row, me) !== null) return "wait";
+  if (asks && readForViewer(row, me) !== null) return "wait";
   const mine = get(row, "mine") === true;
   if (state === "failed" && mine && startedBy(row, me)) return "alert";
-  if (state === "block") return asks && undecided(row).length > 0 ? "busy" : null;
-  if (state === "run" || (asks && undecided(row).length > 0)) return "busy";
+  if (state === "run" || (asks && openAsk(selectAsk(row, "read")) !== null)) return "busy";
+  if (state === "block") return null;
   return mine && get(row, "unread") === true ? "done" : null;
 }
 

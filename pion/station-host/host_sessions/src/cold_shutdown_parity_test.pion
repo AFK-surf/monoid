@@ -165,7 +165,7 @@ test "warm unarchive skips background restore lease while cold, transcript, copy
 
 test "parity(cold-shutdown): single-call delete_local_session_deferred waits for active archive Release, skips queued archive, survives failed archive, and waits for background restore" {
   let dir = cs_scratch("deferred-dispose")
-  let db = wt_setup_db(dir)
+  let db = hr_open_db(dir)
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let owner = wt_test_owner(dir)
   let key1 = "chat:cs-defer-1"

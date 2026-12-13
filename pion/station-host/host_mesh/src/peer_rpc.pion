@@ -682,9 +682,6 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   if !self.net.below_capacity(id,priority,background=background) { return Err((PEER_TRANSPORT_BUSY,true)) }
   let env=station_mesh::PeerRequestEnvelope::{workspace:ws,request:request,has_bytes:has_bytes}
   let head=match station_mesh::encode_peer_request(env,true) { Ok(b) => b; Err(e) => return Err((e,false)) }
-  let mut ips = collect_peer_ips(store, wanted, id, secs)
-  if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
-  let addr=self.dial_addr(ws,id,secs)
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
   q.wanted_workspace=wanted
   q.method=method
@@ -692,6 +689,13 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   q.priority=priority
   q.background=background
   q.source=source; q.keep_on_no_bytes=keep_on_no_bytes; q.allow_lock_off=allow_lock_off; q.allow_moved_offered=used_moved_offered; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof"); q.outside=outside.is_some(); q.outside_owed=outside.is_some() && outside_owed
+  if q.close_ask() {
+    if outside.is_some() { return Err(("peer is not a station of this workspace",false)) }
+    return self.pool_ask_closing(q,now)
+  }
+  let mut ips = collect_peer_ips(store, wanted, id, secs)
+  if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
+  let addr=self.dial_addr(ws,id,secs)
   self.pool_ask(q,addr.relays,ips,now,secs)
   Ok(())
 }

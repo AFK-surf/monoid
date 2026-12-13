@@ -1077,11 +1077,16 @@ pub struct UsageDocMeta {
   pub history_unavailable : Bool
   pub has_remote_runs : Bool
   pub confirmed : Option[Int64]
+  /// The station was still reading what was spent as it answered (`docs.ts` `UsageDocMeta.reading`).
+  pub reading : Bool
+  /// When it was last read whole, and in what zone (its `usage_meta` row, `docs.ts` `UsageDocMeta.wholeAt`, `tz`).
+  pub whole_at : Option[Int64]
+  pub tz : Option[Int]
 }
 
 /// Read scalar usage metadata via SQLite `json_extract` without parsing the 60-day JSON blob.
 pub fn get_station_usage_meta(db : sql::Sql, address : String) -> sql::SqlResult[Option[UsageDocMeta]] {
-  let stmt = "SELECT json_extract(json, '$.from'), json_extract(json, '$.detailsPreparing'), json_extract(json, '$.historyPending'), json_type(json, '$.history'), json_extract(json, '$.historyUnavailable'), json_type(json, '$.remoteRuns'), confirmed FROM station WHERE address = ? AND kind = 'usage'"
+  let stmt = "SELECT json_extract(s.json, '$.from'), json_extract(s.json, '$.detailsPreparing'), json_extract(s.json, '$.historyPending'), json_type(s.json, '$.history'), json_extract(s.json, '$.historyUnavailable'), json_type(s.json, '$.remoteRuns'), s.confirmed, json_extract(s.json, '$.reading'), json_extract(m.json, '$.wholeAt'), json_extract(m.json, '$.tz'), json_extract(m.json, '$.from') FROM station s LEFT JOIN station m ON m.address = s.address AND m.kind = 'usage_meta' WHERE s.address = ? AND s.kind = 'usage'"
   match db.all(stmt, params=[base_codec::json_str(address)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
@@ -1103,6 +1108,14 @@ pub fn get_station_usage_meta(db : sql::Sql, address : String) -> sql::SqlResult
         history_unavailable: is_truthy(4),
         has_remote_runs: sql::col_text(r, 5) == "array",
         confirmed: sql::col_opt_int64(r, 6),
+        reading: is_truthy(7),
+        // (said of these days' read whole alone: one of another zone's, or another core's whole read since, says none)
+        whole_at: if usage_whole_holds(sql::col_opt_int64(r, 0), sql::col_opt_int64(r, 10)) { sql::col_opt_int64(r, 8) } else { None },
+        tz: if usage_whole_holds(sql::col_opt_int64(r, 0), sql::col_opt_int64(r, 10)) {
+          match sql::col_opt_int64(r, 9) { Some(t) => Some(t.to_int()); None => None }
+        } else {
+          None
+        },
       }))
     }
   }
@@ -1116,17 +1129,19 @@ pub fn upsert_station_doc_with_tag(
   json : String,
   confirmed : Option[Int64] = None,
   tag : Option[(String, String)] = None,
+  usage_meta_json : Option[String] = None,
 ) -> sql::SqlResult[Unit] {
   let before_gen = db.table_generation("station")
+  // (a whole read of the usage: its `usage_meta` row written with it, in the one transaction, `docs.ts` `putUsageWithTag`;
+  // of no other kind)
+  let rows : Array[(String, String, Option[Int64])] = match usage_meta_json {
+    Some(mj) if kind == "usage" => [("usage_meta", mj, None), (kind, json, confirmed)]
+    _ => [(kind, json, confirmed)]
+  }
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    match b.run(sql_station_doc_put(), params=[
-      base_codec::json_str(address),
-      base_codec::json_str(kind),
-      base_codec::json_str(json),
-      opt_i64_param(confirmed),
-    ]) {
+    match write_station_docs(b, address, rows, if kind == "usage" { usage_day_kinds() } else { [] }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      _ => ()
     }
     if db.verified_tables.contains("sync_tag") {
       match tag {
@@ -1157,10 +1172,16 @@ pub fn upsert_station_doc_with_tag(
 /// Atomically delete `station(address, kind)` and its `sync_tag` (`docs.ts` `dropStationDoc`).
 pub fn delete_station_doc_with_tag(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Unit] {
   let before_gen = db.table_generation("station")
+  // (what was said of a usage's whole read goes with it, `docs.ts` `dropStationDoc`)
+  let kinds = [kind]
+  if kind == "usage" {
+    kinds.push("usage_meta")
+    for k in usage_day_kinds() { kinds.push(k) }
+  }
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    match b.run(sql_station_doc_delete(), params=[base_codec::json_str(address), base_codec::json_str(kind)]) {
+    match write_station_docs(b, address, [], kinds) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      _ => ()
     }
     if db.verified_tables.contains("sync_tag") {
       b.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", params=[
@@ -1406,4 +1427,40 @@ pub fn get_chat_unread(db : sql::Sql, station : String, archived : Int, id : Str
     sql::SqlResult::Ok(rows) =>
     sql::SqlResult::Ok(if rows.length() > 0 { match sql::col_opt_int64(rows[0], 0) { Some(n) => Some(n.to_int()); None => None } } else { None })
   }
+}
+
+fn usage_day_kinds() -> Array[String] {
+  ["usage_index", "usage_summary", "usage_head0", "usage_head1"]
+}
+
+// Both representations publish their station rows in the same transaction as their metadata.
+// Updating an index in place avoids deleting its immutable blocks with recursive triggers enabled.
+fn write_station_docs(
+  b : sql::Burst,
+  address : String,
+  rows : Array[(String, String, Option[Int64])],
+  kinds : Array[String],
+) -> sql::SqlResult[Int] {
+  for row in rows {
+    let put = sql_station_doc_put()
+    let stmt = if row.0 == "usage_index" {
+      put + " ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = excluded.confirmed"
+    } else { put }
+    match b.run(stmt, params=[
+      base_codec::json_str(address),
+      base_codec::json_str(row.0),
+      base_codec::json_str(row.1),
+      opt_i64_param(row.2),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  for k in kinds {
+    match b.run(sql_station_doc_delete(), params=[base_codec::json_str(address), base_codec::json_str(k)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(0)
 }

@@ -41,8 +41,8 @@ fn usage_reply_case(has_from : Bool) -> Unit {
   let expected = if has_from { raw } else { base_codec::json_stringify(present::cj_with(sent, "from", base_codec::json_int64(from))) }
   urs_must(usage_reply_disk(core, addr) == expected, "only unchanged replies retain whitespace")
   let entry = match core.usage_memo.docs.get(addr) { Some(x) => x; None => panic("usage cache") }
-  urs_must(entry.index.is_none() && core.usage_memo.rollups.contains(addr), "seven days use the rollup")
-  let topic = match protocol::parse_topic(cctu_parse_or_null("{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":30}")) {
+  urs_must(entry.index.is_none() && core.usage_memo.get_rollup(addr, "7:0").is_some() && core.usage_memo.get_rollup(addr, "30:0").is_some(), "seven and thirty days use the rollups")
+  let topic = match protocol::parse_topic(cctu_parse_or_null("{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":60}")) {
     Some(t) => t
     None => panic("usage topic")
   }

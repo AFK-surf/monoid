@@ -13,7 +13,7 @@ import { deepFreeze, isObject } from "../src/util.ts";
 import {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, PEOPLE, CHAT_MESSAGES, DRIVE, LETTERS_COUNT, JOB, JOB_LOG_LINES, OPENS, OTHER_WORKSPACE, OUTLINED, PEEKS, PLAIN_WORKSPACE, SEARCH, UP, VAULT_ITEM, cardCame, changelogFeed, changelogReleased,
   chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, thingsHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
-  netOf, outlinedEdit, outlinedLog, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
+  netOf, outlinedEdit, outlinedLog, outlinedRevision, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, telegramMoved, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
   usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf, withInlineReport,
 } from "./real-size.ts";
 import { workloadWindow } from "../src/views/usage-workload.ts";
@@ -26,6 +26,7 @@ import { driveCount, kindOf } from "../src/drive.ts";
 import { Notices } from "../src/notices.ts";
 import { screensView } from "../src/screens.ts";
 import { terminalsView } from "../src/terminals.ts";
+import * as revisions from "../src/station/attachment-revisions.ts";
 import { sharedPlace } from "../src/station/rows-made.ts";
 import type { Store, Value } from "../src/store.ts";
 import { type FakeHost, flush } from "../src/testing.ts";
@@ -653,6 +654,9 @@ export const CAUSES: Record<string, Cause> = {
   login: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "login")) },
   archiving: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "archiving")) },
   off: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "off")) },
+  // Willow's Telegram connect: the code used by a second person (its users). A new code for it reaches no topic asked
+  // here: only the wizard's `connectFlow` (a form's, in NOT_MEASURED) carries the overview's pairing.
+  telegramPaired: { run: ({ t, base }) => t.set(overview("ws/willow"), telegramMoved(base)) },
   // A preset of Maple's changed on another device (its `presets` event, read again).
   preset: { run: ({ t, base }) => t.set({ topic: "presets", station }, presetsChanged(base, t.host.nowMs())) },
   // One of the person's presets changed on another device of theirs, carried here as a station told it
@@ -723,6 +727,21 @@ export const CAUSES: Record<string, Cause> = {
         const w = workloadWindow(days, undefined, base, () => 0);
         t.set({ topic: "stationWorkload", station, from: w.from, to: w.to, stepMs: w.stepMs }, workloadOf(base, 0, days, 1));
       }
+    },
+  },
+  // The station corrects a file on an existing row of the long chat. Use the same pending
+  // document, page validation and update as sync, including the original kept beside the entry.
+  attachmentRevision: {
+    run: ({ t, base }) => {
+      const { station, thread } = OUTLINED;
+      const db = t.data.of(station)!;
+      const answer = outlinedRevision(base);
+      revisions.check(db, station, thread);
+      const summary = { ...db.thread(station, thread), id: thread, entryRevision: answer.revisedThrough };
+      t.data.putThread(station, summary);
+      revisions.remember(db, station, thread, summary, true);
+      const page = revisions.page(answer, thread, 0, 0)!;
+      revisions.apply(db, station, thread, 0, page.items, page.through);
     },
   },
 };

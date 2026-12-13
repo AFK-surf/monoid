@@ -70,6 +70,8 @@ LONGER = {
     # SOC 2 CodeQL scan of the shipped TypeScript (daily schedule and manual dispatch only; blocks no PR or push):
     # 9m57s measured, 5 minutes' margin.
     ("security-checks.yml", "codeql"): 15,
+    # Cold pionc build fallback on cache miss (~3m cold; ~1m40s warm measured on #12094).
+    ("rules.yml", "built"): 10,
     ("rules.yml", "tools"): 10,
     ("prebuild.yml", "again"): 10,
     ("mbui-testflight.yml", "release"): 10,

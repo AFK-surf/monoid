@@ -77,7 +77,11 @@ const text = (value: string) => JSON.stringify(value);
 const fromEnv = (names: string[]) => names.map((name) => `(name = ${text(name)}, fromEnvironment = ${text(name)})`);
 const json = (name: string, value: unknown) => `(name = ${text(name)}, json = ${text(JSON.stringify(value))})`;
 const flags = (config: Wrangler) => `compatibilityDate = ${text(config.compatibility_date)}, compatibilityFlags = [${(config.compatibility_flags ?? []).map(text).join(", ")}]`;
-const module = (file: string) => `modules = [(name = ${text(file)}, esModule = embed ${text(`workers/${file}`)})]`;
+const module = (file: string) => {
+  const modules = [`(name = ${text(file)}, esModule = embed ${text(`workers/${file}`)})`];
+  if (file === "api.js") modules.push('(name = "rules.wasm", wasm = embed "workers/rules.wasm")');
+  return `modules = [${modules.join(", ")}]`;
+};
 
 /** The workerd config: the router on the `http` socket, setup.ts on `setup`; directories (`objects`, `releases`, the
  * sites') and both sockets' addresses are the defaults the run script overrides (--directory-path, --socket-addr), and

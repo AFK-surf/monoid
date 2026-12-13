@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -79,6 +79,14 @@ async function until(f: () => boolean | Promise<boolean>) {
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+/// Settles once every process that opened `fifo` for writing has ended (its reader sees the end).
+const fifoClosed = (fifo: string) =>
+  new Promise<void>((resolve, reject) => {
+    const r = createReadStream(fifo);
+    r.on("data", () => {});
+    r.once("end", () => resolve());
+    r.once("error", reject);
+  });
 // How many processes went deaf for a marker file (fake/agy.mjs `wentDeaf`): a stall test moves its clock only after the
 // process it ends has taken its marker. The fake writes the prompt to `.rpc` and says its first chunks before it takes
 // the marker, so a process ended in between left the marker to the next process, which then went deaf in its place.
@@ -119,7 +127,7 @@ test("a Gemini key runs the Antigravity CLI in its profile's files, with the sta
   const started = JSON.parse(readFileSync(dump, "utf8").trim().split("\n")[0]!);
   assert.deepEqual(started.args, ["acp", "--gemini-dir", geminiDir(options.profile.home), "--dangerously-skip-permissions", "--disable-telemetry"]);
   assert.equal(started.key, "gemini-key");
-  assert.equal(started.updates, "1");
+  assert.equal(started.updates, "true", "agy takes only \"true\" to keep its updater off");
   const opened = rpc(dump).find((m) => m.method === "session/new").params;
   assert.equal(opened.mcpServers[0].headers[0].value, "Bearer test-token");
   assert.equal(opened._meta.antigravity.systemPrompt.append, "Use chat_post to answer.");
@@ -2710,6 +2718,7 @@ test("a Google account: signed in in its terminal interface (the way chosen, Goo
     // Its HOME an empty directory of its own (its sign-in copied into the profile's agy/ once done), its sign-in kept in a
     // file there (AGY_FILE_TOKENS), its question to the terminal answered; none of the machine's keys.
     assert.deepEqual([run.args, run.home, run.remote, run.key, run.fileTokens, run.forceFileTokens], [[], run.home, null, null, AGY_FILE_TOKENS.SSH_CLIENT, AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE]);
+    assert.equal(run.updates, "true");
     // (its run and its manager's mark: one before it, or another manager's with the same run, is not taken for it)
     const g1 = join(data, "run", "agy-login", "g-1-");
     assert.ok(run.home.startsWith(g1) && /^[0-9a-f]{8}$/.test(run.home.slice(g1.length)), run.home);
@@ -3164,6 +3173,40 @@ test("a company's sign-in that `agy` refuses after its code ends at once saying 
   }
 });
 
+test("a sign-in menu this station does not answer (`agy`'s unified one, or a plan asked after its code) fails at once saying what it shows, its clock never moved, its HOME gone", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
+  const time = testClock();
+  const left = join(data, "run", "agy-login");
+  const stages = (id: string) => (existsSync(left) ? readdirSync(left).filter((n) => n.startsWith(`${id}-`)) : []);
+  const [prefix, suffix] = tr("en", "station.login.agyUnsupportedMenu", { screen: "\u0000" }).split("\u0000");
+  for (const [id, mode, enterprise, shown] of [
+    ["um", "menu", false, /Sign in to your account.*Continue with Google.*Use enterprise SSO/],
+    ["ue", "menu", true, /Sign in to your account.*Use enterprise SSO/],
+    ["up", "plan", false, /Select a plan:/],
+    ["uf", "plan-for", false, /Select a plan for lin@example\.com:/],
+  ] as const) {
+    const env = { ...process.env, PATH: fake, FAKE_DUMP: join(data, `${id}-dump`), FAKE_AGY_UNIFIED: mode } as Record<string, string>;
+    const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env, time.clock);
+    try {
+      await logins.start({ id, runtime: "agy", home: join(data, id), enterprise }, "en");
+      if (mode !== "menu") {
+        await until(() => logins.get(id)?.state === "needs_code");
+        await logins.submitCode(id, "4/0Ab-plan", "en");
+      }
+      await until(() => logins.get(id)?.state === "failed");
+      const error = logins.get(id)!.error ?? "";
+      assert.ok(error.startsWith(prefix) && error.endsWith(suffix), error);
+      const screen = error.slice(prefix.length, error.length - suffix.length);
+      assert.match(screen, shown);
+      assert.ok([...screen].length <= 301, screen);
+      // (no sign-in written in the profile)
+      assert.equal(existsSync(agyToken(join(data, id))), false);
+      await until(() => stages(id).length === 0);
+    } finally {
+      await logins.close();
+    }
+  }
+});
+
 test("a Google account's tier, as people know its plan; a sign-in's file whole only with a company's licence or project; renewed and lent with what it holds", async () => {
   const plans = [
     ["free-tier", "Free"],
@@ -3219,6 +3262,7 @@ test("a Google account's tier, as people know its plan; a sign-in's file whole o
   const renewEnv = JSON.parse(readFileSync(renewDump, "utf8").trim().split("\n")[0]!);
   assert.equal(renewEnv.home, join(agyHome(home), "renewing"));
   assert.equal(renewEnv.userProfile, join(agyHome(home), "renewing"));
+  assert.equal(renewEnv.updates, "true");
   const renewed = JSON.parse(readFileSync(agyToken(home), "utf8"));
   assert.deepEqual([renewed.token.access_token, renewed.token.refresh_token, renewed.project_id, renewed.region, renewed.user_tier, renewed.tier_display_name], ["renewed", "r", "p", "us-central1", "gcp-ge-ultra-tier", "Gemini Enterprise Ultra"]);
 });
@@ -4643,9 +4687,14 @@ test("Antigravity subscription empty catalog surfaces invalid_grant or verificat
     return { ...built, options: { ...built.options, profile: subProfile } };
   };
 
-  // 1. Revoked OAuth token (`invalid_grant`): fails immediately as auth, never retries AGY_CATALOG_RETRY_MS.
+  // 1. Revoked OAuth token (`invalid_grant`): fails immediately as auth, never retries AGY_CATALOG_RETRY_MS. What its
+  // `agy -p /usage` left running (its updater) ends with it, the probe ended as a group (FB-152).
+  const childFifo = join(data, "probe-child.fifo");
+  spawnSync("mkfifo", [childFifo]);
+  const childGone = fifoClosed(childFifo);
   const revoked = mkSub({
     FAKE_AGY_OFFLINE: "100",
+    FAKE_AGY_CHILD: childFifo,
     FAKE_AGY_USAGE_ERROR: 'Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"',
   });
   const time1 = testClock();
@@ -4669,6 +4718,8 @@ test("Antigravity subscription empty catalog surfaces invalid_grant or verificat
     .find((l) => Array.isArray(l.args) && l.args.includes("/usage"));
   assert.equal(usageLine?.home, agyHome(revoked.options.profile.home));
   assert.equal(usageLine?.userProfile, agyHome(revoked.options.profile.home));
+  assert.equal(usageLine?.updates, "true");
+  await childGone;
 
   // 2. Account verification gate (`Verify your account`): fails immediately with verification link, no retries.
   const verifyUrl = "https://accounts.google.com/v3/signin/continue?plt=test-token";

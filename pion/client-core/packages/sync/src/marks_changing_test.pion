@@ -92,7 +92,7 @@ fn marks_commit_row(core : ClientCore, th : Int, asking : Bool = false) -> Unit 
     base_codec::JsonParseResult::Ok(j) => j
     _ => panic("bad row")
   }
-  core.events.tell_row(id, None, Some(row))
+  core.events.tell_row(id, None, Some(row), None)
   core.events.publish_changed_rows([id], false)
 }
 

@@ -75,3 +75,51 @@ test "shell TLS or certificate errors stay uncoded rather than claiming the TV i
   debug_assert(tls_fail.code == "connection_error" && tls_fail.error_code.is_none(), "TLS alert stays uncoded")
   debug_assert(android_error("connection_error", "x").error_code.is_none(), "android_error has none")
 }
+
+test "a TV address that could not be reached is coded by what the shell said, TLS and certificate failures are not" {
+  let host = "10.0.0.7"
+  let coded = [
+    ("darwin", "Connection refused (os error 61)"),
+    ("darwin", "Network is down (os error 50)"),
+    ("darwin", "No route to host (os error 65)"),
+    ("darwin", "Operation timed out (os error 60)"),
+    ("linux", "Connection refused (os error 111)"),
+    ("linux", "Network is down (os error 100)"),
+    ("linux", "No route to host (os error 113)"),
+    ("win32", "No connection could be made because the target machine actively refused it. (os error 10061)"),
+    ("win32", "A socket operation encountered a dead network. (os error 10050)"),
+    ("darwin", "failed to lookup address information: nodename nor servname provided, or not known"),
+    ("linux", "10.0.0.7 has no address"),
+  ]
+  for c in coded {
+    match tv_unreachable_code(c.1, host, 6467, c.0) {
+      Some(code) => {
+        debug_assert(station_ops::notice_key(code) == Some("station.refused.device.tvUnreachable"), c.1)
+        debug_assert(base_codec::json_stringify(code) == "{\"key\":\"station.refused.device.tvUnreachable\",\"args\":{\"host\":\"10.0.0.7\",\"port\":6467}}", base_codec::json_stringify(code))
+      }
+      None => panic("not coded: " + c.1)
+    }
+  }
+  let plain = [
+    ("darwin", "Connection reset by peer (os error 54)"),
+    ("darwin", "Connection refused (os error 111)"),
+    ("linux", "Connection refused (os error 61)"),
+    ("darwin", "Android TV did not present a certificate"),
+    ("darwin", "TLS handshake failed: bad certificate"),
+    ("darwin", "the Android TV certificate changed; pair it again"),
+    ("darwin", "invalid peer certificate: UnknownIssuer"),
+    ("darwin", "invalid Android TV port"),
+    ("darwin", "missing certPem"),
+    ("darwin", "connect 10.0.0.7:6467 timed out within 3000 ms"),
+    ("darwin", "other.host has no address"),
+    ("darwin", "overflow (os error 4294967357)"),
+    ("other", "Connection refused (os error 61)"),
+  ]
+  for c in plain {
+    debug_assert(tv_unreachable_code(c.1, host, 6467, c.0).is_none(), "stays uncoded: " + c.1)
+  }
+  match tv_unreachable_code("[::1] has no address", "[::1]", 6467, "linux") {
+    Some(_) => ()
+    None => panic("a bracketed address")
+  }
+}

@@ -1,6 +1,6 @@
 import { nowSeconds } from "../auth";
 import { verifyKeySignature } from "../grants";
-import { apply, asEntry, extendLock, fold, genesis, LockAppendRefused, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState } from "../lock";
+import { advanceLock, asEntry, extendLock, fold, LockAppendRefused, LockRuleError, releaseLock, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState, type LockStations } from "../lock";
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { PushRegistration } from "../directory";
@@ -70,8 +70,8 @@ export class DirectoryLocks {
   /** The kept chain checked once a workspace while this object lives (#lockState): what it reads after is what checks out. */
   #lockChecked(workspace: string): void {
     if (this.#lockSeen.has(workspace)) return;
-    this.#lockSeen.add(workspace);
     this.#lockState(workspace);
+    this.#lockSeen.add(workspace);
   }
 
   /**
@@ -79,21 +79,38 @@ export class DirectoryLocks {
    * it: entries kept before the cloud checked them (until 2026-10-29), which every station refused, and every entry
    * after them with them (a workspace's new devices turned away for days). Its stations and members are told.
    */
-  #lockState(workspace: string): LockState | null {
+  #lockState(workspace: string): LockStations | null {
     let state: LockState | null = null;
-    for (const r of this.#db.rows("SELECT seq, entry FROM lock_entries WHERE workspace = ? ORDER BY seq", workspace)) {
-      try {
-        const e = JSON.parse(r.entry as string) as Entry;
-        state = state === null ? genesis(e) : apply(state, e, null);
-      } catch (error) {
-        this.#db.run("DELETE FROM lock_entries WHERE workspace = ? AND seq >= ?", workspace, r.seq);
-        console.warn(`lock: ${workspace}'s kept lock cut back before entry ${String(r.seq)}, which no station takes: ${(error as Error).message}`);
-        // Not from inside what is being told (a state frame reads the head).
-        queueMicrotask(() => this.#host.changed(workspace, false, [], "lock"));
-        break;
+    try {
+      for (const r of this.#db.rows("SELECT seq, entry FROM lock_entries WHERE workspace = ? ORDER BY seq", workspace)) {
+        let entry: Entry;
+        const text = r.entry as string;
+        try {
+          entry = JSON.parse(text) as Entry;
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          this.#cutLock(workspace, r.seq, error);
+          break;
+        }
+        try {
+          state = advanceLock(state, entry, null);
+        } catch (error) {
+          if (!(error instanceof LockRuleError)) throw error;
+          this.#cutLock(workspace, r.seq, error);
+          break;
+        }
       }
+      return state === null ? null : { stations: state.stations };
+    } finally {
+      if (state !== null) releaseLock(state);
     }
-    return state;
+  }
+
+  #cutLock(workspace: string, seq: SqlStorageValue, error: Error): void {
+    this.#db.run("DELETE FROM lock_entries WHERE workspace = ? AND seq >= ?", workspace, seq);
+    console.warn(`lock: ${workspace}'s kept lock cut back before entry ${String(seq)}, which no station takes: ${error.message}`);
+    // Not from inside what is being told (a state frame reads the head).
+    queueMicrotask(() => this.#host.changed(workspace, false, [], "lock"));
   }
 
   lockHead(workspace: string): LockHead | null {
@@ -230,7 +247,7 @@ export class DirectoryLocks {
    * stations stop passing locks to each other and `moved` is retired, a station reached directly, or a moved lock,
    * is not held to it. The cloud makes and changes no entry; it only declines to order one.
    */
-  #withinStationCap(workspace: string, after: LockState, before: LockState | null): void {
+  #withinStationCap(workspace: string, after: LockStations, before: LockStations | null): void {
     const next = after.stations;
     if (next.size <= this.#host.stationCap(workspace)) return;
     const prev = before?.stations;
@@ -336,9 +353,15 @@ export class DirectoryLocks {
       const allowed = new Set<string>(this.#db.fullStationsIn(workspace));
       const entries = this.lockAfter(workspace, -1) as Entry[];
       if (entries.length > 0) {
+        let state: LockState | undefined;
         try {
-          for (const id of fold(entries, null).stations.keys()) allowed.add(id);
-        } catch {}
+          state = fold(entries, null);
+          for (const id of state.stations.keys()) allowed.add(id);
+        } catch (error) {
+          if (!(error instanceof LockRuleError)) throw error;
+        } finally {
+          if (state) releaseLock(state);
+        }
       }
       return allowed;
     };

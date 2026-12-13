@@ -277,7 +277,7 @@ fn menu_now() -> String {
 ///|
 /// Whether the menu `key` is the one open now, read so only its own opening or closing is told to what read it.
 fn menu_is(key : String) -> Bool {
-  menu_open_by.has(key)
+  menu_open_by.untracked().has(key)
 }
 
 ///|
@@ -292,7 +292,7 @@ fn menu_set(key : String) -> Unit {
   if menu_open_peek() != key {
     signals::start_batch()
     menu_open.set(key)
-    menu_open_by.set(if key == "" { [] } else { [key] })
+    menu_open_by.untracked().set(if key == "" { [] } else { [key] })
     signals::end_batch()
   }
 }
@@ -301,9 +301,10 @@ fn menu_set(key : String) -> Unit {
 /// No menu open, no mark's words (as a run begins: run_begin).
 pub fn parts_reset() -> Unit {
   presenters_reset()
-  menu_set("")
-  menu_open_at.v = (0.0, 0.0)
-  menu_going.set([])
+  menu_open.set("")
+  menu_open_by.untracked().set([])
+  menu_open_at.set((0.0, 0.0))
+  menu_going.untracked().set([])
 }
 
 ///|
@@ -349,7 +350,7 @@ pub fn menu_open_key() -> String {
 /// keeps it while this holds, so the menu goes out where it hung (not cut off, nor from the window's corner where
 /// the ⋯ is not drawn the frame it plays in).
 pub fn menu_shown(key : String) -> Bool {
-  menu_is(key) || menu_going.has(key)
+  menu_is(key) || menu_going.untracked().has(key)
 }
 
 ///|

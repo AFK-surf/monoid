@@ -1,7 +1,10 @@
 // Whose workspace keeps a chat's file (`owner`, views.ts drawn): an agent's message's, its own session's, also while
 // the chat's agents leave that agent out (its detail not had: refused here, or not answered on a phone's slow link).
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
+import { inlinePreviews, previewRow } from "../src/inline-previews.ts";
+import { get } from "../src/util.ts";
 import { call, subscribe } from "./helpers.ts";
 import { base, session, started, status, threadView } from "./station-fixture.ts";
 
@@ -41,7 +44,7 @@ test("an_agents_files_are_kept_by_its_own_session_whether_or_not_the_chat_has_it
 
 test("inline previews follow the placed attachment through a chat subscription only", async () => {
   const source = "<p>例🌊</p>\n";
-  const file = { name: "page.HTML", path: "/w/page.HTML", size: Buffer.byteLength(source), inlinePreview: source };
+  const file = { name: "page.HTML", path: "/w/page.HTML", size: Buffer.byteLength(source), inlinePreview: source, pv: "AAAAAAAAAAA" };
   const entry = { ...sent, author: "k1", text: "[page](page.HTML)", attachments: [file, { ...file, path: "/w/other.HTML" }] };
   const { host, core } = await started({
     ...base(),
@@ -59,6 +62,8 @@ test("inline previews follow the placed attachment through a chat subscription o
     for (const id of [1, 2]) {
       const { inlinePreviews, ...rest } = (core.inner.store.value(id === 1 ? chat : { ...chat, compact: true }) as J).ok;
       const frame = values.get(id);
+      assert.equal(frame.value.messages[0].attachments[0].pv, createHash("sha256").update(source).digest().subarray(0, 8).toString("base64").slice(0, 11));
+      assert.ok(!("pv" in frame.value.messages[0].attachments[1]));
       assert.deepEqual(frame.value.inlinePreviews[file.path], [0, file.size]);
       assert.equal(Buffer.from(frame.bytes).toString(), source);
       assert.deepEqual(rest.messages[0].placed, [file.name]);
@@ -67,16 +72,35 @@ test("inline previews follow the placed attachment through a chat subscription o
     }
     for (const id of [3, 4, 5, 6]) {
       assert.ok(values.has(id), "missing topic " + id);
-      assert.doesNotMatch(JSON.stringify(values.get(id)), /inlinePreview|例🌊/);
+      assert.doesNotMatch(JSON.stringify(values.get(id)), /"pv"|inlinePreview|例🌊/);
     }
     call(core, ui, 7, "chat.publishPreview", { station: "ws/st", thread: 7 });
     await host.settle();
     const published = host.takeEmitted().map(([, m]) => m as J).find((m) => m.id === 7)?.ok;
     assert.equal(published?.list.length, 1);
-    assert.doesNotMatch(JSON.stringify(published), /inlinePreview|例🌊/);
+    assert.doesNotMatch(JSON.stringify(published), /"pv"|inlinePreview|例🌊/);
   } finally {
     core.close();
   }
+});
+
+test("inline previews keep a placement's original by its version, whatever another placement at the path lacks", () => {
+  const file = { name: "page.html", path: "/shared/page", size: 3, owner: "k1" };
+  const chat = { station: "ws/st", thread: 7, sql: () => undefined };
+  const row = (seq: number, owner: string, raw?: string) => {
+    const shown = { ...file, owner };
+    return previewRow({ seq, attachments: [shown], placed: [file.name] }, raw ? [{ ...file, inlinePreview: raw }] : [shown]);
+  };
+  const source = row(1, "k1", "abc");
+  const other = row(2, "k2");
+  // (the app takes text only where a placement names its digest: the one without a version never borrows it)
+  assert.equal(get(source.message.attachments[0], "pv"), createHash("sha256").update("abc").digest().subarray(0, 8).toString("base64").slice(0, 11));
+  assert.equal(get(other.message.attachments[0], "pv"), undefined);
+  assert.deepEqual(other.sources, []);
+  assert.deepEqual(inlinePreviews([source, other], null, chat), { [file.path]: "abc" });
+  assert.deepEqual(inlinePreviews([other, source], null, chat), { [file.path]: "abc" });
+  // (two versions at one path: the one nearest where the page opens is carried, the other placement reads its file)
+  assert.deepEqual(inlinePreviews([source, row(2, "k2", "xyz")], null, chat), { [file.path]: "xyz" });
 });
 
 test("inline previews reject a malformed string even when replacement would match the declared size", async () => {
@@ -97,6 +121,7 @@ test("inline previews reject a malformed string even when replacement would matc
     const value = (core.inner.store.value(chat) as J).ok;
     assert.deepEqual(value.messages[0].placed, ["a.htm", "b.mbui"]);
     assert.ok(!("inlinePreviews" in value));
+    assert.doesNotMatch(JSON.stringify(value.messages), /"pv"/);
     assert.ok(host.takeEmitted().every(([, m]) => !(m as J).bytes));
   } finally {
     core.close();

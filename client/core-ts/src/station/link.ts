@@ -310,6 +310,8 @@ export class Link {
   ratesSupported: boolean | null = null;
   /// Threads whose summaries are read again once a burst of events is over.
   readonly dirty = new Set<number>();
+  /// A chat-changed requires a station summary even if a concurrent append accounts for every n.
+  readonly changedThreads = new Set<number>();
   /// Unlisted sessions whose detail has been read on this link so stale cached turns reconcile once per connection.
   readonly unlistedRead = new Set<string>();
   flushing = false;
@@ -324,6 +326,10 @@ export class Link {
   /// logins, jobs' logs…), kept with them (memory.ts).
   readonly memory: Memory;
   /// Whether the usage held is as the station has it: read since it last said its usage changed.
+  /// Whether its stream says it reads usage by day (`stillfail-usage-days`): null till a stream of this run opened.
+  usageDays: boolean | null = null;
+  usageBlocks = false;
+  usageMismatch = false;
   usageCurrent = false;
   /// Since the usage held was read: when the earliest call the station recorded since was made, as it said (what is
   /// read again of it, from that day on); null where it said a change without when (all of it), none where it said none.
@@ -994,8 +1000,13 @@ export class Links {
       link.replaced = link.events.fiber;
     }
     const generation = ++link.generation;
+    // The link's wait is the new one's from here: one the one before waited (to try again) shows no more, before the new
+    // one may set its own as it starts, and is told once it is in place (`link.events`).
+    const waited = link.diag !== null && (link.diag.retryAt !== null || link.diag.retryWaitMs !== null);
+    if (waited) this.#setDiag(link, { retryAt: null, retryWaitMs: null }, false);
     const fiber = this.#core.runner.fork(this.#follow(link, wants, generation, handover), link.scoped);
     link.events = { fiber, wants };
+    if (waited) this.#told.changed(address, "link");
   }
 
   /// The stream's path for `wants`, each session asked for from the transcript items held; `since`: the last event the
@@ -1090,7 +1101,8 @@ export class Links {
             // Still opening as the UI comes back from being away since before: tried anew.
             const dropped = Effect.flatMap(
               core.wakes.until((w) => {
-                if (!w.forTarget(address)) return false;
+                // (one its successor took over from leaves the wake to the successor's own)
+                if (!w.forTarget(address) || link.generation !== generation) return false;
                 self.#noteWake(link, w);
                 if (w.suspectsConnections() || w.dropsRequest(sent)) {
                   if (!(!races && w.dropsRequest(sent))) self.#retrying(address);
@@ -1104,10 +1116,20 @@ export class Links {
             // station killed and started anew, its connection left open here: every open waited on it for good).
             const slow = Effect.sleep(STREAM_IDLE_MS).pipe(Effect.as({ slow: true } as const)); // timer: a timeout
             const streamReadGen = core.store.authGen.workspaceAuthGen(ofAddress(address));
-            const opened = yield* Effect.raceAllFirst([Effect.result(self.#requests.stream(link.addr, path, span.context)), dropped, slow]);
+            // Stopped while it opened (its successor opened, or the link went): its try ends, said so.
+            const opened = yield* Effect.raceAllFirst([Effect.result(self.#requests.stream(link.addr, path, span.context)), dropped, slow]).pipe(
+              Effect.onInterrupt(() => Effect.sync(() => span.cancel())),
+            );
+            // Its successor took over meanwhile: it touches nothing of the link (the way, the state, the successor's wait),
+            // however this one's try ended.
+            if (link.generation !== generation) {
+              span.cancel();
+              return { done: true } as const;
+            }
             if ("slow" in opened) {
               self.#requests.wire.reset?.(link.addr);
               span.fail();
+              span.set("error.type", "timeout");
               span.end();
               if (self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen)) {
                 hurriedWakeGen = link.wakeGen;
@@ -1129,8 +1151,6 @@ export class Links {
               span.end();
               return { again: true, why: GONE } as const;
             }
-            // Its successor took over meanwhile.
-            if (link.generation !== generation) return { done: true } as const;
             if (link.replaced) {
               core.runner.interrupt(link.replaced as Fiber.Fiber<unknown, unknown>);
               link.replaced = null;
@@ -1167,6 +1187,13 @@ export class Links {
             const streamBuild = replyHeader(opened.success, BUILD_HEADER);
             if (typeof streamBuild === "string" && streamBuild !== "") link.build = streamBuild;
             // Live events are not in the event log. Even a resumed stream gives a new snapshot of running sessions.
+            const daily = replyHeader(opened.success, "stillfail-usage-days") === "1";
+            if (daily || link.usageDays) {
+              link.usageCurrent = false;
+              link.usageBlocks = false;
+              link.usageForceWhole ||= !daily;
+            }
+            link.usageDays = daily;
             self.#told.ratesOpened(address, replyHeader(opened.success, LIVE_RATES) === "1");
             self.#setDiag(link, { misses: 0, slowBackoff: false, retryAt: null, retryWaitMs: null, downAt: null, cloudDown: core.status.cloudDown() }, false);
             if (!handing && link.state.state !== "online") self.#told.freshOpening?.(address);
@@ -1437,9 +1464,10 @@ export class Links {
             return { again: woke || authFast || postWakeHurry || postFreezeIdle || (!authRotated && standing && lasted >= RECONNECT_MS && brief <= 1), hurry, why, lasted, bytes: opened.success.came?.bytes ?? read, read, events } as const;
           }),
         );
-        if ("done" in ended) return;
+        // Its successor took over as it ended: what comes next (the wait, what it says of the link) is the successor's.
+        if ("done" in ended || link.generation !== generation) return;
         // (ended: the next try is one opening, asking as it is wanted then)
-        if (link.generation === generation) link.openedGeneration = -1;
+        link.openedGeneration = -1;
         if ("again" in ended) {
           previous = "lasted" in ended
             ? { why: ended.why ?? "", lasted: ended.lasted ?? 0, bytes: ended.bytes ?? 0, read: ended.read ?? 0, events: ended.events ?? 0 }
@@ -1486,6 +1514,9 @@ export class Links {
             back.pipe(Effect.as("back" as const)),
           ),
         );
+        // Its successor took over while it waited (opened anew, its own try failed and waiting in turn): its wait, its
+        // tries and what woke it are the successor's to say, never this one's.
+        if (link.generation !== generation) return;
         self.#told.freshBackoff?.(address, Math.max(0, core.host.monotonicMs() - waitFromMono), offline);
         const byWake = woken !== null && woken !== "back";
         if (byWake) self.#noteWake(link, woken.wake);

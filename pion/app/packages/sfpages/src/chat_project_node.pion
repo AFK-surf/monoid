@@ -334,7 +334,9 @@ fn open_project_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatCl
           }
           Ok(valid) => {
             close()
+            let acted = sfbase::acted_here_row("project", r, fn(x) { x.project.unwrap_or("") == valid })
             sfbase::chat_classify(src, r.station, th, project=Some(Some(valid)), on_done=fn(res) {
+              sfbase::acted_here_done(acted, res.ok)
               if !res.ok {
                 sfbase::toast_later(res.error)
               }
@@ -343,7 +345,9 @@ fn open_project_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatCl
         }
       } else {
         close()
+        let acted = sfbase::acted_here_row("project", r, fn(x) { x.project.unwrap_or("") == "" })
         sfbase::chat_classify(src, r.station, th, project=Some(Some("")), on_done=fn(res) {
+          sfbase::acted_here_done(acted, res.ok)
           if !res.ok {
             sfbase::toast_later(res.error)
           }
@@ -493,7 +497,7 @@ fn open_tag_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassO
         }
         Ok(tag) => {
           err.set("")
-          sfbase::chat_toggle_tag(src, r.station, th, signals::untracked(cur_tags), tag, on_done=fn(res) {
+          sfbase::chat_toggle_tag(src, r.station, th, signals::untracked(cur_tags), tag, chat=r, on_done=fn(res) {
             if !res.ok {
               err.set(res.error)
               sfbase::toast_later(res.error)
@@ -621,7 +625,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
     let remove_tag = fn(target : String) {
       guard signals::untracked(can_edit) else { return }
       let th = match (match signals::untracked(view) { Option::Some(pos) => match pos.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
-      sfbase::chat_remove_tag(src, r.station, th, signals::untracked(tags_now), target, on_done=fn(res) {
+      sfbase::chat_remove_tag(src, r.station, th, signals::untracked(tags_now), target, chat=r, on_done=fn(res) {
         if !res.ok {
           sfbase::toast_later(res.error)
         }

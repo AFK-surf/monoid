@@ -955,6 +955,26 @@ WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) 
   UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;
 END;`;
 
+/// Keep the last agent post for Pion progress reminders across handovers (silent_progress.pion).
+/// Both engines start recording new posts on upgrade without reading the message history.
+export function addProgressLastPost(db: DatabaseSync): void {
+  const hasObject = db.prepare("SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?");
+  if (hasObject.get("table", "progress_last_post") && hasObject.get("trigger", "progress_last_post_add")) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS progress_last_post (author TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS progress_last_post_add AFTER INSERT ON entries
+WHEN NEW.author_kind='agent' AND NEW.kind='message' BEGIN
+  INSERT INTO progress_last_post(author,at) VALUES(NEW.author,NEW.at)
+  ON CONFLICT(author) DO UPDATE SET at=excluded.at WHERE excluded.at>progress_last_post.at;
+END;`);
+    db.exec("COMMIT");
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
+}
+
 /// add_watch_column: the column watching jobs came with (jobs.watch).
 export function addWatchColumn(db: DatabaseSync): void {
   if (!has(db, "jobs", "watch")) db.exec("ALTER TABLE jobs ADD COLUMN watch INTEGER NOT NULL DEFAULT 0");

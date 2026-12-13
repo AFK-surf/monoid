@@ -5,7 +5,7 @@
 // archives or deletes its record, and each core makes the rows marked under its own key (`ts/1/<lang>/` or
 // `pion/1/<lang>/`) in bounded steps. Alternating opens between the two cores never drop or recreate the table.
 import type { Sql, SqlValue } from "../host.ts";
-import type { SchemaSnapshot } from "./schema.ts";
+import { schemaStep, type SchemaSnapshot } from "./schema.ts";
 
 export const CHAT_FIND_TABLE =
   "CREATE TABLE chat_find (station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, last_active INTEGER NOT NULL, gram_made INTEGER NOT NULL DEFAULT 0, thread INTEGER, flags INTEGER NOT NULL DEFAULT 0, session TEXT, agents TEXT, shared TEXT, title TEXT, rest TEXT, PRIMARY KEY (station, id))";
@@ -61,8 +61,7 @@ export function ensureChatFind(sql: Sql, snapshot?: SchemaSnapshot): void {
   ) {
     return;
   }
-  sql.exec("BEGIN IMMEDIATE");
-  try {
+  schemaStep(sql, () => {
     for (const [name] of CHAT_FIND_TRIGGERS) sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
     sql.exec("DROP TABLE IF EXISTS chat_find_gram");
     sql.exec("DROP TABLE IF EXISTS chat_find");
@@ -73,15 +72,7 @@ export function ensureChatFind(sql: Sql, snapshot?: SchemaSnapshot): void {
     // (the records there to be marked from the start; none there, none to mark)
     sql.run("INSERT OR REPLACE INTO meta (key, value) SELECT ?, CASE WHEN EXISTS (SELECT 1 FROM chat WHERE rowid > 0) THEN '' ELSE 'done' END", [CHAT_FIND_FILL]);
     sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('kept chat_find', ?)", [CHAT_FIND_MAKING]);
-    sql.exec("COMMIT");
-  } catch (e) {
-    try {
-      sql.exec("ROLLBACK");
-    } catch {
-      // Rolled back already.
-    }
-    throw e;
-  }
+  });
 }
 
 /// Where marking the records already there stands (`CHAT_FIND_FILL`): the `rowid` it goes on after, null all marked
@@ -480,7 +471,7 @@ export function chatFindRecords(sql: Sql, owners: readonly (readonly [string, st
 export type ChatFindMaker = (r: ChatFindRecord) => ChatFindMade;
 
 type ChatFindChange = { gen: number; station: string; id: string; made: ChatFindMade | null };
-type ChatFindKept = { gen: number; rows: ChatFound[]; hits: ChatFindHit[]; split: number };
+type ChatFindKept = { gen: number; rows: ChatFound[]; hits: ChatFindHit[]; split: number; rankedSource?: Sql };
 
 const CHAT_FIND_INLINE = 64;
 const CHAT_FIND_LOG = 512;
@@ -532,7 +523,9 @@ function foundOpenedRank(places: Map<string, number>, maxOpen: number, f: ChatFo
   return best;
 }
 
-function cmpRanked(a: { rank: number; open: number; row: ChatFound }, b: { rank: number; open: number; row: ChatFound }): number {
+type Ranked = { rank: number; open: number; row: ChatFound };
+
+function cmpRanked(a: Ranked, b: Ranked): number {
   if (a.rank !== b.rank) return b.rank - a.rank;
   if (a.open !== b.open) return a.open - b.open;
   if (a.row.lastActive !== b.row.lastActive) return b.row.lastActive - a.row.lastActive;
@@ -540,10 +533,53 @@ function cmpRanked(a: { rank: number; open: number; row: ChatFound }, b: { rank:
   return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
 }
 
+// SQLite orders UTF-8 before LIMIT. JS orders UTF-16 after it. A key made of code units below
+// D800 compares the same way against *any* key, including one unseen just beyond either SQL walk.
+// Test code units (no u flag), and reserve the owner separator used by the hit map.
+function orderedOwner(row: ChatFound): boolean {
+  return !/[\u0001\ud800-\uffff]/.test(row.station) && !/[\u0001\ud800-\uffff]/.test(row.id);
+}
+
+// Without opened rows the two SQL walks and cmpRanked agree on rank and activity. An insertion or
+// promotion cannot expose a row below the old limit. Leave a tie at the cut to SQL: its UTF-8 order
+// on station and id need not agree with JS string order, and it applies its LIMIT before we sort.
+function updatedRanked(kept: ChatFindKept, change: ChatFindChange, matched: number, rankOf: (row: ChatFound) => number): ChatFound[] | null {
+  const made = change.made;
+  if (!made || made.station !== change.station || made.id !== change.id) return null;
+  if (!orderedOwner(made)) return null;
+  const rank = matched || rankOf(made);
+  if (!rank) return null;
+  const pool: Ranked[] = [];
+  const next = { row: made, rank, open: 0 };
+  let replaced = false;
+  for (let i = 0; i < kept.rows.length; i++) {
+    const row = kept.rows[i]!;
+    const hit = kept.hits[i]!;
+    if (row.station !== hit.station || row.id !== hit.id || row.thread !== hit.thread || row.lastActive !== hit.lastActive) return null;
+    const old = { row, rank: rankOf(row), open: 0 };
+    if (!old.rank) return null;
+    if (row.station === made.station && row.id === made.id) {
+      if (cmpRanked(next, old) > 0) return null;
+      replaced = true;
+      pool.push(next);
+    } else {
+      pool.push(old);
+    }
+  }
+  if (!replaced) pool.push(next);
+  pool.sort(cmpRanked);
+  const last = pool[kept.rows.length - 1]!;
+  const below = pool[kept.rows.length];
+  if (below && last.rank === below.rank && last.row.lastActive === below.row.lastActive) return null;
+  return pool.slice(0, kept.rows.length).map((x) => x.row);
+}
+
 /// Per-account `chat_find` state: incremental derivation log, bounded search result cache, and walk/settle helpers
 /// (1:1 with `pion/client-core/packages/sync/src/cc_chat_find.pion`).
 export class ChatFindState {
   #gen = 0;
+  // Only an inline derivation has a known database and key here. A maintenance batch invalidates it.
+  #inline: { sql: Sql; key: string } | null = null;
   #log: ChatFindChange[] = [];
   readonly #kept = new Map<string, ChatFindKept>();
   readonly #keptOrder: string[] = [];
@@ -553,6 +589,7 @@ export class ChatFindState {
   reset(): void {
     this.#filled = false;
     this.#gen = 0;
+    this.#inline = null;
     this.#log = [];
     this.#kept.clear();
     this.#keptOrder.length = 0;
@@ -580,15 +617,15 @@ export class ChatFindState {
     return false;
   }
 
-  #standing(asked: string, takes: (m: ChatFindMade) => boolean): ChatFindKept | null {
+  #standing(asked: string, takes: (m: ChatFindMade) => boolean, sql?: Sql): ChatFindKept | null {
     const k = this.#kept.get(asked);
-    if (k === undefined) return null;
+    if (k === undefined || (k.rankedSource && k.rankedSource !== sql)) return null;
     if (this.#moved(k.gen, k.rows, takes)) return null;
     k.gen = this.#gen;
     return k;
   }
 
-  #keep(asked: string, gen: number, rows: ChatFound[], hits: ChatFindHit[], split: number): void {
+  #keep(asked: string, gen: number, rows: ChatFound[], hits: ChatFindHit[], split: number, rankedSource?: Sql): void {
     if (!this.#kept.has(asked)) {
       while (this.#keptOrder.length >= CHAT_FIND_KEPT_MOST) {
         const oldest = this.#keptOrder.shift()!;
@@ -596,7 +633,7 @@ export class ChatFindState {
       }
       this.#keptOrder.push(asked);
     }
-    this.#kept.set(asked, { gen, rows, hits, split });
+    this.#kept.set(asked, { gen, rows, hits, split, rankedSource });
   }
 
   filling(sql: Sql): boolean {
@@ -627,6 +664,7 @@ export class ChatFindState {
   }
 
   noted(made: readonly ChatFindMade[], gone: readonly (readonly [string, string])[]): void {
+    this.#inline = null;
     for (const m of made) this.#note(m.station, m.id, m);
     for (const [st, id] of gone) this.#note(st, id, null);
   }
@@ -645,6 +683,7 @@ export class ChatFindState {
         gone = res.gone;
       });
       this.noted(made, gone);
+      if (made.length === 1 && gone.length === 0) this.#inline = { sql, key };
     }
     const left = this.hasLeft(sql, key);
     if (left) this.owed = true;
@@ -664,45 +703,65 @@ export class ChatFindState {
     extraLeaveOut = 0,
     cached?: (station: string, id: string) => unknown,
     parseRaw?: (station: string, id: string, json: string, unread: boolean) => unknown,
+    settled = false,
   ): ChatFindHit[] {
     if (limit <= 0 || briefs.length === 0) return [];
     const stations: string[] = [];
     const names: [string, string][] = [];
     const nameOf = new Map<string, string>();
-    const parts: string[] = ["ranked", key, exclude, String(limit), picker ? "1" : "0", String(extraLeaveOut), ...words, ""];
     for (const b of briefs) {
       const folded = b.name.toLowerCase();
       stations.push(b.address);
       names.push([b.address, folded]);
       nameOf.set(b.address, folded);
-      parts.push(b.address, folded);
     }
-    parts.push("");
-    for (const [st, k] of opened) parts.push(st, k);
-    const asked = parts.join("\u0002");
+    // Keep words, station names and opened pairs distinct even with empty strings or embedded separators.
+    const asked = JSON.stringify(["ranked", key, exclude, limit, picker, extraLeaveOut, words, names, opened]);
     const leaveOut = CHAT_FIND_PENDING | (picker ? CHAT_FIND_LED : 0) | extraLeaveOut;
-    const takes = (m: ChatFindMade) =>
-      nameOf.has(m.station) &&
-      (m.flags & leaveOut) === 0 &&
-      !foundExcluded(m.id, m.session, m.agents, exclude) &&
-      foundRank(m.title, m.rest, nameOf.get(m.station) ?? "", words) > 0;
-    const standing = this.#standing(asked, takes);
+    const rankOf = (row: ChatFound) => {
+      const name = nameOf.get(row.station);
+      if (name === undefined || (row.flags & leaveOut) !== 0 || foundExcluded(row.id, row.session, row.agents, exclude)) return 0;
+      return foundRank(row.title, row.rest, name, words);
+    };
+    // #moved checks the changed row's eligibility only if it wasn't in the old answer.
+    let matched = 0;
+    const standing = this.#standing(asked, (row) => {
+      matched = rankOf(row);
+      return matched > 0;
+    }, sql);
     if (standing !== null) return standing.hits;
+    const gen = this.#gen;
+    const source = settled && this.#filled && !this.owed && opened.length === 0 &&
+      words.length > 0 && nameOf.size === stations.length ? sql : undefined;
+    const kept = this.#kept.get(asked);
+    if (
+      source && kept?.rankedSource === source && kept.gen + 1 === gen && kept.rows.length === limit && kept.hits.length === limit &&
+      this.#inline?.sql === source && this.#inline.key === key
+    ) {
+      const change = this.#log[this.#log.length - 1];
+      const rows = change?.gen === gen ? updatedRanked(kept, change, matched, rankOf) : null;
+      if (rows) {
+        const hits = this.#hitsInOrder(sql, rows, cached, parseRaw);
+        if (hits.length === limit && this.#gen === gen && this.#kept.get(asked) === kept) {
+          this.#keep(asked, gen, rows, hits, hits.length, source);
+          return hits;
+        }
+      }
+    }
     if (!chatFindHasAny(sql, stations)) return [];
     const places = openedPlaces(opened);
     const maxOpen = opened.length;
-    const pool: { rank: number; open: number; row: ChatFound }[] = [];
+    const pool: Ranked[] = [];
     const seen = new Set<string>();
     const add = (f: ChatFound) => {
       const k = `${f.station}\u0001${f.id}`;
-      if (seen.has(k) || !nameOf.has(f.station) || (f.flags & leaveOut) !== 0 || foundExcluded(f.id, f.session, f.agents, exclude)) return;
-      const rank = foundRank(f.title, f.rest, nameOf.get(f.station) ?? "", words);
+      if (seen.has(k)) return;
+      const rank = rankOf(f);
       if (rank > 0) {
         seen.add(k);
         pool.push({ rank, open: foundOpenedRank(places, maxOpen, f), row: f });
       }
     };
-    const gen = this.#gen;
     if (opened.length > 0) {
       for (const f of chatFindOpened(sql, key, opened)) add(f);
     }
@@ -715,7 +774,8 @@ export class ChatFindState {
     pool.sort(cmpRanked);
     const rows = pool.slice(0, limit).map((x) => x.row);
     const hits = this.#hitsInOrder(sql, rows, cached, parseRaw);
-    this.#keep(asked, gen, rows, hits, hits.length);
+    const reusable = source && rows.length === limit && hits.length === limit && rows.every(orderedOwner);
+    this.#keep(asked, gen, rows, hits, hits.length, reusable ? source : undefined);
     return hits;
   }
 

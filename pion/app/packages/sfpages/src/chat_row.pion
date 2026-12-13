@@ -350,7 +350,12 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     Some(p) =>
     items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon="pin", quick=true, fn() {
       ui::haptic(ui::Haptic::Confirm)
-      sfbase::act(src, sf::t(if p { "android-chat.unpin.verb" } else { "android-chat.pin.verb" }), "", "chat.pin", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("pinned", (if (!p) { codec::Json::True } else { codec::Json::False }))])))
+      let acted = sfbase::acted_here_row("pin", r, fn(x) { (x.pinned == Some(true)) == !p }, absent=p)
+      sfbase::act(src, sf::t(if p { "android-chat.unpin.verb" } else { "android-chat.pin.verb" }), "", "chat.pin", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("pinned", (if (!p) { codec::Json::True } else { codec::Json::False }))])), ok=fn(_) {
+        sfbase::acted_here_done(acted, true)
+      }, failed=fn() {
+        sfbase::acted_here_done(acted, false)
+      })
     }),))
     Option::None => ()
   }
@@ -522,8 +527,13 @@ fn hide_thread_of(item : sfbase::ChatItem) -> Option[Double] {
 fn hide_row(src : sfbase::Source, item : sfbase::ChatItem, hidden : Bool) -> Unit {
   guard !sfbase::chat_moving_refused(src, row_ref(item)) else { return }
   guard hide_thread_of(item) is Some(thread) else { return }
+  let acted = sfbase::acted_here_hide(row_ref(item), hidden)
   let words = sf::t(if hidden { "web-main.chat.hide" } else { "web-main.chat.unhide" })
-  sfbase::act(src, words, "", "chat.hide", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("hidden", (if hidden { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if hidden { "web-main.chat.hiddenNotice" } else { "web-main.chat.unhiddenNotice" }), done_action=if hidden { sf::t("android-chat.archived.undo") } else { "" }, done_run=fn() { hide_row(src, item, false) }, at_once=true)
+  sfbase::act(src, words, "", "chat.hide", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("hidden", (if hidden { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if hidden { "web-main.chat.hiddenNotice" } else { "web-main.chat.unhiddenNotice" }), done_action=if hidden { sf::t("android-chat.archived.undo") } else { "" }, done_run=fn() { hide_row(src, item, false) }, at_once=true, ok=fn(_) {
+    sfbase::acted_here_done(acted, true)
+  }, failed=fn() {
+    sfbase::acted_here_done(acted, false)
+  })
 }
 
 ///|

@@ -23,7 +23,9 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { type Run, type Sums, dropOneFails, held, judge, pagesOver, said, wouldBe } from "../../scripts/scale-gate.ts";
 import { wall } from "../src/ops/fibers.ts";
+import type { Ask } from "../src/read/mb-reader.ts";
 import { ARGS_ONLY, READ_OPS, Readers } from "../src/read/pool.ts";
+import { Store } from "../src/store/store.ts";
 import { SERVED_ROUTES } from "../src/mesh/served.ts";
 import { fixtureOf } from "./scale-fixture-file.ts";
 import { DAYS, SCALE_WS, SIZES, T0, type ScaleSize } from "./scale-fixture.ts";
@@ -202,6 +204,72 @@ function outOf(text: string): number {
   return Buffer.byteLength(text);
 }
 
+// The same entries read with a reference attached to a gap. Its whole ask is charged once by the original
+// entries journey at this size. Only the parameters and request number may differ. Gate all SQL and pages anew.
+async function around(readers: Readers, name: string, text: Map<string, string>, original: Ask, bytes: number, answer: string) {
+  const page = JSON.parse(answer);
+  assert.deepEqual(original.args.params, {});
+  assert.equal(Object.hasOwn(page, "seq"), false);
+  assert.equal(page.last, 10);
+  assert.equal(page.entries.length, 10);
+  const target = page.entries[4];
+  assert.equal(target.n, 5);
+  assert.ok(typeof target.ts === "string" && target.ts.length > 0);
+  const runs: Record<string, Run & { pages: number }> = {};
+  for (const [label, ts, seq] of [["entries around hit", target.ts, 5], ["entries around miss", "missing", null]] as const) {
+    const params = [["from", "1"], ["to", "2"], ["aroundTs", ts]];
+    const given: Ask[] = [];
+    await readers.meterAll({ take: true, cold: true });
+    readers.onGive = (ask) => void given.push(ask);
+    const reply = await readers.read("entries", { thread: original.args.thread, params, viewer }, "en");
+    readers.onGive = undefined;
+    const what = `${name} ${label}`;
+    const { sql, pages } = summed(await readers.meterAll({ take: true }), text, what);
+    assert.ok(Object.keys(sql).length > 0, what);
+    assert.deepEqual(JSON.parse(reply), { last: page.last, entries: seq === null ? [] : page.entries, seq }, what);
+    assert.equal(given.length, 1, what);
+    const ask = given[0]!;
+    assert.deepEqual({ ...ask, catalog: undefined }, { ...original, catalog: undefined, id: ask.id, args: { ...original.args, params } }, what);
+    const crossed = Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+    const extra = Buffer.byteLength(JSON.stringify(params)) - Buffer.byteLength(JSON.stringify(original.args.params));
+    const digits = String(ask.id).length - String(original.id).length;
+    if (print) console.log(`${what} ${CROSSED}: entries ${bytes}, variant ${crossed}, delta ${crossed - bytes} (params ${extra}, id ${digits})`);
+    assert.equal(crossed, bytes + extra + digits, what);
+    runs[label] = { sql, out: outOf(reply), pages };
+  }
+  return runs;
+}
+
+// As for entries around a gap, charge the shared IPC context to the original
+// usage journey. Account for every additional byte, SQL statement and page.
+async function dailyUsage(readers: Readers, name: string, text: Map<string, string>, original: Ask, bytes: number) {
+  const end = (Math.floor(T0 / DAY) + 1) * DAY;
+  const runs: Record<string, Run & { pages: number }> = {};
+  const index = { daily: "index", history: true, historyRange: { from: end - 365 * DAY, to: end }, from: end - 60 * DAY };
+  const blocks = { daily: "blocks", parts: [60, 1].map((n) => new Date(end - n * DAY).toISOString().slice(0, 10) + ".0").join(","), from: 0 };
+  for (const args of [index, blocks]) {
+    const label = "usage " + args.daily;
+    const given: Ask[] = [];
+    await readers.meterAll({ take: true, cold: true });
+    readers.onGive = (ask) => void given.push(ask);
+    const reply = await readers.read("usage", { ...args, to: "9223372036854775807", tz: 0, viewer, remoteRuns: false }, "en");
+    readers.onGive = undefined;
+    const { sql, pages } = summed(await readers.meterAll({ take: true }), text, name + " " + label);
+    assert.ok(Object.keys(sql).length > 0);
+    if (print) console.log(name, label, "steps", Object.values(sql).reduce((n, v) => n + v[1], 0), "pages", pages);
+    assert.equal(JSON.parse(reply).daily, 1);
+    assert.equal(given.length, 1);
+    const ask = given[0]!;
+    assert.deepEqual({ ...ask, catalog: undefined }, { ...original, catalog: undefined, id: ask.id, args: ask.args });
+    const crossed = Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+    const extra = Buffer.byteLength(JSON.stringify(ask.args)) - Buffer.byteLength(JSON.stringify(original.args));
+    assert.equal(crossed, bytes + extra + String(ask.id).length - String(original.id).length);
+    sql[CROSSED] = [1, Buffer.byteLength(JSON.stringify(ask.args)), 0, 0, 0, 0];
+    runs[label] = { sql, out: outOf(reply), pages };
+  }
+  return runs;
+}
+
 /// Each read at `size`: what it ran and touched, and gave out.
 async function measured(name: string, size: ScaleSize, text: Map<string, string>): Promise<Record<string, Run & { pages: number }>> {
   const data = stationOf(name, size);
@@ -234,10 +302,16 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     // (the reader started and its first statements, of no read's, taken away)
     await readers.read("threadList", {}, "en");
     await readers.meterAll({ take: true });
+    const entries: Ask[] = [], usage: Ask[] = [];
+    let page = "";
     for (const [label, op, args] of list) {
       await readers.meterAll({ take: true, cold: true });
       let crossed = 0;
-      readers.onGive = (ask) => void (crossed += Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined })));
+      readers.onGive = (ask) => {
+        crossed += Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+        if (label === "entries") entries.push(ask);
+        if (label === "usage") usage.push(ask);
+      };
       const answer = await readers.read(op, args, "en").catch((e: Error) => {
         throw new Error(`${name} ${label}: ${e.message}`);
       });
@@ -248,6 +322,7 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
       sql[CROSSED] = [1, crossed, 0, 0, 0, 0];
       text.set(CROSSED, "the bytes of the asks Node gave the reader for this read (pool.ts give: names, processes, client keys, the args)");
       out[label] = { sql, out: outOf(answer), pages };
+      if (label === "entries") page = answer;
     }
     // (a journey of this test's alone, made to be an N+1: each listed session read again by its key to answer the
     // first, so its reads grow with the station while its answer stays one)
@@ -257,6 +332,10 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     let first = "";
     for (const k of keys) first ||= await readers.read("session", { key: k, viewer }, "en");
     out[INJECTED] = { ...summed(await readers.meterAll({ take: true }), text, `${name} injected`), out: Math.min(1, first.length) };
+    assert.equal(usage.length, 1);
+    Object.assign(out, await dailyUsage(readers, name, text, usage[0]!, out.usage.sql[CROSSED][1]));
+    assert.equal(entries.length, 1);
+    Object.assign(out, await around(readers, name, text, entries[0]!, out.entries.sql[CROSSED][1], page));
   } finally {
     readers.close();
     Object.assign(wall, kept);
@@ -311,6 +390,48 @@ test("every read the reader answers is measured, or said why not", () => {
   const measuredOps = new Set(asks(SIZES.one, 1).map(([, op]) => op));
   assert.deepEqual(READ_OPS.filter((op) => !measuredOps.has(op) && NOT_MEASURED[op] === undefined), [], "reads neither measured nor in NOT_MEASURED");
   assert.deepEqual(Object.keys(NOT_MEASURED).filter((op) => measuredOps.has(op) || (!READ_OPS.includes(op) && op !== "checkpoint")), [], "NOT_MEASURED names a read measured, or none the reader answers");
+});
+
+// Scale the number of corrections on the same thread. Asking near the end must seek
+// directly into each log even when nearly the entire revision range precedes the cursor.
+test("revised entries and letters seek past earlier corrections", async () => {
+  const measure = async (count: number) => {
+    const data = mkdtempSync(join(tmpdir(), "scale-corrections-"));
+    dirs.push(data);
+    const store = Store.open(join(data, "stillfail.db"));
+    try {
+      store.db.exec(`
+        INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1);
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<${count})
+          INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,i,'message','person','pat@example.com','test',i FROM seq;
+        INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter)
+          SELECT thread,n,n,author_kind,author,text,at,'{}' FROM entries;
+        UPDATE entries SET attachments='[]';
+        UPDATE letters SET attachments='[]';
+      `);
+    } finally { store.close(); }
+    const readers = new Readers(data, 1);
+    const runs: Record<string, Run & { pages: number }> = {};
+    try {
+      for (const [op, through] of [["entries", count], ["letters", count * 2]] as const) {
+        const args = { thread: 1, params: { revisedAfter: String(through - 8), limit: "8" }, viewer };
+        await readers.read(op, args, "en");
+        await readers.meterAll({ take: true, cold: true });
+        const page = JSON.parse(await readers.read(op, args, "en"));
+        const { sql, pages } = summed(await readers.meterAll({ take: true }), new Map(), op);
+        assert.equal(page.revisedThrough, through);
+        assert.equal(page[op].length, 8);
+        runs[op] = { sql, pages, out: page[op].length };
+      }
+    } finally { readers.close(); }
+    return runs;
+  };
+  const one = await measure(SIZES.one.chats);
+  const big = await measure(BIG.chats);
+  for (const op of ["entries", "letters"]) {
+    assert.deepEqual(judge(op, "corrections", one[op]!, big[op]!), []);
+    assert.equal(pagesOver(op, "corrections", one[op]!, big[op]!), null);
+  }
 });
 
 test("what each read runs and touches follows what it answers, not how large the station is", async () => {

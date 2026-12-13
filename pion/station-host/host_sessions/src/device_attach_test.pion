@@ -46,6 +46,8 @@ test "a body the validator refuses reaches the route's refusal with the same wor
     Err(e) => debug_assert(station_devices::device_refusal_key(e) == Some("station.refused.device.tcpPort"), "a port too large")
     Ok(_) => panic("a port too large is refused")
   }
+  // (this guards `device_admin_error` alone: the pair routes' `pairMismatch` and `pairNoCredentials` and the attach route's
+  // `limit` answer through `coded()`, whose exact bodies blackbox-http-devices.test.ts holds)
   // device_admin_error drops invalid errorCodes (>4000 UTF-16 units) and keeps valid coded replies
   let mut huge = ""
   for _i in 0..<450 { huge = huge + "xxxxxxxxxx" }

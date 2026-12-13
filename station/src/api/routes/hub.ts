@@ -33,6 +33,7 @@ import {
   openChat,
   say,
 } from "../../sessions/lifecycle.ts";
+import { deleteCascade, listSubchats } from "../../sessions/delete-tree.ts";
 import { relay, relayPeople, relayPlaces } from "../../sessions/relay.ts";
 import { cc } from "../../sessions/cc.ts";
 import { shown } from "../../jobs/jobs.ts";
@@ -617,6 +618,74 @@ export const routes = (tools: Tools): Route[] => {
             return v === undefined || !/^[0-9]+$/.test(v) ? -1 : Number(v);
           };
           return ok(await savePart(r.body, dir, { id: param(r, "id") ?? "", name: param(r, "name") ?? "file", size: num("size"), offset: num("offset"), sha256: param(r, "sha256") }, r.lang));
+        }),
+    },
+    // Preview led subchats for cascade delete (read-only POST, marked with `stillfail-reads: 1` by clients).
+    {
+      method: "POST",
+      pattern: /^\/*sessions\/+subchats\/*$/,
+      handle: (r) =>
+        write(async (_s, a) => {
+          const body = input(r);
+          const raw = body.keys;
+          if (!Array.isArray(raw) || raw.some((x) => typeof x !== "string" || x === "")) {
+            throw new Refused(400, "keys must be an array of non-empty strings");
+          }
+          if (body.subchats !== undefined && typeof body.subchats !== "boolean") {
+            throw new Refused(400, "subchats must be a boolean when provided");
+          }
+          if (body.maxDepth !== undefined && (typeof body.maxDepth !== "number" || !Number.isInteger(body.maxDepth) || body.maxDepth < 1)) {
+            throw new Refused(400, "maxDepth must be a positive integer when provided");
+          }
+          if (body.maxNodes !== undefined && (typeof body.maxNodes !== "number" || !Number.isInteger(body.maxNodes) || body.maxNodes < 1)) {
+            throw new Refused(400, "maxNodes must be a positive integer when provided");
+          }
+          return ok(listSubchats(a.hub, r.viewer, raw, {
+            subchats: body.subchats === true,
+            ...(typeof body.maxDepth === "number" ? { maxDepth: body.maxDepth } : {}),
+            ...(typeof body.maxNodes === "number" ? { maxNodes: body.maxNodes } : {}),
+          }));
+        }),
+    },
+    // Cascade delete subchats (and optionally root if no subchat was skipped/failed).
+    {
+      method: "POST",
+      pattern: /^\/*sessions\/+delete\/*$/,
+      handle: (r) =>
+        write(async (_s, a) => {
+          const body = input(r);
+          if (body.root !== undefined && (typeof body.root !== "string" || body.root === "")) {
+            throw new Refused(400, "root must be a non-empty string when provided");
+          }
+          if (body.keepRoot !== undefined && typeof body.keepRoot !== "boolean") {
+            throw new Refused(400, "keepRoot must be a boolean when provided");
+          }
+          if (!Array.isArray(body.subchats)) {
+            throw new Refused(400, "subchats must be an array");
+          }
+          const targets: (string | { key: string; expectedParentStation?: string; expectedParent?: string; createdAt?: number })[] = [];
+          for (const entry of body.subchats) {
+            if (typeof entry === "string") {
+              targets.push(entry);
+            } else if (entry !== null && typeof entry === "object" && typeof (entry as { key?: unknown }).key === "string") {
+              const e = entry as Record<string, unknown>;
+              targets.push({
+                key: e.key as string,
+                ...(typeof e.expectedParentStation === "string" ? { expectedParentStation: e.expectedParentStation } : {}),
+                ...(typeof e.expectedParent === "string" ? { expectedParent: e.expectedParent } : {}),
+                ...(typeof e.createdAt === "number" && Number.isFinite(e.createdAt) ? { createdAt: e.createdAt } : {}),
+              });
+            } else {
+              throw new Refused(400, "subchats items must be strings or target objects with key");
+            }
+          }
+          const result = await deleteCascade(a.hub, r.viewer, {
+            ...(body.root !== undefined ? { root: body.root as string } : {}),
+            ...(body.keepRoot === true ? { keepRoot: true } : {}),
+            subchats: targets,
+          });
+          log.info("admin", "cascade deleted sessions", { root: body.root ?? null, deleted: result.deleted.length, skipped: result.skipped.length, rootKept: result.rootKept, by: r.viewer.email });
+          return ok(result);
         }),
     },
     // A session: deleted (DELETE); its ended jobs cleared.

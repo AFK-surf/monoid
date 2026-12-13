@@ -257,6 +257,16 @@ fn client_path_category(path : String) -> String {
   }
 }
 
+fn client_allowed_error_type(code : String) -> Bool {
+  match code {
+    "mesh" | "host" | "invalid_params" | "unauthorized" | "forbidden" | "signed_out" |
+    "rate_limited" | "not_beta" | "cred_epoch_changed" | "credential_failed" | "auth_stale" |
+    "p2p_not_dialed" | "station_sleeping" | "station_wake_failed" | "hub_down" | "hub_timeout" |
+    "station_offline" | "workspace_locked" | "unsupported" | "timeout" | "cancelled" => true
+    _ => false
+  }
+}
+
 pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
   let reports = self.client_reports
   if !reports.enabled { return mesh::Trace::none() }
@@ -267,8 +277,8 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
       mesh::Span::{
         traceparent_at_send: fn() -> Option[String] { Some(s.header(live=reports.may_send_sampled(s.generation)).1) },
         set_fn: fn(key, value) {
-          if key == "error.type" && value is mesh::SpanValue::Str("mesh") {
-            s.put(key, mesh_trace_value(value))
+          if key == "error.type" && value is mesh::SpanValue::Str(code) && client_allowed_error_type(code) {
+            s.put(key, base_codec::json_str(code))
           }
         },
         own_fn: fn(key, value) {
@@ -367,7 +377,7 @@ fn ClientCore::call_answered_now(self : ClientCore, id : Int64, answer : Option[
 fn ClientReports::finish_call_span(r : ClientReports, event : protocol::CoreEvent) -> Unit {
   let (id, error) = match event {
     protocol::CoreEvent::Ok(id, _, _) => (id, "")
-    protocol::CoreEvent::Err(id, e) => (id, e.code)
+    protocol::CoreEvent::Err(id, e) | protocol::CoreEvent::CodedErr(id, e, _, _) => (id, e.code)
     _ => return
   }
   let span = match r.calls.get(id) { Some(s) => s; None => return }

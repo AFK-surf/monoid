@@ -11,12 +11,24 @@ import "host_runtime"
 pub enum Said {
   Key(String, ImmArray[(String, String)])
   Text(String)
+  // Text with its code (`station.refused.update.*`: a feed read that failed, a local override): what a client words by.
+  Coded(String, String)
+}
+
+/// A refusal's words with its code (`update.feedStatus`, …): what a new client words by, an older reads the text. The
+/// code is kept as its JSON text, which a channel carries between actors (a `Json` is not `Send`).
+pub fn Said::coded(text : String, code : Option[base_codec::Json]) -> Said {
+  match code { Some(c) => Said::Coded(text, base_codec::json_stringify(c)); None => Said::Text(text) }
+}
+
+pub fn Said::code(self : Said) -> Option[String] {
+  match self { Coded(_, c) => Some(c); _ => None }
 }
 
 pub fn Said::key(key : String, args : Array[(String, String)]) -> Said { Said::Key(key, args.to_imm()) }
 
 pub fn Said::say(self : Said, words : Words) -> String {
-  match self { Key(k, args) => words.tr(k, args.to_array()); Text(t) => t }
+  match self { Key(k, args) => words.tr(k, args.to_array()); Text(t) => t; Coded(t, _) => t }
 }
 
 /// `sameWords`.
@@ -28,6 +40,7 @@ pub fn Said::same(self : Said, other : Said) -> Bool {
       true
     }
     (Text(a), Text(b)) => a == b
+    (Coded(a, ac), Coded(b, bc)) => a == b && ac == bc
     _ => false
   }
 }
@@ -106,14 +119,14 @@ fn SoftwareLine::json(self : SoftwareLine, words : Words) -> base_codec::Json {
 /// What a page asks of the updates (api/routes/updates.ts): each answered with the lines as they are after it, or
 /// refused with a status and words already said in the asker's language.
 pub enum UpdatesAsk {
-  CheckNow(String, Channel[Result[Unit, (Int, String)]])
-  PutChannel(String, String, Channel[Result[Unit, (Int, String)]])
-  PutAuto(Bool, String, Channel[Result[Unit, (Int, String)]])
+  CheckNow(String, Channel[Result[Unit, (Int, String, Option[String])]])
+  PutChannel(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
+  PutAuto(Bool, String, Channel[Result[Unit, (Int, String, Option[String])]])
   // The wait conditions as asked (`wait`: their specs, None to clear them).
-  PutWait(Option[ImmArray[String]], String, Channel[Result[Unit, (Int, String)]])
+  PutWait(Option[ImmArray[String]], String, Channel[Result[Unit, (Int, String, Option[String])]])
   // One updated (or a runtime installed): its id, the release to go back to, whether a repair is asked.
-  UpdateOne(String, Option[String], Bool, String, Channel[Result[Unit, (Int, String)]])
-  UninstallOne(String, String, Channel[Result[Unit, (Int, String)]])
+  UpdateOne(String, Option[String], Bool, String, Channel[Result[Unit, (Int, String, Option[String])]])
+  UninstallOne(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
   // `stillfail-station channel` or `replace --wait` asked the running station (the launcher's `hup`).
   Hup
   // What the actor's own work came to waits for it (kept under its lock).
@@ -204,13 +217,13 @@ pub fn UpdatesDoor::next_change(self : UpdatesDoor) -> Bool {
 
 /// Asks the actor `make(reply)`, waiting for its answer at most `ms` (a check reads a feed for its 15 s, then the
 /// runtimes their 20 s).
-pub fn UpdatesDoor::ask(self : UpdatesDoor, ms : Int64, make : (Channel[Result[Unit, (Int, String)]]) -> UpdatesAsk) -> Result[Unit, (Int, String)] {
-  if self.stopped.load() != 0 { return Err((503, "station stopping")) }
-  let reply : Channel[Result[Unit, (Int, String)]] = Channel::new(1)
+pub fn UpdatesDoor::ask(self : UpdatesDoor, ms : Int64, make : (Channel[Result[Unit, (Int, String, Option[String])]]) -> UpdatesAsk) -> Result[Unit, (Int, String, Option[String])] {
+  if self.stopped.load() != 0 { return Err((503, "station stopping", None)) }
+  let reply : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
   let msg = make(reply)
-  if self.slots.recv().is_none() { return Err((503, "station stopping")) }
-  if !self.input.send(move msg) { return Err((503, "station stopping")) }
-  match reply.recv_timeout(ms) { Ok(Some(r)) => r; Ok(None) => Err((503, "station stopping")); Err(_) => Err((504, "the station's updates did not answer in time")) }
+  if self.slots.recv().is_none() { return Err((503, "station stopping", None)) }
+  if !self.input.send(move msg) { return Err((503, "station stopping", None)) }
+  match reply.recv_timeout(ms) { Ok(Some(r)) => r; Ok(None) => Err((503, "station stopping", None)); Err(_) => Err((504, "the station's updates did not answer in time", None)) }
 }
 
 pub fn UpdatesDoor::hup(self : UpdatesDoor) -> Unit {

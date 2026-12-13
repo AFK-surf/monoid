@@ -177,24 +177,18 @@ pub fn ClientCore::confirm_cloud_auth_key(
   }
 }
 
-fn ClientCore::lookup_session_for_thread(self : ClientCore, station : String, th : Int) -> Option[String] {
-  let mut sess_opt : Option[String] = None
-  match store::get_chat_by_thread(self.db, station, th) {
-    sql::SqlResult::Ok(Some(rec)) => {
-      if rec.id.length() > 0 {
-        sess_opt = Some(rec.id)
-      }
-      match base_codec::json_parse(rec.json) {
-        base_codec::JsonParseResult::Ok(cj) => match proto_str(cj, "session") {
-          Some(sk) => if sk.length() > 0 { sess_opt = Some(sk) }
-          None => ()
-        }
-        base_codec::JsonParseResult::Err(_) => ()
-      }
+fn ClientCore::lookup_session_for_thread(self : ClientCore, station : String, th : Int, listed : Option[views::ListedChatRead] = None) -> Option[String] {
+  let (id, row) = match views::projected_listed_chat(listed, self.db, station, Some(th)) {
+    Some(pair) => pair
+    None => match store::get_chat_by_thread(self.db, station, th) {
+      sql::SqlResult::Ok(Some(rec)) => (rec.id, parse_lineage_json(rec.json))
+      _ => return None
     }
-    _ => ()
   }
-  sess_opt
+  match proto_str(row, "session") {
+    Some(sk) if sk.length() > 0 => Some(sk)
+    _ => if id.length() > 0 { Some(id) } else { None }
+  }
 }
 
 fn ClientCore::lookup_thread_for_session(self : ClientCore, station : String, sk : String) -> Option[Int] {

@@ -3,7 +3,7 @@ import { ENTRY_THING_PRED, ENTRY_THING_ROWS } from "./entry-things.ts";
 import type { SqlValue } from "../host.ts";
 import { publicEntry, splitEntry } from "../inline-previews.ts";
 import { lowerBound, upperBound } from "../ordered.ts";
-import { get } from "../util.ts";
+import { equal, get, isObject } from "../util.ts";
 import { work } from "../work.ts";
 import { Cache, type DbEnv, type J, K, type LogTable, frozen, like, logColumns, logId, parse } from "./collection.ts";
 import { LogIndex, LogIndices } from "./log-index.ts";
@@ -24,6 +24,23 @@ const SAID_FOUND_KEPT = 4;
 type SaidKept = { rev: number; found: { station: string; thread: number; seq: number; at: number | null; text: string }[] };
 /// A search's messages found are kept by: its stations in any order (as its rows are), its words and how many.
 const saidKey = (stations: string[], terms: string[], limit: number) => JSON.stringify([[...stations].sort(), terms, limit]);
+
+// Search also renders the author. Keep the scan only when everything outside
+// the attachments is identical, including fields added by a newer station.
+function filesOnly(was: SqlValue, value: unknown, thread: number, n: number): boolean {
+  if (!isObject(value) || value.thread !== thread || value.n !== n ||
+      typeof value.author !== "string" || typeof value.authorKind !== "string" ||
+      typeof value.at !== "number" || (value.text !== null && typeof value.text !== "string")) return false;
+  if (value.kind !== "message" && !(value.kind === "edit" && typeof value.target === "number" &&
+      Number.isSafeInteger(value.target) && value.target > 0 && value.target < n)) return false;
+  const before = parse(was);
+  if (!isObject(before)) return false;
+  const { attachments: oldFiles, ...oldRow } = before;
+  const { attachments: files, ...row } = value;
+  return (oldFiles === undefined || Array.isArray(oldFiles)) && (files === undefined || Array.isArray(files)) &&
+    (oldFiles !== undefined || files !== undefined) && equal(oldRow, row);
+}
+
 /// How many changes of a log are kept said (`logPutSince`), and of how many logs.
 const LOG_PUTS_KEPT = 64;
 const LOG_PUTS_LOGS = 512;
@@ -100,8 +117,13 @@ export class LogsStore {
   /// the log, each change's number (`#logRev`, one count for every log) and the numbers it put (null: another change,
   /// a cut or a delete). Of the changes before `from` (a log's, else `#logPutsFrom`) nothing is known.
   #logRev = 1;
+  /// Appends leave earlier pages valid. An in-place change supersedes reads already in flight.
+  readonly #rewrites = new Map<string, number>();
+  rewriteOf(table: string, station: string, id: string): number {
+    return this.#rewrites.get(K(table, station, id)) ?? 0;
+  }
   #logPutsFrom = 0;
-  /// What `findSaid` found last and for what, kept while no thread's entries changed (`#saidRev`): a search is made
+  /// What `findSaid` found last and for what, kept while no searchable fields changed (`#saidRev`): a search is made
   /// again as each station answers and as the sidebar's rows change, and each scan reads the whole of `said`.
   #saidRev = 0;
   /// (a few: each search shown, and the one typed before, keeps its own)
@@ -206,12 +228,16 @@ export class LogsStore {
     this.#thingsRead.clear();
     this.#unbrokenLow.clear();
     this.#probing.clear();
+    for (const key of this.#rewrites.keys()) if (key.split("\u0001")[1] === station) this.#rewrites.delete(key);
     for (const key of [...this.#logGrown.keys()]) if (key.split("\u0001")[1] === station) this.#logGrown.delete(key);
   }
 
   /// A log changed: `put` the numbers put in it, null for anything else.
-  tellLog(table: string, station: string, id: string, put: number[] | null = null): void {
-    if (table === "entry") this.#saidRev++;
+  tellLog(table: string, station: string, id: string, put: number[] | null = null, attachmentsOnly = false): void {
+    if (table === "entry" && !attachmentsOnly) {
+      this.#saidRev++;
+      this.#env.tell({ topic: "$said", station });
+    }
     this.#logIndices.delete(K(table, station, id));
     this.#logSpans.delete(K(table, station, id));
     this.#thingsRead.delete(K(table, station, id));
@@ -1051,12 +1077,14 @@ export class LogsStore {
 
   /// Items into a log, by number; those it holds the same are not written. `cutAfter`: nothing past it is kept.
   /// `keep`: what is held stays (an import: what the sync brought is newer).
-  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void {
+  /// `revise`: correct just the rows already here. A page may name two numbers a whole history apart.
+  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false, revise = false, replaced?: (n: number) => void): void {
     if (table === "entry" && id !== String(Number(id))) {
-      this.putLog(table, station, String(Number(id)), items, cutAfter, keep);
+      this.putLog(table, station, String(Number(id)), items, cutAfter, keep, revise, replaced);
       return;
     }
     if (table === "entry") this.#checkEntries();
+    if (revise) this.#rewrites.set(K(table, station, id), ++this.#logRev);
     if (items.length === 0 && cutAfter === null) return;
     this.#env.write(() => {
       const cacheKey = K(table, station, id);
@@ -1075,6 +1103,7 @@ export class LogsStore {
       const [key, col] = logColumns(table);
       const k: SqlValue = logId(table, id);
       let changed = false;
+      let attachmentsOnly = table === "entry" && cutAfter === null;
       const written: [number, J][] = [];
       if (items.length > 0) {
         let lo = Infinity;
@@ -1084,17 +1113,22 @@ export class LogsStore {
           hi = Math.max(hi, n);
         }
         const held = new Map<number, SqlValue>();
-        for (const r of this.#env.sql.all(`SELECT ${col}, json FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} BETWEEN ? AND ?`, [station, k, lo, hi])) held.set(r[0] as number, r[1]);
+        const previous = revise
+          ? this.#env.sql.all(`SELECT l.${col}, l.json FROM json_each(?) AS q CROSS JOIN ${table} AS l WHERE l.station = ? AND l.${key} = ? AND l.${col} = q.value`, [JSON.stringify(items.map(([n]) => n)), station, k])
+          : this.#env.sql.all(`SELECT ${col}, json FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} BETWEEN ? AND ?`, [station, k, lo, hi]);
+        for (const r of previous) held.set(r[0] as number, r[1]);
         const toWrite: [number, string][] = [];
         const previews = table === "entry" && this.entryPreviews;
         const metadataOnly = table === "entry" && !previews;
         let originals: Map<number, string> | undefined;
         for (const [n, item] of items) {
+          if (revise && !held.has(n)) continue;
           const split = previews ? splitEntry(item, n) : undefined;
           const value = metadataOnly ? publicEntry(item) : split ? split[0] : item;
           const json = JSON.stringify(value);
           const was = held.get(n);
           if (was === json || (keep && was !== undefined)) continue;
+          if (attachmentsOnly && (was === undefined || !filesOnly(was, value, Number(id), n))) attachmentsOnly = false;
           // INSERT OR REPLACE applies a batch in order. Compare repeated
           // entry numbers against the preceding write, including A → B → A.
           // An import protects only rows held before the batch began.
@@ -1106,6 +1140,7 @@ export class LogsStore {
           }
           this.#logCache.delete(K(table, station, id, n));
           if (was === undefined) added.push(n);
+          else replaced?.(n);
           written.push([n, value]);
           changed = true;
         }
@@ -1141,7 +1176,10 @@ export class LogsStore {
         if (said) this.tellLog("slack", station, id);
       }
       // (what was put, unless something was cut too)
-      if (changed) this.tellLog(table, station, id, cutAfter === null ? written.map(([n]) => n) : null);
+      if (changed) {
+        this.tellLog(table, station, id, cutAfter === null ? written.map(([n]) => n) : null, attachmentsOnly);
+        if (!revise && table !== "transcript" && written.length > added.length) this.#rewrites.set(cacheKey, this.#logRev);
+      }
       // Publish the old read only if every write added a distinct number.
       // logPutSince checks that the run continues exactly at the old end.
       if (prefix && cutAfter === null && written.length === added.length && (items.length === 1 || new Set(items.map(([n]) => n)).size === items.length)) this.#thingsRead.set(cacheKey, prefix);
@@ -1192,6 +1230,8 @@ export class LogsStore {
   }
 
   forgetEntries(station: string, thread: number): void {
+    this.#rewrites.delete(K("entry", station, thread));
+    this.#rewrites.delete(K("letter", station, thread));
     if (this.#env.sql.run("DELETE FROM entry WHERE station = ? AND thread = ?", [station, thread]) > 0) this.tellLog("entry", station, String(thread));
     if (this.#env.sql.run("DELETE FROM letter WHERE station = ? AND thread = ?", [station, thread]) > 0) this.tellLog("letter", station, String(thread));
   }

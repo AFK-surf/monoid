@@ -1803,7 +1803,7 @@ pub fn openers_opened_ordered(
   let od_sql = if has_ids {
     readops_core::OPENED_OF_SQL
   } else {
-    base_opened + " WHERE o.parent_station = '' ORDER BY o.created_at, o.rowid"
+    base_opened + " WHERE o.parent_station = '' AND (o.child_station <> '' OR c.key IS NOT NULL) ORDER BY o.created_at, o.rowid"
   }
   match db.all(od_sql, list) {
     Ok(rows) => {

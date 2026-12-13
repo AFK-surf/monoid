@@ -154,3 +154,11 @@ test("workspace.enroll and admin.enroll pass the active UI language so cloud ins
     setCurrent(prev);
   }
 });
+
+test("a_chat_deleted_with_cascade_is_asked_of_its_own_station_with_that_stations_sub_chats_alone", () => {
+  const targets = [{ station: "w/t", keys: ["x"] }, { station: "w/s", keys: ["a", "b"] }];
+  const op = request("session.delete", { station: "w/s", key: "k", cascade: true, targets });
+  assert.deepEqual([op?.target, op?.method, op?.path, op?.body], [{ station: "w/s" }, "POST", "/sessions/delete", { root: "k", subchats: ["a", "b"] }]);
+  const plain = request("session.delete", { station: "w/s", key: "k" });
+  assert.deepEqual([plain?.method, plain?.path, plain?.body], ["DELETE", "/sessions/k", null]);
+});

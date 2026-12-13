@@ -1942,3 +1942,17 @@ test "evictArchivedAfterDays: 15 by default, a whole number of days 0..3650, sai
     Err(e) => assert(e.contains("evictArchivedAfterDays"))
   }
 }
+
+test "pace adaptive rate limiting leaves the next send unchanged after refusing an immediate upload" {
+  let actual = Pace::new()
+  let ordinary = Pace::new()
+  let rate = 1000000.0
+  let initial = [RttSample::{ key:"keeper", ms:10.0 }]
+  let late = [RttSample::{ key:"keeper", ms:400.0 }]
+  debug_assert(actual.take_wait_ms(4096,rate,0.0,initial) == ordinary.take_wait_ms(4096,rate,0.0,initial), "same initial rate and debt")
+  debug_assert(!actual.try_take(2000000,rate,300.0,late), "decline an upload that would wait")
+  debug_assert(actual.take_wait_ms(200000,rate,301.0,initial) == ordinary.take_wait_ms(200000,rate,301.0,initial), "no reservation or rate change from the declined upload")
+  debug_assert(actual.try_take(4096,rate,10000.0,initial), "the shared burst admits an immediate upload")
+  let _ = ordinary.take_wait_ms(4096,rate,10000.0,initial)
+  debug_assert(actual.take_wait_ms(200000,rate,10001.0,initial) == ordinary.take_wait_ms(200000,rate,10001.0,initial), "success consumes the same shared capacity")
+}

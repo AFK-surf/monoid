@@ -149,9 +149,10 @@ export function stationHost(answers: Answers) {
       return jsonResponse(200, { entries: next });
     }
     if (path.startsWith("/admin/api/threads/") && path.includes("/entries")) return jsonResponse(200, { last: 0, entries: [] });
-    // (a person's presets, stars, preset-projects, projects/info, drafts of 待派发, progress and workspace-settings as carried, unless the test answers them: a station from before, no
-    // such route)
-    if (/^\/admin\/api\/(presets\/kept|presets\/others|stars|preset-projects|projects\/info|board\/drafts|progress|workspace-settings)$/.test(path)) return jsonResponse(404, { error: `no route ${req.method} ${path.replace("/admin/api", "")}` });
+    // Supported stations serve preset records and stars even when the person has none.
+    if (req.method === "GET" && (path === "/admin/api/presets/kept" || path === "/admin/api/presets/others")) return jsonResponse(200, { records: [] });
+    if (req.method === "GET" && path === "/admin/api/stars") return jsonResponse(200, { stars: {} });
+    if (/^\/admin\/api\/(preset-projects|projects\/info|board\/drafts|progress|workspace-settings)$/.test(path)) return jsonResponse(404, { error: `no route ${req.method} ${path.replace("/admin/api", "")}` });
     return jsonResponse(404, { error: "no" });
   };
   // How its events stream answers: opens, fails (the station is not reached), hangs (a try that takes long), a status
@@ -160,7 +161,7 @@ export function stationHost(answers: Answers) {
   // log is, an id alone (station/src/api/events.ts); `follows`: one asked `running=1` says it follows the sessions at work
   // itself (FOLLOWS); `build`: the build its stream's answer says (`stillfail-build`, oldest.ts), none unless given;
   // `head`: where its log was as a resumed one joined (`stillfail-head`), what it tells up to it told again.
-  const gate: { stream: "open" | "fail" | "hang" | "held" | number | Status | CoreError; resumes: boolean; marks: boolean; follows: boolean; rates: boolean; replayEnd?: boolean; build?: string; head?: string; asked: number } = { stream: "open", resumes: false, marks: false, follows: true, rates: false, asked: 0 };
+  const gate: { stream: "open" | "fail" | "hang" | "held" | number | Status | CoreError; resumes: boolean; marks: boolean; follows: boolean; rates: boolean; usageDays?: boolean; replayEnd?: boolean; build?: string; head?: string; asked: number } = { stream: "open", resumes: false, marks: false, follows: true, rates: false, asked: 0 };
   let marked = 0;
   // What it tells as events besides its events stream (GET /resources asked as events), by path: those named here tell
   // what is offered on them (`tell`); one it has an answer for answers that whole, as a station from before does.
@@ -212,7 +213,7 @@ export function stationHost(answers: Answers) {
       const compress = asksCompressed(req) ? zstdBlocks() : null;
       const body: Pull<Uint8Array> = { take: Effect.map(Queue.take(queue), (c) => (c && compress ? compress(c) : c)) };
       const follows = gate.follows && path.includes("running=1");
-      const headers: [string, string][] = [...build, ...(resumed ? [["stillfail-resumed", "1"] as [string, string]] : []), ...(resumed && gate.head !== undefined ? [["stillfail-head", gate.head] as [string, string]] : []), ...(resumed && gate.replayEnd ? [["stillfail-replay-end", "1"] as [string, string]] : []), ...(follows ? [["stillfail-follows", "running"] as [string, string]] : []), ...(follows && gate.rates ? [["stillfail-live-rates", "1"] as [string, string]] : []), ...(compress ? [["content-encoding", "zstd"] as [string, string]] : [])];
+      const headers: [string, string][] = [...build, ...(gate.usageDays ? [["stillfail-usage-days", "1"] as [string, string]] : []), ...(resumed ? [["stillfail-resumed", "1"] as [string, string]] : []), ...(resumed && gate.head !== undefined ? [["stillfail-head", gate.head] as [string, string]] : []), ...(resumed && gate.replayEnd ? [["stillfail-replay-end", "1"] as [string, string]] : []), ...(follows ? [["stillfail-follows", "running"] as [string, string]] : []), ...(follows && gate.rates ? [["stillfail-live-rates", "1"] as [string, string]] : []), ...(compress ? [["content-encoding", "zstd"] as [string, string]] : [])];
       return { status: 200, headers, body };
     }),
   );

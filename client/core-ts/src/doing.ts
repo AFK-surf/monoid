@@ -19,6 +19,8 @@ const REDACTED_DOING_KEYS = new Set([
   "newDeviceOtp",
   "refreshToken",
   "accessToken",
+  "botToken",
+  "forceRemoveToken",
   "secret",
 ]);
 

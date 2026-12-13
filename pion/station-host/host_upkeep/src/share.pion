@@ -602,6 +602,8 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
   // What this station borrows: fetched when its host said it changed, asked once a run, taken away when its host left.
   for id in self.state.borrowed.keys() {
     let had = base_codec::json_obj(self.state.borrowed[id])
+    // Pool copies taken over from Node belong to the external lease, outside this roster.
+    if jstr(had,"kind") == "profile" && jtrue(had,"pool") { continue }
     let host = jstr(had,"host")
     if !self.host_there(self.state.borrowed[id]) {
       sh_log(w,"share: the station a share was from left the workspace; its copy is taken away: " + id)

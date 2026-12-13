@@ -494,6 +494,46 @@ test("the_sessions_to_refresh_match_their_held_turns_including_unusual_values", 
   runner.shutdown();
 });
 
+// Asked for some keys, each is sought by the primary key, never by walking `session_listed` (every listed session of
+// the station in `ord`), which the planner chose without `ANALYZE`'s statistics; sessions alike in `ord` keep the whole
+// list's order.
+test("the_sessions_to_read_asked_by_key_are_sought_by_key_in_the_lists_order", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  class Asked extends Counted {
+    asked: [string, readonly SqlValue[]][] = [];
+    override all(sql: string, params?: readonly SqlValue[]): SqlRow[] {
+      this.asked.push([sql, params ?? []]);
+      return super.all(sql, params);
+    }
+  }
+  const sql = new Asked(new NodeSql(new DatabaseSync(":memory:"), true));
+  host.openDbHook = () => sql;
+  const data = new Data(host, runner, { owner: () => "s1" });
+  await run(data.open(["s1"]));
+  const last = { kind: "chat", outcome: "done", startedAt: 7, endedAt: 8 };
+  for (let i = 0; i < 400; i++) {
+    const key = `k${String((i * 37) % 400).padStart(3, "0")}`;
+    sql.run("INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, ?, 1, ?, ?, ?)", ["w/a", key, Math.floor(i / 4), JSON.stringify({ turns: 1, lastTurn: last }), i % 3 === 0 ? null : JSON.stringify({ turns: [last] })]);
+  }
+  sql.run("INSERT INTO session (station, key, listed, ord) VALUES ('w/b', 'k001', 1, 0), ('w/a', 'gone', 0, 0)");
+  const keys = ["k399", "k000", "k037", "k074", "k111", "k148", "k001", "gone", "nothing"];
+  const whole = data.sessionsToRead("w/a");
+  const want = whole.filter(([k]) => keys.includes(k));
+  assert.equal(want.length, 7);
+  for (const stats of [false, true]) {
+    if (stats) sql.exec("ANALYZE");
+    sql.asked = [];
+    assert.deepEqual(data.sessionsToRead("w/a", keys), want, `ANALYZE ${stats}`);
+    const [q, params] = sql.asked.find(([s]) => s.includes("FROM session s"))!;
+    const plan = sql.all(`EXPLAIN QUERY PLAN ${q}`, params).map((r) => String(r[3]));
+    assert.ok(plan.some((d) => /^SEARCH s USING (INDEX sqlite_autoindex_session_1|PRIMARY KEY) \(station=\? AND key=\?\)$/.test(d)), plan.join(" | "));
+    assert.ok(plan.every((d) => !d.includes("session_listed")), plan.join(" | "));
+    assert.deepEqual(data.sessionsToRead("w/a"), whole, `the whole list, ANALYZE ${stats}`);
+  }
+  runner.shutdown();
+});
+
 test("a_sessions_detail_says_its_summary_as_the_station_last_said_it_in_its_list_too", async () => {
   const { data, open, again, runner } = fresh();
   await open();
@@ -2340,6 +2380,84 @@ test("db_used_caches_pragma_reads_across_repeated_over_budget_checks_and_invalid
   } finally { runner.shutdown(); }
 });
 
+test("job keys and missing agents stay in their own database, tied agents use ord then id", async () => {
+  const { data, open, runner } = fresh({ s1: ["w1"], s2: ["w2"] });
+  await open();
+  try {
+    const a = "w1/a", b = "w2/a", gone = "hidden/a";
+    const row = (id: string, title: string) => ({ id, session: id, title, thread: 1, lastActiveAt: 1000, mine: true, agents: [{ key: id }, { key: "helper" }] });
+    const queries: [string, string, string[][]][] = [];
+    for (const station of [a, b]) {
+      data.set(rows(station), [row("z", station), row("a", station)]);
+      const sql = (data.of(station) as J).sql;
+      const all = sql.all.bind(sql);
+      sql.all = (q: string, params: J) => {
+        if (q.includes("AS req_id") || q.includes("chat_agent AS a")) {
+          queries.push([station, q.includes("chat_agent") ? "agent" : "named", JSON.parse(params[0])]);
+        }
+        return all(q, params);
+      };
+    }
+    const batch = () => data.chatsOfJobs([[a, "z"], [a, "helper"], [a, "helper"], [b, "helper"], [b, "a"], [gone, "helper"]]);
+    const check = () => {
+      const found = batch();
+      assert.equal(found(a, "z")?.title, a);
+      assert.equal(found(b, "a")?.title, b);
+      assert.equal(found(gone, "helper"), undefined);
+      assert.equal(found(a, "helper")?.id, "z");
+      assert.equal(found(b, "helper")?.title, b);
+      const calls = queries.splice(0);
+      assert.equal(calls.length, 4);
+      for (const station of [a, b]) {
+        const named = station === a ? [[a, "z"], [a, "helper"]] : [[b, "helper"], [b, "a"]];
+        assert.deepEqual(calls.filter(([st]) => st === station), [
+          [station, "named", named], [station, "agent", [[station, "helper"]]],
+        ]);
+      }
+    };
+    check();
+    const stop = observe(check, (run) => run());
+    stop();
+    data.putChat(a, row("a", a), 0);
+    assert.equal(batch()(a, "helper")?.id, "a");
+  } finally { runner.shutdown(); }
+});
+
+test("job lookup removes a duplicate id hit only within the same request and archive side", async () => {
+  const { data, open, db, runner } = fresh();
+  await open();
+  try {
+    const st = "w/a";
+    const row = (id: string, session: string, title: string) => ({ id, session, title, thread: 1, lastActiveAt: 1000, mine: true });
+    data.set(rows(st), [row("alias", "same", "alias"), row("same", "same", "direct"), row("local", "other", "listed")]);
+    data.set({ topic: "archivedRows", station: st }, [row("same", "same", "old"), row("other", "other", "archived")]);
+    const sql = db();
+    const all = sql.all.bind(sql);
+    const hits: unknown[][] = [];
+    sql.all = (q, params) => {
+      const result = all(q, params);
+      if (q.includes("AS req_id") && q.includes("c.mine")) {
+        for (const r of result) {
+          assert.equal(r.length, 7);
+          hits.push([r[1], r[2], r[3]]);
+        }
+      }
+      return result;
+    };
+    const found = data.chatsOfJobs([[st, "same"], [st, "alias"], [st, "other"], [st, "local"], [st, "same"]]);
+    assert.deepEqual(hits.sort(), [
+      [0, "alias", "alias"], [0, "alias", "same"], [0, "same", "same"], [1, "same", "same"],
+      [0, "local", "local"], [0, "local", "other"], [1, "other", "other"],
+    ].sort());
+    for (const name of ["same", "alias", "other", "local"]) {
+      const f = found(st, name)!;
+      assert.deepEqual({ id: f.id, archived: f.archived, title: f.title }, data.chatTitled(st, name));
+    }
+    assert.equal(found(st, "same")!.title, "direct");
+    assert.equal(found(st, "other")!.title, "listed");
+  } finally { runner.shutdown(); }
+});
+
 test("multi_db_station_grouping_and_overlay_detection_work_across_accounts", async () => {
   const { host, runner } = fresh({ s1: ["w1"], s2: ["w2"] });
   const data = new Data(host, runner, {
@@ -2645,5 +2763,97 @@ test("a_reading_the_overview_kept_never_had_taken_off_again_is_not_shown", async
     assert.equal("copies" in (data.get(overview("w/a")) as J), false, "taken off: not shown");
     assert.deepEqual((data.get(overview("w/a")) as J).machine, { cpu: 2 });
     assert.deepEqual(db().writes().slice(writes).filter((w) => /station/.test(w)), [], "nothing written of the station");
+  } finally { runner.shutdown(); }
+});
+
+test("cold chat lists keep the actual parts by account, with misses, rollback and a station removed", async () => {
+  const { data, db, open, again, runner } = fresh({ s1: ["w1"], s2: ["w2"] });
+  await open();
+  const a = "w1/a", b = "w1/b", missing = "w1/missing", c = "w2/a", d = "w2/b";
+  const stations = [a, b, a, missing, c, d, "other/x"];
+  const doc = (running: number) => ({ counts: { running }, slackUsers: ["one", "two"] });
+  try {
+    for (const st of [a, b, c, d]) {
+      data.set(rows(st), []);
+      data.set(overview(st), doc(4));
+    }
+    data.set(overview(missing), doc(5));
+    await run(data.written);
+    const cold = await again();
+    db().run("DELETE FROM station_part WHERE address = ?", [b]);
+    const text = db().all("SELECT part FROM station_part WHERE address = ?", [a])[0]![0] as string;
+    const reads: string[] = [];
+    for (const account of ["s1", "s2"]) {
+      const sql = db(account);
+      const all = sql.all.bind(sql);
+      sql.all = (q, params) => {
+        if (q.includes("SELECT p.part FROM list")) reads.push(String(params![0]));
+        return all(q, params);
+      };
+    }
+    const before = { ...work };
+    for (const st of stations) cold.listed(st, "chats", true);
+    assert.deepEqual(reads, [a, b, missing, c, d]);
+    assert.equal(workSince(before).overviewParts, 3);
+    assert.equal(workSince(before).overviewPartChars, text.length * 3);
+    assert.equal(cold.listed(missing, "chats"), false);
+    assert.equal(cold.listed(b, "chats"), true);
+    const part = cold.overviewPart(a);
+    assert.deepEqual(part, JSON.parse(text));
+    assert.ok(Object.isFrozen(part));
+    assert.deepEqual(cold.overviewPart(b), part);
+    assert.equal((cold.overviewPart(missing) as J).running, 5);
+    const count = db().reads.length;
+    for (const st of stations) cold.listed(st, "chats", true);
+    assert.equal(cold.overviewPart(a), part);
+    assert.equal(db().reads.length, count);
+    cold.set(overview(a), doc(6));
+    assert.equal((cold.overviewPart(a) as J).running, 6);
+    assert.equal((cold.overviewPart(b) as J).running, 4);
+    await run(cold.written);
+    db().failing = (q) => {
+      if (q !== "COMMIT") return null;
+      db().failing = null;
+      return new SqlError("database or disk is full", "full");
+    };
+    cold.set(overview(a), doc(9));
+    assert.equal((cold.overviewPart(a) as J).running, 9);
+    await flush();
+    cold.listed(a, "chats", true);
+    assert.equal((cold.overviewPart(a) as J).running, 6);
+    cold.retain((st) => st !== a, null);
+    await run(cold.written);
+    assert.equal(cold.listed(a, "chats"), false);
+    assert.equal(cold.overviewPart(a), undefined);
+    assert.equal(cold.listed(b, "chats"), true);
+  } finally { runner.shutdown(); }
+});
+
+
+test("cold chat lists join only two cold keys, retry errors and keep listed reactive", async () => {
+  const { data, open, db, runner } = fresh();
+  await open();
+  try {
+    const a = "w/a", b = "w/b", c = "w/c";
+    const sql = db();
+    const all = sql.all.bind(sql);
+    let calls = 0;
+    sql.all = (q, params) => {
+      if (q.includes("SELECT p.part FROM list") && ++calls === 1) throw new Error("read failed");
+      return all(q, params);
+    };
+    data.listed(a, "chats");
+    data.overviewPart(b);
+    assert.equal(data.listed(a, "chats", true), false);
+    assert.equal(data.listed(b, "chats", true), false);
+    assert.equal(calls, 0);
+    assert.throws(() => data.listed(c, "chats", true), /read failed/);
+    const history: boolean[] = [];
+    const stop = observe(() => { history.push(data.listed(c, "chats", true)); }, (run) => run());
+    data.set(rows(c), []);
+    await run(data.written);
+    stop();
+    assert.deepEqual(history, [false, true]);
+    assert.equal(calls, 2);
   } finally { runner.shutdown(); }
 });

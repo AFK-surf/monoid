@@ -130,6 +130,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       None => panic("expected mid-turn waitOver steer after 61s")
     }
     rig_assert(s1.contains("waiting on work you started (60 seconds)"), "steer 1 text: " + s1)
+    t1.mark_written()
+    t1.mark_read()
 
     // 2. Re-declaring waiting (30s) while still in the same open turn arms a fresh timer.
     rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
@@ -143,6 +145,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       None => panic("expected second mid-turn waitOver steer after 31s")
     }
     rig_assert(s2.contains("waiting on work you started (30 seconds)"), "steer 2 text: " + s2)
+    t1.mark_written()
+    t1.mark_read()
 
     // 2b. Live tool-call event slides the mid-turn waiting timer (`waiting-progress.test.ts:51-76`).
     rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
@@ -162,6 +166,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       None => panic("expected slid mid-turn waitOver steer after 65s post-tool")
     }
     rig_assert(s_slid.contains("waiting on work you started (60 seconds)"), "slid steer text: " + s_slid)
+    t1.mark_written()
+    t1.mark_read()
 
     // 2c. Live 10-minute silent progress reminder on mid-turn wait (`waiting-progress.test.ts:492-508`).
     rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
@@ -176,6 +182,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     }
     rig_assert(s_rem.contains("waiting on work you started (600 seconds)"), "600s steer text: " + s_rem)
     rig_assert(s_rem.contains("You have not posted in the chat for"), "600s steer carries silent progress reminder: " + s_rem)
+    t1.mark_written()
+    t1.mark_read()
 
     // 2d. SQLITE_BUSY off-actor StateWriteRetryJob causal ordering: HTTP 200 arrives ONLY after
     //     actor processes StateWriteDone and arms MID_TURN_WAITS at current virtual clock.
@@ -216,6 +224,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
         None => panic("expected busy-retried mid-turn waitOver steer after 61s")
       }
       rig_assert(s_busy.contains("waiting on work you started (60 seconds)"), "busy-retried steer text: " + s_busy)
+      t1.mark_written()
+      t1.mark_read()
     }
 
     // 2e. Explicit SQLITE_BUSY during poll_mid_turn_waits expiry: holding BEGIN IMMEDIATE defers the

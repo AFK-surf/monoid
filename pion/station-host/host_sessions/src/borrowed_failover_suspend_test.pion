@@ -133,7 +133,7 @@ test "borrowed_failover_suspend: a cap or refusal selects another profile, exhau
     }))
     debug_assert(ok && has_suspended_turn(owner, "s"), "suspended before " + reason)
     if reason == "capped" {
-      owner.borrow.slot_capped.set("s", ("copy", 100L))
+      owner.borrow.slot_capped.set("s", SlotDenial::{ profile: "copy", at: 100L, answer: base_codec::json_null() })
       settle_borrowed_failover_waiters(None, None, engine, db, owner, 150L)
       debug_assert(has_suspended_turn(owner, "s") && borrowed_cap_delay(owner, 150L) == SLOT_CAPPED_TTL_MS - 50L, "no alternative yet, wait with deadline")
       debug_assert(borrowed_cap_delay(owner, 100L + SLOT_CAPPED_TTL_MS) == 0L, "cap retry due even without a push")
@@ -211,7 +211,7 @@ test "borrowed_failover_suspend: an expired cap clears even when the slot is alr
   debug_assert(actor_handle_ended_with(None, None, engine, db, owner, "s", "t", Some("rate limit"), owner.data, 100L, 10L,
     fail_kind=TurnFailKind::RateLimit, on_start=Some(fn(_, turn, _, _) { starts.push(turn); Ok(()) })), "waiting for copy")
   owner.borrow.slot_held.set("s", "copy")
-  owner.borrow.slot_capped.set("s", ("copy", 100L))
+  owner.borrow.slot_capped.set("s", SlotDenial::{ profile: "copy", at: 100L, answer: base_codec::json_null() })
   let due = 100L + SLOT_CAPPED_TTL_MS
   settle_borrowed_failover_waiters(None, None, engine, db, owner, due)
   debug_assert(!owner.borrow.slot_capped.contains("s") && borrowed_cap_delay(owner, due) < 0L, "expired deadline cannot spin")

@@ -1,7 +1,7 @@
 #!/bin/bash
 # The still.fail client core (client/core-ts of this repository) in Hermes on its Rust shell (client/shell), for the
-# Apple apps (client/hermes-host/apple_core.mm) and Android's (client/hermes-host/android_core.c on still.fail's prebuilt
-# engine): builds the pieces from the checkout and runs a headless smoke test. Its sources are client/hermes-host's
+# Apple apps' Hermes core (client/hermes-host/apple_core.mm: iOS's, STILLFAIL_CORE=dual, beside the Pion core; the tests
+# here run it on macOS): builds the pieces from the checkout and runs a headless smoke test. Its sources are client/hermes-host's
 # (core/, engine/ and the hosts' C), what it builds pion/app/out/core's.
 #   scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-key [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine [TARGET] | apple [TARGET]
 #                   | shell-apple [TARGET] | shell-libs [TARGET] (the shell alone and its link line: STILLFAIL_CORE=pion's)
@@ -78,7 +78,7 @@ shell_prebuilt() {
   echo "shell $1: still.fail's natives, shell-apple $t ($dir)"
 }
 
-# The core for Hermes (every native host: apple_core.mm, android_core.c, linux_core.c, win_core.c): out/core/core.hbc. Made as still.fail's
+# The core for Hermes (apple_core.mm, the one native host left): out/core/core.hbc. Made as still.fail's
 # client/core-ts/scripts/hermes-bundle.ts makes it (esbuild to ES2020, async functions as generators; Babel's class
 # transform, as Hermes 0.81 has no classes nor async functions; then React Native 0.81.4's hermesc, the engine's Hermes, to bytecode), but from an entry of ours (ENTRY,
 # default core/hermes.ts: still.fail's), `@core/` and `@stillfail/`
@@ -135,7 +135,7 @@ SHA=$(command -v sha256sum > /dev/null && echo sha256sum || echo "shasum -a 256"
 # until 2026-11-14, and a change to the rules or the words alone found the core.hbc of before under the same key.
 # The last four are what esbuild makes those by and its metafile never lists: the tsconfig.json (else jsconfig.json,
 # with what it `extends`) and the package.json nearest over each file it bundles (the nearest alone, of each: esbuild
-# 0.28.2, tried). The root's are over the rules, the brand and this module's core/, the station's over its two. A
+# 0.28.2, tried). The root's are over the brand and this module's core/, the station's over its two. A
 # tsconfig's `strict` over the entry is the whole bundle's "use strict", its `verbatimModuleSyntax` an unused import
 # kept; a package.json's `type`, `sideEffects` and `imports` are what an import means. The four are named to say
 # which there are today; the key has them named or not, as it has such a file in every directory over a path named
@@ -148,7 +148,7 @@ SHA=$(command -v sha256sum > /dev/null && echo sha256sum || echo "shasum -a 256"
 # apps, and the four change about twice a day (station/package.json's packages, 2026-11) without changing the core.
 # One that does change it ships with the next release, its core made anew because the key changed. Do not make the
 # two agree: a file the bundle takes goes in both, a config file here alone (decided in #6106, 2026-11-14).
-HBC_TREES="client/core-ts client/i18n rules/js shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json package.json tsconfig.json"
+HBC_TREES="client/core-ts client/i18n shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json package.json tsconfig.json"
 # What the key is of in the checkout: HBC_TREES and, for each of them and for this module's core/ where it lies in the
 # checkout, the package.json, tsconfig.json and jsconfig.json of every directory above it, up to the checkout's own:
 # every place the config esbuild makes a file of theirs by can be, now or after a later commit. Worked out of
@@ -187,16 +187,6 @@ hbc_over() {
 # `media` gone) was seen by nobody, each job making the core again without a word.
 hbc_no_key() {
   echo "core.hbc has no key, so HBC_CACHE is not used (the core is made here, and not kept): $1" >&2
-}
-# The PostHog project this build's core sends what people use to (client/core-ts/src/use-counts.ts, its
-# `__STILLFAIL_POSTHOG__`): {host, key} of the file STILLFAIL_POSTHOG names, as the hosts' own reports take it (a
-# release's, from POSTHOG_JSON); none, `undefined`, and the core sends nothing. Part of core.hbc's key and stamp.
-posthog_define() {
-  if [ -n "${STILLFAIL_POSTHOG:-}" ] && [ -f "$STILLFAIL_POSTHOG" ]; then
-    node -e 'const { host, key } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(JSON.stringify({ host, key }))' "$STILLFAIL_POSTHOG"
-  else
-    echo undefined
-  fi
 }
 # When this release build was made (Unix ms, client/core-ts/src/station/oldest.ts `__STILLFAIL_BUILT_AT__`): MBUI_BUILT_AT
 # when given; else for a numbered release (MBUI_BUILD >= 1000) the UTC day the HEAD commit was made on, its midnight in
@@ -239,7 +229,6 @@ hbc_key() {
     hbc_over "$ROOT/core" | while IFS= read -r f; do echo "${f##*/}"; $SHA < "$f"; done
     $SHA < "$D/core.sh"
     echo "${ENTRY#"$ROOT"/}"
-    echo "posthog $(posthog_define | $SHA)"
     echo "built_at $(built_at_define)"
     $SHA < "$1"; } | $SHA | cut -c1-24
 }
@@ -266,7 +255,7 @@ own = os.path.join(root, 'core')
 packages = os.path.join(checkout, 'client', 'core-ts', 'node_modules')
 keyed = [os.path.join(checkout, *t.split('/')) for t in trees]
 # (esbuild says them from where it ran, this module; what it left out of a package is no file, nor what a --define of
-# an object makes, `<define:NAME>`: its value is the key's and stamp's already, as hermes says it: posthog)
+# an object makes, `<define:NAME>`: its value is the key's and stamp's already)
 files, lost = [], []
 for i in sorted(json.load(open(meta))['inputs']):
     p = os.path.realpath(os.path.join(root, i))
@@ -375,10 +364,9 @@ hermes() {
   have_deps
   # With a clean Git tree the content key decides reuse; a missing key cannot fall back to an older timestamp stamp.
   # Without a content key, use the last build only when its checkout and inputs still match.
-  local posthog built_at
-  posthog=$(posthog_define) || { echo "hermes: STILLFAIL_POSTHOG ($STILLFAIL_POSTHOG) is no {host, key}"; return 1; }
+  local built_at
   built_at=$(built_at_define) || return 1
-  if [ -z "$key" ] && [ -f "$OUT/core.hbc" ] && [ -f "$OUT/core.hbc.stamp" ] && [ "$(hbc_stamp "$hc" 2>/dev/null) posthog $(echo "$posthog" | $SHA) built_at $built_at" = "$(cat "$OUT/core.hbc.stamp")" ]; then
+  if [ -z "$key" ] && [ -f "$OUT/core.hbc" ] && [ -f "$OUT/core.hbc.stamp" ] && [ "$(hbc_stamp "$hc" 2>/dev/null) built_at $built_at" = "$(cat "$OUT/core.hbc.stamp")" ]; then
     echo "hermes: core.hbc as it was (its inputs unchanged)"
     return 0
   fi
@@ -388,7 +376,6 @@ hermes() {
   NODE_PATH=$CORE_TS/node_modules $CORE_TS/node_modules/.bin/esbuild ${ENTRY:-$ROOT/core/hermes.ts} --bundle \
     --format=iife --platform=neutral --main-fields=module,main --conditions=hermes --target=es2020 --supported:async-await=false --supported:async-generator=false --minify --legal-comments=none \
     --alias:@core=$CORE_TS/src --alias:@stillfail=$SF_SRC --resolve-extensions=.ts,.js,.mjs \
-    "--define:__STILLFAIL_POSTHOG__=$posthog" \
     "--define:__STILLFAIL_BUILT_AT__=$built_at" \
     "--outfile=$OUT/core-hermes.js" "--metafile=$OUT/core-hermes.meta.json" --log-level=warning \
     || { echo "hermes: bundle failed"; return 1; }
@@ -403,7 +390,7 @@ if (!out || !out.code) throw new Error('babel made nothing');
 writeFileSync(f, out.code);" "$OUT/core-hermes.js") || { echo "hermes: class transform failed"; return 1; }
   "$hc" -emit-binary -O -block-scoping -out "$OUT/core.hbc" "$OUT/core-hermes.js" \
     || { echo "hermes: hermesc failed"; rm -f "$OUT/core.hbc"; return 1; }
-  { stamp=$(hbc_stamp "$hc") && echo "$stamp posthog $(echo "$posthog" | $SHA) built_at $built_at" > "$OUT/core.hbc.stamp"; } || rm -f "$OUT/core.hbc.stamp"
+  { stamp=$(hbc_stamp "$hc") && echo "$stamp built_at $built_at" > "$OUT/core.hbc.stamp"; } || rm -f "$OUT/core.hbc.stamp"
   echo "hermes in $(since $t0) s: $(wc -c < "$OUT/core-hermes.js" | tr -d ' ') bytes of script, $(wc -c < "$OUT/core.hbc" | tr -d ' ') of bytecode${key:+ (kept as $key)}"
   if [ -n "$key" ]; then
     local keep="${HBC_CACHE_KEEP:-8}"
@@ -741,7 +728,7 @@ exit_test() {
   return $code
 }
 
-# Inputs and due timers on both native core loops, in Hermes (engine/tests/fairness.*), plus deterministic ordering,
+# Inputs and due timers on the Apple core's native loop, in Hermes (engine/tests/fairness.*), plus deterministic ordering,
 # cancellation and equal-clock cases on the queue itself, and the fatal said with nothing allocated (engine/fatal.h).
 # Neither test depends on how long a task takes to run.
 fairness_test() {
@@ -753,12 +740,8 @@ fairness_test() {
   "$OUT/ready-queue-test" || return 1
   clang++ -std=c++20 -O2 "$ROOT/engine/tests/fatal.cpp" -o "$OUT/fatal-test" || return 1
   "$OUT/fatal-test" || return 1
-  clang++ -std=c++20 -O2 -fexceptions -frtti -I"$OUT/hermes/include" -I"$ROOT/engine" \
-    "$ROOT/engine/engine.cpp" "$ROOT/engine/tests/fairness.cpp" -F"$fw" -framework hermes -Wl,-rpath,"$fw" \
-    -o "$OUT/fairness-engine" || return 1
-  "$OUT/fairness-engine" "$OUT/fairness-test.hbc" || return 1
   clang -fobjc-arc -O2 -I. -c "$(apple_listen)" -o "$OUT/fairness-listen.o" || return 1
-  clang++ -std=c++20 -O2 -DTEST_APPLE_HOST -I. "$ROOT/engine/tests/fairness.cpp" "$OUT/fairness-listen.o" \
+  clang++ -std=c++20 -O2 -I. "$ROOT/engine/tests/fairness.cpp" "$OUT/fairness-listen.o" \
     "$OUT/$target/libmbui_core.a" "$OUT/$target/libstillfail_shell.a" $(libs $target) -F"$fw" -framework hermes \
     -Wl,-rpath,"$fw" -framework LocalAuthentication -framework Foundation -o "$OUT/fairness-apple" || return 1
   mkdir -p "$OUT/fairness-test-data"

@@ -646,6 +646,10 @@ pub fn connect_worker_fingerprint(data : String, cfg : LiveConnectConfig) -> Str
     let (in_scope, _) = comma_workspace_in_scope(data, cfg.workspace)
     let sc = if in_scope { "1" } else { "0" }
     "weixin|" + en + "|" + cfg.workspace + "|" + sc + "|" + cfg.weixin_bot_token + "|" + cfg.weixin_bot_id + "|" + cfg.weixin_user_id + "|" + cfg.weixin_binding_id + "|" + cfg.weixin_base_url + "|" + cfg.weixin_cdn_base_url + "|" + cfg.weixin_route_tag
+  } else if cfg.kind == "telegram" {
+    // (its users are no credentials: one paired or taken away does not connect the bot again)
+    let (in_scope, _) = comma_workspace_in_scope(data, cfg.workspace)
+    "telegram|" + en + "|" + cfg.workspace + "|" + (if in_scope { "1" } else { "0" }) + "|" + cfg.telegram_bot_id + "|" + cfg.telegram_bot_token
   } else if cfg.kind == "slack" {
     let (in_scope, _) = comma_workspace_in_scope(data, cfg.workspace)
     "slack|" + en + "|" + cfg.workspace + "|" + (if in_scope { "1" } else { "0" }) + "|" + cfg.slack_app_token + "|" + cfg.slack_bot_token
@@ -712,6 +716,7 @@ fn run_connects(
       "feishu" => connects_proto::ConnectKind::Feishu
       "group" => connects_proto::ConnectKind::Group
       "weixin" => connects_proto::ConnectKind::Weixin
+      "telegram" => connects_proto::ConnectKind::Telegram
       _ => connects_proto::ConnectKind::Comma
     }
     let tok = if cfg.kind == "slack" {
@@ -720,6 +725,8 @@ fn run_connects(
       cfg.comma_token
     } else if cfg.kind == "weixin" {
       cfg.weixin_bot_token
+    } else if cfg.kind == "telegram" {
+      cfg.telegram_bot_token
     } else {
       cfg.feishu_app_secret
     }
@@ -727,6 +734,8 @@ fn run_connects(
       slack_base_url(w)
     } else if cfg.kind == "comma" {
       cfg.comma_server
+    } else if cfg.kind == "telegram" {
+      telegram_api_base()
     } else if cfg.kind == "weixin" {
       if cfg.weixin_base_url != "" { cfg.weixin_base_url } else { station_connects::WEIXIN_DEFAULT_BASE_URL }
     } else {
@@ -741,7 +750,9 @@ fn run_connects(
     let feishu = cfg.enabled && cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != "" && in_scope
     let (wx_in_scope, _) = if cfg.kind == "weixin" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
     let weixin = cfg.enabled && cfg.kind == "weixin" && cfg.weixin_bot_token != "" && cfg.weixin_bot_id != "" && wx_in_scope
-    let ended : Option[Channel[Bool]] = if slack || feishu || weixin { Some(Channel::new(1)) } else { None }
+    let (tg_in_scope, _) = if cfg.kind == "telegram" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
+    let telegram = cfg.enabled && cfg.kind == "telegram" && cfg.telegram_bot_token != "" && cfg.telegram_bot_id != "" && tg_in_scope
+    let ended : Option[Channel[Bool]] = if slack || feishu || weixin || telegram { Some(Channel::new(1)) } else { None }
     running.set(cfg.id, Worker::{stop:own,ended:ended,fingerprint:fp})
     match ended {
       Some(done) => {
@@ -752,6 +763,8 @@ fn run_connects(
             run_slack_worker(w, s, data, move c, move h, inbound, on_change, own)
           } else if weixin {
             run_weixin_worker(w, data, move c, move h, inbound, on_change, own)
+          } else if telegram {
+            run_telegram_worker(w, data, move c, move h, inbound, on_change, own)
           } else {
             run_feishu_worker(w, data, move c, move h, inbound, on_change, own)
           }

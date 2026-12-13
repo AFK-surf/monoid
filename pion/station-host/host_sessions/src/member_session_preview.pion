@@ -149,6 +149,11 @@ fn wanted_poster(name : String) -> Bool {
   lower.ends_with(".webm") || lower.ends_with(".ogv") || lower.ends_with(".mkv") || lower.ends_with(".avi")
 }
 
+fn wanted_image_thumb(name : String) -> Bool {
+  let lower = station_common::ascii_lower(name)
+  lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp")
+}
+
 fn slice_bytes(b : Bytes, offset : Int, want : Int) -> Bytes {
   if offset >= b.length() || want <= 0 { return Bytes::new(0) }
   let take = if offset + want > b.length() { b.length() - offset } else { want }
@@ -591,6 +596,13 @@ fn poster_path_for(video : String, thumbs_dir : String) -> String {
 fn discard_posters(video : String, thumbs_dir : String) -> Unit {
   let id = crypto::sha256_hex(video.to_bytes())
   for len in [16, 32] { let _ = station_sys::unlink(thumbs_dir + "/" + id.slice(0, len) + ".poster.jpg") } // cap: poster cache keys use 16 or 32 hex digits
+}
+
+fn discard_image_thumbs(image : String, thumbs_dir : String) -> Unit {
+  let id = crypto::sha256_hex(image.to_bytes()).slice(0, 32) // cap: image thumb cache keys use 32 hex digits
+  for ext in [".jpg", ".png", ".webp"] {
+    let _ = station_sys::unlink(thumbs_dir + "/" + id + ext)
+  }
 }
 
 fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String) -> Option[String] {

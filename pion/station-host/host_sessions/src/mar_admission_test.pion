@@ -19,7 +19,16 @@ test "MAR subscription excludes Claude and uses a private Codex key file" {
   debug_assert(mar_setup(opts).is_err())
   let codex = d::Profile::{ ..p,runtime:Some(d::RuntimeKind::Codex) }
   let raw = mar_setup(d::OpenOptions::{ ..opts,profile:codex }).unwrap_or("")
-  debug_assert(raw.contains("mar-codex.token") && !raw.contains("private"))
+  let exec = prop(mar_json(raw),"execution")
+  debug_assert(field(prop(exec,"auth"),"kind") == "key_file")
+  debug_assert(field(prop(exec,"auth"),"path") == "/example/home/mar-codex.token")
+  debug_assert(!raw.contains("expires_at_ms") && !raw.contains("4102444800000") && !raw.contains("private"))
+  let lease = mar_lease("c",Some(raw))
+  debug_assert(lease.is_hot_reloadable() && lease.expires_at_ms.is_none())
+  for expires in ["1","4102444800000.5","9007199254740992","null","\"4102444800000\""] {
+    let grant = "{\"expiresAt\":"+expires+"}"
+    debug_assert(mar_setup(d::OpenOptions::{ ..opts,profile:codex,external_token:Some(grant) }).is_err(),expires)
+  }
 }
 
 test "MAR custom model and session environment" {

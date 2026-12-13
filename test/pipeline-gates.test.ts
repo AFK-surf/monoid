@@ -313,10 +313,14 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
     "deltas-android-SHA": "put-android", "deltas-desktop-SHA": "put-mac", "deltas-desktop-win-SHA": "put-win", "deltas-desktop-win-arm64-SHA": "put-win-arm64",
     "release-desktop-win-SHA": "put-win", "release-desktop-win-arm64-SHA": "put-win-arm64",
   };
-  for (const m of pipeline.matchAll(/upload-artifact@v4\n\s+with: \{ name: "((?:release|deltas)-[^"]+)"/g)) {
-    const name = m[1]!.replace("${{ github.sha }}", "SHA");
-    assert.ok(/\$\{\{ env\.PART \}\}/.test(name) || name in artifacts, `${name}: an uploaded release artifact this test does not know`);
-  }
+  const uploads = [...pipeline.matchAll(/uses: actions\/upload-artifact@(\S+)\n\s+with: \{ name: "((?:release|deltas)-[^"]+)"/g)];
+  const delta = "deltas-${{ env.PART }}-SHA";
+  const expected = [...Object.keys(artifacts).filter((name) => name.startsWith("release-")), delta, delta];
+  const names = uploads.map(([, version, name]) => {
+    assert.equal(version, "v7", `${name} must use actions/upload-artifact@v7`);
+    return name!.replace("${{ github.sha }}", "SHA");
+  });
+  assert.deepEqual(names.sort(), expected.sort(), "upload each release and both delta declarations");
   const glob = (g: string) => new RegExp(`^${g.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
   for (const name of Object.keys(PUTS)) {
     const block = jobBlock(pipeline, name);
@@ -335,7 +339,7 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
   }
   const putSteps = jobBlock(pipeline, "put-station");
   // its release artifact by exact name: one missing fails the put (a pattern matching none passed, its feed left as it was)
-  assert.match(putSteps, /uses: actions\/download-artifact@v4\n\s+with: \{ name: "\$\{\{ env\.RELEASES \}\}", path:/);
+  assert.match(putSteps, /uses: actions\/download-artifact@v8\n\s+with: \{ name: "\$\{\{ env\.RELEASES \}\}", path:/);
   assert.match(putSteps, /- name: The station's deltas in its feed\n\s+if: env\.PART == 'station'\n/);
   // (without the list release-put.sh deletes the staged copies it took back, inline)
   assert.match(putSteps, /run: STILLFAIL_STAGED_LIST="\$RUNNER_TEMP\/staged-keys" sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"\n/);
@@ -386,18 +390,6 @@ test("done: deployed/beta moves only once every part the plan said to release is
   // the reviewer's case: Windows planned, its updater failed, both builds and the put skipped, planned-out skipped too
   assert.equal(evalJob("done", { "desktop-win": "skipped", "desktop-win-arm64": "skipped", "put-win": "skipped", "put-win-arm64": "skipped" }, { outputs: { ...none, win_beta: "true" } }), false,
     "a planned Windows release skipped behind its updater holds the tag");
-});
-
-test("Windows beta: a failed or cancelled core build skips both targets and planned-out and holds the tag", () => {
-  const outputs = { win_beta: "true" };
-  for (const result of ["failure", "cancelled"]) {
-    const results = { "core-hbc-win": result, "desktop-win": "skipped", "desktop-win-arm64": "skipped" };
-    assert.equal(planned({ outputs, results }), "skipped", result);
-    for (const target of ["desktop-win", "desktop-win-arm64"]) {
-      assert.equal(evalJob(target, results, { outputs }), false, `${target} after ${result}`);
-    }
-    assert.equal(evalJob("done", { ...results, "put-win": "skipped", "put-win-arm64": "skipped" }, { outputs }), false, result);
-  }
 });
 
 test("station-update and changelog follow the puts: the station's own, and no put at all", () => {

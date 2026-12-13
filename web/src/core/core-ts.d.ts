@@ -6,10 +6,9 @@ declare module "@stillfail/core-ts/web" {
   export type IrohModule = { bind(options: { secretKey: Uint8Array; relayUrls: string[]; backupKeepAliveMs?: number; backupIdleMs?: number }): Promise<unknown> };
   /** What the core uses of SQLite's WASM build (`@sqlite.org/sqlite-wasm`), as the worker loads it. */
   export type WasmSqlite = {
-    open(path: string): never;
+    open(path: string): Promise<import("@sqlite.org/sqlite-wasm").OpfsSAHPoolDatabase>;
     memory(): never;
     unlink(path: string): boolean;
-    reserve(files: number): Promise<void>;
     /** The C API a budget and the meter take (`wasmCapiOf`): none where the build lacks it. */
     capi?: WasmCapi | undefined;
   };

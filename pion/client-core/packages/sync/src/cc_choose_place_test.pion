@@ -268,12 +268,11 @@ test "none on the allowlist, the policy in force: a station that runs the model 
 test "the preset picked as it is asked is the chat's, and a speed it did not carry is never the station's own" {
   let rt = effect::Runtime::new()
   let core = ch_core(rt, ChStation::new())
-  let alpha = base_codec::json_obj([("p", cp_j("{\"id\":\"alpha\",\"name\":\"Alpha\",\"home\":\"st1\",\"dirs\":[],\"instructions\":\"\"}")), ("station", base_codec::json_str(ch_st("st1"))), ("before", base_codec::Json::Null)])
+  let alpha = base_codec::json_obj([("p", cp_j("{\"id\":\"alpha\",\"name\":\"Alpha\",\"home\":\"st1\",\"dirs\":[],\"instructions\":\"\"}")), ("station", base_codec::json_str(ch_st("st1")))])
   let carry = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")), ("fast", base_codec::json_bool(true)), ("picked", alpha)])
   match core.choose_create(ch_st("st1"), "new", Some(carry)) {
     Ok(ask) => {
-      let preset = match present::cj_text(present::cj_at(ask, "presetCopy"), "id") { Some(x) => x; None => ch_s(ask, "preset") }
-      ch_must(preset == "alpha", "the preset carried: " + base_codec::json_stringify(ask))
+      ch_must(present::cj_text(present::cj_at(ask, "presetCopy"), "id") == Some("alpha") && present::cj_get(ask, "preset").is_none(), "the preset carried: " + base_codec::json_stringify(ask))
       ch_must(ch_s(ask, "speed") == "absent", "no speed carried, none: " + base_codec::json_stringify(ask))
     }
     Err(e) => ch_must(false, e.message)

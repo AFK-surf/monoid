@@ -12,7 +12,19 @@ const opts: OpenOptions = {
 
 test("MAR keeps benign session variables and excludes provider credentials", () => {
   const keep = { CUSTOM: "value", SSH_AUTH_SOCK: "/example/socket", GH_TOKEN: "test", API_KEY_FILE: "example", TMPDIR: "/example", NO_PROXY: "local", HTTPS_PROXY: "http://proxy", GIT_AUTHOR_NAME: "Dev" };
-  assert.deepEqual(marEnv({ ...keep, OPENAI_API_KEY: "private", ANTHROPIC_BASE_URL: "private", STILLFAIL_DSH_KEY: "private", ANTHROPIC_API_KEY: "private", STILLFAIL_MCP_TOKEN: "private" }), keep);
+  assert.deepEqual(marEnv({
+    ...keep,
+    OPENAI_API_KEY: "private",
+    ANTHROPIC_BASE_URL: "private",
+    STILLFAIL_DSH_KEY: "private",
+    ANTHROPIC_API_KEY: "private",
+    STILLFAIL_MCP_TOKEN: "private",
+    MOONSHOT_API_KEY: "private",
+    KIMI_API_KEY: "private",
+    OPENROUTER_API_KEY: "private",
+    OPENCODE_GO_API_KEY: "private",
+    OPENCODE_API_KEY: "private",
+  }), keep);
 });
 
 test("MAR local models do not need a catalog entry", async () => {
@@ -29,7 +41,15 @@ test("MAR excludes Claude subscriptions and uses only the Codex execution file",
   assert.deepEqual(profileRuntimes(codex), ["codex", "mar"]);
   const grant = async () => ({ token: "private", account: "a", expiresAt: 4102444800000 });
   await assert.rejects(marBinding("/example", { ...opts, profile: claude }, grant), /subscription/);
-  const { params } = await marBinding("/example", { ...opts, profile: codex }, grant);
+  const { params, lease, grantExpiresAt } = await marBinding("/example", { ...opts, profile: codex }, grant);
+  assert.equal(grantExpiresAt, 4102444800000);
+  assert.equal(lease.kind, "hot_reloadable");
+  assert.equal(lease.expiresAtMs, null);
+  assert.equal("expires_at_ms" in params.execution, false);
+  assert.doesNotMatch(JSON.stringify(params), /4102444800000/);
+  for (const expiresAt of [1, 4102444800000.5, Number.MAX_SAFE_INTEGER + 1, NaN]) {
+    await assert.rejects(marBinding("/example", { ...opts, profile: codex }, async () => ({ expiresAt })), /expired/);
+  }
   assert.deepEqual(params.execution.auth, { kind: "key_file", path: "/example/mar-codex.token" });
   assert.doesNotMatch(JSON.stringify(params), /private/);
 });

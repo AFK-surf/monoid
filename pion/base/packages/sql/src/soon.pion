@@ -41,7 +41,10 @@ pub fn Sql::in_soon_tx[T](
       }
     }
   }
-  match f(Burst::in_step(self)) {
+  self.in_soon_depth += 1
+  let res = f(Burst::in_step(self))
+  self.in_soon_depth -= 1
+  match res {
     SqlResult::Ok(n) => {
       let earlier = match (deadline_ms, self.soon_deadline_ms) {
         (Some(d), Some(old)) => d < old

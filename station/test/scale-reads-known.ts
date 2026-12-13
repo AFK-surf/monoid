@@ -16,8 +16,8 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatMarks | station | 3151ed7eb1245907 | stepsMax": 5708,
   "chatMarks | station | 4daf2f34ced0d5c5 | steps": 775,
   "chatMarks | station | 4daf2f34ced0d5c5 | stepsMax": 775,
-  "chatMarks | station | 56e069b5ab60b29b | steps": 779,
-  "chatMarks | station | 56e069b5ab60b29b | stepsMax": 779,
+  "chatMarks | station | a8350288862f585d | steps": 780,
+  "chatMarks | station | a8350288862f585d | stepsMax": 780,
   "chatMarks | station | 65e812284111cee6 | calls": 150,
   "chatMarks | station | 680cde19871eaf8e | steps": 776,
   "chatMarks | station | 680cde19871eaf8e | stepsMax": 776,
@@ -86,8 +86,8 @@ export const KNOWN_TEN: Record<string, number> = {
   "chatMarks | station | 3151ed7eb1245907 | stepsMax": 19008,
   "chatMarks | station | 4daf2f34ced0d5c5 | steps": 2525,
   "chatMarks | station | 4daf2f34ced0d5c5 | stepsMax": 2525,
-  "chatMarks | station | 56e069b5ab60b29b | steps": 2529,
-  "chatMarks | station | 56e069b5ab60b29b | stepsMax": 2529,
+  "chatMarks | station | a8350288862f585d | steps": 2530,
+  "chatMarks | station | a8350288862f585d | stepsMax": 2530,
   "chatMarks | station | 65e812284111cee6 | calls": 500,
   "chatMarks | station | 680cde19871eaf8e | steps": 2526,
   "chatMarks | station | 680cde19871eaf8e | stepsMax": 2526,
@@ -204,7 +204,7 @@ export const WHY: Record<string, string> = {
     "Reads sessions, json_each whole (a full scan); its steps a run grow with the station (sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "4daf2f34ced0d5c5":
     "Its steps a run grow with the station (muted_chats, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "56e069b5ab60b29b":
+  "a8350288862f585d":
     "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "5a4596b2c11cecbd":
     "Reads sessions whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",

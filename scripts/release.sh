@@ -37,13 +37,13 @@
 # long they may take, 90 s), which never hold a release back. The Windows installer goes with its raw form (`--raw`,
 # <exe>.raw.zst: what later releases' deltas are made from), its hash in the signed words.
 set -eu
-# The feeds installed apps update from carry apps with the Hermes core in them: pion/app's STILLFAIL_CORE=dual (the
-# default, what every platform's release ships: both cores, Hermes unless the person turns 纯 Pion 核心 on) or ts (the
-# Hermes core alone). An environment that asks for the Pion core's alone (pion/app/scripts' STILLFAIL_CORE=pion, made
-# apart and put on no feed) is refused before anything is built, signed or put, whatever is asked of this script.
-case "${STILLFAIL_CORE:-dual}" in
-  dual | ts) ;;
-  *) echo "release.sh: the release feeds ship STILLFAIL_CORE=dual or ts alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
+# The feeds installed apps update from carry pion/app's apps on the Pion core alone (STILLFAIL_CORE=pion, the default:
+# nothing of Hermes, pion/app/scripts/check-zero-hermes.sh). An environment that asks for another core (ts or dual,
+# whose apps carry Hermes; iOS's TestFlight alone still does, and goes on no feed of this script's) is refused before
+# anything is built, signed or put, whatever is asked of this script.
+case "${STILLFAIL_CORE:-pion}" in
+  pion) ;;
+  *) echo "release.sh: the release feeds ship STILLFAIL_CORE=pion alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mktemp -d)
@@ -213,7 +213,7 @@ for platform in $platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   parts="launcher mesh runner rescue reader station-pion"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
-  case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
+  case $platform in win32-*) parts="$parts screen agent-desktop" ;; *) parts="$parts mar" ;; esac
   case $platform in linux-*) parts="$parts screen-linux" ;; esac
   for part in $parts; do node "$root/scripts/native.ts" fetch "$part" "$platform" > /dev/null || : & done
 done
@@ -222,7 +222,6 @@ wait
 # STILLFAIL_STATION_BUILT), so that the platforms below are bundled side by side, each its own directory.
 for platform in $platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
-  node "$root/scripts/posthog-key.ts" >&2
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
   export STILLFAIL_STATION_BUILT=1
   break
@@ -236,7 +235,7 @@ for platform in $platforms; do
       # app's ids, name, program and links, signed by the same team, so an installed Electron app's updater takes it
       # (Squirrel.Mac installs an update only if it meets the running app's designated requirement, which the Electron
       # app's builds made AFK's team, not one certificate) and it keeps that app's data, sign-in and sealed keys where
-      # they were (client/hermes-host/apple_core.mm). Built by pion/app/scripts/beta.sh mac (the core's shell
+      # they were (pion/app/packages/stillfail_host/native/stillfail_host_apple.m). Built by pion/app/scripts/beta.sh mac (the core's shell
       # prebuilt). Its zip is named as the
       # Electron app's were (the site's download, /releases/latest/mac, prefers mac/(beta/)latest.json's dmg when present and falls back to file; release-prune.ts keeps both zip and dmg), on two
       # feeds (scripts/mac-feeds.sh): mbui's own updater's (mac/latest.json, mac/beta/latest.json, an AppRelease: what
@@ -313,7 +312,7 @@ for platform in $platforms; do
       # The Windows app (fail.still.desktop; with --beta the beta app, fail.still.desktop.beta) is the pure-Pion app
       # (pion/app) in the Electron app's place, as the Mac one is: pion/app/scripts/win.sh's stable or beta variant (the
       # Electron app's id, name, program and links, its data, sign-in and sealed keys where they were:
-      # client/hermes-host/win_core.c), packed in its installer (pion/app/windows/setup.c), which an
+      # pion/app/packages/stillfail_host/native/stillfail_host_win_dir.h), packed in its installer (pion/app/windows/setup.c), which an
       # installed Electron app's updater runs as it ran its own (--updated /S --force-run). Named as the Electron app's
       # were (the site's download, /releases/latest/win(-beta), and release-prune.ts go by the yml's), signed (its .sig,
       # which that app checks before it runs it), on two feeds (scripts/win-feeds.sh): mbui's own updater's
@@ -334,8 +333,8 @@ for platform in $platforms; do
       arch=x64 feed=win
       [ "$platform" = desktop-win ] || arch=arm64 feed=win-arm64
       exe="$product${beta:+-beta}-0.1.$build-$arch-win.exe"
-      # (MBUI_WIN_BUILT, <variant>:<build>: the app built so already, the core's bytecode, the engine and the shell put
-      # beside it (CI's desktop-win, its build begun in the background before this): not built again)
+      # (MBUI_WIN_BUILT, <variant>:<build>: the app built so already, the shell and ghostty-vt.dll put beside it
+      # (CI's desktop-win, its build begun in the background before this): not built again)
       [ "${MBUI_WIN_BUILT:-}" = "$variant:$build" ] || MBUI_WIN_ARCH=$arch MBUI_VARIANT=$variant MBUI_BUILD=$build bash "$root/pion/app/scripts/win.sh" build
       setup_out=$root/pion/app/out/setup
       [ "$arch" = x64 ] || setup_out=$root/pion/app/out/setup-$arch
@@ -370,7 +369,7 @@ for platform in $platforms; do
       # fail.still.android on android/latest.json; with --beta fail.still.android.beta on android/beta/latest.json. The
       # beta app is the pure-Pion app (pion/app) in the place of the one in Kotlin: the same package, signed with
       # the same key, so an installed beta updates to it, its files and sign-ins taken as they are (its CoreHost);
-      # built by pion/app/scripts/beta.sh build (its APK's packer in Pion, the engine and shell prebuilt). The
+      # built by pion/app/scripts/beta.sh build (its APK's packer in Pion, the shell prebuilt). The
       # stable app is too (the Kotlin one stopped at 0.1.4520): apk.json's `stable` variant, fail.still.android, the
       # same key, updating the Kotlin app in place.
       variant=${beta:+beta}
@@ -386,7 +385,6 @@ for platform in $platforms; do
         root="$root" sh -c '
           set -e
           bash "$root/pion/app/scripts/beta.sh" tools
-          node "$root/scripts/native.ts" fetch engine android-arm64 > /dev/null
           node "$root/scripts/native.ts" fetch shell android-arm64 > /dev/null
           bash "$root/pion/app/scripts/beta.sh" build
         '

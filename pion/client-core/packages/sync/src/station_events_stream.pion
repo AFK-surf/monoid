@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "effect"
+import "present"
 import "sql"
 import "shell"
 import "store"
@@ -361,6 +362,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let retold_marks : Array[SharedMarkChange] = []
   let deferred_rows : Array[(String, Option[base_codec::Json])] = []
   let before_entry = self.db.table_generation("entry")
+  let replaced : Array[(Int, Int)] = []
   let pending_events : Array[CoreEvent] = []
   let batch_updates : Array[base_codec::Json] = []
   let overview_told : Array[(String, base_codec::Json)] = []
@@ -491,13 +493,15 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       if searched_event(ev_name) {
         (self.on_searched)()
       }
-      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves=if ev_again { None } else { moves_told }) {
+      let first = replaced.length()
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, live_moves=if ev_again { None } else { moves_told }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
           applied += n
           if ev_name == "overview" || ev_name == "overview-patch" { overview_told.push((ev_name, payload)) }
+          let appended = unreplaced(payload, replaced, first)
           if ev_name == "thread" && !ev_again {
-            match (j_opt_u64(payload, "id"), base_codec::json_get(payload, "entries")) {
+            match (j_opt_u64(payload, "id"), base_codec::json_get(appended, "entries")) {
               (Some(th_u64), Some(base_codec::Json::Arr(xs))) => {
                 let seqs : Array[Int] = []
                 for xi in 0..<xs.length() {
@@ -517,8 +521,8 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
           }
           if n > 0 {
             record_written_overview_updates(ev_name, payload, batch_updates)
-            if trace_sends && !ev_again && (ev_name == "session" || ev_name == "thread") {
-              memory_events.push((if ev_name == "session" { "send-session" } else { "send-thread" }, payload, false))
+            if trace_sends && !ev_again && (ev_name == "session" || (ev_name == "thread" && (first == replaced.length() || present::cj_arr(appended, "entries").length() > 0))) {
+              memory_events.push((if ev_name == "session" { "send-session" } else { "send-thread" }, appended, false))
             }
             if ev_name == "session" && j_opt_str(payload, "from").is_some() {
               memory_events.push(("session-came", payload, false))
@@ -595,6 +599,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   match saved {
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
+      store::thread_reads_failed(self.db, self.station)
       self.partial_reads.clear()
       self.told_reads.clear()
       self.clear_overview_baselines()
@@ -611,6 +616,10 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       if before_entry != after_entry {
         let threads = removed_peek_threads.copy()
         let numbers : Array[(Int, Int)] = []
+        for pair in replaced {
+          threads.push(pair.0)
+          numbers.push(pair)
+        }
         for ev in pending_events {
           match ev {
             CoreEvent::EntryAdded(_, th, entry, _) => {
@@ -624,6 +633,11 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
       }
       self.burst_committed()
+      if replaced.length() > 0 { self.replacements_committed(replaced) }
+      for th in removed_peek_threads {
+        self.revisions.running.remove(th)
+        self.revisions.moved(th)
+      }
       self.retell_overview(overview_told)
       for item in deferred_rows { self.shared_events.set(item.0, item.1) }
       if retold_marks.length() > 0 {
@@ -762,9 +776,11 @@ fn StationEvents::stream_loop_after_wait_k(self : StationEvents, rt : effect::Ru
   self.stream_loop_k(rt, k)
 }
 
-/// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!).
+/// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!). A loop is told it was let go of
+/// only as it next runs (an interrupt wakes it in a later turn): by then a stream started in its place may say the link,
+/// and this one says nothing over it (`link.ts`: a follow its successor took over from touches nothing of the link).
 fn StationEvents::mark_stopped_if_not_paused(self : StationEvents) -> Unit {
-  if !self.paused_for_admission {
+  if !self.paused_for_admission && self.stopped && self.stream_fiber.is_none() {
     self.set_state(ConnectionState::Disconnected("stopped"))
   }
 }
@@ -936,6 +952,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
   }
   let rates_supported = [false]
+  let usage_days = [false]
   let child = rt.fork_quiet_named("sse-stream:" + self.station, fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
     let on_headers = fn(resp_headers : Array[(String, String)]) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
@@ -977,6 +994,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         None => ()
       }
       rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
+      usage_days[0] = header_said(resp_headers, "stillfail-usage-days") == Some("1")
       has_replay_end[0] = header_said(resp_headers, "stillfail-replay-end") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
       // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
@@ -1039,6 +1057,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.stream_numbered()
         self.live_rates.clear()
         self.live_rates_supported = rates_supported[0]
+        self.usage_days_supported = Some(usage_days[0])
         let was_online = self.link.state == "online"
         if self.handing_over {
           // (taken over from a stream open and heard: the records are current, its link stays as it was)
