@@ -150,6 +150,14 @@ fn Mesh::open_in_k(
       }
     }
   }
+  let device = match on {
+    None => self.id
+    Some(_) =>
+    match self.sh.ask("iroh.endpointId", base_codec::json_obj([("id", endpoint)])) {
+      shell::AskResult::Ok(base_codec::Json::Str(s)) if s.length() > 0 => s
+      _ => self.id
+    }
+  }
   let addr_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(peer)),
     ("relays", json_strings(relays)),
@@ -227,7 +235,7 @@ fn Mesh::open_in_k(
   })
   effect::race_first_k(
     fn(rk : (effect::Exit[Link]) -> Unit) -> Unit {
-      credentials(self.id, fresh, fn(cex : effect::Exit[Presented]) -> Unit {
+      credentials(device, fresh, fn(cex : effect::Exit[Presented]) -> Unit {
         match cex {
           effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
           effect::Exit::Failed(e) => {
@@ -272,6 +280,7 @@ fn Mesh::open_in_k(
                                     uid: next_uid(),
                                     peer: peer,
                                     link_scope: place.link_scope,
+                                    device_id: device,
                                     sh: sh,
                                     conn: conn,
                                     control: control,
