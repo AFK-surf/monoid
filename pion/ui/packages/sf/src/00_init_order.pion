@@ -8171,6 +8171,9 @@ fn offers_row_on() -> ui::Style {
   style_kept(436, fn() { offers_row().then(ui::css("bg=Hover")) })
 }
 
+// A row of offers lined up by its first line (offers_node's `first_line`).
+let offers_row_first : ui::Style = ui::style(align=.AFirstLine)
+
 // origin: tokens.mbt:3039:5:33:33
 // origin-probes: mbt_div_probe=3039:59
 pub let row_top_in_y : Double = row_corner - mouse_head_h / 2.0
