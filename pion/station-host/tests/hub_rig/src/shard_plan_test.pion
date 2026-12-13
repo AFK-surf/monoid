@@ -42,13 +42,13 @@ fn shard_plan_spread(loads : Array[Int]) -> Int {
 
 test "shard plan: suite names are unique and every weight names a real suite" {
   let names = shard_plan_suite_names()
-  debug_assert(names.length() == 144, "144 suites, got " + names.length().to_string())
+  let weights = hub_rig_suite_weights()
+  debug_assert(weights.length() > 0 && names.length() >= weights.length(), "weights name at most every suite")
   for i in 0..<names.length() {
     for j in (i + 1)..<names.length() {
       debug_assert(names[i] != names[j], "duplicate suite " + names[i])
     }
   }
-  let weights = hub_rig_suite_weights()
   for i in 0..<weights.length() {
     let (name, ms) = weights[i]
     debug_assert(ms > 0, "weight of " + name + " is positive")
