@@ -607,18 +607,25 @@ fn maybe_failover_before_turn_with_config(
   prof_id : String,
   pinned : Bool,
 ) -> (String, String) {
-  if pinned { return (rt, prof_id) }
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
-  if !owner.failover.cap_queue.is_queued(key) {
+  let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home)
+  let mut in_among = false
+  for p in among {
+    if p.id == prof_id {
+      in_among = true
+      break
+    }
+  }
+  if pinned && in_among { return (rt, prof_id) }
+  if !pinned && !owner.failover.cap_queue.is_queued(key) {
     match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws) {
       Some(back_id) => return (rt, back_id)
       None => ()
     }
   }
-  let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home)
-  if !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~) {
+  if in_among && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~) {
     return (rt, prof_id)
   }
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home)
@@ -629,10 +636,11 @@ fn maybe_failover_before_turn_with_config(
   }
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
+      let allow_pinned = pinned && !in_among
       let changed = if next_rt != rt {
-        switch_session_runtime(db, cfg, key, row, next_rt, next_p.id, now_ms, from=Some(prof_id))
+        switch_session_runtime(db, cfg, key, row, next_rt, next_p.id, now_ms, from=Some(prof_id), allow_pinned~)
       } else {
-        switch_session_profile(db, key, row, next_p.id, from=Some(prof_id))
+        switch_session_profile(db, key, row, next_p.id, from=Some(prof_id), allow_pinned~)
       }
       match changed {
         Ok(1) => {

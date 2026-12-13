@@ -80,6 +80,14 @@ test "warm profile reuse forwards selection errors unchanged" {
     assert_run(s.has_rpc("node.profileId"), "idle agent must check profile selection")
     assert_run(!s.has_rpc("node.outlived"), "selection error must end the reuse check")
     assert_run(!s.has_rpc("node.open"), "selection error must not start an agent")
+    let a = s.actors.actor("s1", "claude")
+    if i == 0 {
+      assert_run(s.has_rpc("agent.dispose"), "non-cap selection error must dispose stale warm agent")
+      assert_run(a.agent is None, "non-cap selection error must clear warm agent")
+    } else {
+      assert_run(!s.has_rpc("agent.dispose"), "session_cap wait must keep warm agent")
+      assert_run(a.agent is Some(_), "session_cap wait must retain warm agent")
+    }
   }
 }
 
