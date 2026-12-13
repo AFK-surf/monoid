@@ -2,6 +2,7 @@ import "base_codec"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
+import "js_json"
 import "jscase"
 import "sql_db"
 import "station_common"
@@ -226,7 +227,11 @@ fn agy_screen(output : String) -> String {
   let from = if lines.length() > 4 { lines.length() - 4 } else { 0 }
   for i in from..<lines.length() { kept.push(lines[i]) }
   let said = kept.join(" / ")
-  if station_common::utf8_char_count(said) > 300 { "…" + station_common::utf8_tail_chars(said, 300) } else { said }
+  let points = js_json::points(said)
+  if points.length() <= 300 { return said }
+  let tail : Array[String] = []
+  for i in (points.length() - 300)..<points.length() { tail.push(points[i]) }
+  "…" + tail.join("")
 }
 
 fn agy_handle_output(p : ProfileLogin, raw_chunk : String, clean : String, words : host_upkeep::Words) -> (Bool, Option[String]) {
