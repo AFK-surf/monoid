@@ -157,6 +157,22 @@ fn fsp_first(db : sql_db::Db, kind : String) -> String {
   panic("the fresh store has no " + kind)
 }
 
+test "fresh schema: core tables have cloud eviction columns and usage defaults before upgrades" {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  fsp_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "create core tables")
+  fsp_assert(db.exec("SELECT cloud_evicted_at FROM sessions").is_ok(), "sessions.cloud_evicted_at")
+  fsp_assert(db.exec("SELECT cloud_evicted_at FROM threads").is_ok(), "threads.cloud_evicted_at")
+  let insert = "INSERT INTO usage (id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output)" +
+  " VALUES ('u', 1, 's', 'claude', 0, 0, 0, 0, 0)"
+  fsp_assert(db.exec(insert).is_ok(), "insert usage")
+  let rows = db.all_rows("SELECT rollup_counted, gen_ms, gen_output FROM usage", []).unwrap_or([])
+  fsp_assert(rows.length() == 1 && fsp_row(rows[0]) == "0|0|0", "usage defaults")
+  db.close()
+}
+
 test "fresh schema: a store given what the steps made is the store the steps make, for each now_ms" {
   // (now_ms no other test opens a store with)
   let first_ms = 1796955000001L

@@ -63,7 +63,7 @@ export type Call =
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
   | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null }
   | { kind: "widgetState"; op: ops.Request; key: string; path: string; state: unknown | undefined }
-  | { kind: "chatXshare"; station: string; workspace: string | null; session: string; thread: number | null; to: string[]; write: boolean }
+  | { kind: "chatXshare"; station: string; workspace: string | null; session: string; thread: number | null; to: string[]; write: boolean; idleMs?: number | null }
   | { kind: "stationJoin"; workspace: string; station: string; name: string | null; mode?: "full" | "tasks" }
   | { kind: "chatSend"; station: string; thread: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null; serialized?: boolean }
   | { kind: "chatCreate"; station: string; ask: Record<string, unknown>; key?: string }
@@ -597,7 +597,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       || [f.width, f.height].some((n) => n !== undefined && (!Number.isSafeInteger(n) || (n as number) <= 0)))) throw CoreError.invalid("invalid uploads");
     return files as { id: string; name: string; size: number; width?: number; height?: number }[];
   };
-  const uploadFields = () => { const files = uploads(); return files.length ? { uploads: files } : {}; };
+  const isEmptySend = (text: string, attachments: unknown, files: unknown[], quotes: unknown) =>
+    text.trim() === "" && (!Array.isArray(attachments) || attachments.length === 0) && files.length === 0 && (!Array.isArray(quotes) || quotes.length === 0);
   // Copies into a station's drive (views/transfers.ts): its params read there.
   if (name === "drive.transfer" || name === "drive.transfer.cancel" || name === "drive.transfer.retry") {
     return { kind: "driveTransfer", action: name === "drive.transfer" ? "start" : name === "drive.transfer.cancel" ? "cancel" : "retry", params: isObject(params) ? (params as Record<string, unknown>) : {} };
@@ -824,7 +825,11 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       ["client", S, "opt"],
       ["serialized", "bool", "opt"],
     ]);
-    return { kind: "chatSendTo", station: p.station as string, session: p.session as string, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null, ...(p.serialized === true ? { serialized: true } : {}) };
+    const attachments = listOf("attachments");
+    const quotes = listOf("quotes");
+    const files = uploads();
+    if (isEmptySend(p.text as string, attachments, files, quotes)) throw CoreError.invalid(t("station.admin.emptyMessage"));
+    return { kind: "chatSendTo", station: p.station as string, session: p.session as string, text: p.text as string, attachments, ...(files.length ? { uploads: files } : {}), quotes, client: p.client as string | null, ...(p.serialized === true ? { serialized: true } : {}) };
   }
   if (bySession && (name === "chat.retry" || name === "chat.discard")) {
     const p = read(params, [
@@ -838,7 +843,11 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     case "chat.send": {
       const p = send(params);
       const serialized = get(params, "serialized") === true;
-      return { kind: "chatSend", station: p.station as string, thread: p.thread as number, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null, ...(serialized ? { serialized: true } : {}) };
+      const attachments = listOf("attachments");
+      const quotes = listOf("quotes");
+      const files = uploads();
+      if (isEmptySend(p.text as string, attachments, files, quotes)) throw CoreError.invalid(t("station.admin.emptyMessage"));
+      return { kind: "chatSend", station: p.station as string, thread: p.thread as number, text: p.text as string, attachments, ...(files.length ? { uploads: files } : {}), quotes, client: p.client as string | null, ...(serialized ? { serialized: true } : {}) };
     }
     case "decision.answer": {
       const p = read(params, [
@@ -1169,8 +1178,18 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["thread", "u64", "opt"],
         ["to", "strings", "req"],
         ["write", "bool", "default"],
+        ["idleMs", "u64", "opt"],
       ]);
-      return { kind: "chatXshare", station: p.station as string, workspace: p.workspace as string | null, session: p.session as string, thread: p.thread as number | null, to: [...new Set(p.to as string[])], write: p.write as boolean };
+      return {
+        kind: "chatXshare",
+        station: p.station as string,
+        workspace: p.workspace as string | null,
+        session: p.session as string,
+        thread: p.thread as number | null,
+        to: [...new Set(p.to as string[])],
+        write: p.write as boolean,
+        ...(p.idleMs !== null ? { idleMs: p.idleMs as number } : {}),
+      };
     }
     case "station.join": {
       const p = read(params, [

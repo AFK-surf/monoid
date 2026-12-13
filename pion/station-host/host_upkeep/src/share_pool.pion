@@ -674,6 +674,35 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   if role == "pool" { base_codec::json_obj_set(obj_fields(out), "browser_supported", base_codec::json_bool(true)) }
   let name = jscase::trim(self.rosters.home_name)
   if home != "" && name != "" { base_codec::json_obj_set(obj_fields(out), "workspace_name", base_codec::json_str(station_common::truncate_utf16(name, 200))) }
+  let rev_by : Map[String, base_codec::Json] = Map::new()
+  let rev_keys : Array[String] = []
+  for kv in obj_fields(jget(self.pool, "owed")) {
+    let sid = kv.0
+    for k in json_strings(kv.1) {
+      match pool_target_of(k) {
+        Some((ws, st)) => {
+          let dk = sid + "\x00" + ws + "\x00" + st
+          if !rev_by.contains(dk) {
+            rev_keys.push(dk)
+            rev_by.set(dk, base_codec::json_obj([
+              ("share_id", base_codec::json_str(sid)),
+              ("workspace", base_codec::json_str(ws)),
+              ("station", base_codec::json_str(st)),
+            ]))
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  if rev_keys.length() > 0 {
+    rev_keys.sort()
+    let revs : Array[base_codec::Json] = []
+    for dk in rev_keys {
+      if revs.length() < POOL_TARGETS_MOST { revs.push(rev_by[dk]) }
+    }
+    base_codec::json_obj_set(obj_fields(out), "pending_revocations", base_codec::json_arr(revs))
+  }
   pool_state_budgeted(out, accounts, said_of)
   if reserve { base_codec::json_obj_set(obj_fields(out), "login", base_codec::json_null()) }
   out

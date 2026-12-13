@@ -1040,3 +1040,32 @@ test "managers' hosts not made a record yet are kept aside whatever the role, bu
   debug_assert(pool_array(file, "legacyHosts").length() == 1 && jstr(pool_array(file, "legacyHosts")[0], "station") == SP_C && pool_array(file, "hosts").length() == 0, "kept aside as a pool")
   let _ = remove_tree_under_root("/tmp", root)
 }
+
+test "pool_state reports sorted deduped pending_revocations even when role is none and omits when empty" {
+  let root = "/tmp/stillfail-share-pool-rev-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
+  let sharing = sp_sharing(root)
+  // Empty owed: pending_revocations omitted.
+  let s0 = sharing.pool_state(None)
+  debug_assert(base_codec::json_get(s0, "pending_revocations") is None, "omitted when empty")
+  // Owed present while role is none: sorted deterministically by (share_id, workspace, station) and deduped.
+  base_codec::json_obj_set(obj_fields(sharing.pool), "role", base_codec::json_str("none"))
+  base_codec::json_obj_set(obj_fields(sharing.pool), "owed", share_json("{\"sh-bbbbbbbbbbbb\":[\"ws-b/" + SP_D + "\",\"ws-a/" + SP_C + "\",\"ws-a/" + SP_C + "\"],\"sh-aaaaaaaaaaaa\":[\"ws-z/" + SP_D + "\",\"ws-a/" + SP_C + "\"]}"))
+  let s1 = sharing.pool_state(None)
+  let revs = pool_array(s1, "pending_revocations")
+  debug_assert(revs.length() == 4, "4 deduped revocations, got " + revs.length().to_string())
+  debug_assert(jstr(revs[0], "share_id") == "sh-aaaaaaaaaaaa" && jstr(revs[0], "workspace") == "ws-a" && jstr(revs[0], "station") == SP_C, "entry 0 sorted")
+  debug_assert(jstr(revs[1], "share_id") == "sh-aaaaaaaaaaaa" && jstr(revs[1], "workspace") == "ws-z" && jstr(revs[1], "station") == SP_D, "entry 1 sorted")
+  debug_assert(jstr(revs[2], "share_id") == "sh-bbbbbbbbbbbb" && jstr(revs[2], "workspace") == "ws-a" && jstr(revs[2], "station") == SP_C, "entry 2 sorted")
+  debug_assert(jstr(revs[3], "share_id") == "sh-bbbbbbbbbbbb" && jstr(revs[3], "workspace") == "ws-b" && jstr(revs[3], "station") == SP_D, "entry 3 sorted")
+  // Budget trimming trims display fields (check_text) before pending_revocations.
+  let mut big = ""
+  for _ in 0..<5000 { big = big + "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" }
+  let a = base_codec::json_obj([("label", base_codec::json_str("x")), ("check_text", base_codec::json_str(big)), ("active_targets", base_codec::json_arr([]))])
+  let out = base_codec::json_obj([("role", base_codec::json_str("pool")), ("accounts", base_codec::json_arr([a])), ("borrowed_leases", base_codec::json_arr([])), ("pending_revocations", base_codec::json_arr(revs))])
+  pool_state_budgeted(out, [a], [])
+  debug_assert(base_codec::json_stringify(out).to_bytes().length() <= POOL_STATE_BUDGET, "within budget")
+  debug_assert(jget(a, "check_text") is Null, "display field trimmed first")
+  debug_assert(pool_array(out, "pending_revocations").length() == 4, "pending_revocations preserved over display fields")
+  let _ = remove_tree_under_root("/tmp", root)
+}

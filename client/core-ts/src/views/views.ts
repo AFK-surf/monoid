@@ -1447,11 +1447,13 @@ export type VaultAskOf = { request: string; save: boolean; browse?: boolean; cro
 
 const EMPTY_CHATS_LINKED: ReturnType<typeof chatsLinked> = Object.freeze([]) as unknown as ReturnType<typeof chatsLinked>;
 
-/// The request card `card` names and says what it asks (`vaultAsk`); null for any other.
+/// The request card `card` names and says what it asks (`vaultAsk`); null for any other or one already decided.
 function vaultAskOf(card: J): VaultAskOf | null {
   const request = typeof get(card, "vault") === "string" ? (card.vault as string) : null;
   const ask = get(card, "vaultAsk");
   if (request === null || request === "" || !isObject(ask)) return null;
+  const status = get(ask, "status");
+  if (typeof status === "string" && status !== "") return null;
   const crossWs = str(get(get(ask, "cross"), "workspace"));
   // (a request to rename an item is answered as one to keep: written into the vault, by a device set up)
   return {
@@ -2205,33 +2207,17 @@ export class Views implements Owner {
     if (vaultSlots.length === 0 && pwSlots.length === 0) return null;
     const out = messages.slice();
     if (vaultSlots.length > 0) {
-      this.#vaultSeen.read();
-      this.#vaultSeen.read(ws);
-      let readOthers = false;
-      let readCross: Set<string> | undefined;
-      const asks: VaultAskOf[] = [];
+      const local = this.local;
+      const localSlots: { s: (typeof vaultSlots)[number]; done: NonNullable<ReturnType<typeof local.vaultOutcome>> }[] = [];
+      const pendingSlots: (typeof vaultSlots)[number][] = [];
       for (const s of vaultSlots) {
-        asks.push(s.ask);
-        if (s.ask.browse) {
-          if (!readOthers) {
-            readOthers = true;
-            for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);
-          }
-        } else if (s.ask.crossWs !== undefined) {
-          if (readCross === undefined) readCross = new Set();
-          if (!readCross.has(s.ask.crossWs)) {
-            readCross.add(s.ask.crossWs);
-            this.#vaultSeen.read(s.ask.crossWs);
-          }
-        }
+        const done = local.vaultOutcome(s.ask.request);
+        if (done !== undefined) localSlots.push({ s, done });
+        else pendingSlots.push(s);
       }
-      const answers = this.#core.vaultAnswers?.(ws, asks);
-      for (let i = 0; i < vaultSlots.length; i++) {
-        const s = vaultSlots[i]!;
-        const ans = answers?.[i];
-        const done = this.local.vaultOutcome(s.ask.request);
+      for (const { s, done } of localSlots) {
         const kept = this.#vaultCardKept.get(s.card);
-        if (kept !== undefined && kept.ws === ws && kept.answer === ans && kept.outcome === done) {
+        if (kept !== undefined && kept.ws === ws && kept.answer === undefined && kept.outcome === done) {
           if (kept.inMsg === s.msg) {
             out[s.idx] = kept.outMsg;
           } else {
@@ -2242,8 +2228,8 @@ export class Views implements Owner {
           }
           continue;
         }
-        const shown: J = { ...s.card.vaultAsk, ...(ans ?? {}) };
-        if (done !== undefined && shown.status === undefined) {
+        const shown: J = { ...s.card.vaultAsk };
+        if (shown.status === undefined) {
           shown.status = done.status;
           if (done.scope !== undefined) shown.scope = done.scope;
           if (done.timeout !== undefined) { shown.approvedTimeoutKind = done.timeout.kind; shown.approvedTimeoutSeconds = done.timeout.seconds; }
@@ -2251,8 +2237,52 @@ export class Views implements Owner {
         }
         const nextCard: J = { ...s.card, vaultAsk: shown };
         const nextMsg: J = { ...s.msg, card: nextCard };
-        this.#vaultCardKept.set(s.card, { ws, answer: ans, outcome: done, outCard: nextCard, inMsg: s.msg, outMsg: nextMsg });
+        this.#vaultCardKept.set(s.card, { ws, answer: undefined, outcome: done, outCard: nextCard, inMsg: s.msg, outMsg: nextMsg });
         out[s.idx] = nextMsg;
+      }
+      if (pendingSlots.length > 0) {
+        this.#vaultSeen.read();
+        this.#vaultSeen.read(ws);
+        let readOthers = false;
+        let readCross: Set<string> | undefined;
+        const asks: VaultAskOf[] = [];
+        for (const s of pendingSlots) {
+          asks.push(s.ask);
+          if (s.ask.browse) {
+            if (!readOthers) {
+              readOthers = true;
+              for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);
+            }
+          } else if (s.ask.crossWs !== undefined) {
+            if (readCross === undefined) readCross = new Set();
+            if (!readCross.has(s.ask.crossWs)) {
+              readCross.add(s.ask.crossWs);
+              this.#vaultSeen.read(s.ask.crossWs);
+            }
+          }
+        }
+        const answers = this.#core.vaultAnswers?.(ws, asks);
+        for (let i = 0; i < pendingSlots.length; i++) {
+          const s = pendingSlots[i]!;
+          const ans = answers?.[i];
+          const kept = this.#vaultCardKept.get(s.card);
+          if (kept !== undefined && kept.ws === ws && kept.answer === ans && kept.outcome === undefined) {
+            if (kept.inMsg === s.msg) {
+              out[s.idx] = kept.outMsg;
+            } else {
+              const nextMsg: J = { ...s.msg, card: kept.outCard };
+              kept.inMsg = s.msg;
+              kept.outMsg = nextMsg;
+              out[s.idx] = nextMsg;
+            }
+            continue;
+          }
+          const shown: J = { ...s.card.vaultAsk, ...(ans ?? {}) };
+          const nextCard: J = { ...s.card, vaultAsk: shown };
+          const nextMsg: J = { ...s.msg, card: nextCard };
+          this.#vaultCardKept.set(s.card, { ws, answer: ans, outcome: undefined, outCard: nextCard, inMsg: s.msg, outMsg: nextMsg });
+          out[s.idx] = nextMsg;
+        }
       }
     }
     for (const s of pwSlots) {

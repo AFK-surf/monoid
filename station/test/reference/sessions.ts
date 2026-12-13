@@ -250,7 +250,7 @@ function threadView(
   }
   // Which other workspaces it is shared with, by the session key its link names, on the one chat the share gives alone.
   const shared = shares.get(t.thread.home ?? t.sessions[0]?.session ?? "");
-  v.xshare = shared === undefined || shared.thread !== t.thread.id ? null : { to: shared.to, write: shared.write, by: shared.by, at: shared.at };
+  v.xshare = shared === undefined || shared.thread !== t.thread.id ? null : { to: shared.to, write: shared.write, by: shared.by, at: shared.at, idleMs: shared.idleMs };
   for (const mk of threadKeys(t)) {
     const op = openers.get(mk);
     if (op !== undefined) {

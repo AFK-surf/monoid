@@ -830,6 +830,8 @@ fn slots_changed_now(sess : RuntimeSession) -> Unit {
     for s in all_slots(dev) {
       if !s.stopped && s.core.db_account_sub.is_some() {
         s.core.adb_owners_moved()
+        emit_topic_refresh(s, "chatRow")
+        emit_topic_refresh(s, "chat")
       }
     }
   }

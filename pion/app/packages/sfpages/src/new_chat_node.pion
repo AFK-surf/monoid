@@ -1243,13 +1243,14 @@ fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing)
   if key == "" {
     return
   }
-  // sent, felt as a key's light tap (a no as something refused)
-  ui::haptic(.KeyboardTap)
   let words = sent_words(d)
-  remember_sent_pictures_now(src, d, station)
   let up = signals::untracked(fn() { up_files(d) })
   let going = signals::untracked(fn() { going_files(d) })
   let quotes = signals::untracked(fn() { sent_quotes(d) })
+  guard words::js_space_trim(words) != "" || !up.is_empty() || !going.is_empty() || !quotes.is_empty() else { return }
+  // sent, felt as a key's light tap (a no as something refused)
+  ui::haptic(.KeyboardTap)
+  remember_sent_pictures_now(src, d, station)
   let runs = sent_runs(d, words)
   let rk = station + "\u{1}" + key
   // called what the page was (新对话) until someone names it, as the core calls it
