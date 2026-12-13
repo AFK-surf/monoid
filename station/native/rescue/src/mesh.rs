@@ -222,9 +222,10 @@ pub struct RelayState {
     pub token: Option<String>,
 }
 
-/// A custom relay's config, with the relay token when there is one.
+/// A custom relay's config, with the relay token when there is one and QUIC address discovery off (`quic: None`
+/// avoids periodic UDP 7842 QAD re-probes across non-QAD relays and uncached QAD handshakes).
 fn relay_config(url: &RelayUrl, token: Option<&str>) -> RelayConfig {
-    let config = RelayConfig::from(url.clone());
+    let config = RelayConfig::new(url.clone(), None);
     match token {
         Some(token) => config.with_auth_token(token),
         None => config,
@@ -292,7 +293,12 @@ fn build_relay_mode(trust: &TrustStore, disable_relays: bool, token: Option<Stri
     let mode = if ours_off {
         RelayMode::Disabled
     } else {
-        RelayMode::Default
+        RelayMode::Custom(RelayMap::from_iter(
+            iroh::defaults::prod::default_relay_map()
+                .relays::<Vec<_>>()
+                .into_iter()
+                .map(|c| relay_config(&c.url, None)),
+        ))
     };
     (
         mode,
@@ -967,6 +973,9 @@ mod tests {
         fs::write(data.join("rescue/trust.json"), serde_json::to_string(&snap3).unwrap()).unwrap();
         let _ = sync_endpoint_relays(&ep, &trust, &mut relay_state, None).await;
         assert_eq!(token_on("https://relay-four.example.invalid/".parse().unwrap()).await.as_deref(), Some("h.p.s~sig"));
+
+        let cfg_without_qad = relay_config(&two, None);
+        assert_eq!(cfg_without_qad.quic, None);
 
         ep.close().await;
         let _ = fs::remove_dir_all(&data);

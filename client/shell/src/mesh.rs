@@ -156,9 +156,10 @@ struct GivenPeer {
     address: EndpointAddr,
 }
 /// A scope endpoint's config of `relay`: the root endpoint's relay token on it, handed on to `own` where that is not the
-/// root's key (a neighbor key, `neighbor_secret`), as still.fail's relays admit only the endpoint a token names.
+/// root's key (a neighbor key, `neighbor_secret`), as still.fail's relays admit only the endpoint a token names, with
+/// QUIC address discovery off.
 pub(crate) fn scope_relay(relay: &RelayUrl, root: &SecretKey, own: &SecretKey, token: Option<&str>) -> RelayConfig {
-    let config = RelayConfig::from(relay.clone());
+    let config = RelayConfig::new(relay.clone(), None);
     match token {
         Some(token) if own.public() == root.public() => config.with_auth_token(token),
         Some(token) => config.with_auth_token(iroh_relay::delegate::delegate(root, token, own.public())),

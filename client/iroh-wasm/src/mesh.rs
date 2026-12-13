@@ -41,9 +41,9 @@ struct Validated {
 /// each scope's endpoint handed on to its neighbor key (`set_relay_token`, `scope_relay`).
 pub struct Scopes { pub hub: Arc<Hub>, scopes: Mutex<BTreeMap<Scope, Kept>>, relay_token: std::sync::Mutex<Option<String>> }
 /// A scope endpoint's config of `relay`: the root endpoint's relay token handed on to the neighbor key `own`, as
-/// still.fail's relays admit only the endpoint a token names (client/shell/src/mesh.rs `scope_relay`).
+/// still.fail's relays admit only the endpoint a token names, with QUIC address discovery off (client/shell/src/mesh.rs `scope_relay`).
 fn scope_relay(relay: &RelayUrl, root: &SecretKey, own: EndpointId, token: Option<&str>) -> RelayConfig {
-    let config = RelayConfig::from(relay.clone());
+    let config = RelayConfig::new(relay.clone(), None);
     match token {
         Some(token) => config.with_auth_token(iroh_relay::delegate::delegate(root, token, own)),
         None => config,

@@ -302,9 +302,10 @@ pub async fn bind(options: Options) -> napi::Result<Endpoint> {
 }
 
 /// `insecure`: relays whose certificates are not checked (the tests' own, self-signed, on this machine).
-/// A relay's config: its forwarding entrances and, when there is one, the endpoint's relay token.
+/// A relay's config: its forwarding entrances and, when there is one, the endpoint's relay token, with QUIC address
+/// discovery off (`quic: None` avoids periodic UDP 7842 QAD re-probes across non-QAD relays and uncached QAD handshakes).
 fn relay_config(url: &RelayUrl, entries: impl IntoIterator<Item = RelayUrl>, token: Option<&str>) -> iroh::RelayConfig {
-    let config = iroh::RelayConfig::from(url.clone()).with_entries(entries);
+    let config = iroh::RelayConfig::new(url.clone(), None).with_entries(entries);
     match token {
         Some(token) => config.with_auth_token(token),
         None => config,
@@ -536,7 +537,7 @@ impl Endpoint {
         let public: Vec<Arc<iroh::RelayConfig>> = iroh::defaults::prod::default_relay_map().relays();
         for config in public {
             if on {
-                self.inner.insert_relay(config.url.clone(), config.clone()).await;
+                self.inner.insert_relay(config.url.clone(), Arc::new(relay_config(&config.url, std::iter::empty(), None))).await;
             } else {
                 self.inner.remove_relay(&config.url).await;
             }
@@ -1820,6 +1821,7 @@ mod tests {
         bare.insert_relay(r3.to_string(), Some(String::new())).await.unwrap();
         assert_eq!(bare.inner.remove_relay(&r1).await.unwrap().auth_token, None);
         assert_eq!(bare.inner.remove_relay(&r3).await.unwrap().auth_token, None);
+        assert_eq!(relay_config(&r1, std::iter::empty(), None).quic, None);
         bare.close().await;
     }
 

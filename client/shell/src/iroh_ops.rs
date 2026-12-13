@@ -458,9 +458,11 @@ fn mark_with_dscp(dscp: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// A relay's config as still.fail inserts it: its forwarding entrances and, when there is one, the endpoint's relay token.
+/// A relay's config as still.fail inserts it: its forwarding entrances and, when there is one, the endpoint's relay
+/// token, with QUIC address discovery off (`quic: None` avoids periodic UDP 7842 QAD re-probes across non-QAD relays
+/// and uncached QAD handshakes).
 pub(crate) fn relay_config(url: &RelayUrl, entries: impl IntoIterator<Item = RelayUrl>, token: Option<&str>) -> iroh::RelayConfig {
-    let config = iroh::RelayConfig::from(url.clone()).with_entries(entries);
+    let config = iroh::RelayConfig::new(url.clone(), None).with_entries(entries);
     match token {
         Some(token) => config.with_auth_token(token),
         None => config,
@@ -1134,7 +1136,7 @@ impl Inner {
                         let on = a.get("on").and_then(Value::as_bool).unwrap_or(false);
                         for config in iroh::defaults::prod::default_relay_map().relays::<Vec<_>>() {
                             if on {
-                                endpoint.insert_relay(config.url.clone(), config.clone()).await;
+                                endpoint.insert_relay(config.url.clone(), Arc::new(relay_config(&config.url, std::iter::empty(), None))).await;
                             } else {
                                 endpoint.remove_relay(&config.url).await;
                             }
@@ -1711,5 +1713,22 @@ mod tests {
         pq_client.close().await;
         pq_server.close().await;
         legacy_server.close().await;
+    }
+
+    #[test]
+    fn relay_and_scope_configs_disable_qad() {
+        let relay = relay_url("https://relay-a.example.test/").unwrap();
+        let entry = relay_url("https://entry-a.example.test:8443/").unwrap();
+        let root = SecretKey::from_bytes(&[1u8; 32]);
+        let own = SecretKey::from_bytes(&[2u8; 32]);
+
+        let main_cfg = relay_config(&relay, [entry.clone()], Some("tok"));
+        assert_eq!(main_cfg.quic, None);
+        assert_eq!(main_cfg.entries, vec![entry]);
+        assert_eq!(main_cfg.auth_token.as_deref(), Some("tok"));
+
+        let scope_cfg = crate::mesh::scope_relay(&relay, &root, &own, Some("tok"));
+        assert_eq!(scope_cfg.quic, None);
+        assert!(scope_cfg.auth_token.is_some());
     }
 }

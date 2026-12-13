@@ -172,9 +172,10 @@ pub struct Endpoint {
     relay_token: Rc<std::cell::RefCell<Option<String>>>,
 }
 
-/// A relay's config: its forwarding entrances among `entries` and, when there is one, the device's relay token.
+/// A relay's config: its forwarding entrances among `entries` and, when there is one, the device's relay token,
+/// with QUIC address discovery off.
 fn relay_config(relay: &RelayUrl, entries: &[(RelayUrl, RelayUrl)], token: Option<&str>) -> iroh::RelayConfig {
-    let config = iroh::RelayConfig::from(relay.clone()).with_entries(entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()));
+    let config = iroh::RelayConfig::new(relay.clone(), None).with_entries(entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()));
     match token {
         Some(token) => config.with_auth_token(token),
         None => config,
