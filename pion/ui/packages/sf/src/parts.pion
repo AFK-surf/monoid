@@ -1005,6 +1005,13 @@ fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide :
 }
 
 ///|
+/// The widest a card of `options` needs to be (at least 460pt on wide screens, unbounded on narrow screens),
+/// reusing `options_most` for multi-select cards wrapped in `ask_glass_card_node`.
+pub fn options_most_width(options : Array[(String, String, Bool)], wide : Bool) -> Double {
+  options_most(options, option_type(), wide)
+}
+
+///|
 /// The card's corner: a list card's (a column of rows list_pad in, list_card_corner), its rows round by the ladder's
 /// row corner and their discs concentric with them (as far in as their half less that: the row's pad_in).
 // moved to 00_init_order.pion: options_card_radius

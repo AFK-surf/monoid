@@ -6726,13 +6726,16 @@ let words_keys : String =
 "web-main.composer.retryPaste\u{1e}" +
 "web-main.composer.retryUpload\u{1e}" +
 "web-main.composer.send\u{1e}" +
+"web-main.decisions.answerSome\u{1e}" +
 "web-main.decisions.answerWhat\u{1e}" +
 "web-main.decisions.dismiss\u{1e}" +
 "web-main.decisions.dismissWhat\u{1e}" +
 "web-main.decisions.otherGo\u{1e}" +
 "web-main.decisions.otherText\u{1e}" +
 "web-main.decisions.otherTitle\u{1e}" +
+"web-main.decisions.recommended\u{1e}" +
 "web-main.decisions.reply\u{1e}" +
+"web-main.decisions.replyCount\u{1e}" +
 "web-main.decisions.replyPlaceholder\u{1e}" +
 "web-main.decisions.shutArchived\u{1e}" +
 "web-main.decisions.shutOffline\u{1e}" +
@@ -11790,13 +11793,16 @@ let en_packed : String =
 "Retry upload\u{1e}" +
 "Retry upload\u{1e}" +
 "Send\u{1e}" +
+"Reply with {n} selected\u{1e}" +
 "reply \"{option}\"\u{1e}" +
 "Dismiss\u{1e}" +
 "dismiss it\u{1e}" +
 "Answer anyway\u{1e}" +
 "{who}. Your answer goes straight to the agent.\u{1e}" +
 "Answer for someone else?\u{1e}" +
+"Recommended\u{1e}" +
 "Reply\u{1e}" +
+"Reply with {n}\u{1e}" +
 "Write your reply\u{1e}" +
 "Archived. Restore the chat to answer\u{1e}" +
 "Station offline. You can answer once it reconnects\u{1e}" +
@@ -16842,13 +16848,16 @@ let ja_packed : String =
 "再アップロード\u{1e}" +
 "再アップロード\u{1e}" +
 "送信\u{1e}" +
+"選んだ {n} 件で返信\u{1e}" +
 "「{option}」と返信\u{1e}" +
 "非表示\u{1e}" +
 "非表示にする\u{1e}" +
 "代わりに回答\u{1e}" +
 "{who}。あなたの回答はそのまま agent に渡されます。\u{1e}" +
 "代わりに回答しますか？\u{1e}" +
+"おすすめ\u{1e}" +
 "返信\u{1e}" +
+"{n} 件で返信\u{1e}" +
 "返信を入力\u{1e}" +
 "アーカイブ済みです。チャットを復元すると回答できます\u{1e}" +
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
@@ -21894,13 +21903,16 @@ let ko_packed : String =
 "다시 업로드\u{1e}" +
 "다시 업로드\u{1e}" +
 "전송\u{1e}" +
+"선택한 {n}개로 답장\u{1e}" +
 "\"{option}\" 답장\u{1e}" +
 "다시 알리지 않음\u{1e}" +
 "알림 해제\u{1e}" +
 "대신 답하기\u{1e}" +
 "{who}. 내 답변이 agent에게 바로 전달됩니다.\u{1e}" +
 "대신 답할까요?\u{1e}" +
+"추천\u{1e}" +
 "답장\u{1e}" +
+"{n}개로 답장\u{1e}" +
 "답장 입력\u{1e}" +
 "보관됨. 대화를 복원하면 답할 수 있습니다\u{1e}" +
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
@@ -26946,13 +26958,16 @@ let zh_packed : String =
 "重试上传\u{1e}" +
 "重试上传\u{1e}" +
 "发送\u{1e}" +
+"回复所选的 {n} 项\u{1e}" +
 "回复「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
 "不再提醒\u{1e}" +
 "代为回答\u{1e}" +
 "{who}。你的回答会直接交给 agent。\u{1e}" +
 "代为回答？\u{1e}" +
+"推荐\u{1e}" +
 "回复\u{1e}" +
+"回复 {n} 项\u{1e}" +
 "写下你的回复\u{1e}" +
 "已归档，还原对话后可回复\u{1e}" +
 "Station 离线，恢复连接后可回复\u{1e}" +
@@ -31998,13 +32013,16 @@ let zh_tw_packed : String =
 "重試上傳\u{1e}" +
 "重試上傳\u{1e}" +
 "傳送\u{1e}" +
+"回覆所選的 {n} 項\u{1e}" +
 "回覆「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
 "不再提醒\u{1e}" +
 "代為回答\u{1e}" +
 "{who}。你的回答會直接交給 agent。\u{1e}" +
 "代為回答？\u{1e}" +
+"推薦\u{1e}" +
 "回覆\u{1e}" +
+"回覆 {n} 項\u{1e}" +
 "寫下你的回覆\u{1e}" +
 "已封存，還原對話後可回覆\u{1e}" +
 "Station 離線，恢復連線後可回覆\u{1e}" +

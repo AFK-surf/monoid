@@ -628,6 +628,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["assigneeText", opt("String"), { said: true, doc: "Who needs to decide, in the viewer's words; prepared by the core." }],
     ["type", "String", { doc: "options | text | login" }],
     ["options", opt(vec("DecisionOption"))],
+    ["multiple", opt("bool"), { doc: "For an options card: true when the viewer may pick more than one option. Absent for single-select." }],
     ["placeholder", opt("String"), { said: true, doc: "A text card: the hint its field shows while nothing is written in it, as the agent said it." }],
     ["vault", opt("String"), { doc: "An agent's request to use a vault item: the request's id. An app shows approving it (the options,\nthen the person confirms: `vault.approve` with the option's scope, `vault.deny`) rather than answering in the chat;\na web page says to approve it in the app. Absent where a later post of the chat asks the same request again (its card\nalone)." }],
     ["phoneAsk", opt("PhoneAsk"), { doc: "An agent's request for its person's phone (station/src/adb/grants.ts): drawn in place of the post's words, answered with `adb.decide` (the chat's station)." }],
@@ -700,6 +701,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["resolved", "bool"],
     ["dismissed", opt("bool"), { doc: "Still waiting, and the viewer dismissed it (off their list; the options still work)." }],
     ["chosen", opt("String"), { doc: "The option they picked (their message quoted it with an option's label), its label." }],
+    ["chosenOptions", opt(vec("String")), { doc: "For a multi-select options card: the chosen option labels in card order. Absent for single-select." }],
     ["text", opt("String"), { said: true, doc: "Resolved, in words: 林晓 选了「先不改」, 林晓 回复了, 已换成新的问题." }],
   ], { doc: "Where a decision in a chat's messages stands (core, decisions.ts): still waiting (no person has written since it was\nasked, and no newer one replaced it), or `resolved`, and whether by picking an option (`text` says who answered how)." }),
   RowDecision: struct([

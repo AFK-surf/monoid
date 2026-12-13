@@ -5139,6 +5139,8 @@ let vault_ask_none : sfbase::VaultAsk = sfbase::VaultAsk::{
 
 // origin: message_decision_node.mbt:431:1:45:64
 let reply_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
+// monoid-process-global: multi-select option drafts keyed by (station, thread, seq)
+let option_picks : collections::OrderedMap[String, signals::Signal[Array[String]]] = collections::ordered_map_new()
 
 // origin: message_decision_node.mbt:841:1:35:35
 fn cache_cold_card() -> ui::Style {

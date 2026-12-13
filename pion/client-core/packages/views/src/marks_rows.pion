@@ -78,7 +78,7 @@ pub fn quick_detail(detail : String) -> String {
 /// units long, as its chat shows them (the recommended last); where any says more of itself (a `detail`), each one's
 /// (`quick_detail`, "" for one that says none).
 pub fn quick_options(card : base_codec::Json) -> Option[Quick] {
-  if j_str(card, "type") != "options" || system_card_kind(card) is Some(_) {
+  if j_str(card, "type") != "options" || j_bool(card, "multiple") || system_card_kind(card) is Some(_) {
     return None
   }
   for ask in ["vault", "password", "signin", "adb", "rig", "plugin"] {

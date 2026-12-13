@@ -69,7 +69,7 @@ export type Call =
   | { kind: "chatCreate"; station: string; ask: Record<string, unknown>; key?: string }
   | { kind: "shareIn"; scope: string; source: string; title: string | null; target: { station: string; id?: string }; key: string | null }
   | { kind: "chatSendTo"; station: string; session: string; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null; serialized?: boolean }
-  | { kind: "decisionAnswer"; station: string; thread: number; seq: number; option: string; serialized?: boolean }
+  | { kind: "decisionAnswer"; station: string; thread: number; seq: number; option?: string; options?: string[]; serialized?: boolean }
   | { kind: "decisionReply"; station: string; thread: number; seq: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; serialized?: boolean }
   | { kind: "decisionDismiss"; op: ops.Request; station: string; thread: number; seq: number }
   /// A chat's side-panel tabs changed (chat-tabs.ts): by the key they are kept under, the tab.
@@ -859,12 +859,35 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["station", S, "req"],
         ["thread", "u64", "req"],
         ["seq", "u64", "req"],
-        ["option", S, "req"],
+        ["option", S, "opt"],
+        ["options", "values", "opt"],
         ["serialized", "bool", "opt"],
       ]);
-      const option = (p.option as string).trim();
-      if (option === "") throw CoreError.invalid(t("core-misc.params.empty_option"));
-      return { kind: "decisionAnswer", station: p.station as string, thread: p.thread as number, seq: p.seq as number, option, ...(p.serialized === true ? { serialized: true } : {}) };
+      const hasOption = p.option !== null;
+      const hasOptions = p.options !== null;
+      if (hasOption === hasOptions) throw CoreError.invalid(t("core-misc.params.empty_option"));
+      let options: string[];
+      if (hasOption) {
+        const option = (p.option as string).trim();
+        if (option === "") throw CoreError.invalid(t("core-misc.params.empty_option"));
+        options = [option];
+      } else {
+        const rawList = p.options as unknown[];
+        if (rawList.length === 0) throw CoreError.invalid(t("core-misc.params.empty_option"));
+        options = [];
+        for (const item of rawList) {
+          if (typeof item !== "string" || item.trim() === "") throw CoreError.invalid(t("core-misc.params.empty_option"));
+          options.push(item.trim());
+        }
+      }
+      return {
+        kind: "decisionAnswer",
+        station: p.station as string,
+        thread: p.thread as number,
+        seq: p.seq as number,
+        ...(hasOption ? { option: options[0]! } : { options }),
+        ...(p.serialized === true ? { serialized: true } : {}),
+      };
     }
     case "decision.reply": {
       const p = read(params, [
