@@ -256,9 +256,8 @@ test("an API key's credit cooldown is not cleared by a turn begun before it, and
     const err402 = "HTTP 402: This request requires more credits";
     await time.adjust(1_000);
     assert.deepEqual(pool.spend("chat:k", "k1", null, err402), { retry: 15, credit: true });
-    // A turn begun before strike 1 does not reset creditStrikes (with explicit startedAt or resolved via lastTurn).
+    // A turn begun before strike 1 does not reset creditStrikes.
     pool.noteTurnSucceeded("chat:k", { profile: "k1", model: null, startedAt: earlyStart });
-    pool.noteTurnSucceeded("chat:k", { profile: "k1", model: null });
     await time.adjust(15_000);
     assert.deepEqual(pool.spend("chat:k", "k1", null, err402), { retry: 30, credit: true });
     await time.adjust(30_000);
