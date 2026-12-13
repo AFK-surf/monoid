@@ -1852,6 +1852,63 @@ pub fn archive_suggested(
   }
 }
 
+/// `archive_suggested` of many threads at once, by each id's JSON (`sql_db::stringify_json`): two statements whatever
+/// their number, the second (their last entries) only for those with a suggestion kept. A thread absent is not suggested.
+pub fn archive_suggested_of(
+  db : sql_db::Db,
+  threads : Array[base_codec::Json],
+) -> Result[Map[String, Bool], readops_core::ReadError] {
+  let out : Map[String, Bool] = Map::new()
+  if threads.length() == 0 {
+    return Ok(out)
+  }
+  let kept = match db.all(ARCHIVE_SUGGESTIONS_OF_SQL, [readops_core::ids_json(threads)]) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
+  let versions : Map[String, base_codec::Json] = Map::new()
+  let asked : Array[base_codec::Json] = []
+  for i in 0..<kept.length() {
+    let thread = readops_core::field(kept[i], "thread")
+    let k = sql_db::stringify_json(thread)
+    match readops_core::field(kept[i], "version") {
+      base_codec::Json::Null => out.set(k, false)
+      ver => {
+        if !versions.contains(k) {
+          versions.set(k, ver)
+          asked.push(thread)
+        }
+      }
+    }
+  }
+  if asked.length() == 0 {
+    return Ok(out)
+  }
+  let lasts = match db.all(LAST_ENTRIES_OF_SQL, [readops_core::ids_json(asked)]) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
+  for i in 0..<lasts.length() {
+    let k = sql_db::stringify_json(readops_core::field(lasts[i], "thread"))
+    // (as `last_entry`: a thread with no entries is at 0)
+    let le = match readops_core::field(lasts[i], "n") {
+      base_codec::Json::Null => base_codec::json_num(0.0)
+      n => n
+    }
+    match versions.get(k) {
+      Some(ver) => out.set(k, mb_json_eq(ver, le))
+      None => ()
+    }
+  }
+  Ok(out)
+}
+
+/// The archive suggestions kept of some threads (a JSON array of their ids).
+let ARCHIVE_SUGGESTIONS_OF_SQL : String = "SELECT a.thread, a.version FROM json_each(?1) j CROSS JOIN archive_suggestions a ON a.thread = j.value"
+
+/// `last_entry` of some threads (a JSON array of their ids): each one's MAX(n), NULL where it has none.
+let LAST_ENTRIES_OF_SQL : String = "SELECT j.value AS thread, (SELECT MAX(e.n) FROM entries e WHERE e.thread = j.value) AS n FROM json_each(?1) j"
+
 /// `store.ts` `archiveVerdict`: what the latest review found, while the chat stands as it was then.
 pub fn archive_verdict(
   db : sql_db::Db,
