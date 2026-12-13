@@ -219,6 +219,36 @@ test "4H-16a client reports: the screen's present jank, true GPU, late vsyncs an
   ch_must(moved.contains("\"stillfail.moved_over_8\":3") && moved.contains("\"stillfail.moved_laid_over_8\":2"), "moved_over_8+moved_laid_over_8>=5: " + moved)
 }
 
+test "4H-16a client reports: a sampled window a finger moved in sends ui.hang_summary whatever it holds; sampled with no frame moved, or not a flag, sends none" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  let quiet = "\"shown_s\":2,\"hangs\":0,\"stalls\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"panel\":\"/secret\""
+  // a quiet drag not sampled: below every threshold, none sent
+  let _ = ch_call(core, 1, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":2000,\"attrs\":{" + quiet + ",\"moved_frames\":120,\"moved_laid_frames\":0}}")
+  ch_must(core.take_client_spans().length() == 0, "a quiet drag not sampled: none sent")
+  // sampled, but no frame moved: none sent (no empty window rides on the flag)
+  let _ = ch_call(core, 2, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":2000,\"attrs\":{" + quiet + ",\"moved_frames\":0,\"moved_laid_frames\":0,\"sampled\":true}}")
+  ch_must(core.take_client_spans().length() == 0, "sampled with no frame moved: none sent")
+  // sampled false, or not a flag: none sent
+  let _ = ch_call(core, 3, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":2000,\"attrs\":{" + quiet + ",\"moved_frames\":120,\"sampled\":false}}")
+  let _ = ch_call(core, 4, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":2000,\"attrs\":{" + quiet + ",\"moved_frames\":120,\"sampled\":\"true\"}}")
+  ch_must(core.take_client_spans().length() == 0, "sampled false or a word: none sent")
+  // a quiet sampled drag: sent, the flag said, the unknown dropped
+  let _ = ch_call(core, 5, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":2000,\"attrs\":{" + quiet + ",\"moved_frames\":120,\"moved_laid_frames\":0,\"sampled\":true}}")
+  let got = core.take_client_spans()
+  ch_must(got.length() == 1, "a quiet sampled drag sends one span: " + got.length().to_string())
+  let one = bc_s(got[0])
+  ch_must(one.contains("ui.hang_summary") && one.contains("\"stillfail.sampled\":true") && one.contains("\"stillfail.moved_frames\":120") && one.contains("\"stillfail.moved_over_8\":0") && !one.contains("secret") && !one.contains("panel"), "a quiet sampled drag: " + one)
+  // laid frames alone moved: sent
+  let _ = ch_call(core, 6, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":2000,\"attrs\":{" + quiet + ",\"moved_frames\":0,\"moved_laid_frames\":30,\"sampled\":true}}")
+  ch_must(core.take_client_spans().length() == 1, "laid frames alone moved: sent")
+  // a bad sampled drag: sent, the flag said with it
+  let _ = ch_call(core, 7, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":2000,\"attrs\":{\"stalls\":1,\"moved_frames\":120,\"moved_over_8\":3,\"moved_laid_over_8\":2,\"sampled\":true}}")
+  let bad = core.take_client_spans()
+  ch_must(bad.length() == 1 && bc_s(bad[0]).contains("\"stillfail.sampled\":true") && bc_s(bad[0]).contains("\"stillfail.stalls\":1"), "a bad sampled drag: " + bad.length().to_string())
+}
+
 test "4H-16a station.poster: of its station once, kept and answered of the device after; none where it has none; a refusal said; another account's answer dropped" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
