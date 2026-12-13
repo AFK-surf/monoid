@@ -1,4 +1,4 @@
-// Built by rules/build.sh from rules/src (MoonBit): not to be edited, built again.
+// Frozen JS only for client/core-ts (Hermes and web). Delete with client/core-ts in Phase 2B.
 function _M0TPC13ref3RefGiE(param0) {
   this.val = param0;
 }

@@ -37,7 +37,7 @@ Rules only (under 16 KB): how a rule is carried out is in the code and its comme
 - Only `genesisPerson` runs handover. Another owner's device takes over only after 14 days past the genesis or if `genesisPerson` is no longer an owner (`mayHandOver`). Show it as 安全模式的升级 (pending row: 完成安全模式的升级), never "handover".
 - Never wait for offline or outdated member app devices before handover. Devices below the floor get `movedTooOld` on next contact and rejoin after updating.
 - Post-move, a person's existing device adds missing chain-named devices to their log. Unbound members bind via `bind` piggybacking on their next personal-lock action in one prompt (`bindsFor`).
-- Once all named stations advertise `rootout`, the `root` person is an ordinary member (`rules/AGENTS.md` `~root`).
+- Once all named stations advertise `rootout`, the `root` person is an ordinary member (`pion/rules/AGENTS.md` `~root`).
 - Tests: `client/core-ts/test/lock-moved-state.test.ts`, `lock-statements-made.test.ts`, `lock-handover.test.ts`, `lock-handover-crowd.test.ts`, `lock-handover-crowd-reads.test.ts`, `lock-handover-model.test.ts`, `lock-left-out.test.ts`, `lock-pair-modes-faults.test.ts`, `lock-state-invariants.test.ts`.
 
 ## The vault

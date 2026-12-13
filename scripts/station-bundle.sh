@@ -13,7 +13,7 @@
 #   stillfail/station/{main.js, built workers and assets, mesh.node, stillfail-runner,
 #                      stillfail-pion, stillfail-station-pion, stillfail-cli (pion/cli: each job's stillfail-job,
 #                      and what bin/stillfail and bin/stillfail.cmd run),
-#                      package.json, pion-rules/ (pion/rules/js)}
+#                      package.json, pion-rules/rules.wasm}
 #                                                         (and on darwin-arm64 "still.fail Helper.app": the station's
 #                                                          macOS app for what macOS grants §4;
 #                                                          on win32-x64 and win32-arm64 stillfail-screen.exe: the desktop's screen,
@@ -38,6 +38,10 @@ case "$platform" in
   darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64) ;;
   *) echo "no such platform: $platform" >&2; exit 1 ;;
 esac
+if [ "${STILLFAIL_STATION_BUILT:-}" = 1 ] && [ ! -s "$root/station/dist/pion-rules/rules.wasm" ]; then
+  echo "Missing station/dist/pion-rules/rules.wasm. Run pnpm --dir station run build:node before bundling." >&2
+  exit 1
+fi
 native() { node "$root/scripts/native.ts" file "$1" "$platform"; }
 win=; case "$platform" in win32-*) win=1 ;; esac
 x=; [ -z "$win" ] || x=.exe
@@ -106,11 +110,6 @@ fi
 # Copy all files produced by the station build, including workers in new directories. Naming individual workers here
 # left workspace activity, chat export and sign-in recovery without their programs in released stations.
 cp -R "$root/station/dist/." "$app/station/"
-# The lock's and vault's rules in Pion (pion/rules/js: its wrapper, runtime and Wasm), which main.js loads beside it
-# only under STILLFAIL_RULES_MODE shadow or pion (shared/rules-runtime.ts PION_RULES_AT): the whole directory, so a
-# file the wrapper comes to load beside it is never left out.
-mkdir -p "$app/station/pion-rules"
-cp -R "$root/pion/rules/js/." "$app/station/pion-rules/"
 case "$platform" in linux-*) ;; *) rm -f "$app/station/linux-portal.py" "$app/station/linux-x11.py" "$app/station/linux-gamepad.py" ;; esac
 # The bundle is an ES module: said, so Node neither guesses nor takes the type of a package.json above the release
 # (the Electron app had one around the station it carried: every command warned).

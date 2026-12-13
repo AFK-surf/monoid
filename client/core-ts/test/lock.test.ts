@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { Deferred, Effect } from "effect";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 // @ts-ignore: MoonBit JS rules build
-import * as rules from "../../../rules/js/rules.js";
+import * as rules from "../src/rules-frozen.js";
 import { MLDSA87_ALG, encodeBase64Url, formatMlDsa87KeyId } from "../../../shared/pq-sig.ts";
 import { HostError } from "../src/error.ts";
 import { Signer, endpointBytes, entryHash, lockClaim, next, shortCode, signedBytes } from "../src/lock.ts";
