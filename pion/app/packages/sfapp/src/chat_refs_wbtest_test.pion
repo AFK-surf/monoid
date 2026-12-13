@@ -29,7 +29,8 @@ test "a finger scrolls the @ menu while the composer and its keyboard keep focus
   })
   t.tap_text("发消息")
   t.type_text("@")
-  t.frame()
+  // (the keyboard up and the menu popped in whole before the finger: the rows it scrolls at rest under it)
+  t.run_for(ui::move_most_ms)
   let (x, y, w, h) = t.get(.Option, label="候选对话 2").rect
   // (as the semantics tree says it: what is drawn of the offers is cut to their room)
   let (_, before_y, _, _) = t.get(.Option, label="候选对话 7").rect
@@ -110,9 +111,11 @@ test "`@` and words: the workspace's other stations' chats too, each with its st
   t.type_text("@的")
   // (its offers popped in whole, as tall as they stand)
   t.run_for(motion::pop_ms)
-  // (then when it was last active)
-  if !(after_on_its_row(t, "夜里的构建又失败了") == ["Maple", "15 分钟前"]) { panic("assertion failed at chat_refs_wbtest.mbt:78: " + about_its_row(t, "夜里的构建又失败了")) }
-  if !(after_on_its_row(t, "首页的列表改成按天分组") == ["8 分钟前"]) { panic("assertion failed at chat_refs_wbtest.mbt:79: " + about_its_row(t, "首页的列表改成按天分组")) }
+  // (a phone's: the title the whole of its first line, its station's tag then when it was last active on the line
+  // under it, from where the title starts)
+  if !(under_its_title(t, "夜里的构建又失败了") == ["Maple", "15 分钟前"]) { panic("assertion failed at chat_refs_wbtest.mbt:78: " + about_its_row(t, "夜里的构建又失败了")) }
+  if !(under_its_title(t, "首页的列表改成按天分组") == ["8 分钟前"]) { panic("assertion failed at chat_refs_wbtest.mbt:79: " + about_its_row(t, "首页的列表改成按天分组")) }
+  if !(after_on_its_row(t, "夜里的构建又失败了") == []) { panic("a phone's title has its line to itself: " + about_its_row(t, "夜里的构建又失败了")) }
   // a finger's row: 44 high at least (Theme::rows pick)
   let (_, _, _, high) = t.get(.Option, label="夜里的构建又失败了").rect
   if !(high >= 44.0) { panic("assertion failed at chat_refs_wbtest.mbt:82: \{dmath::format_double_shortest(high)}") }
@@ -134,6 +137,17 @@ fn after_on_its_row(t : ui::Tester, title : String) -> Array[String] {
   let after = collections::arr_filter(words, fn(o) { o.0 != title && o.1 > x && (o.2 + o.4 / 2.0 - mid).abs() < 1.0 })
   collections::arr_sort_by(after, fn(a, b) { a.1.compare(b.1) })
   collections::arr_map(after, fn(o) { o.0 })
+}
+
+///|
+/// The words drawn on the line under the title `title` in its row (from where it starts), left to right.
+fn under_its_title(t : ui::Tester, title : String) -> Array[String] {
+  let words = t.words()
+  guard collections::arr_iter(words).find_first(fn(w) { w.0 == title }) is Some((_, x, y, _, h, _)) else { return ["(no \{title})"] }
+  let (rx, ry, rw, rh) = t.get(.Option, label=title).rect
+  let under = collections::arr_filter(words, fn(o) { o.0 != title && o.1 >= x - 0.5 && o.1 < rx + rw && o.2 >= y + h - 0.5 && o.2 + o.4 <= ry + rh + 0.5 })
+  collections::arr_sort_by(under, fn(a, b) { a.1.compare(b.1) })
+  collections::arr_map(under, fn(o) { o.0 })
 }
 
 ///|
@@ -160,32 +174,25 @@ test "`@` with nothing found says so; another workspace's chat says whose" {
 }
 
 ///|
-test "`@` with a title longer than its row has room for: the title cut short, when it was last active whole after it" {
+test "`@` with a title longer than its row has room for: the title cut short, when it was last active whole under it" {
   let calls : Array[Made] = []
   let t = fake_core(calls)
   // (a narrow phone: the menu as wide as the composer, less than the row would need)
   t.resize(240.0, 640.0)
   t.tap_text("发消息")
   t.type_text("看 @首页")
+  t.run_for(motion::pop_ms)
   let words = t.words()
-  match collections::arr_iter(words).find_first(fn(w) { w.0 == "首页的列表改成按天分组" }) {
-    Some((_, title_x, title_y, title_w, _, _)) => {
-
-      match collections::arr_iter(words).find_first(fn(w) { w.0 == "8 分钟前" && w.2 - title_y < 20.0 && title_y - w.2 < 20.0 }) {
-        Some((_, when_x, _, _, _, _)) => {
-
-          if !(title_w > 0.0) { panic("assertion failed at chat_refs_wbtest.mbt:140: expected true") }
-          if !(title_x + title_w <= when_x) { panic("assertion failed at chat_refs_wbtest.mbt:141: expected true") }
-        }
-        _ => {
-          panic("abort: fail at chat_refs_wbtest.mbt:138: no when")
-        }
-      }
-    }
-    _ => {
-      panic("abort: fail at chat_refs_wbtest.mbt:134: no title")
-    }
+  guard collections::arr_iter(words).find_first(fn(w) { w.0 == "首页的列表改成按天分组" }) is Some((_, title_x, title_y, title_w, title_h, _)) else {
+    panic("abort: fail at chat_refs_wbtest.mbt:134: no title")
   }
+  guard collections::arr_iter(words).find_first(fn(w) { w.0 == "8 分钟前" && w.2 >= title_y + title_h - 0.5 && w.2 - title_y < 48.0 }) is Some((_, when_x, _, when_w, _, _)) else {
+    panic("abort: fail at chat_refs_wbtest.mbt:138: no when under the title: " + about_its_row(t, "首页的列表改成按天分组"))
+  }
+  let (rx, _, rw, _) = t.get(.Option, label="首页的列表改成按天分组").rect
+  if !(title_w > 0.0 && title_x + title_w <= rx + rw + 0.5) { panic("assertion failed at chat_refs_wbtest.mbt:140: the title within its row") }
+  if !((when_x - title_x).abs() <= 0.5) { panic("assertion failed at chat_refs_wbtest.mbt:141: when it was last active from where the title starts") }
+  if !(when_w > 0.0 && when_x + when_w <= rx + rw + 0.5) { panic("assertion failed: when it was last active whole in its row") }
 }
 
 ///|
@@ -608,5 +615,144 @@ test "composer with @mention near 1-to-2 line wrap boundary: typing/deleting wit
   }
   if !((early_shrink_y - y0).abs() > 3.0) {
     panic("real 2->1 line shrink with @mention snapped in 1 frame without animating: early_y=\{dmath::format_double_shortest(early_shrink_y)}, settled=\{dmath::format_double_shortest(y0)}")
+  }
+}
+
+///|
+/// What the `@` menu finds for the narrow windows' rows: a long title on another station of the workspace whose name is
+/// long, a chat of this station, and one of another workspace whose name is long, with its own mark (made-up names; a
+/// workspace with no mark draws its first letter, which overflows ref_chip_icon's tile, as it did before).
+fn ref_long_found(name : String, topic : sfbase::Topic) -> sfbase::Topic {
+  guard name == "chatSearch" else { return topic }
+  let rows = [
+    sffixture::row("long-1", "首页的列表改成按天分组之后再把深色模式的截图全部换掉", "ws1/st2", "17 分钟前", collections::ordered_map_from_array([("stationName", codec::Json::String("ap-pool-alpha-01")), ("otherStation", codec::Json::True)])),
+    sffixture::row("long-2", "整理一下夜间构建的日志", "ws1/st1", "11 分钟前", collections::ordered_map_new()),
+    sffixture::row("long-3", "季度路线图的评审意见", "ws2/st9", "4 天前", collections::ordered_map_from_array([("outside", codec::Json::String("tokyo-studio-0 的个人工作区")), ("outsideEmoji", codec::Json::String("🗼")), ("otherStation", codec::Json::True)])),
+  ]
+  sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(rows))]))) }
+}
+
+///|
+/// The words `said` drawn first, as (x, y, w, h); a failure says what is drawn about `near`.
+fn ref_drawn(t : ui::Tester, said : String, near : String) -> (Double, Double, Double, Double) {
+  match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == said }) {
+    Some((_, x, y, w, h, _)) => (x, y, w, h)
+    Option::None => panic("no \{said}: " + about_its_row(t, near))
+  }
+}
+
+///|
+test "`@` on a narrow phone, a long station's name beside a long title: the title its first line whole, the station and when under it from where it starts" {
+  let sizes : Array[(Double, Double, Double)] = [(320.0, 568.0, 1.0), (390.0, 844.0, 1.0), (390.0, 844.0, 1.3), (320.0, 568.0, 1.3)]
+  for size in sizes {
+    let (ww, wh, scale) = size
+    let at = "\{dmath::format_double_shortest(ww)}x\{dmath::format_double_shortest(wh)} at \{dmath::format_double_shortest(scale)}"
+    let calls : Array[Made] = []
+    let t = fake_core(calls, over=ref_long_found)
+    t.resize(ww, wh)
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    t.tap_text("发消息")
+    let before = collections::arr_map(t.audit(), aw_plain)
+    t.type_text("@")
+    t.run_for(ui::move_most_ms)
+    let long = "首页的列表改成按天分组之后再把深色模式的截图全部换掉"
+    let (tx, ty, tw, th) = ref_drawn(t, long, long)
+    let (rx, _, rw, rh) = t.get(.Option, label=long).rect
+    // (the title the whole of what its row leaves it after its mark, never cut to a few letters by the station's name)
+    if !(tx + tw >= rx + rw - 16.0 && tw >= 0.6 * rw) { panic("\{at}: the title has its line to itself: " + about_its_row(t, long)) }
+    if !(after_on_its_row(t, long) == []) { panic("\{at}: nothing beside the title: " + about_its_row(t, long)) }
+    // (its station's name, then when it was last active, on the line under it, from where the title starts)
+    if !(under_its_title(t, long) == ["ap-pool-alpha-01", "17 分钟前"]) { panic("\{at}: under the title: " + about_its_row(t, long)) }
+    let (sx, sy, _, sh) = ref_drawn(t, "ap-pool-alpha-01", long)
+    let (wx, wy, ww2, wh2) = ref_drawn(t, "17 分钟前", long)
+    if !(sy >= ty + th - 0.5 && wy >= ty + th - 0.5) { panic("\{at}: under the title") }
+    if !((sy + sh / 2.0 - (wy + wh2 / 2.0)).abs() <= 1.0) { panic("\{at}: the station and when on one line") }
+    // (its chip from where the title starts: its mark and its padding before its name, nothing more)
+    if !(sx > tx && sx - tx <= 24.0 * scale) { panic("\{at}: the chip starts where the title does: " + about_its_row(t, long)) }
+    if !(wx > sx && wx + ww2 <= rx + rw + 0.5) { panic("\{at}: when it was last active whole in its row: " + about_its_row(t, long)) }
+    // (this station's: when it was last active where the title starts)
+    let own = "整理一下夜间构建的日志"
+    let (ox, oy, _, oh) = ref_drawn(t, own, own)
+    let (ax, ay, _, _) = ref_drawn(t, "11 分钟前", own)
+    if !((ax - ox).abs() <= 0.5 && ay >= oy + oh - 0.5) { panic("\{at}: this station's when from where its title starts: " + about_its_row(t, own)) }
+    // (another workspace's: whose under its title)
+    if !(under_its_title(t, "季度路线图的评审意见") == ["🗼", "tokyo-studio-0 的个人工作区", "4 天前"]) { panic("\{at}: whose under the title: " + under_its_title(t, "季度路线图的评审意见").join(" / ") + " :: " + about_its_row(t, "季度路线图的评审意见")) }
+    // (a finger's row: 44 high at least)
+    if !(rh >= 44.0) { panic("\{at}: row \{dmath::format_double_shortest(rh)} high") }
+    // (each mark on the middle of its title's line, never of the two lines': Tester::first_line_faults; and nothing
+    // else of the layout's rules broken)
+    let marks = t.first_line_faults()
+    if !(marks == []) { panic("\{at}: marks off their first line: " + marks.join(" | ")) }
+    let added = collections::arr_filter(t.audit(), fn(f) { !before.contains(aw_plain(f)) })
+    if !(added == []) { panic("\{at}: layout audit added faults with the @ menu open: " + added.join(" | ")) }
+  }
+}
+
+///|
+test "`@` in a wide window: a chat's title, its station's chip and when on one line, a long station's name no wider than its most" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=ref_long_found, platform=0)
+  t.resize(1280.0, 800.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("发消息")
+  let before = collections::arr_map(t.audit(), aw_plain)
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  let long = "首页的列表改成按天分组之后再把深色模式的截图全部换掉"
+  if !(after_on_its_row(t, long) == ["ap-pool-alpha-01", "17 分钟前"]) { panic("one line: " + about_its_row(t, long)) }
+  if !(after_on_its_row(t, "整理一下夜间构建的日志") == ["11 分钟前"]) { panic("one line: " + about_its_row(t, "整理一下夜间构建的日志")) }
+  let (tx, _, tw, _) = ref_drawn(t, long, long)
+  let (sx, _, sw, _) = ref_drawn(t, "ap-pool-alpha-01", long)
+  let (wx, _, _, _) = ref_drawn(t, "17 分钟前", long)
+  let (rx, _, rw, _) = t.get(.Option, label=long).rect
+  // (the chip after the title, no wider than its most; when at the row's end)
+  if !(sx >= tx + tw && sx + sw <= tx + tw + 160.0) { panic("the chip after the title, within its most: " + about_its_row(t, long)) }
+  if !(wx > sx + sw && rx + rw - wx < 80.0) { panic("when at the row's end: " + about_its_row(t, long)) }
+  let added = collections::arr_filter(t.audit(), fn(f) { !before.contains(aw_plain(f)) })
+  if !(added == []) { panic("layout audit added faults with the @ menu open: " + added.join(" | ")) }
+}
+
+///|
+/// What the `@` menu finds for the wide windows' rows: a title longer than any row and a station's name longer than its
+/// chip may be (made-up names).
+fn ref_wide_found(name : String, topic : sfbase::Topic) -> sfbase::Topic {
+  guard name == "chatSearch" else { return topic }
+  let rows = [
+    sffixture::row("wide-1", "把首页的列表改成按天分组之后再把深色模式和浅色模式下的所有截图全部重新换一遍并且更新发布说明里的每一张配图", "ws1/st2", "17 分钟前", collections::ordered_map_from_array([("stationName", codec::Json::String("ap-pool-alpha-very-long-station-name-01")), ("otherStation", codec::Json::True)])),
+  ]
+  sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(rows))]))) }
+}
+
+///|
+test "`@` just wide enough for one line, a title longer than its row and a station's name longer than its chip: the title cut, the chip and when whole after it" {
+  let sizes : Array[(Double, Double, Double, Int)] = [(480.0, 844.0, 1.0, 2), (480.0, 844.0, 1.3, 2), (520.0, 844.0, 1.0, 2), (1280.0, 800.0, 1.0, 0), (1280.0, 800.0, 1.3, 0)]
+  for size in sizes {
+    let (ww, wh, scale, platform) = size
+    let at = "\{dmath::format_double_shortest(ww)}x\{dmath::format_double_shortest(wh)} at \{dmath::format_double_shortest(scale)}"
+    let calls : Array[Made] = []
+    let t = fake_core(calls, over=ref_wide_found, platform=platform)
+    t.resize(ww, wh)
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    t.tap_text("发消息")
+    let before = collections::arr_map(t.audit(), aw_plain)
+    t.type_text("@")
+    t.run_for(ui::move_most_ms)
+    let long = "把首页的列表改成按天分组之后再把深色模式和浅色模式下的所有截图全部重新换一遍并且更新发布说明里的每一张配图"
+    let station = "ap-pool-alpha-very-long-station-name-01"
+    if !(after_on_its_row(t, long) == [station, "17 分钟前"]) { panic("\{at}: one line: " + about_its_row(t, long)) }
+    let (tx, _, tw, _) = ref_drawn(t, long, long)
+    let (sx, _, sw, _) = ref_drawn(t, station, long)
+    let (wx, _, ww2, _) = ref_drawn(t, "17 分钟前", long)
+    let (rx, _, rw, _) = t.get(.Option, label=long).rect
+    // (the title cut, with room still; the chip after it, whole as a chip and within its most; when whole at the end)
+    if !(tw >= 0.3 * rw) { panic("\{at}: the title keeps its room: " + about_its_row(t, long)) }
+    if !(sx >= tx + tw) { panic("\{at}: the chip after the title: " + about_its_row(t, long)) }
+    if !(sw > 20.0 && sw <= 160.0 * scale) { panic("\{at}: the chip's name shown, within its most: " + about_its_row(t, long)) }
+    if !(wx > sx + sw) { panic("\{at}: when after the chip: " + about_its_row(t, long)) }
+    if !(wx + ww2 <= rx + rw + 0.5 && rx + rw - (wx + ww2) <= 16.0) { panic("\{at}: when whole at the row's end: " + about_its_row(t, long)) }
+    let added = collections::arr_filter(t.audit(), fn(f) { !before.contains(aw_plain(f)) })
+    if !(added == []) { panic("\{at}: layout audit added faults with the @ menu open: " + added.join(" | ")) }
   }
 }
