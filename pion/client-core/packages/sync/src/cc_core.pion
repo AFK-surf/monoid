@@ -252,6 +252,7 @@ pub struct ClientCore {
   login_relays : LoginRelays
   // the host's picked files, read a part at a time as they go up (`picked.*`, composer_picked.pion)
   picked : PickedFiles
+  project_lanes : Map[String, ProjectLane]
   // each workspace's `PROJECTS.jsonl` info as its stations said it (`cc_projects_info.pion`)
   projects_info : Map[String, ProjectsInfoWs]
   // the folders of stations' drives read as shown (`drive`, cc_station_drive.pion)
@@ -691,6 +692,7 @@ pub fn ClientCore::new(
     station_measurers: Map::new(),
     login_relays: LoginRelays::new(),
     picked: PickedFiles::new(),
+    project_lanes: Map::new(),
     projects_info: Map::new(),
     drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),
