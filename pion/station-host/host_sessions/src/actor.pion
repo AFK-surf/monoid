@@ -45,7 +45,7 @@ fn run_member_fg_guarded[T](db_path : String, method : String, run : () -> T) ->
   res
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None, version : String = "") -> Result[Unit,String] {
   keep_updates_door(ops.updates)
   set_active_read_cancel(Some(stop))
   // (what the station asks for itself goes through the proxy agentEnv names, told before any of it is asked)
@@ -144,12 +144,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       on_drop=fn(d : host_mesh::TraceDropLog) -> Unit { io_eprintln(w, "WARN telemetry: traces dropped count=" + d.count.to_string() + " error=" + d.error) },
     )
     let trace_tx = TraceExportQueue::new(4)
-    if traces.enabled {
-      traces.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
-        let spans_json = base_codec::json_stringify(base_codec::json_arr(batch))
-        if trace_tx.try_push(spans_json, batch.length(), clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
-      })
-    }
+    remoting.bind_traces(traces, trace_tx, fn() -> Int64 { clock_now_ms(w) })
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
     let waits = WaitPool::new(4,16,assets=assets,on_empty_done=on_empty_done)
@@ -251,7 +246,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       connects_door.start_registrar(w,s)
       if traces.enabled {
-        spawn(s, fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop) })
+        spawn(s, fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop, version) })
       }
       let lr = lengths.reader; spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) }); spawn(s,fn() -> Unit { lr.serve(w,data,stop,box) })
       spawn(s,fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) })

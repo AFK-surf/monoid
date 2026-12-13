@@ -15,13 +15,6 @@ import {
 
 const EXPECTED_SENSITIVE = [
   "accounts",
-  "admin",
-  "adminClientMetrics",
-  "adminHubLoad",
-  "adminItem",
-  "adminList",
-  "adminOverview",
-  "adminRelays",
   "devices",
   "joinable",
   "lock",
@@ -140,9 +133,9 @@ describe("topic-policy SSOT", () => {
     );
   });
 
-  it("enforces all 26 unconditional sensitive topics and stationPart byParam branches", () => {
+  it("enforces all 19 unconditional sensitive topics and stationPart byParam branches", () => {
     const sensitive = [...topicsWhere((p) => p.retention === "sensitive")].sort();
-    assert.equal(sensitive.length, 26);
+    assert.equal(sensitive.length, 19);
     assert.deepEqual(sensitive, EXPECTED_SENSITIVE);
     for (const name of EXPECTED_SENSITIVE) {
       for (const topicPolicy of [true, false]) {

@@ -186,8 +186,12 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
 /// rows its room shows and a screen more, rounded up to ten, the same 30 on 小屏 (390×844, rows of 66) and on a wide
 /// screen (1280×800, rows of 54); `WINDOW_STEP` more as one is scrolled near its foot (`window_step`: a screen of rows,
 /// 20 at least).
-export const WINDOWS: Record<string, number> = { "chats": 30, "chats mine": 30, "chats grouped": 25 };
+export const WINDOWS: Record<string, number> = { "chats": 30, "chats mine": 30, "chats grouped": 26 };
 export const WINDOW_STEP = 20;
+/// A list grouped by project scrolled near its foot holds each group's first rows already (views.ts `GroupPaging`): what
+/// shows it more is a group's 还有 N 个对话 pressed (pion/app sfbase `chats_expand_group_query`: the group a step more,
+/// the window as many more), told so as it is grown: `project:board`, of every size of the workspace.
+export const WINDOW_GROUPS: Record<string, { group: string; groupRows: number }> = { "chats grouped": { group: "project:board", groupRows: WINDOW_STEP } };
 
 /// Those measured with the chat's six pages loaded (`CHAT_MESSAGES`), the rest with its last alone.
 export const LONG = new Set(["chat six pages", "chat compact six pages"]);
@@ -612,7 +616,7 @@ export const CAUSES: Record<string, Cause> = {
   // The chats' lists scrolled near their foot: each told a window a step more (the rows added go out, not the list).
   grown: {
     run: ({ t }) => {
-      for (const [name, rows] of Object.entries(WINDOWS)) t.window(topicOf(name), rows + WINDOW_STEP);
+      for (const [name, rows] of Object.entries(WINDOWS)) t.window(topicOf(name), rows + WINDOW_STEP, WINDOW_GROUPS[name]);
     },
   },
   // Another station gone down.

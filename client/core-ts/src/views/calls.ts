@@ -589,7 +589,7 @@ export class ViewCalls {
     };
     handlers.chatsWindow = (_inner, call) => {
       const c = call as Of<"chatsWindow">;
-      return Effect.sync(() => (views.setChatsWindow(c.list, c.rows), null));
+      return Effect.sync(() => (views.setChatsWindow(c.list, c.rows, c.group, c.groupRows), null));
     };
     handlers.chatWindow = (_inner, call) => {
       const c = call as Of<"chatWindow">;

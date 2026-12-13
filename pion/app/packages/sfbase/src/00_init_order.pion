@@ -5024,6 +5024,15 @@ pub let chat_grow_rows : Int = 20
 // origin: rows.mbt:216:1:40:59
 let windows_asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
+/// How many rows each project group of a list grouped by project was last told it shows (`chats.window`'s `group` and
+/// `groupRows`), by its list's key and the group's (`list_window_key` + U+0002 + group key): told once each, let go of
+/// with its list's window.
+let group_windows_asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
+/// The lists (by `list_window_key`) whose group a person has just pressed to show more of (`chats_expand_group_query`):
+/// stores `(gkey, prev_loaded)` so only an update where `gkey` actually grows (or shows all `chat_count`) consumes it.
+let group_expand_pressed : collections::OrderedMap[String, (String, Int)] = collections::ordered_map_new()
+
 // origin: rows.mbt:458:1:54:81
 let chats_read_last : signals::Ref[Array[(codec::Json, ChatItem)]] = signals::ref_new([])
 

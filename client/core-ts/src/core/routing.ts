@@ -118,15 +118,11 @@ export class Router implements Source {
         const error = core.cloudSync.workspaceError(topic.workspace as string);
         return error ? { err: error } : undefined;
       }
-      case "loginSessions":
-      case "admin": {
+      case "loginSessions": {
         // An account signed out: nothing of it is shown any more.
         if (!core.accounts.list().some((a) => a.sub === topic.account)) return { err: CoreError.signedOut(t("core-logic.accounts.signed_out")) };
         const error = core.cloudSync.topicError(topic);
         if (error) return { err: error };
-        if (topic.topic === "admin" && topic.list === "me" && core.cloudSync.isOperator(String(topic.account))) {
-          return { ok: { operator: true } };
-        }
         return undefined;
       }
       case "status":

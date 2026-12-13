@@ -354,8 +354,9 @@ test("AccountDb intercepts WasmSql SQLITE_CORRUPT and SQLITE_IOERR even when res
 });
 
 // Run the worker's SQLite adapter with the real WebHost. The pool allocates the journal only on first write.
-const worker = readFileSync(new URL("../../../web/src/core/worker.ts", import.meta.url), "utf8");
-const adapter = stripTypeScriptTypes(worker.slice(worker.indexOf("const loadSqlite ="), worker.indexOf("// ── the page"))
+const sqliteSource = readFileSync(new URL("../../../web/src/core/sqlite.ts", import.meta.url), "utf8");
+const adapter = stripTypeScriptTypes(sqliteSource.slice(sqliteSource.indexOf("export async function loadSqlite"))
+  .replace(/^export /, "")
   .replace('import("@sqlite.org/sqlite-wasm")', "module"));
 
 async function poolWith(capacity: number, names: string[] = []) {

@@ -1,10 +1,10 @@
 // What the console reads a page at a time of a cloud that serves it (cloud/src/directory/admin-pages.ts), made into
-// what the core's views (client/core-ts/src/views/admin.ts) read of the whole lists, so the pages draw the same:
+// what the console's views (views/admin.ts) read of the whole lists, so the pages draw the same:
 // the first page's counts in the core's words (`overviewOf`, as `overview` says them), a user's or a workspace's own
 // read as the lists `user` and `workspace` look into, and a list's pages as one list. A cloud from before answers
 // none of these (store.ts falls back to the whole lists).
-import { t } from "../../../client/core-ts/src/i18n.ts";
-import * as format from "../../../client/core-ts/src/format.ts";
+import { t } from "../../ui/src/words.ts";
+import * as format from "../../../client/format.ts";
 
 // (its own names for what types.ts says, so the cloud's tests, which hold these to the core, read no page of the console)
 type List = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys";
@@ -34,7 +34,7 @@ export const isOverviewCounts = (v: unknown): v is OverviewCounts =>
 /** The console's first page from what the cloud counted, as views/admin.ts `overview` says it (its weeks by the cloud's now). */
 export function overviewOf(o: OverviewCounts, offsetMin: number): Overview {
   const now = o.now;
-  const weeks = o.weeks.map((w, i) => ({ count: w.count, label: i === o.weeks.length - 1 ? t("core-views.admin.overview.this_week") : format.dayLabel(w.start * 1000, now * 1000, offsetMin) }));
+  const weeks = o.weeks.map((w, i) => ({ count: w.count, label: i === o.weeks.length - 1 ? t("core-views.admin.overview.this_week") : format.dayLabelIn(t, w.start * 1000, now * 1000, offsetMin) }));
   const todo: Overview["todo"] = [];
   const want = (n: number, text: string, hint: string, tone: string, list: List, filter: string) => {
     if (n > 0) todo.push({ text, hint, tone, list, filter });

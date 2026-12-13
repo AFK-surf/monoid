@@ -14,7 +14,7 @@
 // `stillfail-admin-accounts`). Each sign-in is its own `session` (a ULID, as the core gives one): what was asked for
 // one session never lands on the next sign-in of the same account.
 import { useSyncExternalStore } from "preact/compat";
-import { t } from "../../../client/core-ts/src/i18n.ts";
+import { t } from "../../ui/src/words.ts";
 import { handedOn, kept, type Handed } from "../login/handed.ts";
 
 declare const __BUILT_AT__: number;

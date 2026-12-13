@@ -1,0 +1,295 @@
+// Production web-worker bridge that runs compiled `pion/client-core` wasm32 inside `worker.ts`'s
+// Web Lock + BroadcastChannel multi-tab leader/follower protocol.
+// Zero imports from `client/core-ts/`: all SQLite, IndexedDB, collation, and network IO stay in `web/src/core/`.
+import { loadAsyncPionCore, type PionMemory } from "./pion-host.ts";
+import type { LoadIroh } from "./pion-iroh.ts";
+import { pionShell } from "./pion-shell.ts";
+import { pionSqliteOwner } from "./pion-sqlite.ts";
+import { SqlMeter } from "./sql-meter.ts";
+import { WebStorage } from "./web-idb.ts";
+
+export interface PionWebCore {
+  connect(): number;
+  disconnect(client: number): void;
+  receive(client: number, message: unknown, bytes?: Uint8Array): void;
+  stop(): Promise<void>;
+}
+
+export type PionCoreUrls = {
+  wasmUrl: string;
+  rtUrl: string;
+};
+
+export type StartPionWebOptions = {
+  emit: (client: number, message: unknown) => void;
+  testChannel: boolean;
+  loadIroh?: LoadIroh | undefined;
+  onFatal: (reason: string, error: unknown) => void;
+  onReport?: ((error: Error) => void) | undefined;
+  origin?: string | undefined;
+  dir?: string | undefined;
+  build?: string | undefined;
+  builtAt?: number | undefined;
+  userAgent?: string | undefined;
+  locale?: string | undefined;
+  urls: PionCoreUrls;
+};
+
+type SubEntry = {
+  client: number;
+  localId: number;
+  isSub: boolean;
+};
+
+const IDB_MESSAGES: Record<string, string> = {
+  "core-misc.host.idb.failed": "IndexedDB read failed",
+  "core-misc.host.idb.missing": "IndexedDB is unavailable",
+  "core-misc.host.idb.unopened": "IndexedDB could not be opened",
+  "core-misc.host.idb.unwritten": "IndexedDB write failed",
+};
+
+const decode = new TextDecoder("utf-8", { fatal: true });
+
+export async function startPionWeb(options: StartPionWebOptions): Promise<PionWebCore> {
+  const { emit, testChannel, loadIroh, onFatal, onReport, urls } = options;
+  const dir = options.dir ?? "stillfail-core";
+  const origin = options.origin ?? (typeof self !== "undefined" && self.location?.origin && self.location.origin !== "null" ? self.location.origin : "");
+
+  const [module, rtMod] = await Promise.all([
+    WebAssembly.compileStreaming(fetch(urls.wasmUrl)),
+    import(/* @vite-ignore */ urls.rtUrl) as Promise<{ createPionRuntime: Parameters<typeof loadAsyncPionCore>[1] }>,
+  ]);
+
+  const storage = new WebStorage(key => IDB_MESSAGES[key] ?? key);
+  const meter = new SqlMeter();
+  const owner = pionSqliteOwner(dir);
+
+  let nextClient = 0;
+  let nextCoreId = 0;
+  const connected = new Set<number>();
+  const coreToClient = new Map<number, SubEntry>();
+  const clientSubs = new Map<number, Map<number, number>>();
+  let lastAuth: unknown = null;
+  let closed = false;
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let shellShutdown: (() => void) | undefined;
+  let core: Awaited<ReturnType<typeof loadAsyncPionCore>>;
+
+  function clearWakeTimer() {
+    if (wakeTimer !== undefined) {
+      clearTimeout(wakeTimer);
+      wakeTimer = undefined;
+    }
+  }
+
+  function scheduleWake(delayMs: bigint) {
+    clearWakeTimer();
+    if (closed || delayMs < 0n) return;
+    const ms = Number(delayMs);
+    wakeTimer = setTimeout(() => {
+      wakeTimer = undefined;
+      runWake();
+    }, Number.isFinite(ms) && ms > 0 ? ms : 0);
+  }
+
+  // A core that threw out of Wasm is never entered again (pion-host.ts): its worker must let the Web Lock go.
+  function failed(error: unknown) {
+    if (closed) return;
+    if (error instanceof WebAssembly.RuntimeError || core?.isTrapped()) fatal(error);
+    else onReport?.(error instanceof Error ? error : new Error(String(error)));
+  }
+  // (a trap before the core is running is startPionWeb's own rejection, said once there)
+  let running = false;
+  let fatalSaid = false;
+  function fatal(error: unknown) {
+    if (closed || !running || fatalSaid) return;
+    fatalSaid = true;
+    clearWakeTimer();
+    onFatal(String(error), error);
+  }
+
+  function runWake() {
+    if (closed || !core) return;
+    void core.onWake().then(scheduleWake, failed);
+  }
+
+  function handleEmit(frame: unknown) {
+    if (closed || typeof frame !== "object" || frame === null) return;
+    const msg = frame as Record<string, unknown>;
+    if ("auth" in msg && (msg.id === 0 || msg.id === undefined)) {
+      lastAuth = frame;
+      for (const client of connected) emit(client, frame);
+      return;
+    }
+    const id = msg.id;
+    if (typeof id === "number") {
+      const entry = coreToClient.get(id);
+      if (!entry) return;
+      if (!entry.isSub) coreToClient.delete(id);
+      if (!connected.has(entry.client)) return;
+      emit(entry.client, entry.localId === id ? frame : { ...msg, id: entry.localId });
+      return;
+    }
+    for (const client of connected) emit(client, frame);
+  }
+
+  core = await loadAsyncPionCore(module, rtMod.createPionRuntime, handleEmit, (view, mem: PionMemory, pendingStorage) => {
+    const shell = pionShell(mem, dir, storage, name => owner.open(name), meter, runWake, pendingStorage, {
+      ...(loadIroh ? { loadIroh } : {}),
+      deleteDatabase: owner.deleteDatabase,
+    });
+    shellShutdown = shell.shutdown;
+    const directoryImports = owner.imports(mem, storage);
+    let secureQueue: Uint8Array[] | undefined;
+
+    // Each of these is a call by id answered through the secure queue (core_runtime secure.pion `secure_call`,
+    // `secure_drain_one`): the web host has none of them, so each is answered as refused (kind 2) and the core
+    // woken to take it, never thrown across the Wasm stack. A call made while no queue is open is dropped, as
+    // `secure_close` drops the calls it had.
+    const words = new TextEncoder();
+    const unavailable = (name: string) => (id: bigint) => {
+      if (!secureQueue) return;
+      const text = words.encode(`Unsupported web host operation: ${name}`);
+      const frame = new Uint8Array(13 + text.length);
+      const head = new DataView(frame.buffer);
+      head.setBigInt64(0, id, true);
+      frame[8] = 2;
+      head.setUint32(9, text.length, true);
+      frame.set(text, 13);
+      secureQueue.push(frame);
+      queueMicrotask(runWake);
+    };
+
+    return {
+      ...shell.imports,
+      ...directoryImports,
+      pion_core_e2e_device_mode: () => 2,
+      pion_core_former_file: () => 0,
+      pion_core_secure_open(ptr: bigint, len: bigint) {
+        if (secureQueue || decode.decode(view(ptr, len)) !== dir) return 0;
+        secureQueue = [];
+        return 1;
+      },
+      pion_core_secure_take(out: bigint) {
+        return mem.answer(secureQueue?.shift(), out);
+      },
+      pion_core_secure_close() {
+        secureQueue = undefined;
+      },
+      pion_core_secure_get: unavailable("pion_core_secure_get"),
+      pion_core_secure_get_many: unavailable("pion_core_secure_get_many"),
+      pion_core_secure_set: unavailable("pion_core_secure_set"),
+      pion_core_secure_delete: unavailable("pion_core_secure_delete"),
+      pion_core_secure_past: unavailable("pion_core_secure_past"),
+      pion_core_secure_ask: unavailable("pion_core_secure_ask"),
+      pion_core_kept_read: unavailable("pion_core_kept_read"),
+      pion_core_kept_stage: unavailable("pion_core_kept_stage"),
+      pion_core_listen_open: unavailable("pion_core_listen_open"),
+      pion_core_listen_next: unavailable("pion_core_listen_next"),
+      pion_core_listen_respond: unavailable("pion_core_listen_respond"),
+      pion_core_listen_close: unavailable("pion_core_listen_close"),
+      pion_core_picked_hash: unavailable("pion_core_picked_hash"),
+      pion_core_picked_read: unavailable("pion_core_picked_read"),
+      pion_core_picked_release: unavailable("pion_core_picked_release"),
+    };
+  }, error => queueMicrotask(() => fatal(error)));
+
+  owner.bind(() => core.stop(), () => shellShutdown?.());
+  const held = await owner.startHeld();
+
+  async function stop(): Promise<void> {
+    if (closed) return;
+    closed = true;
+    clearWakeTimer();
+    connected.clear();
+    coreToClient.clear();
+    clientSubs.clear();
+    try {
+      await held.close();
+    } finally {
+      await storage.close().catch(() => {});
+    }
+  }
+
+  try {
+    const started = await core.start(dir, origin, testChannel);
+    if (!started) throw new Error("Pion core failed to start");
+    const deviceParams: Record<string, unknown> = { app: "web" };
+    if (options.build) deviceParams.build = options.build;
+    if (typeof options.builtAt === "number" && options.builtAt > 0) deviceParams.builtAt = options.builtAt;
+    if (options.userAgent) deviceParams.userAgent = options.userAgent;
+    if (options.locale) deviceParams.locale = options.locale;
+    if (Object.keys(deviceParams).length > 1) {
+      await core.send(JSON.stringify({ id: ++nextCoreId, call: "client.device", params: deviceParams }));
+    }
+    running = true;
+    runWake();
+  } catch (error) {
+    await stop().catch(() => {});
+    throw error;
+  }
+
+  function sendToCore(payload: unknown, bytes?: Uint8Array) {
+    if (closed) return;
+    void core.send(JSON.stringify(payload), bytes).then(() => runWake(), failed);
+  }
+
+  return {
+    connect(): number {
+      const client = ++nextClient;
+      connected.add(client);
+      clientSubs.set(client, new Map());
+      if (lastAuth !== null) queueMicrotask(() => { if (!closed && connected.has(client)) emit(client, lastAuth) });
+      return client;
+    },
+    disconnect(client: number): void {
+      if (!connected.delete(client)) return;
+      const subs = clientSubs.get(client);
+      clientSubs.delete(client);
+      if (subs) {
+        for (const coreId of subs.values()) {
+          coreToClient.delete(coreId);
+          sendToCore({ id: coreId, unsubscribe: true });
+        }
+      }
+      for (const [coreId, entry] of coreToClient) {
+        if (entry.client === client) coreToClient.delete(coreId);
+      }
+    },
+    receive(client: number, message: unknown, bytes?: Uint8Array): void {
+      if (closed || !connected.has(client)) return;
+      if (typeof message !== "object" || message === null) {
+        sendToCore(message, bytes);
+        return;
+      }
+      const msg = message as Record<string, unknown>;
+      const localId = msg.id;
+      if (typeof localId !== "number") {
+        sendToCore(message, bytes);
+        return;
+      }
+      const subs = clientSubs.get(client)!;
+      if ("unsubscribe" in msg) {
+        const coreId = subs.get(localId);
+        if (coreId === undefined) return;
+        subs.delete(localId);
+        coreToClient.delete(coreId);
+        sendToCore({ ...msg, id: coreId }, bytes);
+        return;
+      }
+      const isSub = "subscribe" in msg;
+      if (isSub) {
+        const existing = subs.get(localId);
+        if (existing !== undefined) {
+          coreToClient.delete(existing);
+          subs.delete(localId);
+        }
+      }
+      const coreId = ++nextCoreId;
+      coreToClient.set(coreId, { client, localId, isSub });
+      if (isSub) subs.set(localId, coreId);
+      sendToCore({ ...msg, id: coreId }, bytes);
+    },
+    stop,
+  };
+}

@@ -9,6 +9,7 @@
 // Core Store and Client regardless of legacy tables, trace switches, or client hints.
 // `station` and `profiles` sanitize sensitive fields (`machineLogins`, `logins`, `manages`) when
 // stored in `#kept` / `Client::kept` / `last_said` so first-frame SWR holds zero sensitive fields.
+import { DEVICE_GLOBAL_TOPICS as RAW_DEVICE_GLOBAL_TOPICS, DEVICE_GLOBAL_TOPIC_SET } from "../../device-topics.ts";
 import { TOPICS, type TopicName } from "./protocol.ts";
 
 /// Retention tier for a topic:
@@ -134,13 +135,6 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   machineLogin: SENSITIVE,
   machineLoginScreen: SENSITIVE,
   loginSessions: SENSITIVE,
-  admin: SENSITIVE,
-  adminList: SENSITIVE,
-  adminItem: SENSITIVE,
-  adminOverview: SENSITIVE,
-  adminRelays: SENSITIVE,
-  adminHubLoad: SENSITIVE,
-  adminClientMetrics: SENSITIVE,
   chats: HOME_LASTING,
   projects: viewKept(8),
   project: viewKept(16),
@@ -271,29 +265,12 @@ export const TOPIC_NAMES: readonly TopicName[] = Object.keys(TOPICS) as TopicNam
 /// Single source of truth for device-global and transport-only topics exempt from `(account, workspace)` `authGen`.
 /// Generated into MoonBit (`topic_policy_device_global`) by `apps/mbui/scripts/gen-topic-policy.mjs`.
 /// Note: `downloads` is NOT device-global (it carries station/path/filename user data).
-export const DEVICE_GLOBAL_TOPICS: readonly TopicName[] = [
-  "releases",
-  "fonts",
-  "changelog",
-  "prefs",
-  "doing",
-  "adbShare",
-  // Transport link/reachability state written directly by StationsSync (not user data):
-  "link",
-  "connection",
-  "way",
-  "net",
-];
+export const DEVICE_GLOBAL_TOPICS: readonly TopicName[] = RAW_DEVICE_GLOBAL_TOPICS;
 
-export const DEVICE_GLOBAL_TOPIC_SET: ReadonlySet<string> = new Set(DEVICE_GLOBAL_TOPICS);
+export { DEVICE_GLOBAL_TOPIC_SET };
 
 export function isKnownTopic(name: string): name is TopicName {
   return Object.hasOwn(TOPICS, name);
-}
-
-/** The web operator console's topics are released when their last view leaves. */
-export function isAdminTopic(name: string): boolean {
-  return name.startsWith("admin") && isKnownTopic(name);
 }
 
 export function topicsWhere(predicate: (policy: TopicPolicy, name: TopicName) => boolean): ReadonlySet<TopicName> {

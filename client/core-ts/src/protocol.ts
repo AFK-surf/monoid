@@ -11,32 +11,8 @@ export type RequestId = number;
 
 /// Original authorization context attached by a UI to write calls so delayed calls arriving at Core
 /// are rejected if the account, workspace authorization, or vault lock generation changed in flight.
-export type CallAuth = {
-  conn?: number;
-  account?: string;
-  workspace?: string;
-  authGen?: number;
-  vault?: string;
-  vaultGen?: number;
-};
-
-/// Authoritative connection and scoped generation boundary pushed by Core to connected UIs.
-export type AuthBoundary = {
-  conn: number;
-  global: number;
-  aggregate?: number;
-  vaultGlobal?: number;
-  workspace?: string;
-  authGen?: number;
-  vault?: string;
-  vaultGen?: number;
-  vaultAll?: boolean;
-  dependentWorkspaces?: string[];
-  dependentVaultGens?: Record<string, number>;
-  scopes?: Record<string, number>;
-  vaults?: Record<string, number>;
-  vaultsAll?: Record<string, number>;
-};
+import type { AuthBoundary, CallAuth } from "../../client-auth.ts";
+export type { AuthBoundary, CallAuth };
 
 /// Optional connection and generation identity carried on subscription messages.
 export type WireGen = {
@@ -143,13 +119,6 @@ export const TOPICS = {
   machineLogin: { station: S, id: S },
   machineLoginScreen: { station: S, id: S },
   loginSessions: { account: S },
-  admin: { account: S, list: S },
-  adminList: { account: S, list: S, query: ["string", "def"], filter: ["string", "skip"], sort: ["string", "skip"], limit: ["u32", "skip"] },
-  adminItem: { account: S, list: S, id: S },
-  adminOverview: { account: S },
-  adminRelays: { account: S, range: ["string", "skip"] },
-  adminHubLoad: { account: S, range: ["string", "skip"] },
-  adminClientMetrics: { account: S, range: ["string", "skip"] },
   // (how many of its rows go out is no part of it: its window, `chats.window`, views.ts Views `chatsWindow`)
   chats: {
     scope: S,
@@ -386,7 +355,7 @@ export function sameTopic(a: Topic, b: Topic): boolean {
 }
 
 const STATION_TOPICS = new Set(["link", "overview", "sessions", "host", "hostLive", "net", "way", "threads", "chatRows", "jobs", "archivedRows", "stationUsage", "stationWorkload", "stationRates", "stationResources", "session", "live", "thread", "letters", "slackApp", "jobLog", "drive", "screens", "terminals", "screenCard", "terminalCard", "machineLogins", "machineLogin", "machineLoginScreen", "stationSearch", "memory", "presets", "profilePace", "stationMove", "linkPreview", "filePeek", "messagePeek", "chatPeek"]);
-const VIEWS = new Set(["chats", "chatRow", "chatWatch", "stations", "station", "stationPart", "profiles", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "chatSearch", "search", "archive", "chatJobs", "chatGpus", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "workspaceMarks", "decisions", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
+const VIEWS = new Set(["chats", "chatRow", "chatWatch", "stations", "station", "stationPart", "profiles", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "chatSearch", "search", "archive", "chatJobs", "chatGpus", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "workspaceMarks", "decisions", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// The station a station topic belongs to; null for the account topics, the core's own and the views.
 export function topicStation(topic: Topic): string | null {
