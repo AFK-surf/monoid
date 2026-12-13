@@ -69,7 +69,7 @@ fn leaf_test_plane(ws : String, origin : String, station_seed : Bytes, target_id
   let fl = FrontLink::new("/tmp/leaf-test/front.sock", 1)
   let plane = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: Some(fl),
     forwards: Forwards::new(),
@@ -319,7 +319,7 @@ test "P1-1: member hello advertises meshLeaf only when directory and native endp
   let store = station_cloud::CloudStore::open("/tmp/leaf-hello-test", MemFs::{ files }.as_fs())
   let plane = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),

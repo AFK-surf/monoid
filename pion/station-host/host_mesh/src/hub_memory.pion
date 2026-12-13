@@ -260,7 +260,7 @@ pub fn HubPlaneDriver::new(id : String, ws : String, data : String) -> HubPlaneD
   let seed = Bytes::new(32)
   let p = Plane::{
     hub: HubRuntime::new(data, data + "/config.json", "", store.fs, 0L, dscp_env=None, idle_ms=1000L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: net, front: Some(fl), forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(),
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed, id }),

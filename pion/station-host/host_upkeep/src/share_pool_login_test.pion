@@ -202,9 +202,9 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   debug_assert(field_of(sharing.pool_state(None), "login") == "plg_1", "ended a while ago: said")
   q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS - 1L)
   debug_assert(jget(sharing.pool_state(None), "login") is Null, "ended longer ago: forgotten")
-  // A config not taken is answered at once.
-  sharing.pool_asked(None, Some("{\"revision\":6,\"role\":\"consumer\",\"leases\":[],\"trusted_hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\"}]}"), host_http::Pending::waiting(ch))
-  match ch.try_recv() { Ok(Some(r)) => debug_assert(r.status == 501, r.body); _ => panic("a refusal waits") }
+  // A config not taken is answered at once (without waiting on the sessions actor).
+  sharing.pool_asked(None, Some("{\"revision\":99,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"p1\",\"share_id\":\"sh-dup00000001\",\"targets\":[]},{\"profile_id\":\"p2\",\"share_id\":\"sh-dup00000001\",\"targets\":[]}]}"), host_http::Pending::waiting(ch))
+  match ch.try_recv() { Ok(Some(r)) => debug_assert(r.status == 400, r.body); _ => panic("a refusal waits") }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 

@@ -12,8 +12,14 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid share request")); return } }
   let method = jstr(request,"method")
   let id = jstr(request,"id")
-  // (a consumer of an account pool, another workspace's: share_pool.pion)
-  if req.outside && self.serve_pool(w,req,method,id,request) { return }
+  // (an account pool's notice to this consumer, or a consumer's ask of this pool station: share_pool.pion)
+  if req.outside {
+    if method == "share.changed" || method == "share.slots" || method == "share.copilotInvalidate" {
+      self.heard_from_pool(w,req,method,id,request)
+      return
+    }
+    if self.serve_pool(w,req,method,id,request) { return }
+  }
   if method == "share.copilotInvalidate" {
     match self.state.borrowed.get(id) {
       Some(h) if jstr(base_codec::json_obj(h),"host") == req.peer => self.borrowed_copilot.forget(id)
@@ -270,6 +276,11 @@ fn Sharing::tell_auto(self : Sharing, w : Option[World]) -> Unit {
     self.auto_said = text
     self.auto_told.clear()
   }
+  let auto_now = if accept && !self.rosters.rig { 1 } else { 0 }
+  if self.pool_c.auto_last >= 0 && self.pool_c.auto_last != auto_now {
+    self.pool_list_soon(w)
+  }
+  self.pool_c.auto_last = auto_now
   // (one gone from the workspaces forgotten as told, so that it is told again when it comes back; each station not
   // told yet, a new one too, told)
   for peer in self.auto_told.keys() { if !self.rosters.of.contains(peer) { let _ = self.auto_told.remove(peer) } }

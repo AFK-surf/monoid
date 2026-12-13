@@ -59,7 +59,7 @@ fn hp_make_plane(
   }
   let p = Plane::{
     hub: HubRuntime::new(root, root + "/config.json", env_url, store.fs, 0L, dscp_env=None, idle_ms=1000L, on_sleep=on_sleep),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: net,
     front: Some(fl),
     forwards: Forwards::new(),

@@ -119,7 +119,7 @@ test "Plane lock_logs/heads/given/devices/device-keys routes enforce methods, un
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(dir),
     cloud_entry: CloudEntryWatch::new(dir + "/config.json"),
     hub: HubRuntime::new(dir, dir + "/config.json", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
   }
   let owner = test_viewer("ws1", "alice", "owner", "ep-1")
   let now = 1700000100L
@@ -285,7 +285,7 @@ test "parity(device-keys): persistence rollback on disk write failure and live s
     ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(dk_dir),
     cloud_entry: CloudEntryWatch::new(dk_dir + "/config.json"),
     hub: HubRuntime::new(dk_dir, dk_dir + "/config.json", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
   }
   let (base1, seed1, body1) = dk_parity_make_record("ws1", "alice", 31, now)
   let proof1 = match crypto::ed25519_sign(seed1, endpoint_signed_bytes("ws1", "ep-1")) { Ok(s) => base_codec::hex_encode(s); Err(_) => panic("sig") }

@@ -163,7 +163,7 @@ fn cap_target_ready(
   }
   if profile.borrowed {
     if owner.borrow.lent.get(lend_key(next, ws)) is Some(Err(_)) { return SlotRefused }
-    return owner.borrow.cap_slot(now, key, next)
+    return owner.borrow.cap_slot(now, key, next, ws=ws)
   }
   SlotGranted
 }
