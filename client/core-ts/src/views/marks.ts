@@ -199,13 +199,13 @@ export function prefsOf(workspace: string): (v: Value | undefined) => J {
   };
 }
 
-/// What of the prefs one station's mark slice reads: badge kinds, language, and ONLY the `failsGone` keys for this
-/// station (`${station}/...`), so dismissing a failure on one station does not re-evaluate sibling stations.
-function prefsOfStation(workspace: string, station: string): (v: Value | undefined) => { kinds: BadgeKinds; lang: unknown; gone: string[] } {
+/// What of the prefs one station's mark slice reads: language, and ONLY the `failsGone` keys for this station
+/// (`${station}/...`), so dismissing a failure on one station does not re-evaluate sibling stations. (What the badge
+/// counts is not read: it is the workspace's sum alone, `badgeOf`, never what 待处理 lists.)
+function prefsOfStation(workspace: string, station: string): (v: Value | undefined) => { lang: unknown; gone: string[] } {
   const prefix = `${station}/`;
   return (v) => {
     const p = okOf(v);
-    const kinds = badgeKindsOf(p);
     const lang = get(p, "lang");
     const raw = isObject(p) && isObject(p.failsGone) ? p.failsGone[workspace] : undefined;
     const gone: string[] = [];
@@ -215,7 +215,7 @@ function prefsOfStation(workspace: string, station: string): (v: Value | undefin
         if (typeof s === "string" && s.startsWith(prefix)) gone.push(s);
       }
     }
-    return { kinds, lang, gone };
+    return { lang, gone };
   };
 }
 
@@ -278,7 +278,7 @@ function rowMade(station: string, row: J, me: J): RowMade {
 // Only the open panel needs these. Key them by the same row, viewer and language as the classification,
 // without writing into the shared RowMade. A card without quick answers is a cache hit too.
 const lines = new WeakMap<RowMade, [string, string]>();
-const answers = new WeakMap<RowMade, string[] | null>();
+const answers = new WeakMap<RowMade, decisions.Quick | null>();
 
 function rowText(row: J, made: RowMade): [string, string] {
   let line = lines.get(made);
@@ -289,7 +289,7 @@ function rowText(row: J, made: RowMade): [string, string] {
   return line;
 }
 
-function rowOptions(made: RowMade): string[] | null {
+function rowOptions(made: RowMade): decisions.Quick | null {
   let options = answers.get(made);
   if (options === undefined) {
     work.markOptions++;
@@ -314,7 +314,7 @@ type KeptMarkItem = {
   failure: string | null;
   login: string | null;
   loginEnds: number | null;
-  options: string[] | null;
+  options: decisions.Quick | null;
   item: J;
 };
 
@@ -337,7 +337,7 @@ function buildMarkItem(
   failure: string | null,
   login: string | null,
   loginEnds: number | null,
-  options: string[] | null,
+  options: decisions.Quick | null,
   sourceRow?: unknown,
 ): J {
   if (isObject(sourceRow)) {
@@ -380,7 +380,10 @@ function buildMarkItem(
   if (login !== null) item.login = login;
   if (loginEnds !== null) item.loginEnds = loginEnds;
   if (failure !== null) item.failure = failure;
-  if (options !== null) item.options = options;
+  if (options !== null) {
+    item.options = options.labels;
+    if (options.details !== undefined) item.optionDetails = options.details;
+  }
   Object.freeze(item);
   // Pre-build the conformed `MarkItem` (shapes/prefs.ts) beside `item` when all fields fit `MarkItem` so `Output`
   // skips per-item `Derived` creation and `conformTy` on cold open and hot updates.
@@ -403,7 +406,8 @@ function buildMarkItem(
       ...(failure !== null ? { failure } : {}),
       ...(login !== null ? { login } : {}),
       ...(loginEnds !== null ? { loginEnds } : {}),
-      ...(options !== null ? { options } : {}),
+      ...(options !== null ? { options: options.labels } : {}),
+      ...(options?.details !== undefined ? { optionDetails: options.details } : {}),
       at,
     };
     shapedBeside(item, "MarkItem", Object.freeze(conformed));
@@ -501,9 +505,9 @@ function computeStationMark(
   id: string,
   address: string,
   stationName: string,
-  stationPrefs: { kinds: BadgeKinds; lang: unknown; gone: string[] },
+  stationPrefs: { lang: unknown; gone: string[] },
 ): StationMarkSlice {
-  const { kinds, gone: goneList } = stationPrefs;
+  const { gone: goneList } = stationPrefs;
   const gone = goneList.length > 0 ? new Set(goneList) : null;
   const me = views.me(id);
   const failed = local.failedOutboxes(address);
@@ -573,9 +577,9 @@ function computeStationMark(
     // broken: pengxiao, 2026-10-28), as the workspace's mark counts them; its cards and needs until answered or let go,
     // looked at or not (2026-11-16: one looked at and not answered left the list while the sidebar still counted it),
     // whatever the badge counts: what the badge counts is the app icon's number alone, and a card left out of it still
-    // waits for its person (2026-12-09: turning off the badge's cards took them out of 待处理 too); its unread only
-    // those the badge counts (unread is not asked of them, so where it is not counted it is not listed).
-    if (tone === "alert" || tone === "wait" || (!seen && tone === "done" && (byPerson ? kinds.message : kinds.done))) {
+    // waits for its person (2026-12-09: turning off the badge's cards took them out of 待处理 too); its unread all the
+    // same (已完成 lists them whatever the badge counts of them).
+    if (tone === "alert" || tone === "wait" || (!seen && tone === "done")) {
       itemTone = mergeItemTone(itemTone, tone);
       selected.push({ row, thread: threadNum, made, waits, unsent, tone, failure });
     }
@@ -621,11 +625,11 @@ const withoutAnswers = new WeakMap<object, J>();
 function withoutOptions(item: J): J {
   const kept = withoutAnswers.get(item);
   if (kept !== undefined) return kept;
-  const { options: _o, ...rest } = item;
+  const { options: _o, optionDetails: _d, ...rest } = item;
   const out = Object.freeze(rest);
   const shaped = keptShape(item, "MarkItem");
   if (shaped !== undefined) {
-    const { options: _s, ...shapedRest } = shaped as J;
+    const { options: _s, optionDetails: _sd, ...shapedRest } = shaped as J;
     shapedBeside(out, "MarkItem", Object.freeze(shapedRest));
   }
   withoutAnswers.set(item, out);
@@ -723,7 +727,8 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
     unread: counts.unread,
     badge,
     items,
-    ...(summary ? { itemCount, ...(itemTone !== null ? { itemTone } : {}) } : {}),
+    // (the bell's count without the list: what is failed and what waits, never the unread)
+    ...(summary ? { itemCount, ...(itemTone !== null ? { itemTone } : {}), actionCount: counts.alert + counts.wait } : {}),
     workspaceName: name,
     ...look,
   };
@@ -744,7 +749,7 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
 /// A workspace's mark with what the others have waiting (`others`, `othersLabel`: their most urgent and in words, as
 /// the place where workspaces are switched shows them while it is the one shown), the same object while they and the
 /// mark are as they were.
-const withOthers = new WeakMap<object, { tone: string | null; label: string | null; out: J }>();
+const withOthers = new WeakMap<object, { tone: string | null; label: string | null; muted: boolean; out: J }>();
 
 /// Every workspace's mark (`workspaceMark`, each kept for its workspace), what the app's badge comes to, and in each
 /// what the others have waiting. One value whichever workspace is shown, so the app holds it across a switch of
@@ -772,15 +777,18 @@ export function marks(views: Views, summary = false): Value {
     const others = new Counts(counts.alert - mark.alert, counts.wait - (mark.wait ?? 0), counts.unread - mark.unread);
     const tone = others.tone();
     const label = tone === null ? null : tr(lang, "core-views.marks.others", { label: others.labelIn(lang) });
+    // (a workspace turned off on the notifications page adds nothing to the app's badge, and says so (`muted`) for
+    // the bell and 待处理 to leave it out unless it is asked for; its own mark stays)
+    const heard = views.heard(id);
+    const muted = !heard;
     const was = withOthers.get(mark);
     let out: J = mark;
-    if (was !== undefined && was.tone === tone && was.label === label) out = was.out;
-    else if (tone !== null) {
-      out = { ...mark, others: tone, othersLabel: label };
-      withOthers.set(mark, { tone, label, out });
+    if (was !== undefined && was.tone === tone && was.label === label && was.muted === muted) out = was.out;
+    else if (tone !== null || muted) {
+      out = { ...mark, ...(tone !== null ? { others: tone, othersLabel: label } : {}), ...(muted ? { muted: true } : {}) };
+      withOthers.set(mark, { tone, label, muted, out });
     }
-    // (a workspace turned off on the notifications page adds nothing to the app's badge; its own mark stays)
-    if (views.heard(id)) total += mark.badge;
+    if (heard) total += mark.badge;
     all[id] = out;
   }
   return { ok: { workspaces: all, badge: total, badgeKinds: kinds } };

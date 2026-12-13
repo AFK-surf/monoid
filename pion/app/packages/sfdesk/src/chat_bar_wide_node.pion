@@ -316,6 +316,32 @@ fn wide_bar_title_row(inner : view::View, src : sfbase::Source, r : sfbase::Chat
     .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
     wide_bar_breadcrumb(row, view, across, tips)
+    row.show(at_once=true, fn() { sfbase::inbox_on(src) && side_place() == "attention" }, fn(ws_slot) {
+      let ws_crumb = fn() {
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) =>
+          match attention_queue_pos(src, w, r) {
+            Some((_, _, name, _)) => {
+              let cw = sfbase::chat_workspace(src, r)
+              if cw.id != "" && cw.id != w.id { name } else { "" }
+            }
+            Option::None => ""
+          }
+          Option::None => ""
+        }
+      }
+      ws_slot.show(at_once=true, fn() { ws_crumb() != "" }, fn(bc) {
+        bc
+        .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .gap(.Is(4.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .offset(.By(fn() { (0.0, wide_crumb_drop(bc)) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+        sf::words_node(bc, ws_crumb, fn() { wide_crumb_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        sf::icon_node(bc, "chevron-right", 13.0, .By(fn() { ui::tree_theme().color(.Subtle) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     wide_bar_title(row, src, r, view, across, tips)
     let people = fn() {
       match view() {
@@ -924,6 +950,81 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         |> ignore
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    // Linear-style attention triage workbench pill (only mounted while side_place == "attention": zero overhead on normal chats)
+    slot.show(at_once=true, fn() { sfbase::inbox_on(src) && side_place() == "attention" }, fn(triage) {
+      let qpos = fn() {
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) => attention_queue_pos(src, w, r)
+          Option::None => Option::None
+        }
+      }
+      triage.show(at_once=true, fn() { qpos() is Some(_) }, fn(holder) {
+        sf::bar_pill_group_node(holder, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(p) {
+          p.box(fn(cnt) {
+            cnt
+            .padding(.Is((8.0, 0.0, 4.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            |> ignore
+            sf::words_node(cnt, fn() {
+              match qpos() {
+                Some((idx, total, _, _)) => (idx + 1).to_string() + " / " + total.to_string()
+                Option::None => ""
+              }
+            }, fn() { att_time_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          sf::icon_button_node(p, "chevron-up", fn() { sf::t("web-main.attention.prev") }, fn() {
+            if sfbase::workspace_in_view(src).0 is Some(w) {
+              attention_neighbour(src, w, -1) |> ignore
+            }
+          }, tips=tips, disabled=fn() {
+            match qpos() {
+              Some((idx, _, _, _)) => idx <= 0
+              Option::None => true
+            }
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          sf::icon_button_node(p, "chevron-down", fn() { sf::t("web-main.attention.next") }, fn() {
+            if sfbase::workspace_in_view(src).0 is Some(w) {
+              attention_neighbour(src, w, 1) |> ignore
+            }
+          }, tips=tips, disabled=fn() {
+            match qpos() {
+              Some((idx, total, _, _)) => idx + 1 >= total
+              Option::None => true
+            }
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+          let row_kind = fn() {
+            match qpos() {
+              Some((_, _, _, it)) => {
+                let k = settings::text(Some(it), "kind")
+                if k == "done" && attention_read_one(src, it) is Some(_) {
+                  "done"
+                } else if k == "alert" && attention_dismiss(src, it) is Some(_) {
+                  "alert"
+                } else {
+                  ""
+                }
+              }
+              Option::None => ""
+            }
+          }
+          p.show(at_once=true, fn() { row_kind() == "done" || row_kind() == "alert" }, fn(act) {
+            sf::icon_button_node(act, "check", fn() {
+              if row_kind() == "alert" { sf::t("web-main.attention.dismissAlert") } else { sf::t("web-main.attention.read") }
+            }, fn() {
+              if sfbase::workspace_in_view(src).0 is Some(w) {
+                attention_read_open(src, w) |> ignore
+              }
+            }, icon_now=fn() { if row_kind() == "alert" { "close" } else { "check" } }, tips=tips, shortcut="attention.read", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     // grouped action pill: idle remote screens, info, more (active jobs, driven screen, and led subchats live in wide_composer_bar_node)
     sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(k) {

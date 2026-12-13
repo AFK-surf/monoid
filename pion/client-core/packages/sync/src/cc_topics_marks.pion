@@ -48,6 +48,7 @@ fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false) ->
       self.mark_login(st, id)
     },
     summary=summary,
+    muted=self.notify_muted,
   ) {
     sql::SqlResult::Ok(j) => Ok(j)
     sql::SqlResult::Err(e) => Err(e.to_string())

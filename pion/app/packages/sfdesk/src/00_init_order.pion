@@ -52,12 +52,12 @@ let att_empty_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, l
 
 // origin: attention.mbt:712:1:28:28
 fn att_item() -> ui::Style {
-  style_kept("att_item", fn() { ui::style(w=.Full, px=.S4, py=.S1_5, radius=sf::panel_in) })
+  style_kept("att_item", fn() { ui::style(row=true, w=.Full, px=.Exact(10.0), py=.S2, gap=.S2_5, align=.AStart, radius=.Exact(10.0)) })
 }
 
 // origin: attention.mbt:718:1:28:28
 fn att_head() -> ui::Style {
-  css_kept("row w=Full gap=S2_5 align=ACenter")
+  css_kept("row w=Full gap=S2 align=AStart")
 }
 
 // origin: attention.mbt:722:1:31:31
@@ -76,10 +76,10 @@ fn att_dot() -> ui::Style {
 }
 
 // origin: attention.mbt:737:1:33:33
-let att_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, wrap=false)
+let att_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, w=.Cut, wrap=false)
 
 // origin: attention.mbt:741:1:32:32
-let att_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L4_75, wrap=false)
+let att_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L4_75, max_lines=2, wrap=true)
 
 // origin: attention.mbt:751:1:34:34
 let att_dismiss_bleed : Double = 1.0
@@ -99,6 +99,84 @@ let att_dismiss_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted,
 
 // origin: attention.mbt:763:1:44:44
 let att_dismiss_on_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L4_75, wrap=false)
+
+// origin: attention.pion (a row's time at its end: the meta's 12 subtle, tabular)
+let att_time_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, leading=.L4_75, wrap=false, tabular=true)
+
+// origin: attention.pion (Linear urgency section heading: 需要处理 / 已完成)
+let att_sec_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Subtle, leading=.L4, wrap=false)
+
+// origin: attention.pion (plain cross-workspace label beside timestamp, matching att_time_words size/leading/baseline)
+let att_ws_tag_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, leading=.L4_75, wrap=false)
+
+// origin: attention.pion (inline status hint in row meta line: options/login in warn ink, alert in danger ink)
+let att_meta_warn : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.WarnInk, leading=.L4, wrap=false)
+
+let att_meta_alert : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Danger, leading=.L4, wrap=false)
+
+// origin: attention.pion (desktop hover quick action bar over top-right timestamp: 2pt uniform padding for concentric 12pt buttons in 14pt pill)
+fn att_hover_bar() -> ui::Style {
+  css_kept("row gap=S1 align=ACenter radius=Full p=S0_5")
+}
+
+// origin: attention.pion (what a row offers at its end: its pills side by side, 2 apart)
+fn att_acts() -> ui::Style {
+  css_kept("row gap=S0_5 align=ACenter")
+}
+
+// origin: attention.pion (an offer's icon: as the meta's line is tall)
+let att_act_icon : Double = 14.0
+
+// origin: attention.pion (a card's answer's detail to a finger, under the answers)
+fn att_quick_detail() -> ui::Style {
+  css_kept("pt=S1")
+}
+
+// origin: attention.pion (a card's answer's detail to a finger: wraps on narrow phones rather than clipping)
+let att_quick_detail_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L4_75, wrap=true)
+
+// origin: attention_side_node.pion (its head: compact single-row header + underline tabs + optional space filter pill)
+fn att_side_head() -> ui::Style {
+  css_kept("w=Full px=S4 pt=S3 pb=S1 gap=S1")
+}
+
+// origin: attention_side_node.pion (its name and 通知设置 at its end, their middles on one line)
+fn att_side_top() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ACenter")
+}
+
+// origin: attention_side_node.pion (its name: the band's title, 15 semibold)
+let att_side_title : ui::TextStyle = ui::text_style(size=.Exact(15.0, 22.0), weight=.Semibold, color=.Fg, wrap=false)
+
+// origin: attention_side_node.pion (通知设置: a 24x24 icon key; no corner at rest so it never conflicts with outer card corners on any platform, round hover ground on pointer)
+fn att_side_key() -> ui::Style {
+  css_kept("w=S6 h=S6 align=ACenter justify=JCenter")
+}
+
+// origin: attention_side_node.pion
+fn att_side_key_on() -> ui::Style {
+  style_kept("att_side_key_on", fn() { att_side_key().then(ui::css("bg=Hover radius=Full")) })
+}
+
+// origin: attention_side_node.pion (its tabs, as wide as the head)
+fn att_side_tabs() -> ui::Style {
+  css_kept("w=Full")
+}
+
+// origin: attention_side_node.pion (its space's pill, at its start)
+fn att_side_space() -> ui::Style {
+  css_kept("row w=Full align=ACenter")
+}
+
+// origin: attention_side_node.pion (its foot: 全部标为已读, quiet, under the list)
+fn att_side_foot() -> ui::Style {
+  css_kept("row w=Full px=S4 pt=S1_5 pb=S2_5")
+}
+
+// origin: attention.pion (a phone's 待处理: its tabs and space over its rows, as far in as the rows' words)
+fn att_page_filter() -> ui::Style {
+  css_kept("w=Full px=S4 pt=S1 pb=S2 gap=S2")
+}
 
 // origin: attention.pion (a card's answers in its row, under its line, from where its title starts)
 fn att_quick_row() -> ui::Style {
@@ -544,6 +622,9 @@ pub let side_min : Double = 180.0
 
 // origin: frame.mbt:352:5:29:29
 pub let side_max : Double = 480.0
+
+// Linear-style wide attention inbox column default width on desktop (leaves wide.side_w untouched for other places).
+let attention_side_w : Double = 340.0
 
 // origin: frame.mbt:357:5:34:34
 pub let closed_bar_in : Double = sf::window_in
@@ -1456,6 +1537,9 @@ fn rail_sq() -> ui::Style {
 // origin: rail.mbt:373:1:31:31
 let rail_hung_side : Double = 14.0
 
+// origin: rail_node.pion (待处理's count past the bell's corner: (16 + 2 * 2 - 14) / 2 further out than its dot)
+let rail_count_out : Double = 3.0
+
 // origin: rail.mbt:377:1:34:34
 fn rail_hung_room() -> ui::Style {
   style_kept("rail_hung_room", fn() { ui::style(w=.Fixed(rail_hung_side), h=.Fixed(rail_hung_side), align=.ACenter, justify=.JCenter) })
@@ -1631,6 +1715,9 @@ let rail_col : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 
 // origin: rail_node.mbt:665:1:63:82
 let attention_from : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+
+// origin: attention_inbox.pion (attention_beside)
+let attention_beside : signals::Ref[Option[(String, String, String, Int)]] = signals::ref_new(Option::None)
 
 // origin: rail_node.mbt:779:1:45:64
 let rail_transfers_key : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)

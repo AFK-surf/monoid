@@ -844,9 +844,9 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       sfpages::web_page_node(p, at, sfpages::WebPageIn::Narrow, fn() { frame().back.unwrap_or(sf::t("common.back")) }, core.pop, fn() { frame().top }, foot=fn() { frame().foot })
     })
     sfbase::Page::Place("attention") =>
-    made("place/attention", fn(p, core, _here, frame, _stint, _acts) {
+    made("place/attention", fn(p, core, _here, frame, _stint, acts) {
       match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
-        Some(w) => sfdesk::attention_page_node(p, src, w, on_back=core.pop, frame=frame)
+        Some(w) => sfdesk::attention_page_node(p, src, w, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
         Option::None => ()
       }
     })
