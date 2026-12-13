@@ -94,3 +94,16 @@ test "changes are applied in order: set, replaced, gone, and a whole map given a
   ]))
   km_expect(km_text(odd, "names") == "[[\"z@example.com\",\"Z\"]]", km_text(odd, "names"))
 }
+
+test "the pairs as held are given in key order, however they were given or changed" {
+  let state = km_state()
+  let _ = learn_known_maps(state, km_ask([
+    ("names", base_codec::json_arr([km_pair("m@example.com", "M"), km_pair("d@example.com", "D"), km_pair("x@example.com", "X")])),
+  ]))
+  let changed = learn_known_maps(state, km_ask([
+    ("namesDelta", base_codec::json_arr([km_pair("q@example.com", "Q"), km_pair("a@example.com", "A"), km_pair("k@example.com", "K"), km_gone("x@example.com")])),
+  ]))
+  let want = "[[\"a@example.com\",\"A\"],[\"d@example.com\",\"D\"],[\"k@example.com\",\"K\"],[\"m@example.com\",\"M\"],[\"q@example.com\",\"Q\"]]"
+  km_expect(km_text(changed, "names") == want, km_text(changed, "names"))
+  km_expect(km_text(learn_known_maps(state, km_ask([])), "names") == want, km_text(learn_known_maps(state, km_ask([])), "names"))
+}

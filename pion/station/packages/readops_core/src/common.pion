@@ -172,13 +172,13 @@ pub fn KnownMap::new(field : String) -> KnownMap {
   KnownMap::{ field: field, delta: field + "Delta", pairs: Map::new(), whole: None }
 }
 
-/// The pairs as held, as an ask gives them whole.
+/// The pairs as held, as an ask gives them whole, in key byte order (`Map::keys` follows hashing, not insertion).
 pub fn KnownMap::to_json(self : KnownMap) -> base_codec::Json {
   match self.whole {
     Some(w) => w
     None => {
       let items : Array[base_codec::Json] = []
-      let keys = self.pairs.keys()
+      let keys = stable_sort(self.pairs.keys(), by_bytes)
       for i in 0..<keys.length() {
         match self.pairs.get(keys[i]) {
           Some(v) => items.push(base_codec::json_arr([base_codec::json_str(keys[i]), base_codec::json_str(v)]))
