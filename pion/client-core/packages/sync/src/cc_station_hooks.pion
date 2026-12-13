@@ -159,8 +159,12 @@ fn ClientCore::wire_station_hooks(
     self.behind_in_view_k(Some(target_ws), views::OTHER_WORKSPACE_MOST_MS, go, on_cancel=go)
   })
   sync.set_auth_tracker(self.auth)
+  let chat_pages = self.chat_pages
   events.set_hooks(
     fn(b : sql::Burst, th : Int, n : Int, ck : String) -> sql::SqlResult[Unit] {
+      if chat_page_hides_entry(chat_pages, station, th, n) {
+        return sql::SqlResult::Ok(())
+      }
       local_outbox.reconcile_entry_in_burst(b, th, n, ck, station=Some(station))
     },
     fn(b : sql::Burst, cid : String, ck : String) -> sql::SqlResult[Unit] {

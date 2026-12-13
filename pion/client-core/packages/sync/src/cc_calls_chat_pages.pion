@@ -156,6 +156,28 @@ fn invalidate_chat_entry(pages : Map[String, ChatPage], station : String, thread
   }
 }
 
+/// Whether `(station, thread)` currently has an open window that cannot display entry `n` yet
+/// (upper-bounded by `page.last`, stopped at a gap, or separated by a newly arrived jump past `shown_last + 1`).
+/// While true, live entry ingestion must not drop the matching outbox item before the view can show `n`.
+fn chat_page_hides_entry(pages : Map[String, ChatPage], station : String, thread : Int, n : Int) -> Bool {
+  match pages.get(chat_page_key(station, thread)) {
+    Some(page) => {
+      match page.last {
+        Some(last) if n > last => return true
+        _ => ()
+      }
+      if page.has_gap && n > page.shown_last() {
+        return true
+      }
+      match page.entries {
+        Some(raw) if raw.length() > 0 && n > page.shown_last() + 1 => true
+        _ => false
+      }
+    }
+    None => false
+  }
+}
+
 pub fn ClientCore::chat_entry_changed(self : ClientCore, station : String, thread : Int, n : Int) -> Unit {
   invalidate_chat_entry(self.chat_pages, station, thread, n)
 }
