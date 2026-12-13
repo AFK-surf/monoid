@@ -453,7 +453,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
 
         job_to_key = {
             "station-host": "host_unit",
-            "station-host-upkeep": "host_upkeep",
+            # (host_upkeep's Node suites run in station-host-sessions, under the same key as station-host-upkeep)
+            "station-host-sessions": "host_upkeep",
             "station-host-e2e": "host_e2e",
             "station-host-token": "host_token",
             "station-host-engines": "host_engines",

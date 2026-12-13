@@ -532,13 +532,18 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 cli:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 cli:linux-x64 archive-rs:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
           echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
-      - name: Run hub_rig, host_mesh and host_connects checks
+          echo "ARCHIVE_RS=$(node scripts/native.ts file archive-rs linux-x64)" >> "$GITHUB_ENV"
+      # Three lanes, at most three pionc builds at once on the runner's 4 cores: hub_rig (built, then 4 shards); the
+      # host_upkeep contract (built, then its two Node suites); the host_mesh/host_connects unit tests, then the vault,
+      # runtime, streams and plugins contracts one after another. station-host-upkeep runs under the same plan key
+      # (host_upkeep) and keeps the host_upkeep unit tests and the connects, devices and mesh contracts.
+      - name: Run hub_rig, host_upkeep, vault, runtime, streams, plugins, host_mesh and host_connects checks
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -578,6 +583,27 @@ jobs:
             exit "$rc_hr"
           ) & p_hr=$!
           (
+            set -euo pipefail
+            upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-linux-x64"
+            bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
+            at "host_upkeep contract built"
+            # Both suites share the executable and use separate temporary roots; neither is given the git credentials
+            # nor PION_TOKEN.
+            (
+              env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
+            ) & p_integration=$!
+            (
+              env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/replica_heap_bounded.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep-extra] /'
+            ) & p_heap=$!
+            rc_up=0
+            wait "$p_integration" || rc_up=1
+            wait "$p_heap" || rc_up=1
+            rm -f "$upkeep_bin"
+            exit "$rc_up"
+          ) & p_up=$!
+          (
             set -o pipefail
             rc_u2=0
             bash scripts/with-timeout.sh "$deadline" \
@@ -605,11 +631,30 @@ jobs:
                   if not line.startswith('{"ok":'):
                       print(f"[unit-mesh-connects] {line}")
           PY
-            exit "$rc_u2"
+            at "host_mesh and host_connects unit tests ended"
+            rc_c=0
+            rebox_db="$RUNNER_TEMP/vault-rebox-contract.db"
+            f6_dir="$RUNNER_TEMP/vault-feature6-contract"
+            rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
+            rm -rf "$f6_dir"
+            rc_vr=0
+            bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_vault/tests -- "$rebox_db" rebox 2>&1 | sed -u 's/^/[vault] /' || rc_vr=$?
+            if [ "$rc_vr" -eq 0 ]; then
+              bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_vault/tests -- "$f6_dir" feature6 2>&1 | sed -u 's/^/[vault-f6] /' || rc_vr=$?
+            fi
+            rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
+            rm -rf "$f6_dir"
+            [ "$rc_vr" -eq 0 ] || rc_c=1
+            bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/runtime 2>&1 | sed -u 's/^/[runtime] /' || rc_c=1
+            bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/streams 2>&1 | sed -u 's/^/[streams] /' || rc_c=1
+            bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_plugins/tests 2>&1 | sed -u 's/^/[plugins] /' || rc_c=1
+            at "vault, runtime, streams and plugins contracts ended"
+            [ "$rc_u2" -eq 0 ] && [ "$rc_c" -eq 0 ]
           ) & p_u2=$!
           wait "$p_hr" || rc=1
+          wait "$p_up" || rc=1
           wait "$p_u2" || rc=1
-          at "hub_rig, host_mesh and host_connects ended"
+          at "hub_rig, host_upkeep, vault, runtime, streams, plugins, host_mesh and host_connects ended"
           exit "$rc"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -1103,7 +1148,7 @@ jobs:
           restore-keys: |
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
-      - name: Upkeep and host integration contracts on Linux
+      - name: host_upkeep unit tests and connects, devices and mesh contracts on Linux
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -1133,30 +1178,15 @@ jobs:
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           export STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
           deadline="@$((JOB_END - 15))"
-          (
-            set -euo pipefail
-            upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-linux-x64"
-            bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
-            # Both suites share the executable and use separate temporary roots.
-            (
-              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-                bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
-            ) & p_integration=$!
-            (
-              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-                ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
-                bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/replica_heap_bounded.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep-extra] /'
-            ) & p_heap=$!
-            rc_up=0
-            wait "$p_integration" || rc_up=1
-            wait "$p_heap" || rc_up=1
-            exit "$rc_up"
-          ) & p_up=$!
+          # Two lanes, at most two pionc builds at once: the host_upkeep unit tests; the host_connects tests built, then
+          # their four runs beside the devices and mesh contracts one after the other. The host_upkeep contract and the
+          # vault, runtime, streams and plugins contracts run in station-host-sessions (same plan key).
           (
             set -euo pipefail
             hc_bin="$RUNNER_TEMP/host-connects-tests-linux-x64"
             rm -f "$hc_bin"
             bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
+            at "host_connects tests built"
             rc_hc=0
             ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
             (
@@ -1166,33 +1196,21 @@ jobs:
             ) & p_hc2=$!
             ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
             ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
+            (
+              set -o pipefail
+              rc_dm=0
+              bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' || rc_dm=1
+              bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' || rc_dm=1
+              exit "$rc_dm"
+            ) & p_dm=$!
             wait "$p_hc1" || rc_hc=1
             wait "$p_hc2" || rc_hc=1
             wait "$p_hc3" || rc_hc=1
             wait "$p_hc4" || rc_hc=1
+            wait "$p_dm" || rc_hc=1
             rm -f "$hc_bin"
             exit "$rc_hc"
           ) & p_hc=$!
-          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' ) & p_hd=$!
-          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' ) & p_pt=$!
-          (
-            set -o pipefail
-            rebox_db="$RUNNER_TEMP/vault-rebox-contract.db"
-            f6_dir="$RUNNER_TEMP/vault-feature6-contract"
-            rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
-            rm -rf "$f6_dir"
-            rc_vr=0
-            bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_vault/tests -- "$rebox_db" rebox 2>&1 | sed -u 's/^/[vault] /' || rc_vr=$?
-            if [ "$rc_vr" -eq 0 ]; then
-              bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_vault/tests -- "$f6_dir" feature6 2>&1 | sed -u 's/^/[vault-f6] /' || rc_vr=$?
-            fi
-            rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
-            rm -rf "$f6_dir"
-            exit "$rc_vr"
-          ) & p_vr=$!
-          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/runtime 2>&1 | sed -u 's/^/[runtime] /' ) & p_rt=$!
-          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/streams 2>&1 | sed -u 's/^/[streams] /' ) & p_st=$!
-          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_plugins/tests 2>&1 | sed -u 's/^/[plugins] /' ) & p_pl=$!
           (
             set -o pipefail
             rc_u=0
@@ -1224,16 +1242,9 @@ jobs:
             exit "$rc_u"
           ) & p_unit=$!
           rc=0
-          wait "$p_up" || rc=1
           wait "$p_hc" || rc=1
-          wait "$p_hd" || rc=1
-          wait "$p_pt" || rc=1
-          wait "$p_vr" || rc=1
-          wait "$p_rt" || rc=1
-          wait "$p_st" || rc=1
-          wait "$p_pl" || rc=1
           wait "$p_unit" || rc=1
-          at "upkeep and contracts ended"
+          at "host_upkeep unit tests and connects, devices and mesh contracts ended"
           exit "$rc"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas

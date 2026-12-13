@@ -74,9 +74,11 @@ jobs:
     needs: [plan]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && needs.plan.outputs.missing_natives != '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # main's alone: waits on pipeline.yml's and main-natives-linux.yml's publishers (a cold station-pion or reader build
+    # takes their whole 5 minutes, then the upload), ending at once when they are published or no publisher is left.
+    timeout-minutes: 12
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 275 ))" >> "$GITHUB_ENV"
+      - run: echo "JOB_END=$(( $(date +%s) + 695 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
       - uses: ./.github/actions/node
