@@ -952,6 +952,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
       None => ()
     }
   }
+  let _ = self.db.flush_soon()
   self.status.cancel_look()
 }
 

@@ -1348,3 +1348,109 @@ test "soon: direct db.run and db.exec inside in_soon_tx never flush prematurely"
     panic("unexpected direct_in_soon statements: " + stmts.join(" | "))
   }
 }
+
+test "Burst::in_soon_tx: zero-write opens no tx and non-fatal error rolls back only its own SAVEPOINT" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "burst_soon_iso"))
+  let armed = [0]
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) {
+    armed[0] += 1
+    fn() -> Unit {}
+  }
+  // 1) Zero-write callback opens no transaction and arms no timer.
+  let b0 = Burst::new(db)
+  let _ = unwrap_sql(b0.in_soon_tx(schedule, fn(_b : Burst) -> SqlResult[Int] { SqlResult::Ok(7) }, deadline_ms=Some(250L)))
+  if db.soon_open || armed[0] != 0 || b0.committed() != 0 || stand.statements().length() != 0 {
+    panic("zero-write Burst::in_soon_tx must not open a tx or arm a timer")
+  }
+  // 2) First write opens soon tx with 5000ms deadline; a second zero-write Burst::in_soon_tx with 250ms must not shorten it.
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(1)], schedule, deadline_ms=Some(5000L)))
+  if armed[0] != 1 { panic("expected 1 timer arm") }
+  let b1 = Burst::new(db)
+  let _ = unwrap_sql(b1.in_soon_tx(schedule, fn(_b : Burst) -> SqlResult[Unit] { SqlResult::Ok(()) }, deadline_ms=Some(250L)))
+  if armed[0] != 1 || db.soon_deadline_ms != Some(5000L) {
+    panic("zero-write Burst::in_soon_tx must not shorten existing soon deadline")
+  }
+  // 3) Failing write burst rolls back only its SAVEPOINT, preserving earlier soon write.
+  let losses0 = db.soon_rollback_count()
+  let b2 = Burst::new(db)
+  match b2.in_soon_tx(schedule, fn(tx : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(tx.run("INSERT INTO beta (k) VALUES (?)", params=[base_codec::json_int(2)]))
+    SqlResult::Err(shell::ShellError::{ message: "logical failure" })
+  }, deadline_ms=Some(250L)) {
+    SqlResult::Err(_) => ()
+    SqlResult::Ok(_) => panic("expected logical failure")
+  }
+  if !db.soon_open || db.soon_rollback_count() != losses0 {
+    panic("savepoint-only failure must keep soon tx open and not bump soon_rollback_count")
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  if !sql_strs_eq(stand.statements(), [
+    "BEGIN IMMEDIATE",
+    "INSERT INTO alpha (k) VALUES (?)",
+    "SAVEPOINT burst_1",
+    "INSERT INTO beta (k) VALUES (?)",
+    "ROLLBACK TO SAVEPOINT burst_1",
+    "RELEASE SAVEPOINT burst_1",
+    "COMMIT",
+  ]) {
+    panic("unexpected burst_soon_iso statements: " + stand.statements().join(" | "))
+  }
+}
+
+test "Burst::in_soon_tx: first-opener error closes empty tx without bumping soon_losses and non-full auto-rollback calls rollback_soon" {
+  // 1) First-opener failure closes empty outer soon tx, cancels timer, and keeps soon_rollback_count == 0.
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "burst_soon_empty_err"))
+  let cancelled = [0]
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) {
+    fn() -> Unit { cancelled[0] += 1 }
+  }
+  match Burst::new(db).in_soon_tx(schedule, fn(tx : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(tx.run("INSERT INTO alpha (k) VALUES (?)", params=[base_codec::json_int(1)]))
+    SqlResult::Err(shell::ShellError::{ message: "constraint failed" })
+  }, deadline_ms=Some(250L)) {
+    SqlResult::Err(_) => ()
+    SqlResult::Ok(_) => panic("expected error")
+  }
+  if db.soon_open || db.soon_rollback_count() != 0L || cancelled[0] != 1 || unwrap_sql(db.in_transaction()) {
+    panic("first-opener failure must close empty tx, cancel timer, and not bump soon_rollback_count")
+  }
+  // 2) Non-SQLITE_FULL auto-rollback (e.g. SQLITE_IOERR clearing outer tx) triggers rollback_soon().
+  let rt = effect::Runtime::new()
+  let in_tx = [false]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))])) }
+      if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(in_tx[0])) }
+      let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      if op == "sql.exec" {
+        if stmt == "BEGIN IMMEDIATE" { in_tx[0] = true }
+        if stmt == "COMMIT" || stmt == "ROLLBACK" { in_tx[0] = false }
+        return shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+      if op == "sql.run" {
+        if stmt.contains("ioerr_abort") {
+          in_tx[0] = false
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR: disk I/O error" })
+        }
+        return shell::AskResult::Ok(base_codec::json_int(1))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db2 = unwrap_sql(Sql::open(sh, "burst_soon_ioerr"))
+  let _ = unwrap_sql(db2.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(1)], schedule))
+  match Burst::new(db2).in_soon_tx(schedule, fn(tx : Burst) -> SqlResult[Int] {
+    tx.run("INSERT INTO ioerr_abort (k) VALUES (?)", params=[base_codec::json_int(2)])
+  }) {
+    SqlResult::Err(_) => ()
+    SqlResult::Ok(_) => panic("expected SQLITE_IOERR")
+  }
+  if db2.soon_open || db2.soon_rollback_count() != 1L || db2.full_error.is_some() {
+    panic("non-SQLITE_FULL auto-rollback must clear soon_open and bump soon_rollback_count")
+  }
+}

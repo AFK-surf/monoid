@@ -89,6 +89,7 @@ test "chat window keys refill one deferred slot only after a proved departure" {
   apply([put("a",100)])
   check(2,false,0,"back")
   apply([put("a",40)])
+  let _ = core.db.flush_soon()
   s.fail_commits = 1
   let failed = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("DELETE FROM chat") })
   ts_must(failed is sql::SqlResult::Err(_), "rollback")

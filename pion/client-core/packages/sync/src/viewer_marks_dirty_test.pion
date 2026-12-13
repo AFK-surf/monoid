@@ -145,6 +145,7 @@ test "viewer marks dirty rows: rollback skips the hook and read-only keeps the p
   let applied = core.events.on_marks_applied
   let calls : Array[Int] = []
   let db = core.db
+  core.events.clear_mirror_commit_timer()
   core.events.set_marks_applied_hook(fn(j, whole, ids, sessions, threads) -> Unit {
     ch_must(!pcb_ok(db.in_transaction()), "callback outside transaction")
     let points = meter.count(VMD_POINT)

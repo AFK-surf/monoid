@@ -393,6 +393,11 @@ class Core {
     this.send({ id, call, params });
     return this.reply(id);
   }
+  /// Ended cleanly so pending deferred SQLite transactions flush before exit.
+  async close() {
+    this.proc.stdin.end();
+    await this.exited;
+  }
   /// Ended at once: its data directory is thrown away with it.
   async stop() {
     this.proc.stdin.end();
@@ -1696,7 +1701,7 @@ test("live contract: station runtime-compat headers keep agy/hermes chats and se
     assert.equal(peek.ok?.kind, "text", JSON.stringify(peek));
     const peekAsk = station.seen.find((e) => e.path === "/sessions/s-1/peek");
     assert.equal(peekAsk?.headers[STATION.langHeader], "en", "prefs.set updates outgoing stillfail-lang");
-    await core.stop();
+    await core.close();
     readAccountDb(dataDir, (db) => {
       const kept = db.prepare("SELECT id FROM chat WHERE archived = 0 ORDER BY id").all().map((r) => r.id);
       assert.ok(kept.includes("chat-agy") && kept.includes("chat-hermes"), `SQLite kept agy/hermes chats: ${JSON.stringify(kept)}`);
@@ -1809,7 +1814,7 @@ for (const kept of [true, false]) {
         assert.equal(e.headers[STATION.runtimesHeader], STATION.runtimeKinds.join(","), `${e.method} ${e.path} advertised every station runtime`);
         assert.equal(e.headers[STATION.langHeader], "en", `${e.method} ${e.path} said the device's language`);
       }
-      await core.stop();
+      await core.close();
       // each account's workspaces kept in its own database alone
       const dbs = fs.readdirSync(dataDir, { recursive: true });
       {
@@ -1885,7 +1890,7 @@ test("live contract: the personal account in view, the company's composer, draft
     await core.waitFor((m) => m.id === 14 && Array.isArray(viewOf(core, 14)) && viewOf(core, 14).length === 1 && viewOf(core, 14)[0].account?.sub === "u-company" && viewOf(core, 14)[0].loaded, "the company's workspaces said on");
     core.send({ id: 15, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
     await core.waitFor((m) => m.id === 15 && viewOf(core, 15)?.name === "Company Workspace", "the company's page read on");
-    await core.stop();
+    await core.close();
     // the company's draft kept in its own database alone, never the personal one's
     const files = fs.readdirSync(dataDir, { recursive: true }).map(String);
     const bytesOf = (base) => files.filter((n) => path.basename(n).startsWith(base)).map((n) => fs.readFileSync(path.join(dataDir, n))).reduce((a, b) => Buffer.concat([a, b]), Buffer.alloc(0));
@@ -2040,7 +2045,7 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         const language = await core.call(14, "prefs.set", { language: "en" });
         assert.ok(!language.error, JSON.stringify(language));
       }
-      await core.stop();
+      await core.close();
       readAccountDb(dataDir, (db) => {
         const saved = row(db, "chat-1");
         assert.equal(saved.title, named.thread.title);
