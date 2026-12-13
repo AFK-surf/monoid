@@ -828,6 +828,18 @@ pub fn card_view(
       }
     }
   }
+  card_view_of(db, thread, names, dismissed, pending, None)
+}
+
+/// `card_view` of what `card_at` said of its card (`pending`) and, where read already, the two messages before it.
+pub fn card_view_of(
+  db : sql_db::Db,
+  thread : base_codec::Json,
+  names : readops_core::Names,
+  dismissed : Map[String, Bool],
+  pending : base_codec::Json,
+  before_held : Option[Array[base_codec::Json]],
+) -> Result[base_codec::Json, readops_core::ReadError] {
   let (m, card) = match pending {
     base_codec::Json::Arr(xs) => {
       if xs.length() == 2 {
@@ -849,7 +861,11 @@ pub fn card_view(
   obj_set(message, "card", card)
   let seq = readops_core::json_val_or_null(m, "n")
   let before : Array[base_codec::Json] = []
-  match readops_core::messages_before(db, thread, seq, Some(base_codec::json_num(2.0))) {
+  let earlier = match before_held {
+    Some(xs) => Ok(base_codec::json_arr(xs))
+    None => readops_core::messages_before(db, thread, seq, Some(base_codec::json_num(2.0)))
+  }
+  match earlier {
     Ok(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
         match readops_core::message_view(db, xs[i], names) {
@@ -881,6 +897,35 @@ pub fn need_view(
   names : readops_core::Names,
   dismissed : Map[String, Bool] = Map::new(),
 ) -> Result[base_codec::Json, readops_core::ReadError] {
+  let (seq, from, to) = match need_ask(thread, agents) {
+    Some(a) => a
+    None => return Ok(base_codec::json_null())
+  }
+  let (m, earlier) = match asking_message(db, thread, seq, from, to) {
+    Ok(Some(pair)) => pair
+    Ok(None) =>
+    match stranded_ask(db, thread, to) {
+      Ok(Some(pair)) => pair
+      Ok(None) => return Ok(base_codec::json_null())
+      Err(e) => return Err(e)
+    }
+    Err(e) => return Err(e)
+  }
+  let m_n = readops_core::json_val_or_null(m, "n")
+  let asker = match readops_core::one(db, readops_core::ASKER_BEFORE_SQL, [thread, m_n]) {
+    Ok(Some(r)) => readops_core::field(r, "author")
+    Ok(None) => base_codec::json_null()
+    Err(e) => return Err(e)
+  }
+  need_view_of(db, thread, m, earlier, asker, names, dismissed)
+}
+
+/// What `need_view` asks of a chat's agents (each `{lastTurn}`): the first whose latest turn needs a person, and of it the
+/// entry it is about (`seq`, null where none) and when it ran (`from`, `to`); none where no agent needs one.
+pub fn need_ask(
+  thread : base_codec::Json,
+  agents : Array[base_codec::Json],
+) -> Option[(base_codec::Json, base_codec::Json, base_codec::Json)] {
   let mut turn_opt : Option[base_codec::Json] = None
   for i in 0..<agents.length() {
     let t = readops_core::json_val_or_null(agents[i], "lastTurn")
@@ -895,7 +940,7 @@ pub fn need_view(
   }
   let turn = match turn_opt {
     Some(t) => t
-    None => return Ok(base_codec::json_null())
+    None => return None
   }
   let about = readops_core::json_val_or_null(turn, "about")
   let seq = match about {
@@ -914,16 +959,19 @@ pub fn need_view(
   let ended = readops_core::json_val_or_null(turn, "endedAt")
   let from = if is_integer_json(started) { started } else { base_codec::json_num(0.0) }
   let to = if is_integer_json(ended) { ended } else { readops_core::as_integer(base_codec::json_str(readops_core::I64_MAX_STR)) }
-  let (m, earlier) = match asking_message(db, thread, seq, from, to) {
-    Ok(Some(pair)) => pair
-    Ok(None) =>
-    match stranded_ask(db, thread, to) {
-      Ok(Some(pair)) => pair
-      Ok(None) => return Ok(base_codec::json_null())
-      Err(e) => return Err(e)
-    }
-    Err(e) => return Err(e)
-  }
+  Some((seq, from, to))
+}
+
+/// `need_view` of the message it asks with (`m`), the ones before it, and the person who spoke last before it (`asker`).
+pub fn need_view_of(
+  db : sql_db::Db,
+  thread : base_codec::Json,
+  m : base_codec::Json,
+  earlier : Array[base_codec::Json],
+  asker : base_codec::Json,
+  names : readops_core::Names,
+  dismissed : Map[String, Bool],
+) -> Result[base_codec::Json, readops_core::ReadError] {
   let before : Array[base_codec::Json] = []
   for i in 0..<earlier.length() {
     match readops_core::message_view(db, earlier[i], names) {
@@ -941,19 +989,13 @@ pub fn need_view(
     ("message", msg_v),
     ("before", base_codec::json_arr(before)),
   ]
-  match readops_core::one(db, readops_core::ASKER_BEFORE_SQL, [thread, m_n]) {
-    Ok(Some(r)) => {
-      match readops_core::field(r, "author") {
-        base_codec::Json::Str(a) => {
-          if a.contains("@") {
-            out.push(("decider", base_codec::json_str(jscase::lower(a))))
-          }
-        }
-        _ => ()
+  match asker {
+    base_codec::Json::Str(a) => {
+      if a.contains("@") {
+        out.push(("decider", base_codec::json_str(jscase::lower(a))))
       }
     }
-    Ok(None) => ()
-    Err(e) => return Err(e)
+    _ => ()
   }
   if dismissed.contains(readops_core::js_text(thread) + ":" + readops_core::js_text(m_n)) {
     out.push(("dismissed", base_codec::json_bool(true)))
@@ -1093,8 +1135,9 @@ pub fn shared_rows(
             anchor_js.push(base_codec::json_str(anchor))
           }
         }
+        // (a session both an anchor and in another's conversation comes twice: taken once below, never sorted apart)
         let batch2 = match db.all(
-          "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) UNION SELECT * FROM sessions WHERE conv IN (SELECT value FROM json_each(?1))",
+          "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) UNION ALL SELECT * FROM sessions WHERE conv IN (SELECT value FROM json_each(?1))",
           [readops_core::ids_json(anchor_js)],
         ) {
           Ok(rs) => rs

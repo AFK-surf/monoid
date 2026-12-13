@@ -364,7 +364,10 @@ test "five stations' /usage reads go three at a time, each place handed on in tu
         us1_must(us1_open(sts[i], "/usage/workload?").is_none(), "station " + i.to_string() + "'s window beside its /usage (round " + rounds.to_string() + ")")
       }
     }
-    us1_must(core.station_usage.places.out_count() <= 3 && core.workload_places.out_count() <= 3, "three of each out at most")
+    // (the first reads answered small: each part now weighs what its station's last answer brought, so as many as
+    // READ_MAX_INFLIGHT go, never past the budget)
+    us1_must(core.station_usage.places.out_count() <= READ_MAX_INFLIGHT && core.workload_places.out_count() <= READ_MAX_INFLIGHT, "READ_MAX_INFLIGHT of each out at most")
+    us1_must(core.station_usage.places.peak_bytes <= USAGE_BUDGET && core.workload_places.peak_bytes <= WORKLOAD_BUDGET, "never more than the budget out")
     for i in 0..<5 {
       match us1_open(sts[i], "/usage?") {
         Some(w) => {

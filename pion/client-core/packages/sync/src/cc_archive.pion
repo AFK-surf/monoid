@@ -286,7 +286,8 @@ fn ClientCore::archive_next(self : ClientCore, r : ArchiveRead, cursor : String,
         tk(effect::Exit::Succeeded(()))
         return
       }
-      if !self.archive_slots.take(r.station) {
+      // (the first page of a station in front of the person goes at once: what is read after it waits as any)
+      if !self.archive_slots.take(r.station, front=cursor == "" && self.focus_shows_station(r.station)) {
         self.archive_waiting.set(r.station, ArchivePending::{ read: r, cursor: cursor, attempt: attempt })
         tk(effect::Exit::Succeeded(()))
         return

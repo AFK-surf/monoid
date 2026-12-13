@@ -564,12 +564,12 @@ fn ClientCore::station_stream_opened(
   } else {
     self.history_stream_opened(st)
   }
-  // (background reconnect fan-out capped at `MAX_CONCURRENT_RECONNECT_BG = 3` across stations)
+  // (background reconnect fan-out held to `RECONNECT_BG_BUDGET` bytes across stations, three cold at once)
   self.start_reconnect_bg(st, resumed)
 }
 
 fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool) -> Unit {
-  if !self.reconnect_bg_slots.take(st) {
+  if !self.reconnect_bg_slots.take(st, front=self.focus_shows_station(st)) {
     let next_resumed = match self.reconnect_bg_queued.get(st) {
       Some(prev) => prev && resumed
       None => resumed
@@ -619,6 +619,29 @@ fn ClientCore::reconnect_bg_pump(self : ClientCore) -> Unit {
       self.reconnect_bg_slots.settle(st)
     }
     turn = self.reconnect_bg_slots.turns()
+  }
+}
+
+/// What an answer brought weighs its kind's next read of the same key (`read_slots.pion` `heard`, `sync.ts`
+/// `#slotsHeard`): a station's `/usage` (all its parts while one read is out), its `/profiles/pace`, an archived-chat
+/// page, a window's `/usage/workload` (by its read out: `workload_out`), and whatever comes while its background
+/// reconnect reads are out (weighed as one batch). Told of the body as it came over the link, before it is decoded
+/// (`with_reported_replies`), as `requests.ts` counts it.
+fn ClientCore::slots_heard(self : ClientCore, st : String, path : String, bytes : Int) -> Unit {
+  if path.starts_with("/usage/workload?") {
+    match self.workload_out.get(st + "\n" + path) {
+      Some(k) => self.workload_places.heard(k, bytes)
+      None => ()
+    }
+  } else if path.starts_with("/usage?") {
+    self.station_usage.places.heard(st, bytes)
+  } else if path.starts_with("/profiles/pace?") {
+    self.pace_slots.heard(st, bytes)
+  } else if path.starts_with("/chats?archived=1&page=") {
+    self.archive_slots.heard(st, bytes)
+  }
+  if self.reconnect_bg_slots.holds(st) {
+    self.reconnect_bg_slots.heard(st, bytes)
   }
 }
 
