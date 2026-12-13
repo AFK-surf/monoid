@@ -487,7 +487,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         if serving { fire_due_waiting(w,s,engine,db,owner,owner.mono_ms()) }
         // (Slack cards that stopped waiting since the last look, changed where they show: card-ends.ts)
-        slack_shown.look(w, db, data, connect_pool, slack_answered)
+        slack_shown.look(w, db, data, connect_pool, slack_answered, transport_seq=remoting.transport_changes_seq.load().to_int64(), now_ms=owner.mono_ms())
         // (Telegram's likewise, and the "typing" of a turn under way goes by `group_notify_live`)
         telegram_shown.look(db, data, connect_pool, waits)
         let now_tick = owner.wall_ms(w)
@@ -601,6 +601,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
         wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
+        // timer: one-shot trailing data_version check after coalesced wakeups
+        let slack_dv_ms = slack_shown.delay(owner.mono_ms())
+        if slack_dv_ms >= 0L && (wait_ms < 0L || slack_dv_ms < wait_ms) { wait_ms = slack_dv_ms }
         match moves {
           Some(m) => {
             let (delay,due) = m.shown.progress_delay(clock_monotonic_us() / 1000L)
@@ -938,6 +941,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
               Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
+                let _ = remoting.transport_changes_seq.fetch_add(1)
                 apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
                 match done_opt {
                   Some((done, rep)) => { let _ = done.send(rep) }
