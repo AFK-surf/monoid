@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { constants as zlibConstants, createZstdCompress, zstdCompressSync } from "node:zlib";
+import { pionCrypto } from "../web/src/core/pion-crypto.ts";
 import { PendingStorage } from "../web/src/core/pion-host.ts";
 import { pionShell } from "../web/src/core/pion-shell.ts";
 import { pionSqliteOwner } from "../web/src/core/pion-sqlite.ts";
 import { startPionWeb } from "../web/src/core/pion-worker.ts";
+import { pionZstd } from "../web/src/core/pion-zstd.ts";
 
 const abc = [97, 98, 99];
 const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -37,7 +39,11 @@ function host(get: Parameters<typeof pionShell>[2]["get"], suspending = true, wa
       return 544n;
     },
   }, "x", { get, set: unused, delete: unused }, unused,
-  { totalCalls: 0, totalUs: 0, turn: unused, table: unused }, () => { wakes++; wake?.() }, suspending ? pending : undefined, loadIroh ? { loadIroh } : {});
+  { totalCalls: 0, totalUs: 0, turn: unused, table: unused }, () => { wakes++; wake?.() }, suspending ? pending : undefined, {
+    ...(loadIroh ? { loadIroh } : {}),
+    crypto: pionCrypto,
+    zstd: pionZstd,
+  });
   const sh = shell.imports;
   view(8n, 32n).set(encode("x\0storage.get\0"));
   const start = () => assert.equal(sh.bsh_start(8n), 1);
