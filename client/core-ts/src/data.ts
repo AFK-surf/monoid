@@ -4843,7 +4843,15 @@ export class Data {
     };
     const refresh = this.onOldMd === null ? null : (text: string) => this.onOldMd?.(station, of, text);
     return {
-      has: (key) => pending.puts.has(key) || (read.has(key) ? read.get(key) !== null : db.hasMd(station, key)),
+      // (one not kept is remembered so, as `preload` remembers it: an older reading's key looked for again as each
+      // text is drawn (markdown.ts `oldMdKey`) asks the database once, as store's md.pion `has` does)
+      has: (key) => {
+        if (pending.puts.has(key)) return true;
+        if (read.has(key)) return read.get(key) !== null;
+        const there = db.hasMd(station, key);
+        if (!there) read.set(key, null);
+        return there;
+      },
       hasMany: (keys) => {
         const out = new Set<string>();
         const rest: string[] = [];

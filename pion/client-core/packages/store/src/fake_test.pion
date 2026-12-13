@@ -393,7 +393,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       rows.push(base_codec::json_arr([base_codec::json_str("chat_tag_archive"), base_codec::json_str("CREATE INDEX chat_tag_archive ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_listed"), base_codec::json_str("CREATE INDEX chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_archived_at"), base_codec::json_str("CREATE INDEX chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1")]))
-      rows.push(base_codec::json_arr([base_codec::json_str("chat_session"), base_codec::json_str("CREATE INDEX chat_session ON chat (station, session, archived, id, ord, title, thread, mine, archived_mark)")]))
+      rows.push(base_codec::json_arr([base_codec::json_str("chat_session"), base_codec::json_str("CREATE INDEX chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark)")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_named_id"), base_codec::json_str("CREATE INDEX chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark)")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_thread"), base_codec::json_str("CREATE INDEX chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_origin_thread"), base_codec::json_str("CREATE INDEX chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL")]))
@@ -564,12 +564,20 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
     }
     rows.push(base_codec::json_arr([base_codec::json_int(sum)]))
-  } else if stmt == sql_md_size() {
-    match self.md.get(param_str(p, 0) + " " + param_str(p, 1)) {
-      Some(r) => {
-        rows.push(base_codec::json_arr([base_codec::json_int(r.size)]))
+  } else if stmt == sql_md_sizes() {
+    match base_codec::json_parse(param_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
+        for k in keys {
+          match k {
+            base_codec::Json::Str(key) => match self.md.get(param_str(p, 1) + " " + key) {
+              Some(r) => rows.push(base_codec::json_arr([base_codec::json_str(key), base_codec::json_int(r.size)]))
+              None => ()
+            }
+            _ => ()
+          }
+        }
       }
-      None => ()
+      _ => ()
     }
   } else if stmt == sql_md_drop() {
     let k = param_str(p, 0) + " " + param_str(p, 1)

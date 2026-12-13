@@ -379,8 +379,8 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     return shell::AskResult::Ok(base_codec::json_int(1))
   }
   if q == KEPT_PART_DROP_KEY {
-    let key = p_str(p, 0)
-    self.drop_parts_where(fn(r : KeptPartRow) -> Bool { r.key == key })
+    let (id, at, length, key) = (p_str(p, 0), p_int64(p, 1), p_int64(p, 2), p_str(p, 3))
+    self.drop_parts_where(fn(r : KeptPartRow) -> Bool { r.id == id && r.at == at && r.length == length && r.key == key })
     return shell::AskResult::Ok(base_codec::json_int(1))
   }
   if q == KEPT_OF_KIND {

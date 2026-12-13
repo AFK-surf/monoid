@@ -918,6 +918,32 @@ const chatTagsDerived = (row: "new" | "old") => `INSERT OR REPLACE INTO chat_tag
           ${CHAT_COLUMNS.find(([c]) => c === "archived_at")![1](`${row}.json`)}, (json_type(${row}.json, '$.archived') IS 'object')
         FROM json_each(CASE json_type(${row}.json, '$.tags') WHEN 'array' THEN ${row}.json ELSE '{"tags":[]}' END, '$.tags') AS t
         WHERE t.type = 'text' AND t.value <> '';`;
+/// The tags a record names, each once (`chatTagsOf`'s rows' `tag`).
+const chatTagNames = (row: "new" | "old") => `SELECT t.value FROM json_each(CASE json_type(${row}.json, '$.tags') WHEN 'array' THEN ${row}.json ELSE '{"tags":[]}' END, '$.tags') AS t
+          WHERE t.type = 'text' AND t.value <> ''`;
+/// The columns `chat_tag` copies of its record, as `chatTagsOf` puts them (each row's `tag` its own).
+const CHAT_TAG_COPIED: [column: string, of: string][] = [
+  ["pinned_at", "new.pinned_at"], ["last_active", "new.last_active"], ["ord", "new.ord"], ["mine", "new.mine"],
+  ["hidden", "coalesce(new.hidden, 0)"], ["led", "coalesce(new.led, 0)"], ["watched", "coalesce(new.watched, 0)"],
+  ["thread", "new.thread"], ["session", "new.session"], ["project", "new.project"], ["state", "new.state"], ["tone", "new.tone"],
+  ["asks", "coalesce(new.asks, 0)"], ["unread", "new.unread"], ["archived_at", "new.archived_at"], ["archived_mark", "coalesce(new.archived_mark, 0)"],
+];
+/// A record's tag rows made what `DELETE` of them all and `chatTagsOf("new")` would make, writing only what differs:
+/// the tags it no longer names (all of them where its key moved) go, those it still names are written only where a
+/// column they copy moved, and only those it names anew come. The same tags said again (another order, a tag twice, no
+/// column moved) write nothing.
+const chatTagsMoved = `DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id
+          AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR tag NOT IN (${chatTagNames("new")}));
+        UPDATE chat_tag SET ${CHAT_TAG_COPIED.map(([c, of]) => `${c} = ${of}`).join(", ")}
+          WHERE station = new.station AND archived = new.archived AND id = new.id
+          AND (${CHAT_TAG_COPIED.map(([c, of]) => `${c} IS NOT ${of}`).join(" OR ")})
+          AND tag IN (${chatTagNames("new")});
+        ${chatTagsOf("new").replace(/;$/, "")}
+          AND NOT EXISTS (SELECT 1 FROM chat_tag AS h WHERE h.tag = t.value AND h.archived = new.archived AND h.station = new.station AND h.id = new.id);`;
+/// `chat_tag_set` as it was made before `chatTagsMoved`: every tag row of the record deleted and put again. Its rows are
+/// the same as those it makes now, so a database with it takes the new one without making `chat_tag` again.
+const oldChatTagSetBody = `DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id;
+        ${chatTagsOf("new")}`;
 const chatTriggers = (): [string, string][] => [
   ["chat_agent_put", `CREATE TRIGGER chat_agent_put AFTER INSERT ON chat
       BEGIN
@@ -950,8 +976,7 @@ const chatTriggers = (): [string, string][] => [
         OR old.archived_at IS NOT new.archived_at OR old.archived_mark IS NOT new.archived_mark
         OR (old.json -> '$.tags') IS NOT (new.json -> '$.tags'))
       BEGIN
-        DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id;
-        ${chatTagsOf("new")}
+        ${chatTagsMoved}
       END`],
   ["chat_tag_drop", `CREATE TRIGGER chat_tag_drop AFTER DELETE ON chat
       BEGIN
@@ -979,6 +1004,10 @@ export type ChatColumnsMade = { rows: number; read: number; bytes: number };
 const SESSION_COVERS = ["archived", "id", "ord", "title", "thread", "mine", "archived_mark"];
 const THREAD_COVERS = ["archived", "ord", "id"];
 const covers = (sql: string | undefined, columns: string[]): boolean => sql !== undefined && columns.every((c) => new RegExp(`[(,]\\s*${c}\\s*[,)]`).test(sql));
+/// Whether `chat_session` keeps a session's chats in their order (`ord`, `id` after its keys), so a chat found by its
+/// session reads its first without sorting them: the one index both cores keep for it (Pion's `chat_session_order` of
+/// those keys alone went with it).
+const sessionOrdered = (sql: string | undefined): boolean => sql !== undefined && /\(\s*station\s*,\s*session\s*,\s*archived\s*,\s*ord\s*,\s*id\s*,/.test(sql);
 
 /// The columns of a chat's record that only this core can say (`state`, `watched`: through Derive) or that SQLite
 /// makes of its JSON (CHAT_COLUMNS), each row marked with the derivation it was made by (`made`, CHAT_MADE), and the
@@ -1037,6 +1066,7 @@ export function ensureChatColumns(
     /\bstation\b/.test(archiveSql) &&
     unmadeOk &&
     covers(sessionSql, SESSION_COVERS) &&
+    sessionOrdered(sessionSql) &&
     covers(snap.indexes.get("chat_thread"), THREAD_COVERS) &&
     marksSql !== undefined &&
     /\bled\b/.test(marksSql) &&
@@ -1130,7 +1160,8 @@ export function ensureChatColumns(
     // on a phone, 2026-11-29. Made again covering what those reads name, and `chat_named_id` beside the primary key;
     // `chat_thread` made again covering what reads by a thread name, so that they are not walked of `chat_named_id`)
     const sessionWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'");
-    if (sessionWas.length > 0 && !covers(String(sessionWas[0]![0]), SESSION_COVERS)) sql.exec("DROP INDEX chat_session");
+    // (and as it was made before it kept them in their order, `id` before `ord`: made again so ordered)
+    if (sessionWas.length > 0 && (!covers(String(sessionWas[0]![0]), SESSION_COVERS) || !sessionOrdered(String(sessionWas[0]![0])))) sql.exec("DROP INDEX chat_session");
     const threadWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_thread'");
     if (threadWas.length > 0 && !covers(String(threadWas[0]![0]), THREAD_COVERS)) sql.exec("DROP INDEX chat_thread");
     // (`chat_marks` from before `coalesce(led, 0) = 0` excluded agent-led sub-chats: made again partial without them)
@@ -1167,7 +1198,9 @@ export function ensureChatColumns(
       sql.exec(statement);
       if (name.startsWith("chat_counts_") || name === "chat_made_set") countsChanged = true;
       // Adding the counts to chat_made_set leaves the existing tag and agent rows valid.
-      if (!name.startsWith("chat_counts_") && (name !== "chat_made_set" || !was || spaced(was) !== spaced(statement.replace(madeStart, oldMadeStart)))) remade = true;
+      // (`chat_tag_set` as it was before writing only what moved keeps the same rows: no `chat_tag` made again)
+      const sameRows = name === "chat_tag_set" && was !== undefined && spaced(was) === spaced(statement.replace(chatTagsMoved, oldChatTagSetBody));
+      if (!name.startsWith("chat_counts_") && !sameRows && (name !== "chat_made_set" || !was || spaced(was) !== spaced(statement.replace(madeStart, oldMadeStart)))) remade = true;
     }
     const out: ChatColumnsMade = { rows: 0, read: 0, bytes: 0 };
     const chatEmpty = isEmpty("chat");
@@ -1255,7 +1288,7 @@ function chatIndexes(): readonly (readonly [string, string, string])[] {
     ["chat_listed", "chat", "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0"],
     ["chat_marks", "chat", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"],
     ["chat_origin_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL"],
-    ["chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, id, ord, title, thread, mine, archived_mark)"],
+    ["chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark)"],
     ["chat_named_id", "chat", "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark)"],
     ["chat_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL"],
     ["chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"],

@@ -21,6 +21,8 @@ const MD_KEPT_TO = 0.8;
 const MD_EVICT_PAGE = 128;
 /// How many trees one statement reads (`keptMdMany`): under SQLite's bound on a statement's parameters.
 const MD_MANY = 200;
+/// The sizes of the trees keyed by a JSON list of keys kept for a station (`flushMd`; store's md.pion `sql_md_sizes`).
+const MD_SIZES = "SELECT m.key, m.size FROM json_each(?) AS k CROSS JOIN md_kept AS m WHERE m.station = ? AND m.key = k.value";
 
 export type KeptCacheLogs = {
   entryPreviews: boolean;
@@ -305,14 +307,28 @@ export class KeptCacheStore {
       // (what all of them take, counted once and then kept count of: a tree is kept with each reply read)
       // (of their counts where every station's are kept, `log_bytes`: a row a chat or agent, not every tree read whole)
       this.#mdSize ??= Number(this.#env.sql.all(this.#mdCounted() ? "SELECT coalesce(sum(bytes), 0) FROM log_bytes WHERE tbl = 'md_kept'" : "SELECT coalesce(sum(size), 0) FROM md_kept")[0]?.[0] ?? 0);
+      // (the sizes of what is put and what it replaces, read at once, a statement for each MD_MANY of them; then kept
+      // as each put and drop moves them, never one statement a tree)
+      const asked = new Set<string>();
       for (const p of puts) {
-        const was = Number(this.#env.sql.all("SELECT size FROM md_kept WHERE station = ? AND key = ?", [station, p.key])[0]?.[0] ?? 0);
+        asked.add(p.key);
+        if (p.replaces !== undefined && p.replaces !== p.key) asked.add(p.replaces);
+      }
+      const keys = [...asked];
+      const sizes = new Map<string, number>();
+      for (let i = 0; i < keys.length; i += MD_MANY) {
+        for (const r of this.#env.sql.all(MD_SIZES, [JSON.stringify(keys.slice(i, i + MD_MANY)), station])) sizes.set(String(r[0]), Number(r[1] ?? 0));
+      }
+      for (const p of puts) {
+        const was = sizes.get(p.key) ?? 0;
         if (p.replaces !== undefined && p.replaces !== p.key) {
-          const old = Number(this.#env.sql.all("SELECT size FROM md_kept WHERE station = ? AND key = ?", [station, p.replaces])[0]?.[0] ?? 0);
+          const old = sizes.get(p.replaces) ?? 0;
           this.#env.sql.run("DELETE FROM md_kept WHERE station = ? AND key = ?", [station, p.replaces]);
+          sizes.delete(p.replaces);
           this.#mdSize -= old;
         }
         this.#env.sql.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?)", [station, p.key, p.of, p.json.length, p.at, p.json]);
+        sizes.set(p.key, p.json.length);
         this.#mdSize += p.json.length - was;
       }
       if (this.#mdSize > MD_KEPT) this.#mdEvicting = true;
