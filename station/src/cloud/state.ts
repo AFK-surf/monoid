@@ -747,12 +747,17 @@ export class Cloud {
     return this.watcher !== undefined;
   }
 
-  close() {
+  close(): Promise<void> {
     const closed = this.network?.close();
     this.watcher?.close();
     this.locksWatcher?.close();
     this.listeners.clear();
-    return closed;
+    return Promise.all([
+      closed,
+      personChains.get(this)?.written().catch(() => undefined),
+      seens.get(this)?.written().catch(() => undefined),
+      preRegKeys.get(this)?.written().catch(() => undefined),
+    ]).then(() => undefined);
   }
 
   /// The state read again from its file; told when it changed, or anyway (`tell`: the station joined a workspace, and
