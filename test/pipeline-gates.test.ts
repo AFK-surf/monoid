@@ -733,6 +733,15 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     /pionc run pion\/station-host\/tests\/runtime /, /pionc run pion\/station-host\/tests\/streams /, /pionc run pion\/station-host\/host_plugins\/tests /]) {
     assert.ok(count(sessions, re) > 0, `${re} in station-host-sessions`);
   }
+  // The host_mesh/host_connects unit tests run in station-host-upkeep after the host_connects tests built, on the CAS
+  // they filled there: neither job compiles more than two things at once.
+  const meshConnectsUnit = /pionc test --json --package host_mesh --package host_connects pion\/station-host/;
+  assert.equal(count(sessions, meshConnectsUnit), 0, "host_mesh/host_connects unit tests are not station-host-sessions'");
+  const hcBuilt = upkeep.search(/pionc build pion\/station-host\/host_connects\/tests /);
+  const unitAt = upkeep.search(meshConnectsUnit);
+  assert.ok(hcBuilt >= 0 && unitAt > hcBuilt, "host_mesh/host_connects unit tests run after the host_connects tests built");
+  assert.ok(unitAt > upkeep.search(/pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/),
+    "host_mesh/host_connects unit tests run after the mesh contract");
   assert.match(sessions, /archive-rs:linux-x64/);
   assert.match(sessions, /echo "ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)" >> "\$GITHUB_ENV"/);
   // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.
