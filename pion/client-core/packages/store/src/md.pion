@@ -219,8 +219,10 @@ pub fn sql_md_total() -> String {
   "SELECT coalesce(sum(size), 0) FROM md_kept"
 }
 
-pub fn sql_md_size() -> String {
-  "SELECT size FROM md_kept WHERE station = ? AND key = ?"
+/// The sizes of the trees keyed by a JSON list of keys kept for a station (`kept-cache.ts` `flushMd`): read once for a
+/// flush's puts and what they replace, a statement for each `MD_MANY` of them, never one a tree put.
+pub fn sql_md_sizes() -> String {
+  "SELECT m.key, m.size FROM json_each(?) AS k CROSS JOIN md_kept AS m WHERE m.station = ? AND m.key = k.value"
 }
 
 pub fn sql_md_drop() -> String {
@@ -974,17 +976,27 @@ pub fn MdStore::last_opened(self : MdStore, kind : String, id : String) -> sql::
   }
 }
 
-fn read_size_of(b : sql::Burst, station : base_codec::Json, key : String) -> sql::SqlResult[Int] {
-  match b.all(sql_md_size(), params=[station, base_codec::json_str(key)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        sql::SqlResult::Ok(sql::col_int(rows[0], 0))
-      } else {
-        sql::SqlResult::Ok(0)
+fn read_sizes_of(b : sql::Burst, station : base_codec::Json, keys : Array[String]) -> sql::SqlResult[Map[String, Int]] {
+  let out : Map[String, Int] = Map::new()
+  let mut i = 0
+  while i < keys.length() {
+    let end = if i + MD_MANY < keys.length() { i + MD_MANY } else { keys.length() }
+    let some : Array[base_codec::Json] = []
+    for j in i..<end {
+      some.push(base_codec::json_str(keys[j]))
+    }
+    let list = base_codec::json_stringify(base_codec::json_arr(some))
+    match b.all(sql_md_sizes(), params=[base_codec::json_str(list), station]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          out.set(sql::col_text(r, 0), sql::col_int(r, 1))
+        }
       }
     }
+    i = end
   }
+  sql::SqlResult::Ok(out)
 }
 
 /// Flush all pending `log_use`, touch, and `md_kept` writes using an already-open `Burst`
@@ -1108,23 +1120,38 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
       }
     }
   }
+  // (the sizes of what is put and what it replaces, read at once; then kept as each put and drop moves them)
+  let size_keys : Array[String] = []
+  let size_asked : Map[String, Bool] = Map::new()
+  for p in puts {
+    if size_asked.get(p.key).is_none() {
+      size_asked.set(p.key, true)
+      size_keys.push(p.key)
+    }
+    match p.replaces {
+      Some(r) => if r != p.key && size_asked.get(r).is_none() {
+        size_asked.set(r, true)
+        size_keys.push(r)
+      }
+      None => ()
+    }
+  }
+  let sizes = match read_sizes_of(b, station, size_keys) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
   for i in 0..<puts.length() {
     let p = puts[i]
-    let was = match read_size_of(b, station, p.key) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(s) => s
-    }
+    let was = sizes.get(p.key).unwrap_or(0)
     match p.replaces {
       Some(r) => {
         if r != p.key {
-          let old = match read_size_of(b, station, r) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(s) => s
-          }
+          let old = sizes.get(r).unwrap_or(0)
           match b.run(sql_md_drop(), params=[station, base_codec::json_str(r)]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
           }
+          sizes.remove(r)
           size -= old
         }
       }
@@ -1142,6 +1169,7 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
+    sizes.set(p.key, psize)
     size += psize - was
   }
   if size > md_kept_most() {

@@ -101,7 +101,8 @@ fn StationEvents::is_chats_listed(self : StationEvents) -> Bool {
 }
 
 fn StationEvents::reconstruct_marks_json_from_db(self : StationEvents, viewer_email : String) -> Option[base_codec::Json] {
-  let rows = match self.db.all("SELECT me, selves FROM shared_meta WHERE station = ?", params=[base_codec::json_str(self.station)]) {
+  // (its viewer and what it knows, in one read of the station's row: `chats.ts` reads them together)
+  let rows = match self.db.all(SHARED_META_VIEWER, params=[base_codec::json_str(self.station)]) {
     sql::SqlResult::Ok(rs) => rs
     _ => return None
   }
@@ -112,10 +113,7 @@ fn StationEvents::reconstruct_marks_json_from_db(self : StationEvents, viewer_em
   if !(selves_j is base_codec::Json::Arr(_)) {
     return None
   }
-  let (hidden_known, muted_known) = match self.db.all("SELECT hidden_known, muted_known FROM shared_meta WHERE station = ?", params=[base_codec::json_str(self.station)]) {
-    sql::SqlResult::Ok(vrows) if vrows.length() > 0 => (sql::col_int(vrows[0], 0) == 1, sql::col_int(vrows[0], 1) == 1)
-    _ => (false, false)
-  }
+  let (hidden_known, muted_known) = (sql::col_int(rows[0], 2) == 1, sql::col_int(rows[0], 3) == 1)
   let reads : Array[(String, base_codec::Json)] = []
   let pins : Array[(String, base_codec::Json)] = []
   let kept : Array[base_codec::Json] = []
@@ -476,6 +474,9 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
   upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~, need_counts=self.old_columns())
 }
 
+/// A station's viewer, its aliases and what it knows of hidden and muted chats (`shared_meta`), read together.
+let SHARED_META_VIEWER : String = "SELECT me, selves, hidden_known, muted_known FROM shared_meta WHERE station = ?"
+
 fn StationEvents::shared_visibility_in_burst(self : StationEvents, b : sql::Burst) -> (Bool, Bool) {
   match b.all("SELECT hidden_known, muted_known FROM shared_meta WHERE station = ?", params=[base_codec::json_str(self.station)]) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => (sql::col_int(rows[0], 0) != 0, sql::col_int(rows[0], 1) != 0)
@@ -580,10 +581,8 @@ fn StationEvents::reproject_shared_thread_in_burst(
   let viewer = match self.shared_viewer {
     Some(v) => v
     None => {
-      let rows = match b.all(
-        "SELECT me, selves FROM shared_meta WHERE station = ?",
-        params=[base_codec::json_str(self.station)],
-      ) {
+      // (its viewer and what it knows, in one read of the station's row)
+      let rows = match b.all(SHARED_META_VIEWER, params=[base_codec::json_str(self.station)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => rows
       }
@@ -595,7 +594,7 @@ fn StationEvents::reproject_shared_thread_in_burst(
         }
         _ => return sql::SqlResult::Ok(())
       }
-      let (hidden_known, muted_known) = self.shared_visibility_in_burst(b)
+      let (hidden_known, muted_known) = (sql::col_int(rows[0], 2) != 0, sql::col_int(rows[0], 3) != 0)
       SharedViewer::{ me: self.viewer_email, selves, hidden_known, muted_known }
     }
   }

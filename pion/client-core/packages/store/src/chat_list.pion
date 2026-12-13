@@ -81,6 +81,7 @@ pub fn sql_chat_by_thread_any() -> String {
   "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND thread = ? ORDER BY archived, ord, id LIMIT 1"
 }
 
+/// (found by its session, `chat_session`, in its order: no sort, no walk of the station's rows)
 pub fn sql_chat_by_session() -> String {
   "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1"
 }

@@ -94,13 +94,13 @@ test("outline search returns the newest fifty and counts every omitted hit", asy
 });
 
 // Empty database made by open_account_db at 12f2dbd4ce4e, plus one synthetic account_doc.
-test("a parent-revision account upgrades all six indexes and the next cold open writes nothing", async () => {
+test("a parent-revision account upgrades all five indexes and the next cold open writes nothing", async () => {
   const fixture = new URL("./parity-b6d2-budgets-parent.sqlite.gz", import.meta.url);
   const file = path.join(dir, "parent.sqlite");
   fs.writeFileSync(file, gunzipSync(fs.readFileSync(fixture)));
-  const indexes = ["chat_session_order", "log_use_evicted", "said_at", "said_station_at", "session_active_list", "station_kind_address"];
+  const indexes = ["log_use_evicted", "said_at", "said_station_at", "session_active_list", "station_kind_address"];
   const found = sql => sql.all("SELECT name FROM sqlite_master WHERE type='index' ORDER BY name")
-    .flat().filter(name => indexes.includes(name));
+    .flat().filter(name => indexes.includes(name) || name === "chat_session_order");
   const open = sql => pion.call(sql, "l5real.initPionDb", {});
   let sql = nodeSql(file);
   try {
@@ -121,6 +121,14 @@ test("a parent-revision account upgrades all six indexes and the next cold open 
     assert.equal(warm.count.writes, 0);
     assert.equal(warm.count.transactions, 0);
     assert.deepEqual(sql.all("SELECT json FROM account_doc WHERE name='migration-test'"), [['{"kept":true}']]);
+    // (`chat_session_order`, of `chat_session`'s keys, as an earlier open made it: dropped once, then nothing written)
+    sql.exec("CREATE INDEX chat_session_order ON chat(station, session, archived, ord, id)");
+    const dropped = await open(sql);
+    assert.ok(dropped.count.writes > 0);
+    assert.deepEqual(found(sql), indexes);
+    const after = await open(sql);
+    assert.equal(after.count.writes, 0);
+    assert.equal(after.count.transactions, 0);
     sql.exec("DROP INDEX said_at; PRAGMA user_version=1000; PRAGMA query_only=ON");
     const future = await open(sql);
     assert.equal(future.ok.readOnly, true);
