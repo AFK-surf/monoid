@@ -928,7 +928,7 @@ pub fn Agents::told_jval(self : Agents, said : js_json::JValue) -> Unit {
   }
 
   let ops : Array[String] = [
-    "ack", "write", "signal", "begin", "aborting", "renewed", "done", "detach",
+    "ack", "write", "signal", "begin", "aborting", "acpFinish", "renewed", "done", "detach",
     "thaw", "keep", "route", "codexThread", "codexDrop", "orphans",
     "acpSession", "acpOpened", "acpPrompt", "acpInject",
   ]
@@ -1044,7 +1044,7 @@ pub fn Agents::told_jval(self : Agents, said : js_json::JValue) -> Unit {
         }
       }
     }
-  } else if op == "acpSession" || op == "acpOpened" || op == "acpPrompt" || op == "acpInject" {
+  } else if op == "acpSession" || op == "acpOpened" || op == "acpPrompt" || op == "acpInject" || op == "acpFinish" {
     st.acp_told(h, op, said)
   } else if op == "aborting" {
     match h.own {

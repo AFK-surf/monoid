@@ -567,3 +567,59 @@ test "parity(notify): real slack surface emits zero pushes while station chat em
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "parity(notify): cloud_notify_turn_declared pushes before end_turn, deduplicates turn_ended, and resets on steer" {
+  let dir = station_sys::tmpdir() + "/sf-notify-early-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let cloud_str = "{\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud_str.to_bytes()), "write cloud.json")
+  let cloud = match base_codec::json_parse(cloud_str) { Ok(j) => j; Err(e) => panic(e) }
+  let db = su_open_db(dir + "/stillfail.db")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('k','ember','k','agy','ag',?1,'tok',1,1,'ada@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','C1','1.1','k','Demo','ada@example.com',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'k','ember',1)", []).is_ok(), "ts")
+  let owner = wt_test_owner(dir)
+  owner.failover.cloud_notifier.since = 1000L
+
+  // 1. Open all_done turn pushes early, duplicate declare is skipped, and turn_ended deduplicates.
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.2','message','person','bob@example.com','run',1010)", []).is_ok(), "p1")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared) VALUES('t1','k','input',1015,NULL,'all_done')", []).is_ok(), "t1")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,2,'1.3','message','agent','k','好了',1019,'all_done')", []).is_ok(), "a1")
+  let t0 = 2000L
+  cloud_notify_turn_declared(None, db, dir, owner, "k", "t1", "all_done", t0)
+  cloud_notify_turn_declared(None, db, dir, owner, "k", "t1", "all_done", t0 + 10L)
+  let b1 = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 1000L)
+  debug_assert(b1.length() == 1 && b1[0].1.length() == 1 && field(b1[0].1[0], "kind") == "done" && field(b1[0].1[0], "text") == "好了", "early all_done pushed once")
+  debug_assert(db.run("UPDATE turns SET outcome='completed', ended_at=2020 WHERE id='t1'", []).is_ok(), "end t1")
+  cloud_notify_turn_ended(None, db, dir, owner, "k", t0 + 1020L)
+  debug_assert(owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 2020L).length() == 0, "turn_ended after early all_done is deduplicated")
+
+  // 2. need_human pushes early as block, steer/undeclare clears dedup, and re-declared all_done pushes again.
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared,need) VALUES('t2','k','input',2030,NULL,'need_help','确认一下？')", []).is_ok(), "t2")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,3,'1.4','message','agent','k','确认一下？',2031,'need_help')", []).is_ok(), "a2")
+  cloud_notify_turn_declared(None, db, dir, owner, "k", "t2", "need_human", t0 + 2100L)
+  let b2 = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 3100L)
+  debug_assert(b2.length() == 1 && b2[0].1.length() == 1 && field(b2[0].1[0], "kind") == "block", "early need_human pushed as block")
+  let _ = owner.failover.cloud_notifier.early_noticed.remove("k")
+  debug_assert(db.run("UPDATE turns SET declared='all_done', need=NULL WHERE id='t2'", []).is_ok(), "redeclare t2")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(1,4,'1.5','message','agent','k','已处理',2040,'all_done')", []).is_ok(), "a3")
+  cloud_notify_turn_declared(None, db, dir, owner, "k", "t2", "all_done", t0 + 3200L)
+  let b3 = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 4200L)
+  debug_assert(b3.length() == 1 && b3[0].1.length() == 1 && field(b3[0].1[0], "kind") == "done" && field(b3[0].1[0], "text") == "已处理", "redeclared all_done after steer notifies")
+  debug_assert(db.run("UPDATE turns SET outcome='completed', ended_at=4250 WHERE id='t2'", []).is_ok(), "end t2")
+  cloud_notify_turn_ended(None, db, dir, owner, "k", t0 + 4300L)
+  debug_assert(owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 5300L).length() == 0, "turn_ended deduplicated after redeclared early all_done")
+
+  // 3. Led chat does not emit early notifications.
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('k-led','ember','k-led','agy','ag',?1,'tok2',1,1,'ada@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "s-led")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(2,'chat','C1','2.1','k-led','Led','ada@example.com',1)", []).is_ok(), "t-led")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'k-led','ember',1)", []).is_ok(), "ts-led")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(2,1,'2.2','message','agent','k-led','done',2050,'all_done')", []).is_ok(), "e-led")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared) VALUES('tl','k-led','input',2045,NULL,'all_done')", []).is_ok(), "turn-led")
+  debug_assert(db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('','k-led','','p','kl','Led',1000,1)", []).is_ok(), "led")
+  cloud_notify_turn_declared(None, db, dir, owner, "k-led", "tl", "all_done", t0 + 5400L)
+  debug_assert(owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 6400L).length() == 0, "led chat skipped")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

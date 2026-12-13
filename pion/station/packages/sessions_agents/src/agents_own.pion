@@ -84,7 +84,10 @@ fn Own::aborting(self : Own) -> Unit {
   match self {
     Own::Dsh(s) => s.turn.aborting = true
     Own::Cursor(s) => s.turn.aborting = true
-    Own::Acp(s) => s.turn.aborting = true
+    Own::Acp(s) => {
+      s.turn.aborting = true
+      s.turn.finishing = false
+    }
     Own::Mar(s) => s.aborting = true
     Own::Pi(s) => s.turn.aborting = true
   }
@@ -232,6 +235,8 @@ fn AgentsState::acp_told(self : AgentsState, h : Hosted, op : String, m : js_jso
     }
   } else if op == "acpInject" {
     self.own_now(h, own, s.injected(text_u16("id"), jval_is_true(m, "takeOver"), text_u16("text")))
+  } else if op == "acpFinish" {
+    s.turn.finishing = true
   }
 }
 

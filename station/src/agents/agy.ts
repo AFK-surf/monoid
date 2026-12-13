@@ -1518,6 +1518,8 @@ export type AgyDriverOptions = {
   upstreamProxy?: boolean;
   /// Path to `stillfail-station-pion` used to run `agy-upstream-proxy` (defaults to `findStationPionBinary()`, failing open when absent).
   proxyBinary?: string | null;
+  /// Whether `agyEarlyFinish` (`beta`-channel `station: true` feature) is enabled for post-`all_done` tail cancel.
+  earlyFinish?: () => boolean;
   /// What it waits on between openings of a process that could not load its models (`AGY_CATALOG_RETRY_MS`), and its
   /// sessions' deadlines (`STOP_GRACE_MS`, `ACP_STALL_MS`).
   clock?: Clock.Clock;
@@ -1712,6 +1714,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
   private readonly proxyBinary: string | null | undefined;
   private readonly lent: AgyDriverOptions["lent"];
   private readonly upstreamProxy: boolean;
+  private readonly earlyFinishFn: () => boolean;
   private readonly lost = new Set<string>();
   readonly #clock: Clock.Clock;
 
@@ -1721,7 +1724,12 @@ export class AgyDriver extends AcpDriver<AgySession> {
     this.proxyBinary = options.proxyBinary;
     this.lent = options.lent;
     this.upstreamProxy = options.upstreamProxy === true;
+    this.earlyFinishFn = options.earlyFinish ?? (() => false);
     this.#clock = options.clock ?? liveClock;
+  }
+
+  earlyFinishEnabled(): boolean {
+    return this.earlyFinishFn();
   }
 
   /// Marks conversation `id` as missing its trajectory in the CLI (`trajectory not found` on `session/prompt`), so the
@@ -2025,6 +2033,12 @@ export class AgySession extends AcpSession {
   }
   protected override backgroundCallsRearmStall(): boolean {
     return this.#fastReset;
+  }
+  protected override canAutoCancelAllDone(): boolean {
+    return this.agyDriver.earlyFinishEnabled();
+  }
+  protected override hasHoldingBackground(): boolean {
+    return this.#holding;
   }
   protected override terminalNoticeGraceMs(): number | null {
     return noticeFailure(this.saidLast()) !== null ? AGY_TERMINAL_NOTICE_GRACE_MS : null;
@@ -2392,8 +2406,11 @@ export class AgySession extends AcpSession {
         this.#holdingSince = null;
         if (!this.turn.busy) this.#unwatchState();
       }
-      if (next !== prev && emit && !this.#closed) {
-        this.events({ type: "live", event: { kind: "tasks", tasks: this.background() } });
+      if (next !== prev) {
+        if (emit && !this.#closed) {
+          this.events({ type: "live", event: { kind: "tasks", tasks: this.background() } });
+        }
+        this.syncAllDoneCancel();
       }
     };
     const next = (this.#stateSync ?? Promise.resolve()).then(run);

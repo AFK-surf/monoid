@@ -143,6 +143,8 @@ export interface AgentSession {
   backgroundTools(): Promise<void>;
   /// Interrupts the running turn; its end still arrives as turnEnded.
   abort(): Promise<void>;
+  /// Notifies the runtime session when the actor commits a declared turn state (or clears it with null).
+  declaredState?(kind: string | null): void;
   /// Between turns, compacts its context (asked for by hand): it runs as a turn of its own, whose end arrives as
   /// turnEnded (failed when nothing could be compacted). Absent for a runtime that cannot.
   compact?(): Promise<void>;

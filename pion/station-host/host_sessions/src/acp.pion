@@ -13,6 +13,15 @@ fn acp_call(io : AgentIo, id : String, method : String, params : base_codec::Jso
   (io.write)(station_drivers::acp_rpc_frame(id,method,params)+"\n")
 }
 
+fn acp_cancel(io : AgentIo, session_id : String) -> Result[Unit,String] {
+  let frame = base_codec::json_obj([
+    ("jsonrpc", base_codec::json_str("2.0")),
+    ("method", base_codec::json_str("session/cancel")),
+    ("params", base_codec::json_obj([("sessionId", base_codec::json_str(session_id))])),
+  ])
+  (io.write)(base_codec::json_stringify(frame) + "\n")
+}
+
 // An ACP runtime's process as a session's turns go on it (acp.ts `AcpSession`): its lines, what came of a line not
 // whole yet, the transcript the station keeps, the background state it follows, and the session opened on it ("" until
 // one is: a turn on it then opens one, else it is prompted at once), with what it was opened with (acp_warm.pion).
@@ -88,11 +97,41 @@ fn acp_refusal(run : AcpRun, method : String, error : base_codec::Json) -> Strin
   head_chars(bridge_redact_str(run.label + " " + method + ": " + text + more,run.secrets),1000)
 }
 
+let AGY_ALL_DONE_CANCEL_GRACE_MS : Int64 = 50L
+
+fn acp_is_bg_risk_tool(update : base_codec::Json) -> Bool {
+  let su = field(update, "sessionUpdate")
+  if su == "tool_call" {
+    let raw_title = field(update, "title")
+    let base_title = if raw_title.starts_with("Run ") { raw_title.slice(4, raw_title.length()) } else { raw_title }
+    if base_title == "invoke_subagent" || base_title == "schedule" || base_title == "run_workflow" || base_title == "swarm" {
+      return true
+    }
+    match prop(prop(update, "rawInput"), "IsDaemon") {
+      Bool(true) => return true
+      _ => ()
+    }
+  }
+  if su == "tool_call" || su == "tool_call_update" {
+    match prop(update, "content") {
+      Arr(items) => {
+        for item in items {
+          if field(item, "text").contains("running as a background task") || field(prop(item, "content"), "text").contains("running as a background task") {
+            return true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
 // A turn on `p`: its session opened first where none is open on it, then the prompt given (`prompt` "" for a turn already
 // under way on a process taken up, adopt_turn.pion: nothing written, its answer read as whatever prompt's it is).
 // `stop` cancels the process (second stop / shutdown / eviction); `input.stop` cancels the running turn via
 // `session/cancel`, giving the process `stop_grace_ms` (default `STOP_GRACE_MS`) to answer before ending it.
-fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false, skills_dir~ : Option[String] = None, stop_grace_ms~ : Int64 = STOP_GRACE_MS, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
+fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false, skills_dir~ : Option[String] = None, stop_grace_ms~ : Int64 = STOP_GRACE_MS, all_done_grace_ms~ : Int64 = AGY_ALL_DONE_CANCEL_GRACE_MS, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
   if prompt != "" {
     p.last_said = ""
     p.said_in_msg = ""
@@ -193,6 +232,9 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
   let pending_interjects : Map[String, Bool] = Map::new()
   let mut asked_stop = -1L
+  let mut bg_risk_tool_called = false
+  let mut all_done_cancel_at : Option[Int64] = None
+  let mut all_done_cancelled = false
   if prompt == "" && p.warm.aborting {
     let elapsed = if p.warm.asked_stop_wall_ms > 0L {
       let d = host_shim::wall_ms() - p.warm.asked_stop_wall_ms
@@ -216,14 +258,16 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       p.warm.aborting = true
       p.warm.asked_stop_wall_ms = host_shim::wall_ms()
       kept.session.turn.aborting = true
+      kept.session.turn.finishing = false
+      all_done_cancel_at = None
       stall.stop.aborting = true
       stall.on_turn_ended()
-      let cancel_frame = base_codec::json_stringify(base_codec::json_obj([("jsonrpc",base_codec::json_str("2.0")),("method",base_codec::json_str("session/cancel")),("params",base_codec::json_obj([("sessionId",base_codec::json_str(o.session))]))])) + "\n"
-      (p.io.write)(cancel_frame)?
+      acp_cancel(p.io, o.session)?
     }
-    if asked_stop < 0L && o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok) {
+    if asked_stop < 0L && !all_done_cancelled && o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok) {
       match input.inbox.receive() {
         Some(raw_steer) => {
+          all_done_cancel_at = None
           let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
           let sid = acp_new_id("steer")
           if spec.runtime is Grok {
@@ -276,6 +320,29 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             None
           }
         }
+      }
+    }
+    if spec.runtime is Agy && o.stage == 4 && o.session != "" && asked_stop < 0L && !all_done_cancelled {
+      let can_finish = is_declared_all_done_turn(input.data, input.key, input.turn) &&
+      stall.open_calls.length() == 0 &&
+      stall.bg_calls.length() == 0 &&
+      stall.background_count == 0 &&
+      !state.tracker.holding &&
+      !bg_risk_tool_called &&
+      kept.session.turn.steering.length() == 0
+      if can_finish {
+        let now_mono = clock_monotonic_us() / 1000L
+        match all_done_cancel_at {
+          None => all_done_cancel_at = Some(now_mono + all_done_grace_ms)
+          Some(cancel_at) => if now_mono >= cancel_at {
+            all_done_cancelled = true
+            all_done_cancel_at = None
+            kept.session.turn.finishing = true
+            acp_cancel(p.io, o.session)?
+          }
+        }
+      } else {
+        all_done_cancel_at = None
       }
     }
     if asked_stop < 0L {
@@ -405,6 +472,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         let up = prop(prop(frame,"params"),"update")
         let call = field(up,"sessionUpdate")
         if (call == "tool_call" || call == "tool_call_update") && (field(up,"status") == "completed" || field(up,"status") == "failed") { tooled = true }
+        if spec.runtime is Agy && acp_is_bg_risk_tool(up) {
+          bg_risk_tool_called = true
+          all_done_cancel_at = None
+        }
       }
       if method != "" {
         if method == "session/update" {
@@ -561,7 +632,13 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             }
             return match w { Some(world) => state.wait_idle(world,input,stop,p.io.pid); None => Ok(()) }
           }
-          "cancelled" => return if asked_stop >= 0L { Ok(()) } else { Err("agent interrupted the ACP turn") }
+          "cancelled" => return if asked_stop >= 0L {
+            Ok(())
+          } else if all_done_cancelled {
+            match w { Some(world) => state.wait_idle(world,input,stop,p.io.pid); None => Ok(()) }
+          } else {
+            Err("agent interrupted the ACP turn")
+          }
           "refusal" => {
             if spec.runtime is Fx {
               match acp_fx_refusal(p) {

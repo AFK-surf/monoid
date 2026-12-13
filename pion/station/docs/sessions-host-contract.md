@@ -22,7 +22,7 @@ Every literal op below is extracted from production Pion sources under `pion/sta
 | Worker → Host | Actor `deps.*` RPCs | **21** | Reflection channel over `SessionDeps` |
 | Worker → Host | Actor `agent.*` RPCs | **13** | 6 explicit host cases + 7 `AgentSession` methods |
 | Worker → Host | Actor `node.*` + `"t"` RPCs | **24** | 23 `node.*` (incl. `node.open` via `rpc_open_k`) + bare `"t"` (`node.words` has **31** frozen sub-keys) |
-| Worker → Host | Actor `tell` ops | **7** | Includes `trace` (`tell_trace`) and `store.deliverySettled` |
+| Worker → Host | Actor `tell` ops | **8** | Includes `agent.declaredState`, `trace` (`tell_trace`), and `store.deliverySettled` |
 | Worker → Host | `#jobs` `node.*` RPCs (`jnode_k`) | **17** | Prefix `"node."` |
 | Worker → Host | `#jobs` `store.*` RPCs (`jstore_k`) | **10** | Prefix `"store."` |
 | Worker → Host | `#jobs` `tell` ops | **2** | `log`, `node.endGroup` |
@@ -125,8 +125,8 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
     `coded`; its `node.notice` has six args and keeps no code; an error it hands back `said: true` with no code (or
     none valid) keeps its words in the headline as before codes (`cannotStartWhy` with them quoted as its `why`). An old
     host ignores a new program's 7th `node.notice` arg.
-- **Actor `tell` (7)**:
-  `chat.standsAt`, `log`, `node.cancelOpen`, `node.tasks`, `node.working`, `store.deliverySettled`, `trace`
+- **Actor `tell` (8)**:
+  `agent.declaredState`, `chat.standsAt`, `log`, `node.cancelOpen`, `node.tasks`, `node.working`, `store.deliverySettled`, `trace`
 - **Post-forget cleanup allowlist (`CLEANUP_AFTER_FORGET_RPCS`)**:
   `store.markUndelivered`, `node.stateWrite`, `agent.dispose`, `agent.steer`.
 
@@ -150,9 +150,9 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 
 ### 4.1 Top-Level `post` Messages (33 total)
 - **Actors-routed (9, `actors_line`)**: `answer`, `call`, `codexUpdated`, `db`, `drainCapQueue`, `due`, `event`, `routed`, `runtime`
-- **Agents-routed (24, `Agents::told`)**:
+- **Agents-routed (25, `Agents::told`)**:
   - Global/control (6): `attach`, `codexReplay`, `codexReplayed`, `freeze`, `ownReplay`, `wall`
-  - Per-session (18): `aborting`, `ack`, `acpInject`, `acpOpened`, `acpPrompt`, `acpSession`, `begin`, `codexDrop`, `codexThread`, `detach`, `done`, `keep`, `orphans`, `renewed`, `route`, `signal`, `thaw`, `write`
+  - Per-session (19): `aborting`, `ack`, `acpFinish`, `acpInject`, `acpOpened`, `acpPrompt`, `acpSession`, `begin`, `codexDrop`, `codexThread`, `detach`, `done`, `keep`, `orphans`, `renewed`, `route`, `signal`, `thaw`, `write`
 
 ### 4.2 `call` Methods (80 total)
 - **Session Actor (38)**: `about`, `adopt`, `allowanceReset`, `cancelRetry`, `changed`, `cleanArchive`, `clear`, `close`, `compact`, `compactToCap`, `cutOffByRestart`, `declare`, `dispose`, `evict`, `flushed`, `goOn`, `goesOn`, `kick`, `need`, `notify`, `postedForTurn`, `postedNow`, `putAway`, `reassign`, `recover`, `release`, `retryFailed`, `runChanged`, `snapshot`, `stateForTurn`, `stop`, `stopFromSlack`, `suspend`, `takeRefill`, `takeWait`, `toolsAt`, `waitFor`, `warm`

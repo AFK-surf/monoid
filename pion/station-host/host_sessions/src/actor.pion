@@ -934,7 +934,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
               Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
-                apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
+                apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db), w_opt=Some(w), now_ms=owner.wall_ms(w))
                 match done_opt {
                   Some((done, rep)) => { let _ = done.send(rep) }
                   None => ()
@@ -1459,6 +1459,7 @@ fn actor_handle_ended_with(
 ) -> Bool {
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return false }
   cancel_mid_turn_wait(owner, key)
+  clear_declared_all_done_turn(owner, key)
   match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
   let run = owner.active[key]
   let is_compact = match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {

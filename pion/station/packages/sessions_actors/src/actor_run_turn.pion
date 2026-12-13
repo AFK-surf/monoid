@@ -120,7 +120,19 @@ pub fn ActorsGen::declare_turn_k(
   }
   self.store_k(a, "declareTurn", args, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
     match ex {
-      effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
+      effect::Exit::Succeeded(_) => {
+        match (a.agent, a.turn) {
+          (Some(g), Some(t)) if t.id == id => {
+            let kind_json = match state {
+              Some(s) => sessions_core::field_of(s, "kind")
+              None => base_codec::json_null()
+            }
+            self.tell(a.key, "agent.declaredState", [sessions_core::jint(g.handle), kind_json])
+          }
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      }
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }

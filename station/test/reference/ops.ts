@@ -29,7 +29,7 @@ export const ops: Record<string, ReadOp> = {
   letters: (store, a) => letters(store, a.viewer, a.thread, a.params),
   ...usageOps,
   ...sessionOps,
-  turnNotices: (store, a) => turnNotices(store, a.key, a.since, a.ended, a.lang),
+  turnNotices: (store, a) => turnNotices(store, a.key, a.since, a.ended, a.lang, a.early === true),
   saidNotices: (store, a) => saidNotices(store, a.thread, a.entries, a.since, a.lang),
   /// What of a list (the read `op` with `args`) a client holding `held` does not hold as it is (POST /changed/<list>).
   changed: (store, a) => changedOf(runtimeList(a.op, ops[a.op]!(store, a.args), a.runtimes), a.id, a.held),

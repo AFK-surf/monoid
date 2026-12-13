@@ -753,6 +753,7 @@ pub struct Child {
 pub struct Turn {
   pub mut busy : Bool
   pub mut aborting : Bool
+  pub mut finishing : Bool
   pub mut owner : Option[Array[Int]]
   pub steering : Array[Array[Int]]
 }
@@ -762,12 +763,16 @@ pub fn Turn::json(self : Turn) -> js_json::JValue {
   for i in 0..<self.steering.length() {
     steer_arr.push(live_wire::jstr_u16(self.steering[i]))
   }
-  live_wire::obj([
+  let fields = [
     ("busy", js_json::JValue::Bool(self.busy)),
     ("aborting", js_json::JValue::Bool(self.aborting)),
     ("owner", live_wire::opt_str_json_u16(self.owner)),
     ("steering", js_json::JValue::Arr(steer_arr)),
-  ])
+  ]
+  if self.finishing {
+    fields.push(("finishing", js_json::JValue::Bool(true)))
+  }
+  live_wire::obj(fields)
 }
 
 pub fn Turn::of_json(v : Option[js_json::JValue]) -> Turn {
@@ -795,9 +800,14 @@ pub fn Turn::of_json(v : Option[js_json::JValue]) -> Turn {
     Some(js_json::JValue::Bool(true)) => true
     _ => false
   }
+  let finishing = match live_wire::field(v, "finishing") {
+    Some(js_json::JValue::Bool(true)) => true
+    _ => false
+  }
   Turn::{
     busy: busy,
     aborting: aborting,
+    finishing: finishing,
     owner: live_wire::str_u16(live_wire::field(v, "owner")),
     steering: steering,
   }
@@ -860,7 +870,7 @@ pub fn Session::new(flavor : String, kept : Bool) -> Session {
     stage_kept: false,
     guard_started_at: None,
     staged_kept: [],
-    turn: Turn::{ busy: false, aborting: false, owner: None, steering: [] },
+    turn: Turn::{ busy: false, aborting: false, finishing: false, owner: None, steering: [] },
     live: Live::new(),
     calls: [],
     said_last: [],
@@ -927,6 +937,7 @@ pub fn Session::of_state(
   let t = Turn::of_json(turn)
   s.turn.busy = t.busy
   s.turn.aborting = t.aborting
+  s.turn.finishing = t.finishing
   s.turn.owner = t.owner
   for i in 0..<t.steering.length() {
     s.turn.steering.push(t.steering[i])
@@ -1627,6 +1638,11 @@ fn Session::end_with(
   }
   let mut outcome = if self.turn.aborting && has_err {
     live_wire::aborted()
+  } else if self.turn.finishing &&
+  !self.turn.aborting &&
+  !has_err &&
+  live_wire::is_str(live_wire::field(live_wire::field(a, "result"), "stopReason"), "cancelled") {
+    live_wire::completed()
   } else {
     acp_outcome_with(self.flavor, a, fmt_num)
   }
@@ -1656,6 +1672,7 @@ fn Session::end_with(
   if self.flavor == "agy" &&
   self.load_replay_guard &&
   !self.turn.aborting &&
+  !self.turn.finishing &&
   self.turn.steering.length() == 0 &&
   live_wire::is_str(outcome.get("kind"), "completed") &&
   !has_turn_usage(a) {
@@ -1682,6 +1699,7 @@ fn Session::end_with(
   }
   self.turn.busy = false
   self.turn.aborting = false
+  self.turn.finishing = false
   self.turn.owner = None
   self.flush(events)
   self.flush_staged(events)
@@ -1723,6 +1741,7 @@ pub fn Session::prompted(
 ) -> Array[js_json::JValue] {
   let events : Array[js_json::JValue] = []
   self.turn.busy = true
+  self.turn.finishing = false
   self.said_last = []
   self.turn.owner = Some(owner)
   self.user(text, false, events)
@@ -1747,6 +1766,7 @@ pub fn Session::resent(
 ) -> Array[js_json::JValue] {
   let events : Array[js_json::JValue] = []
   self.turn.busy = true
+  self.turn.finishing = false
   self.said_last = []
   self.turn.owner = Some(owner)
   if self.stage_kept {
@@ -1770,6 +1790,7 @@ pub fn Session::injected(
   text : Array[Int],
 ) -> Array[js_json::JValue] {
   let events : Array[js_json::JValue] = []
+  self.turn.finishing = false
   self.flush_staged(events)
   if take_over {
     match self.turn.owner {

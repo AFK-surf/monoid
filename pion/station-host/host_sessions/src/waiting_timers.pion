@@ -104,6 +104,46 @@ fn cancel_mid_turn_wait(owner : TurnOwner, key : String, decl_seq : Int64 = 0L) 
   })
 }
 
+struct DeclaredAllDone {
+  turn : String
+  decl_seq : Int64
+}
+
+let DECLARED_ALL_DONE_TURNS : Mutex[Map[String, DeclaredAllDone]] = Mutex::new(Map::new())
+
+fn mark_declared_all_done_turn(owner : TurnOwner, key : String, turn : String, decl_seq : Int64 = 0L) -> Unit {
+  if turn == "" { return }
+  let sk = carry_slot_key(owner.data, key)
+  DECLARED_ALL_DONE_TURNS.with_lock(fn(m : Map[String, DeclaredAllDone]) -> Unit {
+    match m.get(sk) {
+      Some(existing) if decl_seq > 0L && existing.turn == turn && existing.decl_seq > decl_seq => return
+      _ => ()
+    }
+    m.set(sk, DeclaredAllDone::{ turn: turn, decl_seq: decl_seq })
+  })
+}
+
+fn clear_declared_all_done_turn(owner : TurnOwner, key : String, decl_seq : Int64 = 0L) -> Unit {
+  let sk = carry_slot_key(owner.data, key)
+  DECLARED_ALL_DONE_TURNS.with_lock(fn(m : Map[String, DeclaredAllDone]) -> Unit {
+    match m.get(sk) {
+      Some(existing) if decl_seq > 0L && existing.decl_seq > decl_seq => ()
+      _ => { let _ = m.remove(sk) }
+    }
+  })
+}
+
+fn is_declared_all_done_turn(data : String, key : String, turn : String) -> Bool {
+  if turn == "" { return false }
+  let sk = carry_slot_key(data, key)
+  DECLARED_ALL_DONE_TURNS.with_lock(fn(m : Map[String, DeclaredAllDone]) -> Bool {
+    match m.get(sk) {
+      Some(d) => d.turn == turn
+      None => false
+    }
+  })
+}
+
 // Snapshot remaining mid-turn wait timers (`midWaitingMs`, `midWaitingSeconds`, `midWaitingDeclSeq`) for handover.json.
 fn snapshot_mid_turn_waits(data : String, now_mono_ms : Int64) -> Map[String, (Int64, Int64, Int64)] {
   let prefix = canonical_db_path(data) + "\u{0}"

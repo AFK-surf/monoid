@@ -571,6 +571,7 @@ pub fn turn_notices(
   let key = readops_core::js_text(readops_core::json_val_or_null(args, "key"))
   let since = readops_core::num(readops_core::json_val_or_null(args, "since"))
   let ended = readops_core::json_val_or_null(args, "ended")
+  let early = base_codec::json_eq(readops_core::json_val_or_null(args, "early"), base_codec::json_bool(true))
   let turn = match last_turn_of(db, key) {
     Ok(t) => t
     Err(e) => return Err(e)
@@ -584,15 +585,18 @@ pub fn turn_notices(
     base_codec::Json::Num(_, _) => true
     _ => false
   }
-  if turn_is_null || !at_is_num || readops_core::num(at) < since || mb_json_eq(at, ended) {
+  let decl = readops_core::json_val_or_null(turn, "declared")
+  let early_terminal = !turn_is_null && !at_is_num && early && (base_codec::json_eq(decl, base_codec::json_str("final")) || base_codec::json_eq(decl, base_codec::json_str("block")))
+  if !early_terminal && (turn_is_null || !at_is_num || readops_core::num(at) < since || mb_json_eq(at, ended)) {
     return Ok(base_codec::json_obj([("ended", ended), ("notices", base_codec::json_arr([]))]))
   }
+  let ret_ended = if at_is_num { at } else { ended }
   match readops_core::one(
     db,
     "SELECT 1 AS x FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1",
     [base_codec::json_str(key)],
   ) {
-    Ok(Some(_)) => return Ok(base_codec::json_obj([("ended", at), ("notices", base_codec::json_arr([]))]))
+    Ok(Some(_)) => return Ok(base_codec::json_obj([("ended", ret_ended), ("notices", base_codec::json_arr([]))]))
     Ok(None) => ()
     Err(e) => return Err(e)
   }
@@ -642,6 +646,11 @@ pub fn turn_notices(
   let out : Array[base_codec::Json] = []
   for i in 0..<found.length() {
     let (t, last) = found[i]
+    if early_terminal {
+      let msg_at = readops_core::json_val_or_null(last, "createdAt")
+      let has_at = match msg_at { base_codec::Json::Num(_, _) => true; _ => false }
+      if !has_at || readops_core::num(msg_at) < since { continue }
+    }
     let id = readops_core::field(t, "id")
     let fresh = if base_codec::json_eq(readops_core::json_val_or_null(turn, "declared"), base_codec::json_str("block")) {
       match blocked_fresh(db, id, key, turn) {
@@ -690,7 +699,7 @@ pub fn turn_notices(
       Err(e) => return Err(e)
     }
   }
-  Ok(base_codec::json_obj([("ended", at), ("notices", base_codec::json_arr(out))]))
+  Ok(base_codec::json_obj([("ended", ret_ended), ("notices", base_codec::json_arr(out))]))
 }
 
 /// `notices.ts` `saidNotices`.

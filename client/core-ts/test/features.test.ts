@@ -72,8 +72,8 @@ test("the_graduated_chat_page_switch_is_no_feature", () => {
   assert.deepEqual(experimentalOf({ chatPage: "nodes", experimental: { chatPage: true, board: true } }), { board: true });
   // 戳一下 retired: its switch, kept by an older build, turns nothing on
   assert.deepEqual(experimentalOf({ experimental: { selectionIntent: true, board: true } }), { board: true });
-  assert.deepEqual(Object.keys(FEATURES), ["board", "cmdQuote", "plugins", "rateOverlay", "commaLook", "winTextPolish", "telegram", "backupSlowTiming", "stationBackupSlowTiming"]);
-  assert.deepEqual(stationFeatureIds(), ["stationBackupSlowTiming"]);
+  assert.deepEqual(Object.keys(FEATURES), ["board", "cmdQuote", "plugins", "rateOverlay", "commaLook", "winTextPolish", "telegram", "backupSlowTiming", "stationBackupSlowTiming", "agyEarlyFinish"]);
+  assert.deepEqual(stationFeatureIds(), ["stationBackupSlowTiming", "agyEarlyFinish"]);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "terminal"), true);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "projects"), true);
   assert.equal(stationHasCapability({ features: ["stationMove"] }, "terminal"), false);

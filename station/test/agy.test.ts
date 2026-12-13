@@ -12,7 +12,7 @@ import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopened
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
-import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS } from "../src/agents/acp.ts";
+import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS, AGY_ALL_DONE_CANCEL_GRACE_MS } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
@@ -5864,4 +5864,93 @@ test("agy handover preserves elapsed silence budget, fatal notice hang ends in 1
     assert.equal(lentOutcome.message, "Antigravity CLI sign-in expired");
     assert.equal("silent" in lentOutcome, false);
   }
+});
+
+test("agy auto-cancels idle tail 50 ms after all_done only when earlyFinish is enabled, skips need_human/waiting/bg-risk/steers, and refuses steer after cancel", async () => {
+  const time = testClock();
+  const stableDriver = new AgyDriver({ data, clock: time.clock });
+  const driver = new AgyDriver({ data, clock: time.clock, earlyFinish: () => true });
+  drivers.push(stableDriver, driver);
+  const heardDelta = (ev: RuntimeEvent[], text: string) => ev.some((e) => e.type === "live" && e.event.kind === "delta" && e.event.text.includes(text));
+  const cancels = (dump: string) => rpc(dump).filter((m) => m.method === "session/cancel").length;
+
+  // 0. Stable default (earlyFinish off): declaring all_done never sends session/cancel.
+  const c0 = setup();
+  const s0 = await stableDriver.open(c0.options, (e) => c0.events.push(e));
+  await s0.prompt("hold");
+  await until(() => heardDelta(c0.events, "first "));
+  await settle(5);
+  s0.declaredState("all_done");
+  await time.adjust(AGY_ALL_DONE_CANCEL_GRACE_MS * 4);
+  await settle(10);
+  assert.equal(ended(c0.events).length, 0);
+  assert.equal(cancels(c0.dump), 0, "stable default must never auto-cancel on all_done");
+  await s0.dispose();
+
+  // 1. Declaring all_done with no open calls or background work sends session/cancel after AGY_ALL_DONE_CANCEL_GRACE_MS and ends completed.
+  const c1 = setup();
+  const s1 = await driver.open(c1.options, (e) => c1.events.push(e));
+  await s1.prompt("hold");
+  await until(() => heardDelta(c1.events, "first "));
+  await settle(5);
+  s1.declaredState("all_done");
+  await time.adjust(AGY_ALL_DONE_CANCEL_GRACE_MS - 1);
+  await settle(10);
+  assert.equal(ended(c1.events).length, 0);
+  assert.equal(cancels(c1.dump), 0);
+  await time.adjust(1);
+  await until(() => ended(c1.events).length === 1);
+  assert.equal(ended(c1.events)[0]!.outcome.kind, "completed");
+  assert.equal(cancels(c1.dump), 1);
+  await s1.dispose();
+
+  // 2. need_human, waiting, and null never trigger automatic session/cancel.
+  const c2 = setup();
+  const s2 = await driver.open(c2.options, (e) => c2.events.push(e));
+  await s2.prompt("hold");
+  await until(() => heardDelta(c2.events, "first "));
+  await settle(5);
+  for (const kind of ["need_human", "waiting", null] as const) {
+    s2.declaredState(kind);
+    await time.adjust(AGY_ALL_DONE_CANCEL_GRACE_MS * 4);
+    await settle(10);
+  }
+  assert.equal(ended(c2.events).length, 0);
+  assert.equal(cancels(c2.dump), 0);
+  await s2.dispose();
+
+  // 3. Steer arriving before the 50 ms grace timer disarms auto-cancel; once auto-cancel fires, late steer returns false.
+  const c3 = setup();
+  const s3 = await driver.open(c3.options, (e) => c3.events.push(e));
+  await s3.prompt("hold-steer");
+  await until(() => heardDelta(c3.events, "first "));
+  await settle(5);
+  s3.declaredState("all_done");
+  await time.adjust(AGY_ALL_DONE_CANCEL_GRACE_MS - 10);
+  assert.equal(await s3.steer("deaf-silent"), true);
+  await time.adjust(AGY_ALL_DONE_CANCEL_GRACE_MS * 4);
+  await settle(10);
+  assert.equal(cancels(c3.dump), 0, "steer before grace deadline disarms post-all_done cancel");
+  s3.declaredState("all_done");
+  await time.adjust(AGY_ALL_DONE_CANCEL_GRACE_MS);
+  await settle(10);
+  await until(() => cancels(c3.dump) === 1);
+  assert.equal(await s3.steer("too-late"), false, "steer returns false once session/cancel was sent");
+  await s3.dispose();
+
+  // 4. Turn that invoked a background-risk tool (`run_workflow`) stays blocked from auto-cancel even after the call ends.
+  const c4 = setup({}, { agyFastReset: true });
+  const s4 = await driver.open(c4.options, (e) => c4.events.push(e));
+  await s4.prompt("deaf-bg-text");
+  await until(() => heardDelta(c4.events, "Waiting for background workflow..."));
+  await settle(5);
+  s4.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-bg" }));
+  await until(() => c4.events.some((e) => e.type === "live" && e.event.kind === "end" && e.event.id === "call:bg1"));
+  await settle(5);
+  s4.declaredState("all_done");
+  await time.adjust(AGY_ALL_DONE_CANCEL_GRACE_MS * 4);
+  await settle(10);
+  assert.equal(ended(c4.events).length, 0);
+  assert.equal(cancels(c4.dump), 0, "background-risk tool disarms automatic session/cancel for the turn");
+  await s4.dispose();
 });

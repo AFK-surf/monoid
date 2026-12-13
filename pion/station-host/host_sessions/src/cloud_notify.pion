@@ -41,6 +41,7 @@ fn BilledCooldown::take(self : BilledCooldown, workspace : String, runtime : Str
 struct CloudNotifier {
   mut since : Int64
   ended : Map[String, Int64]
+  early_noticed : Map[String, String]
   billed_cooldown : BilledCooldown
   mut waiting : Array[base_codec::Json]
   mut head : Int
@@ -51,11 +52,56 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
   CloudNotifier::{
     since: since_ms,
     ended: Map::new(),
+    early_noticed: Map::new(),
     billed_cooldown: BilledCooldown::new(),
     waiting: [],
     head: 0,
     gather_due_at: None,
   }
+}
+
+fn cloud_notify_norm_decl(d : String) -> String {
+  match d {
+    "all_done" | "final" => "final"
+    "need_human" | "need_help" | "need_decision" | "block" => "block"
+    _ => ""
+  }
+}
+
+fn cloud_notify_claim_turn_declared(notifier : CloudNotifier, db : sql_db::Db, key : String, turn_id : String, kind : String) -> Bool {
+  let norm = cloud_notify_norm_decl(kind)
+  if norm == "" || turn_id == "" {
+    let _ = notifier.early_noticed.remove(key)
+    return false
+  }
+  if cloud_notify_is_led(db, key) { return false }
+  let stamp = turn_id + ":" + norm
+  match notifier.early_noticed.get(key) {
+    Some(prev) if prev == stamp => return false
+    _ => ()
+  }
+  notifier.early_noticed.set(key, stamp)
+  true
+}
+
+fn cloud_notify_claim_turn_ended(notifier : CloudNotifier, db : sql_db::Db, key : String) -> Bool {
+  let (ended_at, turn_id, decl) = match db.first("SELECT id, ended_at, declared FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match r.get("ended_at") {
+      Some(Num(n, _)) => (n.to_int64(), text_column(r, "id"), text_column(r, "declared"))
+      _ => return false
+    }
+    _ => return false
+  }
+  if ended_at < notifier.since { return false }
+  match notifier.ended.get(key) { Some(prev) if prev == ended_at => return false; _ => () }
+  notifier.ended.set(key, ended_at)
+  let prev_early = notifier.early_noticed.get(key)
+  let _ = notifier.early_noticed.remove(key)
+  let norm = cloud_notify_norm_decl(decl)
+  if turn_id != "" && norm != "" && prev_early == Some(turn_id + ":" + norm) {
+    return false
+  }
+  true
 }
 
 fn cloud_notifier_membership_name(cloud : base_codec::Json, ws : String) -> String {
@@ -151,14 +197,18 @@ fn cloud_notify_is_led(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-fn cloud_notify_gather_turn_notices_json(db : sql_db::Db, data : String, key : String, since_ms : Int64, lang_str : String) -> String {
+fn cloud_notify_gather_turn_notices_json(db : sql_db::Db, data : String, key : String, since_ms : Int64, lang_str : String, early~ : Bool = false) -> String {
+  let arg_fields : Array[(String, base_codec::Json)] = [
+    ("key", base_codec::json_str(key)),
+    ("since", sql_db::int64_to_json(since_ms)),
+    ("ended", base_codec::json_null()),
+    ("lang", base_codec::json_str(lang_str)),
+  ]
+  if early {
+    arg_fields.push(("early", base_codec::json_bool(true)))
+  }
   let req = base_codec::json_obj([
-    ("args", base_codec::json_obj([
-      ("key", base_codec::json_str(key)),
-      ("since", sql_db::int64_to_json(since_ms)),
-      ("ended", base_codec::json_null()),
-      ("lang", base_codec::json_str(lang_str)),
-    ])),
+    ("args", base_codec::json_obj(arg_fields)),
     ("names", base_codec::json_arr([])),
     ("processes", base_codec::json_arr([])),
     ("clientKeys", base_codec::json_arr([])),
@@ -203,6 +253,45 @@ fn cloud_notify_gather_said_notices_json(db : sql_db::Db, data : String, thread_
   }
 }
 
+fn CloudNotifier::enqueue_gathered(
+  self : CloudNotifier,
+  db : sql_db::Db,
+  raw : String,
+  now_ms : Int64,
+  words : host_upkeep::Words,
+  deadline_fn : (String) -> Option[Int64],
+) -> Unit {
+  if raw == "" { return }
+  match base_codec::json_parse(raw) {
+    Ok(Arr(items)) => {
+      let out : Array[base_codec::Json] = []
+      for n in items {
+        out.push(cloud_notifier_apply_login_deadline(db, n, now_ms, words, deadline_fn))
+      }
+      self.enqueue(out, now_ms)
+    }
+    _ => ()
+  }
+}
+
+/// Inspects a session whose active turn declared a terminal state (`all_done` / `need_human`),
+/// computes `turnNotices(early=true)`, annotates login card deadlines, and enqueues into the gather buffer.
+fn CloudNotifier::on_turn_declared(
+  self : CloudNotifier,
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  turn_id : String,
+  kind : String,
+  now_ms : Int64,
+  words : host_upkeep::Words,
+  deadline_fn : (String) -> Option[Int64],
+) -> Unit {
+  if !cloud_notify_claim_turn_declared(self, db, key, turn_id, kind) { return }
+  let raw = cloud_notify_gather_turn_notices_json(db, data, key, self.since, cloud_notify_lang_str(words), early=true)
+  self.enqueue_gathered(db, raw, now_ms, words, deadline_fn)
+}
+
 /// Inspects a session whose turn ended, computes `turnNotices` on real SQLite, annotates local login
 /// card deadlines, and enqueues into the 1s gather buffer (skipping led chats and already-noticed turns).
 fn CloudNotifier::on_session_changed(
@@ -215,28 +304,9 @@ fn CloudNotifier::on_session_changed(
   deadline_fn : (String) -> Option[Int64],
 ) -> Unit {
   if cloud_notify_is_led(db, key) { return }
-  let ended_at = match db.first("SELECT ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => match r.get("ended_at") { Some(Num(n, _)) => n.to_int64(); _ => return }
-    _ => return
-  }
-  if ended_at < self.since { return }
-  match self.ended.get(key) {
-    Some(prev) if prev == ended_at => return
-    _ => ()
-  }
-  self.ended.set(key, ended_at)
+  if !cloud_notify_claim_turn_ended(self, db, key) { return }
   let raw = cloud_notify_gather_turn_notices_json(db, data, key, self.since, cloud_notify_lang_str(words))
-  if raw == "" { return }
-  match base_codec::json_parse(raw) {
-    Ok(Arr(items)) => {
-      let out : Array[base_codec::Json] = []
-      for n in items {
-        out.push(cloud_notifier_apply_login_deadline(db, n, now_ms, words, deadline_fn))
-      }
-      self.enqueue(out, now_ms)
-    }
-    _ => ()
-  }
+  self.enqueue_gathered(db, raw, now_ms, words, deadline_fn)
 }
 
 /// Inspects new thread entries for person messages or station `⚠️` warnings, computes `saidNotices`
@@ -438,6 +508,23 @@ fn cloud_notify_apply_ready(
   }
 }
 
+/// Production hook called when an active turn declares `all_done` or `need_human` (`post.pion`).
+/// Dispatches `readops_chats::turn_notices(early=true)` off-actor onto `owner.cmft.pool` when running on a live station.
+fn cloud_notify_turn_declared(w_opt : Option[World], db : sql_db::Db, data : String, owner : TurnOwner, key : String, turn_id : String, kind : String, now_ms : Int64) -> Unit {
+  if data == "" { return }
+  let words = match w_opt {
+    Some(w) => host_upkeep::config_lang(w, data)
+    None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
+  }
+  match owner.cmft.pool {
+    Some(pool) => {
+      if !cloud_notify_claim_turn_declared(owner.failover.cloud_notifier, db, key, turn_id, kind) { return }
+      let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(key, owner.failover.cloud_notifier.since, now_ms, cloud_notify_lang_str(words), true), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L }))
+    }
+    None => owner.failover.cloud_notifier.on_turn_declared(db, data, key, turn_id, kind, now_ms, words, fn(_ : String) -> Option[Int64] { None })
+  }
+}
+
 /// Production hook called from `actor_handle_ended_with` (`actor.pion`) after a turn finishes.
 /// Dispatches `readops_chats::turn_notices` off-actor onto `owner.cmft.pool` when running on a live station.
 fn cloud_notify_turn_ended(w_opt : Option[World], db : sql_db::Db, data : String, owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
@@ -448,14 +535,8 @@ fn cloud_notify_turn_ended(w_opt : Option[World], db : sql_db::Db, data : String
   }
   match owner.cmft.pool {
     Some(pool) => {
-      let ended_at = match db.first("SELECT ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-        Ok(Some(r)) => match r.get("ended_at") { Some(Num(n, _)) => n.to_int64(); _ => return }
-        _ => return
-      }
-      if ended_at < owner.failover.cloud_notifier.since { return }
-      match owner.failover.cloud_notifier.ended.get(key) { Some(prev) if prev == ended_at => return; _ => () }
-      owner.failover.cloud_notifier.ended.set(key, ended_at)
-      let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(key, owner.failover.cloud_notifier.since, now_ms, cloud_notify_lang_str(words)), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L }))
+      if !cloud_notify_claim_turn_ended(owner.failover.cloud_notifier, db, key) { return }
+      let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(key, owner.failover.cloud_notifier.since, now_ms, cloud_notify_lang_str(words), false), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L }))
     }
     None => owner.failover.cloud_notifier.on_session_changed(db, data, key, now_ms, words, fn(_ : String) -> Option[Int64] { None })
   }

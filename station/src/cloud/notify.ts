@@ -62,6 +62,8 @@ export class Notifier {
   private since: number;
   /// Each session's last turn noticed (when it ended), so one turn is noticed once.
   private ended = new Map<string, number>();
+  /// Early terminal declaration already pushed for an active turn (`"<startedAt>:<declared>"`), cleared on steer/end.
+  private earlyNoticed = new Map<string, string>();
   private billedCooldown: BilledCooldown;
   private waiting: Notice[] = [];
   /// A batch is being gathered (its wait is running).
@@ -109,13 +111,35 @@ export class Notifier {
 
   /// A turn that ended since the last look: its chats hear how. Looked at here first, so most changes ask nothing.
   private sessionChanged(key: string) {
-    const ended = this.store.lastTurn(key)?.endedAt;
-    if (typeof ended !== "number" || ended < this.since || this.ended.get(key) === ended) return;
-    this.ended.set(key, ended);
+    const turn = this.store.lastTurn(key);
+    if (turn === null) return;
+    const ended = turn.endedAt;
+    if (typeof ended === "number") {
+      if (ended < this.since || this.ended.get(key) === ended) return;
+      this.ended.set(key, ended);
+      const early = this.earlyNoticed.get(key);
+      this.earlyNoticed.delete(key);
+      if (typeof turn.startedAt === "number" && early !== undefined && early === `${turn.startedAt}:${turn.declared}`) {
+        return;
+      }
+      // A chat an agent leads (chat_create `for: "me"`) tells its leader how its turns end, not its people's phones: the
+      // leader takes up what it says and asks (sessions/opened.ts).
+      if (this.store.openerOf(key)?.led === true) return;
+      this.ask("turnNotices", { key, since: this.since, ended: null, lang: stationLang() });
+      return;
+    }
+    if (turn.declared !== "final" && turn.declared !== "block") {
+      this.earlyNoticed.delete(key);
+      return;
+    }
+    if (typeof turn.startedAt !== "number") return;
+    const stamp = `${turn.startedAt}:${turn.declared}`;
+    if (this.earlyNoticed.get(key) === stamp) return;
+    this.earlyNoticed.set(key, stamp);
     // A chat an agent leads (chat_create `for: "me"`) tells its leader how its turns end, not its people's phones: the
     // leader takes up what it says and asks (sessions/opened.ts).
     if (this.store.openerOf(key)?.led === true) return;
-    this.ask("turnNotices", { key, since: this.since, ended: null, lang: stationLang() });
+    this.ask("turnNotices", { key, since: this.since, ended: null, lang: stationLang(), early: true });
   }
 
   /// People's messages and the station's ⚠️ in its own chats.

@@ -92,14 +92,15 @@ function askedOf(s: Store, thread: number, createdBy: string | null, n: number |
 
 /// A session changed: its last turn, if it ended since `since` and is not `ended` (the end already told), told to its
 /// chats. Gives the end it saw.
-export function turnNotices(s: Store, key: string, since: number, ended: number | null, lang: Lang): { ended: number | null; notices: Notice[] } {
+export function turnNotices(s: Store, key: string, since: number, ended: number | null, lang: Lang, early = false): { ended: number | null; notices: Notice[] } {
   useNames(s);
   const turn = store.lastTurn(s, key);
   const at = turn?.endedAt;
-  if (turn === null || typeof at !== "number" || at < since) return { ended, notices: [] };
-  if (at === ended) return { ended, notices: [] };
+  const earlyTerminal = turn !== null && typeof at !== "number" && early && (turn.declared === "final" || turn.declared === "block");
+  if (!earlyTerminal && (turn === null || typeof at !== "number" || at < since || at === ended)) return { ended, notices: [] };
+  const retEnded = typeof at === "number" ? at : ended;
   // A chat another chat's agent leads (chat_create for me) asks that agent, not its people: they are told nothing.
-  if (store.one(s, "SELECT 1 FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1", key) !== undefined) return { ended: at, notices: [] };
+  if (store.one(s, "SELECT 1 FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1", key) !== undefined) return { ended: retEnded, notices: [] };
   const api = apiOf(s);
   const missing: number[] = [];
   const found: { thread: ReturnType<typeof store.sessionThreads>[number]; last: MessageRow | null }[] = [];
@@ -117,6 +118,7 @@ export function turnNotices(s: Store, key: string, since: number, ended: number 
   if (missing.length) throw new store.LastMessageUnavailable([...new Set(missing)]);
   const out: Notice[] = [];
   for (const { thread, last } of found) {
+    if (earlyTerminal && (last === null || last.createdAt < since)) continue;
     const fresh = turn.declared === "block" && store.blockedAsk(s, thread.id, key, turn)?.fresh === true;
     const told = turnNotice(turn, last, key, translate(lang, "station.notice.file"), fresh);
     if (told === null) continue;
@@ -125,7 +127,7 @@ export function turnNotices(s: Store, key: string, since: number, ended: number 
     const n = notice(s, thread.id, last?.n ?? null, key, told[0], by, told[1], null, asked);
     if (n !== null) out.push(n);
   }
-  return { ended: at, notices: out };
+  return { ended: retEnded, notices: out };
 }
 
 /// Entries written in a chat: a person's message (the chat's other people hear it), the station saying something

@@ -6108,7 +6108,17 @@ export class Store {
       const turn = this.#one("UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL RETURNING session_key", declared, waitSeconds, id);
       if (turn === undefined) return;
       if (declared === "waiting") this.#waited.add(id);
-      if (declared === "waiting" || left || declared === null) changes.push({ type: "session", key: turn.session_key });
+      if (
+        declared === "waiting" ||
+        left ||
+        declared === null ||
+        declared === "all_done" ||
+        declared === "final" ||
+        declared === "need_help" ||
+        declared === "need_human" ||
+        declared === "need_decision" ||
+        declared === "block"
+      ) changes.push({ type: "session", key: turn.session_key });
     });
   }
 

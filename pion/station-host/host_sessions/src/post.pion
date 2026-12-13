@@ -1,10 +1,21 @@
 import "base_codec"
 import "builders_core"
 import "host_connects"
+import "nodepath"
 import "readops_core"
 import "sql_db"
 import "station_store"
 import "station_sys"
+
+fn agy_early_finish_enabled(w_opt : Option[World], owner : TurnOwner) -> Bool {
+  let app = if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) }
+  let cfg = if owner.data == "" {
+    base_codec::json_obj([])
+  } else {
+    failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
+  }
+  station_feature_in("agyEarlyFinish", cfg, app, default_station_feature_registry())
+}
 
 fn apply_state_write_post_commit(
   owner : TurnOwner,
@@ -19,6 +30,8 @@ fn apply_state_write_post_commit(
   decl_seq : Int64 = 0L,
   progress_seq : Int64 = 0L,
   db : Option[sql_db::Db] = None,
+  w_opt : Option[World] = None,
+  now_ms : Int64 = -1L,
 ) -> Unit {
   if turn_id == "" {
     return
@@ -39,6 +52,8 @@ fn apply_state_write_post_commit(
     if kind == "waiting" || left { told_session(owner, key) }
   }
   if kind == "waiting" {
+    clear_declared_all_done_turn(owner, key, decl_seq=decl_seq)
+    let _ = owner.failover.cloud_notifier.early_noticed.remove(key)
     match owner.active.get(key) {
       Some(run) => {
         let still_waiting = match db {
@@ -67,6 +82,22 @@ fn apply_state_write_post_commit(
     }
   } else if kind == "all_done" || kind == "need_human" {
     cancel_mid_turn_wait(owner, key, decl_seq=decl_seq)
+    if kind == "all_done" && agy_early_finish_enabled(w_opt, owner) {
+      mark_declared_all_done_turn(owner, key, turn_id, decl_seq=decl_seq)
+    } else {
+      clear_declared_all_done_turn(owner, key, decl_seq=decl_seq)
+    }
+    match db {
+      Some(d) => {
+        let wall = if now_ms >= 0L {
+          now_ms
+        } else {
+          match w_opt { Some(w) => clock_now_ms(w); None => host_shim::wall_ms() }
+        }
+        cloud_notify_turn_declared(w_opt, d, owner.data, owner, key, turn_id, kind, wall)
+      }
+      None => ()
+    }
   }
   if set_progress {
     match owner.active.get(key) {
@@ -289,7 +320,7 @@ fn post_state_async(
   if (!post || field(args, "kind") != "") && turn_id == "" {
     return Some(text_result("no active turn", true))
   }
-  match post_state_core(db, Some(owner), owner.data, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), try_now=true, expected_turn=turn_id, allow_sync_prep=false) {
+  match post_state_core(db, Some(owner), owner.data, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), try_now=true, expected_turn=turn_id, allow_sync_prep=false, w_opt=Some(w)) {
     Ok(res) => Some(res)
     Err(why) if why == "SQLITE_BUSY" || why.starts_with("PENDING_PREP:") => {
       let job = StateWriteRetryJob::{
@@ -338,6 +369,7 @@ fn post_state_core(
   places : Option[host_connects::Places] = None,
   pre_staged : Option[PreStagedPost] = None,
   out_posted : Option[Array[base_codec::Json]] = None,
+  w_opt : Option[World] = None,
 ) -> Result[base_codec::Json, String] {
   let sender = base_codec::json_str(key)
   let to = field(args,"to")
@@ -742,6 +774,8 @@ fn post_state_core(
             decl_seq=committed_seq,
             progress_seq=committed_prog_seq,
             db=Some(db),
+            w_opt=w_opt,
+            now_ms=now_ms,
           )
         }
         None => ()

@@ -43,6 +43,19 @@ export const ACP_STALL_MS = 15 * 60_000;
 /// the stall deadline indefinitely).
 export const ACP_PROXY_MAX_REARMS = 4;
 
+/// Grace window after `all_done` is declared with zero open/background work before `agy` cancels a redundant tail turn.
+export const AGY_ALL_DONE_CANCEL_GRACE_MS = 50;
+
+const AGY_BG_RISK_TOOLS = new Set(["invoke_subagent", "schedule", "run_workflow", "swarm"]);
+
+function isAgyBgRiskTool(tool: unknown, input: unknown): boolean {
+  if (typeof tool === "string") {
+    const base = tool.startsWith("Run ") ? tool.slice(4) : tool;
+    if (AGY_BG_RISK_TOOLS.has(base)) return true;
+  }
+  return typeof input === "string" && /"IsDaemon"\s*:\s*true\b/.test(input);
+}
+
 /// The ids of the requests the station makes. A prompt carries its own (prompt:<uuid>), and so does a prompt put in the
 /// running turn (steer:<uuid>), so whatever answers one (after a crash too) is known for what it is.
 export const INIT = "init";
@@ -319,6 +332,74 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   #saidLast = "";
   /// Driver clock timestamp (ms) when the current armed silent stretch began (null when disarmed or idle).
   #silentSince: number | null = null;
+  /// Whether the session actor committed `all_done` on the running turn.
+  #declaredAllDone = false;
+  /// Whether a background-spawning tool (`invoke_subagent`, `schedule`, `run_workflow`, `swarm`, or `IsDaemon: true`)
+  /// ran in the current turn (disarms automatic post-`all_done` cancel for safety).
+  #bgRiskToolCalled = false;
+  /// Whether automatic post-`all_done` `session/cancel` was already sent for the current turn.
+  #allDoneCancelled = false;
+  #allDoneCancelTimer: (() => void) | null = null;
+
+  /// Whether this runtime should automatically send `session/cancel` shortly after `all_done` with no idle background work.
+  protected canAutoCancelAllDone(): boolean {
+    return false;
+  }
+  /// Whether runtime-specific Stop hook / side-channel state indicates background work is still held open.
+  protected hasHoldingBackground(): boolean {
+    return false;
+  }
+  protected allDoneCancelGraceMs(): number {
+    return AGY_ALL_DONE_CANCEL_GRACE_MS;
+  }
+
+  /// Receives actor-committed terminal turn declaration (`"all_done"` / `"need_human"` / `"waiting"` / `null`).
+  declaredState(kind: string | null): void {
+    this.#declaredAllDone = kind === "all_done" || kind === "final";
+    this.syncAllDoneCancel();
+  }
+
+  #stopAllDoneCancel(): void {
+    this.#allDoneCancelTimer?.();
+    this.#allDoneCancelTimer = null;
+  }
+
+  #canFinishAllDoneNow(): boolean {
+    const proc = this.proc as typeof this.proc | undefined;
+    return (
+      this.canAutoCancelAllDone() &&
+      this.#declaredAllDone &&
+      !this.#allDoneCancelled &&
+      proc !== undefined &&
+      !this.turn.closed &&
+      this.turn.busy &&
+      !this.stopAsked() &&
+      this.sessionId !== "" &&
+      this.#calls.size === 0 &&
+      this.#bgCalls.size === 0 &&
+      this.#background === 0 &&
+      !this.hasHoldingBackground() &&
+      !this.#bgRiskToolCalled &&
+      this.turn.steering.length === 0
+    );
+  }
+
+  /// Arms or disarms the post-`all_done` cancel grace timer whenever declared state, calls, background work, or steer changes.
+  protected syncAllDoneCancel(): void {
+    if (!this.#canFinishAllDoneNow()) {
+      this.#stopAllDoneCancel();
+      return;
+    }
+    if (this.#allDoneCancelTimer !== null) return;
+    // timer: grace window before cancelling a redundant agy tail LLM round-trip after all_done
+    this.#allDoneCancelTimer = this.driver.fibers.after(this.allDoneCancelGraceMs(), () => {
+      this.#allDoneCancelTimer = null;
+      if (!this.#canFinishAllDoneNow()) return;
+      this.#allDoneCancelled = true;
+      (this.proc as typeof this.proc & { tell?: (what: string) => void }).tell?.("acpFinish");
+      this.proc.write(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: this.sessionId } }));
+    });
+  }
 
   /// Open: session/new's or session/load's answer (`result`) says what it runs on besides. What it says of its past
   /// before is no turn's (the program is told).
@@ -457,6 +538,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#proxyRearms = 0;
       this.#saidLast = "";
       this.#silentSince = null;
+      this.#declaredAllDone = false;
+      this.#bgRiskToolCalled = false;
+      this.#allDoneCancelled = false;
+      this.#stopAllDoneCancel();
       this.#calls.clear();
       this.#bgCalls.clear();
       this.#awaitingBgAfterText = false;
@@ -467,6 +552,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#proxyRearms = 0;
       this.#saidLast = "";
       this.#silentSince = null;
+      this.#declaredAllDone = false;
+      this.#bgRiskToolCalled = false;
+      this.#allDoneCancelled = false;
+      this.#stopAllDoneCancel();
       this.#calls.clear();
       this.#bgCalls.clear();
       this.#awaitingBgAfterText = false;
@@ -479,24 +568,32 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       if (e.outcome === undefined && this.turn.busy) {
         this.#backgroundOpenCalls("call:");
         this.#awaitingBgAfterText = false;
+        this.syncAllDoneCancel();
       }
       return;
     }
     if (e?.type !== "live") return;
     const live = e.event;
     if (live?.kind === "start" && live.step === "tool" && typeof live.id === "string") {
+      if (isAgyBgRiskTool(live.tool, live.input)) this.#bgRiskToolCalled = true;
       this.#calls.add(live.id);
       this.#bgCalls.delete(live.id);
       if (!live.id.startsWith("sub:")) {
         this.#awaitingBgAfterText = false;
         this.#saidLast = "";
       }
+      this.syncAllDoneCancel();
+    } else if (live?.kind === "delta" && live.field === "output" && typeof live.text === "string" && live.text.includes("running as a background task")) {
+      this.#bgRiskToolCalled = true;
+      this.syncAllDoneCancel();
     } else if (live?.kind === "end" && typeof live.id === "string") {
       this.#calls.delete(live.id);
       const wasBg = this.#bgCalls.delete(live.id);
       if (wasBg && !live.id.startsWith("sub:")) this.#awaitingBgAfterText = false;
+      this.syncAllDoneCancel();
     } else if (live?.kind === "tasks") {
       this.#background = Array.isArray(live.tasks) ? live.tasks.length : 0;
+      this.syncAllDoneCancel();
     } else if (
       typeof live?.id === "string" &&
       ((live.kind === "start" && (live.step === "text" || live.step === "thinking")) || (live.kind === "delta" && live.field === "text"))
@@ -590,6 +687,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   #stopStall() {
+    this.#stopAllDoneCancel();
     this.#stallDeadline?.();
     this.#stallDeadline = null;
   }
@@ -688,6 +786,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   /// Its process went away during a turn: what was being said is written by the program (its steps end there), its end
   /// here.
   protected cutShort(_said: string, outcome: TurnOutcome) {
+    this.#declaredAllDone = false;
+    this.#bgRiskToolCalled = false;
+    this.#allDoneCancelled = false;
+    this.#stopAllDoneCancel();
     this.#pendingPrompt = null;
     this.transcript?.ended(this.sessionId, outcome);
   }
@@ -709,6 +811,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.#proxyRearms = 0;
     this.#saidLast = "";
     this.#silentSince = null;
+    this.#declaredAllDone = false;
+    this.#bgRiskToolCalled = false;
+    this.#allDoneCancelled = false;
+    this.#stopAllDoneCancel();
     this.#calls.clear();
     this.#bgCalls.clear();
     this.#awaitingBgAfterText = false;
@@ -722,7 +828,9 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   private injectPrompt(text: string, takeOver: boolean): boolean {
-    if (this.turn.closed || !this.turn.busy || this.turn.aborting) return false;
+    if (this.turn.closed || !this.turn.busy || this.turn.aborting || this.#allDoneCancelled) return false;
+    this.#declaredAllDone = false;
+    this.#stopAllDoneCancel();
     const id = `${STEER}${uuid()}`;
     const steering = new Set(this.turn.steering);
     if (takeOver) {
@@ -755,12 +863,17 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
 
   /// Asked to stop its running turn (own-process.ts `abort`): its deadline for hearing something is the stop's now.
   protected cancel() {
+    this.#declaredAllDone = false;
     this.#stopStall();
     this.proc.write(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: this.sessionId } }));
   }
 
   /// What the station that handed it over knew of it.
   handed(snapshot: AcpSnapshot) {
+    this.#declaredAllDone = false;
+    this.#bgRiskToolCalled = false;
+    this.#allDoneCancelled = false;
+    this.#stopAllDoneCancel();
     this.sessionId = snapshot.id;
     this.turn = { busy: snapshot.turn.busy, aborting: snapshot.turn.aborting, closed: false, owner: snapshot.owner ?? null, steering: snapshot.steering ?? [] };
     this.liveState = { live: snapshot.live, said: snapshot.said ?? null, calls: snapshot.calls ?? [], saidLast: snapshot.saidLast ?? "", ...(snapshot.saidMsg ? { saidMsg: snapshot.saidMsg } : {}), children: snapshot.children ?? [], loading: false, session: snapshot.id };
@@ -781,6 +894,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   /// whether a turn runs, what the turn had said and called so far; what it was opened with and the running turn's
   /// usage, read here as if heard now, nothing of it written again.
   replayed(replayed: Replayed, resume: string | undefined) {
+    this.#declaredAllDone = false;
+    this.#bgRiskToolCalled = false;
+    this.#allDoneCancelled = false;
+    this.#stopAllDoneCancel();
     this.sessionId = replayed.session || (resume ?? "");
     const t = replayed.turn ?? {};
     this.turn = { busy: t.busy === true, aborting: false, closed: false, owner: null, steering: [] };

@@ -585,3 +585,57 @@ test "parse_acp: text restarts after a prompt takes over" {
   same_acp("new text", 3, js_json::JValue::Arr(live.feed_with(chunk, acp_fmt_num)),
     "[{\"kind\":\"phase\",\"phase\":\"responding\"},{\"kind\":\"start\",\"id\":\"said:2/text\",\"step\":\"text\"},{\"kind\":\"delta\",\"id\":\"said:2/text\",\"field\":\"text\",\"text\":\"more\"}]")
 }
+
+test "parse_acp: finishing agy turn completes on stopReason cancelled without loadReplay while aborting stays aborted" {
+  // 1. Graceful post-all_done cancel: finishing=true + stopReason cancelled -> completed, no loadReplay even without usage.
+  let s1 = Session::new("agy", true)
+  s1.session = js_json::utf16_units("sess-fin-1")
+  s1.opened(resumed=true)
+  let _ = s1.prompted(js_json::utf16_units("prompt:p1"), js_json::utf16_units("hi"))
+  s1.turn.finishing = true
+  let r1 = s1.line_with(parsed_acp("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:p1\",\"result\":{\"stopReason\":\"cancelled\"}}"), fn() { 0.0 }, acp_fmt_num)
+  let mut saw_completed = false
+  let mut saw_replay = false
+  for e in r1.events {
+    if live_wire::is_str(e.get("type"), "loadReplay") { saw_replay = true }
+    if live_wire::is_str(e.get("type"), "answered") && live_wire::is_str(live_wire::field(live_wire::field(Some(e), "outcome"), "kind"), "completed") {
+      saw_completed = true
+    }
+  }
+  if !saw_completed || saw_replay || s1.turn.finishing {
+    panic("finishing cancel mismatch: completed=" + saw_completed.to_string() + " replay=" + saw_replay.to_string() + " finishing=" + s1.turn.finishing.to_string())
+  }
+  if s1.turn.json().get("finishing") is Some(_) {
+    panic("finished Turn::json should omit false finishing flag")
+  }
+
+  // 2. Explicit user abort takes precedence over finishing.
+  let s2 = Session::new("agy", true)
+  s2.session = js_json::utf16_units("sess-fin-2")
+  s2.opened()
+  let _ = s2.prompted(js_json::utf16_units("prompt:p2"), js_json::utf16_units("hi"))
+  s2.turn.finishing = true
+  s2.turn.aborting = true
+  let r2 = s2.line_with(parsed_acp("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:p2\",\"result\":{\"stopReason\":\"cancelled\"}}"), fn() { 0.0 }, acp_fmt_num)
+  let mut saw_aborted = false
+  for e in r2.events {
+    if live_wire::is_str(e.get("type"), "answered") && live_wire::is_str(live_wire::field(live_wire::field(Some(e), "outcome"), "kind"), "aborted") {
+      saw_aborted = true
+    }
+  }
+  if !saw_aborted { panic("aborting must override finishing on stopReason cancelled") }
+
+  // 3. Normal unexpected cancelled without finishing remains aborted.
+  let s3 = Session::new("agy", true)
+  s3.session = js_json::utf16_units("sess-fin-3")
+  s3.opened()
+  let _ = s3.prompted(js_json::utf16_units("prompt:p3"), js_json::utf16_units("hi"))
+  let r3 = s3.line_with(parsed_acp("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:p3\",\"result\":{\"stopReason\":\"cancelled\"}}"), fn() { 0.0 }, acp_fmt_num)
+  let mut saw_plain_aborted = false
+  for e in r3.events {
+    if live_wire::is_str(e.get("type"), "answered") && live_wire::is_str(live_wire::field(live_wire::field(Some(e), "outcome"), "kind"), "aborted") {
+      saw_plain_aborted = true
+    }
+  }
+  if !saw_plain_aborted { panic("cancelled without finishing must stay aborted") }
+}

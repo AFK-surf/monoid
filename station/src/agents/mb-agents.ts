@@ -644,7 +644,7 @@ export class HostedProcess {
 
   /// What a prompt, an abort or a new token does to the turn before what goes with it is written (claude.ts `begin`,
   /// `compact`, `abort`, `renewToken`; a prompt of DeepSeek Harness' or Cursor's): the program keeps the turn.
-  tell(what: "begin" | "compact" | "aborting" | "renewed") {
+  tell(what: "begin" | "compact" | "aborting" | "renewed" | "acpFinish") {
     if (this.#frozen) return;
     if (what === "compact") this.#host.post({ begin: this.n, compact: true });
     else this.#host.post({ [what]: this.n });

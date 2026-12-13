@@ -111,3 +111,53 @@ test("the reader makes chats' notices as the worker does", { skip: binary === nu
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("the reader computes early turnNotices on open all_done and need_help turns as the reference worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-early-notices-"));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  store.insertSession({ key: "done-open", connect: "ember", runtime: "agy", profile: "ag", workspace: "/w", token: "tok1", createdAt: 1, lastActiveAt: 100, createdBy: "ada@example.com" } as Parameters<Store["insertSession"]>[0]);
+  store.insertSession({ key: "ask-open", connect: "ember", runtime: "agy", profile: "ag", workspace: "/w", token: "tok2", createdAt: 1, lastActiveAt: 100, createdBy: "ada@example.com" } as Parameters<Store["insertSession"]>[0]);
+  const doneChat = store.openThread("ember", "CHAT", "1.1", "Open done", "ada@example.com").id;
+  store.joinThread(doneChat, "done-open", "ember");
+  store.insertMessage({ ...newMessage(doneChat, "1.2", "person", "bob@example.com", "hi"), at: 1000 });
+  store.insertMessage({ ...newMessage(doneChat, "1.3", "agent", "done-open", "finished early"), at: 2100, declared: "all_done" });
+  db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES ('t-open-1','done-open','input',2000,NULL,NULL,'all_done')").run();
+
+  const askChat = store.openThread("ember", "CHAT", "2.1", "Open ask", "ada@example.com").id;
+  store.joinThread(askChat, "ask-open", "ember");
+  store.insertMessage({ ...newMessage(askChat, "2.2", "person", "bob@example.com", "check"), at: 1000 });
+  store.insertMessage({ ...newMessage(askChat, "2.3", "agent", "ask-open", "which branch?"), at: 2100, declared: "need_help" });
+  db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES ('t-open-2','ask-open','input',2000,NULL,NULL,'need_help','pick branch')").run();
+
+  const readers = (mb: string | null) => readersOf(data, mb);
+  const worker = readers(null);
+  const program = readers(binary);
+  const read = (r: Readers, args: Record<string, unknown>, lang: "zh" | "en") => r.read("turnNotices", args, lang, { told: true }).then((t) => JSON.parse(t));
+  const strip = (v: unknown): unknown => JSON.parse(JSON.stringify(v, (k, x) => (k === "at" && typeof x === "number" && x > 1e12 ? 0 : x)));
+  const all = async (r: Readers) => {
+    const out: unknown[] = [];
+    for (const lang of ["zh", "en"] as const) {
+      for (const key of ["done-open", "ask-open"]) {
+        out.push(await read(r, { key, since: 1500, ended: null, lang, early: false }, lang));
+        out.push(await read(r, { key, since: 1500, ended: null, lang, early: true }, lang));
+        out.push(await read(r, { key, since: 2200, ended: null, lang, early: true }, lang));
+      }
+    }
+    return strip(out);
+  };
+  try {
+    const first = await all(program);
+    assert.deepEqual(first, await all(worker));
+    const said = JSON.stringify(first);
+    assert.ok(said.includes("\"kind\":\"done\""), said);
+    assert.ok(said.includes("\"text\":\"finished early\""), said);
+    assert.ok(said.includes("\"kind\":\"block\""), said);
+    assert.ok(said.includes("\"text\":\"pick branch\""), said);
+  } finally {
+    worker.close();
+    program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});

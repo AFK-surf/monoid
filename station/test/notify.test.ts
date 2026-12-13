@@ -309,3 +309,71 @@ test("billed-fallback notices cool down per workspace and runtime for 4 hours an
   assert.equal(joinedBatch.notices[0].title, "willow-joined");
   notifier.close();
 });
+
+test("terminal turn declarations notify before endTurn without duplicating on turn end and reset on steer", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-early-"));
+  let now = 10_000;
+  const store = Store.open(join(dir, "stillfail.db"), join(dir, "archive"), { currentTimeMillisUnsafe: () => now++ } as never);
+  const reader = openStore(dir);
+  const readers: any = { read: async (op: string, a: any) => JSON.stringify(ops[op]!(reader, a)) };
+  const cloud: any = Object.assign(Object.create(Cloud.prototype), {
+    state: { origin: "http://x", station: "s", workspace: "ws", workspace_name: "ws", name: "s", peers: [], revocations: [], joined: [] },
+    lock: null,
+  });
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => { Effect.runPromise(Scope.close(scope, Exit.void)); store.close(); });
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  const notifier = new Notifier(store, readers, cloud, null as any, { clock });
+  const posted: any[][] = [];
+  notifier.post = async (n) => void posted.push(n);
+  const settle = () => new Promise((r) => setImmediate(r));
+  const flushSecond = async () => {
+    for (let i = 0; i < 5; i++) await settle();
+    await Effect.runPromise(clock.adjust("1 second"));
+    for (let i = 0; i < 5; i++) await settle();
+  };
+
+  store.insertSession({ key: "k", connect: "ember", runtime: "agy", profile: "ag", workspace: "/w", token: "t", createdAt: 1, lastActiveAt: 1, createdBy: "ada@example.com" } as any);
+  const chat = store.openThread("ember", "CHAT", "1.1", null, "ada@example.com");
+  store.joinThread(chat.id, "k", "ember");
+
+  // 1. Declaring all_done pushes before endTurn, and endTurn does not emit a duplicate.
+  store.startTurn("t1", "k", "input");
+  store.insertMessage({ ...newMessage(chat.id, "1.2", "agent", "k", "已修好"), declared: "all_done" });
+  store.declareTurn("t1", "all_done", null);
+  await flushSecond();
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0]!.map((n) => [n.kind, n.text]), [["done", "已修好"]]);
+
+  store.endTurn("t1", "completed", null, "all_done", null);
+  await flushSecond();
+  assert.equal(posted.length, 1, "endTurn must not duplicate an already-pushed early all_done notice");
+
+  // 2. need_help pushes early as block; clearing declared state on steer allows re-notifying later in the same turn.
+  store.startTurn("t2", "k", "input");
+  store.insertMessage({ ...newMessage(chat.id, "1.3", "agent", "k", "需要确认？"), declared: "need_help" });
+  store.declareTurn("t2", "need_help", null);
+  await flushSecond();
+  assert.equal(posted.length, 2);
+  assert.deepEqual(posted[1]!.map((n) => [n.kind, n.text]), [["block", "需要确认？"]]);
+
+  store.declareTurn("t2", null, null);
+  await settle();
+  store.insertMessage({ ...newMessage(chat.id, "1.4", "agent", "k", "补充完成"), declared: "all_done" });
+  store.declareTurn("t2", "all_done", null);
+  await flushSecond();
+  assert.equal(posted.length, 3);
+  assert.deepEqual(posted[2]!.map((n) => [n.kind, n.text]), [["done", "补充完成"]]);
+
+  store.endTurn("t2", "completed", null, "all_done", null);
+  await flushSecond();
+  assert.equal(posted.length, 3, "endTurn must not duplicate re-declared turn notice");
+
+  // 3. Open turn with message older than `since` is suppressed under `early: true`.
+  store.startTurn("t3", "k", "input");
+  store.insertMessage({ ...newMessage(chat.id, "1.5", "agent", "k", "旧消息"), declared: "all_done" });
+  store.declareTurn("t3", "all_done", null);
+  const stale = ops.turnNotices!(reader, { key: "k", since: now + 1000, ended: null, lang: "zh", early: true }) as any;
+  assert.deepEqual(stale.notices, []);
+  notifier.close();
+});
