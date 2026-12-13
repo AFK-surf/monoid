@@ -189,7 +189,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
     .alpha(.By(fn() { if sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     .takes_unseen(.Is(true))
     // (its margins as spaces at its ends, one less than none taken back by drawing the row moved back as far)
-    .offset(.By(fn() { (sf::dmin(0.0, (ends.margins)().0), 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .offset_snapped(.By(fn() { (sf::dmin(0.0, (ends.margins)().0), 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
     bar_room_node(held, fn() { sf::dmax(0.0, (ends.margins)().0) })
     held.box(fn(bar) {

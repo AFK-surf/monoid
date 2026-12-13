@@ -1534,8 +1534,13 @@ fn followed_topic(src : Source, name : String, params : collections::OrderedMap[
           })
         })
       })
-      let holder = signals::computed(fn(_) {
+      let is_parked = if independent { Option::None } else { source_parked_reader(src) }
+      let holder = signals::computed(fn(was) {
         lifetime.get() |> ignore
+        match is_parked {
+          Some(parked) if parked() => return was.unwrap_or(TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false })
+          _ => ()
+        }
         match src.topic_scope {
           Some(scope_) => scope_(if independent { TopicReadMode::Lease } else { TopicReadMode::Graph }, fn() { read_topic_state(src, name, params) })
           Option::None => read_topic_state(src, name, params)
