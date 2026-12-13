@@ -1130,7 +1130,7 @@ pub fn slack_said_range(
   max_at : Option[Double],
 ) -> sql::SqlResult[Array[SlackSaid]] {
   let out : Array[SlackSaid] = []
-  let mut where_main = " FROM slack_said WHERE station = ? AND session = ?"
+  let mut where_main = ""
   let params : Array[base_codec::Json] = [ss_str(st), ss_str(session)]
   let mut filtered = false
   let mut need_neg_tail = false
@@ -1165,16 +1165,16 @@ pub fn slack_said_range(
     }
     None => ()
   }
-  let build_query = fn(cols : String) -> String {
-    let mut q = cols + where_main
+  let build_query = fn(base : String) -> String {
+    let mut q = base + where_main
     if need_neg_tail {
-      q = q + " UNION ALL " + cols + " FROM slack_said WHERE station = ? AND session = ? AND at < 0"
+      q = q + " UNION ALL " + base + " AND at < 0"
       if own is Some(_) {
         q = q + " AND dest != ?"
       }
     }
     if need_high_tail {
-      q = q + " UNION ALL " + cols + " FROM slack_said WHERE station = ? AND session = ? AND at >= ?"
+      q = q + " UNION ALL " + base + " AND at >= ?"
       if own is Some(_) {
         q = q + " AND dest != ?"
       }
@@ -1201,11 +1201,13 @@ pub fn slack_said_range(
       None => ()
     }
   }
-  let (rows, has_bot) = match db.all(build_query("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity, bot"), params=params) {
+  let with_bot = "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity, bot FROM slack_said WHERE station = ? AND session = ?"
+  let without_bot = "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?"
+  let (rows, has_bot) = match db.all(build_query(with_bot), params=params) {
     sql::SqlResult::Ok(rows) => (rows, true)
     sql::SqlResult::Err(e) =>
     if e.message.contains("no such column") {
-      match db.all(build_query("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity"), params=params) {
+      match db.all(build_query(without_bot), params=params) {
         sql::SqlResult::Ok(rows) => (rows, false)
         sql::SqlResult::Err(e2) => return sql::SqlResult::Err(e2)
       }

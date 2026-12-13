@@ -569,17 +569,13 @@ test "runtime: slack_said_range_of heals legacy out-of-range WeChat timestamps f
   let w0 = present::epoch_ms(at0).unwrap_or(0.0)
   let w1 = present::epoch_ms(at1).unwrap_or(0.0)
   let w2 = present::epoch_ms(at2).unwrap_or(0.0)
-  let ck = station + "\u{0000}k-wx-heal"
-  sess.core.transcripts.drop_slack_said_cache(ck)
-  let all = sess.core.slack_said_range_of(station, "k-wx-heal", None, None, None)
-  re_must(all.length() == 3 && all[0].at == w0 && all[1].at == w1 && all[2].at == w2, "unwindowed heal")
-  sess.core.transcripts.drop_slack_said_cache(ck)
+  // Query in strictly non-narrowing order so each window hits SQLite directly.
   let mid = sess.core.slack_said_range_of(station, "k-wx-heal", None, Some(w1 - 100.0), Some(w2))
   re_must(mid.length() == 1 && mid[0].i == 1 && mid[0].at == w1, "window [min,max) heals negative row and excludes out-of-window high row")
-  sess.core.transcripts.drop_slack_said_cache(ck)
   let tail = sess.core.slack_said_range_of(station, "k-wx-heal", None, Some(w1 - 100.0), None)
   re_must(tail.length() == 2 && tail[0].i == 1 && tail[1].i == 2, "window [min,null) excludes high row whose real at < min")
-  sess.core.transcripts.drop_slack_said_cache(ck)
   let head = sess.core.slack_said_range_of(station, "k-wx-heal", None, None, Some(w1))
   re_must(head.length() == 1 && head[0].i == 0 && head[0].at == w0, "window [null,max) heals high row whose real at < max")
+  let all = sess.core.slack_said_range_of(station, "k-wx-heal", None, None, None)
+  re_must(all.length() == 3 && all[0].at == w0 && all[1].at == w1 && all[2].at == w2, "unwindowed heal")
 }
