@@ -2542,6 +2542,7 @@
             "writes again, as the Pion station does, once a file it could not read is mended",
             "leaves no pairing code past its time in the file, whatever writes it",
             "a pairing code whose write fails is answered 503 pairingNotKept, kept nowhere and not told; the next one is kept",
+            "a code whose write failed brings back the one it replaced only where its member has no live code since",
             "a state file mended with a later offset than the one held is asked from the later one, and an earlier one never takes it back"
           ],
           "pion_refs": [
@@ -2561,7 +2562,8 @@
           "node_tests": [
             "keeps a photo's file when its update comes again after the files could not be written",
             "a refused chat's notice that Telegram refuses for now keeps the offset; one it can never take is passed",
-            "tells a refused chat's thread once, again only to a message that mentions the bot or after a notice that did not go"
+            "tells a refused chat's thread once, again only to a message that mentions the bot or after a notice that did not go",
+            "tells a refused chat of a connect that is not Telegram's every time, as before Telegram was added"
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram message whose new chat is refused for good is acked only once its notice went; a store error is not acked",
@@ -2587,14 +2589,16 @@
             "a reused connect that is full or moving at write time is refused as the first look refuses it",
             "a token change for a connect deleted while Telegram was asked is 404 and writes nothing",
             "a token change for a connect whose bot was another meanwhile is refused where it is written",
-            "two creates of one bot in one workspace at once give one connect and the same id"
+            "two creates of one bot in one workspace at once give one connect and the same id",
+            "a create whose id another connect of the workspace took while the station asked who holds the bot is 409 and overwrites nothing"
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::a pairing code the station cannot keep is refused with what to do next, and made once the state file is put right",
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::a bot another workspace of this station connected is refused, naming nothing of it, and its own workspace's is no one's else",
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::a connect that is moving is refused with its words, wherever the check is made",
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::a create whose bot this workspace connected meanwhile reuses that connect where it is written, and another workspace's still refuses it",
-            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a new connect is checked again where it is written: the caller's refusal first, then a claim another station made meanwhile"
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a new connect is checked again where it is written: the caller's refusal first, then a claim another station made meanwhile",
+            "pion/station-host/host_sessions/src/connects_routes_test.pion::a new connect as putConnect writes it: run checked, owner, joined workspace, routing for managers"
           ]
         },
         {
