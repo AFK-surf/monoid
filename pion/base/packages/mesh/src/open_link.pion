@@ -344,6 +344,7 @@ fn Mesh::open_in_k(
       })
     },
     fn(rk : (effect::Exit[Link]) -> Unit) -> Unit {
+      let onto_started_wall = (self.clock.now_ms)()
       let after_onto = fn(oex : effect::Exit[Unit]) -> Unit {
         match oex {
           effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
@@ -355,6 +356,15 @@ fn Mesh::open_in_k(
               None => ()
             }
             stages.onto = since()
+            // Never come onto its relays in `onto_max_ms`: failed now, not `connect_timeout_ms` later, so a dead relay
+            // is passed over before a caller's own 40 s wait on the dial gives up on it first (its relay never told).
+            if ips.length() == 0 && !self.on_a_relay(endpoint) && st.conn.is_none() {
+              let onto_overshoot = (onto_max_ms + 3000).to_int64()
+              let frozen = stages.onto > onto_max_ms + 3000 ||
+              (self.clock.now_ms)() - onto_started_wall > onto_overshoot
+              rk(effect::Exit::Failed(opening_timeout_err(false, frozen=frozen)))
+              return
+            }
             let sleep_started_wall = (self.clock.now_ms)()
             let sleep_started_mono = self.sh.rt.now()
             effect::sleep_k(connect_timeout_ms, fn(sex : effect::Exit[Unit]) -> Unit {
