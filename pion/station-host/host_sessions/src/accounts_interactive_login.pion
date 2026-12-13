@@ -123,6 +123,7 @@ struct InteractiveLoginState {
   gate : LoginCommitGate
   mut device_code : String
   mut device_id : String
+  mut auth_base : String
   mut cursor_uuid : String
   mut cursor_verifier : String
   mut poll_interval_ms : Int64
@@ -456,7 +457,7 @@ fn run_interactive_device_start(
   stop : host_runtime::CancelToken,
   kind : InteractiveLoginKind,
   home : String,
-) -> Result[(DeviceGrant, String), String] {
+) -> Result[(DeviceGrant, String, String), String] {
   if !station_sys::mkdir_p(home) {
     return Err("cannot prepare the profile's home")
   }
@@ -464,7 +465,7 @@ fn run_interactive_device_start(
   match kind {
     Console => {
       let g = start_console_device(console_origin(w), http_fn)?
-      Ok((g, ""))
+      Ok((g, "", ""))
     }
     Kimi | KimiGlobal => {
       let prev = read_kimi(home)
@@ -474,12 +475,13 @@ fn run_interactive_device_start(
       }
       let prov = if kind is KimiGlobal { "kimi-code-global" } else { "kimi-code" }
       let saved = match prev { Some(p) => p.auth_base; None => None }
-      let g = start_kimi_device(kimi_auth_origin_for(w, prov, saved), device_id, http_fn)?
-      Ok((g, device_id))
+      let auth_base = kimi_login_auth_origin(w, prov, saved)
+      let g = start_kimi_device(auth_base, device_id, http_fn)?
+      Ok((g, device_id, auth_base))
     }
     Copilot => {
       let g = start_copilot_device(copilot_device_code_url(w), http_fn)?
-      Ok((g, ""))
+      Ok((g, "", ""))
     }
     Cursor => Err("cursor uses handshake, not device start")
     Colab => Err("colab uses OAuth code flow, not device start")
@@ -493,6 +495,7 @@ fn run_interactive_poll(
   kind : InteractiveLoginKind,
   device_code : String,
   device_id : String,
+  auth_base : String,
   cursor_uuid : String,
   cursor_verifier : String,
 ) -> InteractivePollOutcome {
@@ -506,8 +509,14 @@ fn run_interactive_poll(
     Console | Kimi | KimiGlobal | Copilot => {
       let ans = match kind {
         Console => console_device_token(console_origin(w), device_code, http_fn)
-        Kimi => kimi_device_token(kimi_auth_origin_for(w, "kimi-code", None), device_code, device_id, http_fn)
-        KimiGlobal => kimi_device_token(kimi_auth_origin_for(w, "kimi-code-global", None), device_code, device_id, http_fn)
+        Kimi => {
+          let base = if auth_base != "" { auth_base } else { kimi_login_auth_origin(w, "kimi-code", None) }
+          kimi_device_token(base, device_code, device_id, http_fn)
+        }
+        KimiGlobal => {
+          let base = if auth_base != "" { auth_base } else { kimi_login_auth_origin(w, "kimi-code-global", None) }
+          kimi_device_token(base, device_code, device_id, http_fn)
+        }
         Copilot => copilot_device_token(copilot_access_token_url(w), device_code, http_fn)
         Cursor | Colab => Err("unreachable")
       }
@@ -554,6 +563,7 @@ fn run_interactive_finish_and_settle_with(
   http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
   update_fn : ((Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String],
   colab_urls : Option[ColabUrls] = None,
+  kimi_auth_base : String = "",
 ) -> Result[LoginSettled, (String, String)] {
   // Phase 1: outbound network calls (outside gate lock, cancelable via `stop`).
   let (console_who, cursor_minted, colab_auth) = match kind {
@@ -627,7 +637,7 @@ fn run_interactive_finish_and_settle_with(
     Kimi | KimiGlobal => {
       let is_global = kind is KimiGlobal
       let prov_id = if is_global { "kimi-code-global" } else { "kimi-code" }
-      let auth_b = if is_global { KIMI_AUTH_GLOBAL } else { KIMI_AUTH_DEFAULT }
+      let auth_b = if kimi_auth_base != "" { kimi_strip_slash(kimi_auth_base) } else if is_global { KIMI_AUTH_GLOBAL } else { KIMI_AUTH_DEFAULT }
       let login = KimiLogin::{ access, refresh, expires_at: now + expires_in_ms, life_ms: expires_in_ms, device_id, auth_base: Some(auth_b) }
       match write_kimi(home, login) {
         Ok(_) => ()
@@ -834,6 +844,7 @@ fn run_interactive_finish_and_settle(
   home : String,
   fresh : Bool,
   device_id : String,
+  auth_base : String,
   access : String,
   refresh : String,
   expires_in_ms : Int64,
@@ -842,6 +853,15 @@ fn run_interactive_finish_and_settle(
   let update_fn = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
     let _ = host_upkeep::update_config(w, data, f)?
     Ok(())
+  }
+  let resolved_kimi_auth = if auth_base != "" {
+    auth_base
+  } else {
+    match kind {
+      Kimi => kimi_login_auth_origin(w, "kimi-code", None)
+      KimiGlobal => kimi_login_auth_origin(w, "kimi-code-global", None)
+      _ => ""
+    }
   }
   run_interactive_finish_and_settle_with(
     stop,
@@ -865,5 +885,6 @@ fn run_interactive_finish_and_settle(
     interactive_http_fn(w, stop),
     update_fn,
     colab_urls=Some(colab_urls_for(w)),
+    kimi_auth_base=resolved_kimi_auth,
   )
 }

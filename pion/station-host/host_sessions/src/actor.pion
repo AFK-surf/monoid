@@ -1211,7 +1211,23 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ModelServerEvent(ev)) => handle_model_server_event(w,s,engine,db,owner,ev,publish)
               // (taken as the turn's `Ended`, its slot let go with it: `followed_taken`)
               Some(FollowedEnded(_,_,_,_,_,_)) => ()
-              Some(AccountClosed(id)) => match owner.accounts.get(id) { Some(a) => { a.box.release(w); let _ = owner.accounts.remove(id) }; None => () }
+              Some(AccountClosed(id, slot)) => {
+                match owner.accounts.get(id) {
+                  Some(a) if slot == 0 || a.slot == slot => { a.box.release(w); let _ = owner.accounts.remove(id) }
+                  _ => {
+                    if slot != 0 {
+                      let mut found = ""
+                      for k in owner.accounts.keys() {
+                        if owner.accounts[k].slot == slot { found = k; break }
+                      }
+                      if found != "" {
+                        owner.accounts[found].box.release(w)
+                        let _ = owner.accounts.remove(found)
+                      }
+                    }
+                  }
+                }
+              }
               Some(Usage(key,turn,generation,info)) => match keep_usage(w,db,owner,profiles.tokens,key,turn,generation,info) {
                 Err(err) => io_eprintln(w,err.message)
                 Ok(Some((id,moved))) => { if moved { profiles.status_moved(id) }; publish() }

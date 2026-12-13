@@ -17,6 +17,12 @@ struct CodexTurn {
   service_tier : String
 }
 
+let CODEX_ACCOUNT_SLOT : AtomicInt = AtomicInt::new(0)
+
+fn next_codex_account_slot() -> Int {
+  CODEX_ACCOUNT_SLOT.fetch_add(1) + 1
+}
+
 struct AccountRunner {
   box : host_runtime::Mailbox[CodexTurn]
   stop : host_runtime::CancelToken
@@ -35,10 +41,16 @@ struct AccountRunner {
   assigned : ImmArray[(String, String, String)]
   // Its runner's id ("" for an app-server run as the station's own child).
   id : String
+  // Digest of the launch spec (`identity_digest(spec, "")`) this app-server was started with; changed -> drain & respawn.
+  digest : String
+  // Non-zero when moved to draining (profile settings changed); loop exits cleanly once active turns finish.
+  draining : AtomicInt
+  // Monotonic slot id so `AccountClosed` removes the exact AccountRunner (even after moved to a draining key).
+  slot : Int
 }
 
-fn AccountRunner::new(box : host_runtime::Mailbox[CodexTurn], stop : host_runtime::CancelToken, renew : Channel[Int], id~ : String = "", assigned~ : Array[(String, String, String)] = []) -> AccountRunner {
-  AccountRunner::{ box: box, stop: stop, renew: renew, renew_asked: AtomicInt::new(0), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), assigned: assigned.to_imm(), id: id }
+fn AccountRunner::new(box : host_runtime::Mailbox[CodexTurn], stop : host_runtime::CancelToken, renew : Channel[Int], id~ : String = "", assigned~ : Array[(String, String, String)] = [], digest~ : String = "", slot~ : Int = 0) -> AccountRunner {
+  AccountRunner::{ box: box, stop: stop, renew: renew, renew_asked: AtomicInt::new(0), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), assigned: assigned.to_imm(), id: id, digest: digest, draining: AtomicInt::new(0), slot: slot }
 }
 
 struct ThreadTurn {
@@ -424,8 +436,8 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
   let scanner = BoundedLineScanner::new(CODEX_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
   let mut first_turn = first
   while !host_runtime::cancelled(account.stop) {
-    // (one taken up as being replaced: ended once the turns it was left with are done, codex_runner.pion)
-    if run.stale && state.turns.length() == 0 && first_turn.is_none() { break }
+    // (one taken up as being replaced, or drained after profile settings changed: ended once its active turns are done)
+    if (run.stale || account.draining.load() != 0) && state.turns.length() == 0 && first_turn.is_none() { break }
     if state.ready {
       match account.renew.try_recv() {
         // (one renewal of its login at a time, share/index.ts `renewOnce`: one asked while another is unanswered is
@@ -618,20 +630,46 @@ fn AccountRunner::assign(self : AccountRunner, owner : TurnOwner, key : String, 
 
 // A turn on `profile`'s app-server: given to the one running, else to a new one, under a runner where `binary` names one
 // (codex_runner.pion), else as the station's own child.
-fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec : station_drivers::DriverLaunchSpec, request : CodexTurn, binary~ : Option[String] = None) -> Result[Unit,String] {
-  match owner.accounts.get(profile) {
-    Some(a) => {
-      if !a.box.send(request) { return Err("Codex app-server is stopping") }
-      owner.accounts.set(profile, a.assign(owner, request.input.key, request.input.turn))
-      return Ok(())
+// If `owner.accounts[profile]` exists with a different `digest`, moves it to draining (`codex_drain_key`),
+// marks `draining = 1`, and stops its mailbox so in-flight turns finish cleanly while the caller spawns a fresh one.
+// Returns `true` when an existing runner was drained (caller must spawn a new one).
+fn codex_drain_if_changed_in(accounts : Map[String, AccountRunner], profile : String, digest : String) -> Bool {
+  match accounts.get(profile) {
+    Some(a) if a.digest != "" && a.digest != digest => {
+      a.draining.store(1)
+      a.box.stop()
+      let drain_id = if a.id != "" { a.id } else { "slot-" + a.slot.to_string() }
+      let drain_key = codex_drain_key(profile, drain_id)
+      accounts.set(drain_key, a)
+      let _ = accounts.remove(profile)
+      true
     }
-    None => ()
+    _ => false
+  }
+}
+
+fn codex_drain_if_changed(owner : TurnOwner, profile : String, digest : String) -> Bool {
+  codex_drain_if_changed_in(owner.accounts, profile, digest)
+}
+
+fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec : station_drivers::DriverLaunchSpec, request : CodexTurn, binary~ : Option[String] = None) -> Result[Unit,String] {
+  let digest = identity_digest(spec, "")
+  if !codex_drain_if_changed(owner, profile, digest) {
+    match owner.accounts.get(profile) {
+      Some(a) => {
+        if !a.box.send(request) { return Err("Codex app-server is stopping") }
+        owner.accounts.set(profile, a.assign(owner, request.input.key, request.input.turn))
+        return Ok(())
+      }
+      None => ()
+    }
   }
   let box : host_runtime::Mailbox[CodexTurn] = host_runtime::Mailbox::new(16)?
   let runners = station_drivers::runners_dir(owner.data,"/")
   let data = owner.data
   let hosted = match binary { Some(b) if b != "" => Some(b); _ => None }
-  let account = AccountRunner::new(box,host_runtime::CancelToken::new(),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" })
+  let slot = next_codex_account_slot()
+  let account = AccountRunner::new(box,host_runtime::CancelToken::new(),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" },digest=digest,slot=slot)
   owner.accounts.set(profile, account.assign(owner, request.input.key, request.input.turn))
   let data = owner.data
   codex_serving_told(data,profile,true)
@@ -644,7 +682,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
     }
     if result.is_err() && !state.ready { let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some("Codex initialization failed"),TurnFailKind::Other)); wake() }
     codex_serving_told(data,profile,false)
-    if sessions.send(Request::AccountClosed(profile)) { wake() }
+    if sessions.send(Request::AccountClosed(profile, slot)) { wake() }
   })
   Ok(())
 }

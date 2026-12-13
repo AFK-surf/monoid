@@ -6,7 +6,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Accounts, type CheckRequest } from "../src/accounts/index.ts";
 import { checkConfig } from "../src/accounts/check.ts";
-import { KIMI_AUTH, KIMI_AUTH_GLOBAL, KIMI_FILE, KIMI_TOKEN_FILE, kimiApiBase, kimiAuthBase, readKimi, writeKimi } from "../src/accounts/kimi.ts";
+import { KIMI_AUTH, KIMI_AUTH_GLOBAL, KIMI_FILE, KIMI_TOKEN_FILE, kimiApiBase, kimiAuthBase, kimiLoginAuthBase, readKimi, writeKimi } from "../src/accounts/kimi.ts";
+import { unix } from "../src/platform/unix.ts";
+import { windows } from "../src/platform/windows.ts";
 import { LoginManager, type LoginState } from "../src/accounts/login.ts";
 import { URLS } from "../src/accounts/profiles.ts";
 import { checkQuota, kimiWindows } from "../src/accounts/quota.ts";
@@ -131,14 +133,14 @@ test("a profile signed in to Kimi runs Claude Code on a token renewed in its hom
     // Codex: uses command-backed bearer auth reading kimi-code.token, with no static STILLFAIL_API_KEY.
     const codexEnv = profileEnv(profile, "codex");
     assert.equal(codexEnv.STILLFAIL_API_KEY, undefined);
-    const posixOv = Object.fromEntries(codexOverrides(accessKind(profile), undefined, profileVia(profile), keyFile(profile), "linux"));
+    const posixOv = Object.fromEntries(codexOverrides(accessKind(profile), undefined, profileVia(profile), keyFile(profile), (p) => unix.readFileCommand(p)));
     assert.equal(posixOv["model_providers.api.base_url"], '"https://api.kimi.com/coding/v1"');
     assert.equal(posixOv["model_providers.api.wire_api"], '"responses"');
     assert.equal(posixOv["model_providers.api.env_key"], undefined);
     assert.equal(posixOv["model_providers.api.auth.command"], '"cat"');
     assert.equal(posixOv["model_providers.api.auth.args"], JSON.stringify([join(home, KIMI_TOKEN_FILE)]));
     assert.equal(posixOv["model_providers.api.auth.refresh_interval_ms"], "60000");
-    const winOv = Object.fromEntries(codexOverrides(accessKind(profile), undefined, profileVia(profile), keyFile(profile), "win32"));
+    const winOv = Object.fromEntries(codexOverrides(accessKind(profile), undefined, profileVia(profile), keyFile(profile), (p) => windows.readFileCommand(p)));
     assert.equal(winOv["model_providers.api.auth.command"], '"cmd"');
     assert.equal(winOv["model_providers.api.auth.args"], JSON.stringify(["/c", "type", join(home, KIMI_TOKEN_FILE)]));
 
@@ -260,6 +262,15 @@ test("Kimi Code global region routes OAuth/API/renewal to kimi.ai, and legacy ki
     assert.equal(profileEnv(profile, "claude").ANTHROPIC_BASE_URL, "https://api.kimi.ai/coding");
     const stored = await readKimi(join(data, "homes", made));
     assert.equal(stored?.authBase, k.urls.kimi);
+    // Editing a kimi-code-global OAuth profile must preserve access.login = true and pass checkConfig (P0-2).
+    await accounts.putProfile(made, { name: "Kimi Global Renamed" }, owner, "zh");
+    const rawAfter = JSON.parse(readFileSync(join(data, "config.json"), "utf8")).profiles.find((p: any) => p.id === made);
+    assert.deepEqual(rawAfter.access, { kind: "api-provider", provider: "kimi-code-global", login: true });
+    // Explicit re-login after switching region uses the current provider's official origin rather than stale other-region authBase (P1-2).
+    assert.equal(kimiLoginAuthBase("kimi-code-global", KIMI_AUTH), KIMI_AUTH_GLOBAL);
+    assert.equal(kimiLoginAuthBase("kimi-code", KIMI_AUTH_GLOBAL), KIMI_AUTH);
+    assert.equal(kimiLoginAuthBase("kimi-code-global", "https://custom.kimi.internal///"), "https://custom.kimi.internal");
+    assert.equal(kimiLoginAuthBase("kimi-code-global", KIMI_AUTH, "https://override.test///"), "https://override.test");
   } finally {
     await accounts.close();
     await k.close();

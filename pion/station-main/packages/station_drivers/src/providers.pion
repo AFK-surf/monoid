@@ -689,7 +689,7 @@ pub fn codex_overrides(kind : AccessKind, model : Option[String], via : Via, key
           }
           match key_file_path {
             Some(path) => {
-              if os == "win32" {
+              if os == "win32" || os == "windows" {
                 out.push(("model_providers.api.auth.args", "[\"/c\",\"type\"," + json_escape_str(path) + "]"))
                 out.push(("model_providers.api.auth.command", "\"cmd\""))
               } else {

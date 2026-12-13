@@ -608,7 +608,7 @@ fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, 
       p.state = "verifying"
       p.expires_at = host_shim::wall_ms() + 90000L
       st.in_flight = true
-      if !self.submit_interactive(LoginFinish(id, st.run_id, COLAB_SERVICE_ID, "", p.home, p.fresh, st.cursor_verifier, code, "", 0L, None, st.cancel, st.gate)) {
+      if !self.submit_interactive(LoginFinish(id, st.run_id, COLAB_SERVICE_ID, "", p.home, p.fresh, st.cursor_verifier, "", code, "", 0L, None, st.cancel, st.gate)) {
         p.state = "needs_code"
         st.in_flight = false
         return (said(503, "the station is busy; try again shortly"), false)

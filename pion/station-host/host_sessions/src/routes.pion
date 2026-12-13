@@ -164,7 +164,7 @@ pub enum Request {
   // A turn taken up from the process before followed to its end (adopt_turn.pion): its key, turn, whether its runner was
   // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error and fail kind.
   FollowedEnded(String,String,Bool,Bool,Option[String],TurnFailKind)
-  AccountClosed(String)
+  AccountClosed(String,Int)
   Written(String,String)
   Background(String,String)
   Read(String,String)

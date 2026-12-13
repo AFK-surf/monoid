@@ -125,3 +125,113 @@ test "new profile Kimi Code sign-in shows Global/China region switcher, restarts
   if !(t_narrow.find("国际") is Some(_) && t_narrow.find("中国") is Some(_)) { panic("narrow viewport missing region choices") }
   if !(t_narrow.audit() == []) { panic("narrow 390px audit failed on Kimi sign-in") }
 }
+
+///|
+test "Kimi Code region switch async race drops stale login.new response and profile_max_sessions includes kimi-code-global" {
+  // P1-4: profile_max_sessions must allow both kimi-code and kimi-code-global signed-in profiles.
+  let mk_prof = fn(prov : String, login : Bool) -> Option[codec::Json] {
+    Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("access", codec::Json::Object(collections::ordered_map_from_array([
+        ("kind", codec::Json::String("api-provider")),
+        ("provider", codec::Json::String(prov)),
+        ("login", if login { codec::Json::True } else { codec::Json::False }),
+      ]))),
+    ])))
+  }
+  if !profile_max_sessions(mk_prof("kimi-code", true)) { panic("expected profile_max_sessions=true for kimi-code login") }
+  if !profile_max_sessions(mk_prof("kimi-code-global", true)) { panic("expected profile_max_sessions=true for kimi-code-global login") }
+  if profile_max_sessions(mk_prof("kimi-code-global", false)) { panic("expected profile_max_sessions=false for static kimi-code-global key") }
+
+  // P1-1: Deferred first login.new (Global) resolves AFTER user switches to China -> must drop orphan Global job & keep China code.
+  let region_sig : signals::Signal[String] = signals::signal("kimi-code-global")
+  let deferred : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let cancelled : Array[String] = []
+  let make_view = fn(reg : String) -> codec::Json {
+    let regions : Array[codec::Json] = [
+      codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("kimi-code-global")), ("label", codec::Json::String("国际"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("kimi-code")), ("label", codec::Json::String("中国"))])),
+    ]
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("step", codec::Json::String("connect")),
+      ("method", codec::Json::String("plan")),
+      ("title", codec::Json::String("连接 Kimi")),
+      ("groups", codec::Json::Array([])),
+      ("choices", codec::Json::Array([])),
+      ("signIn", codec::Json::Object(collections::ordered_map_from_array([
+        ("runtime", codec::Json::String("claude")),
+        ("access", codec::Json::String(reg)),
+        ("provider", codec::Json::String("Kimi")),
+        ("kind", codec::Json::String("kimi")),
+      ]))),
+      ("usesLine", codec::Json::String("添加后可用于：Claude Code · Codex · MAR")),
+      ("showKey", codec::Json::False),
+      ("showEndpoint", codec::Json::False),
+      ("protocols", codec::Json::Array([])),
+      ("regions", codec::Json::Array(regions)),
+      ("region", codec::Json::String(reg)),
+      ("canSubmit", codec::Json::False),
+      ("pending", codec::Json::False),
+      ("error", codec::Json::Null),
+    ]))
+  }
+  let job_global : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("job-kimi-global-late")),
+    ("job", codec::Json::Object(collections::ordered_map_from_array([
+      ("state", codec::Json::String("needs_approval")),
+      ("url", codec::Json::String("https://www.kimi.ai/code/authorize_device?user_code=LATE-9999")),
+      ("userCode", codec::Json::String("LATE-9999")),
+    ]))),
+  ]))
+  let job_cn : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("job-kimi-cn-fast")),
+    ("job", codec::Json::Object(collections::ordered_map_from_array([
+      ("state", codec::Json::String("needs_approval")),
+      ("url", codec::Json::String("https://www.kimi.com/code/authorize_device?user_code=FAST-1111")),
+      ("userCode", codec::Json::String("FAST-1111")),
+    ]))),
+  ]))
+  let t = setting_tester(.NewProfile("ws1/st2"), 1280.0, over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      if name == "profileFlow" {
+        sfbase::Topic::{ value: Some(make_view(region_sig.get())), version: 1, error: Option::None }
+      } else if name == "stationPart" && settings::text(Some(codec::Json::Object(params)), "part") == "logins" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([job_global, job_cn])), version: 1, error: Option::None }
+      } else {
+        s.topic(name, params).get().snapshot()
+      }
+    }, call: fn(name, params, done) {
+      if name == "login.new" {
+        let acc = settings::text(Some(params), "access")
+        if acc == "kimi-code-global" {
+          deferred.push(done)
+        } else {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("job-kimi-cn-fast"))]))))
+        }
+      } else if name == "login.drop" {
+        cancelled.push(settings::text(Some(params), "id"))
+        done(Ok(codec::Json::Null))
+      } else if name == "profile.flow.edit" {
+        let inp = settings::field(Some(params), "input")
+        let next_reg = settings::text(inp, "region")
+        if next_reg != "" { region_sig.set(next_reg) }
+        done(Ok(codec::Json::Null))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t.frame()
+  if deferred.length() != 1 { panic("expected 1 deferred global login.new") }
+  // Switch to China BEFORE Global login.new returns.
+  let reg_pos = collections::opt_unwrap(t.find("中国"))
+  t.tap(reg_pos.0, reg_pos.1)
+  t.frame()
+  t.frame()
+  if !(t.find("FAST-1111") is Some(_)) { panic("expected China code FAST-1111") }
+  // Now resolve stale Global login.new: must emit login.drop("job-kimi-global-late") and NOT overwrite FAST-1111!
+  (deferred[0])(Ok(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("job-kimi-global-late"))]))))
+  t.frame()
+  if cancelled != ["job-kimi-global-late"] { panic("expected stale late login.new response to trigger login.drop") }
+  if !(t.find("FAST-1111") is Some(_)) { panic("stale response must not overwrite active China code FAST-1111") }
+  if t.find("LATE-9999") is Some(_) { panic("stale Global code LATE-9999 must not appear") }
+}

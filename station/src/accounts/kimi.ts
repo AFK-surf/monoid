@@ -23,6 +23,15 @@ export const KIMI_API_GLOBAL = "https://api.kimi.ai/coding/v1";
 /// Resolves Kimi's OAuth origin for a provider (`kimi-code` -> China, `kimi-code-global` -> Global), honoring an explicit test override or persisted `authBase`.
 export const kimiAuthBase = (provider?: string, saved?: string, override?: string): string =>
   (override ?? saved ?? (provider === "kimi-code-global" ? KIMI_AUTH_GLOBAL : KIMI_AUTH)).replace(/\/+$/, "");
+/// Resolves Kimi's OAuth origin for an explicit login / re-login: honors `override` first, then a custom (non-official)
+/// persisted `saved` gateway, else the current `provider`'s official region origin (so switching China <-> Global and
+/// re-signing in is never hijacked by a stale `authBase` from the other official region).
+export const kimiLoginAuthBase = (provider?: string, saved?: string, override?: string): string => {
+  if (override !== undefined && override.trim() !== "") return override.trim().replace(/\/+$/, "");
+  const cleanSaved = saved?.trim().replace(/\/+$/, "");
+  if (cleanSaved && cleanSaved !== KIMI_AUTH && cleanSaved !== KIMI_AUTH_GLOBAL) return cleanSaved;
+  return provider === "kimi-code-global" ? KIMI_AUTH_GLOBAL : KIMI_AUTH;
+};
 /// Resolves Kimi Code's API base URL (`/coding/v1`) for a provider (`kimi-code` -> China, `kimi-code-global` -> Global).
 export const kimiApiBase = (provider?: string, override?: string): string =>
   (override ?? (provider === "kimi-code-global" ? KIMI_API_GLOBAL : KIMI_API)).replace(/\/+$/, "");

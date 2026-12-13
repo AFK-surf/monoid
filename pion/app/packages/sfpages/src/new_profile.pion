@@ -415,6 +415,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
   let failed = fn() { n.error.get() != "" || state() == "failed" || state() == "cancelled" }
   let copied : signals::Signal[Bool] = signals::signal(false)
   let regions = fn() { settings::items(d(), "regions") }
+  b.reacts(fn() { n.login.get() + "|" + settings::text(d(), "region") }, fn(_) { copied.set(false) })
   b.box(fn(f) {
     sf::style_node(f, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { regions().length() > 1 }, fn(x) {

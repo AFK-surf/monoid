@@ -52,8 +52,8 @@ enum ProfileWork {
   ScanRenewKimis(Int64,String)
   // Interactive HTTP/OAuth device-code login steps (Console, Kimi, Copilot, Cursor).
   LoginDeviceStart(String,Int64,String,String,host_runtime::CancelToken)
-  LoginPoll(String,Int64,String,String,String,String,String,String,host_runtime::CancelToken)
-  LoginFinish(String,Int64,String,String,String,Bool,String,String,String,Int64,Option[String],host_runtime::CancelToken,LoginCommitGate)
+  LoginPoll(String,Int64,String,String,String,String,String,String,String,host_runtime::CancelToken)
+  LoginFinish(String,Int64,String,String,String,Bool,String,String,String,String,Int64,Option[String],host_runtime::CancelToken,LoginCommitGate)
   // Off-actor removal of an unused temporary login home directory.
   RemoveLoginHome(String)
   FinalizeKiroAside(Int, Option[Int64], String, Int64)
@@ -108,7 +108,7 @@ pub enum ProfileDone {
   // Off-actor `turn_notices`/`said_notices` JSON array + `now_ms` ready to apply login deadlines and enqueue.
   CloudNoticesReady(String,Int64)
   // Interactive HTTP/OAuth login results.
-  LoginDeviceStarted(String,Int64,Result[(String,String,String,Int64,Int64,String),String])
+  LoginDeviceStarted(String,Int64,Result[(String,String,String,Int64,Int64,String,String),String])
   LoginPolled(String,Int64,InteractivePollOutcome)
   LoginFinished(String,Int64,Result[LoginSettled,(String,String)])
 }
@@ -348,25 +348,25 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       if host_runtime::cancelled(self.stop) || host_runtime::cancelled(login_cancel) { return }
       match interactive_kind_of(provider, "") {
         Some(kind) => match run_interactive_device_start(w, login_cancel, kind, home) {
-          Ok((g, dev_id)) => self.told(LoginDeviceStarted(id, run_id, Ok((g.device_code, g.user_code, g.url, g.expires_in_ms, g.interval_ms, dev_id))))
+          Ok((g, dev_id, auth_base)) => self.told(LoginDeviceStarted(id, run_id, Ok((g.device_code, g.user_code, g.url, g.expires_in_ms, g.interval_ms, dev_id, auth_base))))
           Err(e) => self.told(LoginDeviceStarted(id, run_id, Err(e)))
         }
         None => self.told(LoginDeviceStarted(id, run_id, Err("unknown provider " + provider)))
       }
     }
-    LoginPoll(id,run_id,provider,runtime,device_code,device_id,cursor_uuid,cursor_verifier,login_cancel) => {
+    LoginPoll(id,run_id,provider,runtime,device_code,device_id,auth_base,cursor_uuid,cursor_verifier,login_cancel) => {
       if host_runtime::cancelled(self.stop) || host_runtime::cancelled(login_cancel) { return }
       match interactive_kind_of(provider, runtime) {
         Some(kind) => {
-          let outcome = run_interactive_poll(w, login_cancel, kind, device_code, device_id, cursor_uuid, cursor_verifier)
+          let outcome = run_interactive_poll(w, login_cancel, kind, device_code, device_id, auth_base, cursor_uuid, cursor_verifier)
           self.told(LoginPolled(id, run_id, outcome))
         }
         None => self.told(LoginPolled(id, run_id, InteractivePollOutcome::Failed("unknown provider")))
       }
     }
-    LoginFinish(id,run_id,provider,runtime,home,fresh,device_id,access,refresh,expires_in_ms,org,login_cancel,gate) => {
+    LoginFinish(id,run_id,provider,runtime,home,fresh,device_id,auth_base,access,refresh,expires_in_ms,org,login_cancel,gate) => {
       self.run_login_finish(id, run_id, provider, runtime, login_cancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
-        run_interactive_finish_and_settle(w, login_cancel, gate, self.data, id, kind, runtime, home, fresh, device_id, access, refresh, expires_in_ms, org)
+        run_interactive_finish_and_settle(w, login_cancel, gate, self.data, id, kind, runtime, home, fresh, device_id, auth_base, access, refresh, expires_in_ms, org)
       })
     }
     RemoveLoginHome(path) => {

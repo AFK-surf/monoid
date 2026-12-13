@@ -263,7 +263,7 @@ test("kimi_is_one_tile_its_plan_kimi_code_signed_in_with_a_kimi_account_beside_t
   // One tile, as OpenAI's is with ChatGPT's plan: Kimi Code has none of its own.
   const labs = flows.value(topic).groups.find((g: J) => g.id === "labs").providers;
   assert.deepEqual(labs.map((p: J) => p.id), ["openai", "anthropic", "moonshotai"]);
-  assert.deepEqual([labs[2].hasKey, labs[2].hasPlan, labs[2].mark, labs[2].usesText], [true, true, "kimi", "Claude Code · 自动决策"]);
+  assert.deepEqual([labs[2].hasKey, labs[2].hasPlan, labs[2].mark, labs[2].usesText], [true, true, "kimi", "Claude Code · Codex · 自动决策"]);
   flows.change(topic, 1, "edit", { provider: "moonshotai" });
   let view = flows.value(topic);
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));

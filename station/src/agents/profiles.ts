@@ -3,6 +3,7 @@
 // needs there plus the profile's own variables, which win). A profile here is config.json's, its home made absolute.
 import { join } from "node:path";
 import { KIMI_TOKEN_FILE } from "../accounts/kimi.ts";
+import { platform } from "../platform/index.ts";
 import { acpLocal } from "./generic-acp-profile.ts";
 import { runtimeKind, type Profile, type RuntimeKind } from "./runtime.ts";
 import { cleanEndpoint, endpoints, find, runtimesOf, type Endpoints, type Source } from "./providers.ts";
@@ -171,7 +172,13 @@ const CODEX_FEATURES_OFF: [string, string][] = [
 /// so config.toml stays the user's. Values are TOML. In key order (a BTreeMap in Rust).
 /// When `keyFilePath` is given (a Kimi Code OAuth sign-in), Codex reads the rotating token via `model_providers.api.auth`
 /// command-backed bearer auth (refreshed every 60 s and on 401) instead of a static `env_key`.
-export function codexOverrides(kind: AccessKind, model: string | undefined, via: Via, keyFilePath?: string, os?: string): [string, string][] {
+export function codexOverrides(
+  kind: AccessKind,
+  model: string | undefined,
+  via: Via,
+  keyFilePath?: string,
+  readFileCmd: (path: string) => { command: string; args: string[] } = (p) => platform.readFileCommand(p),
+): [string, string][] {
   const out = new Map<string, string>(CODEX_FEATURES_OFF);
   const sorted = () => [...out.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   if (kind === "api-provider") {
@@ -184,13 +191,9 @@ export function codexOverrides(kind: AccessKind, model: string | undefined, via:
     out.set("model_providers.api.name", JSON.stringify(source.name));
     out.set("model_providers.api.base_url", JSON.stringify(at.responses));
     if (keyFilePath !== undefined) {
-      if (os === "win32") {
-        out.set("model_providers.api.auth.command", '"cmd"');
-        out.set("model_providers.api.auth.args", JSON.stringify(["/c", "type", keyFilePath]));
-      } else {
-        out.set("model_providers.api.auth.command", '"cat"');
-        out.set("model_providers.api.auth.args", JSON.stringify([keyFilePath]));
-      }
+      const reader = readFileCmd(keyFilePath);
+      out.set("model_providers.api.auth.command", JSON.stringify(reader.command));
+      out.set("model_providers.api.auth.args", JSON.stringify(reader.args));
       out.set("model_providers.api.auth.refresh_interval_ms", "60000");
     } else {
       out.set("model_providers.api.env_key", `"${CODEX_KEY}"`);

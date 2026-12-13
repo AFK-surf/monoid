@@ -146,13 +146,13 @@ function hostSignature(profile: Profile): string {
     sorted(Object.entries(profileEnv(profile, "codex"))),
     // The station's variables for its agents: changed, the app-server starts again with them once no turn runs on it.
     sorted(Object.entries(agentEnv())),
-    sorted(codexOverrides(accessKind(profile), profileModel(profile), profileVia(profile), keyFile(profile), platform.os)),
+    sorted(codexOverrides(accessKind(profile), profileModel(profile), profileVia(profile), keyFile(profile))),
   ]);
 }
 
 function hostArgs(profile: Profile): string[] {
   const args = ["app-server"];
-  for (const [k, v] of codexOverrides(accessKind(profile), profileModel(profile), profileVia(profile), keyFile(profile), platform.os)) args.push("-c", `${k}=${v}`);
+  for (const [k, v] of codexOverrides(accessKind(profile), profileModel(profile), profileVia(profile), keyFile(profile))) args.push("-c", `${k}=${v}`);
   args.push("--listen", "stdio://");
   return args;
 }

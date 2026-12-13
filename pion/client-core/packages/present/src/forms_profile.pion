@@ -97,8 +97,15 @@ fn fm_tile_of(source : FmSource, has_key : Bool, has_plan : Bool, runtimes : Arr
   } else {
     None
   }
-  // (Kimi's plan (Kimi Code signed in to) runs Claude Code, besides what its open platform's key does)
-  let planned : Array[String] = if source.id == "moonshotai" && has_plan && ch_has(runtimes, "claude") { ["claude"] } else { [] }
+  // (Kimi's plan (Kimi Code signed in to) runs Claude Code, Codex and MAR, besides what its open platform's key does)
+  let planned : Array[String] = []
+  if source.id == "moonshotai" && has_plan {
+    for r in ["claude", "codex", "mar"] {
+      if ch_has(runtimes, r) {
+        planned.push(r)
+      }
+    }
+  }
   let uses : Array[String] = []
   for i in 0..<planned.length() {
     uses.push(planned[i])

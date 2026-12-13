@@ -48,7 +48,11 @@ enum KimiRenewErr {
 }
 
 fn kimi_strip_slash(s : String) -> String {
-  if s.ends_with("/") { s.slice(0, s.length() - 1) } else { s }
+  let mut out = s
+  while out.ends_with("/") {
+    out = out.slice(0, out.length() - 1)
+  }
+  out
 }
 
 fn kimi_auth_origin(w : World) -> String {
@@ -63,6 +67,29 @@ fn kimi_auth_origin_for(w : World, provider : String, saved_auth_base : Option[S
       _ => if provider == "kimi-code-global" { KIMI_AUTH_GLOBAL } else { KIMI_AUTH_DEFAULT }
     }
   }
+}
+
+fn kimi_login_auth_origin_pure(env_override : Option[String], provider : String, saved_auth_base : Option[String]) -> String {
+  match env_override {
+    Some(ov) if ov.trim() != "" => kimi_strip_slash(ov.trim())
+    _ => {
+      let clean_saved = match saved_auth_base {
+        Some(b) => kimi_strip_slash(b.trim())
+        None => ""
+      }
+      if clean_saved != "" && clean_saved != KIMI_AUTH_DEFAULT && clean_saved != KIMI_AUTH_GLOBAL {
+        clean_saved
+      } else if provider == "kimi-code-global" {
+        KIMI_AUTH_GLOBAL
+      } else {
+        KIMI_AUTH_DEFAULT
+      }
+    }
+  }
+}
+
+fn kimi_login_auth_origin(w : World, provider : String, saved_auth_base : Option[String]) -> String {
+  kimi_login_auth_origin_pure(env_get(w, "STILLFAIL_KIMI_AUTH_API"), provider, saved_auth_base)
 }
 
 fn kimi_api_origin_for(w : World, provider : String) -> String {

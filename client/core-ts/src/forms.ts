@@ -1258,8 +1258,8 @@ function tileOf(source: providers.Source, hasKey: boolean, hasPlan: boolean, run
   const kind = source.legacy === "opencode-go" ? "opencode-go" : source.legacy === "anthropic-api" ? "anthropic-api" : "api-provider";
   // xAI's plan (SuperGrok) runs Grok Build; Google's (a Google account signed in to) the Antigravity CLI.
   const runtime = source.id === "openai" ? "codex" : source.id === "anthropic" ? "claude" : source.id === "xai" && hasPlan ? "grok" : source.id === "google" && hasPlan ? "agy" : null;
-  // Kimi's plan (Kimi Code signed in to) runs Claude Code, besides what its open platform's key does.
-  const planned = source.id === "moonshotai" && hasPlan && runtimes.includes("claude") ? ["claude"] : [];
+  // Kimi's plan (Kimi Code signed in to) runs Claude Code, Codex and MAR, besides what its open platform's key does.
+  const planned = source.id === "moonshotai" && hasPlan ? ["claude", "codex", "mar"].filter((r) => runtimes.includes(r)) : [];
   const uses = [...planned, ...usesOf(source, null, null, runtimes).filter((u) => !planned.includes(u))];
   const cn = providers.chinaOf(source.id);
   return {

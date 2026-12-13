@@ -60,7 +60,7 @@ import { Fibers, wall, within } from "../ops/fibers.ts";
 import { checkAutomaticDecisions } from "./check.ts";
 import { CONSOLE_FILE, type ConsoleLogin, consoleIn, readConsole, RenewRefused, renewToken, writeConsole } from "./console.ts";
 import { CURSOR, authFile as cursorAuthFile, cursorIn } from "./cursor.ts";
-import { KIMI_AUTH, kimiAuthBase, kimiDue, readKimi, renewKimiToken, writeKimi } from "./kimi.ts";
+import { KIMI_AUTH, kimiAuthBase, kimiDue, kimiLoginAuthBase, readKimi, renewKimiToken, writeKimi } from "./kimi.ts";
 import { LOGIN_BROWSER_FILE, type LoginCommands, type LoginJob, LoginManager } from "./login.ts";
 import { codexAccountIdentity, codexClaimsIn, type MachineLogin, MachineLogins } from "./machine.ts";
 import { catalog, facts } from "./catalog.ts";
@@ -1167,7 +1167,7 @@ export class Accounts {
         if (api && protocol !== undefined) next.access.protocol = protocol;
         if (kind === "service" && service !== undefined) next.access.service = service;
         // Signed in to the OpenCode Console or to Kimi: still, unless a key was given in place of its token.
-        const signsIn = kind === "opencode-go" || (api && provider === KIMI_CODE);
+        const signsIn = kind === "opencode-go" || (api && isKimiCode(provider));
         if (signsIn && keep?.login === true && givenKey === undefined) next.access.login = true;
       }
       next.home = home;
@@ -1681,7 +1681,7 @@ export class Accounts {
     if (kimi) {
       const provider = typeof (profile.access as Json)?.provider === "string" ? String((profile.access as Json).provider) : KIMI_CODE;
       const prev = await readKimi(profile.home);
-      const authBase = kimiAuthBase(provider, prev?.authBase, this.urls.kimi);
+      const authBase = kimiLoginAuthBase(provider, prev?.authBase, this.urls.kimi);
       return this.logins.startKimi({ id, home: profile.home, authBase }, lang);
     }
     if (profile.runtime === "cursor") return this.logins.startCursor({ id, home: profile.home }, lang);
@@ -1731,7 +1731,7 @@ export class Accounts {
     }
     if (input.access === "kimi-code" || input.access === "kimi-code-global") {
       const kimiProvider = input.access === "kimi-code-global" || input.region === "global" ? KIMI_CODE_GLOBAL : KIMI_CODE;
-      const authBase = kimiAuthBase(kimiProvider, undefined, this.urls.kimi);
+      const authBase = kimiLoginAuthBase(kimiProvider, undefined, this.urls.kimi);
       this.pending.set(id, { access: kimiProvider, home, by: viewer, created: null, error: null });
       log.info("accounts", "Kimi sign-in for a new profile started", { login: id, provider: kimiProvider, by: viewer.email });
       return { id, job: await this.logins.startKimi({ id, home, authBase }, lang) };
