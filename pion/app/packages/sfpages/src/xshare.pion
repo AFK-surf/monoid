@@ -27,11 +27,12 @@ struct XSharing {
 
 ///|
 // kept across runs: the one panel's state, set afresh as it opens (xsharing_reset)
-// moved to 00_init_order.pion: xsharing
+// moved to 00_init_order.pion: xshares
 
 ///|
 /// As at the start (the package's reset).
 fn xsharing_reset() -> Unit {
+  let xsharing = xshares.v
   xsharing.ticked.set([])
   xsharing.write.set(false)
   xsharing.read.set(false)
@@ -41,6 +42,7 @@ fn xsharing_reset() -> Unit {
 /// Ticked as the chat is shared now (its `share`, the chat's `xshare`), once it is read (once only: what is ticked
 /// afterwards is the viewer's).
 fn xsharing_read(share : Option[codec::Json]) -> Unit {
+  let xsharing = xshares.v
   if xsharing.read.untracked() {
     return
   }
@@ -53,12 +55,14 @@ fn xsharing_read(share : Option[codec::Json]) -> Unit {
 ///|
 /// Whether workspace `ws` is ticked.
 fn xsharing_ticks(ws : String) -> Bool {
+  let xsharing = xshares.v
   xsharing.ticked.get().contains(ws)
 }
 
 ///|
 /// Workspace `ws` ticked or not.
 fn xsharing_tick(ws : String, on : Bool) -> Unit {
+  let xsharing = xshares.v
   let was = xsharing.ticked.untracked()
   if on && !was.contains(ws) {
     xsharing.ticked.set(({ let out : Array[String] = []; let src : Array[String] = was; for x in src { out.push(x) }; out.push(ws); out }))
@@ -77,6 +81,8 @@ pub fn xshare_key(station : String, session : String) -> String {
 /// Opens what changes where chat `r` (its thread) is shared, ticked as it is shared now, from `from`. What it holds and
 /// its button are nodes of the window's tree, made once as it opens (@sf.panel_nodes), bound to the chat's `xshare`.
 pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double], from~ : sf::Anchor) -> Unit {
+  let xsharing = xshares.v
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   xsharing_reset()
   let share = fn() { settings::field(src.topic("chat", sfbase::chat_params(r)).get().value, "xshare") }
   sf::panel_nodes(sf::t("web-pages.chat.xshare"), fn(v, _) { xshare_body(v, share) }, from=from, description=sf::t("web-pages.chat.xshare.lead"), foot=fn(v, close) {
@@ -84,7 +90,7 @@ pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Do
     sf::button_node(v, fn() { sf::t("common.done") }, fn() {
       xshare_done(src, r, thread)
       close()
-    }, tone=.Primary, disabled=fn() { !xsharing.read.get() }, loc="src/sfpages/xshare.pion@stillfail")
+    }, tone=.Primary, disabled=fn() { !xsharing.read.get() || sfbase::chat_moving(src, r) }, loc="src/sfpages/xshare.pion@stillfail")
     |> ignore
   })
 }
@@ -93,6 +99,8 @@ pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Do
 /// 完成: the station told, in the order the panel lists them; shared with any, the chat's link copied in the same
 /// press (a browser lets the clipboard be written only so), said by its toast.
 fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double]) -> Unit {
+  let xsharing = xshares.v
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   let share = settings::field(src.topic("chat", sfbase::chat_params(r)).get().value, "xshare")
   let ticked = xsharing.ticked.untracked()
   let to = collections::arr_filter(collections::arr_map(settings::items(share, "places"), fn(p) { settings::text(Some(p), "workspace") }), fn(ws) { ticked.contains(ws) })
@@ -149,6 +157,7 @@ fn xshare_others(share : Option[codec::Json]) -> Int {
 /// body's); 允许它们的 agent 发言 (off while none is ticked: the switch's note says so). Ticked as it is shared once that
 /// is read, as it comes.
 fn xshare_body(v : view::View, share : () -> Option[codec::Json]) -> Unit {
+  let xsharing = xshares.v
   v.reacts(share, xsharing_read)
   v.box(fn(list) {
     sf::style_node(list, fn() { xshare_list() }, loc="src/sfpages/xshare.pion@stillfail")

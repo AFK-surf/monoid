@@ -3,7 +3,7 @@
 // its releases are and which member credentials it takes. still.fail cloud's is what the station always did; Comma's
 // speaks its contract (v1). The service (services.ts `ControlPlane`) follows cloud.json's provider, read anew at each
 // use, so a station enrolled elsewhere while it runs follows without a restart.
-import { Effect, Stream, type SubscriptionRef } from "effect";
+import { Effect, Stream, SubscriptionRef } from "effect";
 import type { Notice } from "../read/notices.ts";
 import { otlpBody } from "../mesh/traces.ts";
 import { nowSecs } from "../ops/files.ts";
@@ -38,6 +38,9 @@ export type ControlPlaneShape = {
   /// What the provider tells the station on its presence socket besides its state, as it does: a release is out
   /// (`release`), the models' catalog changed (`models`, with its ETag). Each is read again then, never on a timer.
   readonly told: (what: CloudSaid["type"], f: (said: CloudSaid) => void) => void;
+  /// Retires the presence socket at once (closing it and preventing further reconnects) without changing `Up`;
+  /// when `handover` is true, presence.json is the next process's from now on and never written here again.
+  readonly retirePresence: (handover: boolean) => void;
 };
 
 /// What still.fail cloud tells a station of (cloud/src/types.ts StationEvent).
@@ -90,6 +93,8 @@ function parseRetryAfterMs(header: string | null): number | undefined {
 
 export function makeControlPlane({ state, changes, key, up, provider, traceResource = [] }: PlaneParts): ControlPlaneShape {
   const spec = () => specOf(provider ?? state.provider());
+  const presenceRetired = Effect.runSync(SubscriptionRef.make(false));
+  let handedOver = false;
   const listeners: [CloudSaid["type"], (said: CloudSaid) => void][] = [];
   const said = (event: CloudSaid) => {
     for (const [type, f] of listeners) {
@@ -129,8 +134,12 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
     state,
     changes,
     spec,
-    presence: presence({ cloud: { state, changes }, key, up, spec, said }),
+    presence: presence({ cloud: { state, changes }, key, up, retired: presenceRetired, spec, said, handedOver: () => handedOver }),
     told: (type, f) => void listeners.push([type, f]),
+    retirePresence: (handover) => {
+      if (handover) handedOver = true;
+      Effect.runFork(SubscriptionRef.set(presenceRetired, true));
+    },
     notify: (notices, workspace) =>
       Effect.tryPromise({
         try: async () => {

@@ -16,6 +16,7 @@ struct PosterWork {
   deadline : Int64
   run : (Array[String], Int) -> Result[String, String]
   hash : (String, Int) -> Option[String]
+  thumb : (String, String, Int) -> Option[String]
 }
 
 fn poster_work(w : World, stop : host_runtime::CancelToken, flight : PosterFlight, deadline : Int64) -> PosterWork {
@@ -29,11 +30,31 @@ fn poster_work(w : World, stop : host_runtime::CancelToken, flight : PosterFligh
       host_runtime::unsubscribe(w, stop, fd)
       answer
     },
+    thumb: fn(path : String, thumbs : String, ms : Int) -> Option[String] {
+      let fd = host_runtime::subscribe(stop)
+      if fd < 0 { return None }
+      let answer = image_thumb_meta(path, thumbs, fd, ms)
+      host_runtime::unsubscribe(w, stop, fd)
+      answer
+    },
   }
 }
 
 fn poster_hash(path : String, fd : Int, ms : Int) -> Option[String] {
   let args = base_codec::json_obj([("mode", base_codec::json_str("hash")), ("path", base_codec::json_str(path))])
+  match host_native::shell_run("image.thumb", base_codec::json_stringify(args), None, fd, ms) {
+    Ok((meta, _)) => Some(meta)
+    Err(_) => None
+  }
+}
+
+fn image_thumb_meta(path : String, thumbs : String, fd : Int, ms : Int) -> Option[String] {
+  let args = base_codec::json_obj([
+    ("mode", base_codec::json_str("thumb")),
+    ("path", base_codec::json_str(path)),
+    ("dir", base_codec::json_str(thumbs)),
+    ("thumbhash", base_codec::json_bool(true)),
+  ])
   match host_native::shell_run("image.thumb", base_codec::json_stringify(args), None, fd, ms) {
     Ok((meta, _)) => Some(meta)
     Err(_) => None
@@ -119,15 +140,34 @@ fn add_upload_facts(fields : Array[(String, base_codec::Json)], facts : Option[b
   }
 }
 
+fn attachment_obj_with_facts(name : String, saved : String, size : Int64) -> base_codec::Json {
+  let fields = [
+    ("name", base_codec::json_str(name)),
+    ("path", base_codec::json_str(saved)),
+    ("size", sql_db::int64_to_json(size)),
+  ]
+  let sep = peer_path_sep()
+  match station_sys::file_open_ro_under_nofollow(nodepath::dirname(sep, saved), nodepath::basename(sep, saved)) {
+    Ok(ro) => {
+      add_upload_facts(fields, upload_facts(ro))
+      let _ = ro.close()
+    }
+    Err(_) => ()
+  }
+  base_codec::json_obj(fields)
+}
+
 // The caller supplies only station-owned copies or validated message_attachments, never
-// a request path. Read every cheap header before spending time on any one poster.
+// a request path. Read every cheap header before spending time on any one poster or thumbnail.
 fn prepare_video_posts(data : String, items : Array[base_codec::Json], work : Option[PosterWork], copied : Bool) -> Unit {
   let thumbs = data + "/thumbs"
-  let videos : Array[(String, Array[(String, base_codec::Json)])] = []
+  let media : Array[(String, Bool, Array[(String, base_codec::Json)])] = []
   for item in items {
     let source = field(item, "source")
     let path = if copied || source == "" { field(item, "path") } else { source }
-    if !wanted_poster(path) { continue }
+    let is_video = wanted_poster(path)
+    let is_image = !is_video && wanted_image_thumb(path)
+    if !is_video && !is_image { continue }
     let fields = match item { Obj(fs) => fs; _ => continue }
     let sep = peer_path_sep()
     let ro = match station_sys::file_open_ro_under_nofollow(nodepath::dirname(sep, path), nodepath::basename(sep, path)) {
@@ -136,28 +176,48 @@ fn prepare_video_posts(data : String, items : Array[base_codec::Json], work : Op
     }
     if copied {
       // A discarded post can free a timestamped name for another file in the same second.
-      discard_posters(path, thumbs)
+      if is_video { discard_posters(path, thumbs) } else { discard_image_thumbs(path, thumbs) }
     }
     add_upload_facts(fields, upload_facts(ro))
     let _ = ro.close()
-    videos.push((path, fields))
+    media.push((path, is_video, fields))
   }
   let batch = match work { Some(v) => v; None => return }
-  for i in 0..<videos.length() {
-    let (video, fields) = videos[i]
+  for i in 0..<media.length() {
+    let (path, is_video, fields) = media[i]
     if batch.left(2000) == 0 { break }
     // Don't give a broken first input the entire batch. The last can use the remainder.
     let cap = clock_monotonic_us() + 750000L
-    let ctx = if i + 1 < videos.length() && batch.deadline > cap { PosterWork::{ ..batch, deadline: cap } } else { batch }
-    if num_of(base_codec::json_obj(fields), "duration") == 0L { probe_video(ctx, video, fields) }
-    let poster = match ensure_session_poster(ctx, video, thumbs) { Some(p) => p; None => continue }
-    let ms = ctx.left(500)
-    if ms == 0 { continue }
-    let meta = match (ctx.hash)(poster, ms) { Some(m) => m; None => continue }
-    let hashed = match base_codec::json_parse(meta) { Ok(j) => j; Err(_) => continue }
-    let hash = field(hashed, "thumbhash")
-    if hash != "" {
-      fields.push(("thumbhash", base_codec::json_str(hash)))
+    let ctx = if i + 1 < media.length() && batch.deadline > cap { PosterWork::{ ..batch, deadline: cap } } else { batch }
+    if is_video {
+      if num_of(base_codec::json_obj(fields), "duration") == 0L { probe_video(ctx, path, fields) }
+      let poster = match ensure_session_poster(ctx, path, thumbs) { Some(p) => p; None => continue }
+      let ms = ctx.left(500)
+      if ms == 0 { continue }
+      let meta = match (ctx.hash)(poster, ms) { Some(m) => m; None => continue }
+      let hashed = match base_codec::json_parse(meta) { Ok(j) => j; Err(_) => continue }
+      let hash = field(hashed, "thumbhash")
+      if hash != "" && base_codec::json_get(base_codec::json_obj(fields), "thumbhash").is_none() {
+        fields.push(("thumbhash", base_codec::json_str(hash)))
+      }
+    } else {
+      let ms = ctx.left(750)
+      if ms == 0 { continue }
+      let meta = match (ctx.thumb)(path, thumbs, ms) { Some(m) => m; None => continue }
+      let info = match base_codec::json_parse(meta) { Ok(j) => j; Err(_) => continue }
+      let current = base_codec::json_obj(fields)
+      let hash = field(info, "thumbhash")
+      if hash != "" && base_codec::json_get(current, "thumbhash").is_none() {
+        fields.push(("thumbhash", base_codec::json_str(hash)))
+      }
+      if base_codec::json_get(current, "width").is_none() {
+        let ow = num_of(info, "originalWidth")
+        let oh = num_of(info, "originalHeight")
+        if ow > 0L && oh > 0L && ow <= 4294967295L && oh <= 4294967295L {
+          fields.push(("width", base_codec::json_int64(ow)))
+          fields.push(("height", base_codec::json_int64(oh)))
+        }
+      }
     }
   }
 }
@@ -165,10 +225,11 @@ fn prepare_video_posts(data : String, items : Array[base_codec::Json], work : Op
 // Stage before the worker, never pass client paths or hashes to a maker. The regular
 // message() call still checks ownership, move/archival state and quotes at commit.
 fn message_video_files(db : sql_db::Db, data : String, thread : Int64, given : base_codec::Json) -> String {
-  let items = match given { Arr(xs) if xs.length() <= MAX_MESSAGE_ATTACHMENTS => xs; _ => return "" }
+  let items = match given { Arr(xs) => xs; _ => return "" }
   let videos : Array[base_codec::Json] = []
   for item in items {
-    if wanted_poster(field(item, "path")) { videos.push(item) }
+    let p = field(item, "path")
+    if wanted_poster(p) || wanted_image_thumb(p) { videos.push(item) }
   }
   if videos.length() == 0 || moved_from_thread(db, thread).is_some() { return "" }
   match message_attachments(db, data, thread, base_codec::json_arr(videos), paths_only=true) {

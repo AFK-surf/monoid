@@ -401,6 +401,7 @@ test("blackbox HTTP: multi-station AirPlay pairing/rebind/credentials, mesh cont
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
   };
   const station = await launch(a.data, a.app, env);
+  const w2Eps: Awaited<ReturnType<typeof bound>>[] = [];
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -506,12 +507,21 @@ test("blackbox HTTP: multi-station AirPlay pairing/rebind/credentials, mesh cont
     const wrongRebind = await ask("POST", `/devices/${apId}/pair`, { pairId: wrongStart.json.pairId });
     assert.equal(wrongRebind.status, 422, wrongRebind.text);
     assert.match(wrongRebind.text, /does not match/);
+    // The exact body (`coded()`, not `device_admin_error`): the words, then the code with both addresses.
+    assert.equal(wrongRebind.text, JSON.stringify({
+      error: "pairing session target (11:22:33:44:55:66) does not match device target (AA:BB:CC:DD:EE:FF)",
+      errorCode: { key: "station.refused.device.pairMismatch", args: { pairing: "11:22:33:44:55:66", device: "AA:BB:CC:DD:EE:FF" } },
+    }));
 
     const skipStart = await ask("POST", "/devices/pair/start", { kind: "airplay", identifier: "AA:BB:CC:DD:EE:FF", protocols: ["companion"] });
     await ask("POST", "/devices/pair/finish", { pairId: skipStart.json.pairId, skip: true });
     const emptyRebind = await ask("POST", `/devices/${apId}/pair`, { pairId: skipStart.json.pairId });
     assert.equal(emptyRebind.status, 422, emptyRebind.text);
     assert.match(emptyRebind.text, /no credentials/);
+    assert.equal(emptyRebind.text, JSON.stringify({
+      error: "re-pairing produced no credentials; existing device credentials were kept",
+      errorCode: { key: "station.refused.device.pairNoCredentials" },
+    }));
 
     // Verify failed rebinds preserved original `airplay` credential before succeeding rebind replaces it.
     const preRebindPayload = Buffer.from("ID3-pre-rebind-check-12345");
@@ -579,8 +589,26 @@ test("blackbox HTTP: multi-station AirPlay pairing/rebind/credentials, mesh cont
     const wrongWs = await peerConn.openBi();
     await writeLine(wrongWs, { workspace: "w2", device: apId, session: "s-dev", tcp: true });
     assert.equal((await new LineReader(wrongWs).line())?.status, 404);
+
+    // 8. A station holds 200 devices at most: the 201st attach of the joined workspace w2 (its own count, none yet) is 422 with the limit.
+    const w2Ep = await bound();
+    w2Eps.push(w2Ep);
+    const w2Owner = await openAdminConn(w2Ep, a.id, at, signMemberJwt("w2", w2Ep.id(), "owner", { sub: "u-w2", email: "w2@example.com" }));
+    assert.ok(w2Owner.helloReply.ok);
+    const attach = async (i: number) => {
+      const bytes = Buffer.from(JSON.stringify({ name: `Bulk ${i}`, kind: "tcp", target: `127.0.0.1:${40000 + i}` }));
+      const r = await adminRaw(w2Owner.conn, "POST", "/devices", { "content-type": "application/json", "stillfail-lang": "en", "content-length": String(bytes.length) }, bytes);
+      return { status: r.status, text: r.body.toString("utf8") };
+    };
+    for (let i = 0; i < 200; i += 1) {
+      const made = await attach(i);
+      assert.equal(made.status, 200, `device ${i}: ${made.text}`);
+    }
+    const over = await attach(200);
+    assert.equal(over.status, 422, over.text);
+    assert.equal(over.text, JSON.stringify({ error: "a station holds 200 devices at most", errorCode: { key: "station.refused.device.limit", args: { limit: 200 } } }));
   } finally {
-    await Promise.all([ownerEp.close(), peerEp.close()]);
+    await Promise.all([ownerEp.close(), peerEp.close(), ...w2Eps.map((e) => e.close())]);
     await station.stop();
     camSrv.close();
   }

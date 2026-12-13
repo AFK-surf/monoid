@@ -9,7 +9,7 @@ import { chatKeptId, sentKeptId } from "../drive-kept.ts";
 import { asCoreError } from "../error.ts";
 import { wholeFile } from "../station/whole-file.ts";
 import type { Inner } from "../core.ts";
-import { inWords, type Data } from "../data.ts";
+import { inWords, join, SEP, type Data } from "../data.ts";
 import type { ChatFound, Derive, HeadRow } from "../db/account.ts";
 import {
   CHAT_FIND_HIDDEN,
@@ -22,15 +22,17 @@ import {
   type ChatFindMade,
   type ChatFindRecord,
 } from "../db/chat-find.ts";
-import type { PersonMeta } from "../db/logs.ts";
+import type { PersonMeta, ThingsSnapshot } from "../db/logs.ts";
 import { KEPT, type ListRow } from "../db/kept.ts";
 import { CHAT_READS } from "../db/chat-reads.ts";
 import type { Host, SqlValue } from "../host.ts";
 import type { Runner } from "../runtime.ts";
 import type { Store } from "../store.ts";
 import type { Owner } from "../core/routing.ts";
+import { managedUploadOwner } from "./attachment-owner.ts";
 import * as chatTabs from "../chat-tabs.ts";
 import * as decisions from "../decisions.ts";
+import { inlinePreviews, previewFiles, previewRow, type PreviewChat, type PreviewRow } from "../inline-previews.ts";
 import { merge } from "../entries.ts";
 import { lowerBound } from "../ordered.ts";
 import { CoreError } from "../error.ts";
@@ -51,7 +53,7 @@ import { timed } from "../spent.ts";
 import type { Value, Watch } from "../store.ts";
 import { arr as arrU, deepFreeze, equal, fromUtf8, get as getU, isObject, shaped, shapedAs, sharedValue } from "../util.ts";
 import { keptOs, osIcon } from "../station-os.ts";
-import { ofAddress } from "../workspace.ts";
+import { ofAddress, stationRoster } from "../workspace.ts";
 import { presentHistory } from "../history.ts";
 import { sentFrom, sentHead } from "../sent-from.ts";
 export { sentFrom };
@@ -59,9 +61,9 @@ import { archiveHintOf, badgeKindsOf, failsGoneOf, jobsSeenOf, type ArchiveHint 
 import { stationHasCapability } from "../features.ts";
 import { isProvisionalMarkdown, markdown, markdownHere, mdForOrigin, mdKey, type MdStore } from "../markdown.ts";
 import { heardFiles, isExternalBot, type Said } from "../elsewhere.ts";
-import { isImage, near, placeFiles } from "../placed.ts";
+import { ImageOrder, isImage, near, placeFiles } from "../placed.ts";
 import { type HostCollate, makeCollator, projectDetailView, projectsView, tagsView } from "./projects.ts";
-import { KINDS as THING_KINDS, OUTLINE_FOUND, isVideo, mediaDays, thingsHaving, thingsOf, wordsOf } from "../things.ts";
+import { KINDS as THING_KINDS, OUTLINE_FOUND, isVideo, mediaDays, thingsHaving, Things, type Thing, wordsOf } from "../things.ts";
 import { archive, archiveFiltersQuery, archiveSearch } from "./archive.ts";
 import { Local, PENDING_PREFIX } from "./local.ts";
 import { askAnswers } from "./vault.ts";
@@ -77,19 +79,21 @@ import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.t
 import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
 import { localDay, usageAccountMetaSig, usageAllowances, usagePricesView, usageView, usageViewCore, type Source, type UsageViewCore } from "./usage.ts";
+import { usageDetails, usageIndex } from "../db/usage-days.ts";
 import { usageCsv } from "./usage-csv.ts";
 import { usageSummary } from "./usage-summary.ts";
-import { buildUsageRollup, isUsageRollupTag, rollupCoversToday, usageRollupKey } from "./usage-rollup.ts";
+import { buildUsageRollups, isUsageRollupTag, rollupCoversToday, type UsageRollup, usageRollupKey } from "./usage-rollup.ts";
 
 const ROLLUP_PENDING = Object.freeze({ _rollupPending: true });
-import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
+import { type WorkloadSource, usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
 import { fleetView } from "./fleet.ts";
-import { stationUpdates } from "./station-updates.ts";
+import { canUpdateStation, stationUpdates } from "./station-updates.ts";
 import { STALE_BUILD_MS } from "../station/oldest.ts";
 import { resourcesView } from "./resources.ts";
 import { stationProfileSummary, workspaceProfiles } from "./profiles.ts";
 import { profilesOverview } from "./profiles-overview.ts";
+import { key as modelKey } from "../shapes/model-key.ts";
 import { boundedProfileDetail, profileModelsPage } from "./profile-models.ts";
 import { CACHE_SPANS, type CacheSpanName, modelCaches } from "./model-cache.ts";
 import type { ProgressChoice } from "../progress-prefs.ts";
@@ -97,7 +101,7 @@ import { settingsView } from "./settings.ts";
 import { waysView, type WaysView } from "./ways.ts";
 import { keptWays } from "./ways-stations.ts";
 import { admin, sources as adminSources } from "./admin.ts";
-import { attention, choices, find, models, quotaFor, runnableOn, runtimes, servingIn } from "./models.ts";
+import { attention, choices, find, models, quotaFor, runnableOn, runtimes, servingIn, stationModels, subsetEfforts } from "./models.ts";
 import { sessionSpeedMarkText } from "../choose.ts";
 import * as brief from "./brief.ts";
 import * as xshare from "./xshare.ts";
@@ -110,6 +114,9 @@ const HOUR = 3_600_000;
 
 // deno-lint-ignore no-explicit-any
 type J = any;
+
+type ThingsRead = { images(): ImageOrder; things(): ReturnType<Things["values"]>; whole: boolean; title: unknown };
+type ThingsPrefix = { page: ThingsSnapshot | undefined; key: string; shown: J[]; images: ImageOrder; indexed: number; parsed?: { count: number; things: Things; provisional?: object } };
 const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 const str = (v: J): string | null => (typeof v === "string" ? v : null);
@@ -187,6 +194,7 @@ function linkValue(v: Value | undefined): J {
   return { state: get(v.ok, "state") ?? "connecting", message: get(v.ok, "message") ?? null, last: get(v.ok, "last") ?? null, ...(get(v.ok, "hostUnreadable") === true ? { hostUnreadable: true } : {}), ...(get(v.ok, "retrying") === true ? { retrying: true } : {}), ...(typeof cause === "string" ? { cause } : {}), ...(typeof catching === "number" ? { catching } : {}), ...(old === "station" || old === "app" ? { old } : {}) };
 }
 
+const moveUnconfirmed = (v: Value | undefined): boolean => get(linkValue(v), "state") !== "online";
 const stationOnline = (v: Value | undefined): boolean => !down(linkValue(v));
 /// Stable `store.select` pickers for `Views.archiveLink` so `store.select`'s WeakMap reuses one `computed` per station.
 const pickArchiveLink = (v: Value | undefined): string => {
@@ -607,14 +615,16 @@ function originOf(connect: J, origin: J): { originKind: string; originText: stri
   const feishu = text("surface")?.startsWith("feishu:") === true || format.isFeishuChat(text("channel") ?? "");
   // A WeChat chat's: its conversation by name, no #.
   const weixin = text("surface")?.startsWith("weixin:") === true || format.isWeixinChat(text("channel") ?? "");
+  // A Telegram chat's: its conversation by name, no #.
+  const telegram = text("surface")?.startsWith("telegram:") === true || format.isTelegramChat(text("channel") ?? "");
   // A Comma Task's: Comma and the Group, no place (a Task is not in a channel).
   const comma = text("surface")?.startsWith("comma:") === true;
   // A group connect's: its conversation by name (a group's, a private chat's other member's), no #.
   const group = text("surface")?.startsWith("group:") === true;
   const place = comma || (text("channel") === null && channelName === null) ? null : format.placeName(text("surface") ?? "slack", text("channel") ?? "", channelName ?? "");
   const out: { originKind: string; originText: string; originThread?: number } = {
-    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : weixin ? "weixin" : "slack",
-    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : weixin ? t("core-views.weixin") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
+    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : weixin ? "weixin" : telegram ? "telegram" : "slack",
+    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : weixin ? t("core-views.weixin") : telegram ? t("core-views.telegram") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
   };
   const originThread = get(o, "thread");
   if (typeof originThread === "number") out.originThread = originThread;
@@ -1155,11 +1165,23 @@ export function shownMessage(message: J, agents: J[], viewer: J, slackUsers: str
 
 import * as brand from "../brand.ts";
 import { isExternalFailure, noticeOf, softwareNoticeTarget } from "../notice.ts";
-import { codeWords, errorSaid, noticeClassOf, noticeShown } from "../notice-code.ts";
+import { codeWords, errorSaid, noticeClassOf, noticeShown, validCode } from "../notice-code.ts";
 import { runChangeOf } from "../run-change.ts";
 import { isOwnSurface, isStationAuthor, withoutMentions } from "../titles.ts";
 export { noticeOf, softwareNoticeTarget };
 const brandName = () => brand.name();
+
+function elsewherePlace(threads: format.ThreadPlaces | J[], to: string, offsetMin: number, workspaces: Map<string, format.SlackWorkspace>): J {
+  if (to === "") return null;
+  const place = format.place(threads, to, offsetMin, workspaces);
+  if (place !== null) return place;
+  // A message of its own in a channel, before its ts is known.
+  const channel = to.split("/")[0]!;
+  const named = threads instanceof format.ThreadPlaces ? threads.find(channel)
+    : threads.find((th) => get(th, "channel") === channel && typeof get(th, "channelName") === "string");
+  const surface = str(get(named, "surface")) || "slack";
+  return { name: format.placeName(surface, channel, str(get(named, "channelName")) ?? "") ?? `#${channel}`, surface: format.placeKind(surface, channel) };
+}
 
 /// The pictures of the Slack people a session heard, by their Slack id, as the station gives them: those who wrote in its
 /// threads (`participants`), and its threads' people and starters; and of its station's bots (`connects`), another
@@ -1301,6 +1323,12 @@ const connectsPartOf = (v: Value | undefined): J => {
   const o = v.ok as J;
   return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0, directory: arr(get(o, "connectDirectory")), platforms: present.connectPlatforms(o) };
 };
+
+/// Compare the complete address, including empty ids and ids containing slashes.
+function listsStation(workspace: unknown, scope: string, station: unknown): boolean {
+  const prefix = `${scope}/`;
+  return typeof station === "string" && station.startsWith(prefix) && stationRoster(workspace).has(station.slice(prefix.length));
+}
 
 /// The parts of a station's overview its page asks alone (`stationPart`) that are of its settings (data.ts
 /// overviewSettings): made of those alone.
@@ -1799,7 +1827,7 @@ export class Views implements Owner {
   /// Each chat's first window as its page told it (`chat.window`), by station, thread and session.
   readonly #chatWindows = new Map<string, number>();
   /// The latest chats' things read (`#things`), by station and thread, with what they were read from.
-  readonly #thingsKept = new Map<string, Derived<{ messages: J[]; things: ReturnType<typeof thingsOf>; whole: boolean; title: unknown } | null>>();
+  readonly #thingsKept = new Map<string, Derived<ThingsRead | null>>();
   /// Opened sub-chats list (`#opened`), by `(lang, brand, station, opened entries signature)`: a computed tracking only
   /// those sub-chats, their move redirects, and their stations' list so parent-chat streaming (`entry` log or row edits
   /// leaving `opened` intact) costs zero SQLite queries and preserves the exact `opened` array reference.
@@ -1897,24 +1925,37 @@ export class Views implements Owner {
         this.#core.store.invalidateAll((t) => t.topic === "shareIn");
       },
     );
-    // Compact 7-day usage rollup kept beside each station's 60-day usage document (`usage_rollup`),
-    // built lazily on first 7-day read and refreshed on write so cold opens never read 60-day blobs.
-    core.data.makes(KEPT.usageRollup, {
-      key: () => {
-        const now = core.host.nowMs();
-        const offset = core.host.utcOffsetMin(now);
-        return usageRollupKey(offset);
-      },
-      make: (_owner, record) => {
-        const now = core.host.nowMs();
-        const offset = core.host.utcOffsetMin(now);
-        const built = buildUsageRollup(record, offset);
-        if (built === null) return undefined;
-        deepFreeze(built);
-        return built;
-      },
-      taken: deepFreeze,
-    });
+    // Compact 7-day and 30-day usage rollups kept beside each station's 60-day usage document (`usage_rollup`,
+    // `usage_rollup_30`), both made of the one record as it is written (or backfilled) so cold opens never read 60-day
+    // blobs.
+    // (both of one record made in one turn are made in one pass: the other's kept for its maker, by the record, and
+    // let go of as it is taken or the record is)
+    const windows = [[KEPT.usageRollup, 7], [KEPT.usageRollup30, 30]] as const;
+    const madeWith = new WeakMap<object, Map<string, UsageRollup | null>>();
+    for (const [d, days] of windows) {
+      core.data.makes(d, {
+        key: () => {
+          const now = core.host.nowMs();
+          return usageRollupKey(core.host.utcOffsetMin(now), days);
+        },
+        make: (owner, record, round) => {
+          const offset = core.host.utcOffsetMin(core.host.nowMs());
+          const said = isObject(record) ? madeWith.get(record) : undefined;
+          let built = said?.get(usageRollupKey(offset, days));
+          if (built !== undefined) said!.delete(usageRollupKey(offset, days));
+          else {
+            const also = windows.filter(([od, ow]) => ow !== days && round?.has(od)).map(([, ow]) => ow);
+            const all = buildUsageRollups(record, offset, [days, ...also]);
+            built = all.get(days) ?? null;
+            if (also.length > 0 && isObject(record)) madeWith.set(record, new Map(also.map((ow) => [usageRollupKey(offset, ow), all.get(ow) ?? null])));
+          }
+          if (built === null) return undefined;
+          deepFreeze(built);
+          return built;
+        },
+        taken: deepFreeze,
+      });
+    }
   }
 
   owns(topic: Topic): boolean {
@@ -2271,7 +2312,7 @@ export class Views implements Owner {
   readonly #idle = new Set<string>();
 
   /// Watches what the view needs now and lets go of the rest.
-  #sync(view: Topic): void {
+  #sync(view: Topic, sources?: Topic[]): void {
     const live = this.#views.get(topicKey(view));
     if (!live) return;
     // (a page not shown keeps no agent's history or archived-list sweep running: `idle`)
@@ -2283,7 +2324,7 @@ export class Views implements Owner {
     } else {
       live.lastWanted = undefined;
       wanted = new Map(
-        this.#sources(view, live.opening)
+        (sources ?? this.#sources(view, live.opening))
           .filter((t) => !idle || (t.topic !== "live" && t.topic !== "archivedRows"))
           .map((t) => [topicKey(t), t] as [string, Topic]),
       );
@@ -2376,10 +2417,14 @@ export class Views implements Owner {
         scope = view.scope as string;
         perStation = (s) => (s === view.station ? [{ topic: "link", station: s }, { topic: "overview", station: s }, { topic: "host", station: s }, { topic: "hostLive", station: s }, { topic: "way", station: s }] : []);
         break;
-      case "stationPart":
-        scope = view.scope as string;
-        perStation = (s) => (s === view.station ? [{ topic: "overview", station: s }] : []);
-        break;
+      case "stationPart": {
+        const scope = view.scope as string;
+        const workspace: Topic = { topic: "workspace", workspace: scope };
+        const ws = this.value(workspace);
+        if (ws === undefined || !("ok" in ws) || !listsStation(ws.ok, scope, view.station)) return [workspace];
+        const link: Topic = { topic: "link", station };
+        return this.#core.store.select(link, stationOnline) ? [workspace, link, { topic: "overview", station }] : [workspace, link];
+      }
       case "stationUpdates":
         // (each station's own software, of what is kept beside its overview: views/station-updates.ts; the versions let be)
         scope = view.scope as string;
@@ -2452,7 +2497,8 @@ export class Views implements Owner {
         break;
       case "connectCandidates":
         scope = view.scope as string;
-        perStation = (s) => (s === view.station ? [{ topic: "overview", station: s }, { topic: "sessions", station: s }] : []);
+        perStation = (s) => view.station === "hub" ? [{ topic: "overview", station: s }] :
+          (s === view.station ? [{ topic: "overview", station: s }, { topic: "sessions", station: s }] : []);
         break;
       case "chatJobs":
         return [{ topic: "chat", station, thread: view.thread ?? null, session: view.session ?? null, ...(view.compact === true ? { compact: true } : {}) }];
@@ -2480,7 +2526,7 @@ export class Views implements Owner {
           { topic: "chat", station, thread: view.thread, session: null },
           { topic: "letters", station, thread: view.thread, things: true },
           { topic: "workspace", workspace: ofAddress(station) },
-          ...(this.#things(station, view.thread as number)?.things.pulls ?? []).map((p): Topic => ({ topic: "linkPreview", station, url: p.url! })),
+          ...(this.#things(station, view.thread as number)?.things().pulls ?? []).map((p): Topic => ({ topic: "linkPreview", station, url: p.url! })),
         ];
       // (who its people are; its messages read as held, never asked for: `chat.bring` does)
       case "chatOutline":
@@ -2511,7 +2557,7 @@ export class Views implements Owner {
       case "chatLetters":
         return [
           { topic: "chat", station, thread: view.thread, session: null },
-          { topic: "letters", station, thread: view.thread },
+          { topic: "letters", station, thread: view.thread, legacy: true },
           { topic: "workspace", workspace: ofAddress(station) },
         ];
       case "workspaceMarks":
@@ -2772,7 +2818,14 @@ export class Views implements Owner {
       if ("err" in stations) throw stations.err;
       throw new CoreError("unavailable", t("core-views.usage.note.reading"));
     }
-    const sources = this.#usageSources(stations);
+    const sources = this.#usageSources(scope, stations);
+    for (const { address, value } of sources) {
+      const db = this.#core.data.of(address);
+      if (db && this.#core.store.isAuthorized({ topic: "stationUsage", station: address }) && usageIndex(db, address) &&
+          (!value || !("ok" in value) || get(value.ok, "detailsPreparing") === true)) {
+        throw new CoreError("unavailable", t("core-views.usage.note.reading"));
+      }
+    }
     const now = this.#core.host.nowMs();
     const offset = this.#core.host.utcOffsetMin(now);
     const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
@@ -2784,12 +2837,19 @@ export class Views implements Owner {
   /// Each station's usage as last read, offline or not: a link that drops for a moment never takes a station's spending
   /// out of the totals (2026-12-01: a phone on a cellular network saw a 38-station workspace's week jump between $50k
   /// and $80k as its links came and went). The view says which are offline (views/usage.ts).
-  #usageSources(stations: StationInfo[]): Source[] {
-    return stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: this.value({ topic: "stationUsage", station: s.address }) }));
+  #usageSources(scope: string, stations: StationInfo[]): Source[] {
+    const db = stations.length > 0 ? this.#core.data.of(stations[0]!.address) : undefined;
+    db?.preloadWorkspaceStationDocs(scope, "usage_index", stations.map((s) => s.address));
+    return stations.map((s) => {
+      const topic = { topic: "stationUsage", station: s.address };
+      const stDb = !s.online && this.#core.store.isAuthorized(topic) ? this.#core.data.of(s.address) : undefined;
+      const value = stDb && usageIndex(stDb, s.address) ? this.#core.store.value(topic, () => usageDetails(stDb, s.address, true)) : this.value(topic);
+      return { address: s.address, name: s.name, online: s.online, value };
+    });
   }
 
-  #usageRollupSources(stations: StationInfo[], today: string, offset: number): Source[] {
-    const key = usageRollupKey(offset);
+  #usageRollupSources(scope: string, stations: StationInfo[], today: string, offset: number, days: number): Source[] {
+    const key = usageRollupKey(offset, days);
     const authIdx: number[] = [];
     const owners: [string][] = [];
     const keys: string[] = [];
@@ -2801,18 +2861,25 @@ export class Views implements Owner {
         keys.push(key);
       }
     }
-    const keptRows = owners.length > 0 ? this.#core.data.keptMany(KEPT.usageRollup, owners, keys) : [];
+    const db = owners.length ? this.#core.data.of(owners[0]![0]) : undefined;
+    db?.preloadWorkspaceStationDocs(scope, "usage_summary", owners.map(([a]) => a));
+    const keptRows = owners.length > 0 ? this.#core.data.keptMany(days === 30 ? KEPT.usageRollup30 : KEPT.usageRollup, owners, keys) : [];
     const keptByStation = new Map<number, J>();
     const missingRow = new Set<number>();
     const missCheckAddrs: string[] = [];
     for (let j = 0; j < authIdx.length; j++) {
       const idx = authIdx[j]!;
+      const remote = db?.stationDoc(stations[idx]!.address, "usage_summary");
+      if (remote) {
+        if (remote.tz === offset && isUsageRollupTag(remote.rollup) && rollupCoversToday(remote.rollup, today)) keptByStation.set(idx, remote.rollup);
+        continue;
+      }
       const v = keptRows[j];
       if (isUsageRollupTag(v) && rollupCoversToday(v, today)) {
         keptByStation.set(idx, v);
       } else if (v === undefined) {
         const addr = stations[idx]!.address;
-        if (!this.#core.data.isUsageRollupFallback(addr, offset, today) && this.#core.data.canBackfillUsageRollup(addr)) {
+        if (!this.#core.data.isUsageRollupFallback(addr, offset, today) && this.#core.data.canBackfillUsageRollup(addr, days)) {
           missingRow.add(idx);
           missCheckAddrs.push(addr);
         }
@@ -3310,7 +3377,12 @@ export class Views implements Owner {
   compute(view: Topic): Value | undefined {
     const live = this.#views.get(topicKey(view));
     if (live === undefined) return undefined;
-    timed(`${view.topic}.sources`, () => untracked(() => this.#sync(view)));
+    timed(`${view.topic}.sources`, () => {
+      // Track the one station's online state so a reconnect restores its overview watch even if the held part
+      // hasn't changed. Starting or dropping watches must not add dependencies of its own.
+      const sources = view.topic === "stationPart" ? this.#sources(view) : undefined;
+      untracked(() => this.#sync(view, sources));
+    });
     const out = timed(`${view.topic}.make`, () => this.#compute(view));
     if (view.topic !== "chat" || out === undefined || !("ok" in out)) return out;
     const v = out.ok as J;
@@ -3342,9 +3414,10 @@ export class Views implements Owner {
       if (get(v.link, "cause") === "updating") v.updating = true;
       if (Array.isArray(v.outbox)) v.outbox = looks.outboxHeld(v.outbox);
     }
-    // Going to another station now (its overview's `move.chats`): its composer shut, saying where, till it is there.
+    // Going to another station now (its overview's `move.chats`, or a move of it asked here its station took and has
+    // not said yet: `#movingNow`): its composer shut, saying where and what it is doing, till it is there.
     const moveKeys = [...(session === null ? [] : [session]), ...arr(v.agents).map((a) => str(get(get(a, "session"), "key")) ?? "")];
-    const moving = looks.movingOf(get(get(overview, "move"), "chats"), moveKeys, (id) => this.stationName(`${ofAddress(station)}/${id}`));
+    const moving = this.#movingNow(station, get(overview, "move"), moveKeys, this.#confirmingMove(station, v.offline === true || get(v.link, "state") !== "online"), false);
     if (moving !== null) v.moving = moving;
     else {
       const dismissed = this.local.moveFailedDismissed(station);
@@ -3479,11 +3552,7 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const ws = this.value({ topic: "workspace", workspace: scope });
         if (ws === undefined || !("ok" in ws)) return ws;
-        const hasStation = arr(get(ws.ok, "stations")).some((s) => {
-          const id = str(get(s, "id"));
-          return id !== null && `${scope}/${id}` === view.station;
-        });
-        if (!hasStation) return { ok: null };
+        if (!listsStation(ws.ok, scope, view.station)) return { ok: null };
         // (the automatic decisions and archiving of what is kept of them beside the overview, and profiles / machine
         // logins of its profiled slice, made as the whole makes them: never the whole)
         const parts = this.#stationShownOf(view.station as string);
@@ -3595,7 +3664,7 @@ export class Views implements Owner {
           const linkedPrefetch = out !== undefined && "ok" in out && isObject(out.ok)
             ? timed("chat.links", () => this.#prefetchLinkedChats(station, arr(get(out.ok, "messages")), now))
             : undefined;
-          const shown = timed("chat.draw", () => drawn(out, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, of), (text) => timed("chat.links", () => this.#linkedChats(station, text, now, linkedPrefetch)), held, this.#core.host.cloudOrigin()));
+          const shown = timed("chat.draw", () => drawn(out, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, of), (text) => timed("chat.links", () => this.#linkedChats(station, text, now, linkedPrefetch)), held, this.#core.host.cloudOrigin(), false, { station, thread, sql: () => this.#core.data.of(station)?.sql }));
           return timed("chat.vault", () => this.#vaultCards(view, shown));
         };
         if (typeof view.thread === "number") return draw(this.#chat(station, view.thread));
@@ -3673,12 +3742,20 @@ export class Views implements Owner {
         if (chat === undefined || !("ok" in chat)) return chat;
         // All of the chat's held, where it has a thread (its page holds a window of it); the outbox's after them.
         const whole = typeof view.thread === "number" ? this.#things(view.station as string, view.thread) : null;
-        const messages = whole?.messages.map((m) => {
-          const seq = u64(m.seq);
-          const outgoing = seq === null ? undefined : this.local.outgoing(view.station as string, view.thread as number, seq);
-          return outgoing === undefined ? m : { ...m, outgoing };
-        });
-        return { ok: near(whole === null ? chat.ok : { messages, outbox: get(chat.ok, "outbox") }, view.path as string, view.at as string | undefined) };
+        const path = view.path as string;
+        const at = view.at as string | undefined;
+        if (whole === null) return { ok: near(chat.ok, path, at) };
+        const station = view.station as string;
+        const thread = view.thread as number;
+        const local = this.local;
+        return { ok: whole.images().near(path, at, get(chat.ok, "outbox"), {
+          outgoing: (seq) => local.outgoing(station, thread, seq),
+          upload: (p) => local.uploadOf(station, p),
+          *sent() {
+            const prefix = join([station, thread]) + SEP;
+            for (const [k, id] of local.delivered) if (k.startsWith(prefix)) yield [Number(k.slice(prefix.length)), id] as [number, string];
+          },
+        }) };
       }
       case "workspaceWays": {
         const ws = view.workspace as string;
@@ -3711,8 +3788,8 @@ export class Views implements Owner {
         const offset = this.#core.host.utcOffsetMin(now);
         const days = typeof view.days === "number" ? view.days : 7;
         const today = localDay(now, offset);
-        const useRollup = view.prices !== true && days === 7 && view.only == null && (view.day == null || view.day === "") && view.all !== true;
-        const sources = useRollup ? this.#usageRollupSources(stations, today, offset) : this.#usageSources(stations);
+        const useRollup = view.prices !== true && (days === 7 || days === 30) && view.only == null && (view.day == null || view.day === "") && view.all !== true;
+        const sources = useRollup ? this.#usageRollupSources(scope, stations, today, offset, days) : this.#usageSources(scope, stations);
         if (view.prices === true) return { ok: usagePricesView(sources, days, now, offset) };
         const wsOk = this.ok({ topic: "workspace", workspace: scope });
         const members_ = arr(get(wsOk, "members"));
@@ -3737,12 +3814,29 @@ export class Views implements Owner {
         const unread: string[] = [];
         for (const s of stations) if (!(this.#core.memoryLooked?.(s.address, memKey) ?? false)) unread.push(s.address);
         this.#core.data.preloadStationMemory(scope, memKey, unread);
-        const sources = stations.map((s) => ({
+        const sources: WorkloadSource[] = stations.map((s) => ({
           address: s.address,
           name: s.name,
           online: s.online,
           value: this.value({ topic: "stationWorkload", station: s.address, from: win.from, to: win.to, stepMs: win.stepMs }),
         }));
+        // A rolling window just moved on (a 2 h or 6 h step crossed) is shown as the window kept nearest it while it is
+        // read (`stale`: still reading), never an empty chart: one statement for the stations lacking it.
+        if (!win.dayPicked) {
+          const lacking: string[] = [];
+          const lacks = (src: WorkloadSource) => src.value === undefined;
+          for (const src of sources) if (lacks(src)) lacking.push(src.address);
+          if (lacking.length > 0) {
+            const near = this.#core.data.nearestStationWindows(scope, lacking, win.from, win.to, win.stepMs);
+            for (const src of sources) {
+              const v = lacks(src) ? near.get(src.address) : undefined;
+              if (isObject(v) && get(v, "unsupported") !== true) {
+                src.value = { ok: v };
+                src.stale = true;
+              }
+            }
+          }
+        }
         return { ok: usageWorkloadView(sources, win, view.station, now, offsetAt) };
       }
       case "agentRates": {
@@ -3757,6 +3851,8 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
+        const usageDb = stations.length > 0 ? this.#core.data.of(stations[0]!.address) : undefined;
+        usageDb?.preloadWorkspaceStationDocs(scope, "usage_index", stations.map((s) => s.address));
         // what they did over the last 7 days, of the stations online: the rest of the card (fleet.ts) counts those alone
         const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
         const now = this.#core.host.nowMs();
@@ -3808,7 +3904,7 @@ export class Views implements Owner {
         const list = manages
           ? stations.map((s) => {
               const software = data.overviewSoftware(s.address);
-              if (isObject(software) && get(software, "updatable") === true) {
+              if (isObject(software) && canUpdateStation(software)) {
                 const builtAt = get(software, "builtAt");
                 if (typeof builtAt === "number" && Number.isFinite(builtAt) && builtAt > 0) {
                   this.#moments.reached(builtAt + STALE_BUILD_MS, true);
@@ -3837,31 +3933,66 @@ export class Views implements Owner {
         const members = arr(get(this.ok({ topic: "workspace", workspace: view.scope as string }), "members"));
         const multi = members.length > 1;
         const email = this.#core.emailOf(view.scope as string)?.toLowerCase();
-        // Each in the chat its session's row is, from the sidebar held, listed or archived (the station names it no
-        // more), the chat it is among the agents of where it has none of its own (`chat_agent`).
+        const clock = this.#clock();
+        const every = view.every === true;
+        const online = stations.filter((s) => s.online);
+        const open = online.map((s) => [s.address, several ? s.name : null, arr(this.ok({ topic: "jobs", station: s.address }))] as [string, string | null, J[]]);
+        // Keep the whole list for longNext. Only jobs visible now need chat columns.
+        const visible = open.map(([st, name, list]) => [st, name, list.filter((j) => jobs.listsJob(j, clock.now, every))] as [string, string | null, J[]]);
+        const local: [string, string][] = [];
+        for (const [address, , list] of visible) for (const j of list) {
+          const chat = get(j, "chat");
+          const id = chat == null ? str(get(j, "session")) : multi ? str(get(chat, "id")) : null;
+          if (id !== null) local.push([address, id]);
+        }
+        const lookup = this.#core.data.chatsOfJobs(local);
+        const remote = new Map<string, { station: string; session: string; name: string }>();
+        const byAddress = new Map<string, StationInfo>();
+        for (const s of stations) if (!byAddress.has(s.address)) byAddress.set(s.address, s);
         const named = (address: string, j: J): J => {
           const chat = get(j, "chat");
-          if (chat !== undefined && chat !== null) {
+          if (chat != null) {
             if (!multi) return j;
-            // (the station named its chat: whose it is, of that row's columns)
             const id = str(get(chat, "id"));
-            return { ...j, mine: id !== null && this.#core.data.chatOfJob(address, id)?.mine === true };
+            return { ...j, mine: id !== null && lookup(address, id)?.mine === true };
           }
           const session = str(get(j, "session"));
-          // (its id, title, whether it is archived and the viewer's, of their columns alone)
-          const found = session === null ? undefined : this.#core.data.chatOfJob(address, session);
+          const found = session === null ? undefined : lookup(address, session);
           const mine = !multi || found?.mine === true;
           return found === undefined ? (mine ? j : { ...j, mine }) : { ...j, chat: { id: found.id, title: found.title, archived: found.archived }, ...(mine ? {} : { mine }) };
         };
-        const open = stations.filter((s) => s.online).map((s) => [s.address, several ? s.name : null, arr(this.ok({ topic: "jobs", station: s.address })).map((j) => named(s.address, j as J))] as [string, string | null, J[]]);
+        const resolved = visible.map(([address, name, list]) => [address, name, list.map((j) => named(address, j))] as [string, string | null, J[]]);
+        for (const [, , list] of resolved) for (const j of list) {
+          if (jobs.jobChat(j) !== null) continue;
+          const session = str(get(j, "session"));
+          if (session === null || remote.has(session)) continue;
+          const owner = jobs.remoteOwner(session);
+          const station = owner && byAddress.get(owner.station);
+          if (owner && station) remote.set(session, { ...owner, name: station.name });
+        }
+        const elsewhere = this.#core.data.chatsOfJobs([...remote.values()].map((o) => [o.station, o.session]));
+        const from = (session: string): jobs.From | null => {
+          const owner = remote.get(session);
+          if (!owner) return null;
+          const row = elsewhere(owner.station, owner.session);
+          return { name: owner.name, chat: row === undefined ? null : { id: row.id, title: row.title, archived: row.archived, station: owner.station }, mine: !multi || row?.mine === true };
+        };
         // Their simulators, open terminals and the views of their screens too (jobs.ts `longScreens`, `longTerminals`).
-        const screens = stations.filter((s) => s.online).map((s) => [s.address, several ? s.name : null, arr(get(this.ok({ topic: "screens", station: s.address }), "screens")), !multi] as jobs.HeldScreens);
-        const terminals = stations.filter((s) => s.online).map((s) => [
+        const screens = online.map((s) => [s.address, several ? s.name : null, arr(get(this.ok({ topic: "screens", station: s.address }), "screens")), !multi] as jobs.HeldScreens);
+        const heldTerminals = online.map((s) => ({ s, list: arr(get(this.ok({ topic: "terminals", station: s.address }), "terminals")) }));
+        const terminalKeys: [string, string][] = [];
+        for (const { s, list } of heldTerminals) for (const item of list) {
+          if (!jobs.listsTerminal(item, clock.now)) continue;
+          const chat = str(get(item, "chat"));
+          if (chat !== null) terminalKeys.push([s.address, chat]);
+        }
+        const titles = this.#core.data.chatLinkedMany(terminalKeys);
+        const terminals = heldTerminals.map(({ s, list }) => [
           s.address,
           several ? s.name : null,
-          arr(get(this.ok({ topic: "terminals", station: s.address }), "terminals")).map((item) => {
+          list.map((item) => {
             const chat = str(get(item, "chat"));
-            const found = chat === null ? undefined : this.#core.data.chatTitled(s.address, chat);
+            const found = chat === null ? undefined : titles.get(`${s.address}\u0001${chat}`);
             // Old runners only kept a display name. Attribute it only when the roster identifies one opener.
             const recorded = str(get(item, "byEmail"));
             const by = str(get(item, "by"));
@@ -3873,28 +4004,12 @@ export class Views implements Owner {
         ] as jobs.HeldTerminals);
         const prefs = this.ok({ topic: "prefs" }) ?? null;
         const bell = { on: badgeKindsOf(prefs).services, seen: jobsSeenOf(prefs, view.scope as string) };
-        const clock = this.#clock();
-        // Asked again as the next of them has been up an hour, or as how long one has says something else (nothing else
-        // would say it: present.ts NO_TICK).
-        // (`every`: the 后台任务 page's, each running job and watch whatever its age)
-        const every = view.every === true;
         const next = jobs.longNext(open, screens, clock.now, terminals, every);
         if (next !== null) this.#againIn(next);
-        return { ok: jobs.longJobs(open, clock, (session) => this.#ranFrom(stations, session, multi), bell, screens, terminals, every) };
+        return { ok: jobs.longJobs(resolved, clock, from, bell, screens, terminals, every) };
       }
     }
     return undefined;
-  }
-
-  /// The chat on another of the scope's stations a task here runs for (`jobs.remoteOwner`), as that station's sidebar
-  /// has it: the one its session names, else one it takes part in (data.ts chatOfJob); the viewer's where that chat is
-  /// (`multi`: others are members) or where nobody else is.
-  #ranFrom(stations: StationInfo[], session: string, multi: boolean): jobs.From | null {
-    const owner = jobs.remoteOwner(session);
-    const station = owner && stations.find((s) => s.address === owner.station);
-    if (!owner || !station) return null;
-    const row = this.#core.data.chatOfJob(station.address, owner.session);
-    return { name: station.name, chat: row === undefined ? null : { id: row.id, title: row.title, archived: row.archived, station: station.address }, mine: !multi || row?.mine === true };
   }
 
   /// When the chats of `stations` marked archived were, from `from` on (their `archived_at`: the mark's moment, else their
@@ -4281,12 +4396,12 @@ export class Views implements Owner {
     // The first screen first: while the stations' rows are not loaded, and they are more than the list shows first
     // (its window, and one more to know it has more), those are read by one query, and the rest are loaded after, a
     // station at a time.
-    const known = stations.filter((s) => data.listed(s.address, "chats")).map((s) => s.address);
+    const known = stations.filter((s) => data.listed(s.address, "chats", true));
     // (the key each station's rows are kept by beside their records, where they are read so: listRowKey)
     const keyOf = (s: StationInfo): string => this.#listKeyOf(s, stations.length > 1, me, members_, hint);
     // The window: what it reads of each station, its rows in the list's order (a row kept beside its record, else its
     // record) then those overlaid here; each station's count and whether one of its rows runs, but those overlaid.
-    const win = this.#window(stations.filter((s) => known.includes(s.address)), mine, watching, visibility, first, watching ? new Map() : new Map(stations.filter((s) => known.includes(s.address)).map((s) => [s.address, keyOf(s)])), filter);
+    const win = this.#window(known, mine, watching, visibility, first, watching ? new Map() : new Map(known.map((s) => [s.address, keyOf(s)])), filter);
     // (what the window shows of each station, and which stations' rows run: those overlaid and asked here added below)
     let total = 0;
     const running = new Set<string>();
@@ -4462,7 +4577,10 @@ export class Views implements Owner {
           }
           moveFailedKey = [moveFailedList, relevantMoving, relevantDismissed];
         }
-        const failedKey = JSON.stringify([[...failed].map(([thread, m]) => [thread, get(m, "id"), get(m, "text")]), [...going], moveFailedKey]);
+        // (and the chats going now, as the overview says them or as asked here: `#movingNow`)
+        const movingList = arr(get(movePart, "chats"));
+        const movingKey = movingList.length > 0 || this.local.anyMoveAsked(s.address) ? [movingList, this.local.movesAskedKey(s.address), this.#confirmingMove(s.address)] : null;
+        const failedKey = JSON.stringify([[...failed].map(([thread, m]) => [thread, get(m, "id"), get(m, "text")]), [...going], moveFailedKey, movingKey]);
         const quiet = asked.length === 0 && this.local.rowsQuiet(s.address);
         let made: (J | null)[];
         if (quiet && was !== undefined && was.sig === sig && was.failedKey === failedKey) {
@@ -4559,6 +4677,17 @@ export class Views implements Owner {
     // each row's record or kept row is taken by its own key, so a chat that changes and moves nothing is told by its key)
     const wantUnassigned = filter.unclassified === true || filter.project === "";
     const projectMode: 0 | 1 | 2 = wantUnassigned ? 1 : filter.project !== undefined ? 2 : 0;
+    // Exact per-station counts bound the visible window. Batch just the cold stations of each database.
+    const request = (station: string) => ({ station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
+    const countRead = filter.unread ? CHAT_READS.countsUnread : watching ? CHAT_READS.countsWatched
+      : visibility === "hidden" ? CHAT_READS.countsHidden : projectMode !== 0 ? CHAT_READS.countsProject : CHAT_READS.counts;
+    const counted = filter.tag === undefined ? data.chatCountsByStation(countRead, addresses, request) : undefined;
+    for (const station of addresses) {
+      const r = filter.tag !== undefined
+        ? data.chatCounted(filter.unread ? CHAT_READS.countsTagUnread : CHAT_READS.countsTag, { ...request(station), tag: filter.tag })[0]
+        : counted?.get(station)?.[0];
+      if (r !== undefined) counts.set(station, { n: Number(r[0] ?? 0), runs: r[1] === 1, running: Number(r[2] ?? 0) });
+    }
     const wfBase = { mine, hidden: p.hidden, watching, threads, sessions, limit: first } as const;
     const found = filter.unread === true
       ? filter.tag !== undefined
@@ -4573,13 +4702,13 @@ export class Views implements Owner {
             : projectMode === 2
               ? data.chatWindow(CHAT_READS.windowProject, { ...p, project: filter.project! }, { ...wfBase, unread: false, projectMode: 2, project: filter.project! })
               : mine === true
-                ? data.chatWindow(CHAT_READS.windowMine, { ...p, projectMode }, { ...wfBase, unread: false, projectMode })
+                ? data.chatWindow(CHAT_READS.windowMine, { ...p, projectMode }, { ...wfBase, unread: false, projectMode }, counts)
                 : projectMode === 1
                   ? [
                       ...data.chatWindow(CHAT_READS.windowUnclassified, p, { ...wfBase, unread: false, projectMode: 3 }),
                       ...data.chatWindow(CHAT_READS.windowProject, { ...p, project: "" }, { ...wfBase, unread: false, projectMode: 2, project: "" }),
                     ]
-                  : data.chatWindow(CHAT_READS.window, p, { ...wfBase, unread: false, projectMode: 0 });
+                  : data.chatWindow(CHAT_READS.window, p, { ...wfBase, unread: false, projectMode: 0 }, counts);
     const place = new Map(addresses.map((a, i) => [a, i]));
     const shown = [...found].sort((a, b) => {
       const pa = typeof a.cols[0] === "number";
@@ -4618,17 +4747,9 @@ export class Views implements Owner {
       list.sort((a, b) => a.ord - b.ord || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       items.set(station, list.map((x) => x.item));
     }
-    const request = (station: string) => ({ station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
-    const countRead = filter.unread ? CHAT_READS.countsUnread : watching ? CHAT_READS.countsWatched
-      : visibility === "hidden" ? CHAT_READS.countsHidden : projectMode !== 0 ? CHAT_READS.countsProject : CHAT_READS.counts;
-    const counted = filter.tag === undefined ? data.chatCountsByStation(countRead, addresses, request) : undefined;
     const grouped = filter.tag === undefined && filter.groupBy === "project"
       ? data.chatCountsByStation(filter.unread ? CHAT_READS.groupSummaryUnread : CHAT_READS.groupSummary, addresses, request) : undefined;
     for (const station of addresses) {
-      const r = filter.tag !== undefined
-        ? data.chatCounted(filter.unread ? CHAT_READS.countsTagUnread : CHAT_READS.countsTag, { ...request(station), tag: filter.tag })[0]
-        : counted?.get(station)?.[0];
-      if (r !== undefined) counts.set(station, { n: Number(r[0] ?? 0), runs: r[1] === 1, running: Number(r[2] ?? 0) });
       if (filter.groupBy === "project") {
         if (filter.tag !== undefined) {
           const gRows = filter.unread === true
@@ -4809,7 +4930,8 @@ export class Views implements Owner {
         if (made && part === prevPart) return prev;
         prevPart = part;
         const rawSlack = arr(get(part, "slackUsers")).filter((u): u is string => typeof u === "string");
-        const move = get(part, "move");
+        // (its chats going without how far each is: a list's rows say no more of them, `#moveFailedRow`)
+        const move = looks.moveListed(get(part, "move"));
         const slackUsers = made && equal(prev.slackUsers, rawSlack) ? prev.slackUsers : rawSlack;
         const sameMove = made && equal(prev.move, move);
         if (made && slackUsers === prev.slackUsers && sameMove) return prev;
@@ -5359,7 +5481,7 @@ export class Views implements Owner {
     if (c !== undefined && isObject(raw.origin)) {
       const o = raw.origin as J;
       const kind = str(get(c, "kind"));
-      const surface = kind === "feishu" ? `feishu:${id}` : kind === "weixin" ? `weixin:${id}` : kind === "comma" ? `comma:${id}` : kind === "group" ? `group:${id}` : "slack";
+      const surface = kind === "feishu" ? `feishu:${id}` : kind === "weixin" ? `weixin:${id}` : kind === "telegram" ? `telegram:${id}` : kind === "comma" ? `comma:${id}` : kind === "group" ? `group:${id}` : "slack";
       const where = this.#whereIn(station, [{ connect: c }], surface, str(o.channel) ?? "", str(o.channelName) ?? "", str(o.threadTs) ?? "", connects, get(o, "links"));
       if (where.slackUrl !== null) out.slackUrl = where.slackUrl;
       if (where.slackApp !== null) out.slackApp = where.slackApp;
@@ -5986,22 +6108,63 @@ export class Views implements Owner {
     return withMove(marked);
   }
 
+  /// A row of `station` as its chat's move stands (its overview's move part `movePart`, else read): going to another
+  /// station now (`moving`, `#movingNow` brief: where, its stage, its lock; never how far, which would make the list
+  /// again with each byte), or else its latest failed or refused move not let be (`moveFailed`); else the row as it is.
   #moveFailedRow(station: string, row: J, movePart?: J, moveDismissed?: ReadonlyMap<string, number>): J {
     const move = movePart !== undefined ? movePart : get(this.#core.data.overviewPart(station), "move");
-    const failed = get(move, "failed");
-    if (!Array.isArray(failed) || failed.length === 0) return row;
     const session = str(row.session);
     if (session === null || session === "") return row;
-    const named = (id: string) => this.stationName(`${ofAddress(station)}/${id}`);
-    if (looks.movingOf(get(move, "chats"), [session], named) !== null) return row;
-    const dismissed = moveDismissed ?? this.local.moveFailedDismissed(station);
-    const mf = looks.moveFailedOf(failed, [session], named, (k) => dismissed.get(k) ?? 0);
-    if (mf === null) return row;
-    const marked: J = { ...row, moveFailed: mf };
+    const active = arr(get(move, "chats")).length > 0 || this.local.anyMoveAsked(station);
+    const moving = active ? this.#movingNow(station, move, [session], this.#confirmingMove(station), true) : null;
+    let marked: J;
+    if (moving !== null) marked = { ...row, moving };
+    else {
+      const failed = get(move, "failed");
+      if (!Array.isArray(failed) || failed.length === 0) return row;
+      const named = (id: string) => this.stationName(`${ofAddress(station)}/${id}`);
+      const dismissed = moveDismissed ?? this.local.moveFailedDismissed(station);
+      const mf = looks.moveFailedOf(failed, [session], named, (k) => dismissed.get(k) ?? 0);
+      if (mf === null) return row;
+      marked = { ...row, moveFailed: mf };
+    }
     deepFreeze(marked);
     const pinned = pinnedAt.get(row);
     if (pinned !== undefined) pinnedAt.set(marked, pinned);
     return marked;
+  }
+
+  /// A stale stage or byte count is misleading even during a brief reconnect.
+  #confirmingMove(station: string, offline = this.#core.store.select({ topic: "link", station }, moveUnconfirmed)): "offline" | "checking" | false {
+    return offline ? "offline" : this.local.checkingMoves(station) ? "checking" : false;
+  }
+
+  /// Whether any chat of `station` goes to another station now, as its overview says or as asked here (what a call's
+  /// gate looks at first: moving-gate.ts).
+  anyMoving(station: string): boolean {
+    return untracked(() => arr(get(get(this.#core.data.overviewPart(station), "move"), "chats")).length > 0 || this.local.anyMoveAsked(station));
+  }
+
+  /// The chat of `keys` of `station` going to another station now, as a list's row says it (`#movingNow` brief); none
+  /// where it does not.
+  movingNowOf(station: string, keys: string[]): J {
+    return untracked(() => this.#movingNow(station, get(this.#core.data.overviewPart(station), "move"), keys, false, true));
+  }
+
+  /// The chat of `keys` of `station` going to another station now: as its overview's move part `move` says
+  /// (`looks.movingOf`), else as a move of it asked here and taken says (`local.ts` `askMove`) till its station says what
+  /// came of it; none otherwise. `brief`: a list's row, without how far.
+  #movingNow(station: string, move: J, keys: string[], check: "offline" | "checking" | false, brief: boolean): J {
+    const named = (id: string) => this.stationName(`${ofAddress(station)}/${id}`);
+    const moving = looks.movingOf(get(move, "chats"), keys, named, { offline: check === "offline", checking: check === "checking", brief });
+    if (moving !== null) return moving;
+    const asked = this.local.moveAsked(station, keys);
+    if (asked === null) return null;
+    // (one failed past what it said before the ask: over, whatever is held of it till its overview is heard)
+    const failed = looks.moveFailedOf(get(move, "failed"), keys, named);
+    if (failed !== null && typeof failed.at === "number" && failed.at > asked.failedBefore) return null;
+    const listed = named(asked.to);
+    return looks.movingAsked(listed !== "" && listed !== asked.to ? listed : asked.to.slice(0, 12), check === "offline", check === "checking");
   }
 
   /// A row's local calendar day, kept with it while the zone is as it was (the zone's offset at each row's time was
@@ -6521,8 +6684,8 @@ export class Views implements Owner {
         isTooOld &&
         s.online &&
         (row
-          ? get(this.#core.data.overviewSoftware(s.address), "updatable") === true
-          : arr(get(overview, "updates")).some((u) => get(u, "id") === "station" && get(u, "updatable") === true));
+          ? canUpdateStation(this.#core.data.overviewSoftware(s.address))
+          : arr(get(overview, "updates")).some((u) => get(u, "id") === "station" && canUpdateStation(u)));
       const safeModeBlock = unprotected ? safeModeBlockFor(guard, String(s.id), s.version, linkOld, canUpdate) : null;
       // 7-day compat shim for stations before the waiting-lock fix (e.g. 0.1.11853) that return `credential_refused`
       // with "unknown credential key" while waiting on a moved lock; drop once older stations roll off (OLDEST_STATION).
@@ -6881,6 +7044,49 @@ export class Views implements Owner {
     return kept !== undefined ? kept : this.#core.store.select({ topic: "overview", station }, connectsPartOf);
   }
 
+  /// Read only the eligible stations' account slices, while the model dialog is open. The Hub can send the
+  /// same model to several stations, so offer only efforts shared by its providers.
+  #hubModels(scope: string, stations: StationInfo[], row: J): J[] {
+    const runtime = str(get(row.bind, "runtime"));
+    if (!runtime) return [];
+    const profiles = arr(get(row.bind, "profiles")).filter((id) => typeof id === "string" && id !== "");
+    const single = str(get(row.bind, "profile"));
+    const allowed = profiles.length ? profiles : single ? [single] : [];
+    const ws = this.ok({ topic: "workspace", workspace: scope });
+    const hosts = directory.directoryStations(stations, get(ws, "stations"));
+    const keyOf = (id: string) => runtime === "acp" ? id : modelKey(id);
+    const bound = str(get(row.bind, "model"));
+    const options = new Map<string, { id: string; name: string; efforts: string[]; count: number }>();
+    let targets = 0;
+    const now = this.#clock().now;
+    for (const [i, s] of stations.entries()) {
+      if (!s.online || !hosts[i]!.full) continue;
+      const parts = this.#stationShownOf(s.address);
+      if (row.autoStation === true ? !parts.acceptAutoChats.get() : !arr(row.allowlist).includes(s.id)) continue;
+      targets++;
+      if (parts.unreadable.get()) continue;
+      const overview = this.#core.data.overviewProfiled(s.address);
+      if (overview === undefined) continue;
+      for (const option of stationModels(servingIn(overview, scope, s.joined), now)) {
+        const id = str(option.model);
+        if (!id || !arr(option.runtimes).includes(runtime)) continue;
+        const accounts = arr(get(option.accounts, runtime)).filter((a) => allowed.includes(a.id));
+        if (allowed.length && !accounts.length) continue;
+        const efforts = allowed.length ? subsetEfforts(accounts, runtime) : arr(get(option.efforts, runtime));
+        // stationModels already groups each station by this key. Keep a writable ID, never the key itself.
+        const key = keyOf(id);
+        const prev = options.get(key);
+        if (prev) {
+          prev.efforts = prev.efforts.filter((e) => efforts.includes(e));
+          prev.count++;
+        } else {
+          options.set(key, { id: bound && keyOf(bound) === key ? bound : id, name: option.name, efforts, count: 1 });
+        }
+      }
+    }
+    return [...options.values()].map(({ count, ...option }) => count < targets ? { ...option, partial: true } : option);
+  }
+
   /// One connect of a scope's station, by its id: its page (`page`, ConnectView) or the sessions its choice of one lists
   /// (`candidates`, ConnectCandidates). None while its station's overview is not read, why where it could not be; null
   /// where the scope has no such station up, or it no such connect.
@@ -6890,8 +7096,11 @@ export class Views implements Owner {
     const hub = this.#core.hubConnectorsOf?.(scope);
     const hubFlags = hub?.hubConnectorsAvailable ? { hubConnectorsAvailable: true, hubCanManage: hub.hubCanManage } : {};
     if (station === "hub") {
-      if (kind === "candidates") return { ok: { candidates: [] } };
       const row = hub?.rows.find((r) => r.connectId === id);
+      if (kind === "candidates") {
+        const canPick = hubFlags.hubCanManage && row && str(get(row.bind, "runtime"));
+        return { ok: canPick ? { hubModels: this.#hubModels(scope, stations, row) } : {} };
+      }
       if (row === undefined) return { ok: null };
       return { ok: {
         station, stationName: "Monoid Hub", hubHosted: true, ...hubFlags,
@@ -6984,18 +7193,18 @@ export class Views implements Owner {
       const key = str(get(session, "key"));
       const detail = str(get(turn, "detail")) ?? "";
       const outcome = get(turn, "outcome");
-      if (key === undefined || (outcome !== "failed" && outcome !== "completed" && outcome !== "aborted") || get(about, "thread") !== id) continue;
-      // Waiting to retry at capacity, or with its model not reached: 取消; else one that failed for the provider or the connection, or is queued at its
-      // account concurrency cap (`other: session_cap`, where `retryFailed` jumps the queue), or one the station stopped
-      // asking for a state (回复即可继续), or one cut off by a non-update station restart, and is still where the session
-      // stands: 重试, as a reply would (station actor.ts `retryable`).
+      if (!key || (outcome !== "failed" && outcome !== "completed" && outcome !== "aborted") || get(about, "thread") !== id) continue;
+      // A pending retry at capacity or on a lost connection offers cancellation. A provider or connection failure,
+      // a pause at the account cap, a missing final state or a restart interruption can offer another attempt.
+      // With an account choice only an explicit retry jumps the queue. Older notices also allow a reply to do so.
       const status = present.sessionStatus(session);
       const chatOverview = this.#chatOverview(station);
       const canContinue = get(chatOverview, "continueFailed") === true;
       const canCancelRefill = get(chatOverview, "cancelRefill") === true;
+      const capped = outcome === "failed" && status === "queued" && detail === "other: session_cap";
       const mark = outcome === "failed" && (detail.startsWith("overloaded:") || detail.startsWith("network:")) && present.waiting(session) !== null ? "retrySession"
         : outcome === "failed" && status === "failed" && AGAIN.some((reason) => detail.startsWith(`${reason}:`)) ? "againSession"
-        : outcome === "failed" && status === "queued" && detail === "other: session_cap" ? "againSession"
+        : capped ? "againSession"
         : canContinue && outcome === "failed" && status === "failed" && CONTINUE.some((reason) => detail.startsWith(`${reason}:`)) ? "continueSession"
         // Its allowance asked again showed a limit its words did not name: 重新分配账号 (actor.ts `LIMIT_SHOWN`).
         : outcome === "failed" && status === "failed" && detail.startsWith("limit:") ? "reassignSession"
@@ -7011,6 +7220,16 @@ export class Views implements Owner {
           ? { ...(mark !== null ? { [mark]: key } : {}), ...(cancelRefill ? { retrySession: key } : {}) }
           : null;
         const next: J = { ...notice, ...(marks !== null ? { notice: { ...notice.notice, ...marks } } : {}) };
+        // Only the station's offer on this very turn authorizes switching. Read the merged entry by identity:
+        // shownMessage drops its code, and blockedUnder can remove earlier rows.
+        if (capped && notice.ts && typeof notice.ts === "string") {
+          const raw = said.find((m) => m.seq === notice.seq && m.ts === notice.ts);
+          const code = raw?.noticeCode;
+          if (raw && (raw.thread === null || raw.thread === id) && validCode(code) && !code.failed && code.restAt === undefined &&
+              (code.key === "station.notice.accountCapChoice" || code.key === "station.notice.accountCapProtectionChoice")) {
+            next.notice.reassignSession = key;
+          }
+        }
         if (nonReportable && next.reportable !== undefined) delete next.reportable;
         messages[at] = next;
       }
@@ -7503,7 +7722,7 @@ export class Views implements Owner {
   #chatLetters(station: string, id: number): Value | undefined {
     const chat = this.value({ topic: "chat", station, thread: id, session: null });
     if (chat === undefined || "err" in chat) return chat;
-    const held = this.value({ topic: "letters", station, thread: id });
+    const held = this.value({ topic: "letters", station, thread: id, legacy: true });
     if (held === undefined || "err" in held) return held;
     const view = chat.ok as J;
     const thread = view.thread as J;
@@ -7534,10 +7753,10 @@ export class Views implements Owner {
   /// A chat's messages as far as they are on the device (its `letters` topic: all its entries held), those that say
   /// something besides words (a file, a web link) drawn as its page draws them (`drawn`), and its things read from them
   /// (things.ts); a computed, made again only as what it reads changes. Null until its chat and its entries are read.
-  #things(station: string, id: number): { messages: J[]; things: ReturnType<typeof thingsOf>; whole: boolean; title: unknown } | null {
+  #things(station: string, id: number): ThingsRead | null {
     const key = `${station}/${id}`;
     let made = this.#thingsKept.get(key);
-    if (made === undefined) made = computed(() => this.#thingsMade(station, id));
+    if (made === undefined) made = this.#thingsMade(station, id);
     this.#thingsKept.delete(key);
     this.#thingsKept.set(key, made);
     // (a few chats': those open, and the last ones left)
@@ -7545,27 +7764,83 @@ export class Views implements Owner {
     return made.get();
   }
 
-  #thingsMade(station: string, id: number): { messages: J[]; things: ReturnType<typeof thingsOf>; whole: boolean; title: unknown } | null {
-    const chat = this.value({ topic: "chat", station, thread: id, session: null });
-    // (its entries that may say something besides words alone, never its letters' log: `letters`' `things`)
-    const held = this.value({ topic: "letters", station, thread: id, things: true });
-    if (chat === undefined || !("ok" in chat) || held === undefined || !("ok" in held)) return null;
-    const view = chat.ok as J;
-    const thread = view.thread as J;
-    const keys = new Set(members(thread));
-    const agents = arr(view.agents);
-    const scope = ofAddress(station);
-    const viewer = this.me(scope);
-    const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
-    const some = merge(arr(get(held.ok, "entries"))).filter((m) => {
-      if (isLetter(m, keys) || isStationAuthor(m.authorKind)) return false;
-      return (Array.isArray(m.attachments) && m.attachments.length > 0) || (str(m.text) ?? "").includes("://");
+  #thingsMade(station: string, id: number): Derived<ThingsRead | null> {
+    // Only this computed owns the append buffers. The views publish snapshots
+    // from Things.values() and ImageOrder, never the buffers themselves.
+    let kept: ThingsPrefix | undefined;
+    // A subscription to the same Markdown changes as the chat. Its identity
+    // also changes on reattachment, when an unwatched mark has gone away.
+    // Keep no store (and thus no per-read tree cache) between reads.
+    const reading = computed(() => {
+      this.#core.data.mdStore(station, `t:${id}`);
+      return {};
     });
-    const shown = some.map((m) => shownMessage(m, agents, viewer, [], members_, [], thread?.creator));
-    const out = drawn({ ok: { agents, messages: shown } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`), undefined, undefined, this.#core.host.cloudOrigin());
-    const messages = arr(get(out.ok, "messages"));
-    const value = { messages, things: thingsOf(messages), whole: get(held.ok, "whole") === true, title: view.title };
-    return value;
+    return computed(() => {
+      const chat = this.value({ topic: "chat", station, thread: id, session: null });
+      // (its entries that may say something besides words alone, never its letters' log: `letters`' `things`)
+      const held = this.value({ topic: "letters", station, thread: id, things: true });
+      if (chat === undefined || !("ok" in chat) || held === undefined || !("ok" in held)) {
+        kept = undefined;
+        return null;
+      }
+      const view = chat.ok as J;
+      const thread = view.thread as J;
+      const keys = new Set(members(thread));
+      const agents = arr(view.agents);
+      const scope = ofAddress(station);
+      const viewer = this.me(scope);
+      const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
+      const source = get(held.ok, "entries");
+      const page: ThingsSnapshot | undefined = typeof source === "function" ? source() : undefined;
+      const origin = this.#core.host.cloudOrigin();
+      const auth = this.#core.store.readGen({ topic: "chat", station, thread: id });
+      const key = JSON.stringify([auth.authGen, lang(), origin, viewer, thread?.creator, [...keys], membersKey(members_),
+        agents.map(({ session: a }) => [a?.key, a?.workspace, a?.agentText, a?.runtime, a?.maker])]);
+      const old: ThingsPrefix | undefined = kept;
+      const added = page && old?.page && old.key === key ? page.after(old.page) : null;
+      const reuse = added !== null && old !== undefined;
+      const entries = added ?? page?.after() ?? arr(source);
+      const some = merge(entries).filter((m) => {
+        if (isLetter(m, keys) || isStationAuthor(m.authorKind)) return false;
+        return (Array.isArray(m.attachments) && m.attachments.length > 0) || (str(m.text) ?? "").includes("://");
+      });
+      // Both lazy readers advance the same cursors for the life of this prefix.
+      const prefix: ThingsPrefix = reuse ? old : { key, page, shown: [], images: new ImageOrder(), indexed: 0 };
+      const { shown, images } = prefix;
+      for (const m of some) shown.push(shownMessage(m, agents, viewer, [], members_, [], thread?.creator));
+      prefix.page = page;
+      kept = page ? prefix : undefined;
+      return {
+        images: () => {
+          if (prefix.indexed < shown.length) {
+            const rest = shown.slice(prefix.indexed).filter((m) => m.attachments?.length);
+            const out = drawn({ ok: { agents, messages: rest } }, () => undefined, undefined, undefined, undefined, origin, true);
+            for (const m of arr(get(out.ok, "messages"))) images.append(m);
+            work.imageVisits += rest.length;
+            prefix.indexed = shown.length;
+          }
+          return images;
+        },
+        things: () => {
+          const previous = prefix.parsed;
+          const parsed: NonNullable<ThingsPrefix["parsed"]> = previous && (!previous.provisional || previous.provisional === reading.get())
+            ? previous : { count: 0, things: new Things() };
+          if (parsed.count < shown.length) {
+            const md = this.#core.data.mdStore(station, `t:${id}`);
+            const out = drawn({ ok: { agents, messages: shown.slice(parsed.count) } }, () => undefined, md, undefined, undefined, origin);
+            const messages = arr(get(out.ok, "messages"));
+            work.thingsVisited += messages.length;
+            parsed.things.append(messages);
+            const provisional = messages.some((m) => isProvisionalMarkdown(m.md) || isProvisionalMarkdown(m.notice?.md))
+              ? reading.get() : parsed.provisional;
+            prefix.parsed = { count: shown.length, things: parsed.things, provisional };
+          }
+          return parsed.things.values();
+        },
+        whole: get(held.ok, "whole") === true,
+        title: view.title,
+      };
+    });
   }
 
   /// What was said in a chat besides words (`chatThings`), as far as it is on the device (`whole` once all is): its
@@ -7581,7 +7856,8 @@ export class Views implements Owner {
     const read = this.#things(station, id);
     if (read === null) return undefined;
     const clock = this.#clock();
-    const pulls = read.things.pulls.map((p) => {
+    const things = read.things();
+    const pulls = things.pulls.map((p) => {
       const card = this.ok({ topic: "linkPreview", station, url: p.url! });
       if (get(card, "kind") !== "github_pull_request") return p;
       const changed = u64(get(card, "updatedAt"));
@@ -7594,7 +7870,11 @@ export class Views implements Owner {
         ...(changed !== null && changed > 0 ? { updatedAt: changed, time: { updatedAt: present.stamp(changed, clock) } } : {}),
       };
     });
-    const all = { ...read.things, pulls };
+    const withUpload = (item: Thing) => {
+      const upload = this.local.uploadOf(station, item.file.path);
+      return upload === undefined ? item : { ...item, file: { ...item.file, upload } };
+    };
+    const all = { ...things, pulls, media: things.media.map(withUpload), files: things.files.map(withUpload) };
     const words = refs.terms(q);
     const counts = Object.fromEntries(THING_KINDS.map((k) => [k, all[k].length]));
     const found = Object.fromEntries(THING_KINDS.map((k) => [k, thingsHaving(all[k], words)])) as typeof all;
@@ -7612,14 +7892,17 @@ export class Views implements Owner {
   /// Cold/reset reads use covering index `entry_person` (`peopleOutline`, zero `entry.json` reads and zero edit lookups);
   /// steady-state updates inspect only entries put since (`logPutSince`) and skip edits (which never change `at`/`author`).
   #peopleMeta(station: string, id: number, of: number): PeopleMetaKept {
-    const bound = Math.max(0, of);
     const key = `${station}/${id}`;
     const data = this.#core.data;
+    // A summary may be ahead of the log. Only consume the part we could read.
+    const bound = Math.max(0, Math.min(of, data.logEnds("entry", station, String(id))?.max ?? 0));
     const db = data.of(station);
     let kept = this.#peopleMetaKept.get(key);
     const since = data.logPutSince("entry", station, String(id), kept !== undefined && kept.db === db ? kept.rev : 0);
+    const low = (kept?.of ?? 0) + 1;
+    const append = low <= bound && since.put !== null && since.put.length === bound - low + 1 && since.put.every((n, i) => n === low + i);
     let coversGrowth = true;
-    if (kept !== undefined && since.put !== null && bound > kept.of) {
+    if (!append && kept !== undefined && since.put !== null && bound > kept.of) {
       if (since.put.length < bound - kept.of) {
         coversGrowth = false;
       } else {
@@ -7641,6 +7924,14 @@ export class Views implements Owner {
         order.push(m.seq);
       }
       kept = { db, rev: since.rev, of: bound, changed: (kept?.changed ?? 0) + 1, bySeq, order };
+    } else if (append) {
+      for (const m of data.peopleOutline(station, id, bound, low)) {
+        kept.bySeq.set(m.seq, m);
+        kept.order.push(m.seq);
+        kept.changed++;
+      }
+      kept.rev = since.rev;
+      kept.of = bound;
     } else if (since.rev !== kept.rev || bound > kept.of) {
       const { bySeq, order } = kept;
       for (const n of since.put) {
@@ -7789,6 +8080,22 @@ export class Views implements Owner {
     return archiveFiltersQuery(this, scope, q, limit, offset, version);
   }
 
+  // Only load an agent's session once a row needs it (after search has matched).
+  #outlineSources(station: string, agents: J[], connects: J[]) {
+    const agentByKey = new Map(agents.map((a) => [str(get(a.session, "key")) ?? "", a]));
+    const sources = new Map<string, { threads: format.ThreadPlaces; pictures: Map<string, string> }>();
+    return (key: string) => {
+      let source = sources.get(key);
+      if (source === undefined) {
+        const threads = arr(get(this.ok({ topic: "session", station, key }), "threads"));
+        const a = agentByKey.get(key);
+        source = { threads: new format.ThreadPlaces(threads, true), pictures: a !== undefined ? slackPictures(a.session, threads, connects) : new Map() };
+        sources.set(key, source);
+      }
+      return source;
+    };
+  }
+
   outlineRows(station: string, id: number, seqs: readonly number[], keys: readonly string[] = []): J {
     const of = this.#core.held?.(station, id).of ?? this.#core.data.logEnds("entry", station, String(id))?.max ?? 0;
     // `#outlineMade` WeakMap reuse relies on `#logCache` keeping parsed entry objects stable so `merge()` hits its
@@ -7827,31 +8134,13 @@ export class Views implements Owner {
       const overview = this.#chatOverview(station);
       const workspaces = slackWorkspaces(overview);
       const connects = arr(get(overview, "connects"));
-      const agentByKey = new Map(agents.map((a) => [str(get(a.session, "key")) ?? "", a]));
-      const threadsCache = new Map<string, J[]>();
-      const picturesCache = new Map<string, Map<string, string>>();
+      const sourceOf = this.#outlineSources(station, agents, connects);
       for (const k of keys) {
         const entry = extByKey.get(k);
         if (entry === undefined) continue;
         const s = entry.said;
-        let threads = threadsCache.get(entry.agentKey);
-        if (threads === undefined) {
-          threads = arr(get(this.ok({ topic: "session", station, key: entry.agentKey }), "threads"));
-          threadsCache.set(entry.agentKey, threads);
-        }
-        let pictures = picturesCache.get(entry.agentKey);
-        if (pictures === undefined) {
-          const a = agentByKey.get(entry.agentKey);
-          pictures = a !== undefined ? slackPictures(a.session, threads, connects) : new Map();
-          picturesCache.set(entry.agentKey, pictures);
-        }
-        let place: J = s.to === "" ? null : format.place(threads, s.to, clock.offsetMin, workspaces);
-        if (place === null && s.to !== "") {
-          const channel = s.to.split("/")[0]!;
-          const named = threads.find((th) => get(th, "channel") === channel && typeof get(th, "channelName") === "string");
-          const surface = str(get(named, "surface")) || "slack";
-          place = { name: format.placeName(surface, channel, str(get(named, "channelName")) ?? "") ?? `#${channel}`, surface: format.placeKind(surface, channel) };
-        }
+        const { threads, pictures } = sourceOf(entry.agentKey);
+        const place = elsewherePlace(threads, s.to, clock.offsetMin, workspaces);
         const picture = s.user === null ? undefined : pictures.get(s.user.replace(/^<@(.+)>$/, "$1"));
         const sender = { name: elsewhereSenderName(s, bots, members_), ...(picture !== undefined ? { picture } : {}) };
         const split = heardFiles(s.text);
@@ -7990,32 +8279,14 @@ export class Views implements Owner {
         const overview = this.#chatOverview(station);
         const workspaces = slackWorkspaces(overview);
         const connects = arr(get(overview, "connects"));
-        const agentByKey = new Map(agents.map((a) => [str(get(a.session, "key")) ?? "", a]));
-        const threadsCache = new Map<string, J[]>();
-        const picturesCache = new Map<string, Map<string, string>>();
+        const sourceOf = this.#outlineSources(station, agents, connects);
         for (const e of ext) {
           const split = heardFiles(e.said.text);
           const text = present.mentions(split.text, bots, members_);
           const low = text.toLowerCase();
           if (!lowered.every((w) => low.includes(w))) continue;
-          let threads = threadsCache.get(e.agentKey);
-          if (threads === undefined) {
-            threads = arr(get(this.ok({ topic: "session", station, key: e.agentKey }), "threads"));
-            threadsCache.set(e.agentKey, threads);
-          }
-          let pictures = picturesCache.get(e.agentKey);
-          if (pictures === undefined) {
-            const a = agentByKey.get(e.agentKey);
-            pictures = a !== undefined ? slackPictures(a.session, threads, connects) : new Map();
-            picturesCache.set(e.agentKey, pictures);
-          }
-          let place: J = e.said.to === "" ? null : format.place(threads, e.said.to, clock.offsetMin, workspaces);
-          if (place === null && e.said.to !== "") {
-            const channel = e.said.to.split("/")[0]!;
-            const named = threads.find((th) => get(th, "channel") === channel && typeof get(th, "channelName") === "string");
-            const surface = str(get(named, "surface")) || "slack";
-            place = { name: format.placeName(surface, channel, str(get(named, "channelName")) ?? "") ?? `#${channel}`, surface: format.placeKind(surface, channel) };
-          }
+          const { threads, pictures } = sourceOf(e.agentKey);
+          const place = elsewherePlace(threads, e.said.to, clock.offsetMin, workspaces);
           const picture = e.said.user === null ? undefined : pictures.get(e.said.user.replace(/^<@(.+)>$/, "$1"));
           const sender = { name: elsewhereSenderName(e.said, bots, members_), ...(picture !== undefined ? { picture } : {}) };
           const at = e.said.at > 0 ? e.said.at : null;
@@ -8126,15 +8397,25 @@ export class Views implements Owner {
     // (pengxiao, 2026-11-16). The station's sessions read only once a file is not the hearer's.
     let others: J[] | null = null;
     let usedOthers = false;
-    const keeper = (path: string, hearer: J, key: string): string => {
-      if (!path.includes("/") && !path.includes("\\")) return key;
-      const within = (ws: string | null) => ws !== null && ws !== "" && path.startsWith(`${ws}/`);
-      if (within(str(get(hearer, "workspace")))) return key;
+    const otherSessions = () => {
       if (others === null) {
         usedOthers = true;
         others = arr(this.ok({ topic: "sessions", station }));
       }
-      return str(get(others.find((s) => within(str(get(s, "workspace")))), "key")) ?? key;
+      return others;
+    };
+    const knownOwner = managedUploadOwner(() => activeMeta.map((a) => a.key));
+    const otherOwner = managedUploadOwner(() => otherSessions().flatMap((s) => {
+      const key = str(get(s, "key"));
+      return key === null ? [] : [key];
+    }));
+    const keeper = (path: string, hearer: J, key: string): string => {
+      if (!path.includes("/") && !path.includes("\\")) return key;
+      const managed = knownOwner(path) ?? otherOwner(path);
+      if (managed !== undefined) return managed;
+      const within = (ws: string | null) => ws !== null && ws !== "" && path.startsWith(`${ws}/`);
+      if (within(str(get(hearer, "workspace")))) return key;
+      return str(get(otherSessions().find((s) => within(str(get(s, "workspace")))), "key")) ?? key;
     };
     let validLen = 0;
     let monotonic = true;
@@ -8179,6 +8460,7 @@ export class Views implements Owner {
       const agent = { name: meta.agentText, agent: key, maker: meta.maker, runtime: meta.runtime };
       const pictures = slackPictures(session, threads, connects);
       const placeCache = new Map<string, J>();
+      const places = said.length === 1 ? threads : new format.ThreadPlaces(threads, true);
       let threadKeys: Set<string> | null = null;
       for (let si = 0; si < said.length; si++) {
         const s = said[si]!;
@@ -8208,14 +8490,7 @@ export class Views implements Owner {
         if (s.to === "") place = null;
         else if (placeCache.has(s.to)) place = placeCache.get(s.to);
         else {
-          place = format.place(threads, s.to, offsetMin, workspaces);
-          if (place === null) {
-            // A message of its own in a channel, before its ts is known.
-            const channel = s.to.split("/")[0]!;
-            const named = threads.find((th) => get(th, "channel") === channel && typeof get(th, "channelName") === "string");
-            const surface = str(get(named, "surface")) || "slack";
-            place = { name: format.placeName(surface, channel, str(get(named, "channelName")) ?? "") ?? `#${channel}`, surface: format.placeKind(surface, channel) };
-          }
+          place = elsewherePlace(places, s.to, offsetMin, workspaces);
           placeCache.set(s.to, place);
         }
         // (a bot is said as its mention, `<@U…>`)
@@ -8407,10 +8682,11 @@ export class Views implements Owner {
     const strOf = (v: J, k: string) => str(get(v, k)) ?? "";
     const feishu = surface.startsWith("feishu:") || format.isFeishuChat(channel);
     const weixin = surface.startsWith("weixin:") || format.isWeixinChat(channel);
+    const telegram = surface.startsWith("telegram:") || format.isTelegramChat(channel);
     const group = surface.startsWith("group:");
     // (a Comma Task is in no channel, and opens in no Slack: originOf's rule)
     const comma = surface.startsWith("comma:");
-    const slack = !isOwnSurface(surface) && !feishu && !weixin && !group && !comma;
+    const slack = !isOwnSurface(surface) && !feishu && !weixin && !telegram && !group && !comma;
     const place = comma ? null : format.placeName(surface, channel, channelName);
     // A Feishu chat opens in Feishu (Lark's own app for its connect's).
     const feishuConnect = (connects ?? arr(get(this.#chatOverview(station), "connects"))).find((c) => `feishu:${strOf(c, "id")}` === surface);
@@ -8676,16 +8952,24 @@ function sameParts(a: unknown[] | null, b: unknown[] | null): boolean {
   return true;
 }
 
-function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) => string | undefined, md?: MdStore, linked?: (text: string) => J[], held?: (session: string, name: string) => boolean, origin?: string): V {
+function positions(m: J, files: J): string[] {
+  if (m.authorKind === "person" || isObject(m.notice) || !Array.isArray(files) || !files.length) return [];
+  return [...placeFiles(str(m.text) ?? "", files as J[]).placed.keys()];
+}
+
+function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) => string | undefined, md?: MdStore, linked?: (text: string) => J[], held?: (session: string, name: string) => boolean, origin?: string, imagesOnly = false, chat?: PreviewChat): V {
   if (out === undefined || !("ok" in out) || !isObject(out.ok)) return out;
   // Everything said here goes on copies: what the view is made of may be the core's kept values, frozen (a message's
   // files, the outbox's), and writing on one of them threw and took the core down.
   const view = { ...(out.ok as J) };
   const agents = arr(view.agents);
   const keys = new Set(agents.map((a) => str(get(a.session, "key"))).filter((k): k is string => k !== null));
+  const uploadOwner = managedUploadOwner(() => keys);
   // An agent's message's files are its own session's even when the chat's agents leave it out (its detail not had):
   // asked of another agent's session they answered 404, shown as 暂时无法预览 for good (左子健, 2026-11-08).
   const owner = (path: unknown, author: string | null) => {
+    const managed = typeof path === "string" ? uploadOwner(path) : undefined;
+    if (managed !== undefined) return managed;
     const by = typeof path === "string" ? agents.find((a) => path.startsWith(`${str(get(a.session, "workspace")) ?? "\0"}/`)) : undefined;
     return str(get(by?.session, "key")) ?? author ?? str(get(agents[0]?.session, "key"));
   };
@@ -8703,7 +8987,7 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
       // One sent from here before it was up: its picture is still here, under its upload's id.
       const upload = uploadOf(get(f, "path"));
       const path = str(get(f, "path")) ?? "";
-      const kept = key !== null && held !== undefined && path !== "" && held(key, path.slice(path.lastIndexOf("/") + 1));
+      const kept = key !== null && held !== undefined && path !== "" && held(key, path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1));
       parts.push(key, upload, kept);
     }
     return parts;
@@ -8733,6 +9017,13 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     }
     if (keyed.size > 0) md.preload([...keyed.values()]);
   }
+  let previews: PreviewRow[] | undefined;
+  const forChat = (m: J, out: J): J => {
+    if (!chat || m.authorKind !== "agent" || !out.placed || !Array.isArray(m.attachments)) return out;
+    const row = previewRow(out, previewFiles(m.attachments) ?? m.attachments);
+    (previews ??= []).push(row);
+    return row.message;
+  };
   const messages: J[] = arr(view.messages).map((m) => {
     if (!isObject(m)) return m;
     // Drawn before (`was`, by the message, the same object while it does not change): what it is drawn with that is as
@@ -8742,6 +9033,7 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     const was = drawnMade.get(m);
     const parts = fileParts(m.attachments, m.authorKind === "agent" ? str(m.author) : null);
     const files = was !== undefined && sameParts(was.fileParts, parts) ? was.files : ownOf(m.attachments, parts);
+    if (imagesOnly) return { ...m, attachments: files, placed: positions(m, files) };
     // The chats it links to, each with its title (one linked bare reads as it) and whether it is archived.
     const linking = linked !== undefined && mayLink(m) ? linked(str(m.text) ?? "") : NO_CHATS;
     const chats = was !== undefined && (linking.length === 0 ? was.chats.length === 0 : equal(was.chats, linking)) ? was.chats : linking;
@@ -8760,22 +9052,24 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
           : mdForOrigin(markdown(words, md, keyed.get(words)), origin);
     // Drawn as before while what it is drawn with is (its files, its links, who it is by, its words as read): the
     // same object.
-    if (was !== undefined && was.origin === origin && ((was.files === files && was.chats === chats && was.by === by && was.tree === tree) || equal([was.files, was.chats, was.by, was.tree], [files, chats, by, tree]))) return was.out;
+    if (was !== undefined && was.origin === origin && ((was.files === files && was.chats === chats && was.by === by && was.tree === tree) || equal([was.files, was.chats, was.by, was.tree], [files, chats, by, tree]))) return forChat(m, was.out);
     const out: J = { ...m, by, attachments: files };
     if (chats.length > 0) out.chats = chats;
     if (isObject(m.notice)) out.notice = { ...m.notice, md: tree };
     else if (m.authorKind === "person") out.words = personWords(str(m.text) ?? "", origin);
     else {
       out.md = tree;
-      if (Array.isArray(files) && files.length > 0) {
-        const { placed } = placeFiles(str(m.text) ?? "", files as J[]);
-        if (placed.size > 0) out.placed = [...placed.keys()];
-      }
+      const placed = positions(m, files);
+      if (placed.length > 0) out.placed = placed;
     }
     drawnMade.set(m, { files, fileParts: parts, chats, by, byHere, tree, origin, out: sharedValue(out) });
-    return out;
+    return forChat(m, out);
   });
   view.messages = messages;
+  if (chat && previews) {
+    const sources = inlinePreviews(previews, u64(view.at), chat);
+    if (sources) view.inlinePreviews = sources;
+  }
   if (Array.isArray(view.outbox)) view.outbox = view.outbox.map((o: J) => (isObject(o) ? goingUp(wordsAsFile({ ...errorSaid(o), attachments: own(o.attachments), ...(typeof o.text === "string" && o.text !== "" ? { words: personWords(o.text, origin) } : {}) })) : o));
   const elsewhere = arr(view.elsewhere);
   if (elsewhere.length > 0) {

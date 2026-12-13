@@ -517,6 +517,21 @@ export async function configureForPeer(hub: Hub, request: Json, ws: string | nul
     }
     return { text: JSON.stringify({ updated: true }) };
   }
+  if (request?.parentUnbind && typeof request.parentUnbind === "object") {
+    if (peer === "") {
+      throw new Error("caller station is required for cross-station parentUnbind");
+    }
+    const parent = typeof request.parentUnbind.parent === "string" ? request.parentUnbind.parent.trim() : "";
+    const child = typeof request.parentUnbind.child === "string" ? request.parentUnbind.child.trim() : "";
+    if (parent === "" || child === "") {
+      throw new Error("parent and child are required");
+    }
+    if (ws !== null && !hub.inWorkspace(child, ws)) {
+      throw new Error("that chat is in another workspace: only this workspace's chats can be configured");
+    }
+    const updated = hub.store.unbindOpenedFromParent(child, parent, peer);
+    return { text: JSON.stringify({ updated }) };
+  }
   const chat = typeof request?.chat === "string" ? request.chat.trim() : "";
   if (chat === "") throw new Error("chat is required");
   const targetKey = resolveHere(hub, chat, ws, null);

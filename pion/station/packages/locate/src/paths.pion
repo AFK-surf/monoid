@@ -1,3 +1,4 @@
+import "transcript_io"
 // 1:1 port of `station/mb/src/locate/paths.mbt`:
 // Transcript path lookup (`Finder`, `claude_project`, `runtime_kind`, `transcript_dir`,
 // `Said`, `Source`), using `builders_core::ShellClient::shell_sync_json` and `nodepath::join`.
@@ -387,6 +388,8 @@ pub fn transcript_dir(runtime : String) -> String {
     "copilot/sessions"
   } else if runtime == "kiro" {
     "kiro/sessions"
+  } else if runtime == "mar" {
+    "mar"
   } else if runtime == "acp" {
     "acp/sessions"
   } else if runtime == "fx" {
@@ -410,7 +413,7 @@ pub fn runtime_kind(runtime : String) -> Bool {
   runtime == "copilot" ||
   runtime == "kiro" ||
   runtime == "fx" ||
-  runtime == "acp"
+  runtime == "acp" || runtime == "mar"
 }
 
 /// `transcript.ts` `claudeProject`: each UTF-16 code unit other than ASCII letter/digit becomes `-`,
@@ -871,6 +874,10 @@ pub fn Finder::transcript_path(
   places : Array[String],
   anywhere : Bool,
 ) -> Option[String] {
+  if runtime == "mar" {
+    let parts = self.mar_segments(data,id)
+    return if parts.length() > 0 { Some(parts[parts.length()-1]) } else { None }
+  }
   let shared = self.join([data, "transcripts", runtime])
   let ways : Array[String] = []
   let tdir = transcript_dir(runtime)
@@ -1004,6 +1011,12 @@ pub fn Finder::sources(
       current = false
       continue
     }
+    if source.runtime == "mar" {
+      let parts = self.mar_segments(data,source.id)
+      current = parts.length() > 0
+      for part in parts { paths.push((part,"mar")) }
+      continue
+    }
     let found = self.transcript_path(
       source.runtime,
       data,
@@ -1024,7 +1037,7 @@ pub fn Finder::sources(
 }
 
 /// Load one batch's hints from what the station sent (`useTranscriptLocationHints`).
-pub fn Finder::use_hints(self : Finder, hints : base_codec::Json) -> Unit {
+pub fn Finder::use_hints(self : Finder, hints : base_codec::Json, retry_misses : Bool = false) -> Unit {
   self.elsewhere = Map::new()
   self.elsewhere_keys = []
   self.rollouts = Map::new()
@@ -1039,7 +1052,7 @@ pub fn Finder::use_hints(self : Finder, hints : base_codec::Json) -> Unit {
             if p.length() == 2 {
               match (p[0], p[1]) {
                 (base_codec::Json::Str(k), base_codec::Json::Str(v)) => self.set_elsewhere(k, Some(v))
-                (base_codec::Json::Str(k), base_codec::Json::Null) => self.set_elsewhere(k, None)
+                (base_codec::Json::Str(k), base_codec::Json::Null) if !retry_misses => self.set_elsewhere(k, None)
                 _ => ()
               }
             }
@@ -1180,4 +1193,42 @@ pub fn Finder::hints(self : Finder) -> base_codec::Json {
     ("rollouts", base_codec::json_arr(rollouts)),
     ("said", base_codec::json_arr(said)),
   ])
+}
+
+// Stable logical names keep the same marks when a writer seals a segment.
+pub fn Finder::mar_segments(self : Finder, data : String, id : String) -> Array[String] {
+  if !transcript_io::mar_session(id) { return [] }
+  let dir = self.join([data,"transcripts","mar",id,"segments"])
+  let parts : Map[String,Bool] = Map::new()
+  for name in self.entries(dir).unwrap_or([]) {
+    if transcript_io::mar_file(id,"segments",name) { parts.set(self.join([dir,name.slice(0,22)]),true) }
+  }
+  let names = parts.keys()
+  names.sort()
+  names
+}
+
+pub fn mar_session(id : String) -> Bool { transcript_io::mar_session(id) }
+pub fn mar_file(id : String, part : String, name : String) -> Bool { transcript_io::mar_file(id,part,name) }
+
+// Artifacts belong in transfers, never as rows in history or usage.
+pub fn Finder::transfer_sources(
+  self : Finder,
+  data : String,
+  profiles : Array[(String,String)],
+  sources : Array[Source],
+  places : Array[String],
+  anywhere : Bool = false,
+) -> (Array[(String,String)],Bool) {
+  let (paths,current) = self.sources(data,profiles,sources,places,anywhere=anywhere)
+  for src in sources {
+    if src.runtime != "mar" || !mar_session(src.id) { continue }
+    let dir = self.join([data,"transcripts","mar",src.id,"artifacts"])
+    for pair in self.typed_entries(dir).unwrap_or([]) {
+      if pair.1 == "file" && mar_file(src.id,"artifacts",pair.0) {
+        paths.push((self.join([dir,pair.0]),"mar"))
+      }
+    }
+  }
+  (paths,current)
 }

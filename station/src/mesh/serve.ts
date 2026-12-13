@@ -501,7 +501,8 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
       admit(brought, { sub: viewer.sub, endpoint: viewer.device, base: viewer.lockDevice?.base, proof: viewer.lockDevice?.proof }, nowSecs());
       if (brought.members.get(viewer.sub)?.role !== "owner") return [403, refusalFields("the lock is brought by its owner", code("station.refused.lock.ownerBrings"))];
     }
-    const t = cloud.keepLock(entries as Entry[], ws, keep);
+    // Only the presence socket can supply a competing branch of a cloud-coordinated lock.
+    const t = cloud.keepLock(entries as Entry[], ws, keep && cloud.cloudLevel?.(ws, false) !== true);
     const head = lockHead(cloud, ws);
     const off = t.off.length > 0 ? { off: t.off } : {};
     const h = hashOf(entries.at(-1)!);

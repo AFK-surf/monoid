@@ -1,6 +1,7 @@
 // The station's own words as codes (ops/notice-code.ts): a `Said` and every notice says the same text as before, in the
 // station's language, beside a code a client takes; notices keep it in `entries.notice` and readers give it as
 // `noticeCode`.
+import { withoutSidebarProjection } from "./legacy-message-fixture.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -239,6 +240,7 @@ test("a notice keeps its code in entries.notice, read back and told as noticeCod
   store.close();
   // (a station from before the column: brought up once, its rows with none; opened again, nothing more)
   const db = new DatabaseSync(path);
+  withoutSidebarProjection(db);
   db.exec("ALTER TABLE entries DROP COLUMN notice");
   db.close();
   store = Store.open(path);

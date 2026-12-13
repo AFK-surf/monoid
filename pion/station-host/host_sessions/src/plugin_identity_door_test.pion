@@ -214,8 +214,7 @@ test "claimed identity: as it goes, the turn, the process, the wait and every jo
   }
   let job = fn(id : String, key : String) {
     let j = stored_job(station_store::JobRecord::{ id, session_key: key, name: id, command: "true", cwd: "/", port: None, token: "t-" + id, state: "running", pgid: None, exit_code: None, started_at: 1L, ended_at: None, restarts: 0L, log: "/dev/null", watch: true, queued: None, screen: None, size: None, small: None, ran_at: None })
-    jobs.jobs.set(id, j)
-    jobs.job_ids.push(id)
+    let _ = jobs.load_from_store(j)
   }
   for k in [alice, bob] {
     owner.warm.set(k, warm(false))

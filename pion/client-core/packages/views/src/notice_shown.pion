@@ -110,6 +110,7 @@ pub fn runtime_label(runtime : String) -> String {
     "kiro" => "Kiro"
     "fx" => "fx"
     "acp" => "ACP"
+    "mar" => "Monoid Agent Runtime"
     _ => "Claude Code"
   }
 }
@@ -390,6 +391,13 @@ pub fn blocked_under(messages : Array[base_codec::Json]) -> Array[base_codec::Js
   out
 }
 
+/// A regular queue notice whose code the station sent with an offer to switch accounts.
+fn is_cap_choice(code : base_codec::Json) -> Bool {
+  let key = j_str(code, "key")
+  (key == "station.notice.accountCapChoice" || key == "station.notice.accountCapProtectionChoice") &&
+  !j_bool(code, "failed") && base_codec::json_get(code, "restAt").is_none() && i18n::code_valid(code)
+}
+
 /// The notice a turn names, while its agent still stands where it left it, offering to cancel a retry at capacity,
 /// try it again, go on or move it to another account; a failure clearly another's never offering 上报 (`chat`'s loop
 /// over its agents). `agents` are the chat's sessions as its row lists them.
@@ -399,6 +407,7 @@ pub fn mark_turn_notices(
   thread : Int,
   continue_failed : Bool,
   cancel_refill~ : Bool = false,
+  cap_choices : Array[Int64] = [],
 ) -> Unit {
   for ai in 0..<agents.length() {
     let session = match base_codec::json_get(agents[ai], "session") {
@@ -435,11 +444,12 @@ pub fn mark_turn_notices(
       }
       false
     }
+    let capped = failed && status == "queued" && detail == "other: session_cap"
     let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:")) && is_session_waiting(session) {
       Some("retrySession")
     } else if failed && status == "failed" && any_of(NOTICE_AGAIN) {
       Some("againSession")
-    } else if failed && status == "queued" && detail == "other: session_cap" {
+    } else if capped {
       Some("againSession")
     } else if continue_failed && failed && status == "failed" && any_of(NOTICE_CONTINUE) {
       Some("continueSession")
@@ -484,7 +494,13 @@ pub fn mark_turn_notices(
         None => base_codec::json_null()
       }
       match mark {
-        Some(mk) => notice = nv_set(notice, mk, base_codec::json_str(key))
+        Some(mk) => {
+          notice = nv_set(notice, mk, base_codec::json_str(key))
+          let offer = capped && cap_choices.contains(about_seq.unwrap_or(-1L))
+          if offer {
+            notice = nv_set(notice, "reassignSession", base_codec::json_str(key))
+          }
+        }
         None => ()
       }
       if stop_refill {

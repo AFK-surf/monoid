@@ -7,6 +7,7 @@ import "js_json"
 import "jscase"
 import "nodepath"
 import "reader_serve"
+import "readops_core"
 import "sql_db"
 import "station_cloud"
 import "station_drivers"
@@ -243,9 +244,59 @@ fn usage_workload(w : World, db : sql_db::Db, owner : TurnOwner, ops : MemberOps
   let upper = if to < server_now { to } else { server_now }
   let asked = as_of_o.unwrap_or(upper)
   let as_of = if asked < from { from } else if asked > upper { upper } else { asked }
+  let extra = from.to_string() + "\u{0}" + to.to_string() + "\u{0}" + step.to_string()
+  // Asked again as of the same moment with nothing written since: 304 where the asker holds it, else what was answered,
+  // with no read (`workload_kept.pion`); otherwise read, its answer kept beside its tag.
+  // (the kept answers are the process's: a key names the store (`owner.data`) as well as the viewer and the window)
+  let key = owner.data + "\u{0}" + readops_core::viewer_scope_of(viewer_json(ask.viewer)) + "\u{0}" + extra
+  let sig = workload_db_sig(db)
+  match sig {
+    Some(sg) => match workload_kept_get(key, sg, as_of) {
+      Some((tag, body)) => {
+        let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+        if readops_core::if_none_match_hit(header_ci_opt(heads, "if-none-match"), tag) {
+          ask.answer_headers(304, [("etag", tag), (WORKLOAD_AS_OF_HEADER, as_of.to_string())], "")
+        } else {
+          ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], body)
+        }
+        return later_reply(owner.data)
+      }
+      None => ()
+    }
+    None => ()
+  }
   op_later(owner, ask, reader_lang(ask.headers), "usageWorkload", [
     ("from", int_text(from)), ("to", int_text(to)), ("stepMs", int_text(step)), ("asOf", int_text(as_of)), ("viewer", viewer_json(ask.viewer)),
-  ])
+  ], after=LaneAfter::Workload(own_str(extra), own_str(key), own_str(sig.unwrap_or("")), as_of))
+}
+
+/// The `asOf` a 304 of `GET /usage/workload` stands for (api/routes/usage.ts `WORKLOAD_AS_OF_HEADER`): the asker moves
+/// the window it holds on to it, its buckets unchanged.
+let WORKLOAD_AS_OF_HEADER : String = "x-stillfail-as-of"
+
+/// A workload window's ETag (api/routes/usage.ts `workloadTag`): of its window (`extra`) and the asker, and of what it
+/// says but `asOf` (the read's own clock, moving with every read of a window still running), so a window nothing was
+/// written to since is answered 304 (0 B) however late it is asked again.
+fn workload_tag(viewer : base_codec::Json, extra : String, body : String) -> String {
+  match base_codec::json_parse(body) {
+    Ok(Obj(fields)) => {
+      let plain : Array[(String, base_codec::Json)] = []
+      let mut had = false
+      for f in fields {
+        if f.0 == "asOf" {
+          had = true
+          plain.push((f.0, base_codec::json_null()))
+        } else {
+          plain.push(f)
+        }
+      }
+      if !had {
+        plain.push(("asOf", base_codec::json_null()))
+      }
+      readops_core::s1a_etag("workload", viewer, extra, base_codec::json_stringify(base_codec::json_obj(plain)))
+    }
+    _ => readops_core::s1a_etag("workload", viewer, extra, body)
+  }
 }
 
 // ---- a chat's process ended (api/routes/usage.ts `resourceRoutes`) ----

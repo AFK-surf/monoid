@@ -176,6 +176,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let (row, raw) = match views::project_chat_row_with_source(
     self.db, st, session, briefs, marks, self.rt.now(), self.lang,
     Some(fn(s : String) -> Bool { self.can_read_station_key(s, "chats:" + s) }), false,
+    fails_gone=Some(fn(s : String) -> Array[String] { self.current_fails_gone_for_station(s) }),
   ) {
     sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) if dest == st && requested.starts_with("new:") =>
     match self.local_outbox.pending_of(requested) {
@@ -209,7 +210,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let mut activity = ""
   if preview {
     for key in keys {
-      let live = self.live_value(dest, key)
+      let live = self.live_fields(dest, key, self.live_timeline_of(dest, key))
       activity = present::cj_string(present::cj_at(present::cj_at(live, "activity"), "now"), "text").unwrap_or("").trim()
       if activity.length() > 0 { break }
     }

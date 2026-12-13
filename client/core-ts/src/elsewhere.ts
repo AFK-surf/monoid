@@ -181,9 +181,10 @@ export function readItem(i: number, e: J): { said: Said[] } | { result: { call: 
       // first message of a chat it opened (chat_create) was.
       const sent = m.agent ? sentHead(m.text) : null;
       if (!m.slack || m.text.trim() === "" || (sent !== null && !sent.opened)) return [];
-      // When it was said in Slack (a Unix epoch ts >= 2001, not a small sequence number like group/Comma), else when the agent was given it.
-      const ts = Number(m.ts);
+      // When it was said in Slack (a Unix epoch ts >= 2001, not a small sequence number like group/Comma), else when the agent was given it:
+      // a Telegram message's ts is its id in its chat, no time (station instructions.ts `timeAttr`).
       const to = m.thread ?? "";
+      const ts = format.isTelegramChat(to.split("/")[0]!) ? NaN : Number(m.ts);
       // Preserve raw station file trailers (`Attached files:` / `Unfetched files...`) verbatim so Slack mrkdwn
       // transforms (e.g. `*` / `~` in filenames) never mangle attachment metadata.
       const split = heardFiles(m.text);

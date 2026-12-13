@@ -2,7 +2,7 @@
 // lock was replaced (`root A -> root B`), 1:1 with `client/core-ts/src/views/vault.ts` `recover`'s
 // `buildVerifiedRoots`, `resolveVerifiedPrevLock`, `isUntrustedReanchorTarget`, `readAllVaultItems`,
 // `hasResumableReanchor`, `migrateEarlierItems`, `recordIncompleteFlag` and its re-anchor branch, and
-// `client/core-ts/src/personal-lock.ts` `recordRecovery` / `deliverNow` / `pushPinnedNow`. A prior root counts only
+// `client/core-ts/src/personal-lock.ts` `recordRecovery` / `pushPinnedNow`. A prior root counts only
 // where its own chain pins these words' key for the workspace (`recovery_pubs[t]`); the root pinned says it succeeds
 // them (`recovery_succeeds`) on the cloud's CAS first; each vault's version before is written down here and read back
 // before its next version is sent (`before`, `reanchorBefore`), so a crash or a station back late leaves it to be
@@ -333,7 +333,7 @@ let VAULT_SUCCESSION_SAID : Int = 1
 let VAULT_SUCCESSION_REFUSED : Int = 2
 
 /// The root pinned said to succeed the prior roots of these words, once a recovery, on the cloud's CAS first, then
-/// brought to the stations (`recordRecovery` with `succeeds`, `deliverNow`, `pushPinnedNow`): those that signed a vault
+/// brought to the stations (`recordRecovery` with `succeeds`, `pushPinnedNow`): those that signed a vault
 /// of theirs first, the others after, none it says already, within what it may say. `k(true)` to go on, `k(false)`
 /// where the lock pins other words (counted unverified, and so is every vault after it this recovery); a failure fails
 /// the recovery. Said once taken (`VAULT_SUCCESSION_SAID`), never before.
@@ -445,26 +445,20 @@ fn ClientCore::vault_record_succession_k(self : ClientCore, r : VaultRecovering,
   }, succeeds~)
 }
 
-/// What waits of the person's own lock brought now, then the chain pinned brought to their stations again
-/// (`deliverNow`, `pushPinnedNow`): a station that missed a write the cloud took gets it; whatever each answers.
+/// Push the pinned chain again to stations that missed a committed write.
 fn ClientCore::vault_person_push_k(self : ClientCore, k : () -> Unit) -> Unit {
   let fence = self.personal_fence()
-  self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-    self.personal_deliver_once_k(fence, Map::new(), fn() -> Unit {
-      done()
-      let pinned = self.personal_pinned()
-      if pinned.length() == 0 {
-        k()
-        return
-      }
-      self.personal_bring_k(fence, pinned, fn(b : PersonalBrought) -> Unit {
-        // (a station refusing it read again, `#fastPathStations`' `refresh`)
-        if (match b.refusal() { Some(e) => e.code == "lock_refused"; None => false }) {
-          self.personal_read_soon(None, join=false)
-        }
-        k()
-      })
-    })
+  let pinned = self.personal_pinned()
+  if pinned.length() == 0 {
+    k()
+    return
+  }
+  self.personal_bring_k(fence, pinned, fn(b : PersonalBrought) -> Unit {
+    // (a station refusing it read again, `#fastPathStations`' `refresh`)
+    if (match b.refusal() { Some(e) => e.code == "lock_refused"; None => false }) {
+      self.personal_read_soon(None, join=false)
+    }
+    k()
   })
 }
 

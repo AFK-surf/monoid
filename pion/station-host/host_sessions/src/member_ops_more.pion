@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "http"
+import "readops_usage"
 import "sql_db"
 import "station_sys"
 
@@ -100,6 +101,31 @@ fn parse_usage_query_fields(
     ("history", base_codec::json_bool(history)),
     ("remoteRuns", base_codec::json_bool(remote_runs)),
   ]
+  let parts = find_param(pairs, "parts")
+  match find_param(pairs, "daily") {
+    Some("index") => {
+      match history_to {
+        Some(ht) if history && ht - 60L * 86400000L == from && to == I64_MAX && parts.is_none() => ()
+        _ => return Err("invalid usage window")
+      }
+      fields.push(("daily", base_codec::json_str("index")))
+      for key in ["prefix", "owners"] {
+        match find_param(pairs, key) {
+          Some(value) if value.length() == 64 => fields.push((key, base_codec::json_str(value)))
+          _ => ()
+        }
+      }
+    }
+    Some("blocks") => {
+      match parts {
+        Some(keys) if readops_usage::valid_usage_parts(keys) => fields.push(("parts", base_codec::json_str(keys)))
+        _ => return Err("invalid usage parts")
+      }
+      fields.push(("daily", base_codec::json_str("blocks")))
+    }
+    Some(_) => return Err("invalid usage request")
+    None => ()
+  }
   match remote_from { Some(rf) => fields.push(("remoteFrom", int_text(rf))); None => () }
   match (history_from, history_to) {
     (Some(hf), Some(ht)) => fields.push(("historyRange", base_codec::json_obj([("from", int_text(hf)), ("to", int_text(ht))])))
@@ -131,9 +157,11 @@ fn usage_etag_extra(lang : String, fields : Array[(String, base_codec::Json)]) -
     }
     None => ("", "")
   }
+  let daily = str_of("daily")
+  let suffix = if daily == "" { "" } else { "\u{0}" + daily + "\u{0}" + str_of("parts") }
   lang + "\u{0}" + str_of("from") + "\u{0}" + str_of("to") + "\u{0}" + str_of("tz") + "\u{0}" +
   bool_of("history", false) + "\u{0}" + hfrom + "\u{0}" + hto + "\u{0}" +
-  bool_of("remoteRuns", true) + "\u{0}" + str_of("remoteFrom") + "\u{0}" + bool_of("reading", false)
+  bool_of("remoteRuns", true) + "\u{0}" + str_of("remoteFrom") + "\u{0}" + bool_of("reading", false) + suffix
 }
 
 // GET /usage (api/routes/usage.ts `usageRoutes`): reads `usage` readop with `&remoteRuns=0&remoteFrom=` and exact `s1a_etag` 304.

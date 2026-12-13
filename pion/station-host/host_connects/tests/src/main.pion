@@ -679,6 +679,11 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: feishu_api_files_e2e")
     Err(e) => return fail(w, e)
   }
+  // (in the connects' core run, with the other connects' end to end tests, once per CI invocation of it)
+  match test_telegram_download_stop_e2e(w) {
+    Ok(_) => io_println(w, "PASS: telegram_download_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
   let without_comma_ws = args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws"
   if !without_comma_ws {
     match test_comma_ws_inflight_and_surface_scope(w, base) {

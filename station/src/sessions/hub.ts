@@ -23,7 +23,7 @@ import { pluginAskWaits, SystemCards } from "./system-cards.ts";
 import type { CloudArchive } from "../replica/cloud-archive.ts";
 
 /// What the hub asks of the cloud archive (replica/cloud-archive.ts `CloudArchive`).
-export type HubCloudArchive = Pick<CloudArchive, "kick" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment" | "cancelConversation" | "releaseConversation">;
+export type HubCloudArchive = Pick<CloudArchive, "kick" | "restoreForDeletion" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment" | "cancelConversation" | "releaseConversation">;
 import { resolveSessionUploadsDir } from "./uploads-dir.ts";
 import { CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { createHash, randomBytes } from "node:crypto";
@@ -53,16 +53,16 @@ import { type Coded, code, coded, failedCode, type NoticeCode, render } from "..
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, telegramSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
-import { comingWs, handedWs, sees } from "../store/rows.ts";
-import { isNotice, markNotice } from "./chat.ts";
+import { comingWs, handedWs, sees, STATION_AUTHOR } from "../store/rows.ts";
+import { isNotice, markNotice, sessionKey } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
-import { AccountCapError, Accounts, overageCreditsCode, type RunOn } from "./accounts.ts";
+import { AccountCapError, Accounts, capChoiceNotice, overageCreditsCode, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
 
 /// Cross-station concurrency coordinator (`Sharing`) wired into `Hub`.
@@ -113,8 +113,7 @@ import { ProcessJobsBuilder } from "../jobs/process-jobs-builder.ts";
 
 type Json = any;
 
-/// A multi-session connect's session for one thread.
-export const sessionKey = (connect: string, channel: string, threadTs: string) => `${connect}:${channel}:${threadTs}`;
+export { sessionKey } from "./chat.ts";
 
 /// A new session for a single-session connect.
 export const newSingleSessionKey = (connect: string) => `${connect}:s-${randomBytes(4).toString("hex")}`;
@@ -209,7 +208,7 @@ async function placeDownloadedCopy(srcPath: string, destPath: string): Promise<v
   }
 }
 /// How long transcripts' lengths are gathered before they are written (`noteLength`).
-export const LENGTHS_GATHER_MS = 5_000;
+export const LENGTHS_GATHER_MS = 30_000;
 
 const NOTHING_COLD: ColdStorage = { isCold: async () => false, restore: () => {}, pack: () => {} };
 
@@ -480,6 +479,9 @@ export class Retiring extends Error {
 
 /// Deterministic configuration error while opening a session (retrying will not succeed until config changes).
 class PermanentSessionError extends Error {}
+
+/// How many threads whose refusal was told are kept (the Pion station's `AWAY_TOLD_MAX`).
+const REFUSED_TOLD_MOST = 4096;
 
 /// What a station retired from `ws` says its chats there are of once the station they went to took them: no workspace
 /// it is in, so they are out of every device's sight here (replica/retire.ts).
@@ -763,6 +765,8 @@ export class Hub {
   private servedSessions = new Map<string, string>();
   /// In-flight turn opens/starts reserving a local concurrency slot before `processState()` becomes `"running"`.
   private inFlightClaims = new Map<string, string>();
+  /// A recent owner refusal confirms that a full snapshot is still current. A lower count always gets a new try.
+  private readonly fullAt = new Map<string, { active: number; cap: number; at: number }>();
   /// Profile of each session whose actor runs now, as last synced (`syncActiveSlots`): counted without a store read.
   private runningProfiles = new Map<string, string>();
   /// Last overage-credit epoch (`${accountKey}\0${epochKey}`) already announced in each session's chat.
@@ -1203,15 +1207,19 @@ export class Hub {
     return this.actors.get(key)?.processState() === "running";
   }
 
-  /// Once session `key`'s turn ended, as the store says it (at once where none runs).
-  turnEnded(key: string): Promise<void> {
-    if (!this.busy(key)) return Promise.resolve();
+  /// Wait until the store reports the turn ended, or the caller stops waiting. Never stop the turn itself.
+  turnEnded(key: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || !this.busy(key)) return Promise.resolve();
     return new Promise((resolve) => {
-      const off = this.store.subscribe((change) => {
-        if (change.type !== "session" || change.key !== key || this.busy(key)) return;
+      const done = () => {
         off();
+        signal?.removeEventListener("abort", done);
         resolve();
+      };
+      const off = this.store.subscribe((change) => {
+        if (change.type === "session" && change.key === key && !this.busy(key)) done();
       });
+      signal?.addEventListener("abort", done, { once: true });
     });
   }
 
@@ -1786,7 +1794,7 @@ export class Hub {
         // (a Codex thread by its id, for the driver taking it up with no snapshot: a station that crashed left none, and
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
-        const resume = snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp") && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
+        const resume = (snap.runtime === "mar" || (snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp"))) && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
         const rawListener = actor.listener(generation);
         const listener = (event: RuntimeEvent) => {
           if (event.type === "turnEnded") queuedTurnEnd = true;
@@ -2103,13 +2111,34 @@ export class Hub {
         }
       } catch (error) {
         log.error("hub", "cannot create session", { session: key, error: (error as Error).message });
-        // Durable-cursor transports like WeChat must not acknowledge or advance their cursor on transient failures.
-        if (connect.kind === "weixin" && !(error instanceof PermanentSessionError)) {
+        // Durable-cursor transports like WeChat and Telegram must not acknowledge or advance their cursor on transient failures.
+        if ((connect.kind === "weixin" || connect.kind === "telegram") && !(error instanceof PermanentSessionError)) {
           throw error;
         }
-        await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []);
+        // (a connect that is not Telegram's tells every refusal, as before: only a durable-cursor update that comes again needs a mark)
+        if (connect.kind !== "telegram") {
+          await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []);
+          return;
+        }
+        // (said once to a thread, and again to a message that mentions the bot)
+        const told = `${connect.id}\0${here.channel}\0${here.threadTs}`;
+        if (this.refusedTold.has(told) && !message.addressed) return;
+        this.refusedTold.delete(told);
+        this.refusedTold.add(told);
+        if (this.refusedTold.size > REFUSED_TOLD_MOST) this.refusedTold.delete(this.refusedTold.values().next().value as string);
+        // (a notice that fails keeps the update, as a durable-cursor transport must, and its thread is not marked as told;
+        // one its platform can never take is passed)
+        await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []).catch((e) => {
+          if (chat.undeliverable?.(e) !== true) {
+            this.refusedTold.delete(told);
+            throw e;
+          }
+          log.warn("hub", "notice of a refused chat cannot be delivered; its update is passed", { session: key, error: (e as Error).message });
+        });
         return;
       }
+      // (taken, so a later refusal of this thread is told anew)
+      if (connect.kind === "telegram") this.refusedTold.delete(`${connect.id}\0${here.channel}\0${here.threadTs}`);
       // As the broker did: a new session says first where it can be followed. Once, as it starts; not waited for. In
       // Slack's own link form: what the station posts is sent as written.
       const link = single ? undefined : this.link(key);
@@ -2167,10 +2196,17 @@ export class Hub {
       said = { text: [said.text, ...missing].filter((t) => t !== "").join("\n\n"), attachments: said.attachments };
     }
     const fromBot = message.fromBot === true || chat.knownPerson?.(message.user)?.bot === true;
-    const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: message.ts, authorKind: "person", author: message.user, ...said, ...(fromBot ? { fromBot: true } : {}) });
+    // The files are recorded in the message's own transaction: a message kept without them could never get them, its
+    // redelivery being the same message (a Telegram update whose files failed to write is delivered again).
+    const deferred = [...quotedFiles, ...deferredMessageFiles];
+    const [n, fresh] = this.store.insertMessage(
+      { thread: thread.id, ts: message.ts, authorKind: "person", author: message.user, ...said, ...(fromBot ? { fromBot: true } : {}) },
+      undefined,
+      undefined,
+      deferred,
+    );
     if (fresh) {
-      const deferred = [...quotedFiles, ...deferredMessageFiles];
-      if (deferred.length > 0) this.store.recordDeferredFiles(thread.id, n, deferred);
+      // (recorded above)
     } else if (late) {
       this.store.completeMessage(thread.id, n, said.text, said.attachments);
       if (quotedFiles.length > 0) this.store.recordDeferredFiles(thread.id, n, quotedFiles);
@@ -2193,6 +2229,9 @@ export class Hub {
   /// The messages recorded without a quoted message (no agent active when first seen), as `thread:n` (the newest;
   /// a restart forgets them). Brought in should another connect of theirs bring an agent it mentions (`acceptInTurn`).
   private readonly unfetched = new Set<string>();
+  /// The threads whose refused new chat was told, which the Pion station keeps alike (`AWAY_TOLD_MAX`): a thread is told
+  /// once, and again to a message that mentions the bot, until its messages are taken again or the notice did not go.
+  private readonly refusedTold = new Set<string>();
 
   /// The quoted messages already brought in, as `thread:message` (the newest; a restart forgets them, and one is brought once more).
   private readonly quotedIn = new Set<string>();
@@ -2232,8 +2271,12 @@ export class Hub {
     // Asked before the thread exists, so a connect seeing the same message meanwhile cannot record it ahead of these.
     const thread = this.store.openThread(surface, message.channel, message.threadTs, null, createdBy);
     for (const m of earlier) {
-      const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: m.ts, authorKind: "person", author: m.user, text: m.text, attachments: [], ...(m.fromBot === true ? { fromBot: true } : {}) });
-      if (fresh && m.files && m.files.length > 0) this.store.recordDeferredFiles(thread.id, n, m.files);
+      this.store.insertMessage(
+        { thread: thread.id, ts: m.ts, authorKind: "person", author: m.user, text: m.text, attachments: [], ...(m.fromBot === true ? { fromBot: true } : {}) },
+        undefined,
+        undefined,
+        m.files,
+      );
     }
     return thread;
   }
@@ -2438,6 +2481,8 @@ export class Hub {
       this.store.touch(key);
       const row = this.store.getSession(key);
       if (!row) return;
+      // Keep external input in deliveries for the destination (or for wakeChat if it stays).
+      if (this.store.chatWrites.moving(key)) return;
       const actor = this.actor(row);
       if (command === null) {
         void actor.kick();
@@ -2522,6 +2567,11 @@ export class Hub {
     return rows;
   }
 
+  /// Check the whole selection before either batch operation changes its first session.
+  interruptedTargets(viewer: InWorkspace, keys?: string[]): string[] {
+    return (keys ?? [...this.interruptedByRestart]).filter((key) => this.interruptedByRestart.has(key) && sees(viewer, this.store.sessionWs(key) ?? null));
+  }
+
   /// Resumes sessions interrupted by a non-update restart visible to `viewer` (optionally narrowed to `keys`),
   /// gently staggered on the hub clock so a batch click does not spike the machine all at once.
   resumeInterrupted(viewer: InWorkspace, keys?: string[]): number {
@@ -2592,7 +2642,7 @@ export class Hub {
     for (const row of running) {
       // Taken up from the previous station: its turn runs on.
       if (this.adopted.has(row.key) || !this.online(row)) continue;
-      if (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key))) {
+      if (row.runtime === "mar" || (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key)))) {
         log.info("hub", "turn cut off by non-update restart; awaiting manual resume", { session: row.key });
         void this.actor(row).cutOffByRestart().then((interrupted) => {
           if (!interrupted) return;
@@ -2660,20 +2710,25 @@ export class Hub {
     return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share), ...(p.runtime === "acp" ? { acp: structuredClone(p.acp), env: structuredClone(p.env) } : {}) }));
   }
 
-  /// A profile newly became available to a workspace: retry its failed starts without a second message. A profile
-  /// belonging to another workspace is not available, even when its copy has arrived at this station.
+  /// A borrowed account that stops serving a workspace retires the processes using it there. A profile newly
+  /// available to a workspace wakes its failed starts without a second message.
   profilesChanged() {
     const before = this.profileScopes;
     const after = this.config().profiles;
     this.profileScopes = this.copyProfileScopes(after);
     if (before === null) return;
-    const scope = (p: Profile) => {
-      const share = p.share as { borrowed?: unknown; workspaces?: unknown } | undefined;
-      return JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], share?.borrowed, share?.workspaces]);
-    };
+    const share = (p: Profile) => p.share as { borrowed?: unknown; workspaces?: unknown; paused?: unknown } | undefined;
+    const scope = (p: Profile) => JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], share(p)?.borrowed, share(p)?.workspaces]);
     const previous = new Map(before.map((p) => [p.id, p]));
+    const current = new Map(after.map((p) => [p.id, p]));
+    const changed: Profile[] = [];
+    const changedIds = new Set(previous.keys());
     for (const p of after) {
       const prev = previous.get(p.id);
+      if (!prev || scope(prev) !== scope(p)) {
+        changed.push(p);
+        changedIds.add(p.id);
+      } else changedIds.delete(p.id);
       if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
         for (const row of this.store.listSessions()) {
           if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
@@ -2701,13 +2756,23 @@ export class Hub {
         }
       }
     }
-    const changed = after.filter((p) => !previous.has(p.id) || scope(previous.get(p.id)!) !== scope(p));
-    if (changed.length === 0) return;
+    if (changedIds.size === 0) return;
     const home = this.workspaces()[0] ?? null;
     for (const actor of this.actors.values()) {
       const row = this.store.getSession(actor.key);
-      if (!row || row.archivedAt !== null || this.handedOver(row.key) || !this.store.hasPending(row.key) || !this.online(row)) continue;
+      if (!row || row.archivedAt !== null || this.handedOver(row.key)) continue;
       const allowed = (p: Profile) => p.enabled !== false && p.runtimes.includes(actor.runtime) && allowedIn(p, row.ws ?? null, home);
+      const profileId = actor.processProfile() ?? (actor.isOpening() ? row.profile : null);
+      if (profileId !== null && changedIds.has(profileId)) {
+        const prior = previous.get(profileId);
+        const next = current.get(profileId);
+        // A copy paused here is already handled by Accounts' profileGone callback.
+        const pausedHere = next?.enabled === false && share(next)?.paused === true;
+        if (prior && share(prior)?.borrowed === true && !pausedHere && allowed(prior) && (!next || !allowed(next))) {
+          void actor.profileWithdrawn(profileId).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: profileId, error: (error as Error).message }));
+        }
+      }
+      if (changed.length === 0 || !this.store.hasPending(row.key) || !this.online(row)) continue;
       const added = new Set(changed.filter((p) => allowed(p) && (!previous.has(p.id) || !allowed(previous.get(p.id)!))).map((p) => p.id));
       if (added.size === 0) continue;
       // A start may still be in flight when the profile arrives. Once its queue reaches this barrier, retry only if
@@ -3137,6 +3202,46 @@ export class Hub {
     }
   }
 
+  /// Stops all running/up jobs belonging to session `key` (reused by archive and session deletion).
+  async endJobs(key: string): Promise<void> {
+    const jobs = this.jobs;
+    if (!jobs) return;
+    let old = false;
+    if (this.prepareSessionUpJobs !== null) {
+      try {
+        if (this.store.sessionHasUpJob(key) === null) await this.prepareSessionUpJobs(key);
+      } catch (error) {
+        // A failure must not leave an archived or deleted session's service running: the old lookup is still exact.
+        old = true;
+        log.warn("hub", "preparing jobs for session close failed", { session: key, error: (error as Error).message });
+      }
+    }
+    for (const id of this.store.upJobIds(key, old)) {
+      try {
+        await jobs.stop(id);
+        log.info("hub", "job stopped with its session closed", { session: key, job: id });
+      } catch (error) {
+        log.warn("hub", "job not stopped", { session: key, job: id, error: (error as Error).message });
+      }
+    }
+  }
+
+  /// Deferred `.retiring` disk cleanups from cascade deletes, awaited at shutdown.
+  private retiringCleanups = new Set<Promise<void>>();
+
+  trackRetiringCleanup(task: Promise<void>): void {
+    const tracked = task.catch(() => undefined).finally(() => {
+      this.retiringCleanups.delete(tracked);
+    });
+    this.retiringCleanups.add(tracked);
+  }
+
+  async waitRetiringCleanups(): Promise<void> {
+    while (this.retiringCleanups.size > 0) {
+      await Promise.all([...this.retiringCleanups]);
+    }
+  }
+
   async shutdown() {
     this.holdsRunners = false;
     this.incoming.abort();
@@ -3148,6 +3253,7 @@ export class Hub {
     await this.processJobs?.close();
     await Promise.all([...this.actors.values()].map((a) => a.dispose()));
     await this.waitRestores();
+    await this.waitRetiringCleanups();
     await this.actorsProgram?.close();
     await Promise.all([...this.drivers.values()].map((d) => d.shutdown()));
   }
@@ -3155,8 +3261,8 @@ export class Hub {
   /// Transcripts' lengths not written yet, and whether their write is due (`noteLength`).
   private lengths = new Map<string, number>();
   private lengthsDue = false;
-  /// The sessions whose length was written in this process.
-  private lengthWritten = new Set<string>();
+  /// The last transcript length successfully written per session in this process.
+  private lengthWritten = new Map<string, number>();
 
   /// A transcript's length, written with the others' that come within LENGTHS_GATHER_MS: one statement of its own at each
   /// read was one at every step of every agent at work, on the main thread. Only a session's summary reads it (its
@@ -3165,9 +3271,10 @@ export class Hub {
   /// Written as the hub stops (a handover, a shutdown); one lost in a crash is read again, as the next station follows
   /// its transcript from the start (live.ts `begin`).
   private noteLength(key: string, n: number) {
+    if (this.lengthWritten.get(key) === n && !this.lengths.has(key)) return;
+    const wasPending = this.lengths.has(key);
     this.lengths.set(key, n);
-    if (!this.lengthWritten.has(key)) {
-      this.lengthWritten.add(key);
+    if (!this.lengthWritten.has(key) && !wasPending) {
       this.writeLengths([key]);
       return;
     }
@@ -3188,6 +3295,7 @@ export class Hub {
     if (lengths.size === 0) return;
     try {
       this.store.setTranscriptLengths(lengths, !blocking);
+      for (const [key, n] of lengths) this.lengthWritten.set(key, n);
     } catch (error) {
       if (error instanceof MessageWriteBusy) {
         // Another process holds the SQLite write lock: put back anything not superseded and retry on the next gather
@@ -3259,6 +3367,7 @@ export class Hub {
     if (kind === "comma") return commaSurface(connect);
     if (kind === "group") return groupSurface(connect);
     if (kind === "weixin") return weixinSurface(connect);
+    if (kind === "telegram") return telegramSurface(connect);
     if (connect === "channel" && kind === undefined) return STILLFAIL_SURFACE;
     return slackSurface(connect, this.chatOf(connect)?.workspace() ?? null);
   }
@@ -3385,7 +3494,7 @@ export class Hub {
       throw new PermanentSessionError("The ACP connect must bind one enabled profile that serves its model in the home workspace");
     }
     const savedProfiles = boundFits.length > 0 ? boundFits.map((p) => p.id) : null;
-    const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false);
+    const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false, { newChat: runtime });
     const roomDir = sessionRoomDirOf(
       config.dataDir,
       key,
@@ -3431,8 +3540,9 @@ export class Hub {
   /// How to ask decision model `model` now for a connect of workspace `ws`: on the first profile that workspace may use,
   /// usable now and with that model verified (none: no such profile).
   decisionTransport(model: string, ws: string | null) {
-    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
-    return decisionTransport(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined, model);
+    const read = this.accounts.healthReader();
+    const allowed = this.profilesIn(ws).filter((p) => usable(read(p.id)));
+    return decisionTransport(allowed, (p) => read(p.id)?.check?.decision as Capability | undefined, model);
   }
 
   /// A new session's tier (`tier`: its connect runs by tiers) and listing from its first message `text`, one request of
@@ -3459,8 +3569,9 @@ export class Hub {
 
   /// The first decision model a profile workspace `ws` may use, usable now, has verified (model-tiers.ts).
   firstDecisionModel(ws: string | null): string | undefined {
-    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
-    return firstDecisionModel(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined);
+    const read = this.accounts.healthReader();
+    const allowed = this.profilesIn(ws).filter((p) => usable(read(p.id)));
+    return firstDecisionModel(allowed, (p) => read(p.id)?.check?.decision as Capability | undefined);
   }
 
 
@@ -3598,13 +3709,14 @@ export class Hub {
       return typeof name === "string" ? name : null;
     };
     const change = { was: runShown(was, named), now: runShown(now, named) };
-    // Before a brand-new session has ever opened a runtime process, falling back to another auto-picked account on the
-    // same runtime/model is still initial account selection, not a mid-conversation switch.
+    // Initial selection can include a local prewarm. Imported transcripts already have a conversation.
     if (
       !was.profilePinned &&
       !runChanged(change) &&
-      was.runtimeSessionId === null &&
-      this.store.runtimeSessions(key).length === 0
+      !was.cwd &&
+      (was.runtimeSessionId === null
+        ? this.store.runtimeSessions(key).length === 0
+        : !this.store.hasTurns(key) && this.store.ranOn(key, was.runtimeSessionId) === was.profile)
     ) {
       return;
     }
@@ -3728,19 +3840,126 @@ export class Hub {
     this.activeMoved(prev, this.effectiveProfile(key));
   }
 
-  /// Selects the profile for session `key` and, when the chosen profile is a capped borrowed subscription, atomically
-  /// claims a cross-station concurrency slot on its host station; if the host reports it full, falls back to any other
-  /// uncapped account before throwing `AccountCapError`.
+  /// Run inside the same serial actor task that delivers the pending input. Reserve the slot before publishing
+  /// a change, so a failed or late claim leaves the source profile, transcript and queue position untouched.
+  private async reassignCap(key: string, thread: number, seq: number, ahead: number): Promise<boolean> {
+    const actor = this.actors.get(key);
+    const waiting = () => {
+      if (!actor?.acceptsCapMove() || actor !== this.actors.get(key)) return null;
+      const row = this.store.getSession(key);
+      if (!row || row.running || row.archivedAt !== null || row.profilePinned || this.heldChats.has(key)) return null;
+      const turn = this.store.latestTurnWithProfile(key);
+      if (turn?.profile !== row.profile || !this.store.hasRunInContext(row) || turn.summary.outcome !== "failed" || turn.summary.detail !== "other: session_cap") return null;
+      const about = turn.summary.about;
+      if (!about || about.thread !== thread || about.seq !== seq) return null;
+      const entry = this.store.getEntry(thread, seq);
+      if (entry?.authorKind !== STATION_AUTHOR || entry.ts !== about.ts ||
+          !capChoiceNotice(entry.noticeCode?.key)) return null;
+      return { row, id: turn.id };
+    };
+    const initial = waiting();
+    if (!initial) return false;
+    const { row } = initial;
+    const current = () => {
+      const now = waiting();
+      return now?.id === initial.id && now.row.profile === row.profile && now.row.runtime === row.runtime &&
+        now.row.model === row.model && now.row.runtimeSessionId === row.runtimeSessionId ? now.row : null;
+    };
+    const coord = this.slotCoordinator;
+    const source = this.accounts.profile(row.profile);
+    // Drain a local opening in order. Only skip the switch if this chat can take a slot after earlier waiters.
+    if (ahead >= 0 && source && !coord?.needsRemoteSlot(source) && this.accounts.accountMaxSessions(source.id) !== undefined &&
+        this.accounts.underCap(source, key)) {
+      const canResume = ahead === 0 || this.accounts.underCap(source, key, ahead);
+      this.drainCapQueue();
+      if (canResume) return false;
+    }
+    const rejected = new Set<string>();
+    for (;;) {
+      let live = current();
+      if (!live) return false;
+      const candidates = this.accounts.capAlternatives(live).filter((p) => !rejected.has(this.accounts.accountKeyOf(p.id)));
+      if (candidates.length === 0) {
+        const said = code("station.notice.accountCapChoiceUnavailable");
+        const last = this.store.entriesBefore(thread, null, 1)[0];
+        if (last?.authorKind === STATION_AUTHOR && last.noticeCode?.key === said.key) return false;
+        await postNotice(this.deps, key, render(said), null, null, undefined, undefined, said);
+        return false;
+      }
+      const target = this.accounts.pick(candidates, row.model, true, key);
+      const account = this.accounts.accountKeyOf(target.id);
+      const remote = coord?.needsRemoteSlot(target);
+      this.inFlightClaims.set(key, target.id);
+      let moved = false;
+      try {
+        if (remote && coord) {
+          rejected.add(account);
+          let grant;
+          try {
+            grant = await coord.claimBorrowedSlot(target, key, false, row.ws);
+          } catch {
+            continue;
+          }
+          if (!grant.ok || (grant.fallback && coord.needsRemoteSlot(target))) continue;
+          live = current();
+          if (!live) return false;
+          if (!this.accounts.capAlternatives(live).some((p) => p.id === target.id && this.accounts.accountKeyOf(p.id) === account)) continue;
+        } else {
+          this.activeMoved(undefined, target.id);
+        }
+        // An imported id has no source row until its first open. Keep its owner for startsAfresh.
+        if (live.runtimeSessionId) this.store.ranIn(key, live.runtimeSessionId, live.profile);
+        this.store.setSessionProfile(key, target.id, false, live.profiles ?? null);
+        moved = true;
+        this.notifyMoved(key, row);
+        return true;
+      } finally {
+        if (!moved) this.releaseClaim(key);
+      }
+    }
+  }
+
+  /// A borrowed count is a hint. Even a full snapshot may predate a release, but starting on that snapshot
+  /// requires a real grant from the owner. No local fallback, forced admission or speculation on another account.
+  private async claimWaitingSlot(row: SessionRow, profile: RunOn, coord: SlotCoordinator, full: AccountCapError): Promise<RunOn> {
+    const key = row.key;
+    const recent = this.fullAt.get(profile.id);
+    if (recent && recent.cap === full.cap && recent.active === full.active && this.now() - recent.at < 5000) throw full;
+    this.inFlightClaims.set(key, profile.id);
+    let accepted = false;
+    try {
+      const grant = await coord.claimBorrowedSlot(profile, key, false, row.ws);
+      if (!grant.ok || grant.fallback) {
+        this.fullAt.set(profile.id, { active: full.active, cap: full.cap, at: this.now() });
+        if (!grant.ok) throw this.accounts.waitingOn(row, grant.active, grant.cap, grant.protection);
+        throw full;
+      }
+      this.fullAt.delete(profile.id);
+      accepted = true;
+      return profile;
+    } finally {
+      if (!accepted) this.releaseClaim(key);
+    }
+  }
+
+  /// Select and claim a slot. Only chats without context can automatically reroute on a cap refusal.
   private async acquireRunOn(key: string, holding = false, across = false, forceCap = false): Promise<RunOn> {
     const coord = this.slotCoordinator;
+    // Only a choice binds Retry to the original account. A legacy notice can be for an account its
+    // session has yet to move to (a rate limit on A, waiting on B). Resolve this before any move.
+    const queued = forceCap ? this.store.latestTurnWithProfile(key) : null;
+    const about = queued?.summary.detail === "other: session_cap" ? queued.summary.about : null;
+    const admission = about && capChoiceNotice(this.store.getEntry(about.thread, about.seq)?.noticeCode?.key)
+      ? queued?.profile ?? false : forceCap;
+    const forced = (profile: RunOn) => admission === true || admission === profile.id;
     // Started past the cap as a person asked: on that profile the cap never queues it again (`Store.capAdmitted`), its
     // later turns and a process opened again after it went idle alike.
     const admit = (profile: RunOn) => {
       // (a borrowed account whose host has not told its cap yet is let on too: its cap may come after)
-      if (forceCap && !billedPerUse(profile) && (this.accounts.accountMaxSessions(profile.id) !== undefined || coord?.needsRemoteSlot(profile) === true)) this.store.admitOverCap(key, profile.id);
+      if (forced(profile) && !billedPerUse(profile) && (this.accounts.accountMaxSessions(profile.id) !== undefined || coord?.needsRemoteSlot(profile) === true)) this.store.admitOverCap(key, profile.id);
     };
     if (!coord) {
-      const profile = this.accounts.runOn(key, holding, false, across, forceCap);
+      const profile = this.accounts.runOn(key, holding, false, across, admission);
       if (!billedPerUse(profile) && this.accounts.accountMaxSessions(profile.id) !== undefined) {
         this.inFlightClaims.set(key, profile.id);
       }
@@ -3765,9 +3984,15 @@ export class Hub {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       let profile: RunOn;
       try {
-        profile = this.accounts.runOn(key, holding, true, across, forceCap, rejectedCapped.size > 0 ? rejectedCapped : undefined);
+        profile = this.accounts.runOn(key, holding, true, across, admission, rejectedCapped.size > 0 ? rejectedCapped : undefined);
       } catch (e) {
         this.dropInFlight(key);
+        if (e instanceof AccountCapError && e.wait && e.profileId === initialRow.profile) {
+          const own = this.accounts.profile(e.profileId);
+          if (own && coord.needsRemoteSlot(own) && this.localActiveForAccount(e.wait.account) < e.cap) {
+            return this.claimWaitingSlot(initialRow, own, coord, e);
+          }
+        }
         if (e instanceof AccountCapError && lastReject !== null && rejectedCapped.has(e.profileId) && e.active < lastReject.active) {
           throw new AccountCapError(lastReject.profile, lastReject.profileId, lastReject.active, lastReject.cap, lastReject.protection);
         }
@@ -3784,7 +4009,10 @@ export class Hub {
         admit(profile);
         return profile;
       }
-      const force = forceCap || holding || initialRow.profilePinned || this.store.capAdmitted(key) === profile.id;
+      // A switch claimed by reassignCap (or by the warm agent's profile check) already owns this slot.
+      if (this.inFlightClaims.get(key) === profile.id && coord.hasBorrowedSlot(key)) return profile;
+      this.fullAt.delete(profile.id);
+      const force = forced(profile) || holding || initialRow.profilePinned || this.store.capAdmitted(key) === profile.id;
       this.inFlightClaims.set(key, profile.id);
       let claimed: SlotClaimResult;
       try {
@@ -3795,12 +4023,26 @@ export class Hub {
         throw e;
       }
       if (claimed.ok) {
+        if (claimed.fallback && !force && profile.id === initialRow.profile) {
+          const last = this.store.latestTurnWithProfile(key);
+          // A timeout cannot wake a queued turn. An explicit legacy reply still needs room now.
+          if (last?.profile === profile.id && last.summary.detail === "other: session_cap" && last.summary.outcome === "failed" &&
+              (coord.needsRemoteSlot(profile) || !this.accounts.underCap(profile, key))) {
+            this.releaseClaim(key);
+            const cap = this.accounts.accountMaxSessions(profile.id) ?? 1;
+            throw this.accounts.waitingOn(initialRow, cap, cap, this.accounts.accountInProtection(profile.id));
+          }
+        }
         this.finishRunOnNotice(key, initialRow, profile);
         admit(profile);
         return profile;
       }
       this.dropInFlight(key);
       restoreInitial();
+      if (profile.id === initialRow.profile && !force && this.store.hasRunInContext(initialRow)) {
+        this.fullAt.set(profile.id, { active: claimed.active, cap: claimed.cap, at: this.now() });
+        throw this.accounts.waitingOn(initialRow, claimed.active, claimed.cap, claimed.protection);
+      }
       rejectedCapped.add(profile.id);
       lastReject = { profile: profile.name, profileId: profile.id, active: claimed.active, cap: claimed.cap, protection: claimed.protection };
     }
@@ -3878,6 +4120,7 @@ export class Hub {
         return this.skillsLinker ? this.skillsLinker(row, person) : linkSkills(row, this.deps, person);
       },
       sessionSkills: async (key) => (await skillsForSession(this, key)).resolved,
+      moving: (key) => this.store.chatWrites.moving(key),
       pendingDeliveries: async (key, signal) => this.pendingDeliveries
         ? this.pendingDeliveries(key, signal) : this.store.pendingMessages(key),
       deliveryCardState: async (thread, n, signal) => {
@@ -3898,6 +4141,7 @@ export class Hub {
       },
       chat: (connect) => this.chatOf(connect),
       driver: (runtime) => this.sessionDriver(runtime),
+      reassignCap: (key, thread, seq, ahead) => this.reassignCap(key, thread, seq, ahead),
       runOn: (key, holding, across, forceCap) => this.servedNow(this.accounts.runOn(key, holding, false, across, forceCap)),
       acquireRunOn: async (key, holding, across, forceCap) => this.served(key, await this.acquireRunOn(key, holding, across, forceCap)),
       releaseClaim: (key) => this.releaseClaim(key),
@@ -3984,28 +4228,7 @@ export class Hub {
           }
         }
       },
-      endJobs: async (key) => {
-        const jobs = this.jobs;
-        if (!jobs) return;
-        let old = false;
-        if (this.prepareSessionUpJobs !== null) {
-          try {
-            if (this.store.sessionHasUpJob(key) === null) await this.prepareSessionUpJobs(key);
-          } catch (error) {
-            // A failure must not leave an archived session's service running: the old lookup is still exact.
-            old = true;
-            log.warn("hub", "preparing jobs for archive failed", { session: key, error: (error as Error).message });
-          }
-        }
-        for (const id of this.store.upJobIds(key, old)) {
-          try {
-            await jobs.stop(id);
-            log.info("hub", "job stopped with its session archived", { session: key, job: id });
-          } catch (error) {
-            log.warn("hub", "job not stopped", { session: key, job: id, error: (error as Error).message });
-          }
-        }
-      },
+      endJobs: (key) => this.endJobs(key),
       settled: (key, state, words) => {
         if (state === "all_done" || state === "need_human") this.accounts.toolsReached(key);
         // (a chat its connect hid, asking a person now: shown again, never missed in 待处理)

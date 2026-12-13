@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Mechanical guardrail for post-quantum FIPS 204 ML-DSA-87 offline member credentials,
 // workspace/personal lock chains, and vault record signatures:
-// 1. Verifies SSOT constants in `shared/pq-sig.ts` stay aligned across MoonBit `rules/`,
+// 1. Verifies SSOT constants in `shared/pq-sig.ts` stay aligned across
 //    Pion `pion/rules/`, `pion/client-core`, `pion/station-main`, `pion/station-host`, and `cloud/`.
 // 2. Prevents regression to `<= 200` key caps, `< 16384` personal-lock entry caps, or Ed25519/ES256-only whitelists.
 // 3. Ensures cloud lock/personal-lock wire `verifyMlDsa87With` for workerd and Pion `shell_verifier` routes `"ML-DSA-87"` to `crypto.mldsa87Verify`.
@@ -31,9 +31,6 @@ export function checkRepository(root: string): { checkedFiles: number; errors: G
   const errors: GuardError[] = [];
 
   const mustContain: Array<[string, RegExp, string]> = [
-    ["rules/src/lock/lock.mbt", new RegExp(`k\\.length\\(\\)\\s*<=\\s*${SIGN_KEY_ID_MAX_LEN}\\b`), `lock.mbt app sign_key cap must be ${SIGN_KEY_ID_MAX_LEN}`],
-    ["rules/src/lock/person.mbt", new RegExp(`k\\.has_prefix\\("${MLDSA87_KEY_PREFIX}"\\)\\s*&&\\s*k\\.length\\(\\)\\s*<=\\s*${SIGN_KEY_ID_MAX_LEN}\\b`), `person.mbt must allow ${MLDSA87_KEY_PREFIX} personal-lock device keys up to ${SIGN_KEY_ID_MAX_LEN}`],
-    ["rules/src/vault/vault.mbt", new RegExp(`Some\\("${MLDSA87_ALG}"\\)`), `vault.mbt sig_shape must allow ${MLDSA87_ALG}`],
     ["pion/rules/packages/lock/src/lock.pion", new RegExp(`utf16_len\\(k\\)\\s*<=\\s*${SIGN_KEY_ID_MAX_LEN}\\b`), `pion lock.pion app sign_key cap must be ${SIGN_KEY_ID_MAX_LEN}`],
     ["pion/rules/packages/lock/src/person.pion", new RegExp(`k\\.starts_with\\("${MLDSA87_KEY_PREFIX}"\\)\\s*&&\\s*form::utf16_len\\(k\\)\\s*<=\\s*${SIGN_KEY_ID_MAX_LEN}\\b`), `pion person.pion must allow ${MLDSA87_KEY_PREFIX} personal-lock device keys up to ${SIGN_KEY_ID_MAX_LEN}`],
     ["pion/rules/packages/vault/src/vault.pion", new RegExp(`opt_str_eq\\(alg,\\s*"${MLDSA87_ALG}"\\)`), `pion vault.pion sig_shape must allow ${MLDSA87_ALG}`],

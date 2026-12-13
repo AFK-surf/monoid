@@ -72,7 +72,7 @@ test("the_graduated_chat_page_switch_is_no_feature", () => {
   assert.deepEqual(experimentalOf({ chatPage: "nodes", experimental: { chatPage: true, board: true } }), { board: true });
   // 戳一下 retired: its switch, kept by an older build, turns nothing on
   assert.deepEqual(experimentalOf({ experimental: { selectionIntent: true, board: true } }), { board: true });
-  assert.deepEqual(Object.keys(FEATURES), ["board", "cmdQuote", "plugins", "rateOverlay", "commaLook", "winTextPolish", "backupSlowTiming", "stationBackupSlowTiming"]);
+  assert.deepEqual(Object.keys(FEATURES), ["board", "cmdQuote", "plugins", "rateOverlay", "commaLook", "winTextPolish", "telegram", "backupSlowTiming", "stationBackupSlowTiming"]);
   assert.deepEqual(stationFeatureIds(), ["stationBackupSlowTiming"]);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "terminal"), true);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "projects"), true);
@@ -94,7 +94,7 @@ test("the_switches_are_kept_on_the_device_and_shown_with_the_prefs", async () =>
   assert.equal(v(values, 1).features.board, false);
   // a station's own are its overview's to say, never the prefs'
   assert.equal("terminal" in v(values, 1).features, false);
-  assert.deepEqual(v(values, 1).experimentalItems.map((i: J) => i.id), ["board", "cmdQuote", "plugins", "rateOverlay", "commaLook", "winTextPolish"]);
+  assert.deepEqual(v(values, 1).experimentalItems.map((i: J) => i.id), ["board", "cmdQuote", "plugins", "rateOverlay", "commaLook", "winTextPolish", "telegram"]);
 
   assert.ok((await ask(host, core, ui, 2, "prefs.set", { experimental: { board: true, cmdQuote: true } })).ok !== undefined);
   apply(host, values);

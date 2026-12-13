@@ -40,7 +40,7 @@ jobs:
       slots: ${{ steps.plan.outputs.slots }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - id: keys
         env:
           TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
@@ -72,31 +72,31 @@ jobs:
           echo "cas_sessions=pion-cas-v2-pipeline-station-host-macos-sessions-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"
           echo "cas_build=pion-cas-v2-pipeline-station-host-macos-build-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"
       - id: hit-git
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
           key: ${{ steps.keys.outputs.git_key }}
           lookup-only: true
       - id: hit-tc
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: ${{ steps.keys.outputs.tc_key }}
           lookup-only: true
       - id: hit-macos
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
           key: ${{ steps.keys.outputs.cas_macos }}
           lookup-only: true
       - id: hit-sessions
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
           key: ${{ steps.keys.outputs.cas_sessions }}
           lookup-only: true
       - id: hit-build
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
           key: ${{ steps.keys.outputs.cas_build }}
@@ -145,7 +145,7 @@ jobs:
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -154,7 +154,7 @@ jobs:
           seed: ${{ matrix.seed }}
       - id: toolchain
         name: Restore pinned host compiler
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -255,7 +255,7 @@ jobs:
           esac
       - name: Save pinned host compiler
         if: steps.install.outputs.ready == 'true' && steps.warm.outcome == 'success' && steps.toolchain.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         continue-on-error: true
         with:
           path: ~/.cache/pion-station-toolchain

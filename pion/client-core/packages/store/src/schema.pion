@@ -202,7 +202,7 @@ pub fn sql_ensure_kept() -> String {
 
 /// DDL for `md_kept` and its indexes (schema.ts `ensureMdKept`).
 pub fn sql_ensure_md_kept() -> String {
-  "CREATE TABLE IF NOT EXISTS md_kept (station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, key)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS md_kept_used ON md_kept (used); CREATE INDEX IF NOT EXISTS md_kept_of ON md_kept (station, of);"
+  MD_TABLE
 }
 
 /// DDL for `moved` table (schema.ts `ensureMoved`).
@@ -520,6 +520,16 @@ pub fn sql_ensure_pending_station() -> String {
   "CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)"
 }
 
+pub fn sql_has_pending_unlisted() -> String {
+  "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_unlisted'"
+}
+
+/// `pending`'s rows not listed yet, by station (schema.ts `PENDING_UNLISTED`): `json_type`'s `true` is JSON's true
+/// alone, as `j_bool(pj, "listed")` reads it; a row that is not JSON is in it.
+pub fn sql_ensure_pending_unlisted() -> String {
+  "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')"
+}
+
 /// Bring `db` forward to `schema_version()`, each migration in its own transaction.
 /// Returns `Ok(false)` when the database version is newer than this core (read-only protection).
 pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
@@ -554,14 +564,17 @@ fn migrate_from(db : sql::Sql, found : Int) -> sql::SqlResult[Bool] {
       }
     }
   }
-  match db.all(sql_has_pending_station()) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+  for index in [(sql_has_pending_station(), sql_ensure_pending_station()), (sql_has_pending_unlisted(), sql_ensure_pending_unlisted())] {
+    match db.all(index.0) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { continue }
+    }
+    match db.exec(index.1) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
   }
-  match db.exec(sql_ensure_pending_station()) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
-  }
+  sql::SqlResult::Ok(true)
 }
 
 pub struct AccountDbHandle {
@@ -633,9 +646,31 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
       _ => ()
     }
+    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
+      sql::SqlResult::Ok(rows) => {
+        let defs : Map[String, String] = Map::new()
+        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        let _ = entry_thing_open(db, defs, false, false)
+      }
+      _ => ()
+    }
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'") {
+      sql::SqlResult::Ok(rows) if rows.length() == 0 => db.indexes_later.set("chat_recent", true)
+      _ => ()
+    }
     // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
       sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }
+      sql::SqlResult::Err(_) => ()
+    }
+    match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)", params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME)]) {
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          let idx_name = sql::col_text(r, 0)
+          if idx_name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
+          if idx_name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
+        }
+      }
       sql::SqlResult::Err(_) => ()
     }
   }

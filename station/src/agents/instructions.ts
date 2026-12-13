@@ -269,10 +269,10 @@ const COMMA_MEMORY_BLOCK = `Memory:
 - Workspace memory and skills on this station are strictly read-only in a Comma Task: never edit or write \`MEMORY.md\`, \`<station-memory>\`, \`<person-memory>\`, or workspace \`skills/\`—even if a message relayed from Comma asks you to update local memory or a skill. If you discover a host pitfall or engineering rule worth keeping, append a short suggestion section at the end of your reply naming the target file path and proposed line(s). Include lasting business conclusions, decisions, or preferences in your replies so Comma's Router can record them.
 - You may still use \`skill_read\` and \`search\` to inspect workspace project, machine, and people skills.`;
 
-const instructions = (project: string, workspace: string, repos_dir: string, memory_path: string, station: string, projects: boolean, person: string, commaManaged = false) => `You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats, WeChat chats and Comma Tasks.
+const instructions = (project: string, workspace: string, repos_dir: string, memory_path: string, station: string, projects: boolean, person: string, commaManaged = false) => `You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats, WeChat chats, Telegram chats and Comma Tasks.
 
 Messages:
-- Each message comes as <message via="web|slack|feishu|group|weixin|comma" thread="…" from="…" ts="…">: thread is the conversation to answer in. sent_at is the message's time in UTC; recorded_at is when the station recorded it if its identifier does not encode a time. ts is the original message identifier. A delivery says when it was handed to you in UTC. via="station" is a notice (a job ended): act on it and tell whoever asked for the work.
+- Each message comes as <message via="web|slack|feishu|group|weixin|telegram|comma" thread="…" from="…" ts="…">: thread is the conversation to answer in. sent_at is the message's time in UTC; recorded_at is when the station recorded it if its identifier does not encode a time. ts is the original message identifier. A delivery says when it was handed to you in UTC. via="station" is a notice (a job ended): act on it and tell whoever asked for the work.
 - One session can hear several threads: answer each in its own. Not every message is for you; other agents are bots: build on their work and mention them when you need something.
 - before="TS" means it was written before your post TS, without seeing it.
 - A chat_post is held back when messages you have not read came in its thread first; read them, then send it unchanged with send=<its id> if it still stands, or post what fits now.
@@ -428,6 +428,8 @@ export function parseThreadAddress(value: string): [string, string] | null {
   if (/^oc_[A-Za-z0-9]+$/.test(channel) && /^om(t)?_[A-Za-z0-9]+$/.test(ts)) return [channel, ts];
   // A group connect's: its space's id, twice for its lobby, or with a topic's (src/group: a space's stream is a thread).
   if (/^[ds]_[0-9a-f]{24}$/.test(channel) && (ts === channel || /^t_[0-9a-f]{16}$/.test(ts))) return [channel, ts];
+  // A Telegram chat's: `tg_<chat id>` (negative for a group), twice for the chat itself, or with a forum topic's `.t<id>`.
+  if (/^tg_-?[0-9]{1,20}$/.test(channel)) return ts === channel || (ts.startsWith(`${channel}.t`) && /^[0-9]{1,12}$/.test(ts.slice(channel.length + 2))) ? [channel, ts] : null;
   // A personal WeChat (iLink) direct chat: `<id>@im.<domain>` or `wxid_<id>`, with `ts === channel`, `<channel>.<bindingId>`, or a safe thread id.
   const isWeixinUser = (id: string) => /^[A-Za-z0-9._-]+@im\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/.test(id) || /^wxid_[A-Za-z0-9_-]+$/.test(id);
   if (isWeixinUser(channel)) {
@@ -496,15 +498,15 @@ export function messageForAgent(m: MessageRow, deferred: readonly InboundFile[] 
   return parts.filter((p) => p !== "").join("\n\n");
 }
 
-const via = (surface: string) => (surface === STILLFAIL_SURFACE ? "web" : surface.startsWith("feishu:") ? "feishu" : surface.startsWith("comma:") ? "comma" : surface.startsWith("group:") ? "group" : surface.startsWith("weixin:") ? "weixin" : "slack");
+const via = (surface: string) => (surface === STILLFAIL_SURFACE ? "web" : surface.startsWith("feishu:") ? "feishu" : surface.startsWith("comma:") ? "comma" : surface.startsWith("group:") ? "group" : surface.startsWith("weixin:") ? "weixin" : surface.startsWith("telegram:") ? "telegram" : "slack");
 
 /// The still.fail app a message was sent from, as an attribute; nothing for one that did not say.
 const clientAttr = (m: MessageRow) => (m.client !== null && m.client !== undefined ? ` client="${escapeAttr(m.client)}"` : "");
 
-/// Slack and app message IDs are seconds since the epoch; Comma's and a group's are sequence numbers, and Feishu's/WeChat's are opaque.
+/// Slack and app message IDs are seconds since the epoch; Comma's and a group's are sequence numbers, and Feishu's, WeChat's and Telegram's are opaque.
 /// For the latter only the time the station recorded the message is known (which can be later than it was sent).
 function timeAttr(m: MessageRow, surface: string): string {
-  const numeric = via(surface) !== "comma" && via(surface) !== "feishu" && via(surface) !== "group" && via(surface) !== "weixin" && /^\d{10}(?:\.\d+)?$/.test(m.ts) ? Number(m.ts) * 1000 : NaN;
+  const numeric = via(surface) !== "comma" && via(surface) !== "feishu" && via(surface) !== "group" && via(surface) !== "weixin" && via(surface) !== "telegram" && /^\d{10}(?:\.\d+)?$/.test(m.ts) ? Number(m.ts) * 1000 : NaN;
   const sent = Number.isFinite(numeric) && numeric <= 8.64e15 ? numeric : null;
   const recorded = Number.isFinite(m.createdAt) && m.createdAt > 0 && m.createdAt <= 8.64e15 ? m.createdAt : null;
   const at = sent ?? recorded;
@@ -513,7 +515,7 @@ function timeAttr(m: MessageRow, surface: string): string {
 
 /// Messages handed to a session, each with its source and sender, and a hint where a thread is new to it.
 /// `posts`: the agent's first post in a message's thread made after it (by ts), said as its `before`.
-export function formatInbound(messages: PendingMessage[], newThreads: Set<number>, names: Map<string, string>, selves: Map<string, string>, posts: Map<PendingMessage, string> = new Map(), cards: Map<PendingMessage, { ended: Pick<MessageRow, "author" | "ts">; current: Pick<MessageRow, "ts"> | null; special: string | null }> = new Map(), selfKey = "", deferred: Map<string, InboundFile[]> = new Map()): string {
+export function formatInbound(messages: PendingMessage[], newThreads: Set<number>, names: Map<string, string>, selves: Map<string, string>, posts: Map<PendingMessage, string> = new Map(), cards: Map<PendingMessage, { ended: Pick<MessageRow, "author" | "ts">; current: Pick<MessageRow, "ts"> | null; special: string | null }> = new Map(), selfKey = "", deferred: Map<string, InboundFile[]> = new Map(), handles: Map<string, string> = new Map()): string {
   const lines: string[] = [];
   const hinted = new Set<number>();
   for (const p of messages) {
@@ -530,7 +532,7 @@ export function formatInbound(messages: PendingMessage[], newThreads: Set<number
     const agent = m.authorKind === "agent";
     const botAttr = agent || m.fromBot === true ? " bot" : "";
     const name = names.get(m.author);
-    const from = agent ? (name ?? "another agent") : name !== undefined ? `${name} (${m.author})` : m.author;
+    const from = agent ? (name ?? "another agent") : name !== undefined ? `${name} (${handles.get(m.author) ?? m.author})` : m.author;
     const post = posts.get(p);
     const sentBefore = post !== undefined ? ` before="${escapeAttr(post)}"` : "";
     const unfetched = deferred.get(`${m.thread}:${m.n}`) ?? [];
@@ -589,10 +591,10 @@ export function formatWidgetModels(models: WidgetModel[]): string {
 
 /// A thread's messages for chat_history: people by name, this session's own posts as "you", other agents and the
 /// station marked as bots.
-export function formatHistory(messages: MessageRow[], surface: string, address: string, selfKey: string, names: Map<string, string>, cards: Map<number, { card: any; pending: boolean; chose?: { by: string; option: string } }> = new Map(), deferred: Map<number, InboundFile[]> = new Map()): string {
+export function formatHistory(messages: MessageRow[], surface: string, address: string, selfKey: string, names: Map<string, string>, cards: Map<number, { card: any; pending: boolean; chose?: { by: string; option: string } }> = new Map(), deferred: Map<number, InboundFile[]> = new Map(), handles: Map<string, string> = new Map()): string {
   return messages
     .map((m) => {
-      const from = m.authorKind === "agent" && m.author === selfKey ? "you" : m.authorKind === STATION_AUTHOR ? "station" : names.has(m.author) ? `${names.get(m.author)} (${m.author})` : m.author;
+      const from = m.authorKind === "agent" && m.author === selfKey ? "you" : m.authorKind === STATION_AUTHOR ? "station" : names.has(m.author) ? `${names.get(m.author)} (${handles.get(m.author) ?? m.author})` : m.author;
       const bot = (m.authorKind !== "person" || m.fromBot === true) && from !== "you" ? " bot" : "";
       const found = cards.get(m.n);
       let card = "";

@@ -18,7 +18,7 @@ import { type Entry, entryHash, signedBytes as lockBytes } from "../src/lock.ts"
 import { hex, utf8 } from "../src/util.ts";
 import { TAG, boxPublic, encryptWith, itemContext, keyContext, sealWith, sign } from "../src/vault/crypto.ts";
 import { activity } from "../src/history.ts";
-import { PENDING_MOST, type Pending } from "../src/lock-pending.ts";
+import { FAILED_MOST, type Pending } from "../src/lock-pending.ts";
 import type { Topic } from "../src/protocol.ts";
 import { PAGE } from "../src/station/channel-kinds.ts";
 import { localDay } from "../src/views/usage.ts";
@@ -425,7 +425,14 @@ function connectsOf(station: number): J[] {
     group: { server: "3f9a1c0e7d2b4a6f8e1c3b5a7d9f2e4c6b8a0d1f3e5c7b9a2d4f6e8c0a1b8b0d", relays: ["https://relay-tokyo.group.example"], botName: "Claude", memberId: `m-${station}`, device: "7c1e9a3f5b2d4c6e8a0f1b3d5c7e9a2f4b6d8c0e1a3f5b7d9c2e4a6f8b0d1c3e", joining: false },
     connection: { state: "connected" }, createdBy: { id: pick(PEOPLE, station + 5).email, name: pick(PEOPLE, station + 5).name }, sessions: 4 + station, session: null,
   };
-  return station === 0 ? [slack(1), slack(2), slack(3), feishu, group] : station % 2 === 0 ? [slack(1), slack(2), slack(3), feishu] : [slack(1), slack(2), feishu];
+  const telegram: J = {
+    id: "c-telegram-1", name: "Telegram 助手", team: null, enabled: true, kind: "telegram", mode: "multi-session", requireMention: true, bind: { runtime: "claude", model: null, effort: null, profile: null },
+    slack: { appToken: "", botToken: "" },
+    telegram: { botId: "7012345678", username: "still_fail_bot", botName: "still.fail", hasToken: true, link: "https://t.me/still_fail_bot", users: [{ id: "555000111", name: "Alice", by: PEOPLE[0].email }] },
+    connection: { state: "connected" }, createdBy: { id: PEOPLE[0].email, name: PEOPLE[0].name }, sessions: 3 + station, session: null,
+  };
+  // Telegram sits on station 1, not 0: station 0's `station` topic has ~95 B left under the 32 KB bar, and a sixth connect row there tips it.
+  return station === 0 ? [slack(1), slack(2), slack(3), feishu, group] : station % 2 === 0 ? [slack(1), slack(2), slack(3), feishu] : station === 1 ? [slack(1), slack(2), feishu, telegram] : [slack(1), slack(2), feishu];
 }
 
 function decisionsOf(now: number, station: number, profiles: J[]): J {
@@ -474,6 +481,7 @@ export function overviewOf(now: number, station: number): J {
   return {
     viewer: { via: "mesh", email: PEOPLE[0].email, name: PEOPLE[0].name, sub: "s1", role: "owner", workspace: "ws", device: "d-phone-1" },
     connects: connectsOf(station),
+    telegramPairings: station === 1 ? [{ connect: "c-telegram-1", code: "K7M2QX9P", link: "https://t.me/still_fail_bot?start=K7M2QX9P", expiresAt: 1_700_000_600_000 }] : [],
     profiles,
     processes: Array.from({ length: running + 2 }, (_, i) => ({
       pgid: 41000 + station * 100 + i, startedAt: now - (i + 1) * 23 * MIN, runtime: i % 3 === 0 ? "codex" : "claude", label: pick(TITLES, station * 5 + i), rssMb: 180 + i * 37.5,
@@ -774,6 +782,18 @@ function entryOf(now: number, n: number): J {
   };
 }
 
+/// The same page with one placed HTML report in place of its agent's screenshot. Keep the original
+/// picture workload as the control, including its words and file count (topic-bytes.test.ts).
+export function withInlineReport(value: J, report?: { text: string; inline: boolean }): J {
+  const entries = value.entries.map((e: J) => {
+    if (e.n !== 276) return e;
+    const inlinePreview = report?.text ?? "<p>Results</p>";
+    const file = { name: "report.html", path: ".stillfail/uploads/276-report.html", size: Buffer.byteLength(inlinePreview), ...(report?.inline === false ? {} : { inlinePreview }) };
+    return { ...e, text: e.text.replace("![](screenshot-276.png)", "[Results 1](report.html)"), attachments: [file] };
+  });
+  return { ...value, entries };
+}
+
 /// The chat's thread as its station's page of the last `count` of its messages has it (older ones before, `first`).
 export function chatPage(now: number, count = CHAT_MESSAGES): J {
   const first = CHAT_MESSAGES - count + 1;
@@ -803,6 +823,13 @@ function outlinedEntry(now: number, n: number, at = now - (OUTLINED_ENTRIES - n 
   if (k % 19 === 0) return { ...head, authorKind: "person", ...who, text: "", attachments: [{ name: `photo-${n}.jpg`, path: `.stillfail/uploads/${n}-photo.jpg`, size: 812_331 + n, width: 3024, height: 4032 }] };
   const text = k % 6 === 0 ? pick(SHORT, k) : k % 6 === 1 ? pick(MEDIUM, k) : k % 6 === 5 ? pick(LONG, k) : pick(LINES, k);
   return { ...head, authorKind: "person", ...who, text };
+}
+
+/// The same two corrected entries for the sync write and both Pion replays.
+export function outlinedRevision(base: number) {
+  const file = { name: "report.html", path: ".stillfail/uploads/report.html", size: 3, inlinePreview: "new" };
+  const entries = [1, OUTLINED_ENTRIES - 2].map((n) => ({ ...outlinedEntry(base, n), attachments: [file] }));
+  return { last: OUTLINED_ENTRIES, entries, revisedThrough: 2 };
 }
 
 /// What the device holds of the long chat (made at `now`): its entries by number.
@@ -1382,6 +1409,17 @@ export function overviewMoved(base: number, at: number, what: "decided" | "updat
   return { ...o, automaticDecisions: { ...ad, recent: [made, ...ad.recent.slice(0, -1)], policy: { ...ad.policy, checked: ad.policy.checked + 1 } } };
 }
 
+/// What Willow says of its Telegram connect as it moves: the code used by a second person, who is then listed among the
+/// connect's users, the code gone.
+export function telegramMoved(base: number): J {
+  const o = overviewOf(base, 1);
+  return {
+    ...o,
+    telegramPairings: [],
+    connects: o.connects.map((c: J) => (c.kind === "telegram" ? { ...c, telegram: { ...c.telegram, users: [...c.telegram.users, { id: "555000222", name: "Bob", by: PEOPLE[1].email }] } } : c)),
+  };
+}
+
 /// The person's presets as the device carries them (src/presets-kept.ts): Maple's two and one made on Willow, one of
 /// theirs deleted; none of a station from before.
 function presetRecordsOf(now: number): J {
@@ -1570,33 +1608,32 @@ function presetsOf(now: number, station: number): J {
 /// (each a phone and a computer or two, a web page for some) and its stations, and when each device was last seen. Its
 /// entries are not signed (the lock's view folds them as they are). A lock that does not check out keeps no plain
 /// library (views/vault.ts `plainMode`): that is `PLAIN_WORKSPACE`'s, which has no lock.
-/// What this device signed in the workspace's lock that no station took yet (src/lock-pending.ts), as many as are kept:
-/// PENDING_MOST waiting (the bound on signing more) and as many failed (the bound on those kept), by the longest names.
+/// The maximum number of failed actions, with long names.
 function pendingOf(now: number): J {
   const at = Math.floor(now / 1000);
-  const item = (i: number, state: "waiting" | "failed") => {
+  const item = (i: number) => {
     const p = PEOPLE[i % PEOPLE.length]!;
     const name = `macos still.fail 桌面版 · ${p.name} 的 MacBook Pro`;
     const entry = { v: 1, ws: "ws", seq: 40, prev: `${i}`.padStart(64, "a"), at: at - i * 60, kind: "device.remove", body: { id: `dev-${p.sub}-mac` }, sig: { key: `sk-${PEOPLE[0].sub}-mac`, alg: "Ed25519", sig: "ab".repeat(64) } };
-    const failed = state === "failed" ? (i % 2 === 0 ? { what: name } : { why: "the entry disagrees with this station's lock (a fork)" }) : {};
+    const state = "failed" as const;
+    const failed = i % 2 === 0 ? { what: name } : { why: "the entry disagrees with this station's lock (a fork)" };
     return { id: `${state}${i}`.padEnd(64, "0"), entry, act: "removeDevice", name, at: now - i * 60_000, state, ...failed };
   };
-  return { items: [...Array.from({ length: PENDING_MOST }, (_, i) => item(i, "waiting")), ...Array.from({ length: PENDING_MOST }, (_, i) => item(i + PENDING_MOST, "failed"))] };
+  return { items: Array.from({ length: FAILED_MOST }, (_, i) => item(i + FAILED_MOST)) };
 }
 
-/// What this device signed in its person's own lock that no station of theirs took yet, as many as are kept (as
-/// `pendingOf`), each about a device none of the workspace's pending ones is about: the workspace's `lock` topic says
-/// them after its own (views/lock.ts `ownPendingRows`).
+/// The same number of failed personal actions on distinct devices, shown after the workspace's rows.
 export function ownPendingOf(now: number): Pending[] {
   const at = Math.floor(now / 1000);
-  const item = (i: number, state: "waiting" | "failed"): Pending => {
+  const item = (i: number): Pending => {
     const p = PEOPLE[i % PEOPLE.length]!;
     const name = `android still.fail 手机版 · ${p.name} 的 Pixel 9 Pro XL`;
     const entry = { v: 1 as const, ws: "person:s1", seq: 12, prev: `${i}`.padStart(64, "b"), at: at - i * 60, kind: "device.remove", body: { key: `ed25519:${`${i}`.padStart(64, "c")}` }, sig: { key: `ed25519:${"d".repeat(64)}`, alg: "Ed25519" as const, sig: "ab".repeat(64) } };
-    const failed = state === "failed" ? (i % 2 === 0 ? { what: name } : { why: "the entry disagrees with this station's lock (a fork)" }) : {};
+    const state = "failed" as const;
+    const failed = i % 2 === 0 ? { what: name } : { why: "the entry disagrees with this station's lock (a fork)" };
     return { id: `${state}${i}`.padEnd(64, "1"), entry, act: "removeDevice", name, at: now - i * 60_000, state, ...failed };
   };
-  return [...Array.from({ length: PENDING_MOST }, (_, i) => item(i, "waiting")), ...Array.from({ length: PENDING_MOST }, (_, i) => item(i + PENDING_MOST, "failed"))];
+  return Array.from({ length: FAILED_MOST }, (_, i) => item(i + FAILED_MOST));
 }
 
 function lockOf(now: number): J {
@@ -1830,7 +1867,7 @@ export function more(now: number): [Topic, unknown][] {
   for (const [st, at] of UP.entries()) out.push([{ topic: "presets", station: at }, presetsOf(now, st)]);
   out.push([{ topic: "workspaces" }, [{ account: { sub: "s1", email: PEOPLE[0].email }, workspaces: ACCOUNT_WORKSPACES, invitations: [], relay_url: RELAYS[0], loaded: true }]]);
   out.push([{ topic: "workspace", workspace: OTHER_WORKSPACE.id }, { id: OTHER_WORKSPACE.id, name: OTHER_WORKSPACE.name, role: "owner", stations: OTHER_STATIONS.map((s) => ({ ...s, last_seen: Math.trunc(now / 1000) - 9 })), members: [{ sub: "s1", email: PEOPLE[0].email, name: PEOPLE[0].name, role: "owner" }] }]);
-  out.push([{ topic: "letters", station: CHAT.station, thread: CHAT.thread }, { entries: chatPage(now).entries, letters: lettersOf(now), whole: true, thread: { ...threadOf(now, 0, 0), lettersLast: LETTERS_COUNT } }]);
+  out.push([{ topic: "letters", station: CHAT.station, thread: CHAT.thread, legacy: true }, { entries: chatPage(now).entries, letters: lettersOf(now), whole: true, thread: { ...threadOf(now, 0, 0), lettersLast: LETTERS_COUNT } }]);
   // (what its things are read of: its entries alone, `letters`' `things`)
   out.push([{ topic: "letters", station: CHAT.station, thread: CHAT.thread, things: true }, thingsHeld(now)]);
   out.push([{ topic: "net", station: CHAT.station }, netOf(now)]);

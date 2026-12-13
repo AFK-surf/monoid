@@ -11,7 +11,7 @@ import "i18n"
 import "views"
 
 /// The runtimes a chat can run on, in the order they are offered (`format.ts` `RUNTIMES`).
-let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
+let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
 
 /// Comma-separated runtime vocabulary advertised to stations (`stillfail-runtimes`, `requests.ts:237`).
 pub fn supported_runtimes_header() -> String {
@@ -207,6 +207,7 @@ pub fn cj_merge(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json 
 
 /// `equal(a, b)`: alike in value (`util.ts` `equal`).
 pub fn cj_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) { return true }
   match (a, b) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
     (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
@@ -233,9 +234,33 @@ pub fn cj_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
       if xs.length() != ys.length() {
         return false
       }
+      // Keep the short linear lookup for small objects such as quota windows.
+      if xs.length() <= 8 {
+        for pair in xs {
+          match base_codec::json_obj_get(ys, pair.0) {
+            Some(y) => if !cj_eq(pair.1, y) { return false }
+            None => return false
+          }
+        }
+        return true
+      }
+      // Match json_obj_get even for repeated keys. Index the rest only if the order differs.
+      let first : Map[String, Int] = Map::new()
+      let mut aligned = true
       for i in 0..<xs.length() {
-        match base_codec::json_obj_get(ys, xs[i].0) {
-          Some(y) => if !cj_eq(xs[i].1, y) { return false }
+        let key = xs[i].0
+        if aligned {
+          if key == ys[i].0 {
+            if !first.contains(key) { first.set(key, i) }
+          } else {
+            aligned = false
+            for j in i..<ys.length() {
+              if !first.contains(ys[j].0) { first.set(ys[j].0, j) }
+            }
+          }
+        }
+        match first.get(key) {
+          Some(j) => if !cj_eq(xs[i].1, ys[j].1) { return false }
           None => return false
         }
       }
@@ -338,6 +363,7 @@ pub fn runtime_short(runtime : String) -> String {
     "kiro" => "Kiro"
     "fx" => "fx"
     "acp" => "ACP"
+    "mar" => "MAR"
     _ => "CC"
   }
 }
@@ -1082,6 +1108,7 @@ pub fn runtime_label(runtime : String) -> String {
     "kiro" => "Kiro"
     "fx" => "fx"
     "acp" => "ACP"
+    "mar" => "Monoid Agent Runtime"
     _ => "Claude Code"
   }
 }

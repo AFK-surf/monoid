@@ -39,7 +39,6 @@ export const MADE_OF = {
     "client/core-ts/pnpm-lock.yaml",
     ".node-version",
     "pion/app/TOOLCHAIN",
-    "rules/js/rules.js",
     "web/public/avatars/index.json",
   ],
 };

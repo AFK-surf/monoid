@@ -276,7 +276,7 @@ fn prepare_post_payload_with(
       } else {
         match ensure_post_uploads(data, session_key, ws_dir, cached_up) {
           Err(e) => Err(e)
-          Ok(real) => match copy_attachments(ws_dir, real, final_paths, host_shim::wall_ms(), places) {
+          Ok(real) => match copy_attachments(ws_dir, real, final_paths, host_shim::wall_ms(), places, inline_previews=true) {
             Ok(made) => {
               prepare_video_posts(data, made, previews, true)
               Ok((final_text, base_codec::json_stringify(base_codec::json_arr(made))))
@@ -385,7 +385,7 @@ fn try_stage_post_files(
   let to = field(effective_args, "to")
   if to == "" { return None }
   let th = match db.first(
-    "SELECT s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 LIMIT 1",
+    "SELECT s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.surface='chat' AND t.channel||'/'||t.thread_ts=?2 LIMIT 1",
     [base_codec::json_str(session), base_codec::json_str(to)],
   ) {
     Ok(Some(r)) => r

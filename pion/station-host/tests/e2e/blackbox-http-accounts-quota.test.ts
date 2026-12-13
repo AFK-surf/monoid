@@ -513,7 +513,7 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual([ran.home, ran.geminiDir], [join(homeOf("ag"), "agy"), join(homeOf("ag"), "agy", ".gemini")]);
     assert.deepEqual([ran.fileTokens, ran.forceFileTokens], ["127.0.0.1 0 0", "1"]);
     assert.equal(ran.key, null, "scrubs inherited GEMINI_API_KEY");
-    assert.equal(ran.updates, "1");
+    assert.equal(ran.updates, "true");
     assert.equal(ran.cloudCodeUrl, dailyBase, "Google's endpoint the CLI's too");
     // Without the Gemini week (no Google API asked by default): the windows it said.
     agyKnobs("export FAKE_AGY_USAGE_NO_GEMINI_WEEKLY=1\n");

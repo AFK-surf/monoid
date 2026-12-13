@@ -192,6 +192,14 @@ pub fn ChatImages::track(self : ChatImages, id : String) -> Unit {
 }
 
 ///|
+/// The key of picture `id` if already known here ("" while coming or unasked, "!" failed), read by a node without
+/// triggering a network fetch: told as it changes.
+pub fn ChatImages::key_told(self : ChatImages, id : String) -> String {
+  self.track(id)
+  collections::ordered_map_get_mapkey(self.keys, id).unwrap_or("")
+}
+
+///|
 /// Picture `id` of `station`: its key once here (put up as `name`), "" while it comes (asked now with `ask`, the
 /// first time or again, told how far it has come as it comes and then its answer), "!" when it could not be had.
 pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : String, ask : ((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Unit) -> String {

@@ -183,11 +183,11 @@ fn bluedot_list(seqs : Array[Int], line_at : Int) -> ChatBodyList {
   for s in seqs {
     if s == line_at {
       keys.push("line")
-      rows.set("line", ChatBodyRow::{ entry: .Line, gap: .Apart, slices: 1 })
+      rows.set("line", ChatBodyRow::new(.Line, .Apart))
     }
     let k = "m" + s.to_string()
     keys.push(k)
-    rows.set(k, ChatBodyRow::{ entry: .Said(sfbase::message_of(bluedot_json("{\"seq\":" + s.to_string() + ",\"role\":\"agent\",\"text\":\"x\"}"))), gap: .Apart, slices: 1 })
+    rows.set(k, ChatBodyRow::new(.Said(sfbase::message_of(bluedot_json("{\"seq\":" + s.to_string() + ",\"role\":\"agent\",\"text\":\"x\"}"))), .Apart))
   }
   ChatBodyList::of_made(fn() { ChatBodyRows::{ keys: keys, rows: rows } })
 }

@@ -99,7 +99,7 @@ import {
   SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, readWords, recoveryNextKey, recoveryPair, recoverySignPair, recoveryWsTag, saveContext, rulesCrypto, sealWith, sign, signPersonRecoveryGenesis, signPersonRecoveryPub, signPersonSucceed, signedOk, toWords, trySealWith, usableBoxKey,
 } from "../vault/crypto.ts";
 // @ts-ignore: the MoonBit build's JS, untyped
-import * as rules from "../../../../rules/js/rules.js";
+import * as rules from "../rules-frozen.js";
 import { type Checked, type Device as LockDevice, type ExtraDevice, checkLock } from "../vault/lock-check.ts";
 import * as oauth from "../vault/oauth.ts";
 import { ofAddress } from "../workspace.ts";
@@ -445,9 +445,6 @@ function queueAndFlushPersonRecovery(
       }
     }
     if (pushed) {
-      if (typeof personal.deliverNow === "function") {
-        yield* Effect.ignore(personal.deliverNow(sub), { log: "Unhandled", message: "personal lock recovery_pub deliver" });
-      }
       if (typeof personal.pushPinnedNow === "function") {
         yield* Effect.ignore(personal.pushPinnedNow(sub), { log: "Unhandled", message: "personal lock recovery_pub push" });
       }
@@ -10092,9 +10089,6 @@ export class Vaults {
                   }
                   return yield* Effect.fail(recRes.failure);
                 }
-              }
-              if (typeof personal.deliverNow === "function") {
-                yield* Effect.ignore(personal.deliverNow(who.sub), { log: "Unhandled", message: "personal lock delivered before replace recovery" });
               }
               if (typeof personal.pushPinnedNow === "function") {
                 yield* Effect.ignore(personal.pushPinnedNow(who.sub), { log: "Unhandled", message: "personal lock pushed before replace recovery" });

@@ -164,7 +164,7 @@ test("parity stdout preserves a UTF-8 character split across reads", async (t) =
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_station_archive", "chat_station_archive_project", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_mine", "chat_visible", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_station_archive", "chat_station_archive_project", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_counts", "chat_counts_put", "chat_counts_set", "chat_counts_drop",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
@@ -250,7 +250,7 @@ test("which Markdown trees are kept, many at once: store's md.pion asks what kep
   const found = db.all(pnSql, [JSON.stringify(["15.a", "15.c", "15.x", "15.b"]), "s1"]).map((r) => r[0]).sort();
   assert.deepEqual(found, ["15.a", "15.b"]);
   const plan = db.all(`EXPLAIN QUERY PLAN ${pnSql}`, [JSON.stringify(["15.a"]), "s1"]).map((r) => r[3]).join(" | ");
-  assert.match(plan, /SEARCH m USING PRIMARY KEY \(station=\? AND key=\?\)/, `a lookup by its key, not a scan: ${plan}`);
+  assert.match(plan, /SEARCH m USING COVERING INDEX sqlite_autoindex_md_kept_1 \(station=\? AND key=\?\)/, `a lookup by its key, not a scan: ${plan}`);
   db.close();
 });
 
@@ -339,7 +339,7 @@ test("a populated database of an older schema: both cores leave the same to afte
     putChat(sql, "c2", { tags: ["blue"], project: "Q" });
     ensureChatColumns(sql, derive);
     // (`chat_group` from before `waiting`, a trigger not either core's, `chat_tag` behind)
-    sql.exec(`DROP INDEX chat_group;
+    sql.exec(`DROP INDEX chat_visible; DROP INDEX chat_group;
       CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
       DROP TRIGGER chat_tag_drop;
       CREATE TRIGGER chat_tag_drop AFTER DELETE ON chat BEGIN SELECT 1; END;
@@ -357,7 +357,7 @@ test("a populated database of an older schema: both cores leave the same to afte
   ensureChatColumns(ts, derive, undefined, later);
   const pn = made("pion");
   await pion.open(pn);
-  assert.deepEqual(later, ["chat_group", CHAT_REMAKE]);
+  assert.deepEqual(later, ["chat_group", "chat_visible", CHAT_REMAKE]);
   assert.deepEqual(state(pn), state(ts), "the same left to later");
   assert.deepEqual(state(ts), { group: 0, mark: [["1"]], tags: [], agents: [] });
   for (const name of later) {
@@ -427,7 +427,7 @@ test("chat_find, its index and triggers are the same whichever core made them, n
   pn.close();
 });
 
-const ROOM = ["log_bytes", "log_bytes_done", ...["entry", "transcript"].flatMap((t) => ["was", "put", "set", "drop"].map((w) => `log_bytes_${t}_${w}`))];
+const ROOM = ["log_bytes", "log_bytes_done", "entry_preview", "entry_preview_put", "entry_preview_set", "entry_preview_drop", ...["entry", "transcript", "entry_preview"].flatMap((t) => ["was", "put", "set", "drop"].map((w) => `log_bytes_${t}_${w}`))];
 const roomOf = (sql) =>
   Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${ROOM.map(() => "?").join(", ")})`, ROOM).map(([n, s]) => [n, spaced(String(s))]));
 const putT = (sql, st, session, i, json) => sql.run("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", [st, session, i, JSON.stringify(json)]);
@@ -499,7 +499,7 @@ test("the transcripts' room: counted once each station, kept by the triggers, le
   putT(sql, "w/b", "s3", 0, { kind: "user", text: "z" });
   assert.deepEqual(counts(sql), [], "nothing counted before a station is");
   const first = await pion.call(sql, "l5real.room", { what: "count" });
-  assert.equal(first.steps, 4, "two tables, each of its stations then all of them: entry once, transcript's two stations and all");
+  assert.equal(first.steps, 5, "entry and entry_preview once each, transcript's two stations and all");
   assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql), "each transcript's count its rows' JSON");
   assert.equal(first.used, summed(sql).reduce((a, r) => a + r[3], 0), "what they take, of the counts");
   // the triggers keep them: one replaced, one added, one changed, one deleted
@@ -582,7 +582,7 @@ test("the logs counted a bounded part at a time: each step at most its rows, wri
   assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql), "transcript's counts are its rows' JSON");
   assert.deepEqual(inParts(sql), [], "what counts in parts let go of with the station whole");
   assert.deepEqual(sql.all("SELECT count(*) FROM pc_log_count").map((r) => num(r[0])), [0]);
-  assert.deepEqual(sql.all("SELECT tbl, station FROM log_bytes_done ORDER BY tbl").map((r) => r.map(String)), [["entry", ""], ["transcript", ""]]);
+  assert.deepEqual(sql.all("SELECT tbl, station FROM log_bytes_done ORDER BY tbl").map((r) => r.map(String)), [["entry", ""], ["entry_preview", ""], ["transcript", ""]]);
   // kept by the shared triggers alone after
   putT(sql, "w/a", "s1", 3, { after: true });
   assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
@@ -667,8 +667,8 @@ test("counting a large station: every step reads at most COUNT_ROWS_STEP rows, s
     steps++;
   }
   assert.equal(most, 256, "a step reads at most COUNT_ROWS_STEP rows' JSON, whatever the station keeps");
-  // (entry's none, transcript's 3000 rows in 12 parts, then every station's)
-  assert.equal(steps, 1 + Math.ceil((ROWS + 1) / 256) + 1);
+  // (entry's none, transcript's 3000 rows in 12 parts then every station's, entry_preview's none)
+  assert.equal(steps, 1 + Math.ceil((ROWS + 1) / 256) + 1 + 1);
   assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
   sql.close();
 });
@@ -788,6 +788,52 @@ test("the history's reads: the same threads, sessions and details whichever core
   assert.deepEqual(read, ts.sessionsToRead(st, keys));
   assert.deepEqual(read, [["none", true], ["same", false], ["moved", true], ["counted", false], ["empty", false], ["nolast", true], ["fresh", true], ["ended", true]]);
   assert.deepEqual(await h("sessionsToRead", { keys: [] }), []);
+  sql.close();
+});
+
+// Asked for some keys, both cores seek each by the primary key, never walking `session_listed` (every listed session of
+// the station in `ord`), which the planner chose without `ANALYZE`'s statistics to avoid sorting. The order stays that
+// of the whole list, sessions alike in `ord` by rowid, before `ANALYZE` and after.
+test("the sessions to read again, asked by key, are sought by key and come in the list's order", async () => {
+  const { SessionsThreadsStore } = await import("../../../client/core-ts/src/db/sessions-threads.ts");
+  const sql = nodeSql(path.join(dir, "sessions-by-key.db"));
+  await pion.open(sql);
+  const asked = [];
+  const told = new Proxy(sql, { get: (t, k) => (k === "all" ? (q, p) => (asked.push(q), t.all(q, p)) : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  const ts = new SessionsThreadsStore({ sql: told }, {});
+  const st = "w/a";
+  const turn = { kind: "chat", outcome: "done", startedAt: 1, endedAt: 2 };
+  seedRows(sql, () => {
+    for (let i = 0; i < 400; i++) {
+      // (every fourth alike in `ord`; inserted in an order that is not the keys')
+      const key = `k${String((i * 37) % 400).padStart(3, "0")}`;
+      sql.run("INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, ?, 1, ?, ?, ?)", [st, key, Math.floor(i / 4), JSON.stringify({ turns: 1, lastTurn: turn }), i % 3 === 0 ? null : JSON.stringify({ turns: [turn] })]);
+    }
+    sql.run("INSERT INTO session (station, key, listed, ord) VALUES ('w/b', 'k001', 1, 0), (?, 'gone', 0, 0)", [st]);
+  });
+  const keys = ["k399", "k000", "k037", "k074", "k111", "k148", "k001", "gone", "nothing"];
+  const whole = ts.sessionsToRead(st);
+  const want = whole.filter(([k]) => keys.includes(k));
+  assert.equal(want.length, 7);
+  const seeks = (q, params) => {
+    const plan = sql.all(`EXPLAIN QUERY PLAN ${q}`, params).map((r) => String(r[3]));
+    assert.ok(plan.some((d) => /^SEARCH s USING (INDEX sqlite_autoindex_session_1|PRIMARY KEY) \(station=\? AND key=\?\)$/.test(d)), plan.join(" | "));
+    assert.ok(plan.every((d) => !d.includes("session_listed")), plan.join(" | "));
+  };
+  for (const stats of [false, true]) {
+    if (stats) sql.exec("ANALYZE");
+    asked.length = 0;
+    assert.deepEqual(ts.sessionsToRead(st, keys), want, `TypeScript, ANALYZE ${stats}`);
+    assert.equal(asked.length, 1);
+    seeks(asked[0], [st, ...keys]);
+    pion.ran = [];
+    assert.deepEqual(await pion.call(sql, "l5real.history", { what: "sessionsToRead", station: st, keys }), want, `Pion, ANALYZE ${stats}`);
+    const pionAsked = pion.ran.filter((q) => q.includes("FROM session s"));
+    assert.equal(pionAsked.length, 1);
+    assert.equal(spaced(pionAsked[0]), spaced(asked[0]), "the same statement whichever core asks");
+    seeks(pionAsked[0], [st, ...keys]);
+    assert.deepEqual(ts.sessionsToRead(st), whole, `the whole list, ANALYZE ${stats}`);
+  }
   sql.close();
 });
 
@@ -1174,7 +1220,7 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     store.openMediaTables();
     return store;
   };
-  const dump = (sql) => Object.fromEntries(["entry", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread", "log_bytes", "log_bytes_done"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY ${t === "log_bytes_done" ? "1, 2" : "1, 2, 3"}`).map((r) => r.map(num))]));
+  const dump = (sql) => Object.fromEntries(["entry", "entry_preview", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread", "log_bytes", "log_bytes_done"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY ${t === "log_bytes_done" ? "1, 2" : "1, 2, 3"}`).map((r) => r.map(num))]));
   const TITLES = [{}, { title: "名" }, { autoTitle: 3 }, { surface: "chat", firstText: "x", channelName: null }, { channel: "D1", channelName: "dev" }, null, { title: ["no"] }];
   for (let seed = 1; seed <= 12; seed++) {
     const rng = makeRng(0xcac4e + seed);
@@ -1194,6 +1240,7 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
           if (r.next() < 0.5) sql.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, 1, '[]')", [st, `k${r.int(1, 50)}`, r.pick([`s:${key}`, `t:${r.int(1, 6)}`, "t:x", "t:", "s:none"]), r.int(1, 300)]);
         }
       }
+      sql.run("INSERT INTO entry_preview SELECT station, thread, n, ? FROM entry WHERE n % 2 = 0", [JSON.stringify({ 0: "文件" })]);
       // (a station's counts half made: one counted, the other's to count)
       if (r.next() < 0.5) sql.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('entry', 'w/a')");
     };
@@ -1414,7 +1461,7 @@ test("overview writes tell exactly the projections that changed and retain uncha
       part: { slackUsers: ["U"] }, row: { viewer: { name: "Lin" } }, chat: { context: { afreshAbove: 0.3 } },
       formerly: { copies: { formerly: ["w/old"] } }, profiles: { profiles: [{ id: "p", name: "New" }] },
       profiled: { mesh: { name: "Desk" } }, software: { updates: [{ id: "station", latest: "2" }] },
-      connects: { slackApps: [{ appId: "A" }] }, settings: { archiving: { days: 120 } },
+      connects: { slackApps: [{ appId: "A" }], weixin: true, telegram: true, comma: true, group: true }, settings: { archiving: { days: 120 } },
       origin: { mesh: { name: "Desk", origin: "https://example.com" } },
     };
     const cols = PART_COLUMNS.map(([name]) => name);
@@ -1464,6 +1511,87 @@ test("overview writes tell exactly the projections that changed and retain uncha
     await pion.open(db);
     assert.deepEqual(projection(""), expectProjection());
     assert.ok(projection("_rev").every(n => Number.isSafeInteger(n)));
+  } finally { db.close(); }
+});
+
+// Each parts table is made again alone: a trigger of the hot table changed (an older core's, or gone) makes
+// `station_part` again and leaves `station_part_profiles` (and the accounts' rows kept of it, `profile_row`) as they
+// are; one of the profiles' table the other way round. Both cores alike, on one database.
+test("an overview's hot and profiles' parts are made again apart, as their own triggers changed", async () => {
+  const db = await made("part-split.db");
+  try {
+    const PARTS = ["station_part_put", "station_part_set", "station_part_drop", "station_part_profiles_put", "station_part_profiles_set", "station_part_profiles_drop"];
+    const triggers = () => db.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'station' AND name LIKE 'station_part%' ORDER BY name").map(([n, q]) => [n, spaced(String(q))]);
+    const made = triggers();
+    assert.deepEqual(made.map(([n]) => n), [...PARTS].sort());
+    const profiles = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, name: `Account ${i}`, notes: "x".repeat(2000) }));
+    db.run("INSERT INTO station (address, kind, json) VALUES ('w/s', 'overview', ?), ('w/t', 'overview', ?)", [
+      JSON.stringify({ name: "Desk", counts: { running: 2 }, profiles, mesh: { name: "Desk" } }),
+      JSON.stringify({ name: "Lab", profiles: profiles.slice(0, 3) }),
+    ]);
+    db.exec("CREATE TABLE IF NOT EXISTS profile_row (address TEXT NOT NULL, key TEXT NOT NULL, rows TEXT NOT NULL, PRIMARY KEY (address, key))");
+    const keep = () => db.run("INSERT OR REPLACE INTO profile_row (address, key, rows) VALUES ('w/s', 'k', '[1]'), ('w/t', 'k', '[2]')");
+    keep();
+    const hot = () => db.all("SELECT * FROM station_part ORDER BY address");
+    const cold = () => db.all("SELECT * FROM station_part_profiles ORDER BY address");
+    const kept = () => db.all("SELECT address, key, rows FROM profile_row ORDER BY address");
+    const [hot0, cold0, kept0] = [hot(), cold(), kept()];
+    assert.equal(hot0.length, 2);
+    assert.equal(cold0.length, 2);
+    db.exec(`CREATE TEMP TABLE part_writes (part TEXT);
+      CREATE TEMP TRIGGER hot_ins AFTER INSERT ON station_part BEGIN INSERT INTO part_writes VALUES ('hot'); END;
+      CREATE TEMP TRIGGER hot_upd AFTER UPDATE ON station_part BEGIN INSERT INTO part_writes VALUES ('hot'); END;
+      CREATE TEMP TRIGGER hot_del AFTER DELETE ON station_part BEGIN INSERT INTO part_writes VALUES ('hot'); END;
+      CREATE TEMP TRIGGER cold_ins AFTER INSERT ON station_part_profiles BEGIN INSERT INTO part_writes VALUES ('cold'); END;
+      CREATE TEMP TRIGGER cold_upd AFTER UPDATE ON station_part_profiles BEGIN INSERT INTO part_writes VALUES ('cold'); END;
+      CREATE TEMP TRIGGER cold_del AFTER DELETE ON station_part_profiles BEGIN INSERT INTO part_writes VALUES ('cold'); END;`);
+    const written = () => [...new Set(db.all("SELECT part FROM part_writes").flat())].sort();
+    // (TypeScript's open of the parts alone, what it ran)
+    const tsOpen = () => {
+      const ran = [];
+      ensureOverviewParts({ ...db, exec: (q) => (ran.push(q), db.exec(q)), run: (q, p) => (ran.push(q), db.run(q, p)) });
+      return ran;
+    };
+    const pionOpen = async () => {
+      pion.ran = [];
+      await pion.open(db);
+      return pion.ran.filter((q) => /station_part/.test(q) && !/^\s*SELECT/i.test(q));
+    };
+    const deletes = (ran) => ran.filter((q) => /^DELETE FROM station_part(_profiles)?$/.test(q.trim())).map((q) => q.trim()).sort();
+    for (const [core, open] of [["Pion", pionOpen], ["TypeScript", async () => tsOpen()]]) {
+      keep();
+      // (a hot trigger an older core left in place of this one's)
+      db.exec("DROP TRIGGER station_part_set; CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station BEGIN SELECT 1; END");
+      db.exec("DELETE FROM part_writes");
+      let ran = await open();
+      assert.deepEqual(deletes(ran), ["DELETE FROM station_part"], `${core}, hot: ${ran.join(" ; ")}`);
+      assert.deepEqual(written(), ["hot"], `${core}, hot: the profiles' table untouched`);
+      assert.deepEqual(cold(), cold0, `${core}, hot: the profiles' rows and revisions as they were`);
+      assert.deepEqual(kept(), kept0, `${core}, hot: the accounts' rows kept`);
+      assert.deepEqual(hot(), hot0, `${core}, hot: made again the same`);
+      assert.deepEqual(triggers(), made, `${core}, hot: its trigger made again`);
+      // (a profiles' trigger gone)
+      db.exec("DROP TRIGGER station_part_profiles_set");
+      db.exec("DELETE FROM part_writes");
+      ran = await open();
+      assert.deepEqual(deletes(ran), ["DELETE FROM station_part_profiles"], `${core}, cold: ${ran.join(" ; ")}`);
+      assert.deepEqual(written(), ["cold"], `${core}, cold: the hot table untouched`);
+      assert.deepEqual(cold(), cold0, `${core}, cold: made again the same`);
+      assert.deepEqual(kept(), [], `${core}, cold: the accounts' rows let go of with the profiles' rows`);
+      assert.deepEqual(triggers(), made, `${core}, cold: its trigger made again`);
+      // (nothing more at the next open, whichever core)
+      db.exec("DELETE FROM part_writes");
+      assert.deepEqual(tsOpen(), [], `${core}: TypeScript opens it after with nothing to do`);
+      assert.deepEqual(await pionOpen(), [], `${core}: Pion opens it after with nothing to do`);
+      assert.deepEqual(written(), [], core);
+    }
+    // (both parts as the overview is written after, each by its own trigger)
+    db.run("UPDATE station SET json = json_set(json, '$.counts.running', 5, '$.profiles[0].name', 'Renamed') WHERE address = 'w/s'");
+    assert.equal(db.all("SELECT json_extract(part, '$.running') FROM station_part WHERE address = 'w/s'")[0][0], 5);
+    assert.equal(db.all("SELECT json_extract(profiles, '$.p0.name') FROM station_part_profiles WHERE address = 'w/s'")[0][0], "Renamed");
+    db.run("INSERT INTO station (address, kind, json) VALUES ('w/u', 'overview', ?)", [JSON.stringify({ name: "New", profiles: [{ id: "q" }] })]);
+    assert.equal(db.all("SELECT count(*) FROM station_part WHERE address = 'w/u'")[0][0], 1);
+    assert.equal(db.all("SELECT count(*) FROM station_part_profiles WHERE address = 'w/u' AND profiles_rev = 0")[0][0], 1);
   } finally { db.close(); }
 });
 
@@ -1533,7 +1661,7 @@ test("cold topics reuse every kept declaration and an older writer invalidates o
     return rows;
   } };
   const read = (topic, lang = "en") => pion.call(traced, "l5real.kept", { topic, lang });
-  const topics = { chat_row: "chats", station_fit: "stations", profile_row: "profiles", usage_rollup: "usage" };
+  const topics = { chat_row: "chats", station_fit: "stations", profile_row: "profiles", usage_rollup: "usage", usage_rollup_30: "usage30" };
   const count = d => Number(db.all("SELECT count(*) FROM " + d.table)[0][0]);
   try {
     assert.deepEqual(Object.keys(topics).sort(), KEPT_ALL.map(d => d.table).sort());
@@ -1550,9 +1678,10 @@ test("cold topics reuse every kept declaration and an older writer invalidates o
     // Once usage.rollup maintenance (or policy:written write-through) persists usage_rollup, cold read reuses it with 0 station.json reads.
     const builtRollup = buildUsageRollup(usageDoc, 0);
     db.run("INSERT OR REPLACE INTO usage_rollup(address,key,json) VALUES ('ws/st',?,?)", [usageRollupKey(0), JSON.stringify(builtRollup)]);
+    db.run("INSERT OR REPLACE INTO usage_rollup_30(address,key,json) VALUES ('ws/st',?,?)", [usageRollupKey(0, 30), JSON.stringify(buildUsageRollup(usageDoc, 0, 30))]);
     for (const d of KEPT_ALL) {
       const first = await read(topics[d.table]);
-      assert.ok(JSON.stringify(first).includes({chat_row: "Kept chat", station_fit: "Station", profile_row: "Kept profile", usage_rollup: "Kept usage chat"}[d.table]), JSON.stringify(first));
+      assert.ok(JSON.stringify(first).includes({chat_row: "Kept chat", station_fit: "Station", profile_row: "Kept profile", usage_rollup: "Kept usage chat", usage_rollup_30: "Kept usage chat"}[d.table]), JSON.stringify(first));
       assert.equal(count(d), 1, d.table);
       const source = db.all("SELECT " + (d.source.by ?? "json") + " FROM " + d.source.table + (d.source.kind ? " WHERE kind = '" + d.source.kind + "'" : ""))[0][0];
       cells.clear();
@@ -1935,6 +2064,82 @@ test("P2-7: sync_tag table and usage invalidation triggers are byte-identical be
   } finally {
     ts.close();
     pn.close();
+  }
+});
+
+test("entry originals: open skips unrelated trigger bodies and repairs a changed preview trigger", async (t) => {
+  const db = nodeSql(":memory:");
+  t.after(() => db.close());
+  migrate(db);
+  ensureLogBytes(db);
+  const expected = roomOf(db);
+  db.exec(`
+    CREATE TRIGGER unrelated AFTER INSERT ON entry BEGIN SELECT 1; END;
+    DROP TRIGGER entry_preview_put;
+    CREATE TRIGGER entry_preview_put AFTER INSERT ON entry BEGIN SELECT 1; END;
+  `);
+  const seen = [];
+  await pion.open({
+    ...db,
+    all(sql, params) {
+      const rows = db.all(sql, params);
+      for (const row of rows) if (row[0] === "trigger" && row[1] === "unrelated") seen.push(row);
+      return rows;
+    },
+  });
+  assert.deepEqual(seen, [["trigger", "unrelated", null]]);
+  assert.deepEqual(roomOf(db), expected, "restored the triggers made by schema.ts");
+});
+
+test("entry originals: upgrade either way preserves counts, replacements and cuts retire only their own rows", async () => {
+  for (const tsFirst of [true, false]) {
+    const db = nodeSql(path.join(dir, "originals-" + tsFirst + ".db"));
+    try {
+      if (tsFirst) { migrate(db); ensureLogBytes(db); }
+      else await pion.open(db);
+      db.exec("DROP TRIGGER entry_preview_put; DROP TRIGGER entry_preview_set; DROP TRIGGER entry_preview_drop; DROP TABLE entry_preview");
+      db.run("INSERT INTO log_bytes_done (tbl, station) VALUES ('entry', ''), ('transcript', '')");
+      putE(db, "w/a", 7, 1, { n: 1 });
+      putT(db, "w/a", "s", 1, { i: 1 });
+      const previous = counts(db);
+      assert.equal(previous.length, 2);
+      if (tsFirst) await pion.open(db);
+      else ensureLogBytes(db);
+      assert.deepEqual(counts(db), previous);
+      assert.equal(Number(db.all("SELECT count(*) FROM log_bytes_done")[0][0]), 2);
+      const put = (station, thread, n) => {
+        putE(db, station, thread, n, { n });
+        db.run("INSERT INTO entry_preview VALUES (?, ?, ?, ?)", [station, thread, n, JSON.stringify({ 0: "你好" })]);
+      };
+      for (const n of [1, 2, 3]) put("w/a", 7, n);
+      put("w/b", 7, 1);
+      put("w/a", 8, 1);
+      await pion.call(db, "l5real.room", { what: "count", rows: 2 });
+      const check = () => assert.deepEqual(counts(db).filter((r) => r[0] === "entry_preview"),
+        db.all("SELECT 'entry_preview', station, thread, sum(length(json)) FROM entry_preview GROUP BY station, thread ORDER BY station, thread").map((r) => r.map(num)));
+      check();
+      db.exec("BEGIN");
+      db.run("INSERT OR REPLACE INTO entry VALUES ('w/a', 7, 1, '{}')");
+      db.run("DELETE FROM entry WHERE station = 'w/a' AND thread = 7 AND n > 1");
+      check();
+      const left = () => Number(db.all("SELECT count(*) FROM entry_preview")[0][0]);
+      assert.equal(left(), 2);
+      db.exec("ROLLBACK");
+      assert.equal(left(), 5);
+      check();
+      db.run("UPDATE entry SET json = '{}' WHERE station = 'w/a' AND thread = 7 AND n = 1");
+      assert.equal(left(), 4);
+      db.run("DELETE FROM entry WHERE station = 'w/a' AND thread = 7");
+      assert.equal(left(), 2);
+      db.run("DELETE FROM entry WHERE station = 'w/a'");
+      assert.equal(left(), 1);
+      check();
+      db.run("DELETE FROM entry");
+      assert.equal(left(), 0);
+      check();
+    } finally {
+      db.close();
+    }
   }
 });
 

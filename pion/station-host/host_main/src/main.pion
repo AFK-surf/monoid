@@ -19,6 +19,7 @@ import "json"
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
 extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
 extern "C" fn host_local_mode() -> Int
+extern "C" fn host_tune_allocator(arena_max : Int) -> Int
 extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
 extern "C" fn host_status_listener(path : Ptr) -> Int
@@ -185,65 +186,25 @@ pub fn main(w : World) -> Int {
   let cli_args = normalize_cli_args(raw_cli_args)
   match find_main_subcommand(cli_args) {
     Some("run") => {
+      let _ = host_tune_allocator(2)
       if env_get(w, "STILLFAIL_PION_SESSIONS_HOST") == Some("0") {
         return error(w, "STILLFAIL_PION_SESSIONS_HOST=0 is no longer supported; in-process sessions host is required")
       }
       let _ = host_local_mode()
       let env = collect_full_env()
       let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
-      let app = opt(args, "--app").unwrap_or(".")
-      let reports = host_upkeep::ErrorReports::new(
-        host_upkeep::built_key_for_app(app),
-        fn() -> Bool {
-          match station_sys::read_file_strict(data + "/config.json") {
-            Ok(b) => match base_codec::json_parse(b.to_string()) {
-              Ok(doc) => match base_codec::json_get(doc, "telemetry") {
-                Some(t) => base_codec::json_get(t, "errors") is Some(Bool(true))
-                None => false
-              }
-              Err(_) => false
-            }
-            Err(_) => false
-          }
-        },
-        fn() -> Option[String] {
-          match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-            Ok(b) => match base_codec::json_parse(b.to_string()) {
-              Ok(doc) => match base_codec::json_get(doc, "station") {
-                Some(Str(id)) if id != "" => Some(id)
-                _ => None
-              }
-              Err(_) => None
-            }
-            Err(_) => None
-          }
-        },
-        env.get("HOME").unwrap_or(""),
-        fn() -> Int64 { clock_now_ms(w) },
-        on_warn=fn(msg : String) -> Unit { io_eprintln(w, msg) },
-      )
-      host_upkeep::set_station_error_listener(Some(fn(msg : String, err : Option[String]) -> Unit {
-        reports.report(msg, err)
-      }))
       let dir = data + "/run"
       if !fs_mkdir_p(w, dir) {
-        reports.report("cannot create run directory", None)
-        host_upkeep::set_station_error_listener(None)
-        reports.shutdown()
         return error(w, "cannot create run directory")
       }
       match validate_run_startup_json(args, data, dir, env.get("STILLFAIL_CONFIG"), args[0]) {
         Ok(_) => ()
-        Err(msg) => {
-          host_upkeep::set_station_error_listener(None)
-          reports.shutdown()
-          return error(w, msg)
-        }
+        Err(msg) => return error(w, msg)
       }
       let ver = version(w, args)
       let home = env.get("HOME").unwrap_or("")
       let reported_err = AtomicInt::new(0)
-      let code = match run(w, args, data, dir, home, reported_err) {
+      match run(w, args, data, dir, home, reported_err) {
         Ok(c) => c
         Err(e) => {
           record_node_crash(
@@ -256,9 +217,6 @@ pub fn main(w : World) -> Int {
           1
         }
       }
-      host_upkeep::set_station_error_listener(None)
-      reports.shutdown()
-      code
     }
     Some(cmd) if is_cli_command(cmd) => run_station_cli(w, args, cmd, cli_args)
     _ => {
@@ -523,7 +481,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (the workspaces' mesh directory, mesh/scope-sync.ts: relay records and announcements kept level with each peer)
     let mesh_dir = host_mesh::MeshDirHandle::start(w,owners,data,host_mesh::seed_hex(key.seed),plane)
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
-    let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+    let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
+    host_upkeep::refresh_delete_routes(w, data, origin=station_id, startup=true)
     let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
     // (a lost station's copy brought here: the station started again to take it back, copies_restore.pion)
     let restarts = copies.restarts
@@ -658,6 +617,10 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
       read_indexes_bg = Some(bg)
       spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token) })
+      // The second worker can take a fresh deletion while the first waits for S3.
+      for _ in 0..<2 {
+        spawn(owners, fn() -> Unit { host_upkeep::run_cloud_deletes(w, data, station_id, token) })
+      }
       spawn(owners, fn() -> Unit { host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { if sessions.try_send(host_sessions::Request::Told("changed", rows, "{}", "")) { host_sessions::wake() } }) })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
@@ -676,6 +639,19 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let _ = upkeep.start_forewarn_patrol(w, owners, data, fn() -> Bool { plane.has_relay_conflict() }, fn(warn : host_upkeep::ForewarnWarning) -> Unit {
         host_upkeep::station_log_warn(w, warn.at, warn.message, host_upkeep::forewarn_warning_fields(warn))
       }, stop=Some(token), end_live_orphan=Some(fn(runners_dir : String, id : String, started_at : Int64, now_ms : Int64) -> Bool { status_procs.end_live_orphan(runners_dir, id, started_at, now_ms) }))
+      let patrol = fn() -> host_upkeep::Patrol { host_upkeep::Patrol::{
+        sessions: Some(host_upkeep::PatrolSessions::{
+          orphan_lease: host_sessions::orphan_room_lease(sessions),
+          maintenance: host_sessions::session_maintenance_for_box(w, data, sessions),
+        }),
+        jobs: fn() -> Unit { host_sessions::ask_job_upkeep(sessions) },
+        remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(sessions, task) },
+        error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
+      } }
+      match upkeep.start_patrol(w, owners, data, patrol, stop=Some(token)) {
+        Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
+        Ok(_) => ()
+      }
       spawn(owners, fn() -> Unit { run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd) })
       scope(w, fn(s : Scope) -> Unit {
         // Dedicated token for Door::Agents so shutdown drains in-flight MCP calls while sessions is still alive
@@ -735,9 +711,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if i == 2 {
               host_upkeep::register_pool_routes(routes,share)
               host_sessions::register_pool_logins(routes,sessions,share)
+              host_sessions::register_pool_browser(routes,sessions,share,move door_connects)
               register_bootstrap_routes(routes,admin_pool,bootstrap_state,bootstrap_gate,share,updates)
-            }
-            if i == 1 || (i == 0 && local_admin) {
+            } else if i == 1 || (i == 0 && local_admin) {
               register_devices_connects(w,routes,data,move door_devices,move door_connects,admin_pool,local_admin,plane=Some(plane))
             }
             let door_tok = if i == 0 { agents_token } else { token }

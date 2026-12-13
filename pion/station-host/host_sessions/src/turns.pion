@@ -9,6 +9,10 @@ import "station_sessions"
 import "station_store"
 import "station_tools"
 
+let DIRECT_ACK_WRITTEN : Int = 1
+let DIRECT_ACK_READ : Int = 2
+let DIRECT_ACK_BOTH : Int = 3
+
 struct Running {
   mut progress_post : Bool
   mut progress_seq : Int64
@@ -29,6 +33,40 @@ struct Running {
   // True from turn start until `Request::Written` is acknowledged (`acknowledge`); distinguishes in-flight opens
   // aborted by handover from already-running turns (hub.ts `abortedHandoverOpens`).
   mut opening : Bool
+  // Bitmask of outstanding runner receipts for a direct station reminder (`active_progress_live`,
+  // `poll_mid_turn_waits`, `handle_compacted`) pushed onto `input`: 0 = none, 1 = written, 2 = read, 3 = both.
+  mut direct_ack : Int
+}
+
+fn Running::direct_in_flight(self : Running) -> Bool {
+  self.direct_ack != 0
+}
+
+fn Running::has_direct_written(self : Running) -> Bool {
+  (self.direct_ack & DIRECT_ACK_WRITTEN) != 0
+}
+
+fn Running::has_direct_read(self : Running) -> Bool {
+  (self.direct_ack & DIRECT_ACK_READ) != 0
+}
+
+fn Running::clear_direct_written(self : Running) -> Unit {
+  self.direct_ack = self.direct_ack & DIRECT_ACK_READ
+}
+
+fn Running::clear_direct_read(self : Running) -> Unit {
+  self.direct_ack = self.direct_ack & DIRECT_ACK_WRITTEN
+}
+
+fn Running::can_steer_now(self : Running) -> Bool {
+  self.steerable && !self.opening && self.pending.is_none() && !self.unread && !self.direct_in_flight()
+}
+
+fn Running::steer_direct(self : Running, line : String, now_ms : Int64, try_only~ : Bool = false) -> Bool {
+  if !self.can_steer_now() { return false }
+  let sent = if try_only { self.try_steer(line, now_ms) } else { self.steer(line, now_ms) }
+  if sent { self.direct_ack = DIRECT_ACK_BOTH }
+  sent
 }
 
 // What a relaunch of this turn (its `prompt` again: on another account, afresh, after a recheck) acknowledges once
@@ -233,9 +271,29 @@ fn session_has_prior_turns(db : sql_db::Db, key : String, current_turn : String)
   }
 }
 
+// A first message can leave an empty warm session on another account. Require
+// the current turn and a single known source before omitting the read-back note.
+fn warm_first_message(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String) -> Bool {
+  let id = text_column(row, "runtime_session_id")
+  if turn == "" || id == "" || owner.read_back.contains(key) || text_column(row, "cwd") != "" || session_has_prior_turns(db, key, turn) { return false }
+  match db.first(
+    "SELECT 1 FROM turns t JOIN runtime_sessions r ON r.session_key=t.session_key AND r.id=?3 " +
+    "WHERE t.session_key=?1 AND t.id=?2 AND t.ended_at IS NULL AND t.profile=?4 " +
+    "AND r.runtime=?5 AND r.profile<>'' AND r.profile<>t.profile " +
+    "AND NOT EXISTS (SELECT 1 FROM runtime_sessions prior WHERE prior.session_key=r.session_key AND prior.id<>r.id)",
+    [base_codec::json_str(key), base_codec::json_str(turn), base_codec::json_str(id), sql_db::row_val(row, "profile"), sql_db::row_val(row, "runtime")],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
 fn build_turn_prompt(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, given : String, compact : Bool, turn~ : String = "") -> (Option[String], String, Map[String,base_codec::Json], String) {
   let (afresh_note, resume_id, plan_row) = turn_afresh_plan(db, owner, row, key, compact)
-  let base_prompt = match afresh_note { Some(note) => noted_prompt(given,note); None => given }
+  let base_prompt = match afresh_note {
+    Some(note) if !warm_first_message(db, owner, row, key, turn) => noted_prompt(given, note)
+    _ => given
+  }
   let after_long = if !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key) && !base_prompt.contains("This chat is long") {
     match told_long_chat(db, key) {
       Some(long_note) => noted_prompt(base_prompt, long_note)
@@ -263,7 +321,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
       Some(bin) if bin != "" => {
         let turn_cancel = turn_cancels(dl.spec.runtime)
         let fresh = dl.afresh_note.is_some() || owner.read_back.contains(dl.key)
-        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{input:dl.input,prompt:dl.prompt,warm_only:false}) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
+        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false}) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
         owner.active.set(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         owner.borrow.sync_local_active(owner)
@@ -282,6 +340,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     owner.borrow.sync_local_active(owner)
     return Ok(())
   }
+  if dl.spec.runtime is Mar { dl.steer.release(w); return Err("MAR needs the station runner") }
   if dl.spec.runtime is Acp { dl.steer.release(w); return Err("ACP needs the station runner") }
   let box = owner.box
   let key = dl.key
@@ -328,8 +387,9 @@ fn handle_runner_ready(w : World, s : Scope, owner : TurnOwner, key : String, tu
   }
 }
 
+// The servers a Claude Code or Pi process mounts apart from `stillfail` (actor.ts `openOptions` `mcpServers`).
 fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Array[String] {
-  if text_column(row, "runtime") != "claude" { return [] }
+  if !mounts_apart(text_column(row, "runtime")) { return [] }
   let key = text_column(row, "key")
   if is_external_plugin_session(db, key) { return [] }
   let managed = match owner.mcp {
@@ -339,11 +399,16 @@ fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : M
   claude_mounts(owner.cmft.shadowed_servers(key), managed)
 }
 
-// Whether a Claude process mounts the workspace's plugin tools apart (`sf_plugins` -> `/mcp/plugins`): wherever the
-// station runs plugins and the chat is no external user's; what the chat may use of them is judged as they are listed
-// and called (`mcp_plugins_scope`).
+// Whether a runtime mounts third-party servers apart from `stillfail` (`/mcp/core`): Claude Code and Pi.
+fn mounts_apart(runtime : String) -> Bool {
+  runtime == "claude" || runtime == "pi"
+}
+
+// Whether a Claude Code or Pi process mounts the workspace's plugin tools apart (`sf_plugins` -> `/mcp/plugins`):
+// wherever the station runs plugins and the chat is no external user's; what the chat may use of them is judged as
+// they are listed and called (`mcp_plugins_scope`).
 fn claude_plugins_mounted(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {
-  text_column(row, "runtime") == "claude" && !is_external_plugin_session(db, text_column(row, "key")) && (match owner.mcp { Some(m) => m.plugins.is_some(); None => false })
+  mounts_apart(text_column(row, "runtime")) && !is_external_plugin_session(db, text_column(row, "key")) && (match owner.mcp { Some(m) => m.plugins.is_some(); None => false })
 }
 
 // What a Claude process mounts besides `stillfail` (mcp.ts `externalServersFor`), sorted, from one source: its session
@@ -445,7 +510,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   prior.push(profile_id)
   let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
-  let made = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true}
+  let made = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
@@ -571,7 +636,7 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> R
     _ => return Err(NoConversation)
   }
   let rt = text_column(row,"runtime")
-  if rt != "claude" && rt != "codex" { return Err(CannotCompact(runtime_title_of(rt))) }
+  if rt != "claude" && rt != "codex" && rt != "mar" { return Err(CannotCompact(runtime_title_of(rt))) }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Ok(p) => p; Err(e) => return Err(Other(e)) }
   Ok((row, cmft_prep))
 }
@@ -657,13 +722,14 @@ fn retry_failed_preflight(db : sql_db::Db, owner : TurnOwner, key : String, raw_
   if owner.rooms.held(key) || owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) {
     return Err((409, "session is busy"))
   }
-  let last = match db.first("SELECT id,kind,outcome,detail,declared,thread,about_thread,about_n,about_ts FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [target]) {
+  let last = match db.first("SELECT id,kind,outcome,detail,declared,thread,about_thread,about_n,about_ts,profile FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [target]) {
     Ok(Some(r)) => r
     _ => return Err((409, "no failed turn to retry"))
   }
   let about_thread = match sql_db::row_val(last, "about_thread") { Num(d, _) => d.to_int64(); _ => -1L }
   let about_n = match sql_db::row_val(last, "about_n") { Num(d, _) => d.to_int64(); _ => -1L }
-  if about_thread != thread || about_n != seq {
+  let wrong_profile = text_column(last, "detail") == "other: session_cap" && text_column(last, "profile") != "" && text_column(last, "profile") != text_column(srow, "profile")
+  if about_thread != thread || about_n != seq || wrong_profile {
     return Err((409, "notice is not the latest failed turn"))
   }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((500, err)); Ok(p) => p }
@@ -696,7 +762,8 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let _ = owner.nudging.remove(key)
   cancel_waiting(owner, key)
   if cap_paused && has_pending {
-    owner.failover.cap_queue.force_jump(key)
+    owner.borrow.release_slot(key)
+    owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile"))
     let _ = owner.failed_input.remove(key)
     match deliver_pending(w, s, e, db, owner) {
       Ok(_) => return Ok(())
@@ -793,7 +860,7 @@ fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : S
 fn fallback_reply(db : sql_db::Db, key : String, turn : String, text : String, since : base_codec::Json, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT u.thread FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM entries e WHERE e.thread=u.thread AND e.at>=COALESCE(?3,u.started_at) AND e.author_kind='agent' AND e.author=?2)",[base_codec::json_str(turn),k,since])? { Some(r) => r; None => return Ok(()) }
+    let row = match t.first("SELECT u.thread FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND s.runtime!='mar' AND NOT EXISTS(SELECT 1 FROM entries e WHERE e.thread=u.thread AND e.at>=COALESCE(?3,u.started_at) AND e.author_kind='agent' AND e.author=?2)",[base_codec::json_str(turn),k,since])? { Some(r) => r; None => return Ok(()) }
     let clipped = if text.length()>16384 { text.slice(0,16384) } else { text }
     let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"agent",author:key,agent_identity:None,text:Some("> "+clipped.replace("\n","\n> ")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
     let _=station_store::insert_message_in_tx(t,msg)?

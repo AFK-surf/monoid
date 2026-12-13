@@ -55,7 +55,7 @@ fn ClientCore::outline_elsewhere(
   if heard_keys.length() == 0 {
     return []
   }
-  let overview = self.choose_overview_or_null(st)
+  let overview = self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null)
   self.page_overview_read(st, overview, ["connects"])
   let bot_ids : Map[String, Bool] = Map::new()
   for c in present::cj_arr(overview, "connects") {
@@ -120,58 +120,56 @@ fn ClientCore::outline_elsewhere(
   out
 }
 
-fn ClientCore::session_threads(self : ClientCore, st : String, key : String) -> Array[base_codec::Json] {
-  match store::session_detail(self.db, st, key) {
-    Some(d) => present::hw_arr(d, "threads")
-    None => []
-  }
+struct OutlineSource {
+  place : (String) -> base_codec::Json
+  picture : (String) -> Option[String]
 }
 
-fn ClientCore::session_raw(self : ClientCore, st : String, key : String) -> base_codec::Json {
-  match store::session_detail(self.db, st, key) {
-    Some(d) => present::hw_at(d, "session")
-    None => base_codec::Json::Null
-  }
-}
-
-/// Resolves the `place` JSON for an external `Said` message (`#sentElsewhere` / `outlineRows` / `outlineFound`).
-fn ClientCore::elsewhere_place(
-  self : ClientCore,
-  st : String,
-  agent_key : String,
-  to : String,
-  overview : base_codec::Json,
-) -> Option[base_codec::Json] {
-  if to == "" {
-    return None
-  }
-  let threads = self.session_threads(st, agent_key)
-  let workspaces = present::slack_workspaces(overview)
-  let p = present::hist_place(threads, to, workspaces, None, self.lang)
-  match p {
-    base_codec::Json::Null => {
-      let slash = to.index_of("/")
-      let channel = if slash >= 0 { to.slice(0, slash) } else { to }
-      let mut surface = "slack"
-      let mut ch_name = ""
-      for th in threads {
-        if present::cj_text(th, "channel") == Some(channel) {
-          match present::cj_text(th, "channelName") {
-            Some(n) => {
-              ch_name = n
-              surface = present::cj_text(th, "surface").unwrap_or("slack")
-              break
+/// One outline call, including misses. Search asks only after a message matches its words.
+fn ClientCore::outline_sources(self : ClientCore, st : String, overview : base_codec::Json) -> (String) -> OutlineSource {
+  let connects = present::cj_arr(overview, "connects")
+  let sources : Map[String, OutlineSource] = Map::new()
+  let mut workspaces : Option[present::PlaceWorkspaces] = None
+  fn(key : String) -> OutlineSource {
+    match sources.get(key) { Some(source) => return source; None => () }
+    let detail = store::session_detail(self.db, st, key).unwrap_or(base_codec::Json::Null)
+    let threads = present::hw_arr(detail, "threads")
+    let picture = present::slack_picture_of(present::hw_at(detail, "session"), threads, connects)
+    let mut places : Option[present::ThreadPlaces] = None
+    let place = fn(to : String) -> base_codec::Json {
+      let lookup = match places {
+        Some(p) => p
+        None => {
+          let teams = match workspaces {
+            Some(w) => w
+            None => {
+              let w = present::place_workspaces(overview)
+              workspaces = Some(w)
+              w
             }
-            None => ()
           }
+          let p = present::outline_places(threads, teams)
+          places = Some(p)
+          p
         }
       }
-      let pname = present::place_name(surface, channel, ch_name, self.lang).unwrap_or("#" + channel)
-      let pkind = present::place_kind(surface, channel)
-      Some(base_codec::json_obj([("name", base_codec::json_str(pname)), ("surface", base_codec::json_str(pkind))]))
+      lookup.elsewhere(to, self.lang)
     }
-    _ => Some(p)
+    let source = OutlineSource::{ place, picture }
+    sources.set(key, source)
+    source
   }
+}
+
+fn OutlineSource::by(self : OutlineSource, name : String, user : Option[String]) -> base_codec::Json {
+  let fields = [("name", base_codec::json_str(name))]
+  if user is Some(u) {
+    match (self.picture)(store::slack_id(u)) {
+      Some(pic) => fields.push(("picture", base_codec::json_str(pic)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
 }
 
 /// `readItem` as the store keeps it: what a transcript item says of Slack.
@@ -245,11 +243,7 @@ pub fn ClientCore::slack_said_read(self : ClientCore, st : String, key : String)
 pub fn ClientCore::chat_reads_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   let ident = chat_ident(topic)
   // (another subscription of the same chat still shown keeps what it reads: a split view, a compact one beside)
-  for t in self.all_active_topics() {
-    if t.name == "chat" && chat_ident(t) == ident {
-      return
-    }
-  }
+  if self.holders.reads.contains(ident) || self.extra_held(fn(t) { t.name == "chat" && chat_ident(t) == ident }) { return }
   self.transcripts.chat_agents.remove(ident)
   let was = match self.transcripts.chat_reads.get(ident) { Some(p) => p; None => return }
   self.transcripts.chat_reads.remove(ident)

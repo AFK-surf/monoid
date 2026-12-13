@@ -6,6 +6,7 @@ import "protobuf"
 import "station_common"
 import "station_devices"
 import "station_ops"
+import "station_sys"
 
 pub struct AndroidRemotePair {
   link : TvRemoteLink
@@ -101,6 +102,42 @@ pub fn device_refusal_code(code : String, message : String) -> Option[base_codec
   Some(station_ops::notice_code(key))
 }
 
+// The connect-phase errno of each system a failed `connect(2)` of the shell ends with (`(os error N)`): refused, host down,
+// no route, network down or unreachable, timed out, address not available. TLS-phase and later failures have others (a
+// reset is 54 on macOS), which stay uncoded.
+fn tv_connect_errnos(os : String) -> Array[Int] {
+  match os {
+    "darwin" => [61, 65, 50, 51, 64, 60, 49]
+    "linux" => [111, 113, 100, 101, 112, 110, 99]
+    "win32" => [10061, 10065, 10050, 10051, 10064, 10060, 10049, 11001, 11004]
+    _ => []
+  }
+}
+
+// Whether `said` ends in `(os error N)` with N a connect-phase errno of `os`.
+fn tv_connect_errno_of(said : String, os : String) -> Bool {
+  let pieces = said.split("(os error ")
+  if pieces.length() < 2 { return false }
+  let last = pieces[pieces.length() - 1]
+  if !last.ends_with(")") { return false }
+  match base_codec::parse_int64_str(last.slice(0, last.length() - 1)) { // cap: the errno before its closing bracket
+    Some(n) if n > 0L && n <= 2147483647L => tv_connect_errnos(os).contains(n.to_int())
+    _ => false
+  }
+}
+
+/// The station's `tvUnreachable` code for the shell's own words (`Said`) where they say the TV's address could not be
+/// reached, so the failure is before the TLS handshake (Node: any socket error before `secureConnect`): a name that did
+/// not resolve (`failed to lookup address information: `), a name with no address (`<host> has no address`), or a
+/// connect that ended in the system's connect-phase errno (`tv_connect_errnos` of `os`). Anything else (a bad argument or
+/// PEM, a TLS alert or reset, a missing or changed certificate) has none: it is not the TV being unreachable.
+pub fn tv_unreachable_code(said : String, host : String, port : Int, os : String) -> Option[base_codec::Json] {
+  let bare = if host.starts_with("[") && host.ends_with("]") { host.slice(1, host.length() - 1) } else { host } // cap: a bracketed IPv6 literal
+  let reached = said.starts_with("failed to lookup address information: ") || said == host + " has no address" || said == bare + " has no address" || tv_connect_errno_of(said, os)
+  if !reached { return None }
+  Some(station_ops::notice_code("station.refused.device.tvUnreachable", args=[("host", base_codec::json_str(station_ops::notice_quote(host))), ("port", base_codec::json_int(port))]))
+}
+
 fn tv_connect(identity : base_codec::Json, host : String, port : Int, wake : Int, pairing : Bool) -> Result[(TvRemoteLink,base_codec::Json),station_devices::AndroidTvError] {
   let args = base_codec::json_obj([
     ("host",base_codec::json_str(host)),("port",base_codec::json_int(port)),
@@ -111,7 +148,14 @@ fn tv_connect(identity : base_codec::Json, host : String, port : Int, wake : Int
   ])
   let raw = match host_native::android_tv_tls(false,base_codec::json_stringify(args),wake) {
     Ok(answer) => answer
-    Err(e) => return Err(tv_pair_call(e,pairing))
+    Err(e) => {
+      let failed = tv_pair_call(e,pairing)
+      let coded = match e {
+        host_native::TvTlsError::Said(said) => tv_unreachable_code(said,host,port,station_sys::os_name())
+        _ => None
+      }
+      return Err(station_devices::AndroidTvError::{ ..failed, error_code: coded })
+    }
   }
   match base_codec::json_parse(raw) {
     Ok(hello) => match station_common::json_int64_field(hello,"id") {

@@ -322,9 +322,9 @@ pub fn maint_chat_index(db : sql::Sql, b : Option[sql::Budget], name : String) -
     db.indexes_later.remove(name)
     return MaintStepped::More(false)
   }
-  let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { d.exec(stmt) }), fn(_ : Unit) -> Bool { false })
+  let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { d.exec_index(stmt) }), fn(_ : Unit) -> Bool { false })
   match s {
-    MaintStepped::More(_) => db.indexes_later.remove(name)
+    MaintStepped::More(_) => chat_index_built(db, name)
     _ => ()
   }
   s
@@ -334,11 +334,12 @@ pub fn maint_chat_index(db : sql::Sql, b : Option[sql::Budget], name : String) -
 /// `entry_person` made again, `said_station_at`, `said_at`, `slack_said_at`, `thread_unread`.
 pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) -> MaintStepped {
   let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { maint_log_index_in(d, name) }), fn(_ : Unit) -> Bool { false })
-  // (`thread_unread` made and committed: the first threads found by it from now on, account.ts `#indexStep`)
+  // (`thread_unread`, `thread_listed_id`, `session_listed_key` made and committed: fast paths active from now on)
   match s {
     MaintStepped::More(_) => {
       if name == THREAD_UNREAD_NAME { thread_unread_seen(db) }
-      if name == "entry_things" { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
+      if name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
+      if name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
     }
     _ => ()
   }
@@ -348,12 +349,11 @@ pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) ->
 fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   for l in log_numbers() {
     if l.0 == name {
-      return db.exec(l.1)
+      return db.exec_index(l.1)
     }
   }
-  if name == "entry_things" { return db.exec(ENTRY_THINGS) }
   if name == "entry_edit" {
-    let res = db.exec(sql_entry_edit_index())
+    let res = db.exec_index(sql_entry_edit_index())
     match res { sql::SqlResult::Ok(_) => db.indexes_later.remove("entry_edit"); _ => () }
     return res
   }
@@ -365,28 +365,34 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
     match was {
       Some(ddl) if sql_entry_person_current(ddl) => return sql::SqlResult::Ok(())
       Some(_) =>
-      match db.exec("DROP INDEX entry_person") {
+      match db.exec_index("DROP INDEX entry_person") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
       None => ()
     }
-    return db.exec(sql_entry_person_index())
+    return db.exec_index(sql_entry_person_index())
   }
   if name == "said_station_at" {
-    return db.exec(sql_said_station_at_index())
+    return db.exec_index(sql_said_station_at_index())
   }
   if name == "said_at" {
-    return db.exec(sql_said_at_index())
+    return db.exec_index(sql_said_at_index())
   }
   if name == "slack_said_at" {
-    return db.exec(SLACK_SAID_AT_DDL)
+    return db.exec_index(SLACK_SAID_AT_DDL)
   }
   if name == THREAD_UNREAD_NAME {
-    return db.exec(THREAD_UNREAD)
+    return db.exec_index(THREAD_UNREAD)
+  }
+  if name == THREAD_LISTED_ID_NAME {
+    return db.exec_index(THREAD_LISTED_ID)
+  }
+  if name == SESSION_LISTED_KEY_NAME {
+    return db.exec_index(SESSION_LISTED_KEY)
   }
   if name == "slack_said_user" {
-    return db.exec(SLACK_SAID_USER_DDL)
+    return db.exec_index(SLACK_SAID_USER_DDL)
   }
   sql::SqlResult::Ok(())
 }
@@ -396,39 +402,53 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
 /// in the order `ensure_log_number_step` took them.
 pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   let out : Array[String] = []
-  let has_index = fn(name : String) -> Bool {
-    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]) {
-      sql::SqlResult::Ok(rows) => rows.length() > 0
-      sql::SqlResult::Err(_) => true
+  let tables : Map[String, Bool] = Map::new()
+  let indexes : Map[String, Bool] = Map::new()
+  let mut entry_person_sql : Option[String] = None
+  match db.all("SELECT type, name, CASE WHEN type = 'index' AND name = 'entry_person' THEN sql END FROM sqlite_master WHERE type IN ('table', 'index')") {
+    sql::SqlResult::Err(_) => return out
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        let kind = sql::col_text(r, 0)
+        let name = sql::col_text(r, 1)
+        if kind == "table" {
+          tables.set(name, true)
+        } else {
+          indexes.set(name, true)
+          if name == "entry_person" {
+            entry_person_sql = Some(sql::col_text(r, 2))
+          }
+        }
+      }
     }
   }
-  let has_table = fn(name : String) -> Bool {
-    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", params=[base_codec::json_str(name)]) {
-      sql::SqlResult::Ok(rows) => rows.length() > 0
-      sql::SqlResult::Err(_) => false
-    }
+  if tables.contains("thread") {
+    if !indexes.contains(THREAD_UNREAD_NAME) { out.push(THREAD_UNREAD_NAME) }
+    if !indexes.contains(THREAD_LISTED_ID_NAME) { out.push(THREAD_LISTED_ID_NAME) }
   }
-  if has_table("thread") && !has_index(THREAD_UNREAD_NAME) { out.push(THREAD_UNREAD_NAME) }
+  if tables.contains("session") && !indexes.contains(SESSION_LISTED_KEY_NAME) {
+    out.push(SESSION_LISTED_KEY_NAME)
+  }
   for l in log_numbers() {
-    if !has_index(l.0) {
+    if !indexes.contains(l.0) {
       out.push(l.0)
     }
   }
-  if has_table("entry") {
-    if !has_index("entry_things") { out.push("entry_things") }
-    if !has_index("entry_edit") { out.push("entry_edit") }
-    match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
-      sql::SqlResult::Ok(rows) => if rows.length() == 0 || !sql_entry_person_current(sql::col_text(rows[0], 0)) { out.push("entry_person") }
-      sql::SqlResult::Err(_) => ()
+  if tables.contains("entry") {
+    if !indexes.contains("entry_edit") { out.push("entry_edit") }
+    let person_ok = match entry_person_sql {
+      Some(ddl) => sql_entry_person_current(ddl)
+      None => false
     }
+    if !person_ok { out.push("entry_person") }
   }
-  if has_table("said") {
-    if !has_index("said_station_at") { out.push("said_station_at") }
-    if !has_index("said_at") { out.push("said_at") }
+  if tables.contains("said") {
+    if !indexes.contains("said_station_at") { out.push("said_station_at") }
+    if !indexes.contains("said_at") { out.push("said_at") }
   }
   if has_slack_said(db) {
-    if !has_index("slack_said_at") { out.push("slack_said_at") }
-    if has_slack_who(db) && !has_index("slack_said_user") { out.push("slack_said_user") }
+    if !indexes.contains("slack_said_at") { out.push("slack_said_at") }
+    if has_slack_who(db) && !indexes.contains("slack_said_user") { out.push("slack_said_user") }
   }
   out
 }

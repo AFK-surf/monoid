@@ -577,6 +577,10 @@ test "b6b1b1 lock-handover [25]-[35]: station gates, upgrade.lines overview stat
   ho_must(base_codec::json_get(get_line0(), "canUpdate") is Some(base_codec::Json::Bool(false)), "newer:false -> no canUpdate")
   put_ov("{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"state\":\"failed\"}]}")
   ho_must(base_codec::json_get(get_line0(), "canUpdate") is Some(base_codec::Json::Bool(true)), "failed -> canUpdate")
+  for fields in ["\"newer\":true", "\"state\":\"failed\""] {
+    put_ov("{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"overridden\":true," + fields + "}]}")
+    ho_must(base_codec::json_get(get_line0(), "canUpdate") is Some(base_codec::Json::Bool(false)), "no restore from handover")
+  }
   put_ov("{\"updates\":[{\"id\":\"station\",\"installed\":true,\"state\":\"updating\",\"percent\":41.6}]}")
   let lu = get_line0()
   ho_must((base_codec::json_get(lu, "updating") is Some(base_codec::Json::Bool(true))) && base_codec::json_stringify(lu).contains("\"percent\":42") && base_codec::json_get(lu, "canUpdate") is Some(base_codec::Json::Bool(false)), "updating 41.6 -> 42")

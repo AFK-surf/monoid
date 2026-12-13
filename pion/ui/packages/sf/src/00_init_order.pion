@@ -3481,16 +3481,16 @@ let chooser_gap : Double = 6.0
 let menu_check_w : Double = 14.0
 
 // origin: parts.mbt:248:1:43:43
-let menu_open : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+let menu_open : ui::WindowSlot[String] = ui::WindowSlot::new(fn() { "" }, same=fn(a, b) { a == b })
 
 // origin: parts.mbt:254:1:45:45
-let menu_open_by : signals::Keyed[String] = signals::keyed()
+let menu_open_by : ui::WindowSlot[signals::Keyed[String]] = ui::WindowSlot::new(fn() { signals::keyed() })
 
 // origin: parts.mbt:258:1:44:56
-let menu_open_at : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
+let menu_open_at : ui::WindowSlot[(Double, Double)] = ui::WindowSlot::new(fn() { (0.0, 0.0) })
 
 // origin: parts.mbt:264:1:43:43
-let menu_going : signals::Keyed[String] = signals::keyed()
+let menu_going : ui::WindowSlot[signals::Keyed[String]] = ui::WindowSlot::new(fn() { signals::keyed() })
 
 // origin: parts.mbt:352:5:27:27
 pub let menu_w : Double = 180.0
@@ -4517,7 +4517,10 @@ let quote_prose_runs_look : view::RunsLook = view::RunsLook::{ ..view::runs_plai
 let readings : collections::OrderedMap[String, Reading] = collections::ordered_map_new()
 
 // origin: reader.mbt:304:1:46:53
-let layout_open : signals::Signal[Option[String]] = signals::signal(Option::None)
+let layout_open : ui::WindowSlot[Option[String]] = ui::WindowSlot::new(fn() { None })
+
+// kept across runs: put back by readings_reset (viewer_reset), as a run begins (run_begin)
+let layout_open_pending : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
 // origin: reader.mbt:310:1:42:42
 let panels_told : signals::Signal[Int] = signals::signal(0)
@@ -8106,6 +8109,9 @@ let dialog_corner_ladder : Array[Double] = [dialog_r, dialog_card_corner, dialog
 
 // origin: tokens.mbt:252:1:43:43
 let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
+
+// Comma's own corner ladder (decreasing run appended to theme_corner_ladder: card 16 -> float 12 -> control 8 -> row 6).
+let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
 
 // origin: tokens.mbt:2752:5:36:36
 // origin-probes: mbt_div_probe=2753:42,2753:79,2754:61

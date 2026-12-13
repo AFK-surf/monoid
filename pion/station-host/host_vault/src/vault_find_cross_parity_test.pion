@@ -187,7 +187,6 @@ test "parity(vault-owner-lookup): zero reads without box key, 32-row early stop,
 
   // 1. Without an admitted box key, choose_owner_vault returns "" with ZERO queries on `vaults`.
   let db0 = fc_db()
-  fc_ok(db0.exec("CREATE TABLE vault_boxes (ws TEXT NOT NULL, device TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, device))"), "vb")
   fc_ok(db0.exec("CREATE TABLE vault_box_signers (ws TEXT NOT NULL, device TEXT NOT NULL, signer TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, device, signer))"), "vbs")
   let _ = fc_ok(db0.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v_000',1,?)", [text("{\"id\":\"v_000\",\"owner\":\"sub_alice\",\"scope\":\"personal\",\"members\":[\"sub_alice\"],\"keys\":[{\"cert\":{\"device\":\"" + dev_id + "\"}}]}")]), "v0")
   let mut vault_queries = 0
@@ -202,9 +201,8 @@ test "parity(vault-owner-lookup): zero reads without box key, 32-row early stop,
   // 2. Early healthy personal vault stops within 32-row prefix (O(1) vm_steps across 40 vs 400 vaults) and skips corrupt later vault.
   let measure_owner = fn(n_vaults : Int) -> Int {
     let db = fc_db()
-    fc_ok(db.exec("CREATE TABLE vault_boxes (ws TEXT NOT NULL, device TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, device))"), "vb")
     fc_ok(db.exec("CREATE TABLE vault_box_signers (ws TEXT NOT NULL, device TEXT NOT NULL, signer TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, device, signer))"), "vbs")
-    let _ = fc_ok(db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1',?,?)", [text(dev_id), text(cert_json)]), "box")
+    let _ = fc_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_id), text(cert_json)]), "box")
     fc_ok(db.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       for i in 0..<n_vaults {
         let vid = "v_" + mi_pad3(i)
@@ -234,9 +232,8 @@ test "parity(vault-owner-lookup): zero reads without box key, 32-row early stop,
   // 3. FB-72: healthy personal vault preferred over earlier unrekeyed personal vault with removed device,
   //    and personal vault preferred over earlier shared vault.
   let db = fc_db()
-  fc_ok(db.exec("CREATE TABLE vault_boxes (ws TEXT NOT NULL, device TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, device))"), "vb")
   fc_ok(db.exec("CREATE TABLE vault_box_signers (ws TEXT NOT NULL, device TEXT NOT NULL, signer TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, device, signer))"), "vbs")
-  let _ = fc_ok(db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1',?,?)", [text(dev_id), text(cert_json)]), "box")
+  let _ = fc_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_id), text(cert_json)]), "box")
   // v_000: shared (owner=sub_other, scope=shared); v_001: unrekeyed personal (has removed dev_gone); v_002: healthy personal
   let _ = fc_ok(db.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v_000',1,?)", [text("{\"id\":\"v_000\",\"owner\":\"sub_other\",\"scope\":\"shared\",\"members\":[\"sub_other\",\"sub_alice\"],\"keys\":[{\"cert\":{\"device\":\"" + dev_id + "\"}}]}")]), "v0")
   let _ = fc_ok(db.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v_001',1,?)", [text("{\"id\":\"v_001\",\"owner\":\"sub_alice\",\"scope\":\"personal\",\"members\":[\"sub_alice\"],\"keys\":[{\"cert\":{\"device\":\"" + dev_id + "\"}},{\"cert\":{\"device\":\"dev_removed\"}}]}")]), "v1")

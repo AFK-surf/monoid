@@ -658,6 +658,26 @@ test("UI fault spans never include an arbitrary fault message", async () => {
     call(core, ui, 8, "client.error", { source: "ui_fault", message: "panel cannot be presented" });
     call(core, ui, 9, "client.error", { source: "ui_fault", message: "chat sent unseen: listed=1 row=0 staged=1 held=0 sending=0" });
     call(core, ui, 10, "client.error", { source: "ui_fault", message: "chat sent unseen" });
+    // (the app's own and invar's, as categories; their words as a fault says them, or a category with more after it, are
+    // no category: told as the first "UI fault" was, once a minute)
+    const added = ["first page read undeclared", "parked source raw read", "effect in watch", "effect in computed", "native view reused", "stream reused", "native grab in progress", "recursive room layout", "raised node nested", "binding left without frame", "shared key conflict"];
+    added.forEach((message, i) => call(core, ui, 11 + i, "client.error", { source: "ui_fault", message }));
+    const unsorted = [
+      "first_page_node (stillfail/src/sfapp/app.mbt): the first page reads sentinel-topic {\"station\":\"sentinel-station\"}, which the shell's function it opens by (sfapp's home_opens, sfdesk's frame_opens) does not say",
+      "parked-source-raw-read: sentinel-topic",
+      "[EFFECT_IN_WATCH] An effect made as a frame is read (a build, an after_build, a Ctx::tell) is let go as the next frame is read. Effect made at /sentinel-private-folder/view.pion:12. Fix: make it in a handler, or in @signals.untracked with its owner set (@signals.set_owner).",
+      "NativeView::grab_frame: view 4242 grabs a frame already: one at a time, its `grabbed` taken first",
+      "shared: sentinel-shared made while another of it lives",
+      "shared key conflict sentinel-shared",
+      "effect in watch\n/sentinel-private-folder",
+      " stream reused",
+      "",
+      // (a place no entry sorts, its words with a place and a line: UI fault still)
+      "style_node at /sentinel-private-folder/view.pion:4242: radius=Around is laid on no node",
+    ];
+    unsorted.forEach((message, i) => call(core, ui, 30 + i, "client.error", { source: "ui_fault", message }));
+    // (another source's words are its own, as before: only a UI fault's are sorted)
+    call(core, ui, 40, "client.error", { source: "ui_hang", message: "parked-source-raw-read: hang-topic" });
     await host.time.pass(0);
     core.inner.tracer.flush();
     await host.time.pass(0);
@@ -671,8 +691,16 @@ test("UI fault spans never include an arbitrary fault message", async () => {
       ["ui_fault", "panel cannot be presented"],
       ["ui_fault", "chat sent unseen: listed=1 row=0 staged=1 held=0 sending=0"],
       ["ui_fault", "chat sent unseen"],
+      ...added.map((message) => ["ui_fault", message]),
+      ["ui_hang", "parked-source-raw-read: hang-topic"],
     ]);
-    assert.ok([...core.inner.reported.keys()].every((key) => !key.includes("sentinel-private-folder") && !key.includes("another-secret")));
+    // (what is said as stillfail.message is what exception.message says, a category or another source's words alone)
+    assert.ok(spans.filter((s) => s.name === "client.error").every((s) => s.at["stillfail.message"] === s.at["exception.message"]));
+    assert.deepEqual([...core.inner.reported.keys()].filter((key) => key.startsWith("ui_fault\u0000")).map((key) => key.slice("ui_fault\u0000".length)).sort(), [
+      "UI fault", "editor field reused", "editor field already in tree", "tree field reused", "scene layer conflict", "panel cannot be presented",
+      "chat sent unseen: listed=1 row=0 staged=1 held=0 sending=0", "chat sent unseen", ...added,
+    ].sort());
+    assert.ok([...core.inner.reported.keys()].every((key) => !key.includes("sentinel") && !key.includes("another-secret") && !key.includes("4242")));
   } finally { core.close(); }
 });
 
@@ -930,6 +958,23 @@ test("prefs_are_kept_on_the_device_and_moved_in_once_without_writing_over", asyn
   await host.settle();
   apply(host, values);
   assert.equal(v(values, 1).groundTint, undefined);
+  // Separate notification windows and keeping them on top are independent, both on by default.
+  const notices = () => [v(values, 1).noticeWindow, v(values, 1).noticeWindowOnTop];
+  assert.deepEqual(notices(), [undefined, undefined]);
+  set(42, { noticeWindow: "off" });
+  await host.settle();
+  apply(host, values);
+  assert.deepEqual(notices(), ["off", undefined]);
+  set(43, { noticeWindowOnTop: "off" });
+  await host.settle();
+  apply(host, values);
+  assert.deepEqual(notices(), ["off", "off"]);
+  set(44, { noticeWindow: null, noticeWindowOnTop: "on" });
+  set(45, { noticeWindowOnTop: null, noticeWindow: false });
+  await host.settle();
+  for (const n of [44, 45]) assert.ok(host.emitted.some(([, m]) => "error" in m && m.id === n));
+  apply(host, values);
+  assert.deepEqual(notices(), ["off", "off"]);
   set(7,{ invite: "ABCD-EFGH" });
   await host.settle();
   apply(host, values);
@@ -953,6 +998,15 @@ test("prefs_are_kept_on_the_device_and_moved_in_once_without_writing_over", asyn
   assert.deepEqual([v(values2, 1).onlyMine, v(values2, 1).appearance, v(values2, 1).lastChat.w1], [true, "dark", "/w/w1/s/st/chats/k1"]);
   assert.equal(v(values2, 1).stationUpdatesDismissed["ws/st"], "stable:2");
   assert.equal(v(values2, 1).stationUpdatesDismissed["other/st"], undefined);
+  assert.deepEqual([v(values2, 1).noticeWindow, v(values2, 1).noticeWindowOnTop], ["off", "off"]);
+  call(again, ui2, 2, "prefs.set", { noticeWindow: null });
+  await host.settle();
+  apply(host, values2);
+  assert.deepEqual([v(values2, 1).noticeWindow, v(values2, 1).noticeWindowOnTop], [undefined, "off"]);
+  call(again, ui2, 3, "prefs.set", { noticeWindowOnTop: null });
+  await host.settle();
+  apply(host, values2);
+  assert.deepEqual([v(values2, 1).noticeWindow, v(values2, 1).noticeWindowOnTop], [undefined, undefined]);
   for (let i = 0; i < 205; i++) {
     call(again, ui2, 10 + i, "prefs.set", { chatTabs: { [`ws/st:${i}`]: { tabs: [], active: null } } });
     await host.settle();

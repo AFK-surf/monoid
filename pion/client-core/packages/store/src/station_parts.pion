@@ -70,6 +70,7 @@ fn part_of(column : String, j : String) -> String {
     "      'platforms', json('[\"slack\"' ||\n" +
     "        CASE json_type(" + j + ", '$.feishuRegistrations') WHEN 'array' THEN ',\"feishu\"' ELSE '' END ||\n" +
     "        CASE WHEN json_type(" + j + ", '$.weixin') = 'true' OR json_type(" + j + ", '$.weixinRegistrations') = 'array' THEN ',\"weixin\"' ELSE '' END ||\n" +
+    "        CASE json_type(" + j + ", '$.telegram') WHEN 'true' THEN ',\"telegram\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.comma') WHEN 'true' THEN ',\"comma\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.group') WHEN 'true' THEN ',\"group\"' ELSE '' END || ']'))\n" +
     "    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'platforms', json('[\"slack\"]')) END"
@@ -139,7 +140,10 @@ fn part_triggers() -> Array[(String, String)] {
   let bad_cold = delete_invalid_part(true)
   let changed = " AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json AND old.made IS new.made"
   [
-    ("station_part_put", "CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL\n      BEGIN\n        " + bad + "\n        " + bad_cold + "\n        " + hot + "\n        " + cold + "\n      END"),
+    ("station_part_put", "CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL\n      BEGIN\n        " + bad + "\n        " + hot + "\n      END"),
+    // (each table's triggers its own, so one table's changed is made again alone: a core from before keeps its
+    // `station_part_put` writing both, the rows the same as these make)
+    ("station_part_profiles_put", "CREATE TRIGGER station_part_profiles_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL\n      BEGIN\n        " + bad_cold + "\n        " + cold + "\n      END"),
     ("station_part_set", "CREATE TRIGGER station_part_set" + changed + "\n      BEGIN\n        " + bad + "\n        " + hot + "\n      END"),
     ("station_part_profiles_set", "CREATE TRIGGER station_part_profiles_set" + changed + "\n      BEGIN\n        " + bad_cold + "\n        " + part_trigger_put(true, compare=true) + "\n      END"),
     ("station_part_drop", "CREATE TRIGGER station_part_drop AFTER DELETE ON station WHEN old.kind = 'overview'\n      BEGIN\n        DELETE FROM station_part WHERE address = old.address;\n      END"),
@@ -147,8 +151,20 @@ fn part_triggers() -> Array[(String, String)] {
   ]
 }
 
+/// Whether an overview trigger keeps the profiles' table, by its name.
+fn part_trigger_cold(name : String) -> Bool {
+  name.starts_with("station_part_profiles_")
+}
+
+/// The overviews whose part in the hot (`cold` false) or profiles' table is missing.
+fn part_missing(cold : Bool) -> String {
+  " FROM station AS s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM " + parts_table(cold) + " p WHERE p.address = s.address AND p." + (if cold { "profiles_rev" } else { "part_rev" }) + " IS NOT NULL) AND json_valid(s.json)"
+}
+
 fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[String, String]) -> sql::SqlResult[Unit] {
   let fix : Array[String] = []
+  // Each table made again alone: of the hot one, only its columns and triggers; of the profiles', only theirs.
+  let remade = [false, false]
   for d in part_triggers() {
     match had.get(d.0) {
       Some(was) => {
@@ -158,6 +174,8 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
       None => ()
     }
     fix.push(d.1)
+    let cold = part_trigger_cold(d.0)
+    if names.contains(parts_table(cold)) { remade[if cold { 1 } else { 0 }] = true }
   }
   let missing = " FROM station AS s WHERE s.kind = 'overview' AND (NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.part_rev IS NOT NULL) OR NOT EXISTS (SELECT 1 FROM station_part_profiles p WHERE p.address = s.address AND p.profiles_rev IS NOT NULL)) AND json_valid(s.json)"
   if fix.length() == 0 {
@@ -199,6 +217,7 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
         sql::SqlResult::Ok(rows) => { for row in rows { cols.set(sql::col_text(row, 1), true) } }
       }
       if !cols.contains(if cold { "profiles" } else { "part" }) { verified = false }
+      let i = if cold { 1 } else { 0 }
       for col in part_fields(cold) {
         for spec in [(col, " TEXT"), (col + "_rev", " INTEGER")] {
           if !cols.contains(spec.0) {
@@ -206,10 +225,11 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               _ => ()
             }
+            if names.contains(table) { remade[i] = true }
           }
         }
       }
-      if fix.length() > 0 && names.contains(table) {
+      if remade[i] {
         match tx.exec("DELETE FROM " + table) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
@@ -222,11 +242,11 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
         _ => ()
       }
     }
-    let rows = match tx.all("SELECT s.address" + missing) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rr) => rr
-    }
     for cold in [false, true] {
+      let rows = match tx.all("SELECT s.address" + part_missing(cold)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rr) => rr
+      }
       let (put, count) = part_put(cold, "s.j", "s.address", "FROM (SELECT address, jsonb(json) AS j FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1 OFFSET 0) AS s WHERE true", "?")
       for row in rows {
         for stmt in [put, count] {
@@ -333,8 +353,17 @@ pub fn station_part_parsed(text : String) -> base_codec::Json {
 
 /// What `station_view_part` reads, as its text, before it is parsed (`Err` on SQL read failure, `Ok(None)` when absent).
 pub fn station_view_part_text_result(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> sql::SqlResult[Option[String]] {
+  match station_part_source(db, station, column, profile~) {
+    sql::SqlResult::Ok((text, _)) => sql::SqlResult::Ok(text)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// The text and whether it came from a kept part. A missing part or
+/// failed read falls back to the overview for this answer alone.
+pub fn station_part_source(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> sql::SqlResult[(Option[String], Bool)] {
   let cold = part_fields(true).contains(column)
-  if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok(None) }
+  if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok((None, false)) }
   let params = [base_codec::json_str(station)]
   let extract = match profile {
     Some(id) => {
@@ -348,15 +377,15 @@ pub fn station_view_part_text_result(db : sql::Sql, station : String, column : S
   let kept = "SELECT " + ready_column + " IS NOT NULL, " + column + extract + " FROM " + parts_table(cold) + " WHERE address = ?1"
   match db.all(kept, params=params) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 && sql::col_int(rows[0], 0) == 1 => {
-      if column == "origin" { return sql::SqlResult::Ok(sql::col_opt_text(rows[0], 1)) }
-      return sql::SqlResult::Ok(Some(sql::col_text(rows[0], 1)))
+      if column == "origin" { return sql::SqlResult::Ok((sql::col_opt_text(rows[0], 1), true)) }
+      return sql::SqlResult::Ok((Some(sql::col_text(rows[0], 1)), true))
     }
     _ => ()
   }
   let q = "SELECT (" + part_of(column, "st.json") + ")" + extract + " FROM station AS st WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
   match db.all(q, params=params) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::SqlResult::Ok((Some(sql::col_text(rows[0], 0)), false))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((None, false))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }

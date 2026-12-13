@@ -5,9 +5,9 @@ import "station_sys"
 
 // The project routes' refusals as the member door answers them: the words as they were, `errorCode` right after them
 // for the words that have a `station.refused.project.*` key (twin of `station/test/projects-refusal-codes.test.ts`).
-// Known differences from Node, older than the codes and kept: Pion's tag words carry no `: <tag>` and say "at most 3
-// tags allowed" (Node: "are allowed"), and Pion checks a tag's characters before its length (Node the length first),
-// so a tag that is both too long and holds a comma is `tagChars` here and `tagTooLong` there. `peersUnknown` is checked
+// Known difference from Node, older than the codes and kept: Pion's tag words carry no `: <tag>` and say "at most 3
+// tags allowed" (Node: "are allowed"). A tag's length is checked before its characters, as Node does, so a tag that is
+// both too long and holds a comma is `tagTooLong` on both. `peersUnknown` is checked
 // through `project_peers_unknown_err` directly (the production builder called by `is_known_project_in_ws`).
 
 fn coded_json(error : String, key : String, args : String = "") -> String {
@@ -56,9 +56,9 @@ test "project routes' refusals: a chat's classification and the tags carry their
   debug_assert(c4.status == 400 && c4.body == coded_json("tag must not contain control characters or commas","station.refused.project.tagChars"),c4.body)
   let c5 = classify("{\"tags\":[\"a\",\"b\",\"c\",\"d\"]}")
   debug_assert(c5.status == 400 && c5.body == coded_json("at most 3 tags allowed","station.refused.project.tooManyTags","{\"limit\":3}"),c5.body)
-  // (Node checks the length of a tag first: its tagTooLong; Pion checks the characters first)
+  // (a tag's length is checked before its characters, as Node does: tagTooLong, not tagChars)
   let c6 = classify("{\"tags\":[\"" + long_tag + ",\"]}")
-  debug_assert(c6.body.contains("station.refused.project.tagChars"),c6.body)
+  debug_assert(c6.body.contains("station.refused.project.tagTooLong") && !c6.body.contains("tagChars"),c6.body)
   // negatives: words with no key stay text alone
   debug_assert(classify("{\"project\":3}").body == plain_body("project must be a string or null"),"project type")
   debug_assert(classify_thread(db,events,home,"w1","99","{}",1000L).body == plain_body("unknown thread 99"),"unknown thread")

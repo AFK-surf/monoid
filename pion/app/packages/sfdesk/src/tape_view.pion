@@ -1019,6 +1019,9 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     row
     .row(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail")
     .grow(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail")
     // (as wide as the tape: its panels side by side, the last on to the window's edge under the system's column)
     .width(.By(fn() {
       let r = tape_room_now()
@@ -1236,7 +1239,7 @@ fn tape_panel_box(n : view::View, p : TapePane, before : Double, held : (view::V
     }), loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
     room.box(fn(pane) {
-      pane.grow(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore
+      pane.grow(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore
       held(pane)
     }, loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
@@ -1267,6 +1270,9 @@ fn tape_cover(n : view::View, p : TapePane, room : () -> (Double, Double, Double
         }, in_node=true, focusable=false, fn(cover) {
           cover
           .grow(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail")
+          .min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail")
           .hides(.By(fn() { wide.tape_at.get() == p }), loc="src/sfdesk/tape_view.pion@stillfail")
           // (the page's, while the sidebar is in use: a stop of the keyboard's after the sidebar's own, Enter or Space
           // bringing the page over as a press does; the keyboard's one way to it, all of the page behind taking none:

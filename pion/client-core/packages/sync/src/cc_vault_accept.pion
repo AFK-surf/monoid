@@ -471,31 +471,28 @@ fn ClientCore::tofu_open_with(self : ClientCore, ws : String, ws_cap : Workspace
 /// candidate is; all of it decided in the person's turn, every guard looked at again there; else what was heard is
 /// only seen.
 fn ClientCore::prereg_heard_in_turn_k(self : ClientCore, fence : PersonalFence, entries : Array[form::Json], n : Int, k : () -> Unit, pin_failed : (protocol::CoreError) -> Unit = fn(_) { () }) -> Unit {
-  let st = self.lock_writes.personal
-  // (the account let go of meanwhile: nothing of its read put on the one mounted now)
   if self.personal_fence_broken(fence).is_some() {
     k()
     return
   }
-  let seen = fn() -> Unit {
-    self.personal_put_seen(entries, Some(n))
-    k()
-  }
-  let slot = match st.prereg {
-    Some(p) => if p.claimed && p.root.length() > 0 && p.digest.length() > 0 { p } else {
-      seen()
-      return
-    }
+  match self.prereg_evidenced_chain(fence.sub, entries) {
+    Some(chain) => self.personal_pin_evidenced_k(fence, chain, k, pin_failed)
     None => {
-      seen()
-      return
+      self.personal_put_seen(entries, Some(n))
+      k()
     }
+  }
+}
+
+fn ClientCore::prereg_evidenced_chain(self : ClientCore, sub : String, entries : Array[form::Json]) -> Option[Array[form::Json]] {
+  let st = self.lock_writes.personal
+  let slot = match st.prereg {
+    Some(p) if p.claimed && p.root.length() > 0 && p.digest.length() > 0 => p
+    _ => return None
   }
   if !self.tofu_guarded() || self.person_lock_entries.length() > 0 || st.beginning.is_some() {
-    seen()
-    return
+    return None
   }
-  let sub = fence.sub
   let pool = st.read.candidates.copy()
   pool.push(entries)
   let mut matched : Array[form::Json] = []
@@ -518,22 +515,32 @@ fn ClientCore::prereg_heard_in_turn_k(self : ClientCore, fence : PersonalFence, 
   }
   let verified = if matched.length() > 0 && covers { self.tofu_cand_of(sub, matched, PreRegKept::{ ..slot, claimed: false }) } else { None }
   match verified {
-    Some(c) => if c.genesis == slot.root && c.digest == slot.digest {
-      self.personal_pin_k(fence, c.chain, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-        match r {
-          Ok(_) => {
-            self.personal_put_seen([], None)
-            rd_clear_candidates(self)
-          }
-          Err(e) => pin_failed(e)
-        }
-        k()
-      })
-      return
-    }
-    None => ()
+    Some(c) if c.genesis == slot.root && c.digest == slot.digest => Some(c.chain)
+    _ => None
   }
-  seen()
+}
+
+/// Drop a claim for another root only after the new pin is durable, and only if its key is absent.
+fn ClientCore::prereg_after_pin_k(self : ClientCore, fence : PersonalFence, root : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  match self.lock_writes.personal.prereg {
+    Some(p) if p.claimed && p.root.length() > 0 && p.root != root && self.personal_root() == Some(root) => {
+      self.prereg_change_k(fence, fn(cur) {
+        match cur {
+          Some(slot) if slot.claimed && slot.key == p.key && slot.root == p.root && self.personal_root() == Some(root) => {
+            match personal_check(self.personal_pinned(), fence.sub, self.verified_person_crypto()) {
+              Some(devices) if !devices.contains(slot.key) => Ok(Some(None))
+              _ => Ok(None)
+            }
+          }
+          _ => Ok(None)
+        }
+      }, k)
+    }
+    _ => {
+      self.prereg_pinned_claim(fence)
+      k(Ok(()))
+    }
+  }
 }
 
 /// A pre-registration not claimed (or claimed with nothing said of what for, as `#pin` writes it) whose key is on the

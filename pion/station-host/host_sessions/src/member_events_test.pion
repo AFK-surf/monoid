@@ -47,7 +47,7 @@ test "Node's handed over log goes on here, numbered on, and is handed on with wh
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run made")
   let now = host_shim::wall_ms()
-  let shared = to([("rows", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("1"), base_codec::json_str("{}")])])), ("until", base_codec::json_int64(now + 60000L))])
+  let shared = to([("rowVersion", base_codec::json_int(1)), ("rows", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("1"), base_codec::json_str("{}")])])), ("until", base_codec::json_int64(now + 60000L))])
   let log = to([("run", base_codec::json_str("ab12")), ("seq", base_codec::json_int(3)), ("forgotten", base_codec::json_int(1)), ("events", base_codec::json_arr([to([("n", base_codec::json_int(2)), ("to", to([])), ("text", base_codec::json_str("id: ab12.2\nevent: x\ndata: {}\n\n")), ("at", base_codec::json_int64(now))]), to([("n", base_codec::json_int(3)), ("to", sees("ws", base_codec::json_str("w2"))), ("text", base_codec::json_str("id: ab12.3\nevent: y\ndata: {}\n\n")), ("at", base_codec::json_int64(now))])]))])
   let handed = to([("pid", base_codec::json_int(4242)), ("at", base_codec::json_int64(now)), ("log", log), ("overviews", base_codec::json_arr([])), ("last", base_codec::json_null()), ("shared", shared)])
   debug_assert(station_sys::write_file_atomic(dir + "/run/events.json", base_codec::json_stringify(handed).to_bytes()), "handed")

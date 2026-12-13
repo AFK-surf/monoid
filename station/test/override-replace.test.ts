@@ -216,6 +216,9 @@ test("Updates: override holds auto-update, triggers on PR+fix match, skips delta
     assert.equal(startedEnvs.length, 0);
     const line1 = updates.get("en")[0]!;
     assert.equal(line1.overridden, true);
+    assert.equal(line1.latest, "0.1.11125");
+    assert.equal(line1.newer, false);
+    assert.equal(line1.downgrade, false);
     assert.equal(line1.overrideBase, "0.1.11120");
     assert.equal(line1.overrideKind, "overlay");
     assert.equal(line1.overrideNote, "testing fix");
@@ -227,6 +230,8 @@ test("Updates: override holds auto-update, triggers on PR+fix match, skips delta
     const listed = JSON.parse(await tool!.run({} as any, { action: "list" }));
     assert.deepEqual(Object.keys(listed).slice(0, 8), ["version", "latest", "newer", "channel", "auto", "autoAfter", "earlier", "state"]);
     assert.equal(listed.overridden, true);
+    assert.equal(listed.latest, "0.1.11125");
+    assert.equal(listed.newer, false);
     assert.equal(listed.autoHeld, true);
 
     // 3. POST /updates/wait with unmet condition (#9999): fetches included once (cached), does NOT update.

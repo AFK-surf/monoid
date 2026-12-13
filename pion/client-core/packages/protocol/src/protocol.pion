@@ -900,17 +900,27 @@ pub fn CoreError::status(self : CoreError) -> Option[Int] {
   if n >= 100 { Some(n) } else { None }
 }
 
-/// An error as it goes on the wire (`error.ts` `toJSON`): `{ code, message, status? }`.
-pub fn core_error_json(err : CoreError) -> base_codec::Json {
+/// An error as it goes on the wire (`error.ts` `toJSON`): `{ code, message, status?, errorCode?, forceToken? }`.
+pub fn core_error_json(err : CoreError, coded? : base_codec::Json, force_token? : String) -> base_codec::Json {
+  let fields = [("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message))]
   match err.status() {
-    Some(st) => base_codec::json_obj([("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message)), ("status", base_codec::json_int(st))])
-    None => base_codec::json_obj([("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message))])
+    Some(st) => fields.push(("status", base_codec::json_int(st)))
+    None => ()
   }
+  match coded {
+    Some(c) => {
+      fields.push(("errorCode", c))
+      if force_token is Some(token) { fields.push(("forceToken", base_codec::json_str(token))) }
+    }
+    None => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 pub enum CoreEvent {
   Ok(Int64, base_codec::Json, Option[Bytes])
   Err(Int64, CoreError)
+  CodedErr(Int64, CoreError, base_codec::Json, Option[String])
   Value(Int64, base_codec::Json, Option[Bytes])
   Delta(Int64, Array[base_codec::Json], Option[Int64], Bool)
   Waiting(Int64)
@@ -1049,6 +1059,15 @@ pub fn decode_client_message(json_text : String, bytes : Option[Bytes] = None) -
   parse_client_message(raw, bytes=bytes)
 }
 
+fn encode_reply_error(id : Int64, err : CoreError, coded? : base_codec::Json, force_token? : String, gen? : WireOutGen) -> (String, Option[Bytes]) {
+  let fields = [("id", base_codec::json_int64(id)), ("error", core_error_json(err, coded?=coded, force_token?=force_token))]
+  match gen {
+    Some(g) => append_wire_out_gen(fields, g)
+    None => ()
+  }
+  (base_codec::json_stringify(base_codec::json_obj(fields)), None)
+}
+
 /// Thin JSON wire encoder matching `client/core-ts/src/protocol.ts CoreMessage`.
 pub fn encode_core_event(ev : CoreEvent) -> (String, Option[Bytes]) {
   match ev {
@@ -1056,11 +1075,8 @@ pub fn encode_core_event(ev : CoreEvent) -> (String, Option[Bytes]) {
       let j = base_codec::json_obj([("id", base_codec::json_int64(id)), ("ok", v)])
       (base_codec::json_stringify(j), bytes)
     }
-    CoreEvent::Err(id, err) => {
-      let ej = core_error_json(err)
-      let j = base_codec::json_obj([("id", base_codec::json_int64(id)), ("error", ej)])
-      (base_codec::json_stringify(j), None)
-    }
+    CoreEvent::Err(id, err) => encode_reply_error(id, err)
+    CoreEvent::CodedErr(id, err, code, token) => encode_reply_error(id, err, coded=code, force_token?=token)
     CoreEvent::Value(id, v, bytes) => {
       let j = base_codec::json_obj([("id", base_codec::json_int64(id)), ("value", v)])
       (base_codec::json_stringify(j), bytes)
@@ -1170,15 +1186,8 @@ pub fn encode_sub_event_with_auth(ev : CoreEvent, gen : WireOutGen) -> (String, 
       append_wire_out_gen(fields, gen)
       (base_codec::json_stringify(base_codec::json_obj(fields)), None)
     }
-    CoreEvent::Err(id, err) => {
-      let ej = core_error_json(err)
-      let fields : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_int64(id)),
-        ("error", ej),
-      ]
-      append_wire_out_gen(fields, gen)
-      (base_codec::json_stringify(base_codec::json_obj(fields)), None)
-    }
+    CoreEvent::Err(id, err) => encode_reply_error(id, err, gen=gen)
+    CoreEvent::CodedErr(id, err, code, token) => encode_reply_error(id, err, coded=code, force_token?=token, gen=gen)
     // A call's answer stamped with what it was asked under (`core.ts` `answer(id, result, callGen)`).
     CoreEvent::Ok(id, v, bytes) => {
       let fields : Array[(String, base_codec::Json)] = [

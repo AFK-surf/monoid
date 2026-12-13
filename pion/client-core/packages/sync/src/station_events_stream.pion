@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "effect"
+import "present"
 import "sql"
 import "shell"
 import "store"
@@ -361,10 +362,14 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let retold_marks : Array[SharedMarkChange] = []
   let deferred_rows : Array[(String, Option[base_codec::Json])] = []
   let before_entry = self.db.table_generation("entry")
+  let replaced : Array[(Int, Int)] = []
   let pending_events : Array[CoreEvent] = []
   let batch_updates : Array[base_codec::Json] = []
   let overview_told : Array[(String, base_codec::Json)] = []
   let missed_flag : Array[Bool] = [false]
+  // The station recomputes a device's overview after replay-end. Only a committed, live move update
+  // can confirm it, even where its value is identical to what the last stream told.
+  let moves_told = if self.move_read_after.is_some() { Some([false]) } else { None }
   let marks_dirty : Array[(String, base_codec::Json)] = []
   let newly_dirty : Array[Int] = []
   self.partial_reads.clear()
@@ -488,13 +493,15 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       if searched_event(ev_name) {
         (self.on_searched)()
       }
-      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops) {
+      let first = replaced.length()
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, live_moves=if ev_again { None } else { moves_told }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
           applied += n
           if ev_name == "overview" || ev_name == "overview-patch" { overview_told.push((ev_name, payload)) }
+          let appended = unreplaced(payload, replaced, first)
           if ev_name == "thread" && !ev_again {
-            match (j_opt_u64(payload, "id"), base_codec::json_get(payload, "entries")) {
+            match (j_opt_u64(payload, "id"), base_codec::json_get(appended, "entries")) {
               (Some(th_u64), Some(base_codec::Json::Arr(xs))) => {
                 let seqs : Array[Int] = []
                 for xi in 0..<xs.length() {
@@ -514,8 +521,8 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
           }
           if n > 0 {
             record_written_overview_updates(ev_name, payload, batch_updates)
-            if trace_sends && !ev_again && (ev_name == "session" || ev_name == "thread") {
-              memory_events.push((if ev_name == "session" { "send-session" } else { "send-thread" }, payload, false))
+            if trace_sends && !ev_again && (ev_name == "session" || (ev_name == "thread" && (first == replaced.length() || present::cj_arr(appended, "entries").length() > 0))) {
+              memory_events.push((if ev_name == "session" { "send-session" } else { "send-thread" }, appended, false))
             }
             if ev_name == "session" && j_opt_str(payload, "from").is_some() {
               memory_events.push(("session-came", payload, false))
@@ -592,6 +599,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   match saved {
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
+      store::thread_reads_failed(self.db, self.station)
       self.partial_reads.clear()
       self.told_reads.clear()
       self.clear_overview_baselines()
@@ -608,6 +616,10 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       if before_entry != after_entry {
         let threads = removed_peek_threads.copy()
         let numbers : Array[(Int, Int)] = []
+        for pair in replaced {
+          threads.push(pair.0)
+          numbers.push(pair)
+        }
         for ev in pending_events {
           match ev {
             CoreEvent::EntryAdded(_, th, entry, _) => {
@@ -621,6 +633,11 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
       }
       self.burst_committed()
+      if replaced.length() > 0 { self.replacements_committed(replaced) }
+      for th in removed_peek_threads {
+        self.revisions.running.remove(th)
+        self.revisions.moved(th)
+      }
       self.retell_overview(overview_told)
       for item in deferred_rows { self.shared_events.set(item.0, item.1) }
       if retold_marks.length() > 0 {
@@ -679,6 +696,10 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         self.burst_overview_delta = None
       }
       self.readings_batch_ended(true)
+      match moves_told {
+        Some(seen) if seen[0] => (self.on_memory_event)("moves-current", base_codec::json_null())
+        _ => ()
+      }
       self.tell_readings(overview_written)
       for i in 0..<lock_payloads.length() {
         let _ = self.notify_lock_payload_result(lock_payloads[i])
@@ -755,9 +776,11 @@ fn StationEvents::stream_loop_after_wait_k(self : StationEvents, rt : effect::Ru
   self.stream_loop_k(rt, k)
 }
 
-/// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!).
+/// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!). A loop is told it was let go of
+/// only as it next runs (an interrupt wakes it in a later turn): by then a stream started in its place may say the link,
+/// and this one says nothing over it (`link.ts`: a follow its successor took over from touches nothing of the link).
 fn StationEvents::mark_stopped_if_not_paused(self : StationEvents) -> Unit {
-  if !self.paused_for_admission {
+  if !self.paused_for_admission && self.stopped && self.stream_fiber.is_none() {
     self.set_state(ConnectionState::Disconnected("stopped"))
   }
 }
@@ -897,7 +920,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
   }
   let span_closed : Array[Bool] = [false]
-  let emit_open_span = fn(status_code : Int, interrupted : Bool) -> Unit {
+  // (`why`: what failed an opening not let go of, said once by the first of its ends; none where it opened or was let go)
+  let emit_open_span = fn(status_code : Int, interrupted : Bool, why : Option[OpenFailure]) -> Unit {
     if span_closed[0] {
       return
     }
@@ -905,7 +929,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     match opening {
       Some((r, t)) => {
         t.failed = status_code == 2
-        if interrupted { t.put("stillfail.cancelled", base_codec::json_bool(true)) }
+        if interrupted {
+          t.put("stillfail.cancelled", base_codec::json_bool(true))
+        } else if t.failed {
+          match why {
+            Some(w) => w.put(t)
+            None => ()
+          }
+        }
         r.end_span(t)
       }
       None => ()
@@ -921,13 +952,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
   }
   let rates_supported = [false]
+  let usage_days = [false]
   let child = rt.fork_quiet_named("sse-stream:" + self.station, fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
     let on_headers = fn(resp_headers : Array[(String, String)]) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
         return
       }
       if station_too_old(resp_headers, path) {
-        emit_open_span(2, false)
+        emit_open_span(2, false, Some(OpenFailure::StationTooOld))
         ended_err[0] = Some(effect::EffectError::Custom("events stream status 426: station_too_old"))
         aborted[0] = true
         self.cancel_active_stream()
@@ -953,7 +985,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
         None => ()
       }
-      emit_open_span(1, false)
+      emit_open_span(1, false, None)
       match header_said(resp_headers, BUILD_HEADER) {
         Some(b) => {
           has_build_header[0] = true
@@ -962,6 +994,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         None => ()
       }
       rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
+      usage_days[0] = header_said(resp_headers, "stillfail-usage-days") == Some("1")
       has_replay_end[0] = header_said(resp_headers, "stillfail-replay-end") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
       // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
@@ -977,7 +1010,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.paused_for_admission = true
         self.clear_handover()
         aborted[0] = true
-        if !opened_box[0] { emit_open_span(2, true) }
+        if !opened_box[0] { emit_open_span(2, true, None) }
         self.cancel_active_stream()
         let _ = done_sig.succeed(false)
         return
@@ -1003,7 +1036,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
         ended[0] = ENDED_REPLACED
         aborted[0] = true
-        if !opened_box[0] { emit_open_span(2, true) }
+        if !opened_box[0] { emit_open_span(2, true, None) }
         self.cancel_active_stream()
         let _ = done_sig.succeed(true)
         return
@@ -1019,11 +1052,13 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
         self.woke.hub_watched_last = hub_watched[0]
         self.woke.missed_in_stream = false
-        emit_open_span(1, false)
+        emit_open_span(1, false, None)
         self.attempts = 0
         self.stream_numbered()
         self.live_rates.clear()
         self.live_rates_supported = rates_supported[0]
+        self.usage_days_supported = Some(usage_days[0])
+        let was_online = self.link.state == "online"
         if self.handing_over {
           // (taken over from a stream open and heard: the records are current, its link stays as it was)
           self.handing_over = false
@@ -1035,7 +1070,6 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         } else {
           snapshotted[0] = !stream_resumed[0]
           self.last_stream_resumed = stream_resumed[0]
-          let was_online = self.link.state == "online"
           if !was_online {
             match self.woke.reports { Some(r) => r.fresh.opening.set(self.station, true); None => () }
           }
@@ -1045,6 +1079,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           on_conn()
           match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
+        if was_online { self.resume_move_read() }
         // (its first round done: what it was wanted for meanwhile asked now, `reconcile_wants`)
         self.handoff.first_done = true
         self.reconcile_wants(rt)
@@ -1163,7 +1198,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       match ex {
         effect::Exit::Interrupted => {
           if !opened_box[0] {
-            emit_open_span(2, true)
+            emit_open_span(2, true, None)
           }
           let reconnect = aborted[0] && !self.paused_for_admission && self.is_admitted_for_current_auth()
           let _ = done_sig.succeed(reconnect)
@@ -1173,7 +1208,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           if !opened_box[0] {
             // EOF and a read error both fail a pending open unless we let the stream go.
             let cancelled = aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch
-            emit_open_span(2, cancelled)
+            emit_open_span(2, cancelled, Some(match ex { effect::Exit::Failed(e) => open_failed_of(e); _ => OpenFailure::Eof }))
           }
           match ex {
             effect::Exit::Failed(e) => ended_err[0] = Some(e)
@@ -1247,7 +1282,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                 ended[0] = if frozen { ENDED_IDLE_FROZEN } else { ENDED_IDLE }
                 // The deadline failed this open. Cancelling the transport may call back immediately or never.
                 if !opened_box[0] {
-                  emit_open_span(2, self.current_account_epoch() != stream_account_epoch)
+                  emit_open_span(2, self.current_account_epoch() != stream_account_epoch, Some(OpenFailure::Timeout))
                 }
                 aborted[0] = true
                 self.cancel_active_stream()
@@ -1268,7 +1303,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     stop_local_burst()
     if self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
       if !opened_box[0] {
-        emit_open_span(2, true)
+        emit_open_span(2, true, None)
       }
       // Only stop THIS expired stream's own health watcher — never clobber a newer stream's watcher!
       stop_local_health()
@@ -1287,7 +1322,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.hub_live = false
     if self.stopped || effect::is_interrupted() {
       if !opened_box[0] {
-        emit_open_span(2, true)
+        emit_open_span(2, true, None)
       }
       self.mark_stopped_if_not_paused()
       k(effect::Exit::Interrupted)

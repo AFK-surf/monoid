@@ -1,9 +1,11 @@
 # Working on CI (for agents)
 
-- `workflows/pipeline.yml` runs on pushes (`branches: ["**"]`): `scripts/plan.sh` picks checks and main beta deploys
-  (`scripts/plan-covers.ts` checks inputs). `contributions` runs fork PRs with no secrets; never give pipeline a fork's
-  trigger.
-- A PR merges once checks pass (`gh pr merge --squash`). Red on main blocks no one and is fixed forward.
+- `workflows/pipeline.yml` targets `main`. Ready same-repo PRs run Linux checks, including the ARM64 shell for
+  portable tests. Forks use `contributions`. Drafts skip pipeline. The queue (`merge_group`) tests the combined
+  tree on Linux, Mac and Windows, including release smoke tests. Both stages require `gate`. Main pushes only
+  publish beta. Use `workflow_dispatch` for manual checks. `scripts/plan.sh` selects parts and checks.
+- `scripts/wait-shell.sh` and `scripts/acquire-*` find runs by head SHA (push only on main). Verify receipts
+  against the artifact suffix (PR merge SHA). Keep checkout, OIDC and uploads on `github.sha`.
 - `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `rules`, `apptools`,
   `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use
   `push: [main]` + `pull_request: [main]` (same `paths`, PR-number concurrency, draft/fork job guards; L4ES excludes
@@ -43,7 +45,7 @@
   `workflows/native-cargo-cache.yml`), deferring readers to `natives-readers-linux` / `natives-linux-readers` when
   `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend on
   `natives-build-linux` (+ `natives-readers-linux`), bypassing cross-builds and `natives` (a status for
-  other workflows and `gate`; main's jobs need its four builds); branches scope `win32-*` to `station`/`station_windows_test`
+  other workflows and `gate`; main's jobs need its four builds); queue runs scope `win32-*` to `station`/`station_windows_test`
   and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
   missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
   `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
@@ -51,11 +53,9 @@
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
-  use `macos-26` on branches (`macos-ci` on main unless `vars.MINI1 = 'off'`, `desktop-build` via R2 `--hand`;
-  `workflows/macos-pion-cache.yml` warms `macos-26` CAS/toolchain on main for PRs). A branch plans `natives-mac`
-  only when used, `natives-mac-reader` for `check-mac`/`mac-build`, `natives-mac-shell-station` for
-  `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and `natives-mac-station-pion` for
-  `station`/`mac_build_macos`/`release_smoke`. Those four on main's self-hosted Macs and
+  use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). `desktop-build` uses R2 `--hand`.
+  `workflows/macos-pion-cache.yml` warms hosted CAS and toolchains. Keep the four `natives-mac*` builds separate
+  so readers and the station shell can finish within five minutes. On main's self-hosted Macs these jobs and
   `workflows/stable.yml`'s `station-natives-*` use `native.ts ensure --publish-store` (Cloudflare token, `production`
   env), never `--publish` (Shanghai's uploads cut at 5m; native-artifacts keeps main's newest 10); `macos-26` or no
   token use `--publish`. Android builds and `station-update` use Mini1; Mac app/station signing use `macos-26`.
@@ -85,24 +85,17 @@
   as it was. Its native parts come from `station-natives-*`, which build only what neither the release
   `native-artifacts` (10 of a part, hours of main's) nor the store (`natives/`: main's `natives-store`, after its natives
   jobs; readers kept 14 days, `scripts/release-prune.ts`) has.
-- Stable's apps and web are the pure-Pion app's (`stable.yml`'s `STILLFAIL_UI: pion`), as `.github/stable-plan.py`'s
-  `ui` resolves it for the release: a release with apps/mbui gone builds only it; one from before builds mbui's where
-  its checkout cannot build the pure-Pion one with no MoonBit (no `.github/actions/pion-ui`, #10057, or before #10130's
-  Node fallbacks), each job taking `needs.plan.outputs.ui`, never the top-level line. Every app is built from the
-  release's checkout with that checkout's own scripts (pion/app/scripts' where it has them, else apps/mbui/scripts'; a
-  release from before mbui's keeps `uses: ./.github/actions/mbui-moonbit`, which resolves in its own checkout: never
-  renamed in `stable.yml`) (Android and the Mac on Mini1 with `ensure-pionc.sh`'s pionc, Windows with
-  `actions/pion-ui`'s, whose CAS slots stable reads and never saves). Its web is the beta's own build, promoted byte for
-  byte: `.github/stable-plan.py` and `scripts/promote-web.py` (this workflow's, run over the release's checkout:
-  `STILLFAIL_REPO_ROOT`) take main's artifact of that UI (`cloud-web-pion-<sha>` for the pure-Pion one,
-  `cloud-web-<sha>` for mbui's; monoid's `monoid-` before it) when there is one, else stable builds its own
-  (`stable.yml`'s `mbui-web`, `web=build`). A pin read of the release's `pion/app/TOOLCHAIN` / `TOOLCHAIN_SEED` is held
-  inline as `check-toolchain.sh --read` holds it (exactly 40 bytes, or 41 ending in a single LF, bytewise); only a
-  release's old `manifest.toml` fallback may lack a seed commit.
+- In `workflows/rules.yml`, `built` runs independently (restoring or preparing Pion itself). `tools` caches upstream Lean
+  only on main (passing misses by run artifact; `proved` fails on eviction) and proves fresh code; Tamarin stays independent.
+- Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Windows reads the beta's CAS
+  slots without saving; a release whose checkout still has the Hermes core's `win_core.c` (from before the native apps
+  dropped Hermes) still gets the engine and `core.hbc` it builds with. Validate both toolchain pins bytewise as `check-toolchain.sh --read` does.
+  Promote the beta web artifact (`cloud-web-pion-<sha>`, prefixed with `monoid-` for monoid) unchanged when present.
+  Use main's `scripts/promote-web.py` with `STILLFAIL_REPO_ROOT` set to the release checkout. Otherwise build it there.
 - Every beta and preview ships the pure-Pion app: `pipeline.yml`'s `mbui-web` (sparse checkout, `actions/node`,
   `pion/app/scripts/web-app.sh` with no MoonBit or pnpm), `desktop-build` (links it in its bundling step), `desktop-win`
   and `desktop-win-arm64` (no MoonBit installed; `setup-bare.exe` cached by exact source hash and shared with
-  `preview.yml`'s `windows`/`windows-arm64`, the posthog core.hbc saved, which `stable.yml` restores) and `android`,
+  `preview.yml`'s `windows`/`windows-arm64`) and `android`,
   `mbui-testflight.yml` (its `tests` `pion-ui.yml`'s jobs, called) and `preview.yml`'s Linux, Windows and iOS apps (the
   unsigned iOS app's CAS slot `preview-ios` seeds the TestFlight's `testflight-ios`). Their pionc, the lockfiles'
   checkouts and each job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the
@@ -126,7 +119,7 @@
   `Delta.java` deflates with must be what every installed app carries, or what it makes no longer is the release's APK
   (each delta is checked by the Java applier before it is published, so such a change only stops Android's deltas).
 - `pion-ui.yml`'s `pion-app-host-build` runs `pion/app/scripts/check-android-java.py` (`ANDROID_PION_STAGE_ONLY=1
-  android-pion.sh` staging of the `ts`, `pion` and `dual` cores on variant `beta`, `aapt2` + `javac 17`) beside the
+  android-pion.sh` staging of the Pion core's app on variant `beta`, `aapt2` + `javac 17`, no Hermes Java) beside the
   Android arm64 link gate, so `invar` Java or `apk.lock` drift fails on PRs, not `main`'s Android release. Its pruned Maven/AAR cache (`~/.cache/stillfail-android-java-gate`,
   `pion-ui-android-java-v1-<hashFiles('pion/app/android/apk.lock')>`, saved on `main`/`workflow_dispatch` only) avoids
   network fetches on warm hits; on a cache miss or `apk.lock` change it intentionally fetches from Google Maven and
@@ -134,24 +127,23 @@
 - Keep `fetch-depth: 0` and a complete checkout on persistent `macos-ci` workspaces. A shallow job leaves
   `.git/shallow` and sends the next full-depth job through an expensive unshallow. Dedicated shallow pools
   (`quick` and `mbui-render`) use shallow checkouts. On ephemeral hosted runners that need commit history, use a
-  shallow actions/checkout@v5 followed by `bash scripts/git-history.sh [--tags] [branch...]` instead of
+  shallow actions/checkout@v7 followed by `bash scripts/git-history.sh [--tags] [branch...]` instead of
   `filter: "blob:none"` on actions/checkout (checkout's lazy promisor blob fetch has no retries). Quote `'0'` in
   GitHub Actions expressions because numeric `0` is falsy in `&&` and `||`.
 - Windows on ARM64's app (`preview.yml` `windows-arm64`, `pipeline.yml` and `stable.yml` `desktop-win-arm64`) is
   cross-built on `windows-2025` (`MBUI_WIN_ARCH=arm64`, `pion/app/scripts/win.sh`, Visual Studio's x64 clang named
-  `aarch64-pc-windows-msvc-clang`); its natives (`shell`, `engine`:
-  `win32-arm64`) are built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`.
+  `aarch64-pc-windows-msvc-clang`); its native shell (`shell`:
+  `win32-arm64`) is built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`.
   Windows on ARM64's station parts (`launcher`, `mesh`, `runner`, `rescue`, `screen`, `shell-station`, `pion-reader`,
   `station-pion`) are cross-built on Linux in `natives-build` as x64's are (`aarch64-pc-windows-gnullvm`, zig's
-  `aarch64-windows-gnu`), and a branch that changes the station runs them on `windows-11-arm` in `station-win-arm64` (its tests in `station-win-arm64-tests` and `station-win-arm64-installer`: a PowerShell takes 20-30 s to start there). A
-  new target's first shell-station and mesh, cold, take longer than a branch job's 5 minutes, and a branch's warmed
-  Cargo cache is evicted within minutes: its archives were built once elsewhere and put in `native-artifacts` by key, as
-  main's `--publish` puts them, so natives-build plans only what changes after. Its pionc CAS slot is its own
+  `aarch64-windows-gnu`), and the queue runs changed station parts on `windows-11-arm` in `station-win-arm64` (its tests in `station-win-arm64-tests` and `station-win-arm64-installer`: a PowerShell takes 20-30 s to start there). A
+  new target needs initial shell-station and mesh archives in `native-artifacts` by key before CI can meet 5m.
+  Give it its own pionc CAS slot
   (`desktop-win-arm64`, `preview-win-arm64`): an x64 object never passes for an ARM64 one.
 - GitHub's Windows images fill C: lazily from remote storage: a file's first read runs at 2-3 MB/s across small
   headers on most runners (clang.exe alone 8-14 s to start), 200 MB/s once read, so a Windows build's time is mostly
   its first reads of Visual Studio, the SDK and their libraries, not its CPU. Jobs that build the app on Windows
-  (`pion-ui.yml`'s three, and `actions/pion-ui`'s users) read those ahead in the background with `.github/win-warm.py`
+  (`pion-ui.yml`'s two, and `actions/pion-ui`'s users) read those ahead in the background with `.github/win-warm.py`
   (LLVM's programs, the headers the restored CAS's `cstub_dep_*.deps` name, the libraries' heads), at background I/O
   priority and only after a cache's restore has begun, as reads beside its writes to C: slowed it several times over.
   Read what a build reads, never whole directories: the SDK's headers alone take minutes cold.

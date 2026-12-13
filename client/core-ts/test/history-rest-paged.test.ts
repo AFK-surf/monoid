@@ -10,6 +10,7 @@ import { HostWire } from "../src/station/wire.ts";
 import { base, entries, started, stationHost, threadView } from "./station-fixture.ts";
 import { call } from "./helpers.ts";
 import { AccountDb } from "../src/db/account.ts";
+import { ENTRY_COVERAGE } from "../src/db/logs.ts";
 import { ENTRIES_FILL_BATCH } from "../src/db/sessions-threads.ts";
 import { ensureChatColumns, ensureLetters, ensureLogNumbers, migrate } from "../src/db/schema.ts";
 import type { Sql, SqlRow, SqlValue } from "../src/host.ts";
@@ -143,7 +144,7 @@ for (const each of [false, true]) {
       sql.all = (q, params) => {
         if (q.startsWith("SELECT id, listed FROM thread")) scans++;
         if (q.startsWith("SELECT n FROM entry") && q.includes("BETWEEN") && q.endsWith("DESC")) tops.push(Number(params?.[3]));
-        if (q.includes("SELECT min(n), max(n), count(*) FROM entry")) spans.push(q);
+        if (q === ENTRY_COVERAGE || q.includes("SELECT min(n), max(n), count(*) FROM entry")) spans.push(q);
         return all(q, params);
       };
       release();
