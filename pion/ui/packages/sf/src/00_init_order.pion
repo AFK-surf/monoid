@@ -8709,3 +8709,10 @@ let init_window_keys_docked : Unit = {
   ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   signals::register_reactive_context(window_keys_docked_capture)
 }
+
+///|
+// untracked_read_known: the creation snapshots read untracked before invar's [STRICT_READ_UNTRACKED] (view::untracked_read_known;
+// counts only fall, as clock_read_known's)
+let init_untracked_read_known : Unit = {
+  view::untracked_read_known([("ui/src/controls/address_bar_node.pion", 1), ("ui/src/controls/agent_stats_node.pion", 1), ("ui/src/controls/ask_node.pion", 1), ("ui/src/controls/choices_node.pion", 1), ("ui/src/controls/confirm_node.pion", 1), ("ui/src/controls/field_node.pion", 1), ("ui/src/controls/filter_pill_node.pion", 1), ("ui/src/controls/item_row_node.pion", 1), ("ui/src/controls/menu_node.pion", 1), ("ui/src/controls/page_bar_node.pion", 1), ("ui/src/controls/page_node.pion", 1), ("ui/src/controls/page_wide_node.pion", 1), ("ui/src/controls/panel_centred_node.pion", 1), ("ui/src/controls/panel_node.pion", 1), ("ui/src/controls/pick_node.pion", 1), ("ui/src/controls/reader_node.pion", 1), ("ui/src/controls/sheet_node.pion", 1), ("ui/src/controls/sheet_shows_node.pion", 1), ("ui/src/controls/side_rows_node.pion", 1), ("ui/src/controls/stage_node.pion", 1), ("ui/src/controls/text_action_node.pion", 1), ("ui/src/controls/toast_node.pion", 1), ("ui/src/controls/waiting.pion", 1)])
+}

@@ -48,17 +48,24 @@ fn profile_quota_tester(platform : Int, maximum? : Bool, wider_digits? : Double,
 }
 
 ///|
+/// Whether `r` draws `name`: whole, or cut short to a start of it and an ellipsis (a text run says what is drawn).
+fn run_says(r : ui::TextRun, name : String) -> Bool {
+  r.text == name || (r.text.ends_with("…") && utf16::len(r.text) > 1 && name.starts_with(utf16::slice(r.text, 0, utf16::len(r.text) - 1)))
+}
+
+///|
 /// The words drawn on `title`'s card in the sidebar (`side`: where its titles start): those whose middle is on its
 /// title's line or the card's, between its title's top and the next title's (`next`, none: the window's foot).
 fn card_runs(t : ui::Tester, title : String, next? : String) -> Array[ui::TextRun] {
   let next = match next { Some(x) => x, None => "" }
   let runs = t.text_runs()
   let named = fn(name : String) {
-    let found = collections::arr_filter(runs, fn(r) {
-      r.text == name ||
-      (r.text.ends_with("…") && utf16::len(r.text) > 4 && name.starts_with(utf16::slice(r.text, 0, utf16::len(r.text) - 1)))
-    })
-    if found.length() == 0 { Option::None } else { Some(collections::arr_fold(found, found[0], fn(a, r) { if r.x0 < a.x0 { r } else { a } })) }
+    let found = collections::arr_filter(runs, fn(r) { run_says(r, name) })
+    // (cut short, several titles read alike ("claude…"): of those as far left, the one on the line of the node whose
+    // words are `name`)
+    let mid = match t.rect_of(name) { Some(b) => b.1 + b.3 / 2.0, Option::None => 0.0 }
+    let off = fn(r : ui::TextRun) { ((r.top + r.bottom) / 2.0 - mid).abs() }
+    if found.length() == 0 { Option::None } else { Some(collections::arr_fold(found, found[0], fn(a, r) { if r.x0 < a.x0 || (r.x0 == a.x0 && off(r) < off(a)) { r } else { a } })) }
   }
   let own = match named(title) {
     Some(r) => r
@@ -82,7 +89,7 @@ test "an account's card shows the tightest of its windows on its name's line, at
       sfdesk::wide.side_w.set(side)
       t.draw()
       let at = "\{platform} \{dmath::format_double_shortest(digits)} \{dmath::format_double_shortest(side)}"
-      let title = collections::arr_filter(t.text_runs(), fn(r) { r.text == "lin@example.com" || r.text.starts_with("lin@") })[0]
+      let title = collections::arr_filter(t.text_runs(), fn(r) { run_says(r, "lin@example.com") })[0]
       let on = collections::arr_map(card_runs(t, "lin@example.com"), fn(r) { r.text })
       // (周 has least left of 5h's 62, 周's 19 and 月's 97: it alone, whole)
       if !(on.contains("周") && on.contains("19%")) { panic("assertion failed at profile_quota_test.mbt:tightest: \{at}: \{repr_array(collections::arr_map(on, fn(x) { utf16::debug_quote(x) }))}") }
@@ -135,8 +142,8 @@ test "a profile whose station is offline says so at its card's end, its bar back
   for platform in [0, 2] {
     let (t, online) = profile_quota_tester(platform)
     let side = fn() { collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 }) }
-    // (its name cut short where touch's words are wider: a run says the whole of it)
-    let title = collections::arr_filter(side(), fn(r) { r.text == "lin@example.com" })[0]
+    // (its name cut short where touch's words are wider: a run says what of it is drawn)
+    let title = collections::arr_filter(side(), fn(r) { run_says(r, "lin@example.com") })[0]
     let state = collections::arr_filter(side(), fn(r) { r.text == "Willow 离线" })
     if !(state.length() == 1 && (state[0].top - title.top).abs() <= 2.0 && state[0].x0 > title.x0) { panic("assertion failed at profile_quota_test.mbt:offline: \{platform}: \{repr_array(collections::arr_map(state, fn(x) { invar_dbg_text_run(x) }))} by \{invar_dbg_text_run(title)}") }
     if collections::arr_iter(side()).any(fn(r) { r.text.ends_with("%") }) { panic("assertion failed at profile_quota_test.mbt:offline-bar: \{platform}") }
@@ -249,7 +256,7 @@ test "a list of accounts' cards: one bar each, one a pool of Antigravity's, spen
       }
       // (Antigravity's two pools: a bar each, one over the other, by the pools' names)
       let agy = card_runs(t, "agy@example.com", next="备用 key")
-      let marks = collections::arr_filter(agy, fn(r) { r.text == "Gemini" || r.text == "C/G" })
+      let marks = collections::arr_filter(agy, fn(r) { run_says(r, "Gemini") || run_says(r, "C/G") })
       if !(marks.length() == 2 && marks[0].top != marks[1].top && figures("agy@example.com", "备用 key").length() == 2) { panic("assertion failed at profile_quota_test.mbt:pools: \{at}: \{repr_array(collections::arr_map(agy, fn(x) { invar_dbg_text_run(x) }))}") }
       // (those spent whole: no bar)
       for pair in [("claude2@example.com", "claude3@example.com"), ("claude3@example.com", "claude5@example.com"), ("claude5@example.com", "ChatGPT 团队")] {

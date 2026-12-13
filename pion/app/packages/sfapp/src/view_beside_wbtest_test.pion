@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "hostapi"
 import "player"
 import "settings"
@@ -187,7 +186,7 @@ test "大屏: a press on a message's picture opens it in the whole window's view
   if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed at view_beside_wbtest.mbt:168: no tab over the whole window") }
   if !(view_tabs(t).length() == 0) { panic("assert_eq failed at view_beside_wbtest.mbt:169: no tab") }
   for f in t.audit() {
-    halt::println(("audit: \{f}").to_string())
+    ui::log(("audit: \{f}").to_string())
   }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
@@ -227,7 +226,7 @@ test "大屏: each kind in a tab shows what the whole window would: Markdown's w
   // (the reader's tools in the tab's row)
   if !(t.all(.Button, label=sf::t("web-pages.drive.reader.contents")).length() == 1) { panic("assert_eq failed at view_beside_wbtest.mbt:209") }
   for f in t.audit() {
-    halt::println(("audit md: \{f}").to_string())
+    ui::log(("audit md: \{f}").to_string())
   }
   // (its 源码 from the tab's 预览 / 源码: its words as they are written, the reader's tools gone; 预览 the reader again)
   t.tap_text(sf::t("web-main.preview.source"))
@@ -252,7 +251,7 @@ test "大屏: each kind in a tab shows what the whole window would: Markdown's w
   let drawn = collections::arr_filter(t.drawn_images(), fn(i) { i[0] >= px - 1.0 && i[1] >= py - 1.0 && i[0] + i[2] <= px + pw + 1.0 && i[1] + i[3] <= py + ph + 1.0 && i[2] > 100.0 })
   if !(drawn.length() > 0) { panic("assertion failed at view_beside_wbtest.mbt:234: the picture drawn in its stage: \{t.drawn_images().length()} drawn") }
   for f in t.audit() {
-    halt::println(("audit image: \{f}").to_string())
+    ui::log(("audit image: \{f}").to_string())
   }
   if !(tab_apart(t) == []) { panic("assert_eq failed at view_beside_wbtest.mbt:238: nothing of the tab's picture drawn over another's room to be pressed") }
   sfbase::open_preview("ws1/st1", "s-c1", made_file("备份.bin"), beside=true)
@@ -311,7 +310,7 @@ test "大屏: a tab closed lets go of its viewer; a chat opened with a file's ta
   if !(shown_beside(t, "说明.md", "发布前要做的")) { panic("assertion failed at view_beside_wbtest.mbt:292: shown as the chat opens") }
   if !(sfbase::tab_viewer_held(beside_chat, tab)) { panic("assertion failed at view_beside_wbtest.mbt:293: expected true") }
   for f in t.audit() {
-    halt::println(("audit kept: \{f}").to_string())
+    ui::log(("audit kept: \{f}").to_string())
   }
   t.click(.Button, label=sf::t("web-pages.chat.close", args=[("name", "说明.md")]))
   t.run_for(ui::move_most_ms)
@@ -378,7 +377,7 @@ test "大屏: Markdown in a tab 360 wide reads in one column there, its 目录 a
     Option::None => { panic("abort: fail at view_beside_wbtest.mbt:359: 排版 not open") }
   }
   for f in t.audit() {
-    halt::println(("audit 360: \{f}").to_string())
+    ui::log(("audit 360: \{f}").to_string())
   }
   t.click(.Button, label=sf::t("web-pages.drive.reader.layout"))
   t.run_for(ui::move_most_ms)
@@ -1003,7 +1002,7 @@ test "大屏: a film's and a song's player in a tab 373 wide and in a wide one: 
       let name = if mode == "chat-view-side-video" { beside_film } else { beside_song }
       let (_, _, wide, _) = t.get(.Toolbar, label=name).rect
       for f in t.audit() {
-        halt::println(("audit \{mode} \{dmath::format_double_shortest(wide)}: \{f}").to_string())
+        ui::log(("audit \{mode} \{dmath::format_double_shortest(wide)}: \{f}").to_string())
       }
       if !(tab_player_faults(t) == []) { panic("assert_eq failed at view_beside_wbtest.mbt:995: \{mode} in a stage \{dmath::format_double_shortest(wide)} wide") }
       // (the desktop's controls where the stage is wider than Small, the phone's where it is not)
@@ -1536,7 +1535,7 @@ test "大屏: a picture marked in its tab: 标注图片 in its tools, a box draw
   t.draw()
   if !(sfbase::marking.shapes.length() == 1) { panic("assert_eq failed at view_beside_wbtest.mbt:1532: a box drawn on it") }
   for f in t.audit() {
-    halt::println(("audit marking: \{f}").to_string())
+    ui::log(("audit marking: \{f}").to_string())
   }
   if sfbase::marking.note >= 0 {
     press_button(t, sfbase::pv("android-chat.annotate.done"))

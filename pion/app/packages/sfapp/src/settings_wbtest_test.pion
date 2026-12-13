@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "motion"
 import "settings"
 import "sf"
@@ -1599,10 +1598,10 @@ fn station_words_placed(t : ui::Tester) -> Array[String] {
 /// A frame's words not as in `want`, a short line each (usage_words_told's, said as the station's).
 fn station_words_told(at : String, ms : Double, want : Array[String], now : Array[String]) -> Unit {
   { let it = collections::arr_iter(collections::arr_filter(want, fn(w) { !now.contains(w) })).take(8); while true { match (it.next)() { Some(w) => {
-    halt::println(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} was \{w}").to_string())
+    ui::log(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} was \{w}").to_string())
   }, None => break } } }
   { let it = collections::arr_iter(collections::arr_filter(now, fn(w) { !want.contains(w) })).take(8); while true { match (it.next)() { Some(w) => {
-    halt::println(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} now \{w}").to_string())
+    ui::log(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} now \{w}").to_string())
   }, None => break } } }
 }
 
@@ -1721,15 +1720,15 @@ test "the station's page's parts pressed: the page as it was till the part press
             }
           }
           for a in asked {
-            halt::println(("STATION_ASK \{at}: \{utf16::substr(a.0, start=0, end=collections::cmp_minimum(utf16::len(a.0), 90))}\{if a.1 { " let go" } else { "" }}").to_string())
+            ui::log(("STATION_ASK \{at}: \{utf16::substr(a.0, start=0, end=collections::cmp_minimum(utf16::len(a.0), 90))}\{if a.1 { " let go" } else { "" }}").to_string())
           }
           for f in faults {
-            halt::println(("STATION_FAULT \{at} \{f}").to_string())
+            ui::log(("STATION_FAULT \{at} \{f}").to_string())
           }
           for w in ways {
-            halt::println(("STATION_WAY \{at} \{w}").to_string())
+            ui::log(("STATION_WAY \{at} \{w}").to_string())
           }
-          halt::println(("STATION_PRESS \{at}: came at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, asked \{asked.length()}, ways \{ways.length()}").to_string())
+          ui::log(("STATION_PRESS \{at}: came at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, asked \{asked.length()}, ways \{ways.length()}").to_string())
           if faults.length() > 0 || ways.length() > 0 || t.query(.Radio, label=label, checked=.On) is Option::None {
             failed.push(at)
           }

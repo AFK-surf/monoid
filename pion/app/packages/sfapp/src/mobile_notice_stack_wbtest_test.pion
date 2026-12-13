@@ -307,14 +307,12 @@ test "mobile: same chat already on top does not open drawer; open drawer updates
       sfbase::app.menu = true
       t.draw()
 
-      let logs : Array[String] = []
-      let prev_host = hostapi::host()
-      hostapi::set_host(hostapi::Host::{ ..prev_host, log: fn(msg) {
-        logs.push(msg)
-        (prev_host.log)(msg)
-      } })
+      // (what the host was told to log meanwhile: the host's test log capture)
+      hostapi::set_test_log_capture(true)
+      hostapi::clear_test_logs()
       mns_tap_notice(t, "mns-same-top", "同对话跳转", opens)
-      hostapi::set_host(prev_host)
+      let logs = hostapi::take_test_logs()
+      hostapi::set_test_log_capture(false)
 
       if notice_drawer_open.v is Some(_) {
         panic("platform \{platform} \{opens}: expected NO drawer when same chat already on top")
@@ -1117,14 +1115,12 @@ test "mobile: Chat Y on top with drawer X open -> chat notice for Y closes drawe
       }
 
       // Now receive a notice for Chat Y while drawer X is open
-      let logs : Array[String] = []
-      let prev_host = hostapi::host()
-      hostapi::set_host(hostapi::Host::{ ..prev_host, log: fn(msg) {
-        logs.push(msg)
-        (prev_host.log)(msg)
-      } })
+      // (what the host was told to log meanwhile: the host's test log capture)
+      hostapi::set_test_log_capture(true)
+      hostapi::clear_test_logs()
       mns_tap_notice(t, "mns-y", "底层对话Y通知", opens)
-      hostapi::set_host(prev_host)
+      let logs = hostapi::take_test_logs()
+      hostapi::set_test_log_capture(false)
 
       if notice_drawer_open.v is Some(_) {
         panic("platform \{platform} \{opens}: expected drawer X closed when receiving notice for top Chat Y")

@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "motion"
 import "pixels"
 import "settings"
@@ -154,7 +153,7 @@ fn board_sidebars_said(src : sfbase::Source, key : String) -> String {
 ///|
 test "大屏: the board in place of the list, its five columns; the rail's 对话 back to the list and 看板 to it again, neither moving, the chat open as it was left" {
   let (t, src) = board_at("board", 1440.0, 900.0)
-  for f in board_faults(t) { halt::println((f).to_string()) }
+  for f in board_faults(t) { ui::log((f).to_string()) }
   for w in ["待派发", "等你处理", "进行中", "待收口", "监控中", "整理发布清单", "盯着 CI，绿了告诉我"] {
     if !(board_words_at(t, w) is Some(_)) { panic("assertion failed at board_wbtest.mbt:130: \{w} on the board") }
   }
@@ -1696,7 +1695,8 @@ fn board_wide_foot_holds(w : Double, h : Double) -> Unit {
     }
     if last > y1 - 40.0 {
       scrolled += 1
-      if !((last - (y1 - 16.0)).abs() < 0.5) { panic("assertion failed at board_wbtest.mbt:1594: the last card's foot \{dmath::format_double_shortest(last)}, not 16 over the foot \{dmath::format_double_shortest(y1)}") }
+      // (within half a point: a card's foot falls on a whole or half point, the column's on its own)
+      if !((last - (y1 - 16.0)).abs() <= 0.5) { panic("assertion failed at board_wbtest.mbt:1594: the last card's foot \{dmath::format_double_shortest(last)}, not 16 over the foot \{dmath::format_double_shortest(y1)}") }
     }
   }
   if !(scrolled > 0) { panic("assertion failed at board_wbtest.mbt:1597: no column scrolled to its end") }

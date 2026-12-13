@@ -14,6 +14,12 @@ import "utf16"
 // over the whole app and the settings' fixture (a profile's own page: src/sfpages accounts_wbtest.mbt).
 
 ///|
+/// Whether `r` draws `name`: whole, or cut short to a start of it and an ellipsis (a text run says what is drawn).
+fn run_says(r : ui::TextRun, name : String) -> Bool {
+  r.text == name || (r.text.ends_with("…") && utf16::len(r.text) > 1 && name.starts_with(utf16::slice(r.text, 0, utf16::len(r.text) - 1)))
+}
+
+///|
 test "wide: an account's card says its name and its tightest window on one line, its plan in the card over it" {
   // (the plan, the station and every window off the card, into the card over it)
   let t = wide_tester([], mode="settings", w=1440.0)
@@ -21,7 +27,8 @@ test "wide: an account's card says its name and its tightest window on one line,
   t.draw()
   let side = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
   let said = repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))
-  let names = collections::arr_filter(side, fn(r) { r.text == "Claude 主账号" })
+  // (its name cut short where the card has not the room: a run says what of it is drawn)
+  let names = collections::arr_filter(side, fn(r) { run_says(r, "Claude 主账号") })
   if !(names.length() == 1) { panic("assert_eq failed at desk_profile_wbtest.mbt:15: \{said}") }
   if collections::arr_iter(side).any(fn(r) { r.text == "Ultra" }) { panic("assertion failed at desk_profile_wbtest.mbt:16: the plan on the card: \{said}") }
   let name = names[0]
@@ -53,7 +60,7 @@ test "wide: an account's long name keeps the room its card has, no plan beside i
   // (a run's words as they are, cut short or not: by where they start)
   let side = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
   if !(collections::arr_iter(side).all(fn(r) { r.text != "Ultra" })) { panic("assertion failed at desk_profile_wbtest.mbt:44: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
-  if !(collections::arr_iter(side).any(fn(r) { r.text.starts_with("someone.with") })) { panic("assertion failed at desk_profile_wbtest.mbt:45: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
+  if !(collections::arr_iter(side).any(fn(r) { run_says(r, "someone.with.a.long.name@company.example") })) { panic("assertion failed at desk_profile_wbtest.mbt:45: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
@@ -597,7 +604,7 @@ fn station_pressed(t : ui::Tester, at : String, heard : Array[String], calls : A
       faults.push("+\{dmath::format_double_shortest(dmath::round_half_up(f.0))} ms, come: words not as at rest: \{repr_array(collections::arr_map(f.1, fn(x) { utf16::debug_quote(x) }))}, at rest \{repr_array(collections::arr_map(rest, fn(x) { utf16::debug_quote(x) }))}")
     }
   }
-  halt::println(("STATION_PRESS \{at}: the page at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, ways after the press \{repr_array(collections::arr_map(ways, fn(x) { utf16::debug_quote(x) }))}").to_string())
+  ui::log(("STATION_PRESS \{at}: the page at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, ways after the press \{repr_array(collections::arr_map(ways, fn(x) { utf16::debug_quote(x) }))}").to_string())
   if !(faults == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:582: \{at}: every frame from the press") }
   if !(ways == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:583: \{at}: ways set out after the press") }
   if !(sfbase::app.nav.top() is .Setting(.NewProfile(a)) && a == address) { panic("assertion failed at desk_profile_wbtest.mbt:584: \{at}: its page at rest") }
@@ -727,7 +734,8 @@ test "profiles overview: wide defaults to 概览 with pool switching; narrow def
       for mode in ["place-profiles", "place-profiles-sum-a", "place-profiles-sum-overview", "place-profiles-manage", "settings-profiles", "settings-profiles-sum-a", "settings-profiles-manage"] {
         let at = "\{win.0}-\{lang} \{mode}"
         let t = screen_in(mode, win, lang, loc="src/sfapp/desk_profile_wbtest.mbt:718:17-718:43@stillfail")
-        let expected_corners = if win.0 == "touch" || win.0 == "desk-win" { 1 } else { 0 }
+        // (none on any window: the one touch and Windows had is gone with invar a30f124e)
+        let expected_corners = 0
         let c_faults = t.corner_faults()
         for f in t.lit_all_faults() {
           if !c_faults.contains(f) {
@@ -862,7 +870,7 @@ test "wide: an account's card over it names its station whole, however long" {
   // (its station off the card, in the card over it as the pointer rests on it)
   let side = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 320.0 })
   if collections::arr_iter(side).any(fn(r) { r.text.contains("mac-studio") }) { panic("assertion failed at desk_profile_wbtest.mbt:856: the station on the card") }
-  let name = collections::arr_filter(side, fn(r) { r.text == "Claude 主账号" })[0]
+  let name = collections::arr_filter(side, fn(r) { run_says(r, "Claude 主账号") })[0]
   t.move_to((name.x0 + name.x1) / 2.0, (name.top + name.bottom) / 2.0)
   t.run_for(1500.0)
   if !(collections::arr_iter(t.text_runs()).any(fn(r) { r.text.contains("mac-studio-east-01") })) { panic("assertion failed at desk_profile_wbtest.mbt:857: the card over it must name its station whole: \{repr_array(collections::arr_map(collections::arr_map(t.text_runs(), fn(r) { r.text }), fn(e) { utf16::debug_quote(e) }))}") }

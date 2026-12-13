@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "settings"
 import "sf"
 import "sfapp"
@@ -322,7 +321,7 @@ test "an agent's history's 详情 unfolded: the head as it was till all the deta
   let faults : Array[String] = []
   let say = fn(at : String, f : String) {
     if faults.length() < 24 {
-      halt::println(("HDETAIL \{at} \{f}").to_string())
+      ui::log(("HDETAIL \{at} \{f}").to_string())
     }
     faults.push(at + " " + f)
   }

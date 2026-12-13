@@ -308,8 +308,11 @@ def toml(path):
     return secs
 
 
+# (a name can be two packages' (invar's utf16 over pion-packages' utf16, the one it takes as `utf16_pkg`): each kept)
+by_name = {}
 with open(fetch, encoding='utf-8') as f:
-    by_name = {p['name']: p['dir'] for p in json.load(f)['packages']}
+    for p in json.load(f)['packages']:
+        by_name.setdefault(p['name'], []).append(os.path.realpath(p['dir']))
 
 out, seen_args, seen_dirs, order = [], set(), set(), []
 
@@ -330,9 +333,18 @@ def visit(d):
         m = re.search(r'\bpath\s*=\s*"([^"]*)"', v)
         if m:
             visit(os.path.join(d, m.group(1)))
-        elif name in by_name:
-            visit(by_name[name])
         else:
+            # (a dependency named otherwise than its package (`x = { package = "y", ... }`) is package y; of two of that
+            # name, the one other than the package asking it, and of those the one at the subdir it names)
+            pm = re.search(r'\bpackage\s*=\s*"([^"]*)"', v)
+            want = pm.group(1) if pm else name
+            dirs = [x for x in by_name.get(want, []) if x != os.path.realpath(d)]
+            sm = re.search(r'\bsubdir\s*=\s*"([^"]*)"', v)
+            if sm:
+                dirs = [x for x in dirs if x.endswith(os.sep + sm.group(1).strip('/'))] or dirs
+            if dirs:
+                visit(dirs[0])
+                continue
             sys.exit('link-stillfail.sh: %s depends on %s, which `pionc fetch pion/app` does not resolve' % (d, name))
 
 
