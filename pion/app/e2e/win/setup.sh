@@ -345,7 +345,7 @@ pion_lock_rc=1
 pion_alive=0
 if [ -n "$PION_PID" ] && [ "$PION_PID" -gt 0 ] 2>/dev/null; then
   node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "the Pion core's .core.lock" \
-    --exists "$(w "$PION_DATA/.core.lock")" > /dev/null
+    --present "$(w "$PION_DATA/.core.lock")" > /dev/null
   pion_lock_rc=$?
   # (still running after its core began: what a start that fails at once would not be)
   [ $pion_lock_rc != 0 ] || sleep 3
@@ -353,6 +353,7 @@ if [ -n "$PION_PID" ] && [ "$PION_PID" -gt 0 ] 2>/dev/null; then
     pion_alive=1
   fi
   taskkill //F //T //PID "$PION_PID" > /dev/null 2>&1 || true
+  powershell.exe -NoProfile -Command "Wait-Process -Id $PION_PID -Timeout 5 -ErrorAction SilentlyContinue" > /dev/null 2>&1 || true
 fi
 echo "pion_smoke: pid=${PION_PID:-none} lock_rc=$pion_lock_rc alive=$pion_alive core_mode=$([ -e "$PION_DATA/core_mode" ] && echo yes || echo no)" >> "$PION_LOG"
 check "real Windows $EXE.exe started its Pion core, ran on with no fatal, and wrote no core_mode" \

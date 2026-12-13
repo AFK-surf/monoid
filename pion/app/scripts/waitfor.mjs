@@ -4,6 +4,7 @@
 //   node scripts/waitfor.mjs [--deadline S] --log FILE --line REGEX   until a line of FILE matches (from its start,
 //                                                                    or from byte --from N: what was written after)
 //   node scripts/waitfor.mjs [--deadline S] --exists PATH             until PATH is there (a file not empty)
+//   node scripts/waitfor.mjs [--deadline S] --present PATH            until PATH is there (any file or dir, even 0 bytes)
 //   node scripts/waitfor.mjs [--deadline S] --run CMD --line REGEX    until a line CMD prints matches (CMD then ended)
 //   node scripts/waitfor.mjs [--deadline S] --watch PATH --check CMD  until CMD succeeds, asked at once and each time PATH
 //                                                                    (a file, or a directory's files) changes
@@ -30,7 +31,7 @@ for (let i = 0; i < args.length; i++) {
   i++;
 }
 const deadline = Number(opt.deadline ?? 120);
-const what = opt.what ?? (opt.line ? `a line /${opt.line}/ in ${opt.log ?? opt.run}` : `${opt.exists}`);
+const what = opt.what ?? (opt.line ? `a line /${opt.line}/ in ${opt.log ?? opt.run}` : `${opt.exists ?? opt.present}`);
 const re = opt.line ? new RegExp(opt.line) : null;
 const done = (code, line) => {
   if (line !== undefined) console.log(line);
@@ -132,6 +133,15 @@ if (tee) {
     return false;
   };
   watchFor(opt.exists, check);
+} else if (opt.present) {
+  const check = () => {
+    try {
+      fs.statSync(opt.present);
+      done(0, opt.present);
+    } catch {}
+    return false;
+  };
+  watchFor(opt.present, check);
 } else if (opt.run && re) {
   const p = spawn(opt.run, { shell: true, stdio: ["ignore", "pipe", "pipe"] });
   let buf = "";
@@ -175,6 +185,6 @@ if (tee) {
     if (isDir || !f || path.resolve(path.dirname(target), String(f)) === target) ask();
   });
 } else {
-  console.error("usage: waitfor.mjs [--deadline S] (--log FILE --line REGEX | --exists PATH | --run CMD --line REGEX | --watch PATH --check CMD | --tee FILE --line REGEX --mark MARK -- CMD…)");
+  console.error("usage: waitfor.mjs [--deadline S] (--log FILE --line REGEX | --exists PATH | --present PATH | --run CMD --line REGEX | --watch PATH --check CMD | --tee FILE --line REGEX --mark MARK -- CMD…)");
   process.exit(64);
 }
