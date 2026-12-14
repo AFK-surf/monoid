@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1990,6 +1990,72 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   });
   assert.ok(smokeBranch.linux_host_matrix!.includes("screen-linux:linux-x64"), smokeBranch.linux_host_matrix);
   assert.equal(smokeBranch.linux_matrix, '{"include":[]}');
+
+  // 6. check-base runs G3 (station-pion) whatever `station` says: a change to its test or the pipeline alone plans
+  //    station-pion:linux-x64 for natives-readers-linux, once; without check-base it is not planned.
+  const quiet = { station: "false", station_windows_test: "false", release_smoke: "false", mac_build_macos: "false", check_mac: "false", station_host_macos: "false", core_tests: "false" };
+  const stationPionPlanned = (out: Record<string, string>) =>
+    (JSON.parse(out.linux_host_readers_matrix!).include as Array<{ parts: string }>).flatMap((e) => e.parts.split(/\s+/)).filter((p) => p === "station-pion:linux-x64").length;
+  for (const [ref, event] of [["refs/pull/42/merge", "pull_request"], ["refs/heads/gh-readonly-queue/main/pr-42", "merge_group"]] as const) {
+    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, check_base: "true" }, event)), 1, `${event}: check_base plans station-pion`);
+    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, check_base: "false" }, event)), 0, `${event}: no check_base, no station-pion`);
+    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, station: "true", check_base: "true" }, event)), 1, `${event}: station and check_base plan it once`);
+  }
+});
+
+test("check-base and check-linux take what changed from plan's range, so a queue's PRs ahead never turn it into range=all", { skip: process.platform === "win32" }, () => {
+  const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  for (const job of ["check-base", "check-linux"]) {
+    const body = new RegExp(`\\n  ${job}:\\n([\\s\\S]*?)\\n  [a-z][a-z0-9-]*:\\n`).exec(yml)?.[1];
+    assert.ok(body, job);
+    const block = /^ {10}if \[ "\$range" != all \]; then\n[\s\S]*?^ {10}fi$/m.exec(body!)?.[0];
+    assert.ok(block, `${job}: its .github/ escalation block`);
+    assert.doesNotMatch(block!, /merge-base/, `${job}: no diff from merge-base origin/main`);
+    const run = (range: string, gitOut: string, gitExit = 0) => {
+      const tmp = mkdtempSync(join(tmpdir(), "check-range-"));
+      try {
+        const bin = join(tmp, "bin");
+        mkdirSync(bin);
+        // (what git prints goes by a file: 5,000 lines in one variable pass Linux's 128 KiB limit on each, E2BIG)
+        writeFileSync(join(tmp, "git-out"), gitOut);
+        writeFileSync(join(bin, "git"), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${join(tmp, "calls")}"\ncat "${join(tmp, "git-out")}"\nexit "$GIT_EXIT"\n`);
+        chmodSync(join(bin, "git"), 0o755);
+        const res = spawnSync("bash", ["-euo", "pipefail", "-c", `range='${range}'\n${block!.replace(/^ {10}/gm, "")}\necho "range=$range"`], {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GIT_EXIT: String(gitExit) },
+        });
+        assert.ifError(res.error);
+        const calls = existsSync(join(tmp, "calls")) ? readFileSync(join(tmp, "calls"), "utf8").trim().split("\n") : [];
+        return { status: res.status, out: res.stdout.trim(), calls };
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    };
+    // 1. range=all: git is never asked and the range stays all.
+    const all = run("all", "", 1);
+    assert.deepEqual([all.status, all.out, all.calls], [0, "range=all", []], `${job}: all`);
+    // 2. Only product files: the two-dot range alone is diffed and kept.
+    const plain = run("aaa..bbb", "pion/client-core/x.pion\nstation/src/y.ts\n");
+    assert.deepEqual([plain.status, plain.out, plain.calls], [0, "range=aaa..bbb", ["diff --name-only aaa..bbb"]], `${job}: product files`);
+    // 3. Only a workflow the escalation leaves out: kept.
+    const exempt = run("aaa..bbb", ".github/workflows/pion-station-main.yml\n");
+    assert.deepEqual([exempt.status, exempt.out], [0, "range=aaa..bbb"], `${job}: exempt workflow`);
+    // 4. The pipeline itself (among many lines, so a closed pipe cannot pass for no match): all.
+    const many = Array.from({ length: 5000 }, (_, i) => `.github/workflows/pipeline.yml\n.github/x${i}.yml`).join("\n");
+    const ci = run("aaa..bbb", many + "\n");
+    assert.deepEqual([ci.status, ci.out], [0, "range=all"], `${job}: pipeline.yml`);
+    // 5. git cannot diff the range: the step fails, never runs as if nothing changed.
+    const broken = run("aaa..bbb", "", 128);
+    assert.notEqual(broken.status, 0, `${job}: a failed diff fails`);
+    assert.doesNotMatch(broken.out, /range=/, `${job}: a failed diff runs nothing after it`);
+  }
+});
+
+test("station-host's zig download gives up on a stalled connection instead of hanging to the job's limit", () => {
+  const sh = readFileSync(join(root, "pion/station-host/scripts/build.sh"), "utf8");
+  const line = sh.split("\n").find((l) => l.includes('-o "$stage/zig.tar.xz"'));
+  assert.ok(line, "zig's curl");
+  for (const flag of ["--connect-timeout 15", "--speed-limit 1024", "--speed-time 20"]) assert.ok(line!.includes(` ${flag} `), flag);
 });
 
 test("pion-station-main token, engines, and rows-parity jobs reuse multi-call stillfail-pion symlink instead of ensuring standalone pion-reader", () => {

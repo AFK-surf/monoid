@@ -60,7 +60,7 @@ install_zig() {
   local stage
   stage="$(mktemp -d "$zbase/.stage.XXXXXX")" || return 1
   echo "build.sh: downloading zig $zver..." >&2
-  curl -fsSL --retry 5 --retry-all-errors -o "$stage/zig.tar.xz" "${ZIG_URL:-https://ziglang.org/download/$zver/zig-x86_64-linux-$zver.tar.xz}" \
+  curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 20 --retry 5 --retry-all-errors -o "$stage/zig.tar.xz" "${ZIG_URL:-https://ziglang.org/download/$zver/zig-x86_64-linux-$zver.tar.xz}" \
     || { rm -rf "$stage"; echo "build.sh: zig download failed" >&2; return 1; }
   echo "$zsha  $stage/zig.tar.xz" | sha256sum -c --quiet \
     || { rm -rf "$stage"; echo "build.sh: zig archive does not match its pinned SHA-256" >&2; return 1; }
