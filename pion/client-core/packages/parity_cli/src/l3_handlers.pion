@@ -819,7 +819,7 @@ pub fn handle_l3_op(
 
   // ── Sub-suite 3: All 26 topic projections ──
   if op == "views.projectAll" {
-    let now_ms = match j_oi64(args, "nowMs") { Some(v) => v; None => 1795442000000.to_int64() }
+    let now_ms = match j_oi64(args, "nowMs") { Some(v) => v; None => 1795442000000L }
     let fresh = ParityCoreSession::new("ws1", "ws1/s1")
     seed_all_views_fixture(fresh, now_ms)
     let ws = "ws1"
@@ -1084,7 +1084,7 @@ pub fn handle_l3_op(
     let st = match j_os(args, "station") { Some(s) => s; None => ws + "/s1" }
     // (the core's clock at the moment its fixture's rows were said, as the TypeScript core's is when its page opens:
     // `attend.ts` `unreadLine` reads only what was said by the page's opening)
-    let now_ms = match j_oi64(args, "nowMs") { Some(v) => v; None => 1795442000000.to_int64() }
+    let now_ms = match j_oi64(args, "nowMs") { Some(v) => v; None => 1795442000000L }
     let fresh = ParityCoreSession::new(ws, st, start=if j_b(args, "seedDefault") { Some(now_ms) } else { None })
     sess.rt = fresh.rt
     sess.sim = fresh.sim

@@ -2479,10 +2479,6 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
-            scripts
-
-      # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
-      - uses: ./.github/actions/node
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -2671,59 +2667,15 @@ jobs:
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
-          # The two native C tests run beside the host build (about 18 s of the job's 3 minutes on a cold cache), in a
-          # fail-fast subshell whose exit code is checked after it.
-          (
-            set -euo pipefail
-            # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
-            clang -O2 -Wall -Wextra -Werror pion/base/packages/shell/native/win_pthread_test.c -o "$RUNNER_TEMP/win_pthread_test.exe"
-            "$RUNNER_TEMP/win_pthread_test.exe"
-            # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
-            # a delete), run against this runner's own DPAPI.
-            clang -O2 -Wall -Wextra -Werror -Iclient/hermes-host -Ipion/app/native -Ipion/base/packages/shell/native \
-              pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
-              -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
-            "$RUNNER_TEMP/core_secure_win_test.exe"
-            # host_tell reports: the whole file at -Wall -Wextra -Werror (pionc compiles it at -O2 alone), and its pure logic run.
-            clang -O2 -Wall -Wextra -Werror -c pion/app/packages/stillfail_host/native/stillfail_reports_win.c -o "$RUNNER_TEMP/stillfail_reports_win.obj"
-            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test.exe"
-            "$RUNNER_TEMP/stillfail_reports_win_test.exe"
-            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
-            "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
-            # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
-            clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
-              -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
-            # STILLFAIL_CORE=dual's shared C (iOS ships it) as Windows' compiler takes it: the switch's watchdog on
-            # Windows' own lock, condition and thread, the dual host's dispatch over stand-in cores, and its glue and
-            # dispatch at -Wall -Wextra -Werror
-            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
-              pion/app/native/core_mode_switch_test.c -o "$RUNNER_TEMP/core_mode_switch_test.exe"
-            "$RUNNER_TEMP/core_mode_switch_test.exe"
-            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
-              pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test.exe"
-            "$RUNNER_TEMP/stillfail_host_dual_test.exe"
-            for f in stillfail_host_glue stillfail_host_dual; do
-              clang -O2 -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -DSTILLFAIL_CORE_DUAL -D_CRT_SECURE_NO_WARNINGS \
-                -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
-                -c "pion/app/packages/stillfail_host/native/$f.c" -o "$RUNNER_TEMP/${f}_dual.obj"
-            done
-          ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
-          PID_NATIVE_TESTS=$!
+          # (the Windows x64 native C tests run beside pion-app-host-windows-arm64's build, which has the time to spare:
+          # this job's x64 build takes the runner's 4 cores alone)
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
           RC_HOST=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
           # (check-native-host.sh windows links the Pion core's library whole, as win.sh's link-stillfail.sh does, over the
           # shell's stub: lld-link leaves no symbol unresolved)
-          RC_NATIVE_TESTS=0
-          if [ "$RC_HOST" -eq 124 ]; then
-            kill "$PID_NATIVE_TESTS" 2>/dev/null || true
-            wait "$PID_NATIVE_TESTS" 2>/dev/null || RC_NATIVE_TESTS=$?
-          else
-            wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
-          fi
-          cat "$RUNNER_TEMP/win_native_tests.log"
-          if [ "$RC_HOST" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
-            echo "::error::Windows host gate failed (check-native-host=$RC_HOST, native C tests=$RC_NATIVE_TESTS)"
+          if [ "$RC_HOST" -ne 0 ]; then
+            echo "::error::Windows host gate failed (check-native-host=$RC_HOST)"
             exit 1
           fi
           echo "Phase Windows x64 gate: $(( $(date +%s) - T0 ))s"
@@ -2967,7 +2919,7 @@ jobs:
             echo "PION_RT_SRC=$PREFIX/share/pion/runtime/pion_rt.c"
           } >> "$GITHUB_ENV"
 
-      - name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link
+      - name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link, and run the x64 native C tests
         id: build
         run: |
           set -euo pipefail
@@ -2986,6 +2938,46 @@ jobs:
             ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
           done
           export PATH="$LLVM:$PATH"
+          # The Windows x64 native C tests, built by this x64 runner's own clang and run on it (started before CC and
+          # CXX name the ARM64 cross compilers), run beside the ARM64 host build: about 18 s of a cold job that has a
+          # minute to spare, which pion-app-host-windows's x64 build has not. A fail-fast subshell whose exit code is
+          # checked after the build.
+          (
+            set -euo pipefail
+            # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
+            clang -O2 -Wall -Wextra -Werror pion/base/packages/shell/native/win_pthread_test.c -o "$RUNNER_TEMP/win_pthread_test.exe"
+            "$RUNNER_TEMP/win_pthread_test.exe"
+            # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
+            # a delete), run against this runner's own DPAPI.
+            clang -O2 -Wall -Wextra -Werror -Iclient/hermes-host -Ipion/app/native -Ipion/base/packages/shell/native \
+              pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
+              -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
+            "$RUNNER_TEMP/core_secure_win_test.exe"
+            # host_tell reports: the whole file at -Wall -Wextra -Werror (pionc compiles it at -O2 alone), and its pure logic run.
+            clang -O2 -Wall -Wextra -Werror -c pion/app/packages/stillfail_host/native/stillfail_reports_win.c -o "$RUNNER_TEMP/stillfail_reports_win.obj"
+            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test.exe"
+            "$RUNNER_TEMP/stillfail_reports_win_test.exe"
+            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
+            clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
+              -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
+            # STILLFAIL_CORE=dual's shared C (iOS ships it) as Windows' compiler takes it: the switch's watchdog on
+            # Windows' own lock, condition and thread, the dual host's dispatch over stand-in cores, and its glue and
+            # dispatch at -Wall -Wextra -Werror
+            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
+              pion/app/native/core_mode_switch_test.c -o "$RUNNER_TEMP/core_mode_switch_test.exe"
+            "$RUNNER_TEMP/core_mode_switch_test.exe"
+            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
+              pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test.exe"
+            "$RUNNER_TEMP/stillfail_host_dual_test.exe"
+            for f in stillfail_host_glue stillfail_host_dual; do
+              clang -O2 -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -DSTILLFAIL_CORE_DUAL -D_CRT_SECURE_NO_WARNINGS \
+                -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
+                -c "pion/app/packages/stillfail_host/native/$f.c" -o "$RUNNER_TEMP/${f}_dual.obj"
+            done
+          ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
+          PID_NATIVE_TESTS=$!
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
@@ -3007,9 +2999,20 @@ jobs:
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
-          RC=0
-          timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC=$?
-          [ "$RC" -eq 0 ] || { echo "::error::Windows ARM64 host gate failed ($RC)"; exit 1; }
+          RC_HOST=0
+          timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC_HOST=$?
+          RC_NATIVE_TESTS=0
+          if [ "$RC_HOST" -eq 124 ]; then
+            kill "$PID_NATIVE_TESTS" 2>/dev/null || true
+            wait "$PID_NATIVE_TESTS" 2>/dev/null || RC_NATIVE_TESTS=$?
+          else
+            wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
+          fi
+          cat "$RUNNER_TEMP/win_native_tests.log"
+          if [ "$RC_HOST" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
+            echo "::error::Windows ARM64 host gate failed (check-native-host=$RC_HOST, x64 native C tests=$RC_NATIVE_TESTS)"
+            exit 1
+          fi
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
 
       - name: Check time budget and prune CAS before saving

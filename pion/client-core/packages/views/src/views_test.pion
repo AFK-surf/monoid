@@ -856,7 +856,7 @@ test "moved table: multi-hop resolve_chat_now, cycle protection, and zero duplic
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic("open failed: " + e.message)
   }
-  let now = 1700000000000.to_int64()
+  let now = 1700000000000L
   add_fake_chat(fake, "ws/st-a", "sess-1", 10, "Moved Chat", now, None, false)
   add_fake_chat(fake, "ws/st-c", "sess-1", 30, "Moved Chat", now, None, false)
 
@@ -936,7 +936,7 @@ test "RowsMemo 3x scale constant-read budget and <= 4 KB keyed delta on single-c
       sql::SqlResult::Ok(d) => d
       sql::SqlResult::Err(e) => panic(e.message)
     }
-    let now = 1700000000000.to_int64()
+    let now = 1700000000000L
     for i in 0..<n_chats {
       let id = "chat-" + i.to_string()
       add_fake_chat(fake, "ws/st-1", id, i + 1, "Title " + i.to_string(), now - (i * 1000).to_int64(), None, false)
@@ -1093,7 +1093,7 @@ test "project_chats: skips Hermes listed:true, archived/below-window made rows, 
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let now = 1700000000000.to_int64()
+  let now = 1700000000000L
   // 2 active chats; with window_limit = 1, c-below sits below the window and has no clientKey (post-restart).
   add_fake_chat(fake, "ws/st-1", "c-top", 1, "Top Chat", now - 100L, None, false)
   add_fake_chat(fake, "ws/st-1", "c-below", 2, "Below Window", now - 5000L, None, false)
@@ -1346,7 +1346,7 @@ test "project_chat: a message from before cards, with top-level options only, as
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let station = "ws/st-1"
-  let now = 1700000000000.to_int64()
+  let now = 1700000000000L
   fake.threads.set(station + ":43", FakeThreadRow::{
     id: 43,
     last: Some(2),
@@ -1500,7 +1500,7 @@ test "external-connect listed chat exposes originThread and matches changing hid
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let now = 1700000000000.to_int64()
+  let now = 1700000000000L
   let ext = base_codec::json_obj([
     ("id", base_codec::json_str("wx-1")),
     ("session", base_codec::json_str("wx-1")),
@@ -1627,7 +1627,7 @@ test "ListReads fast-return and window maintenance on ignored, coalesced, cold, 
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let now = 1700000000000.to_int64()
+  let now = 1700000000000L
   let marks = ViewerMarks::new("lin@example.com")
   let stations = [make_station("ws/st-1", "st-1", "Alpha"), make_station("ws/st-2", "st-2", "Beta")]
   // Seed 8 mine chats across 2 stations with window_limit = 4, plus 1 led=1 subchat and 1 mine=false chat.
@@ -1791,7 +1791,7 @@ test "ListReads invalidates cached body when an opener chat title changes" {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let now = 1700000000000.to_int64()
+  let now = 1700000000000L
   let marks = ViewerMarks::new("lin@example.com")
   let stations = [make_station("ws/st-1", "st-1", "Alpha")]
   let parent_a = vt_make_chat_doc("p-1", "Old Parent", now - 50000L, false)
@@ -1854,7 +1854,7 @@ test "ListReads randomized differential fuzz matches fresh RowsMemo on every ste
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let now = 1700000000000.to_int64()
+  let now = 1700000000000L
   let marks = ViewerMarks::new("lin@example.com")
   let stations = [make_station("ws/st-1", "st-1", "Alpha"), make_station("ws/st-2", "st-2", "Beta")]
   let memo = RowsMemo::new()
