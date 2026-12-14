@@ -486,3 +486,27 @@ test "default look: a quote with a picture or a word said keeps the old card, it
   }
   if !(comma_words_at(tr, "这句再看看") is Some(_)) { panic("default look lost what is said") }
 }
+
+///|
+test "comma quote tile of a picture alone: the picture with the same room all round it, no words, nothing leading" {
+  let mut pic : Option[view::View] = Option::None
+  let (tr, card) = comma_tile_tester(fn(page, tips) {
+    page.lines_up(.Is(Some(.Start)), loc="src/controls/quote_card_node_wbtest.pion@ui") |> ignore
+    quote_card_node(page, tips, fn() { "" }, fn() { "" }, fn() { "agent" }, fn() { "" }, fn() { true }, fn() { }, pictured=fn() { true }, picture=fn(b) {
+      pic = Some(b)
+      comma_tile_picture(b)
+    }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  })
+  let c = comma_drawn_of(card)
+  let p = comma_drawn_of(collections::opt_unwrap(pic))
+  let side = 64.0 + 2.0 * comma_quote_tile_pic_pad
+  let words = tr.words().length()
+  let buttons = tr.all(.Button, label=t("web-main.quote.jump")).length()
+  let faults = tr.audit()
+  set_comma_look(false)
+  if !((c.2 - side).abs() < 0.5 && (c.3 - side).abs() < 0.5 && (p.0 - c.0 - comma_quote_tile_pic_pad).abs() < 0.5 && (p.1 - c.1 - comma_quote_tile_pic_pad).abs() < 0.5) {
+    panic("tile \{c.2}x\{c.3}, picture at \{p.0 - c.0},\{p.1 - c.1}")
+  }
+  if words != 0 || buttons != 0 { panic("words \{words}, jump buttons \{buttons}") }
+  if !(faults == []) { panic("audit: " + faults.join(" | ")) }
+}

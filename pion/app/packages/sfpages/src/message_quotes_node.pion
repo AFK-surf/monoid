@@ -65,7 +65,15 @@ fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       }
       let own = fn() { quote_file(q(), files()) }
       let jumps = fn() { here.jump is Some(_) && q().ts != "" }
-      let card = sf::quote_card_node(slot, here.tips, fn() { q().author }, fn() { q().text }, fn() { q().role }, fn() { q().comment }, jumps, fn() {
+      // (Comma's look: a file quoted alone, its words only the name it was given, is its picture alone in its tile)
+      let bare_file = fn() {
+        sf::comma_look_now() &&
+        (match own() {
+          Some(att) => !sf::is_quote_pin(q().author, q().role) && (q().text == "" || q().text == att.name)
+          Option::None => false
+        })
+      }
+      let card = sf::quote_card_node(slot, here.tips, fn() { if bare_file() { "" } else { q().author } }, fn() { if bare_file() { "" } else { q().text } }, fn() { q().role }, fn() { q().comment }, jumps, fn() {
         match here.jump {
           Some(go) => {
             let now = q()

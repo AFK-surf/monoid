@@ -265,9 +265,15 @@ fn comma_quote_tile_node(parent : view::View, tips : TipLayer, author : () -> St
       .lines_up(.Is(if with_picture { Some(.Middle) } else { Option::None }), loc="src/controls/quote_card_node.pion@ui")
       |> ignore
       if with_picture {
+        // (words beside its picture only where there are any: a picture quoted alone, its tile its picture alone, the
+        // same room all round it)
+        let has_side = fn() { pin() != "" || author() != "" || words() != "" }
         top
-        .padding(.Is((comma_quote_tile_pic_pad, comma_quote_tile_pic_pad, comma_quote_tile_pic_end, comma_quote_tile_pic_pad)), loc="src/controls/quote_card_node.pion@ui")
-        .gap(.Is(comma_quote_tile_pic_gap), loc="src/controls/quote_card_node.pion@ui")
+        .padding(.By(fn() {
+          let end = if has_side() { comma_quote_tile_pic_end } else { comma_quote_tile_pic_pad }
+          (comma_quote_tile_pic_pad, comma_quote_tile_pic_pad, end, comma_quote_tile_pic_pad)
+        }), loc="src/controls/quote_card_node.pion@ui")
+        .gap(.By(fn() { if has_side() { comma_quote_tile_pic_gap } else { 0.0 } }), loc="src/controls/quote_card_node.pion@ui")
         |> ignore
         top.box(fn(slot) {
           slot.shrink(.Is(0.0), loc="src/controls/quote_card_node.pion@ui") |> ignore
@@ -275,14 +281,13 @@ fn comma_quote_tile_node(parent : view::View, tips : TipLayer, author : () -> St
         }, loc="src/controls/quote_card_node.pion@ui")
         |> ignore
         // (its words alone lead to its message: its picture's press stays its own)
-        top.box(fn(side) {
+        top.show(at_once=true, has_side, fn(side) {
           side
           .shrink(.Is(1.0), loc="src/controls/quote_card_node.pion@ui")
           .min_width(.Is(Some(0.0)), loc="src/controls/quote_card_node.pion@ui")
           |> ignore
           comma_quote_tile_words_node(side, tips, author, words, pin, jumps, jump, comma_quote_picture_corner)
         }, loc="src/controls/quote_card_node.pion@ui")
-        |> ignore
       } else {
         top
         .padding(.Is((comma_quote_tile_pad, comma_quote_tile_pad, comma_quote_tile_pad, comma_quote_tile_pad)), loc="src/controls/quote_card_node.pion@ui")

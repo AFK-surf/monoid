@@ -359,10 +359,11 @@ fn qt_has_open_mark() -> Bool {
 
 ///|
 /// The viewer's message quoting its picture with only a word said of it, no words of its own: the user's case.
-fn qt_lifted_msg(waiting? : Bool) -> sfbase::Message {
+fn qt_lifted_msg(waiting? : Bool, text? : String) -> sfbase::Message {
   let waiting = match waiting { Some(v) => v, None => false }
+  let text = match text { Some(v) => v, None => "here.png" }
   let pic = cmp_picture("here.png", 800.0, 600.0, thumbhash="1QcSHQRnh493V4dIh4eXh1h4kJUI")
-  sfbase::Message::{ ..qt_msg("mine", [qt_quote(file="here.png", comment="好像少了执行任务的情况")], [pic]), text: "", md: Option::None, words: Option::None, waiting: waiting }
+  sfbase::Message::{ ..qt_msg("mine", [qt_quote(file="here.png", text=text, comment="好像少了执行任务的情况")], [pic]), text: "", md: Option::None, words: Option::None, waiting: waiting }
 }
 
 ///|
@@ -432,6 +433,17 @@ test "comma look: a picture quoted with only a word said of it, that word its bu
         panic("\{w}: waiting not drawn: " + seen)
       }
     }
+    // (a picture quoted alone, its words only its name: its tile the picture alone, whose it is and its name not said)
+    if comma_side_words(t, "Ana") is Some(_) || comma_side_words(t, "here.png") is Some(_) {
+      sf::set_comma_look(false)
+      panic("\{w}: a picture quoted alone still says whose it is or its name")
+    }
+    let raised = sf::theme().p.raised
+    let tight = collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == raised && (r.2 - (comma_quote_thumb + 12.0)).abs() < 0.5 && (r.3 - (comma_quote_thumb + 12.0)).abs() < 0.5 })
+    if !tight {
+      sf::set_comma_look(false)
+      panic("\{w}: its tile does not hold its picture alone, 6 round it")
+    }
     let faults = qt_unknown(t.audit())
     if faults.length() > 0 {
       sf::set_comma_look(false)
@@ -439,6 +451,21 @@ test "comma look: a picture quoted with only a word said of it, that word its bu
     }
   }
   sf::set_comma_look(false)
+}
+
+///|
+test "comma look: a picture quoted with words of its own, or a pin's, keeps its words beside it" {
+  let pic = cmp_picture("here.png", 800.0, 600.0)
+  let cases = [
+    ("words of its own", qt_lifted_msg(text="先把签名核对一遍"), "先把签名核对一遍"),
+    ("a pin's", qt_msg("mine", [qt_quote(author="图 12", role="image", text="here.png", file="here.png")], [pic]), "here.png"),
+  ]
+  for c in cases {
+    let t = qt_look_tester(c.1, Some(cmp_here_bytes(800, 600)), 760.0, true)
+    let seen = comma_side_words(t, c.2) is Some(_)
+    sf::set_comma_look(false)
+    if !seen { panic("\{c.0}: its words not beside its picture") }
+  }
 }
 
 ///|
