@@ -846,20 +846,21 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_rows_parity"])
 
     def test_pr_tiering_defers_heavy_suites_and_passes_direct_edits(self) -> None:
-        # Regular station-host / station-main edits defer e2e/portable/token/engines/rows-parity/c-shims on PR,
+        # Regular station-host / station-main edits defer upkeep/e2e/portable/token/engines/rows-parity/c-shims on PR,
         # while merge_group (pr=False) runs the full set.
         for path in (
             "pion/station-host/host_sessions/src/app.pion",
             "pion/station-host/host_main/src/main.pion",
             "pion/station-main/packages/station_ops/src/config.pion",
+            "pion/station/packages/sqlite_ffi/native/station_sqlite.c",
         ):
             full = planner.plan_paths([path], pr=False)
             pr_res = planner.plan_paths([path], pr=True)
             for k in planner.HOST_RUNTIME_KEYS:
                 self.assertTrue(full[k], f"merge_group must enable {k} for {path}")
-            for kept in ("host_unit", "host_upkeep"):
-                self.assertTrue(pr_res[kept], f"PR must keep {kept} for {path}")
+            self.assertTrue(pr_res["host_unit"], f"PR must keep host_unit for {path}")
             for deferred in (
+                "host_upkeep",
                 "host_e2e",
                 "host_portable_x64",
                 "host_portable_arm64",
@@ -870,6 +871,39 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             ):
                 self.assertFalse(pr_res[deferred], f"PR must defer {deferred} for {path}")
             self.assertEqual(planner.portable_targets_of(pr_res), [])
+
+        # client/shell/ and station/src/ also defer host_upkeep on PR while keeping fast feedback.
+        shell_pr = planner.plan_paths(["client/shell/src/net.rs"], pr=True)
+        self.assertTrue(shell_pr["host_unit"])
+        self.assertFalse(shell_pr["host_upkeep"])
+        self.assertTrue(planner.plan_paths(["client/shell/src/net.rs"], pr=False)["host_upkeep"])
+
+        station_src_pr = planner.plan_paths(["station/src/mesh/mesh.ts", "pion/station-host/host_sessions/src/app.pion"], pr=True)
+        self.assertTrue(station_src_pr["host_unit"])
+        self.assertFalse(station_src_pr["host_upkeep"])
+        self.assertTrue(planner.plan_paths(["station/src/mesh/mesh.ts", "pion/station-host/host_sessions/src/app.pion"], pr=False)["host_upkeep"])
+
+        # Direct host_upkeep edits stay enabled on PR.
+        for path in (
+            "pion/station-host/host_upkeep/src/plan.pion",
+            "pion/station-host/host_connects/src/slack.pion",
+            "pion/station-host/host_mesh/src/peer.pion",
+            "pion/station-host/host_devices/src/dev.pion",
+            "pion/station-host/host_vault/src/vault.pion",
+            "pion/station-host/host_plugins/src/install.pion",
+            "pion/station-host/host_runtime/src/run.pion",
+            "pion/station-host/host_streams/src/stream.pion",
+            "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+            "pion/station-host/tests/runtime/src/main.pion",
+            "pion/station-host/tests/streams/src/main.pion",
+            "pion/plugin_registry/packages/plugin_registry/src/sync.pion",
+            "pion/plugin_sdk/packages/plugin_proto/src/manifest.pion",
+            "pion/sched/packages/sched_core/src/decide.pion",
+            "pion/base/packages/wire/src/wire.pion",
+            "pion/station-host/pion.toml",
+            "pion/station-host/pion.lock",
+        ):
+            self.assertTrue(planner.plan_paths([path], pr=True)["host_upkeep"], path)
 
         # Non-direct pion/client-core edits defer host_token on PR, while merge_group runs it.
         core_path = "pion/client-core/packages/sync/src/row_cache.pion"
