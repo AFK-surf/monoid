@@ -1740,7 +1740,7 @@ export class Copies {
   #levelS3(ws: string, target: NormalizedS3Target, o: { now?: boolean; fresh?: boolean }): void {
     // A multi-pass export carries the deletion in its first pass. Only its final pass can publish.
     const retiring = !!this.#d.retireOldGensNeeded?.(ws, target.id);
-    const now = o.now === true || retiring;
+    const explicit = o.now === true;
     const key = `${ws}\ns3:${target.id}`;
     let k = this.#keeping.get(key);
     if (k === undefined) {
@@ -1749,12 +1749,15 @@ export class Copies {
         (k = { to: 0, at: null, error: null, reason: null, missing: 0, busy: false, again: null, tries: 0, asked: false, known: null, head: null, partial: false, lacking: 0, answers: false, whole: false }),
       );
     }
+    // A pending retirement skips the coalescing wait of a healthy target, never a failed one's backoff: a target failing
+    // with old generations to retire was tried again as each ordinary export came, the moment the last try failed.
     if (k.busy) {
       k.asked = true;
-      if (now) k.urgent = true;
+      if (explicit) k.urgent = true;
       return;
     }
-    if (k.again !== null && !now) return;
+    const bypassWait = explicit || (retiring && k.error === null);
+    if (k.again !== null && !bypassWait) return;
     k.again?.();
     k.again = null;
     // A budget-limited export cannot release objects from the previous complete head.
@@ -1766,7 +1769,7 @@ export class Copies {
     if (o.fresh === true) k.known = null;
     const said = headSaid(head);
     if (k.known !== null && k.head === said && k.error === null && !k.missing && !retiring) return;
-    if (!now && k.at !== null && k.known !== null && k.error === null) {
+    if (!bypassWait && k.at !== null && k.known !== null && k.error === null) {
       const elapsed = this.#d.fibers.now() - k.at;
       if (elapsed >= 0 && elapsed < S3_LEVEL_MIN_MS) {
         const pending = k;

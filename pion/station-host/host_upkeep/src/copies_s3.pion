@@ -152,6 +152,16 @@ fn s3_due(last : Int64, now : Int64, closing : Bool) -> Int64 {
   if closing || last < 0L || now < last || now - last >= S3_LEVEL_MIN_MS { -1L } else { last + S3_LEVEL_MIN_MS }
 }
 
+// When the S3 worker levels a slot next (copies.ts `#levelS3`): -1 at once, else the time it is due. A pending
+// retirement skips a healthy target's coalescing wait, never a failed one's backoff (each ordinary head would try a
+// failing target again at once); only an urgent ask or closing cuts that short.
+fn s3_level_at(tries : Int, again : Int64, last : Int64, now : Int64, closing : Bool, forced : Bool, retiring : Bool) -> Int64 {
+  let want_now = forced || retiring
+  let due = if tries > 0 { again } else { s3_due(last, now, closing || want_now) }
+  let bypass_wait = closing || (if tries > 0 { forced } else { want_now })
+  if due > now && !bypass_wait { due } else { -1L }
+}
+
 fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, exports : host_runtime::BoundedChan[ExportAsk], refresh : (Int64) -> Unit) -> Unit {
   let targets : Map[String,S3Keeping] = Map::new()
   // (the station's one shared rate, never made anew as the worker starts over: copies.ts keeps one `#pace` for every
@@ -213,10 +223,10 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
             }
           }
           let now = clock_monotonic_us() / 1000L
-          let urgent = forced || (heads.is_some() && retiring)
-          if urgent || state.tries > 0 || state.done != head_said(head) {
-            let due = if state.tries > 0 { state.again } else { s3_due(synced.get(slot).unwrap_or(-1L), now, closing || urgent) }
-            if due > now && !closing && !urgent {
+          let want_now = forced || (heads.is_some() && retiring)
+          if want_now || state.tries > 0 || state.done != head_said(head) {
+            let due = s3_level_at(state.tries, state.again, synced.get(slot).unwrap_or(-1L), now, closing, forced, heads.is_some() && retiring)
+            if due >= 0L {
               again = earliest(again, due)
             } else {
               self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh)

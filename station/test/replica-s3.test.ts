@@ -86,6 +86,12 @@ class MockS3Server {
   readonly failDeleteKeys = new Map<string, { code: string; message: string }>();
   readonly omitDeleteKeys = new Set<string>();
   probeFault = "";
+  /// While set, every request is answered 500 and counted in `failed`, once `holdFails` (if set) resolves: `heldFail`
+  /// once one waits.
+  failAll = false;
+  failed = 0;
+  holdFails: Promise<void> | null = null;
+  readonly heldFail = Promise.withResolvers<void>();
   maxListKeys = 1000;
   failPartNumber: number | null = null;
   requireAuth = true;
@@ -169,6 +175,16 @@ class MockS3Server {
       if (res.destroyed) return;
     }
     const body = await this.#readBody(req);
+    if (this.failAll) {
+      if (this.holdFails !== null) {
+        this.heldFail.resolve();
+        await this.holdFails;
+      }
+      this.failed++;
+      res.writeHead(500, { "content-type": "application/xml" });
+      res.end(`<Error><Code>InternalError</Code><Message>injected failure</Message></Error>`);
+      return;
+    }
     const url = new URL(req.url ?? "/", this.endpoint);
     if (this.requireAuth && !this.#verifySigV4(req, url, body)) {
       res.writeHead(403, { "content-type": "application/xml" });
@@ -1538,11 +1554,11 @@ test("cloud deletions stop at once on a process handover: what is unacknowledged
   assert.equal(await Promise.race([closed, turned]), "closed");
 });
 
-function shutdownCopies(t: TestContext, targets: NormalizedS3Target[]) {
+function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Clock.Clock = testClock()) {
   const backup: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: true, s3: targets };
   const origin = sid("a"), data = dataDir("s3-close"), db = join(data, "stillfail.db");
   const store = Store.open(db, join(data, "archive"));
-  const fibers = new Fibers("copies", testClock());
+  const fibers = new Fibers("copies", clock);
   const runner = new ProgramRunner({ db, replica: join(data, "replica"), dataDir: data, origin });
   const copies = new Copies({
     data, store, runner, fibers, here: () => origin, backup: () => backup,
@@ -1596,6 +1612,83 @@ test("a partial S3 head keeps retirement pending until a full retry at the same 
   assert.equal(next.gen, first.gen);
   assert.equal(next.to, first.to);
   assert.ok(!next.partial);
+  assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
+});
+
+test("a failing S3 target with old generations to retire keeps its backoff: ordinary exports never cut it short", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target({ includeTranscripts: false });
+  const clock = testClock();
+  const { data, store, copies } = shutdownCopies(t, [target], clock);
+  const thread = chat(store, data, "chat:stay", null, 1);
+  chat(store, data, "chat:gone", null, 1);
+  await copies.start();
+  await copies.settle();
+  s3.failAll = true;
+  const hold = Promise.withResolvers<void>();
+  s3.holdFails = hold.promise;
+  store.deleteSession("chat:gone");
+  assert.ok(store.retireOldGensNeeded(HOME, target.id) > 0);
+  await copies.settleExport();
+  await s3.heldFail.promise;
+  // (an ordinary export while the deletion's try is under way: once it failed, the next began at once)
+  let read = 10;
+  store.setRead("p@x", thread, ++read);
+  await copies.settleExport();
+  s3.holdFails = null;
+  hold.resolve();
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 1, "the deletion is tried at once, and not again as it fails");
+  // (ordinary exports while the retry waits: each would have retried at once)
+  const ordinary = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      store.setRead("p@x", thread, ++read);
+      await copies.settleExport();
+      await copies.levelsSettled();
+    }
+  };
+  await ordinary(3);
+  assert.equal(s3.failed, 1, "no retry before the first backoff");
+  await clock.move(5_000 - 1);
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 1);
+  await clock.move(1);
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 2, "retried once the first backoff ended");
+  await ordinary(3);
+  await clock.move(10_000 - 1);
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 2, "no retry before the doubled backoff");
+  await clock.move(1);
+  await copies.levelsSettled();
+  assert.equal(s3.failed, 3, "retried once the doubled backoff ended");
+  assert.ok(store.retireOldGensNeeded(HOME, target.id) > 0, "retirement still pending while the target fails");
+  // (the target answering again: the next retry publishes and retires)
+  s3.failAll = false;
+  await clock.move(20_000);
+  await copies.levelsSettled();
+  assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
+});
+
+test("a healthy S3 target publishes an ordinary export at once while old generations wait to retire", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target({ includeTranscripts: false });
+  const clock = testClock();
+  const { data, store, copies } = shutdownCopies(t, [target], clock);
+  const thread = chat(store, data, "chat:stay", null, 1);
+  await copies.start();
+  await copies.settle();
+  const heads = () => s3.puts.filter((key) => key.includes("/head/") || key.endsWith("fence.enc")).length;
+  // (a retirement pending, as a deletion an earlier process exported leaves it, inside the coalescing window)
+  markRetireOldGensInTx(store.db, HOME, store.now());
+  assert.ok(store.retireOldGensNeeded(HOME, target.id) > 0);
+  const before = heads();
+  store.setRead("p@x", thread, 11);
+  await copies.settleExport();
+  await copies.levelsSettled();
+  assert.ok(heads() > before, "published without waiting out the coalescing window");
   assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
 });
 
