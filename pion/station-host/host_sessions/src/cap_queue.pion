@@ -218,7 +218,7 @@ fn is_session_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
 /// so a second notice or letter while queued never jumps the cap queue (`new-account-cap.test.ts:355`).
 fn cap_latest_person_msg(db : sql_db::Db, key : String) -> String {
   match db.first(
-    "SELECT e.ts FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.rowid DESC LIMIT 1",
+    "SELECT e.ts FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.rowid DESC LIMIT 1",
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => text_column(r, "ts")
