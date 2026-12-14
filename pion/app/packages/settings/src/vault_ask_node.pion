@@ -50,6 +50,43 @@ fn vault_minutes_words(n : Int) -> String {
 let BITWARDEN_TARGET : String = "bitwarden:"
 
 ///|
+/// Keep a request's chooser and actions together when they fit. On separate lines the
+/// chooser aligns with the body text, and the actions stay against the tray's end.
+pub fn comma_ask_foot(v : view::View, choice : Option[(view::View) -> Unit], actions : (view::View) -> Unit) -> Unit {
+  let loc = "src/sfapp/settings/vault_ask_node.pion@stillfail"
+  let actions_row = fn(parent : view::View, whole : Bool) {
+    parent.box(fn(row) {
+      sf::style_node(row, fn() { ui::css(if whole { "w=Full row gap=S1 align=ACenter justify=JEnd" } else { "row gap=S1 align=ACenter justify=JEnd" }) }, in_row=!whole, loc=loc)
+      if whole {
+        row.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc=loc) |> ignore
+      }
+      actions(row)
+    }, loc=loc) |> ignore
+  }
+  match choice {
+    None => actions_row(v, true)
+    Some(chooser) => {
+      v.box(fn(r) {
+        r.width_share(.Is(1.0), loc=loc).row(.Is(true), loc=loc).one_of(.Is(true), loc=loc) |> ignore
+        r.box(fn(f) {
+          sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full justify=JBetween")) }, in_row=true, loc=loc)
+          chooser(f)
+          actions_row(f, false)
+        }, loc=loc) |> ignore
+        r.box(fn(f) {
+          f.width_share(.Is(1.0), loc=loc) |> ignore
+          f.box(fn(o) {
+            sf::style_node(o, fn() { ui::css("row pl=S2 pr=S2 pb=S2") }, loc=loc)
+            chooser(o)
+          }, loc=loc) |> ignore
+          actions_row(f, true)
+        }, loc=loc) |> ignore
+      }, loc=loc) |> ignore
+    }
+  }
+}
+
+///|
 /// The answer to request `request()` in workspace `ws()` in `v` (vault_foot's, as nodes), as `answer()` says it now
 /// (None: nothing yet), `save()` (one to keep a secret), `typed()` (its secret the person's to type in: its fields over
 /// the buttons), `timeout()` (the kind and seconds asked for: how long, chosen in 授权时限): the buttons, or a line where
@@ -635,17 +672,14 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         if beside {
           choice(f)
         }
+        match extra { Some(x) => x(f), Option::None => () }
         acts(f, true)
       } else {
         acts(f, beside)
         if beside {
           choice(f)
         }
-      }
-      // (after the buttons: the vault page's 打开对话)
-      match extra {
-        Some(x) => x(f)
-        Option::None => ()
+        match extra { Some(x) => x(f), Option::None => () }
       }
     }
     at.box(fn(f) {
@@ -695,7 +729,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           foot_row(r, true)
           r.box(fn(w) {
             w.box(fn(o) {
-              sf::style_node(o, fn() { ask_over() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+              sf::style_node(o, fn() { if comma { ask_over().then(ui::css("pl=S2")) } else { ask_over() } }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
               choice(o)
             }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
             |> ignore
@@ -1033,7 +1067,7 @@ fn ask_top_dismiss_node(v : view::View, shown : () -> Bool, label : () -> String
     sf::action_box_node(s, label, fn(_) { press() }, disabled=disabled, fn(b) {
       sf::style_node(b, fn() {
         let base = if sf::lit_node(b) && !disabled() { vault_dismiss_lit() } else { vault_dismiss_style() }
-        if comma_pad { base.then(ui::style(mt=sf::room_of(-8.0), mr=sf::room_of(-8.0))) } else { base }
+        if comma_pad { base.then(ui::style(mt=sf::room_of(-8.0), mr=sf::room_of(-8.0), radius=.Exact(sf::comma_control_corner))) } else { base }
       }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       b.pick(busy, fn(m, spins) {
         if spins {
@@ -1246,7 +1280,8 @@ pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request :
 /// What is asked as its card alone in `v`, no answer at its foot (vault_ask_words', as nodes: where nothing is
 /// answered).
 pub fn vault_ask_words_node(v : view::View, ask : () -> Asked) -> Unit {
-  vault_pass_card_node(v, fn(k) { vault_asked_node(k, ask, false) })
+  let comma = sf::comma_look_now()
+  vault_pass_card_node(v, comma_card=comma, fn(k) { vault_asked_node(k, ask, false, comma_pad=comma) })
 }
 
 ///|
@@ -1294,10 +1329,13 @@ pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, reques
       Some((a.save_kind, a.name, a.reason, initial_uri))
     }
   }
-  vault_pass_card_node(v, fn(k) {
-    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) }, chosen=fn() { vault_save_chosen(core, ws(), request(), vault_save_targets(core, ws())) })
-    ask_tray_node(k, fn(tray) {
-      vault_foot_node(tray, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { vault_save_targets(core, ws()) }, extra?=extra, extra_shown?=extra_shown, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, on_vault=true, on_set_up?=on_set_up, shares=fn() { ask().mine }, shared=fn() { ask().mine && !ask().mine_ask })
+  // (Comma's look: as vault_card_node's, 拒绝 in its foot beside 允许; the × only where its foot has no buttons)
+  let comma = sf::comma_look_now()
+  let top_deny = fn() { can_deny() && (!comma || (match said() { Option::Some((NotHere, _, _)) => true, _ => false })) }
+  vault_pass_card_node(v, comma_card=comma, fn(k) {
+    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, top_deny, comma_pad=comma) }, chosen=fn() { vault_save_chosen(core, ws(), request(), vault_save_targets(core, ws())) }, comma_pad=comma)
+    ask_tray_node(k, words_in=comma, fn(tray) {
+      vault_foot_node(tray, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { vault_save_targets(core, ws()) }, extra?=extra, extra_shown?=extra_shown, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, on_vault=true, on_set_up?=on_set_up, shares=fn() { ask().mine }, shared=fn() { ask().mine && !ask().mine_ask }, comma=comma)
     })
   })
 }

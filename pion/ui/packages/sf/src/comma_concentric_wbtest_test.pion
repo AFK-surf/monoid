@@ -334,3 +334,25 @@ test "comma concentric: small_panel, anchored_popover_shell, dialog_group and gr
     panic("comma concentric panels: " + fails.join("; "))
   }
 }
+
+///|
+test "an options card keeps its rows eight points inside its corners in Comma" {
+  let (t, _) = ccx_groups(true, fn(page) {
+    [options_card_node(page, fn() { [("One", "", false), ("Two", "", false)] }, fn() { true }, fn() { Option::None })]
+  })
+  let boxes = t.boxes_held()
+  let shells = collections::arr_filter(boxes, fn(b) { b.radius == 16.0 && b.w > 100.0 })
+  let mut row_inside = false
+  for shell in shells {
+    for row in boxes {
+      if row.radius == 8.0 && (row.x - shell.x - 8.0).abs() < 0.5 && (shell.w - row.w - 16.0).abs() < 0.5 {
+        row_inside = true
+      }
+    }
+  }
+  let faults = t.corner_faults()
+  set_comma_look(false)
+  if !row_inside || !faults.is_empty() {
+    panic("expected a 16pt card around an inset 8pt row: " + faults.join(", "))
+  }
+}
