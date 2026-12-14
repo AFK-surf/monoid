@@ -63,10 +63,8 @@ struct SettingsFixture {
   mut vault_told_again : Bool
   mut vault_told_setup : Bool
   mut vault_undo : Bool
-  /// 当前授权's: the grants taken back here (by request id), what the page is (settings-vault-grants-web: a device
-  /// that signs nothing; -empty: none held; -once: one of one use; -offline-fail: a change refused, its station away).
+  /// 当前授权's: the grants taken back here (by request id).
   grants_gone : Array[String]
-  mut grants_look : String
   mut vault_tofu : String
   mut vault_workspace : String
   vault_workspace_members : Array[String]
@@ -516,7 +514,6 @@ fn fixture_reset() -> Unit {
   fx.vault_told_setup = false
   fx.vault_undo = false
   fx.grants_gone.clear()
-  fx.grants_look = ""
   fx.vault_tofu = ""
   fx.vault_workspace = ""
   fx.vault_workspace_members.clear()
@@ -1636,11 +1633,6 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_workspace = "has"
       fixture_open.desk = "vault-devices-dialog"
     }
-    "settings-vault-devices-dialog-personal" => fixture_open.desk = "vault-devices-dialog-personal"
-    "settings-vault-grants-web" => fx.grants_look = "web"
-    "settings-vault-grants-empty" => fx.grants_look = "empty"
-    "settings-vault-grants-once" => fx.grants_look = "once"
-    "settings-vault-grants-offline-fail" => fx.grants_look = "offline-fail"
     "settings-vault-no-key-code" => {
       fx.vault_off = true
       fx.vault_elsewhere = true
@@ -1787,9 +1779,9 @@ pub fn fixture_page(mode : String) -> String {
     // the page of a connect of another kind, none of its sessions yet
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-telegram" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" | "settings-new-connect-platform-telegram" | "settings-new-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => "connects"
-    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-devices-dialog-personal" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-non-cas-head" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
+    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-non-cas-head" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
-    "settings-vault-grants" | "settings-vault-grants-web" | "settings-vault-grants-empty" | "settings-vault-grants-once" | "settings-vault-grants-offline-fail" => "vault-grants"
+    "settings-vault-grants" => "vault-grants"
     "settings-vault-item" | "settings-vault-item-cross" | "settings-vault-item-mine" => "vault-item:v1#it1"
     "settings-decisions" => "decisions-settings"
     "settings-completion" => "completion"
@@ -1945,20 +1937,6 @@ fn fx_vault_grants(mode : String, params : collections::OrderedMap[String, codec
     ])),
     ("showVault", codec::Json::True), ("revocable", num(1.0)), ("countText", str("1 项生效中")),
   ])
-  // (one of one use: never given another end, only taken back)
-  let once = obj([
-    ("key", str("v1/it8")), ("vault", str("v1")), ("item", str("it8")), ("itemName", str("npm token (demo)")), ("vaultName", str("个人密钥库")), ("vaultScope", str("personal")),
-    ("grants", codec::Json::Array([
-      obj([
-        ("key", str("st1/rq_h")), ("id", str("rq_h")), ("station", str("st1")), ("stationName", str("Studio Mac")), ("isPool", codec::Json::False), ("session", str("s-g7")),
-        ("title", str("发布 SDK 预览版")), ("mode", str("env")), ("hosts", codec::Json::Array([])), ("howText", str("环境变量")), ("scope", str("once")), ("ruleText", str("仅一次")),
-        ("expiresAt", stamp_of("", until="55 分钟后")), ("uses", num(0.0)), ("usesText", str("已用 0 次")), ("lineText", str("Studio Mac · 环境变量 · 已用 0 次")),
-        ("plain", codec::Json::False), ("canRevoke", codec::Json::True), ("canAmend", codec::Json::False), ("amendOptions", codec::Json::Array([])), ("sessionCount", num(1.0)), ("endsSoon", codec::Json::False),
-      ]),
-    ])),
-    ("showVault", codec::Json::True), ("revocable", num(1.0)), ("countText", str("1 项生效中")),
-  ])
-  let web = fx.grants_look == "web"
   // (those taken back here gone, each secret's count and what may be taken back counted again; none left: no secret)
   let kept = fn(x : codec::Json) -> Option[codec::Json] {
     let rows = collections::arr_filter(items(Some(x), "grants"), fn(r) { !fx.grants_gone.contains(text(Some(r), "id")) })
@@ -1969,7 +1947,7 @@ fn fx_vault_grants(mode : String, params : collections::OrderedMap[String, codec
         for k in m.keys() {
           match k {
             "grants" => pairs.push((k, codec::Json::Array(rows)))
-            "revocable" => pairs.push((k, num(if web { 0.0 } else { rows.length().to_double() })))
+            "revocable" => pairs.push((k, num(rows.length().to_double())))
             "countText" => pairs.push((k, str(rows.length().to_string() + " 项生效中")))
             _ => pairs.push((k, m.get(k).unwrap_or(codec::Json::Null)))
           }
@@ -1979,7 +1957,7 @@ fn fx_vault_grants(mode : String, params : collections::OrderedMap[String, codec
       _ => Some(x)
     }
   }
-  let all = if fx.grants_look == "empty" { [] } else if one == "v1" { [token] } else if one != "" { [] } else if fx.grants_look == "once" { [once, token, deploy] } else { [token, deploy, npm] }
+  let all = if one == "v1" { [token] } else if one != "" { [] } else { [token, deploy, npm] }
   let shown = collections::arr_filter_map(all, kept)
   let count = collections::arr_fold(shown, 0, fn(n, x) { n + items(Some(x), "grants").length() })
   let fields : Array[(String, codec::Json)] = [("workspace", str("ws1"))]
@@ -1988,10 +1966,10 @@ fn fx_vault_grants(mode : String, params : collections::OrderedMap[String, codec
     fields.push(("item", str(match params.get("item") { Some(codec::Json::String(i)) => i; _ => "" })))
   }
   fields.push(("loading", codec::Json::False))
-  fields.push(("canSign", if web { codec::Json::False } else { codec::Json::True }))
+  fields.push(("canSign", codec::Json::True))
   fields.push(("count", num(count.to_double())))
   fields.push(("countText", str(if count > 0 { count.to_string() + " 项生效中" } else { "无生效授权" })))
-  if mode.starts_with("settings-vault-grants") && one == "" && fx.grants_look != "empty" {
+  if mode == "settings-vault-grants" && one == "" {
     fields.push(("offlineStations", codec::Json::Array([obj([("id", str("st9")), ("name", str("Office Mini"))])])))
     fields.push(("offlineText", str("1 台 Station 离线（Office Mini）：暂时无法查看或变更其上的授权。已重启的 Station 会自动清空加密授权；紧急情况下可编辑或删除密钥，或移除设备。")))
   } else {
@@ -4407,9 +4385,7 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     // this device asking for the keys it lacks: its other devices told
     // this device asking for the keys it lacks: its other devices told
     "vault.ask" => Some(Ok(obj([("asked", codec::Json::Number(1.0, Option::None))])))
-    // (当前授权's changes: refused where its station is away, else taken back or given its end)
-    "vault.revokeGrant" | "vault.amendGrant" if fx.grants_look == "offline-fail" =>
-    Some(Err(obj([("code", str("vault_station_offline")), ("message", str("Build Box 离线，暂时无法变更其上的授权。待它上线后再试；紧急情况下可编辑或删除密钥，或移除设备。"))])))
+    // (当前授权's changes: taken back, or given its end)
     "vault.revokeGrant" => {
       fx.grants_gone.push(text(p, "request"))
       fx_changed()
