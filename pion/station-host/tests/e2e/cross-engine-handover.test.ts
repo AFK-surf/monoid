@@ -446,10 +446,15 @@ test("a keyed message when this host crashed, no handover left: Node answers its
     assert.ok(Number.isSafeInteger(before) && before > 0, `expected positive pid, got ${String(before)}`);
     assert.ok(commandOf(before).includes("stillfail-station-pion"), commandOf(before));
     const seenMesh = s.meshPorts().length;
+    const seenTaken = s.takenOver().length;
     Twins.layOut(s.app, "node");
     at = "the crash";
     process.kill(before, "SIGKILL");
-    await until("Node serving", () => { const h = readJson(join(s.data, "run", "health.json")); return h && h.pid !== before && commandOf(h.pid).includes("main.js") ? h.pid : null; }, s.tail, 60_000, s.exited);
+    // (the launcher says the Node it started again has taken over too: counted before the hops below count theirs, or
+    // a late line of it would be read as the first hop's)
+    const recovered = await until("Node took over after the crash", () => { const pid = s.takenOver()[seenTaken]; return pid && pid !== before ? pid : null; }, s.tail, 60_000, s.exited);
+    assert.ok(commandOf(recovered).includes("main.js"), commandOf(recovered));
+    await until("Node serving", () => readJson(join(s.data, "run", "health.json"))?.pid === recovered, () => JSON.stringify(readJson(join(s.data, "run", "health.json"))), 60_000, s.exited);
     assert.ok(!existsSync(join(s.data, "run", "handover.json")) && !existsSync(join(s.data, "run", "kept-sends.json")), "nothing handed over");
     await until("Node's mesh listening", () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
     await twins.connect(s);
@@ -459,6 +464,7 @@ test("a keyed message when this host crashed, no handover left: Node answers its
     assert.equal(again.text, expectedBody, "Node: the first answer, from the store");
     once("Node");
     const hops: { to: "node" | "pion"; name: string }[] = [{ to: "pion", name: "Node → Pion" }, { to: "node", name: "Pion → Node" }];
+    let prev = recovered;
     for (const hop of hops) {
       const seen = s.takenOver().length;
       const mesh = s.meshPorts().length;
@@ -466,7 +472,10 @@ test("a keyed message when this host crashed, no handover left: Node answers its
       Twins.layOut(s.app, hop.to);
       s.child.kill("SIGUSR2");
       at = `${hop.name}: handover`;
-      await until(`${hop.name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
+      const next = await until(`${hop.name}: the next process took over`, () => { const pid = s.takenOver()[seen]; return pid && pid !== prev ? pid : null; }, s.tail, 60_000, s.exited);
+      await until(`${hop.name}: the process before gone`, () => !alive(prev), s.tail, 30_000, s.exited);
+      assert.ok(hop.to === "node" ? commandOf(next).includes("main.js") : commandOf(next).includes("stillfail-station-pion"), `${hop.name}: ${commandOf(next)}`);
+      prev = next;
       await until(`${hop.name}: mesh listening`, () => s.meshPorts()[mesh], s.tail, 30_000, s.exited);
       if (hop.to === "pion") await until(`${hop.name}: member door serving`, () => s.memberDoorServing() > serving, s.tail, 30_000, s.exited);
       await twins.connect(s);
