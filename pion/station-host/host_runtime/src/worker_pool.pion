@@ -18,11 +18,13 @@ pub struct WorkerPool[T] {
   priv state : Mutex[WorkQueue[T]]
   priv limit : Int
   priv stop : CancelToken
+  // How long an idle worker waits after work before it hands its allocator caches back (trim_idle.pion).
+  priv idle_trim_wait_ms : Int64
 }
 
-fn[T] new_pool(limit : Int) -> WorkerPool[T] {
+fn[T] new_pool(limit : Int, idle_trim_wait_ms~ : Int64 = IDLE_TRIM_WAIT_MS) -> WorkerPool[T] {
   let queue : WorkQueue[T] = WorkQueue::{ pending: Map::new(), serial: 0L, closed: false }
-  WorkerPool::{ ready: BoundedChan::new(limit), state: Mutex::new(queue), limit: limit, stop: CancelToken::new() }
+  WorkerPool::{ ready: BoundedChan::new(limit), state: Mutex::new(queue), limit: limit, stop: CancelToken::new(), idle_trim_wait_ms }
 }
 
 // The limit counts distinct outstanding jobs, including running jobs. A running
@@ -74,8 +76,16 @@ pub fn[T] WorkerPool::cancel_all(self : WorkerPool[T]) -> Unit {
 }
 
 fn[T] WorkerPool::run_worker(self : WorkerPool[T], handle : (T, CancelToken) -> Unit) -> Unit {
+  let mut trimmed_idle = true
   while true {
-    let id = match self.ready.recv() { Some(k) => k; None => break }
+    let (next, idle) = recv_trim_idle(
+      trimmed_idle,
+      fn() -> Option[String] { self.ready.recv() },
+      fn(ms : Int64) -> Result[Option[String], Unit] { self.ready.recv_timeout(ms) },
+      wait_ms=self.idle_trim_wait_ms,
+    )
+    trimmed_idle = idle
+    let id = match next { Some(k) => k; None => break }
     let queue = self.state.lock()
     let job = match queue.pending.get(id) {
       Some(Some(v)) => v
@@ -93,6 +103,7 @@ fn[T] WorkerPool::run_worker(self : WorkerPool[T], handle : (T, CancelToken) -> 
     }
     if state.closed && state.pending.length() == 0 { self.ready.close() }
     self.state.unlock()
+    trim_thread_if_due()
   }
 }
 
@@ -102,9 +113,10 @@ pub fn[T] WorkerPool::start(
   workers : Int,
   limit : Int,
   make_handler : (Int) -> (T, CancelToken) -> Unit,
+  idle_trim_wait_ms~ : Int64 = IDLE_TRIM_WAIT_MS,
 ) -> WorkerPool[T] {
   if workers < 1 || limit < workers { panic("invalid worker pool bounds") }
-  let pool : WorkerPool[T] = new_pool(limit)
+  let pool : WorkerPool[T] = new_pool(limit, idle_trim_wait_ms=idle_trim_wait_ms)
   for i in 0..<workers {
     let handle = make_handler(i)
     // Transfer a handle to the synchronized state to each worker.

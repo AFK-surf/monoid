@@ -450,8 +450,15 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
       None
     }
   }
+  let mut trimmed_idle = true
   while true {
-    match queue.recv() {
+    let (next, idle) = host_runtime::recv_trim_idle(
+      trimmed_idle,
+      fn() -> Option[LaneJob] { queue.recv() },
+      fn(ms : Int64) -> Result[Option[LaneJob], Unit] { queue.recv_timeout(ms) },
+    )
+    trimmed_idle = idle
+    match next {
       None => break
       Some(job) => {
         // (taken once the station began to stop, its reads cancelled: told so, never read to be cut short;
@@ -468,6 +475,7 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
           _ => job.refuse(lane_stopping())
         }
         let _ = held.fetch_add(-1)
+        host_runtime::trim_thread_if_due()
       }
     }
   }

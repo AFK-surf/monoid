@@ -109,6 +109,7 @@ fn contract(w : World) -> Result[Unit,String] {
   for fd in [client,server,listener] { tcp_close(w,fd) }
   agents_door_parity(w)?;
   allocator_trim_contract(w)?;
+  idle_trim_contract(w)?;
   Ok(())
 }
 fn allocator_trim_contract(w : World) -> Result[Unit, String] {

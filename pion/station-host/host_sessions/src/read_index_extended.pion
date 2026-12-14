@@ -559,10 +559,18 @@ fn ReadIndexBuilder::run_worker_loop(
   let cc = builders_requested::Cc::new()
   let said_scans : Map[Int64, builders_requested::SaidScan] = Map::new()
   let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
+  // (no step since this thread last handed its allocator caches back: an idle wait then blocks with no deadline)
+  let mut trimmed_idle = true
   while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
     match self.step_worker_session(w_opt, db_opt, cc, said_scans, turn_scans, stats) {
-      WorkerStepOutcome::Progressed => continue
+      WorkerStepOutcome::Progressed => {
+        trimmed_idle = false
+        host_runtime::trim_thread_if_due()
+        continue
+      }
       WorkerStepOutcome::RecoverableDrop => {
+        trimmed_idle = false
+        host_runtime::trim_thread_if_due()
         match on_busy_retry {
           Some(f) => f()
           None => ()
@@ -585,7 +593,14 @@ fn ReadIndexBuilder::run_worker_loop(
       }
       continue
     }
-    match self.wake.recv() {
+    let (got, next_idle) = host_runtime::recv_trim_idle(
+      trimmed_idle,
+      fn() -> Option[Bool] { self.wake.recv() },
+      fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
+    )
+    // (a wake before the hand-back was due may have come before the trim: wait once more with the deadline)
+    trimmed_idle = next_idle
+    match got {
       Some(_) => {
         self.woken.store(0)
         continue
