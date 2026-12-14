@@ -779,34 +779,91 @@ fn ClientCore::inbox_overlay_mark(
 
 /// The chats kept read in `ws`'s inbox, each once by the chat it is now, the latest entry naming it ruling whatever key
 /// it is under (`inbox-marks.ts` `keptItems`, `inbox_newer_kept`); each as 待处理 lists it (`marks.ts` `keptReadItem`,
-/// `views::marks_kept_read_item`), read by its key alone. None read where nothing is kept.
+/// `views::marks_kept_read_items`), read together by their keys and held while nothing they are read of moved
+/// (`cc_inbox_memo.pion`). None read where nothing is kept.
 fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxState) -> Array[base_codec::Json] {
   if state.kept.length() == 0 {
+    self.inbox_memo.kept.remove(ws)
     return INBOX_NO_ITEMS
+  }
+  let db = self.db
+  // (held while what they are read of is as it was: `cc_inbox_memo.pion`)
+  let keep = !db.is_read_only()
+  let chat_gen = db.table_generation("chat")
+  let moved_gen = db.table_generation("moved")
+  let changing_gen = db.table_generation("changing")
+  let st_names = self.workspace_marks.kept_station_names_ref(ws)
+  if keep {
+    match self.inbox_memo.kept.get(ws) {
+      Some(h) if h.db_id == db.id && physical_equal(h.state, state) && h.lang == self.lang && h.chat_gen == chat_gen &&
+      h.moved_gen == moved_gen && h.changing_gen == changing_gen && inbox_opt_map_same(h.station_names, st_names) => return h.items
+      _ => ()
+    }
   }
   let keys = state.kept.keys()
   keys.sort()
-  let won : Map[String, (InboxKept, base_codec::Json)] = Map::new()
-  let order : Array[String] = []
+  let entries : Array[(String, Int64, Option[Int64])] = []
+  for key in keys {
+    match state.kept.get(key) {
+      Some(e) => entries.push((key, e.at, e.seq))
+      None => ()
+    }
+  }
+  let resolved = match views::marks_kept_read_items(db, self.workspace_marks, ws, entries, self.lang) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(_) => {
+      // (a read failed: each chat read alone as ever, one that fails left out, and nothing held)
+      self.inbox_memo.kept.remove(ws)
+      return self.inbox_kept_items_each(ws, state, keys)
+    }
+  }
+  let found : Array[(String, InboxKept, base_codec::Json)] = []
+  for r in resolved {
+    match state.kept.get(r.0) {
+      Some(e) => found.push((r.0, e, r.1))
+      None => ()
+    }
+  }
+  let out = inbox_kept_won(found)
+  if keep {
+    self.inbox_memo.kept.set(ws, InboxKeptHeld::{ db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out })
+  } else {
+    self.inbox_memo.kept.remove(ws)
+  }
+  out
+}
+
+/// `inbox_kept_items` read a chat at a time (`marks_kept_read_item`), where reading them together failed.
+fn ClientCore::inbox_kept_items_each(self : ClientCore, ws : String, state : InboxState, keys : Array[String]) -> Array[base_codec::Json] {
+  let found : Array[(String, InboxKept, base_codec::Json)] = []
   for key in keys {
     match state.kept.get(key) {
       Some(e) => match views::marks_kept_read_item(self.db, self.workspace_marks, ws, key, e.at, e.seq, self.lang) {
-        sql::SqlResult::Ok(Some(item)) => {
-          let canon = inbox_chat_identity_key(item)
-          match won.get(canon) {
-            None => {
-              won.set(canon, (e, item))
-              order.push(canon)
-            }
-            Some(w) => {
-              let n = inbox_newer_kept(w.0, e)
-              if base_codec::json_stringify(inbox_kept_json(n)) != base_codec::json_stringify(inbox_kept_json(w.0)) { won.set(canon, (e, item)) }
-            }
-          }
-        }
+        sql::SqlResult::Ok(Some(item)) => found.push((key, e, item))
         _ => ()
       }
       None => ()
+    }
+  }
+  inbox_kept_won(found)
+}
+
+/// The items of `found` (in their keys' order), one a chat: of two keys of one chat, the one kept later.
+fn inbox_kept_won(found : Array[(String, InboxKept, base_codec::Json)]) -> Array[base_codec::Json] {
+  let won : Map[String, (InboxKept, base_codec::Json)] = Map::new()
+  let order : Array[String] = []
+  for f in found {
+    let (_, e, item) = f
+    let canon = inbox_chat_identity_key(item)
+    match won.get(canon) {
+      None => {
+        won.set(canon, (e, item))
+        order.push(canon)
+      }
+      Some(w) => {
+        let n = inbox_newer_kept(w.0, e)
+        if base_codec::json_stringify(inbox_kept_json(n)) != base_codec::json_stringify(inbox_kept_json(w.0)) { won.set(canon, (e, item)) }
+      }
     }
   }
   let out : Array[base_codec::Json] = []
