@@ -116,7 +116,7 @@ test "parity(context): recheck_compactions_context_in_tx triggers auto-afresh on
       "VALUES('s-cmp','ember','s-cmp','claude','cc','rs-cmp','claude-sonnet-4-6','/w','tok',0,4,1000,1000,'ws1');" +
       "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(2,'chat','CHAT','s-cmp','s-cmp',1000);" +
       "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s-cmp','ember',1000);" +
-      "INSERT INTO session_compactions(session,at) VALUES('s-cmp',1100),('s-cmp',1200),('s-cmp',1300),('s-cmp',1400);",
+      "INSERT INTO session_compactions(session,times) VALUES('s-cmp','[1100,1200,1300,1400]');",
     ).is_ok(),
     "seed compactions session",
   )

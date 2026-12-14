@@ -509,13 +509,13 @@ test("afreshAfterCompactions starts afresh with readBack once compactions reach 
   await r.accept(reply(m, "9999.2", "<@UBOT> still under", { addressed: true }));
   await settle();
   assert.equal(r.claude.last(), session, "compactions < limit resumes same session");
-  await r.call(key, "chat_state", { kind: "all_done", done: "done2" });
+  await r.call(key, "chat_state", { kind: "all_done", done: "replied in turn 2 and verified session continuity" });
   session.complete();
   await settle();
 
   // At limit (compactions=5 >= 5): goesAfresh returns "compactions", starts afresh with readBack, clears compactions, keeps jobs.
   r.store.db.prepare("UPDATE sessions SET compactions = 5 WHERE key = ?").run(key);
-  r.store.db.prepare("INSERT INTO session_compactions(session, at) VALUES(?, ?)").run(key, Date.now());
+  r.store.db.prepare("INSERT OR REPLACE INTO session_compactions(session, times) VALUES(?, ?)").run(key, JSON.stringify([Date.now()]));
   assert.equal(goesAfresh(r.hub, key, Date.now()), "compactions");
   await r.accept(reply(m, "9999.3", "<@UBOT> go on", { addressed: true }));
   await settle();
@@ -523,12 +523,12 @@ test("afreshAfterCompactions starts afresh with readBack once compactions reach 
   assert.notEqual(fresh, session, "compactions >= limit starts a fresh runtime session");
   assert.ok(session.disposed);
   assert.ok(fresh.prompts[0]!.includes("session_history"), fresh.prompts[0]);
-  assert.equal(r.store.getSession(key)!.compactions, null, "compactions reset after afresh");
+  assert.equal(r.store.getSession(key)!.compactions, undefined, "compactions reset after afresh");
   assert.equal((r.store.db.prepare("SELECT COUNT(*) AS n FROM session_compactions WHERE session = ?").get(key) as { n: number }).n, 0, "session_compactions cleared");
   assert.equal(r.store.getJob("job_c")!.state, "running", "background job kept running");
   const notices = (r.store.db.prepare("SELECT notice FROM entries WHERE json_extract(notice, '$.key') = 'station.notice.afreshCompactions'").all() as { notice: string }[]);
   assert.equal(notices.length, 1, "single afreshCompactions notice posted");
-  await r.call(key, "chat_state", { kind: "all_done", done: "done3" });
+  await r.call(key, "chat_state", { kind: "all_done", done: "replied in turn 3 after automatic afresh" });
   fresh.complete();
   await settle();
 
