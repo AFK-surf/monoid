@@ -377,7 +377,7 @@ impl Inner {
                     (None, _) => Ok(Answer::json(json!({ "none": true }))),
                     (Some(bytes), None) => Ok(Answer::bytes(json!({}), bytes)),
                     (Some(bytes), Some(want)) => tokio::task::spawn_blocking(move || {
-                        let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+                        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes);
                         if hex::encode(digest.as_ref()) == want {
                             Ok(Answer::bytes(json!({ "verified": true }), bytes))
                         } else {
