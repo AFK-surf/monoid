@@ -55,6 +55,8 @@ fn ClientCore::hand_over_topic_changed(self : ClientCore, ws : String) -> Unit {
     Some(part) => part.hand_over_view = None
     None => ()
   }
+  // (a log or body kept: a return waiting on it tried again, `movedReturnAgain`)
+  self.moved_return_again(ws)
 }
 
 fn ClientCore::upgrade_station_line(self : ClientCore, ws : String, id : String, text : String) -> base_codec::Json {

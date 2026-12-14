@@ -723,7 +723,11 @@ export class DirectorySockets {
       // A station that holds a chain turned off since (it was offline then, and the lock was turned on again after):
       // the rest of that chain, its `disable` with it, so it lets that chain go by itself (it checks each entry).
       const off = typeof body.genesis === "string" ? this.#host.lockTurnedOff(workspace, body.genesis, after) : [];
-      send(JSON.stringify({ type: "lock", entries: off.length > 0 ? off : this.#host.lockAfter(workspace, after), ...(named === null ? {} : { workspace }) }));
+      // The kept chain followed a moved one: the return said with it (`movedReturn`), for a station still pinned to the
+      // moved chain to check against the owner's own log (it trusts nothing of it here).
+      const head = off.length > 0 ? null : this.#host.lockHead(workspace);
+      const movedReturn = head === null ? null : this.#host.movedReturn(workspace, head.genesis);
+      send(JSON.stringify({ type: "lock", entries: off.length > 0 ? off : this.#host.lockAfter(workspace, after), ...(movedReturn ? { movedReturn } : {}), ...(named === null ? {} : { workspace }) }));
     } else if (body.type === "lock.put") {
       // On conflict the station gets the current head in a state frame.
       // (a `moved` it will not take, `handover_disabled`: answered with nothing, since its head said again would only have

@@ -67,6 +67,10 @@
   naming the root genesis cancels it. An undecided cycle cancels nothing. Require every station to serve `rootout`.
   The root log retains authority. Once out, carry nothing for its person. Real admits then bind them like any member.
   Follow the bound person's latest effective open, off and settings, falling back to the root log.
+- `succeed {from, successor}` (moved and linear geneses) counts only from a log its person's effective admit names
+  as owner now, not retired, while rooted and not off. It is a leaf: never in force nor another statement's `prev`
+  (its own is a statement in force or none), so readers that know no `succeed` read the rest the same.
+  `moved_return_ok` checks it; a keeper then pins the linear chain and never the moved genesis again.
 - The per-workspace tag is SHA-256 of `stillfail-person-recovery-ws/1:<sub>:<ws>`. Pin one immutable recovery key
   per tag (64 tags maximum). Verify `stillfail-person-recovery-pub/1` over canonical `{v:1,sub,t,genesis,pub}`.
   Both logs must pin the same key. Check `stillfail-person-succeed/1` over `{v:1,sub,t,root,genesis}`

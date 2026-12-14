@@ -190,6 +190,9 @@ pub struct KeptLock {
   pub entries : Array[form::Json]
   pub aside : Array[form::Json]
   pub state : Option[lock::LockState]
+  /// The moved genesis this chain went back from (`accept_moved_return`), kept in lock.json with it so a `.off` not
+  /// written then is written as it is next read, or as the chain is turned off (1:1 with `KeptLock.returnedFrom`).
+  pub returned_from : Option[String]
 }
 
 /// Effective lock state in force for a workspace (1:1 with `Cloud.locked` in `station/src/cloud/state.ts`).
@@ -1257,15 +1260,15 @@ fn read_lock_from_state(
   let text = match raw_state {
     LockFileState::Text(t) => t
     LockFileState::Missing => return None
-    LockFileState::ReadErr => return Some(KeptLock::{ entries: [], aside: [], state: None })
+    LockFileState::ReadErr => return Some(KeptLock::{ entries: [], aside: [], state: None, returned_from: None })
   }
   let parsed = match form::parse_json(text) {
     Ok(j) => j
-    Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None })
+    Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None, returned_from: None })
   }
   let entries = match parse_entry_array(form::json_field(Some(parsed), "entries"), true) {
     Ok(es) => es
-    Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None })
+    Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None, returned_from: None })
   }
   let aside = match parse_entry_array(form::json_field(Some(parsed), "aside"), false) {
     Ok(es) => es
@@ -1273,20 +1276,28 @@ fn read_lock_from_state(
   }
   let state = match station_rules_bridge::fold(entries, None, verify_fn=verify_fn) {
     Ok(s) => s
-    Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None })
+    Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None, returned_from: None })
   }
   if state.disabled {
     return None
+  }
+  // (the moved genesis it went back from: turned off here now where that was not written as it went back)
+  let rf = returned_from_of(text)
+  match rf {
+    Some(g) => {
+      let _ = archive_returned(path, g, fs)
+    }
+    None => ()
   }
   // `.off` is the truth of a `disable` committed here: a lock.json it names was turned off (its removal may have
   // failed), and while `.off` cannot be read nobody is admitted rather than a lock maybe turned off taken as pinned.
   match read_off(path, fs) {
     Ok(Some(off)) => if station_common::str_array_contains(off.genesis, state.genesis) { return None }
     Ok(None) => ()
-    Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None })
+    Err(_) => return Some(KeptLock::{ entries: [], aside: [], state: None, returned_from: None })
   }
   if aside.length() == 0 {
-    return Some(KeptLock::{ entries: entries, aside: [], state: Some(state) })
+    return Some(KeptLock::{ entries: entries, aside: [], state: Some(state), returned_from: rf })
   }
   let root = state.genesis
   match rechoose_entries(Kept::{ entries: entries, aside: aside }, fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] {
@@ -1299,12 +1310,12 @@ fn read_lock_from_state(
       } else {
         match station_rules_bridge::fold(took.kept.entries, None, verify_fn=verify_fn) {
           Ok(s2) => s2
-          Err(_) => return Some(KeptLock::{ entries: entries, aside: [], state: Some(state) })
+          Err(_) => return Some(KeptLock::{ entries: entries, aside: [], state: Some(state), returned_from: rf })
         }
       }
-      Some(KeptLock::{ entries: took.kept.entries, aside: took.kept.aside, state: Some(final_state) })
+      Some(KeptLock::{ entries: took.kept.entries, aside: took.kept.aside, state: Some(final_state), returned_from: rf })
     }
-    Err(_) => Some(KeptLock::{ entries: entries, aside: [], state: Some(state) })
+    Err(_) => Some(KeptLock::{ entries: entries, aside: [], state: Some(state), returned_from: rf })
   }
 }
 
@@ -1510,12 +1521,47 @@ pub fn write_off(path : String, off : OffRecord, fs : CloudFs) -> Result[Unit, S
   (fs.write_private_text)(turned_off_path(path), form::json_stringify(form::Json::Obj(obj)))
 }
 
-fn serialize_kept_lock(kept : Kept) -> String {
+fn serialize_kept_lock(kept : Kept, returned_from : Option[String] = None) -> String {
   let obj : Array[(String, form::Json)] = [("entries", form::Json::Arr(kept.entries))]
   if kept.aside.length() > 0 {
     obj.push(("aside", form::Json::Arr(kept.aside)))
   }
+  match returned_from {
+    Some(g) => obj.push(("returnedFrom", form::Json::Str(g)))
+    None => ()
+  }
   form::json_stringify(form::Json::Obj(obj))
+}
+
+/// The moved genesis a lock went back from (`returnedFrom` in its file, 1:1 with `KeptLock.returnedFrom`), or None.
+fn returned_from_of(text : String) -> Option[String] {
+  match form::parse_json(text) {
+    Ok(j) => match form::json_field(Some(j), "returnedFrom") {
+      Some(form::Json::Str(g)) if station_rules_bridge::is_hex32(g) => Some(g)
+      _ => None
+    }
+    Err(_) => None
+  }
+}
+
+/// `genesis` (the moved one a lock went back from) among those turned off beside `path` (`.off`), its reset receipt
+/// gone: written where it is not yet (a write that failed as it went back, or a stop between the two), as `.off` is
+/// read; one that fails is written again as the lock is next read (1:1 with `archiveReturned`).
+fn archive_returned(path : String, genesis : String, fs : CloudFs) -> Result[Unit, String] {
+  let off = match read_off(path, fs)? {
+    Some(r) => r
+    None => OffRecord::{ genesis: [], logs: Map::new() }
+  }
+  if !station_common::str_array_contains(off.genesis, genesis) {
+    let next : Array[String] = []
+    for g in off.genesis {
+      next.push(g)
+    }
+    next.push(genesis)
+    write_off(path, OffRecord::{ genesis: next, logs: off.logs }, fs)?
+  }
+  let _ = (fs.remove_file)(reset_receipt_path(path))
+  Ok(())
 }
 
 // ── CloudStore (1:1 with `Cloud` class in `station/src/cloud/state.ts`) ──
@@ -1586,6 +1632,20 @@ pub struct CloudStore {
   // (the lock's word, its person's chain head and the add's text), its value the times it holds between.
   pub rig_hold_cache : station_common::BoundedFifoMap[(Double, Double, Bool)]
   pub mut on_person_chains_saved : Option[() -> Unit]
+  // A moved return not taken yet (an owner's latest log or a body lacking), by workspace id: tried again as a log is
+  // saved or a body taken (`retry_moved_returns`), never on a timer (1:1 with `Cloud.pendingMovedReturns`).
+  mut pending_moved_returns : Map[String, PendingMovedReturn]
+  // The plane's wall clock (unix seconds), which a return waiting is tried again at; none: not tried on its own.
+  pub mut wall_secs : Option[() -> Double]
+  // A moved chain went back to a linear one since the plane last looked (`accept_moved_return`): its members told then.
+  pub mut lock_returned : Bool
+}
+
+struct PendingMovedReturn {
+  ws : Option[String]
+  entries : Array[form::Json]
+  body : Option[form::Json]
+  log : Option[form::Json]
 }
 
 pub fn CloudStore::open(
@@ -1681,6 +1741,9 @@ pub fn CloudStore::open(
     joined_lock_raw: initial_joined_lock_raw,
     rig_hold_cache: station_common::BoundedFifoMap::new(512),
     on_person_chains_saved: None,
+    pending_moved_returns: Map::new(),
+    wall_secs: None,
+    lock_returned: false,
   }
   let _ = note_in_mem_home_ws(
     data,
@@ -2501,9 +2564,12 @@ pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String]
     sep=self.sep,
   )
   match res {
-    Ok(_) => match self.on_person_chains_saved {
-      Some(cb) => cb()
-      None => ()
+    Ok(_) => {
+      self.retry_moved_returns_now()
+      match self.on_person_chains_saved {
+        Some(cb) => cb()
+        None => ()
+      }
     }
     Err(_) => ()
   }
@@ -2548,7 +2614,11 @@ pub fn CloudStore::take_bodies(
     }
     Some(_) => ()
   }
-  self.bodies(ws=ws).take(self.id_of(ws), incoming, commits, fs=Some(self.fs), verify_fn=self.verify_fn, sep=self.sep)
+  let t = self.bodies(ws=ws).take(self.id_of(ws), incoming, commits, fs=Some(self.fs), verify_fn=self.verify_fn, sep=self.sep)?
+  if t.taken > 0 {
+    self.retry_moved_returns_now()
+  }
+  Ok(t)
 }
 
 fn CloudStore::carried_of_locked(
@@ -3748,6 +3818,11 @@ pub fn CloudStore::keep_lock(
 ) -> Result[LockTook, String] {
   let home = self.is_home(ws)
   let current = self.lock_of(ws)
+  // (the moved genesis the lock held went back from, as it was read: kept with it, or turned off with it)
+  let returned_from : Option[String] = match current {
+    Some(kl) => kl.returned_from
+    None => None
+  }
   let workspace : Option[String] = if home {
     match self.state {
       Some(s) => if s.workspace != "" { Some(s.workspace) } else { None }
@@ -3987,6 +4062,12 @@ pub fn CloudStore::keep_lock(
         }
         gi = gi + 1
       }
+      // (and the moved genesis it went back from where `.off` does not name it yet, in the same write: lock.json, the
+      // one place that says it, goes now)
+      match returned_from {
+        Some(g) if !station_common::str_array_contains(next_gen, g) && g != state.genesis => next_gen.push(g)
+        _ => ()
+      }
       next_gen.push(state.genesis)
       was_off.logs.set(state.genesis, kept)
       write_off(path, OffRecord::{ genesis: next_gen, logs: was_off.logs }, self.fs)?
@@ -4013,7 +4094,8 @@ pub fn CloudStore::keep_lock(
       // stale and removed as far as it can be, never a reason to answer the committed change as failed.
       let _ = (self.fs.remove_file)(path)
     } else {
-      let lock_body = serialize_kept_lock(kept)
+      // (the moved genesis it went back from, kept with it: `.off` written again as it is next read)
+      let lock_body = serialize_kept_lock(kept, returned_from=returned_from)
       match (self.fs.write_private_text)(path, lock_body) {
         Ok(_) => {
           let _ = (self.fs.remove_file)(reset_receipt_path(path))
@@ -4047,7 +4129,7 @@ pub fn CloudStore::keep_lock(
         }
         None => ()
       }
-      let kl = KeptLock::{ entries: kept.entries, aside: kept.aside, state: Some(state) }
+      let kl = KeptLock::{ entries: kept.entries, aside: kept.aside, state: Some(state), returned_from: returned_from }
       if home {
         self.lock = Some(kl)
       } else {
@@ -4065,6 +4147,205 @@ pub fn CloudStore::keep_lock(
     }
   }
   Ok(LockTook::{ taken: taken, off: off, refusal: refusal })
+}
+
+/// A succession's body as one carried apart from its log (the cloud's `movedReturn`): a `succeed` the rules' shape
+/// takes, of `ws`, from `from` to `successor` (1:1 with `shared/lock.ts` `succeedBodyOk`). Who said it is the rules'.
+pub fn succeed_body_ok(body : form::Json, ws : String, from : String, successor : String) -> Bool {
+  let b = Some(body)
+  let text = fn(k : String) -> String {
+    match form::json_field(b, k) {
+      Some(form::Json::Str(x)) => x
+      _ => ""
+    }
+  }
+  lock::body_why(body).is_none() && text("kind") == "succeed" && text("ws") == ws && text("from") == from && text("successor") == successor
+}
+
+/// The person logs `chains` with a log carried beside a succession (`movedReturn.log`) for the rules to read once, never
+/// kept: one of a genesis none of `chains` has is added; one that goes on from the chain kept of its genesis (each entry
+/// kept the same, more after) is read in its place; any other (shorter, or parting from the kept one: a cloud hiding a
+/// later `off`, `device.remove` or `chain.retire`) changes nothing (1:1 with `shared/lock.ts` `chainsWithLog`).
+pub fn chains_with_log(chains : Array[Array[form::Json]], log : Option[form::Json]) -> Array[Array[form::Json]] {
+  let given = match log {
+    Some(form::Json::Arr(xs)) if xs.length() > 0 => xs
+    _ => return chains
+  }
+  for e in given {
+    if station_rules_bridge::as_entry(e) is None {
+      return chains
+    }
+  }
+  let g = hash_of_entry(given[0])
+  let out : Array[Array[form::Json]] = []
+  let mut found = false
+  for c in chains {
+    if !found && c.length() > 0 && hash_of_entry(c[0]) == g {
+      found = true
+      let mut extends = given.length() > c.length()
+      if extends {
+        for i in 0..<c.length() {
+          if hash_of_entry(c[i]) != hash_of_entry(given[i]) {
+            extends = false
+            break
+          }
+        }
+      }
+      out.push(if extends { given } else { c })
+    } else {
+      out.push(c)
+    }
+  }
+  if !found {
+    out.push(given)
+  }
+  out
+}
+
+/// `ws`'s pinned chain moved, and `entries` (a whole chain from its own other genesis) follows it as an owner said
+/// (`moved_return`: `{from, body, log?}`, the cloud's or a device's, trusted for nothing; `lock::moved_return_ok` with
+/// the logs and bodies kept here, the body brought among them and the owner's log it carries read beside those kept for
+/// this once, `chains_with_log`): the old genesis is kept among those turned off here (its entries not, so nothing
+/// brought later puts it back: `keep_lock` refuses its genesis for good), the new chain pinned in its place, and
+/// `lock_returned` set for the plane to tell its members. Where the rules refuse it, or a write fails, kept to try again
+/// (`pending_moved_returns`), the moved chain still pinned. Whether it was taken; `Err` for a write that failed (1:1
+/// with `Cloud.acceptMovedReturn`).
+pub fn CloudStore::accept_moved_return(
+  self : CloudStore,
+  entries : Array[form::Json],
+  now_secs : Double,
+  ws : Option[String] = None,
+  moved_return : Option[form::Json] = None,
+) -> Result[Bool, String] {
+  let id = self.id_of(ws)
+  let home = self.is_home(ws)
+  let (kl, st) = match self.lock_of(ws) {
+    Some(k) => match k.state {
+      Some(s) if !s.disabled && s.moved.is_some() && entries.length() > 0 && entry_seq(entries[0]) == 0L && entry_kind(entries[0]) == "genesis" => (k, s)
+      _ => {
+        self.pending_moved_returns.remove(id)
+        return Ok(false)
+      }
+    }
+    None => {
+      self.pending_moved_returns.remove(id)
+      return Ok(false)
+    }
+  }
+  let next = hash_of_entry(entries[0])
+  if next == st.genesis {
+    return Ok(false)
+  }
+  let fits : Option[form::Json] = match moved_return {
+    Some(mr) => {
+      let from_ok = match form::json_field(Some(mr), "from") {
+        Some(form::Json::Str(f)) => f == st.genesis
+        _ => false
+      }
+      match form::json_field(Some(mr), "body") {
+        Some(b) if from_ok && succeed_body_ok(b, id, st.genesis, next) => Some(mr)
+        _ => None
+      }
+    }
+    None => None
+  }
+  let was : Option[PendingMovedReturn] = match self.pending_moved_returns.get(id) {
+    Some(p) if p.entries.length() > 0 && hash_of_entry(p.entries[0]) == next => Some(p)
+    _ => None
+  }
+  let (body, log) : (Option[form::Json], Option[form::Json]) = match (fits, was) {
+    (Some(mr), _) => (form::json_field(Some(mr), "body"), form::json_field(Some(mr), "log"))
+    (None, Some(p)) => (p.body, p.log)
+    _ => (None, None)
+  }
+  let bodies = self.bodies(ws=ws).values()
+  match body {
+    Some(b) => bodies.push(b)
+    None => ()
+  }
+  let kept : Array[Array[form::Json]] = []
+  for pc in self.person_chains {
+    kept.push(pc.1)
+  }
+  let waiting = PendingMovedReturn::{ ws: ws, entries: entries, body: body, log: log }
+  let new_st = match station_rules_bridge::moved_return_ok(id, kl.entries, entries, chains_with_log(kept, log), bodies, now_secs, verify_fn=self.verify_fn) {
+    Ok(s) => s
+    Err(_) => {
+      self.pending_moved_returns.set(id, waiting)
+      return Ok(false)
+    }
+  }
+  let path = self.lock_file(ws)
+  let lock_body = serialize_kept_lock(Kept::{ entries: entries, aside: [] }, returned_from=Some(st.genesis))
+  // (the new chain with the moved genesis it went back from, in one write: that genesis turned off here after it, and
+  // again as lock.json is next read should that not be written, `read_lock`; never the other way round, which a stop
+  // between would leave with nothing pinned)
+  let wrote = match (self.fs.mkdir_p)(nodepath::dirname(self.sep, path)) {
+    Ok(_) => (self.fs.write_private_text)(path, lock_body)
+    Err(e) => Err(e)
+  }
+  match wrote {
+    Err(e) => {
+      // (not written: the moved chain stays pinned, the return tried again as the next log or body comes)
+      self.pending_moved_returns.set(id, waiting)
+      self.plane_lock_sent.remove("get:" + opt_ws_key(ws))
+      (self.warn_lock)("a chain that follows the moved one could not be written: " + e)
+      return Err(e)
+    }
+    Ok(_) => ()
+  }
+  self.pending_moved_returns.remove(id)
+  let kl_next = KeptLock::{ entries: entries, aside: [], state: Some(new_st), returned_from: Some(st.genesis) }
+  match ws {
+    Some(w) if !home => {
+      self.joined_cached_raw.set(w, LockFileState::Text(lock_body))
+      self.joined_lock_raw.set(w, LockFileState::Text(lock_body))
+      self.joined_locks.set(w, Some(kl_next))
+    }
+    _ => {
+      self.cached_lock_raw = LockFileState::Text(lock_body)
+      self.last_lock_raw = LockFileState::Text(lock_body)
+      self.lock = Some(kl_next)
+    }
+  }
+  match archive_returned(path, st.genesis, self.fs) {
+    Ok(_) => ()
+    Err(e) => (self.warn_lock)("the moved chain this lock went back from could not be turned off here yet: " + e)
+  }
+  self.plane_lock_sent.remove("get:" + opt_ws_key(ws))
+  self.lock_returned = true
+  if home {
+    self.refilter(now_secs)
+  }
+  Ok(true)
+}
+
+/// Each moved return waiting (`pending_moved_returns`) tried again at `now_secs`: a log was saved or a body taken.
+pub fn CloudStore::retry_moved_returns(self : CloudStore, now_secs : Double) -> Unit {
+  if self.pending_moved_returns.length() == 0 {
+    return
+  }
+  let waiting : Array[PendingMovedReturn] = []
+  for id in self.pending_moved_returns.keys() {
+    match self.pending_moved_returns.get(id) {
+      Some(p) => waiting.push(p)
+      None => ()
+    }
+  }
+  for p in waiting {
+    // (a write that failed is said by `accept_moved_return` and kept to try again)
+    match self.accept_moved_return(p.entries, now_secs, ws=p.ws) {
+      Ok(_) | Err(_) => ()
+    }
+  }
+}
+
+/// `retry_moved_returns` at the plane's clock now (`wall_secs`); none where no clock was given.
+fn CloudStore::retry_moved_returns_now(self : CloudStore) -> Unit {
+  match self.wall_secs {
+    Some(f) => self.retry_moved_returns(f())
+    None => ()
+  }
 }
 
 pub fn CloudStore::take_lock(

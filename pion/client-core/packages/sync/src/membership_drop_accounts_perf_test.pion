@@ -41,7 +41,7 @@ fn mda_lock_state(
 }
 
 fn mda_state4(st : lock::LockState) -> lock::State4 {
-  lock::State4::{ on: "on", lock: st, root_in: true, off_statement: None }
+  lock::State4::{ on: "on", lock: st, root_in: true, off_statement: None, successors: [] }
 }
 
 // ── F114: hand_over_differs ──

@@ -9,7 +9,7 @@
 // `waiting`, naming nobody and nothing, never the folded chain's list.
 // @ts-ignore: the MoonBit build's JS, untyped
 import * as rules from "./rules-frozen.js";
-import { type Entry, canonical } from "./lock.ts";
+import { type Entry, canonical, entryHash } from "./lock.ts";
 import { crypto } from "./personal-lock.ts";
 import { type Checked, checkedOf } from "./vault/lock-check.ts";
 
@@ -133,8 +133,31 @@ export function bodyRefused(ws: string, body: unknown, logs: Iterable<readonly [
   if (text.length > BODY_MOST) return { hash: null, why: "a body this long is no statement" };
   const h = bodyHash(body);
   if (h === null) return { hash: null, why: "a body is {ws, kind, …, salt}" };
-  const why: string | null = rules.body_refusal_js(ws, body, commitsTo(h, logs, hashOf), crypto);
+  const commits = commitsTo(h, logs, hashOf);
+  // (a succession, which the rules this core reads know nothing of: taken as pion/rules body.pion `body_refusal` takes
+  // one, so a return waiting on its body is proved as a station serves it)
+  if ((body as J)?.kind === "succeed") return { hash: h, why: succeedRefused(ws, body as J, h, commits) };
+  const why: string | null = rules.body_refusal_js(ws, body, commits, crypto);
   return { hash: h, why };
+}
+
+/// Why a keeper of `ws` does not take the succession `b` of hash `h` (pion/rules body.pion `body_refusal` for a
+/// `succeed`): of another workspace, no entry kept committing to it under the workspace's tag, not of its shape, or
+/// naming as its `prev` no statement before it in that log. Null where it is taken.
+function succeedRefused(ws: string, b: J, h: string, commits: { genesis: string; chain: Entry[] }[]): string | null {
+  if (b?.ws !== ws) return "it names no workspace this keeper keeps";
+  if (commits.length === 0) return "no entry it keeps commits to it";
+  const tagged = commits.filter((x) => (x.chain.at(-1)?.body as J)?.t === wsTag(ws, x.genesis));
+  if (tagged.length === 0) return "its entry's tag is not its workspace's in that log";
+  const hex = (v: unknown, n: number) => typeof v === "string" && v.length === n && /^[0-9a-f]+$/.test(v);
+  const shaped = Object.keys(b).sort().join(",") === "from,kind,prev,salt,successor,ws" && hex(b.from, 64) && hex(b.successor, 64) && b.from !== b.successor && hex(b.salt, 32) && (b.prev === null || hex(b.prev, 64));
+  if (!shaped) return "its shape: a succession names the chain it ends and the chain that follows it, two";
+  if (b.prev === null) return null;
+  for (const x of tagged) {
+    const t = wsTag(ws, x.genesis);
+    if (x.chain.slice(0, -1).some((e) => e.kind === "ws" && (e.body as J)?.t === t && (e.body as J)?.h === b.prev)) return null;
+  }
+  return "its prev is not a statement before it in that log";
 }
 
 /// The statements of `ws` on the active chain of a log in `chains` whose body is not in `kept`, by the body's hash.
@@ -346,4 +369,101 @@ function linearOf(ws: string, entries: readonly Entry[], chains: ReadonlyMap<str
   for (const [id, d] of f.devices) if (bound(d?.sub) && !f.added.has(id) && folded.added.has(id) && folded.devices.get(id)?.sub === d.sub) f.added.set(id, folded.added.get(id)!);
   addedOn(f, chains);
   return { said: "chain", root: null, f, checked: checkedOf(out, ownSub) };
+}
+
+/// The person logs held (`chains`, by genesis) with the owner's log carried beside a succession (`movedReturn.log`) for
+/// this once, never kept: one of a genesis none held has is added; one that goes on from the chain held of its genesis
+/// (each entry held the same, more after) is read in its place; any other (shorter, or parting from the one held: a
+/// cloud hiding a later `off`, `device.remove` or `chain.retire`) changes nothing (shared/lock.ts `chainsWithLog`).
+export function withLog(chains: ReadonlyMap<string, readonly Entry[]>, log: unknown): Map<string, readonly Entry[]> {
+  const out = new Map(chains);
+  if (!Array.isArray(log) || log.length === 0) return out;
+  const given = log as Entry[];
+  if (given.some((e) => e === null || typeof e !== "object" || Array.isArray(e))) return out;
+  const g = entryHash(given[0]!);
+  const kept = out.get(g);
+  if (kept === undefined) out.set(g, given);
+  else if (given.length > kept.length && kept.every((e, i) => entryHash(e) === entryHash(given[i]!))) out.set(g, given);
+  return out;
+}
+
+/// Whether `b` has the shape of a statement the rules this core reads take (pion/rules body.pion `body_why`, which they
+/// do not export: asked through their `body_refusal` with a commitment to it made here, whose only refusal left is its
+/// shape's).
+function statementShape(b: J): boolean {
+  const h = bodyHash(b);
+  if (h === null || typeof b?.ws !== "string") return false;
+  const g = "00".repeat(32);
+  const t = wsTag(b.ws, g);
+  const chain = [{ kind: "genesis", body: {} }, ...(typeof b.prev === "string" ? [{ kind: "ws", body: { t, h: b.prev } }] : []), { kind: "ws", body: { t, h } }];
+  const why: string | null = rules.body_refusal_js(b.ws, b, [{ genesis: g, chain }], crypto);
+  return why === null || !why.startsWith("its shape");
+}
+
+/// A succession's body as one carried apart from its log (the cloud's `movedReturn`): `{ws, kind: "succeed", from,
+/// successor, prev, salt}` and nothing else (pion/rules/packages/lock/src/body.pion `body_why`, shared/lock.ts
+/// `succeedBodyOk`), of `ws`, from `from` to `successor`.
+export function succeedBodyOk(body: unknown, ws: string, from: string, successor: string): boolean {
+  const hex = (v: unknown, n: number) => typeof v === "string" && v.length === n && /^[0-9a-f]+$/.test(v);
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
+  const b = body as J;
+  return Object.keys(b).sort().join(",") === "from,kind,prev,salt,successor,ws" && b.kind === "succeed" && b.ws === ws
+    && b.from === from && b.successor === successor && hex(b.from, 64) && hex(b.successor, 64) && b.from !== b.successor
+    && hex(b.salt, 32) && (b.prev === null || hex(b.prev, 64));
+}
+
+/// The linear chain `next` follows the moved chain `old` of workspace `ws` (pion/rules/packages/lock/src/state4.pion
+/// `moved_return_ok`, each of its steps here, since the rules this core reads know no `succeed`): `old` folds to a
+/// moved state of `ws` not turned off; `next` folds from another genesis to a linear state of `ws`, neither moved nor
+/// turned off; read with the logs `chains` and `bodies` at `nowMs` the moved workspace is on; and a `succeed` body from
+/// the one genesis to the other is committed, under the workspace's tag, on the active chain of a log that holds, is not
+/// retired and is the one its person's effective admit names as an owner now (the state's `persons` and `members`), its
+/// `prev` none or a statement kept whose own goes back whole (a succession is a leaf beside the statements: never
+/// another's `prev`, so the rules this core reads make the same of every other statement). `next`'s fold, or why not.
+export function movedReturnOk(ws: string, old: readonly Entry[], next: readonly Entry[], chains: ReadonlyMap<string, readonly Entry[]>, bodies: readonly unknown[], nowMs: number): { state: J } | { refusal: string } {
+  const now = Math.floor(nowMs / 1000);
+  if (old.length === 0 || next.length === 0) return { refusal: "no chain" };
+  const o = heldOf(old);
+  if ("error" in o || o.state.ws !== ws || movedRoot(old) === null || o.state.disabled === true) return { refusal: "the chain it leaves is not this workspace's moved chain" };
+  const n = rules.fold_held_js(next, null, crypto) as J;
+  const from = entryHash(old[0]!), to = entryHash(next[0]!);
+  if ("error" in n || n.state.ws !== ws || to === from || movedRoot(next) !== null || n.state.moved !== undefined || n.state.disabled === true) return { refusal: "the chain that follows is not a new linear chain of this workspace" };
+  const all = [...chains.values()];
+  const s4 = rules.state4_carried_js(ws, carriedOf(old), all, bodies, now, crypto) as J;
+  if ("error" in s4 || s4.on !== "on" || s4.state?.disabled === true) return { refusal: "the moved workspace is not on" };
+  const members = new Map<string, J>(arr(s4.state.members) as [string, J][]);
+  const persons = new Map<string, string>(arr(s4.state.persons) as [string, string][]);
+  const byHash = new Map<string, unknown>();
+  for (const b of bodies) {
+    const h = bodyHash(b);
+    if (h !== null) byHash.set(h, b);
+  }
+  const succession = (b: unknown) => succeedBodyOk(b, ws, from, to);
+  // (a succession is a leaf beside the statements, pion/rules roster.pion `whole`: its `prev` none or a statement kept,
+  // that one's none or another kept, and so on; kept is a body of a statement's shape, never a succession)
+  const whole = (b: J): boolean => {
+    let p: unknown = b?.prev;
+    for (let n = 0; n < 10_000; n++) {
+      if (p === null || p === undefined) return true;
+      if (typeof p !== "string") return false;
+      const q = byHash.get(p) as J;
+      if (q === undefined || q?.kind === "succeed" || !statementShape(q)) return false;
+      p = q.prev;
+    }
+    return true;
+  };
+  for (const [h, b] of byHash) {
+    if (!succession(b) || !whole(b)) continue;
+    for (const [g, chain] of chains) {
+      const t = wsTag(ws, g);
+      const at = chain.findIndex((e, i) => i > 0 && e.kind === "ws" && (e.body as J)?.t === t && (e.body as J)?.h === h);
+      if (at < 0) continue;
+      const sub = (chain[0]?.body as J)?.sub;
+      if (typeof sub !== "string") continue;
+      const p = rules.person_fold_js(chain, sub, crypto) as J;
+      if ("error" in p || p.retired === true) continue;
+      if (persons.get(sub) === g && members.get(sub)?.role === "owner") return { state: n.state };
+    }
+  }
+  return { refusal: "no owner said this chain follows the moved one" };
 }
