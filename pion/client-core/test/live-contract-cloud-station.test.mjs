@@ -1185,6 +1185,24 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(telemetry.headers.traceparent, undefined);
     assert.equal(cloud.sessions.get(bearerOf(telemetry))?.kind, "access");
     await core.call(63, "client.reports", { on: false });
+    state.step = "push key";
+    // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
+    const key = await core.call(17, "push.key", {});
+    assert.deepEqual(key.ok, { vapid: "BLoopbackVapidKey" }, JSON.stringify(key));
+    const keyAsk = await cloud.heard((e) => e.path === "/v1/push/key");
+    assert.equal(keyAsk.headers.authorization, undefined, "no token sent for it");
+    state.step = "presence";
+    // a desktop in front (`presence.ts`): said to the cloud a second after it settles, its 204 taken
+    await core.call(18, "client.device", { app: "desktop", build: BUILD, client: "still.fail mbui", userAgent: "Mac OS X" });
+    await core.call(19, "client.focus", { visible: true, focused: true, workspace: WS });
+    const here = await cloud.heard((e) => e.path === "/v1/presence");
+    assert.deepEqual(JSON.parse(here.raw), { focused: true, app: "desktop", workspace: WS, chat: null });
+    assert.equal(bearerOf(here)?.length > 0, true, "said as the account");
+    // (said with the live session's access token and answered 204: asked after the session ends below, its 401 would
+    // end the account in the core and race the sign-out, which would then send no /v1/auth/logout)
+    assert.equal(cloud.sessions.get(bearerOf(here))?.kind, "access", "said with the live session's access token");
+    assert.deepEqual(cloud.endedAsked, [], "nothing asked of a session that ended");
+    assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
     state.step = "a refresh token two rotations back";
     // the cloud keeps the last rotation alone to answer again: the refresh token signed in with, two rotations back,
     // is reuse (`refresh_reused`), and its session ends whole (asked of the live session, the core idle meanwhile)
@@ -1201,20 +1219,6 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     const ended = await fetch(`${cloud.origin}/v1/auth/refresh`, { method: "POST", headers: { authorization: `Bearer ${lastRefresh}`, "content-type": "application/json" }, body: JSON.stringify({ request_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW" }) });
     assert.equal(ended.status, 401);
     assert.equal((await ended.json()).error, "invalid_session");
-    state.step = "push key";
-    // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
-    const key = await core.call(17, "push.key", {});
-    assert.deepEqual(key.ok, { vapid: "BLoopbackVapidKey" }, JSON.stringify(key));
-    const keyAsk = await cloud.heard((e) => e.path === "/v1/push/key");
-    assert.equal(keyAsk.headers.authorization, undefined, "no token sent for it");
-    state.step = "presence";
-    // a desktop in front (`presence.ts`): said to the cloud a second after it settles, its 204 taken
-    await core.call(18, "client.device", { app: "desktop", build: BUILD, client: "still.fail mbui", userAgent: "Mac OS X" });
-    await core.call(19, "client.focus", { visible: true, focused: true, workspace: WS });
-    const here = await cloud.heard((e) => e.path === "/v1/presence");
-    assert.deepEqual(JSON.parse(here.raw), { focused: true, app: "desktop", workspace: WS, chat: null });
-    assert.equal(bearerOf(here)?.length > 0, true, "said as the account");
-    assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
     state.step = "sign-out";
     // sign-out: /v1/auth/logout with the refresh token, `{ all: false }` (its session's end taken as `account.ts`
     // `logout` takes it: a session already ended signs out all the same)
@@ -1224,6 +1228,7 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(JSON.parse(logout.raw).all, false, "one session signed out, not all");
     assert.equal(bearerOf(logout), lastRefresh, "signed out with the last refresh token");
     assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
+    assert.deepEqual(cloud.endedAsked, [], "nothing asked with the access token of the session ended");
   } finally {
     state.ended = true;
     await core.stop();
