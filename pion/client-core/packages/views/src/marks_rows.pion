@@ -342,23 +342,7 @@ fn row_contrib(
   is_fails_gone : Bool,
   sign : Int,
 ) -> (Option[String], Option[String]) {
-  let waits = row.waits && !card_settled && (row.system || !has_active_outbox)
-  let asked_opt = if has_unsent {
-    Some("alert")
-  } else if waits {
-    Some("wait")
-  } else if row.muted {
-    None
-  } else if row.waits {
-    row.fallback_tone
-  } else {
-    row.tone
-  }
-  let failure_opt = if !has_unsent && asked_opt == Some("alert") { row.failure } else { None }
-  let tone_opt : Option[String] = match failure_opt {
-    Some(_) => if is_fails_gone { None } else { asked_opt }
-    None => asked_opt
-  }
+  let (tone_opt, failure_opt) = row_effective_tone(row, has_unsent, has_active_outbox, card_settled, is_fails_gone)
   if !(row.by_person && tone_opt == Some("done")) && row.block && !row.muted {
     base.elsewhere += sign
   }
@@ -392,6 +376,97 @@ fn row_contrib(
     }
   }
   (tone_opt, failure_opt)
+}
+
+/// What one `MarkedRow` says now, its tone and the failure it is listed by, given its unsent message, its outbox still
+/// sending, its card answered here and its failure put away (`failsGone`): the one rule `row_contrib` counts by and
+/// `MarksMemo::summary_inbox_items` lists by (`marks.ts` `rowTone`).
+fn row_effective_tone(
+  row : MarkedRow,
+  has_unsent : Bool,
+  has_active_outbox : Bool,
+  card_settled : Bool,
+  is_fails_gone : Bool,
+) -> (Option[String], Option[String]) {
+  let waits = row.waits && !card_settled && (row.system || !has_active_outbox)
+  let asked_opt = if has_unsent {
+    Some("alert")
+  } else if waits {
+    Some("wait")
+  } else if row.muted {
+    None
+  } else if row.waits {
+    row.fallback_tone
+  } else {
+    row.tone
+  }
+  let failure_opt = if !has_unsent && asked_opt == Some("alert") { row.failure } else { None }
+  let tone_opt : Option[String] = match failure_opt {
+    Some(_) => if is_fails_gone { None } else { asked_opt }
+    None => asked_opt
+  }
+  (tone_opt, failure_opt)
+}
+
+/// What a row of a station is read under, as `build_station_mark_slice` and `MarksMemo::summary_inbox_items` read it
+/// alike: its unsent message, whether its outbox still sends (or the station took a message after its card), its card
+/// answered here, and its failure put away.
+fn marks_row_inputs(
+  row : MarkedRow,
+  st_unsent : Map[Int, base_codec::Json],
+  st_active : Map[Int, Bool],
+  st_sent_in : Map[Int, Int],
+  changing : MarksChanging,
+  fails_gone : Map[String, Bool],
+) -> (Option[base_codec::Json], Bool, Bool, Bool) {
+  let unsent_opt : Option[base_codec::Json] = match row.thread {
+    Some(th) => st_unsent.get(th)
+    None => None
+  }
+  let has_active_outbox = match row.thread {
+    Some(th) => {
+      if st_active.contains(th) {
+        true
+      } else {
+        match row.decision_seq {
+          Some(cseq) => st_sent_in.get(th).unwrap_or(0) > cseq
+          None => false
+        }
+      }
+    }
+    None => false
+  }
+  let settled = changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
+  let is_fg = match row.failure {
+    Some(fk) => fails_gone.contains(fk)
+    None => false
+  }
+  (unsent_opt, has_active_outbox, settled, is_fg)
+}
+
+/// The seq a listed item of `tone` says (`MarkItem.seq`): its card's where it waits, its last message's where unread.
+fn marks_item_seq(tone : String, row : MarkedRow) -> Option[Int] {
+  if tone == "wait" { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
+}
+
+/// A listed row's `MarkItem` as it was last made, and what it was made of: taken again by reference while each is the
+/// same (`build_station_mark_slice`), so a page's change walk stops at it.
+struct MarksRowItemCache {
+  row : MarkedRow
+  tone : String
+  failure : Option[String]
+  unsent : Option[base_codec::Json]
+  login : Option[String]
+  program : String
+  login_ends : Option[Int64]
+  item : base_codec::Json
+}
+
+/// A chat's unsent-message item as it was last made, of its chat and message (`build_station_mark_slice`).
+struct MarksUnsentItemCache {
+  chat : MarksUnsentChat
+  message : base_codec::Json
+  item : base_codec::Json
 }
 
 struct MarksStation {
@@ -572,6 +647,9 @@ struct MarksStationSlice {
   has_items : Bool
   marked_items : Array[(Int, Int64, base_codec::Json)]
   unsent_items : Array[(Int, Int64, base_codec::Json)]
+  /// Each listed row's item by its id, and each unsent chat's by its thread, as made (none in a summary's slice).
+  row_items : Map[String, MarksRowItemCache]
+  unsent_item_cache : Map[Int, MarksUnsentItemCache]
 }
 
 struct MarksWorkspace {
@@ -595,6 +673,10 @@ struct MarksWorkspace {
   muted : Bool
   has_items : Bool
   items : base_codec::Json
+  /// The items listed without their answers (`withoutOptions`) as made, in order: those they were made of and those
+  /// made, each taken again while the first is the same object (`marks_reuse_at`).
+  bare_in : Array[base_codec::Json]
+  bare_out : Array[base_codec::Json]
   mut cached_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
   mut cached_summary_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
 }
@@ -620,6 +702,11 @@ pub struct MarksMemo {
   empty_changing : MarksChanging
   unsent_chats_by_station : Map[String, MarksUnsentStation]
   empty_unsent_chats : Map[Int, MarksUnsentChat]
+  /// A summary's slice's items made (none), shared, never written.
+  empty_row_items : Map[String, MarksRowItemCache]
+  empty_unsent_items : Map[Int, MarksUnsentItemCache]
+  /// No item: shared, never written.
+  empty_jsons : Array[base_codec::Json]
   outbox_summary_by_station : Map[String, MarksOutboxSummaryCache]
   /// Each workspace's stations as its marks were last made, by address: their names (`marks_kept.pion`).
   station_names : Map[String, Map[String, String]]
@@ -664,6 +751,9 @@ pub fn MarksMemo::new() -> MarksMemo {
     empty_changing: marks_changing_none(),
     unsent_chats_by_station: Map::new(),
     empty_unsent_chats: Map::new(),
+    empty_row_items: Map::new(),
+    empty_unsent_items: Map::new(),
+    empty_jsons: [],
     outbox_summary_by_station: Map::new(),
     station_names: Map::new(),
     station_rank: Map::new(),
@@ -1302,4 +1392,22 @@ fn marks_same_rows(a : Array[Array[MarkedRow]], b : Array[Array[MarkedRow]]) -> 
     if !physical_equal(a[i], b[i]) { return false }
   }
   true
+}
+
+/// What was made of `it` before, where the items it was made among (`was_in`, in order, each made into `was_out`'s at
+/// its place) hold it as the same object at `at` or the next place: the place after it, and what was made. A list that
+/// moved by an item or two keeps every other item's in one walk, no key made or looked up.
+pub fn marks_reuse_at(
+  was_in : Array[base_codec::Json],
+  was_out : Array[base_codec::Json],
+  at : Int,
+  it : base_codec::Json,
+) -> Option[(Int, base_codec::Json)] {
+  if at < was_in.length() && physical_equal(was_in[at], it) {
+    return Some((at + 1, was_out[at]))
+  }
+  if at + 1 < was_in.length() && physical_equal(was_in[at + 1], it) {
+    return Some((at + 2, was_out[at + 1]))
+  }
+  None
 }

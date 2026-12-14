@@ -344,6 +344,8 @@ fn build_station_mark_summary(
     has_items: false,
     marked_items: [],
     unsent_items: [],
+    row_items: memo.empty_row_items,
+    unsent_item_cache: memo.empty_unsent_items,
   }
 }
 
@@ -364,10 +366,19 @@ fn build_station_mark_slice(
   changing : MarksChanging,
   unsent_chats : Map[Int, MarksUnsentChat],
   unsent_rev : Int,
+  prev_slice : Option[MarksStationSlice],
 ) -> MarksStationSlice {
   let c = MarksStationBase::new()
   let marked_items : Array[(Int, Int64, base_codec::Json)] = []
   let unsent_items : Array[(Int, Int64, base_codec::Json)] = []
+  let row_items : Map[String, MarksRowItemCache] = Map::new()
+  let unsent_item_cache : Map[Int, MarksUnsentItemCache] = Map::new()
+  // (the items this station's slice made last, of the same station named the same: each row's taken again while
+  // what it is made of is the same, so one chat moved makes one item; words are the memo's, cleared as they change)
+  let (prev_rows, prev_unsent) = match prev_slice {
+    Some(p) if p.station_name == sname => (p.row_items, p.unsent_item_cache)
+    _ => (row_items, unsent_item_cache)
+  }
   let fails_gone : Map[String, Bool] = Map::new()
   for fk in st_fg { fails_gone.set(fk, true) }
   let seen_unsent : Map[Int, Bool] = Map::new()
@@ -377,34 +388,10 @@ fn build_station_mark_slice(
   for row in marked {
     // (one being archived from here: `marks.ts` `local.beingArchived`)
     if changing.being_archived(row.id, row.session, row.change_thread) { continue }
-    let thread_opt = row.thread
-    let unsent_opt : Option[base_codec::Json] = match thread_opt {
-      Some(th) => match st_unsent.get(th) {
-        Some(um) => {
-          seen_unsent.set(th, true)
-          Some(um)
-        }
-        None => None
-      }
-      None => None
-    }
-    let has_active_outbox = match thread_opt {
-      Some(th) => {
-        if st_active.contains(th) {
-          true
-        } else {
-          match row.decision_seq {
-            Some(cseq) => st_sent_in.get(th).unwrap_or(0) > cseq
-            None => false
-          }
-        }
-      }
-      None => false
-    }
-    let settled = changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
-    let is_fg = match row.failure {
-      Some(fk) => fails_gone.contains(fk)
-      None => false
+    let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(row, st_unsent, st_active, st_sent_in, changing, fails_gone)
+    match unsent_opt {
+      Some(_) => match row.thread { Some(th) => seen_unsent.set(th, true); None => () }
+      None => ()
     }
     let (tone_opt, failure_opt) = row_contrib(c, row, unsent_opt.is_some(), has_active_outbox, settled, is_fg, 1)
     match tone_opt {
@@ -420,6 +407,17 @@ fn build_station_mark_slice(
           Some(id) => login_map.get(id).unwrap_or(("", None))
           None => ("", None)
         }
+        let at_ms = row.at
+        let urgency = if login.is_some() { -1 } else { marks_item_urgency(tone) }
+        match prev_rows.get(row.id) {
+          Some(p) if physical_equal(p.row, row) && p.tone == tone && p.failure == failure_opt &&
+          marks_same_unsent(p.unsent, unsent_opt) && p.login == login && p.program == program && p.login_ends == login_ends => {
+            row_items.set(row.id, p)
+            marked_items.push((urgency, at_ms, p.item))
+            continue
+          }
+          _ => ()
+        }
         let what_out = match unsent_opt {
           Some(um) => {
             let preview = plain_text_preview(j_str(um, "text"), lang=lang)
@@ -434,7 +432,6 @@ fn build_station_mark_slice(
           }
           None => row.what_of(lang)
         }
-        let at_ms = row.at
         // Canonical `MarkItem` field order matching `shapes_gen.pion` (`MarkItem`):
         // kind, workspace, station, stationName, session?, thread?, title, what, seq?, failure?, login?, loginEnds?, options?,
         // optionDetails?, at
@@ -445,14 +442,13 @@ fn build_station_mark_slice(
           ("stationName", base_codec::json_str(sname)),
           ("session", base_codec::json_str(row.id)),
         ]
-        match thread_opt {
+        match row.thread {
           Some(th) if th >= 0 => item_fields.push(("thread", base_codec::json_int(th)))
           _ => ()
         }
         item_fields.push(("title", base_codec::json_str(row.title)))
         item_fields.push(("what", base_codec::json_str(what_out)))
-        let seq = if tone == "wait" { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
-        match seq {
+        match marks_item_seq(tone, row) {
           Some(sq) if sq >= 0 => item_fields.push(("seq", base_codec::json_int(sq)))
           _ => ()
         }
@@ -485,8 +481,11 @@ fn build_station_mark_slice(
           _ => ()
         }
         item_fields.push(("at", base_codec::json_int64(at_ms)))
-        let urgency = if login.is_some() { -1 } else { marks_item_urgency(tone) }
-        marked_items.push((urgency, at_ms, base_codec::json_obj(item_fields)))
+        let item = base_codec::json_obj(item_fields)
+        row_items.set(row.id, MarksRowItemCache::{
+          row, tone, failure: failure_opt, unsent: unsent_opt, login, program, login_ends, item,
+        })
+        marked_items.push((urgency, at_ms, item))
       }
     }
   }
@@ -510,9 +509,17 @@ fn build_station_mark_slice(
     if chat.mine { c.mine_alert += 1 }
     if chat.watch { c.watch_alert += 1 }
     c.item_alert += 1
+    let at_ms = chat.at
+    match prev_unsent.get(ob_th) {
+      Some(p) if physical_equal(p.chat, chat) && physical_equal(p.message, m) => {
+        unsent_item_cache.set(ob_th, p)
+        unsent_items.push((0, at_ms, p.item))
+        continue
+      }
+      _ => ()
+    }
     let preview = plain_text_preview(j_str(m, "text"), lang=lang)
     let what = if preview.length() > 0 { preview } else { i18n::tr(lang, "core-views.file") }
-    let at_ms = chat.at
     let u_fields : Array[(String, base_codec::Json)] = [
       ("kind", base_codec::json_str("alert")),
       ("workspace", base_codec::json_str(ws_id)),
@@ -524,7 +531,9 @@ fn build_station_mark_slice(
     u_fields.push(("title", base_codec::json_str(chat.title)))
     u_fields.push(("what", base_codec::json_str(what)))
     u_fields.push(("at", base_codec::json_int64(at_ms)))
-    unsent_items.push((0, at_ms, base_codec::json_obj(u_fields)))
+    let item = base_codec::json_obj(u_fields)
+    unsent_item_cache.set(ob_th, MarksUnsentItemCache::{ chat, message: m, item })
+    unsent_items.push((0, at_ms, item))
   }
 
   let (item_count, item_tone) = marks_item_summary(c)
@@ -554,6 +563,16 @@ fn build_station_mark_slice(
     has_items: true,
     marked_items,
     unsent_items,
+    row_items,
+    unsent_item_cache,
+  }
+}
+
+fn marks_same_unsent(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => physical_equal(x, y)
+    _ => false
   }
 }
 
@@ -845,7 +864,8 @@ pub fn project_workspace_marks(
         if fk.starts_with(prefix) { st_fg.push(fk) }
       }
       let slice_key = ws_id + "\u{0}" + st_addr + (if ws_summary { "\u{0}s" } else { "" })
-      let slice = match kept.slices.get(slice_key) {
+      let prev_slice = kept.slices.get(slice_key)
+      let slice = match prev_slice {
         Some(prev) if prev.station_rev == st_state.rev && prev.station_name == sname &&
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
         prev.outbox_rev == st_ob_rev &&
@@ -855,7 +875,7 @@ pub fn project_workspace_marks(
           let built_slice = if ws_summary {
             build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_changing, unsent_chats, unsent_rev, kept)
           } else {
-            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev)
+            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, prev_slice)
           }
           kept.slices.set(slice_key, built_slice)
           built_slice
@@ -882,6 +902,15 @@ pub fn project_workspace_marks(
         for it in slice.unsent_items { unsent_tail.push(it) }
       }
     }
+    // (the items listed without their answers as this workspace's were last made: each taken again while the one it
+    // was made of is the same object)
+    let (was_bare_in, was_bare_out) = match kept.workspaces.get(ws_key) {
+      Some(was) => (was.bare_in, was.bare_out)
+      None => (kept.empty_jsons, kept.empty_jsons)
+    }
+    let bare_in = if ws_summary { kept.empty_jsons } else { [] }
+    let bare_out = if ws_summary { kept.empty_jsons } else { [] }
+    let mut bare_at = 0
     let items_json = if ws_summary {
       base_codec::json_arr([])
     } else {
@@ -899,11 +928,22 @@ pub fn project_workspace_marks(
               quick += 1
               items_arr.push(it)
             } else {
-              let rest : Array[(String, base_codec::Json)] = []
-              for f in fields {
-                if f.0 != "options" && f.0 != "optionDetails" { rest.push(f) }
+              let bare = match marks_reuse_at(was_bare_in, was_bare_out, bare_at, it) {
+                Some((next_at, made)) => {
+                  bare_at = next_at
+                  made
+                }
+                None => {
+                  let rest : Array[(String, base_codec::Json)] = []
+                  for f in fields {
+                    if f.0 != "options" && f.0 != "optionDetails" { rest.push(f) }
+                  }
+                  base_codec::json_obj(rest)
+                }
               }
-              items_arr.push(base_codec::json_obj(rest))
+              bare_in.push(it)
+              bare_out.push(bare)
+              items_arr.push(bare)
             }
           }
           _ => items_arr.push(it)
@@ -939,6 +979,8 @@ pub fn project_workspace_marks(
       muted: ws_muted,
       has_items: !ws_summary,
       items: items_json,
+      bare_in,
+      bare_out,
       cached_out: None,
       cached_summary_out: None,
     }
