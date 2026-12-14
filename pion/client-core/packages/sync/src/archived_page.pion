@@ -16,19 +16,19 @@ struct ArchivedPage {
 
 fn archive_first_ord(b : sql::Burst, station : String, after : Option[Double], ids : Map[String, Bool], size : Int) -> sql::SqlResult[Option[Double]] {
   let (query, params) = match after {
-    Some(ord) => ("SELECT id, ord FROM chat WHERE station = ? AND archived = 1 AND ord > ? ORDER BY ord LIMIT ?", [base_codec::json_str(station), base_codec::json_num(ord), base_codec::json_int(size + 1)])
-    None => ("SELECT id, ord FROM chat WHERE station = ? AND archived = 1 ORDER BY ord LIMIT ?", [base_codec::json_str(station), base_codec::json_int(size + 1)])
+    Some(ord) => ("SELECT id, ord FROM chat WHERE station = ? AND archived = 1 AND ord > ? ORDER BY ord LIMIT ?", [sql::SqlParam::Text(station), sql::SqlParam::Double(ord), sql::SqlParam::Int(size + 1)])
+    None => ("SELECT id, ord FROM chat WHERE station = ? AND archived = 1 ORDER BY ord LIMIT ?", [sql::SqlParam::Text(station), sql::SqlParam::Int(size + 1)])
   }
-  match b.all(query, params=params) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for r in rows {
-        if ids.get(sql::col_text(r, 0)).is_none() {
-          return sql::SqlResult::Ok(Some(sql::col_double(r, 1)))
-        }
-      }
-      sql::SqlResult::Ok(None)
+  let mut found : Option[Double] = None
+  match b.query_each(query, params, fn(r : sql::SqlRow) -> Bool {
+    if ids.get(r.col_text(0)).is_none() {
+      found = Some(r.col_double(1))
+      return false
     }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(found)
   }
 }
 
@@ -116,18 +116,21 @@ struct ArchivePagePutResult {
 }
 
 fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confirmed : Int64, docs : StationSearches) -> sql::SqlResult[ArchivePagePutResult] {
-  let st = base_codec::json_str(station)
+  let st = sql::SqlParam::Text(station)
   let mut count_by = 0
   let mut changed = false
   let mut projects_changed = page.clear
   let mut tags_changed = page.clear
   if page.clear {
     let count_q = "SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1"
-    match b.all(count_q, params=[st]) {
+    match b.query_each(count_q, [st], fn(r : sql::SqlRow) -> Bool {
+      count_by -= r.col_int(0)
+      false
+    }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => if rs.length() != 0 { count_by -= sql::col_int(rs[0], 0) }
+      sql::SqlResult::Ok(_) => ()
     }
-    match b.run("DELETE FROM chat WHERE station = ? AND archived = 1", params=[st]) {
+    match b.run_typed("DELETE FROM chat WHERE station = ? AND archived = 1", params=[st]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(n) => changed = n > 0
     }
@@ -154,14 +157,16 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
   let mut last = page.prev_ord
   if items.length() > 0 {
     let stored : Map[String, (Double, Int)] = Map::new()
-    match b.all(
+    match b.query_each(
       "SELECT c.id, c.ord, c.archived_mark FROM json_each(?) AS k CROSS JOIN chat AS c WHERE c.station = ? AND c.archived = 1 AND c.id = k.value",
-      params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys))), st],
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys))), st],
+      fn(row : sql::SqlRow) -> Bool {
+        stored.set(row.col_text(0), (row.col_double(1), row.col_int(2)))
+        true
+      },
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => {
-        for row in rs { stored.set(sql::col_text(row, 0), (sql::col_double(row, 1), sql::col_int(row, 2))) }
-      }
+      sql::SqlResult::Ok(_) => ()
     }
     let ords : Array[Option[Double]] = []
     for item in items {
@@ -198,9 +203,9 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
       match tail {
         Some(next) if next <= places[end] => {
           let shift = places[end] - next + 1.0
-          match b.run(
+          match b.run_typed(
             "UPDATE chat SET ord = ord + ? WHERE station = ? AND archived = 1 AND ord >= ? AND id NOT IN (SELECT value FROM json_each(?))",
-            params=[base_codec::json_num(shift), st, base_codec::json_num(next), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))],
+            params=[sql::SqlParam::Double(shift), st, sql::SqlParam::Double(next), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))],
           ) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => if n > 0 { changed = true }
@@ -219,9 +224,13 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
             let (pc, tc) = views::archive_filter_delta(put.before, Some(put.after))
             if pc { projects_changed = true }
             if tc { tags_changed = true }
-            match b.all("SELECT archived_mark FROM chat WHERE station = ? AND archived = 1 AND id = ?", params=[st, base_codec::json_str(id)]) {
+            let mut mark_now = 0
+            match b.query_each("SELECT archived_mark FROM chat WHERE station = ? AND archived = 1 AND id = ?", [st, sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Bool {
+              mark_now = r.col_int(0)
+              false
+            }) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(rs) => count_by += (if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }) - (match stored.get(id) { Some(r) => r.1; None => 0 })
+              sql::SqlResult::Ok(_) => count_by += mark_now - (match stored.get(id) { Some(r) => r.1; None => 0 })
             }
           }
         }
@@ -234,26 +243,33 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
     ("", [st])
   } else {
     match (page.lower, page.upper) {
-      (Some(lo), Some(hi)) => (" AND archived_mark = 1 AND archived_at > ? AND archived_at <= ?", [st, base_codec::json_int64(lo), base_codec::json_int64(hi)])
-      (Some(lo), None) => (" AND archived_mark = 1 AND archived_at > ?", [st, base_codec::json_int64(lo)])
+      (Some(lo), Some(hi)) => (" AND archived_mark = 1 AND archived_at > ? AND archived_at <= ?", [st, sql::SqlParam::Int64(lo), sql::SqlParam::Int64(hi)])
+      (Some(lo), None) => (" AND archived_mark = 1 AND archived_at > ?", [st, sql::SqlParam::Int64(lo)])
       (None, _) => (" AND 0", [st])
     }
   }
-  match b.all("SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1" + del_scope, params=del_params) {
+  // (the rows read whole before any is deleted, as a statement's rows were)
+  let gone : Array[(String, Int)] = []
+  match b.query_each("SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1" + del_scope, del_params, fn(row : sql::SqlRow) -> Bool {
+    gone.push((row.col_text(0), row.col_int(1)))
+    true
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => {
-      for row in rs {
-        let id = sql::col_text(row, 0)
+    sql::SqlResult::Ok(_) => {
+      for row in gone {
+        let (id, mark) = row
         if ids.get(id).is_none() && page.seen.get(id).is_none() {
-          let mark = sql::col_int(row, 1)
           let mut row_had_tags = false
           if mark == 1 && !tags_changed {
-            match b.all("SELECT 1 FROM chat_tag INDEXED BY chat_tag_row WHERE station = ? AND archived = 1 AND id = ? LIMIT 1", params=[st, base_codec::json_str(id)]) {
+            match b.query_each("SELECT 1 FROM chat_tag INDEXED BY chat_tag_row WHERE station = ? AND archived = 1 AND id = ? LIMIT 1", [st, sql::SqlParam::Text(id)], fn(_t : sql::SqlRow) -> Bool {
+              row_had_tags = true
+              false
+            }) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(ts) => row_had_tags = ts.length() > 0
+              sql::SqlResult::Ok(_) => ()
             }
           }
-          match b.run("DELETE FROM chat WHERE station = ? AND archived = 1 AND id = ?", params=[st, base_codec::json_str(id)]) {
+          match b.run_typed("DELETE FROM chat WHERE station = ? AND archived = 1 AND id = ?", params=[st, sql::SqlParam::Text(id)]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => if n > 0 {
               changed = true
@@ -268,9 +284,9 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
       }
     }
   }
-  match b.run(
+  match b.run_typed(
     "INSERT INTO list (station, list, confirmed) VALUES (?, 'archived', ?) ON CONFLICT (station, list) DO UPDATE SET confirmed = excluded.confirmed",
-    params=[st, base_codec::json_int64(confirmed)],
+    params=[st, sql::SqlParam::Int64(confirmed)],
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()

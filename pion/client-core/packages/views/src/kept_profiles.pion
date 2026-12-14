@@ -192,6 +192,8 @@ fn kept_stations_for_profiles(
   }
   let known = if ranged { "?4" } else { "?2" }
   // (the rows of a station the memo holds as they are kept now are not asked for: `known`, what it holds; unmemoized callers keep the lean query)
+  // (Left as JSON rows on purpose: a row's revision is kept as its JSON number (`r[5]`), its spelling the memo's key
+  // (`ppm_rows_key`) and bound back unchanged by the writes after.)
   let rows_res = match memo {
     Some(_) => {
       let memo_params : Array[base_codec::Json] = []
@@ -297,12 +299,12 @@ fn kept_stations_for_profiles(
   }
   if !db.is_read_only() && (pending_digests.length() > 0 || pending_inserts.length() > 0) {
     let committed_digests : Array[(String, String, Array[base_codec::Json])] = []
-    let run_writes = fn(run : (String, Array[base_codec::Json]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
+    let run_writes = fn(run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
       for i in 0..<pending_digests.length() {
         let (address, digest, rev, items) = pending_digests[i]
         match run(
           "UPDATE profile_row SET profiled = ? WHERE address = ? AND key = ? AND (profiled IS NULL OR profiled = '') AND EXISTS (SELECT 1 FROM station_part_profiles WHERE address = ? AND profiled_rev = ?)",
-          [base_codec::json_str(digest), base_codec::json_str(address), base_codec::json_str(key), base_codec::json_str(address), rev],
+          [sql::SqlParam::Text(digest), sql::SqlParam::Text(address), sql::SqlParam::Text(key), sql::SqlParam::Text(address), sql::param_of_json(rev)],
         ) {
           sql::SqlResult::Ok(n) if n > 0 => match ppm_rows_key(rev, Some(digest)) {
             Some(k) => committed_digests.push((address, k, items))
@@ -316,7 +318,7 @@ fn kept_stations_for_profiles(
         let (address, rows_json, digest, rev) = pending_inserts[i]
         match run(
           SQL_UPSERT_PROFILE_ROW,
-          [base_codec::json_str(key), base_codec::json_str(rows_json), base_codec::json_str(digest), base_codec::json_str(address), rev],
+          [sql::SqlParam::Text(key), sql::SqlParam::Text(rows_json), sql::SqlParam::Text(digest), sql::SqlParam::Text(address), sql::param_of_json(rev)],
         ) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
@@ -325,9 +327,9 @@ fn kept_stations_for_profiles(
       sql::SqlResult::Ok(())
     }
     let flushed = match db.in_transaction() {
-      sql::SqlResult::Ok(true) => run_writes(fn(s, p) { db.run(s, params=p) })
+      sql::SqlResult::Ok(true) => run_writes(fn(s, p) { db.run_typed(s, params=p) })
       _ => sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        run_writes(fn(s, p) { b.run(s, params=p) })
+        run_writes(fn(s, p) { b.run_typed(s, params=p) })
       })
     }
     match (flushed, memo) {
@@ -453,17 +455,18 @@ fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_code
   if db.is_read_only() { return (items, sql::SqlResult::Ok(0)) }
   let rows_json = base_codec::json_stringify(base_codec::json_arr(items))
   let digest = crypto::sha256_hex(rows_json.to_bytes())
-  let result = db.run(SQL_UPSERT_PROFILE_ROW,
-    params=[base_codec::json_str(key),base_codec::json_str(rows_json),base_codec::json_str(digest),base_codec::json_str(address),revision])
+  let result = db.run_typed(SQL_UPSERT_PROFILE_ROW,
+    params=[sql::SqlParam::Text(key),sql::SqlParam::Text(rows_json),sql::SqlParam::Text(digest),sql::SqlParam::Text(address),sql::param_of_json(revision)])
   (items, result)
 }
 
 pub fn rewrite_kept_profiles(db : sql::Sql,address : String,key : String,lang : String,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json) -> sql::SqlResult[Int] {
   if key != profile_rows_key(lang) { return sql::SqlResult::Ok(0) }
-  match db.all("SELECT profiled,profiled_rev FROM station_part_profiles WHERE address=?",params=[base_codec::json_str(address)]) {
+  // (its revision bound back as it is kept: `param_as_read`)
+  match store::rows_typed(db,"SELECT profiled,profiled_rev FROM station_part_profiles WHERE address=?",[sql::SqlParam::Text(address)],fn(r : sql::SqlRow) -> (String, sql::SqlParam) { (r.col_text(0), store::param_as_read(r,1)) }) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => {
-      let profs = j_arr(parse_json_or_null(sql::col_text(rs[0],0)),"profiles")
-      if profs.length() > 0 { return keep_prepared_profiles(db,address,profs,lang,key,rs[0][1],served,decorate).1 }
+      let profs = j_arr(parse_json_or_null(rs[0].0),"profiles")
+      if profs.length() > 0 { return keep_prepared_profiles(db,address,profs,lang,key,rs[0].1.json(),served,decorate).1 }
     }
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
