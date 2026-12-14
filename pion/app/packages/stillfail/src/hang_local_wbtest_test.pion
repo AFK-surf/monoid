@@ -642,9 +642,18 @@ test "hang_summary_metric_params says Apple's presenting stages and the system, 
     panic("low_power 2: true")
   }
   let none = attrs_of(hang_summary_metric_params(s, 10.0))
-  for k in ["os_major", "low_power"] {
+  for k in ["os_major", "low_power", "thermal_status"] {
     if collections::ordered_map_get_mapkey(none, k) is Some(_) {
       panic(k + " not said: left out")
+    }
+  }
+  // the thermal state on Android's scale, 1 more than it said (0 not said, left out; past shutdown not one it says)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, thermal=1)), "thermal_status", 0.0)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, thermal=4)), "thermal_status", 3.0)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, thermal=7)), "thermal_status", 6.0)
+  for t in [0, -1, 8] {
+    if collections::ordered_map_get_mapkey(attrs_of(hang_summary_metric_params(s, 10.0, thermal=t)), "thermal_status") is Some(_) {
+      panic("thermal_status not said: left out")
     }
   }
 

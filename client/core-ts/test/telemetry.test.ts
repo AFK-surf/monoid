@@ -354,6 +354,7 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           screens: 2,
           os_major: 15,
           low_power: false,
+          thermal_status: 2,
           gpu_stage_frames: 12,
           gpu_stage_every: 16,
           gpu_main_ms: 60.5,
@@ -475,8 +476,8 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.equal(hang0["stillfail.worst_paint_ms"], 1.05);
     // where the presenting queue's time went (Apple's stages) and what the host says of the system, allowed
     assert.deepEqual(
-      ["stage_frames", "queue_over", "queue_max_ms", "ring_over", "ring_max_ms", "drawable_over", "drawable_max_ms", "encode_over", "encode_max_ms", "job_over", "job_max_ms", "link_ms_min", "link_ms_max", "fallback_link", "windows", "screens", "os_major", "low_power"].map((k) => hang0[`stillfail.${k}`]),
-      [1180, 1, 9.5, 0, 0.4, 31, 15.25, 0, 2.1, 33, 17.8, 8.33, 16.67, 0, 1, 2, 15, false],
+      ["stage_frames", "queue_over", "queue_max_ms", "ring_over", "ring_max_ms", "drawable_over", "drawable_max_ms", "encode_over", "encode_max_ms", "job_over", "job_max_ms", "link_ms_min", "link_ms_max", "fallback_link", "windows", "screens", "os_major", "low_power", "thermal_status"].map((k) => hang0[`stillfail.${k}`]),
+      [1180, 1, 9.5, 0, 0.4, 31, 15.25, 0, 2.1, 33, 17.8, 8.33, 16.67, 0, 1, 2, 15, false, 2],
     );
     // where Android's GPU time went by render pass (sums over the frames timed) and what its worst frame went on, allowed
     assert.deepEqual(

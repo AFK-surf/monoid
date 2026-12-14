@@ -284,6 +284,7 @@ __attribute__((unused)) static NSDictionary *sf_hottest_js(NSData *traceData) {
 }
 
 static NSDictionary *sf_native_mem_props(NSDictionary *before, NSDictionary *after, NSString **headline);
+static NSString *sf_pion_slab_summary(NSDictionary *before, NSDictionary *after);
 
 /// Truncates `s` to at most `maxChars` UTF-16 units without splitting a composed character sequence or surrogate pair.
 static NSString *sf_cap_text(NSString *s, NSUInteger maxChars) {
@@ -371,6 +372,8 @@ __attribute__((unused)) static NSString *sf_memory_runaway_trace_summary(
       }
       if (tagItems.count) [parts addObject:[@"tags=" stringByAppendingString:[tagItems componentsJoinedByString:@","]]];
     }
+    NSString *slab = sf_pion_slab_summary(sf_dict(nativeBefore[@"pion_slab"]), sf_dict(nativeAfter[@"pion_slab"]));
+    if (slab) [parts addObject:slab];
   }
   if (windowMs > 0 && statsAfter) {
     NSDictionary *csBefore = sf_dict(statsBefore[@"calls"]);
@@ -804,11 +807,54 @@ static NSDictionary *sf_native_mem_props(NSDictionary *before, NSDictionary *aft
   return n;
 }
 
+/// The Pion runtime's allocator as `pion_rt_allocator_stats` says it (`st[0..6]`: mapped slab pages, a page's bytes,
+/// partly free pages, lists other threads freed into, TLS medium caches' bytes, threads with caches, trims asked), as a
+/// snapshot keeps it (`pion_slab`); nil where the runtime has none of it (no Pion slab, or no Pion runtime at all).
+__attribute__((unused)) static NSDictionary *sf_pion_slab_from_stats(const int64_t st[7]) {
+  if (!(st[0] > 0 || st[4] > 0 || st[5] > 0 || st[6] > 0)) return nil;
+  int64_t pageBytes = st[1] > 0 ? st[1] : 0;
+  int64_t mapped = st[0] > 0 && pageBytes > 0 && st[0] <= INT64_MAX / pageBytes ? st[0] * pageBytes : 0;
+  return @{
+    @"mapped_bytes" : @(mapped),
+    @"partial_pages" : @(st[2] > 0 ? st[2] : 0),
+    @"remote_lists" : @(st[3] > 0 ? st[3] : 0),
+    @"med_bytes" : @(st[4] > 0 ? st[4] : 0),
+    @"tls_threads" : @(st[5] > 0 ? st[5] : 0),
+    @"trim_epoch" : @(st[6] > 0 ? st[6] : 0),
+  };
+}
+
+/// What a summary says of the Pion slab (`sf_pion_slab_from_stats`): `pion_slab=180MB(p=42,med=12MB,thr=3,ep=9)`, with
+/// what its mapped pages grew since the window began (`+24`) where both ends have it and it moved; nil with none.
+static NSString *sf_pion_slab_summary(NSDictionary *before, NSDictionary *after) {
+  uint64_t mapped = 0;
+  if (!after || !sf_snap_u64(after, @"mapped_bytes", &mapped)) return nil;
+  uint64_t partial = 0, med = 0, threads = 0, epoch = 0, mappedBefore = 0;
+  sf_snap_u64(after, @"partial_pages", &partial);
+  sf_snap_u64(after, @"med_bytes", &med);
+  sf_snap_u64(after, @"tls_threads", &threads);
+  sf_snap_u64(after, @"trim_epoch", &epoch);
+  int64_t mappedMb = (int64_t)(mapped / SF_MIB);
+  NSString *grew = @"";
+  if (before && sf_snap_u64(before, @"mapped_bytes", &mappedBefore)) {
+    int64_t d = mappedMb - (int64_t)(mappedBefore / SF_MIB);
+    if (d != 0) grew = [NSString stringWithFormat:@"%+lld,", d];
+  }
+  return [NSString stringWithFormat:@"pion_slab=%lldMB(%@p=%llu,med=%lldMB,thr=%llu,ep=%llu)", mappedMb, grew,
+                                    partial, (int64_t)(med / SF_MIB), threads, epoch];
+}
+
 #if !TARGET_OS_IPHONE
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <mach/vm_statistics.h>
 #include <malloc/malloc.h>
+
+#ifndef SF_REPORTS_PURE
+/// The Pion runtime's allocator counts (`pion_rt.c`, linked into every program that builds this file but the test).
+/// Called by name, never looked up: the app is linked with `-dead_strip`, which drops a symbol nothing references.
+extern void pion_rt_allocator_stats(int64_t *out, int32_t count);
+#endif
 
 /// What Metal has allocated on the app's drawing device, set by the app's host (sf_mem_watch_start) where it has one:
 /// the test has none.
@@ -927,6 +973,13 @@ __attribute__((unused)) static NSDictionary *sf_native_mem_snapshot(void) {
   snap[@"malloc_blocks"] = @((uint64_t)st.blocks_in_use);
   uint64_t metal = 0;
   if (sf_metal_allocated && sf_metal_allocated(&metal)) snap[@"metal_allocated"] = @(metal);
+#ifndef SF_REPORTS_PURE
+  // the Pion runtime's own allocator, what of `anon_0` is its slab pages and caches
+  int64_t pionSt[7] = {0};
+  pion_rt_allocator_stats(pionSt, 7);
+  NSDictionary *slab = sf_pion_slab_from_stats(pionSt);
+  if (slab) snap[@"pion_slab"] = slab;
+#endif
 
   uint64_t tagDirty[256] = {0};
   mach_vm_address_t addr = 0;
@@ -1291,6 +1344,19 @@ static int32_t sf_os_major(NSOperatingSystemVersion os) {
 /// not take, so the app says nothing of it there).
 static int32_t sf_low_power_said(BOOL known, BOOL on) {
   return !known ? 0 : on ? 2 : 1;
+}
+
+/// The system's thermal state as `thermal_status` answers it: 1 more than Android's `PowerManager.THERMAL_STATUS_*`
+/// of the same severity (Nominal NONE 0, Fair LIGHT 1, Serious SEVERE 3, Critical CRITICAL 4), 0 not known.
+static int32_t sf_thermal_status_said(BOOL known, NSProcessInfoThermalState st) {
+  if (!known) return 0;
+  switch (st) {
+    case NSProcessInfoThermalStateNominal: return 1;
+    case NSProcessInfoThermalStateFair: return 2;
+    case NSProcessInfoThermalStateSerious: return 4;
+    case NSProcessInfoThermalStateCritical: return 5;
+  }
+  return 0;
 }
 
 #ifndef SF_REPORTS_PURE
@@ -1796,13 +1862,15 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
   }
   if ([what isEqual:@"bar_switch_ready"]) return sf_app_bundle() ? 1 : 0;
   if ([what isEqual:@"crash_pending"]) return sf_scan_crash_pending_mask();
-  // what a hang summary says of the system (reports.pion's hang_summary_metric_params): its major version, and whether
-  // Low Power Mode is on (which may hold the display at 60 Hz)
+  // what a hang summary says of the system (reports.pion's hang_summary_metric_params): its major version, whether
+  // Low Power Mode is on (which may hold the display at 60 Hz), and its thermal state
   if ([what isEqual:@"os_major"]) return sf_os_major(NSProcessInfo.processInfo.operatingSystemVersion);
   if ([what isEqual:@"low_power"]) {
     if (@available(iOS 9.0, macOS 12.0, *)) return sf_low_power_said(YES, NSProcessInfo.processInfo.lowPowerModeEnabled);
     return sf_low_power_said(NO, NO);
   }
+  // how hot the system says it runs (it slows the CPU and GPU as it grows), on Android's scale
+  if ([what isEqual:@"thermal_status"]) return sf_thermal_status_said(YES, NSProcessInfo.processInfo.thermalState);
   // the theme the person chose, kept for the window's ground as the app next starts (sf_set_theme_pref): 1 taken
   if ([what isEqual:@"set_theme_pref"]) return sf_set_theme_pref(NSUserDefaults.standardUserDefaults, a);
   if ([what isEqual:@"theme_pref"]) return sf_theme_pref(NSUserDefaults.standardUserDefaults);

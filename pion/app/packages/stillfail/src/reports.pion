@@ -158,12 +158,13 @@ fn chats_band(n : Int) -> String {
 /// messages' parsing meanwhile; `wire` those messages counted (core::parsed_said: how many and their bytes, then those
 /// of them parsed while a finger dragged, `moved_core_*`) beside the frames a finger moved in (`moved_frames`, below); `scale`
 /// the stations and chats the workspace in view has (sfbase's chats_scale_seen), said in bands alone; `system` what the
-/// host says of the system (hang_summary_system: its major version, Low Power Mode 2 on, 1 off; 0 not said). So a
+/// host says of the system (hang_summary_system: its major version, Low Power Mode 2 on, 1 off; 0 not said), `thermal`
+/// its thermal state (hang_summary_thermal: Android's `PowerManager.THERMAL_STATUS_*` + 1; 0 not said). So a
 /// scroll that stalls can be set against what the core said as it scrolled and how large the workspace is. `moved_top`
 /// and `moved_max` what those parsed while a finger dragged were (core::parsed_moved_top: the topics and calls of the
 /// most bytes, the largest message), each said only where there was one. `sampled` (said only where true) marks one of
 /// the windows a finger moved in sent whatever it holds (hang_drag_window_sampled).
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false) -> codec::Json {
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -219,6 +220,9 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   if system.1 == 1 || system.1 == 2 {
     attrs.set("low_power", if system.1 == 2 { codec::Json::True } else { codec::Json::False })
   }
+  if thermal >= 1 && thermal <= 7 {
+    attrs.set("thermal_status", codec::Json::Number((thermal - 1).to_double(), Option::None))
+  }
   let worst_page = hang_summary_worst_page(s.by_page)
   if worst_page != "" {
     attrs.set("worst_page", codec::Json::String(worst_page))
@@ -270,9 +274,16 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
 
 ///|
 /// What the host says of the system for a hang summary: its major version (0 not said) and Low Power Mode (2 on, 1 off,
-/// 0 not said). Apple's host says both; every other answers 0, as to any name it does not take.
+/// 0 not said). Apple's and Android's hosts say both; every other answers 0, as to any name it does not take.
 fn hang_summary_system() -> (Int, Int) {
   (host_tell("os_major", "", "", 0, 0), host_tell("low_power", "", "", 0, 0))
+}
+
+///|
+/// What the host says of the system's thermal state for a hang summary (a hot device slows its CPU and GPU): 1 more
+/// than Android's `PowerManager.THERMAL_STATUS_*` (1 none .. 7 shutdown; Apple's states on that scale), 0 not said.
+fn hang_summary_thermal() -> Int {
+  host_tell("thermal_status", "", "", 0, 0)
 }
 
 ///|
@@ -871,7 +882,7 @@ fn reports_start() -> Unit {
     // (counted whether sent or not, so which windows are sampled never hangs on what they hold or on reporting)
     let drag_sampled = hang_drag_window_sampled(s)
     if (hang_summary_should_send(s) || drag_sampled) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled))
+      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal()))
     }
   }))
   if !has_host { return }
