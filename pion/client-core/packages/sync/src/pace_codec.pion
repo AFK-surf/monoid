@@ -473,6 +473,136 @@ fn decode_pace_compact(said : base_codec::Json) -> Option[base_codec::Json] {
   Some(base_codec::json_obj(out))
 }
 
+/// Whether `decode_pace_compact` takes `said` (`Some`), read the way it reads it but making nothing: what is kept of a
+/// station's pace is held as it was written and decoded only as one asks it whole (`cc_profile_pace.pion` `pace_whole`).
+fn pace_compact_ok(said : base_codec::Json) -> Bool {
+  match base_codec::json_get(said, "compact") {
+    Some(v) if pace_int_opt(v) == Some(1) => ()
+    _ => return false
+  }
+  match base_codec::json_get(said, "profiles") {
+    Some(base_codec::Json::Obj(fields)) => {
+      for f in fields {
+        if !pace_compact_profile_ok(f.1) {
+          return false
+        }
+      }
+    }
+    _ => return false
+  }
+  pace_speed_list_ok(base_codec::json_get(said, "speedHours")) && pace_speed_list_ok(base_codec::json_get(said, "speedQuarters")) &&
+  pace_cache_list_ok(base_codec::json_get(said, "cacheHours")) && pace_cache_list_ok(base_codec::json_get(said, "cacheQuarters"))
+}
+
+/// `pace_decode_window_tuple`'s `Some`.
+fn pace_window_tuple_ok(t : base_codec::Json) -> Bool {
+  match t {
+    base_codec::Json::Arr(xs) if xs.length() >= 4 && xs.length() <= 7 =>
+    pace_num_opt(xs[0]).is_some() && pace_null_or_num(xs[1]) && pace_null_or_num(xs[2]) &&
+    (match xs[3] { base_codec::Json::Null => true; base_codec::Json::Str(_) => true; _ => false })
+    _ => false
+  }
+}
+
+fn pace_null_or_num(v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Null => true
+    base_codec::Json::Num(_, _) => true
+    _ => false
+  }
+}
+
+/// `pace_decode_compact_profile`'s `Some`.
+fn pace_compact_profile_ok(t : base_codec::Json) -> Bool {
+  let pair = match t {
+    base_codec::Json::Arr(a) if a.length() == 2 => a
+    _ => return false
+  }
+  let (raw_q, raw_s) = match (pair[0], pair[1]) {
+    (base_codec::Json::Arr(q), base_codec::Json::Arr(s)) => (q, s)
+    _ => return false
+  }
+  for q in raw_q {
+    match q {
+      base_codec::Json::Arr(qx) if qx.length() == 3 => {
+        if pace_int_opt(qx[0]).is_none() || pace_num_opt(qx[1]).is_none() {
+          return false
+        }
+        match qx[2] {
+          base_codec::Json::Arr(ws) => {
+            for w in ws {
+              if !pace_window_tuple_ok(w) {
+                return false
+              }
+            }
+          }
+          _ => return false
+        }
+      }
+      _ => return false
+    }
+  }
+  for s in raw_s {
+    match s {
+      base_codec::Json::Arr(sx) if sx.length() == 3 => {
+        if pace_int_opt(sx[0]).is_none() || pace_num_opt(sx[2]).is_none() {
+          return false
+        }
+        match sx[1] { base_codec::Json::Str(_) => (); _ => return false }
+      }
+      _ => return false
+    }
+  }
+  true
+}
+
+/// `pace_decode_speed_list`'s `Some`.
+fn pace_speed_list_ok(list : Option[base_codec::Json]) -> Bool {
+  let xs = match list {
+    None => return true
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return false
+  }
+  for r in xs {
+    match r {
+      base_codec::Json::Arr(rx) if rx.length() == 4 => {
+        if pace_int_opt(rx[0]).is_none() || pace_num_opt(rx[2]).is_none() || pace_num_opt(rx[3]).is_none() {
+          return false
+        }
+        match rx[1] { base_codec::Json::Str(_) => (); _ => return false }
+      }
+      _ => return false
+    }
+  }
+  true
+}
+
+/// `pace_decode_cache_list`'s `Some`.
+fn pace_cache_list_ok(list : Option[base_codec::Json]) -> Bool {
+  let xs = match list {
+    None => return true
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return false
+  }
+  for r in xs {
+    match r {
+      base_codec::Json::Arr(rx) if rx.length() == 12 || rx.length() == 13 => {
+        if pace_int_opt(rx[0]).is_none() {
+          return false
+        }
+        match (rx[1], rx[2]) { (base_codec::Json::Str(_), base_codec::Json::Str(_)) => (); _ => return false }
+        for i in 3..<rx.length() {
+          if pace_num_opt(rx[i]).is_none() {
+            return false
+          }
+        }
+      }
+      _ => return false
+    }
+  }
+  true
+}
+
 /// Extracts `(from_hour, max_hour, max_quarter)` bounds from a canonical or compact PaceView JSON.
 fn pace_bounds(view : base_codec::Json) -> (Int, Int, Int) {
   let from_hour = match base_codec::json_get(view, "fromHour") {

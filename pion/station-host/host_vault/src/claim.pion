@@ -32,6 +32,9 @@ pub struct RunGrant {
   extra_scrub : ImmArray[String]
 }
 
+// The request a grant answers (what a revocation names it by, grant_manage.pion).
+pub fn RunGrant::grant_id(self : RunGrant) -> String { self.id }
+
 // A grant's secret as another station sent it with a command (`vault.run`): `secret` its kind, name and fields.
 pub fn RunGrant::incoming(id : String, mode : String, hosts : Array[String], secret : base_codec::Json) -> Result[RunGrant, String] {
   let f = base_codec::json_get(secret, "fields").unwrap_or(base_codec::Json::Null)
@@ -76,6 +79,19 @@ fn grant_row_with_raw(tx : sql_db::Db, ws : String, id : String, session : Strin
 fn grant_row(tx : sql_db::Db, ws : String, id : String, session : String) -> Result[base_codec::Json, GrantError] {
   let (v, _) = grant_row_with_raw(tx, ws, id, session)?
   Ok(v)
+}
+
+// What a plain grant is known by while it is used: the approval it was (its request, item, mode, hosts, when), not the
+// end its owner may give it again since (`scope`, `exp`, `timeout`: grant_manage.pion), so a use under way outlives that.
+fn plain_version(grant : base_codec::Json) -> String {
+  match grant {
+    Obj(fs) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fs { if f.0 != "scope" && f.0 != "exp" && f.0 != "timeout" { kept.push(f) } }
+      base_codec::json_stringify(base_codec::json_obj(kept))
+    }
+    _ => base_codec::json_stringify(grant)
+  }
 }
 
 // Claim exactly one invocation across processes, including after a handover.
@@ -149,7 +165,7 @@ pub fn claim_plain(
       }
     }
     Ok(RunGrant::{
-      id: id, mode: mode, hosts: hosts.to_imm(), locked:false, signer:"",device:"",sign_key:"", secret: item.value, variable:variable, filename:item.filename, username:item.username, version: base_codec::json_stringify(grant), until: next,
+      id: id, mode: mode, hosts: hosts.to_imm(), locked:false, signer:"",device:"",sign_key:"", secret: item.value, variable:variable, filename:item.filename, username:item.username, version: plain_version(grant), until: next,
       run_on: run_on, run_on_name: field(on,"name"), secret_json: base_codec::json_stringify(item.secret), timeout_json: base_codec::json_stringify(timeout),
       extra_scrub: empty_imm_strings(),
     })
@@ -164,7 +180,7 @@ pub fn run_active(db : sql_db::Db, caller : Caller, home : String, run : RunGran
     let stored = grant_row(db, target_ws, run.id, session)?
     let grant = base_codec::json_get(stored, "grant").unwrap_or(base_codec::Json::Null)
     let request = base_codec::json_get(stored, "request").unwrap_or(base_codec::Json::Null)
-    if base_codec::json_stringify(grant) != run.version || integer(stored, "until").unwrap_or(integer(grant, "exp").unwrap_or(0L)) <= now {
+    if plain_version(grant) != run.version || integer(stored, "until").unwrap_or(integer(grant, "exp").unwrap_or(0L)) <= now {
       return Ok(false)
     }
     let item = load_item(db, target_ws, field(grant, "item"))?
@@ -183,7 +199,7 @@ pub fn renew_plain(db : sql_db::Db, caller : Caller, home : String, run : RunGra
     let grant = base_codec::json_get(stored, "grant").unwrap_or(base_codec::Json::Null)
     let request = base_codec::json_get(stored, "request").unwrap_or(base_codec::Json::Null)
     let until = integer(stored, "until").unwrap_or(integer(grant, "exp").unwrap_or(0L))
-    if base_codec::json_stringify(grant) != run.version || until <= now {
+    if plain_version(grant) != run.version || until <= now {
       return Ok(None)
     }
     let item = load_item(tx, caller.workspace, field(grant, "item"))?

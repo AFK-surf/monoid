@@ -265,6 +265,8 @@ export const TOPICS = {
   filesTabs: { workspace: S },
   downloads: {},
   vaultUses: { workspace: S, vault: S, item: S },
+  /// The grants a workspace's stations hold now, by item; one item's alone with `vault` and `item` (views/vault-grants.ts).
+  vaultGrants: { workspace: S, vault: ["string", "skip"], item: ["string", "skip"] },
 } as const satisfies Record<string, Spec>;
 
 export type TopicName = keyof typeof TOPICS;

@@ -67,6 +67,56 @@ pub fn get_profile_pace(db : sql::Sql, st : String) -> sql::SqlResult[Option[Pro
   }
 }
 
+/// Every station's kept pace of workspace `ws` in one read (`address` between `ws/` and `ws0`, the table's key), by
+/// address: the place of a workspace's accounts asks all of them at once, never a statement a station.
+pub fn get_workspace_profile_paces(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, ProfilePaceRow]] {
+  let out : Map[String, ProfilePaceRow] = Map::new()
+  if ws.length() == 0 || !has_profile_pace_table(db) {
+    return sql::SqlResult::Ok(out)
+  }
+  match db.all(
+    "SELECT address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address >= ? AND address < ?",
+    params=[base_codec::json_str(ws + "/"), base_codec::json_str(ws + "0")],
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        out.set(sql::col_text(r, 0), ProfilePaceRow::{
+          etag: sql::col_text(r, 1),
+          rev: sql::col_text(r, 2),
+          from_hour: sql::col_int(r, 3),
+          max_hour: sql::col_int(r, 4),
+          max_quarter: sql::col_int(r, 5),
+          body: sql::col_text(r, 6),
+          updated_at: sql::col_int64(r, 7),
+        })
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Every station's pace of workspace `ws` still kept where it was before `profile_pace` (`station`'s
+/// `memory\nprofilePace`), in one read, by address: its JSON as written.
+pub fn get_workspace_legacy_profile_paces(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  if ws.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  match db.all(
+    "SELECT address, json FROM station WHERE kind = 'memory\nprofilePace' AND address >= ? AND address < ?",
+    params=[base_codec::json_str(ws + "/"), base_codec::json_str(ws + "0")],
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        out.set(sql::col_text(r, 0), sql::col_text(r, 1))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
 pub fn put_profile_pace(
   db : sql::Sql,
   st : String,

@@ -217,15 +217,17 @@ pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) 
   let mut gap = false
   while lo <= last {
     let hi = if last - lo >= ENTRY_RANGE_CHUNK { lo + ENTRY_RANGE_CHUNK - 1 } else { last }
-    let rs = match store.db.all(sql_window_at(), params=[base_codec::json_str(store.station), base_codec::json_int(thread), base_codec::json_int(lo), base_codec::json_int(hi)]) {
+    let rs = match rows_typed(store.db, sql_window_at(), [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(lo), sql::SqlParam::Int(hi)], fn(r : sql::SqlRow) -> (Int, String) {
+      (r.col_int(0), r.col_text(1))
+    }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => rs
     }
     let before = raw.length()
     for r in rs {
-      let n = sql::col_int(r, 0)
+      let n = r.0
       if n != first + raw.length() { break }
-      let item = match base_codec::json_parse(sql::col_text(r, 1)) {
+      let item = match base_codec::json_parse(r.1) {
         base_codec::JsonParseResult::Ok(j) => j
         _ => base_codec::json_null()
       }
@@ -249,8 +251,8 @@ pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) 
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           }
         } else {
-          match store.db.all(sql_entry_between_any(), params=[base_codec::json_str(store.station), base_codec::json_int(thread), base_codec::json_int(hi), base_codec::json_int(last)]) {
-            sql::SqlResult::Ok(rows) => gap = rows.length() > 0
+          match row_typed(store.db, sql_entry_between_any(), [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(hi), sql::SqlParam::Int(last)], fn(_ : sql::SqlRow) -> Bool { true }) {
+            sql::SqlResult::Ok(found) => gap = found.is_some()
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           }
         }

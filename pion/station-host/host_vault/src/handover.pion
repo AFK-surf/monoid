@@ -105,7 +105,18 @@ fn VaultActor::claim_plain_checked(
       }
     }
   }
-  claim_plain(db, caller, home, id, mode, now, plain_allowed, browser_resume=browser_resume, grant_ws=grant_ws)
+  let target_ws = if grant_ws != "" { grant_ws } else { caller.workspace }
+  let once = !browser_resume && (match db.first("SELECT body FROM vault_grants WHERE ws=? AND id=?", [text(target_ws), text(id)]) {
+    Ok(Some(row)) => match base_codec::json_parse(row_text(row, "body")) {
+      Ok(stored) => field(base_codec::json_get(stored, "grant").unwrap_or(base_codec::json_null()), "scope") == "once"
+      Err(_) => false
+    }
+    _ => false
+  })
+  let claimed = claim_plain(db, caller, home, id, mode, now, plain_allowed, browser_resume=browser_resume, grant_ws=grant_ws)
+  // (one use spent: told, as keeper.ts `spend`)
+  if once && claimed.is_ok() { self.grants_changed(target_ws) }
+  claimed
 }
 
 // --- O(1) per-session held grant index (keeper.ts `#heldBySession` + `#heldOrder`) ---
@@ -346,6 +357,7 @@ fn held_entry_json(ws : String, id : String, g : Lease, until : Int64, uses : In
   ]
   if g.mine && g.mine_rev >= 0L { entry_fields.push(("mineRev", base_codec::json_int64(g.mine_rev))) }
   if g.mine && g.mine_end > 0L { entry_fields.push(("mineEnd", base_codec::json_int64(g.mine_end))) }
+  if g.amend_at > 0L { entry_fields.push(("amendAt", base_codec::json_int64(g.amend_at))) }
   if g.signer != "" && g.device != "" && g.sign_key != "" {
     entry_fields.push(("signer", base_codec::json_obj([
       ("sub", text(g.signer)),
@@ -756,6 +768,7 @@ fn lease_from_carried(h : base_codec::Json, now : Int64) -> Option[(String, Stri
     fixed_sec: mine_fixed_sec(grant),
     mine_rev: integer(h, "mineRev").unwrap_or(-1L),
     mine_end: integer(h, "mineEnd").unwrap_or(0L),
+    amend_at: integer(h, "amendAt").unwrap_or(0L),
   }
   Some((ws, id, lease, until, uses))
 }

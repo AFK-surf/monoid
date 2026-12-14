@@ -34,8 +34,8 @@ import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { PLATFORM_STARTER_UNKNOWN, isPlatformName, starterOf } from "../sessions/starter.ts";
 import { hold } from "../updates/holds.ts";
 import { stateOf } from "../browser/signins.ts";
-import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, certOwners, listingOk, saveContext, seal, signedOk, signersOf } from "./crypto.ts";
-import { type Carried, type Held, Keeper, accountOf, hostAllowed, valueOf } from "./keeper.ts";
+import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type GrantAmend, type GrantRevoke, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Timeout, type Vault, SCOPES, TAG, allows, certOk, certOwners, grantAmendShapeOk, grantRevokeShapeOk, listingOk, saveContext, seal, signedOk, signersOf, timeoutOk } from "./crypto.ts";
+import { type Carried, type Held, Keeper, LASTS, accountOf, hostAllowed, valueOf } from "./keeper.ts";
 import { ownChat } from "./mine.ts";
 import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, OPEN_REFUSED, openToWorkspace, plainOk } from "./plain.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
@@ -50,7 +50,7 @@ import { reboxIndexComplete, REBOX_LEGACY, REBOX_READY } from "./rebox-index.ts"
 export const CARRIED_SAVE_PENDING = "SELECT body FROM vault_requests WHERE ws = ? AND id = ? AND status = 'pending'";
 const LISTING_PREFIX = 32;
 const EXPIRED_GRANT_BATCH = 32;
-type SavedGrant = { request: Request; grant: Omit<Grant, "secret">; uses: number; until?: number };
+type SavedGrant = { request: Request; grant: Omit<Grant, "secret">; uses: number; until?: number; amendAt?: number };
 type RestoreRow = { ws: string; id: string; body: string };
 type ExpiredGrant = { row: RestoreRow; saved: SavedGrant; now: number };
 
@@ -220,6 +220,8 @@ export type SecretsDeps = {
   backfill?: { previousGone?: Promise<void>; priority?: SharedArrayBuffer };
   /// The chats' browsers (browser/browsers.ts), for sign-ins (kind browser); none: no sign-in is kept or given.
   browsers?: SignIns;
+  /// This station's id, which a change of a grant held here is signed for (none: none is taken).
+  station?(): string | null;
 };
 
 /// What the vault asks of the chats' browsers for sign-ins (browser/browsers.ts Browsers).
@@ -245,7 +247,8 @@ type SaveScope = { ws: string; owner: string };
 export type SecretsCarried = { keeper: Carried; unsaved: [string, Record<string, string>, SaveScope[]?][] };
 
 /// A command sent to another station to run, or one it sent here, waiting for how it ended.
-type Away = { station: string; session?: string; workspace?: string; done(result: Json): void; used?(): number | null };
+/// `grant`: the grant it runs with, so taking that grant back stops it there too.
+type Away = { station: string; session?: string; workspace?: string; grant?: string; done(result: Json): void; used?(): number | null };
 
 /// A request as the station keeps it: the contract's, and where its card is.
 type Kept = { request: Request; thread: number | null; cardTs: string | null; raw?: string };
@@ -276,6 +279,21 @@ export type CrossUse = {
   hosts: string[];
   denied?: true;
 };
+
+/// A grant held on this station as the pages show it (授权管理, GET vault/grants): never its secret. `isPool`: the
+/// station's shared one, for all its owner's chats here; `maxLasts`: the longest its item gives now; `needsTimeout`:
+/// its request asked for one, so any end it is given keeps one.
+export type GrantView = {
+  id: string; ws: string; vault: string; vaultName: string | null; vaultScope: "personal" | "workspace" | "plain";
+  item: string; itemName: string | null; itemKind: Kind | null; session: string; chatTitle: string | null;
+  mode: Mode; hosts: string[]; scope: Scope; timeout?: Timeout; grantedAt: number; expiresAt: number; uses: number;
+  isPool: boolean; reusedFrom?: string; mineEnd?: number; cross?: Request["cross"]; runOn?: Request["runOn"];
+  signerSub?: string; signerDevice?: string; maxLasts: Scope; needsTimeout: boolean; canRevoke: boolean; canAmend: boolean;
+};
+
+/// Why a change of a grant is refused: its HTTP status and code.
+export type GrantRefusal = { status: number; code: string; error: string };
+const GRANT_GONE: GrantRefusal = { status: 404, code: "vault_unknown", error: "no such grant held here: it ran out, ended or was taken back" };
 
 /// What a station from before a method answers it with: as a method it does not know, or as one of its remote tasks.
 const FROM_BEFORE = /unknown method|task key are required|unknown task/;
@@ -334,6 +352,8 @@ export class Secrets {
   readonly #reboxPending = new Map<string, { ws: string; device: string; signer: string; delay: number }>();
   #reboxFibers: Fibers | null = null;
   #reboxScheduled = false;
+  /// Who hears that a workspace's grants here changed (`vault-grants-changed`).
+  readonly #grantsChanged: ((ws: string) => void)[] = [];
   /// Commands sent to other stations, by the id they say how they ended under (`vault.done`).
   readonly #away = new Map<string, Away>();
   /// The commands other stations send to run here (vault/incoming.ts).
@@ -378,6 +398,7 @@ export class Secrets {
     };
     this.keeper = new Keeper(() => Math.floor(d.now() / 1000), {
       ended,
+      changed: (ws) => { for (const f of this.#grantsChanged) f(ws); },
       // The station's shared grant ends for good once its item no longer gives it so, however it is listed after.
       fits: (h) => this.#mineFits(h),
       mineRev: () => {
@@ -400,7 +421,7 @@ export class Secrets {
           if (h.request.vault !== PLAIN) return;
           const { secret: _, ...grant } = h.grant;
           d.db.prepare("INSERT INTO vault_grants (ws, id, session, body) VALUES (?, ?, ?, ?) ON CONFLICT (ws, id) DO UPDATE SET body = excluded.body")
-            .run(h.request.ws, h.request.id, h.request.session, JSON.stringify({ request: h.request, grant, uses: h.uses, ...(h.until === undefined ? {} : { until: h.until }) }));
+            .run(h.request.ws, h.request.id, h.request.session, JSON.stringify({ request: h.request, grant, uses: h.uses, ...(h.until === undefined ? {} : { until: h.until }), ...(h.amendAt === undefined ? {} : { amendAt: h.amendAt }) }));
         },
         current: (h) => {
           if (h.request.vault !== PLAIN) {
@@ -707,7 +728,7 @@ export class Secrets {
     // A previous station can renew or use a grant while this station is starting. Do not delete its newer version.
     for (let attempt = 0; row !== undefined && attempt < 3; attempt++) {
       const now = attempt === 0 && firstNow !== undefined ? firstNow : Math.floor(this.#d.now() / 1000);
-      const { request, grant, uses, until } = attempt === 0 && first !== undefined ? first : JSON.parse(row.body) as SavedGrant;
+      const { request, grant, uses, until, amendAt } = attempt === 0 && first !== undefined ? first : JSON.parse(row.body) as SavedGrant;
       let checked: { body: string | null; owner: string; limit: { lasts: Scope; at: number } | null | undefined } | undefined;
       if ((until ?? grant.exp) > now && !ended(request.session) && this.#plainHeld(row.ws)) {
         const snapshot = this.#d.plain.itemSnapshot(row.ws, request.item);
@@ -735,7 +756,7 @@ export class Secrets {
             row = { ...row, body: current.body };
             continue;
           }
-          this.keeper.restore({ request, grant: { ...grant, secret: "" } as Grant, secret: secret!, uses, ...(until === undefined ? {} : { until }) });
+          this.keeper.restore({ request, grant: { ...grant, secret: "" } as Grant, secret: secret!, uses, ...(until === undefined ? {} : { until }), ...(Number.isSafeInteger(amendAt) ? { amendAt } : {}) });
           return true;
         }
       }
@@ -3206,7 +3227,7 @@ export class Secrets {
       const stop = wall.after(ms + 120_000, () => {
         if (this.#away.delete(id)) reject(new Refused(`${on.name} did not say how the command ended; it may still have run`));
       });
-      this.#away.set(id, { station: on.id, done: (result) => (stop(), resolve(result)), ...(used ? { used } : {}), ...(typeof request.session === "string" ? { session: request.session } : {}), ...(typeof request.workspace === "string" ? { workspace: request.workspace } : {}) });
+      this.#away.set(id, { station: on.id, done: (result) => (stop(), resolve(result)), ...(used ? { used } : {}), ...(typeof request.session === "string" ? { session: request.session } : {}), ...(typeof request.workspace === "string" ? { workspace: request.workspace } : {}), ...(typeof request.grant === "string" ? { grant: request.grant } : {}) });
       ask(on.id, { ...request, id }).then(
         (answer) => {
           if ((answer as { started?: unknown } | null)?.started === true || !this.#away.delete(id)) return;
@@ -3286,6 +3307,213 @@ export class Secrets {
   /// The grants a session holds that may still be used.
   held(session: string): Held[] {
     return this.keeper.held(session);
+  }
+
+  // ── the grants held here, as people see and change them (授权管理) ──
+
+  /// `f` told the workspace whose grants here changed: taken, ended, run out or given another end.
+  onGrantsChanged(f: (ws: string) => void) {
+    this.#grantsChanged.push(f);
+  }
+
+  /// Whether `viewer` sees grant `h` (`see`) and may take it back or change its end (`change`), only ever in the
+  /// workspace of `lock`: the plain library's, its owner; a cross-workspace one, whose device signed it (never an email
+  /// the cloud vouches for); a personal vault's, its owner; a workspace vault's, its members (who approved it, or a
+  /// workspace owner or admin of its members, changes it).
+  #grantAccess(h: Held, lock: LockState | null, viewer: { sub: string; email: string }): { see: boolean; change: boolean; vault: Vault | null } {
+    const email = viewer.email.toLowerCase();
+    const r = h.request;
+    if (lock !== null && r.ws !== lock.ws) return { see: false, change: false, vault: null };
+    if (r.vault === PLAIN) {
+      const own = r.owner === email;
+      return { see: own, change: own, vault: null };
+    }
+    if (lock === null) return { see: false, change: false, vault: null };
+    if (r.cross !== undefined) {
+      const own = h.signer !== undefined && h.signer.sub === viewer.sub;
+      return { see: own, change: own, vault: null };
+    }
+    const v = this.#d.vaults.vault(r.ws, r.vault);
+    if (v === null || v.deleted || !v.members.includes(viewer.sub)) return { see: false, change: false, vault: v };
+    if (v.scope !== "workspace") return { see: v.owner === viewer.sub, change: v.owner === viewer.sub, vault: v };
+    const role = lock.members.get(viewer.sub)?.role;
+    return { see: true, change: h.signer?.sub === viewer.sub || role === "owner" || role === "admin", vault: v };
+  }
+
+  /// The longest grant `h`'s item is given for now (none: any); undefined where it is no longer listed for agents.
+  #maxLasts(h: Held): Scope | null | undefined {
+    const l = this.#listingOf(h.request);
+    return l === undefined ? undefined : this.#lastsOf(h.request, l);
+  }
+
+  /// GET vault/grants: the grants held here in `ws` that `viewer` sees, without their secrets.
+  async grantsFor(ws: string, lock: LockState | null, viewer: { sub: string; email: string }): Promise<GrantView[]> {
+    const views: GrantView[] = [];
+    for (const { held: h, pool } of this.keeper.grants()) {
+      const r = h.request;
+      if (r.ws !== ws) continue;
+      const access = this.#grantAccess(h, lock, viewer);
+      if (!access.see) continue;
+      const lasts = this.#maxLasts(h);
+      const listed = r.vault === PLAIN ? this.#d.plain.item(ws, r.item) : null;
+      const l = r.vault === PLAIN ? listed?.listing : this.#listingOf(r);
+      views.push({
+        id: r.id, ws, vault: r.vault,
+        vaultName: r.cross?.vaultName ?? access.vault?.name ?? null,
+        vaultScope: r.vault === PLAIN ? "plain" : access.vault?.scope === "workspace" ? "workspace" : "personal",
+        item: r.item, itemName: listed?.name ?? l?.name ?? null, itemKind: listed?.kind ?? l?.kind ?? null,
+        session: r.session, chatTitle: null, mode: h.grant.mode, hosts: [...h.grant.hosts], scope: h.grant.scope,
+        ...(h.grant.timeout ? { timeout: { ...h.grant.timeout } } : {}),
+        grantedAt: h.grant.at, expiresAt: h.until ?? h.grant.exp, uses: h.uses, isPool: pool,
+        ...(r.reused !== undefined ? { reusedFrom: r.reused } : {}),
+        ...(h.mineEnd !== undefined ? { mineEnd: h.mineEnd } : {}),
+        ...(r.cross !== undefined ? { cross: { ...r.cross } } : {}),
+        ...(r.runOn !== undefined ? { runOn: { ...r.runOn } } : {}),
+        ...(h.signer ? { signerSub: h.signer.sub, signerDevice: h.signer.device } : {}),
+        maxLasts: lasts ?? "chat", needsTimeout: r.timeout !== undefined || pool,
+        canRevoke: access.change, canAmend: access.change && lasts !== undefined && h.grant.scope !== "once",
+      });
+    }
+    const names = await this.#titles(new Set(views.filter((g) => !g.isPool).map((g) => g.session)));
+    for (const g of views) if (!g.isPool) g.chatTitle = names.get(g.session) ?? null;
+    return views;
+  }
+
+  /// The chats' titles, as their pages show them (`uses`).
+  async #titles(sessions: Set<string>): Promise<Map<string, string | null>> {
+    const names = new Map<string, string | null>();
+    const prepare = this.#d.hub.prepareLatestThreads;
+    const titleIfReady = this.#d.titleIfReady;
+    if (!titleIfReady || !prepare) {
+      for (const session of sessions) names.set(session, this.#title(session));
+      return names;
+    }
+    for (;;) {
+      const missing: string[] = [];
+      names.clear();
+      for (const session of sessions) {
+        try {
+          const name = titleIfReady(session);
+          if (name === undefined) missing.push(session);
+          else names.set(session, name);
+        } catch {
+          names.set(session, null);
+        }
+      }
+      if (missing.length === 0) return names;
+      await prepare(missing);
+    }
+  }
+
+  /// Grant `h` taken back by `by`: out of its chat's browser, ended where a command runs with it on another station,
+  /// said in the audit.
+  #takeBack(h: Held, by: string, taken: string[]) {
+    if (this.keeper.take(h.request.id) === null) return;
+    taken.push(h.request.id);
+    for (const [id, away] of this.#away) {
+      if (away.grant === h.request.id && away.workspace) void this.#d.ask?.(away.station, { method: "vault.revoke", workspace: away.workspace, id }).catch(() => {});
+    }
+    this.#audit(h.request, "revoked", `by ${by}`);
+  }
+
+  /// The grant a change names, and whether it is the station's shared one; a refusal where none is held here.
+  #changed(lock: LockState | null, viewer: { sub: string; email: string }, id: string, pool: boolean, plain: boolean): Held | GrantRefusal {
+    const h = this.keeper.find(id, pool);
+    if (h === null || (lock !== null && h.request.ws !== lock.ws)) return GRANT_GONE;
+    if ((h.request.vault === PLAIN) !== plain) {
+      return { status: 400, code: "vault_invalid", error: plain ? "an encrypted vault's grant is changed by a device's signature: POST vault/grants/revoke or vault/grants/amend" : "the plain library's grants are changed by POST vault/plain/grants/revoke or vault/plain/grants/amend" };
+    }
+    const access = this.#grantAccess(h, lock, viewer);
+    if (!access.see) return GRANT_GONE;
+    if (!access.change) return { status: 403, code: "vault_not_allowed", error: "only whoever approved it, the vault's owner, or a workspace owner or admin of a shared vault's members changes this grant" };
+    return h;
+  }
+
+  /// The signer of a change, `viewer`'s own device in the lock; else a refusal.
+  #signedBy(lock: LockState, viewer: { sub: string }, key: string): { sub: string; device: string } | GrantRefusal {
+    const s = signersOf(lock, key).find((x) => x.sub === viewer.sub);
+    return s ?? { status: 403, code: "vault_refused", error: "a change of a grant is signed by one of your own devices in the workspace's security mode" };
+  }
+
+  /// Takes back what `kind` names from `h`: the grant, the station's shared one (and, `cascade`, those taken from it),
+  /// or every one of its chat `viewer` may take back.
+  #revokeKind(h: Held, kind: "grant" | "pool" | "session", cascade: boolean, lock: LockState | null, viewer: { sub: string; email: string }, plain: boolean): { revoked: string[] } {
+    const by = plain ? viewer.email.toLowerCase() : viewer.sub;
+    const taken: string[] = [];
+    if (kind === "grant") this.#takeBack(h, by, taken);
+    else if (kind === "pool") {
+      if (this.keeper.takePool(h.request.id) !== null) this.#audit(h.request, "revoked", `shared grant, by ${by}`);
+      if (cascade) for (const c of this.keeper.reusedFrom(h.request.ws, h.request.id)) if (this.#grantAccess(c, lock, viewer).change) this.#takeBack(c, by, taken);
+    } else {
+      for (const c of this.keeper.inSession(h.request.session)) {
+        if (c.request.ws === h.request.ws && (c.request.vault === PLAIN) === plain && this.#grantAccess(c, lock, viewer).change) this.#takeBack(c, by, taken);
+      }
+    }
+    return { revoked: taken };
+  }
+
+  /// POST vault/grants/revoke: a grant held here taken back, as `viewer`'s device signed it (`GrantRevoke`): the chats'
+  /// grants taken back, or why not.
+  revokeGrant(lock: LockState, viewer: { sub: string; email: string }, raw: unknown): GrantRefusal | { revoked: string[] } {
+    const why = grantRevokeShapeOk(raw, lock.ws, this.#d.station?.() ?? "");
+    if (why !== null) return { status: 400, code: "vault_invalid", error: why };
+    const r = raw as GrantRevoke;
+    const signer = this.#signedBy(lock, viewer, r.sig.key);
+    if ("status" in signer) return signer;
+    const h = this.#changed(lock, viewer, r.request, r.kind === "pool", false);
+    if ("status" in h) return h;
+    const now = Math.floor(this.#d.now() / 1000);
+    // (signed no earlier than the grant and its last change: the same second's is not stale)
+    if (r.at > now + 60 || r.at < now - LASTS.hour || r.at < h.grant.at || (h.amendAt !== undefined && r.at < h.amendAt)) {
+      return { status: 409, code: "vault_refused", error: "this revocation was not signed just now: try again" };
+    }
+    return this.#revokeKind(h, r.kind, r.cascade !== false, lock, viewer, false);
+  }
+
+  /// POST vault/grants/amend: a grant held here given another end, as `viewer`'s device signed it (`GrantAmend`).
+  amendGrant(lock: LockState, viewer: { sub: string; email: string }, raw: unknown): GrantRefusal | null {
+    const why = grantAmendShapeOk(raw, lock.ws, this.#d.station?.() ?? "");
+    if (why !== null) return { status: 400, code: "vault_invalid", error: why };
+    const a = raw as GrantAmend;
+    const signer = this.#signedBy(lock, viewer, a.sig.key);
+    if ("status" in signer) return signer;
+    const h = this.#changed(lock, viewer, a.request, a.kind === "pool", false);
+    if ("status" in h) return h;
+    return this.#amend(h, a.kind === "pool", { scope: a.scope, exp: a.exp, ...(a.timeout ? { timeout: a.timeout } : {}), at: a.at }, viewer.sub);
+  }
+
+  #amend(h: Held, pool: boolean, d: { scope: Scope; exp: number; timeout?: Timeout; at: number }, by: string): GrantRefusal | null {
+    const lasts = this.#maxLasts(h);
+    if (lasts === undefined) return { status: 409, code: "vault_refused", error: "its item is no longer one agents may ask for: take the grant back instead" };
+    const why = this.keeper.amend(h, pool, d, lasts);
+    if (why !== null) return { status: 409, code: "vault_refused", error: why };
+    if (!pool && h.grant.mode === "browser") this.#d.browsers?.extendSignIn?.(h.request.session, h.request.id, h.until ?? h.grant.exp);
+    this.#audit(h.request, "amended", `${pool ? "shared grant, " : ""}${d.scope}${d.timeout ? ` ${d.timeout.kind} ${d.timeout.seconds}s` : ""} until ${h.until ?? h.grant.exp}, by ${by}`);
+    return null;
+  }
+
+  /// POST vault/plain/grants/revoke: the plain library's grant `{request, kind, cascade?}` taken back by its item's owner.
+  revokeGrantPlain(ws: string, email: string, d: { request?: unknown; kind?: unknown }): GrantRefusal | { revoked: string[] } {
+    if (d === null || typeof d !== "object" || typeof d.request !== "string" || (d.kind !== "grant" && d.kind !== "session")) return { status: 400, code: "vault_invalid", error: "{request, kind: grant or session}" };
+    const viewer = { sub: "", email };
+    const h = this.#changed(null, viewer, d.request, false, true);
+    if ("status" in h) return h;
+    if (h.request.ws !== ws) return GRANT_GONE;
+    return this.#revokeKind(h, d.kind, false, null, viewer, true);
+  }
+
+  /// POST vault/plain/grants/amend: the plain library's grant `{request, kind: grant, scope, timeout?}` given another end
+  /// by its item's owner, from now.
+  amendGrantPlain(ws: string, email: string, d: { request?: unknown; kind?: unknown; scope?: unknown; timeout?: unknown }): GrantRefusal | null {
+    if (d === null || typeof d !== "object" || typeof d.request !== "string" || d.kind !== "grant" || typeof d.scope !== "string" || !SCOPES.includes(d.scope as Scope)
+      || (d.timeout !== undefined && !timeoutOk(d.timeout))) return { status: 400, code: "vault_invalid", error: "{request, kind: grant, scope, timeout?}" };
+    const h = this.#changed(null, { sub: "", email }, d.request, false, true);
+    if ("status" in h) return h;
+    if (h.request.ws !== ws) return GRANT_GONE;
+    const now = Math.floor(this.#d.now() / 1000);
+    const at = Math.max(now, h.grant.at, (h.amendAt ?? now - 1) + 1);
+    const timeout = d.timeout as Timeout | undefined;
+    return this.#amend(h, false, { scope: d.scope as Scope, exp: at + (timeout?.seconds ?? LASTS[d.scope as Scope]), ...(timeout ? { timeout } : {}), at }, email.toLowerCase());
   }
 }
 

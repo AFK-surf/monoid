@@ -38,12 +38,6 @@ export const KNOWN_RUN = {
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
   "fleet | stations | a011e9354ec6a5d1 | steps": 791,
   "fleet | stations | a011e9354ec6a5d1 | stepsMax": 791,
-  "modelCache | stations | * | perOutSteps": 11121,
-  "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
-  "modelCache/h6 | stations | 52d7e567bb4eb7e2 | steps": 9747,
-  "modelCache/h6 | stations | 52d7e567bb4eb7e2 | stepsMax": 9747,
-  "profilesOverview | stations | * | perOutSteps": 10122,
-  "profilesOverview | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 15,
   "search | stations | bbab11d12e271074 | calls": 27,
@@ -90,15 +84,9 @@ export const KNOWN_TEN = {
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
   "fleet | stations | a011e9354ec6a5d1 | steps": 2541,
   "fleet | stations | a011e9354ec6a5d1 | stepsMax": 2541,
-  "modelCache | stations | * | perOutSteps": 32133,
-  "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 32133,
-  "modelCache/h6 | stations | * | perOutSteps": 32133,
-  "modelCache/h6 | stations | 52d7e567bb4eb7e2 | stepsPerG": 32133,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
-  "profilesOverview | stations | * | perOutSteps": 32133,
-  "profilesOverview | stations | 52d7e567bb4eb7e2 | stepsPerG": 32133,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 43,
   "search | stations | bbab11d12e271074 | calls": 55,
@@ -151,8 +139,6 @@ export const WHY = {
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "42302604cbbbd0eb":
     "Its steps a run grow with the data (station). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "52d7e567bb4eb7e2":
-    "Its steps a run grow with the data (json_each, station). Ten times (modelCache/h6, stations): its steps a run (3351 → 32133) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "67fabeb8c86340ff":
     "Its steps a run grow with the data (draft, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "7a00ead359814dd8":

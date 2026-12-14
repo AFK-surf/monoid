@@ -15,7 +15,10 @@ pub let PACE_KEEP_MS : Int64 = 60000L
 let PACE_NOW_AT_HEADER : String = "x-stillfail-now-at"
 
 struct PaceHeld {
+  /// Its pace as a station says it (canonical), `Null` none; where `lazy`, not made yet of `compact`, which is all
+  /// that was read of what is kept (`pace_whole` makes it as one asks it whole).
   mut value : base_codec::Json
+  mut lazy : Bool
   mut compact : Option[base_codec::Json]
   mut etag : String
   mut rev : String
@@ -47,6 +50,7 @@ fn pace_held_of(value : base_codec::Json, gen : Int, etag : String = "", rev : S
   }
   PaceHeld::{
     value,
+    lazy: false,
     compact,
     etag,
     rev,
@@ -244,77 +248,204 @@ fn ClientCore::read_kept_station_memory(self : ClientCore, st : String, key : St
   }
 }
 
-/// Reads persisted profile pace from dedicated `profile_pace` table (decoded to canonical JSON), falling back to legacy
-/// `station(kind='memory\nprofilePace')` during migration.
-fn ClientCore::read_kept_profile_pace(
-  self : ClientCore,
-  st : String,
-) -> (base_codec::Json, Option[base_codec::Json], String, String, Int, Int, Int, Bool) {
-  if !self.station_read_open(st) || self.observations_fenced(st) {
-    return (base_codec::Json::Null, None, "", "", 0, 0, 0, false)
-  }
-  match store::get_profile_pace(self.db, st) {
-    sql::SqlResult::Ok(Some(row)) => {
-      match base_codec::json_parse(row.body) {
-        base_codec::JsonParseResult::Ok(parsed) => {
-          match decode_pace_compact(parsed) {
-            Some(decoded) =>
-            return (decoded, Some(parsed), row.etag, row.rev, row.from_hour, row.max_hour, row.max_quarter, false)
-            None => match parsed {
-              base_codec::Json::Obj(_) => {
-                let c = encode_pace_compact(parsed)
-                return (parsed, Some(c), row.etag, row.rev, row.from_hour, row.max_hour, row.max_quarter, false)
-              }
-              _ => ()
-            }
-          }
+/// What is kept of a station's pace, as it is held: its canonical value (`Null` where `lazy` or none), whether it is
+/// still to be made of `compact`, `compact`, its etag, rev, bounds, and whether it is still the legacy row.
+struct PaceKept {
+  value : base_codec::Json
+  lazy : Bool
+  compact : Option[base_codec::Json]
+  etag : String
+  rev : String
+  from_hour : Int
+  max_hour : Int
+  max_quarter : Int
+  has_legacy : Bool
+}
+
+fn pace_kept_none() -> PaceKept {
+  PaceKept::{ value: base_codec::Json::Null, lazy: false, compact: None, etag: "", rev: "", from_hour: 0, max_hour: 0, max_quarter: 0, has_legacy: false }
+}
+
+/// A `profile_pace` row as it is held: its `compact=1` body kept as written, decoded only as it is asked whole (it
+/// decodes, `pace_compact_ok`); a canonical body (an older write) as it is. `None` where it is neither.
+fn pace_kept_of_row(row : store::ProfilePaceRow) -> Option[PaceKept] {
+  match base_codec::json_parse(row.body) {
+    base_codec::JsonParseResult::Ok(parsed) =>
+    if pace_compact_ok(parsed) {
+      Some(PaceKept::{ value: base_codec::Json::Null, lazy: true, compact: Some(parsed), etag: row.etag, rev: row.rev, from_hour: row.from_hour, max_hour: row.max_hour, max_quarter: row.max_quarter, has_legacy: false })
+    } else {
+      match parsed {
+        base_codec::Json::Obj(_) => {
+          let c = encode_pace_compact(parsed)
+          Some(PaceKept::{ value: parsed, lazy: false, compact: Some(c), etag: row.etag, rev: row.rev, from_hour: row.from_hour, max_hour: row.max_hour, max_quarter: row.max_quarter, has_legacy: false })
         }
-        _ => ()
+        _ => None
       }
     }
-    _ => ()
+    _ => None
   }
-  let legacy = self.read_kept_station_memory(st, PROFILE_PACE_MEMORY)
+}
+
+/// A legacy `station(kind='memory\nprofilePace')` document as it is held (`None`'s none of it: as nothing kept).
+fn pace_kept_of_legacy(legacy : base_codec::Json) -> PaceKept {
   match legacy {
     base_codec::Json::Obj(_) => {
       let c = encode_pace_compact(legacy)
       let (fh, mh, mq) = pace_bounds(c)
-      (legacy, Some(c), "", "", fh, mh, mq, true)
+      PaceKept::{ value: legacy, lazy: false, compact: Some(c), etag: "", rev: "", from_hour: fh, max_hour: mh, max_quarter: mq, has_legacy: true }
     }
-    _ => (base_codec::Json::Null, None, "", "", 0, 0, 0, false)
+    _ => pace_kept_none()
+  }
+}
+
+/// Reads persisted profile pace from dedicated `profile_pace` table (its compact body held, decoded as it is asked
+/// whole), falling back to legacy `station(kind='memory\nprofilePace')` during migration.
+fn ClientCore::read_kept_profile_pace(self : ClientCore, st : String) -> PaceKept {
+  if !self.station_read_open(st) || self.observations_fenced(st) {
+    return pace_kept_none()
+  }
+  match store::get_profile_pace(self.db, st) {
+    sql::SqlResult::Ok(Some(row)) => match pace_kept_of_row(row) {
+      Some(kept) => return kept
+      None => ()
+    }
+    _ => ()
+  }
+  pace_kept_of_legacy(self.read_kept_station_memory(st, PROFILE_PACE_MEMORY))
+}
+
+fn pace_held_kept(kept : PaceKept, gen : Int) -> PaceHeld {
+  PaceHeld::{
+    value: kept.value,
+    lazy: kept.lazy,
+    compact: kept.compact,
+    etag: kept.etag,
+    rev: kept.rev,
+    from_hour: kept.from_hour,
+    max_hour: kept.max_hour,
+    max_quarter: kept.max_quarter,
+    prefix_key: "",
+    prefix_sha: "",
+    last_ok_at: None,
+    now_at: None,
+    last_written_at: None,
+    dirty: false,
+    write_due: false,
+    write_turn: 0L,
+    swr_pending: false,
+    swr_turn: 0L,
+    has_legacy: kept.has_legacy,
+    gen,
+  }
+}
+
+/// Station `st`'s pace held now, of its generation: what is kept of it read where none is held yet.
+fn ClientCore::pace_held_now(self : ClientCore, st : String) -> Option[PaceHeld] {
+  match self.profile_pace.get(st) {
+    Some(held) if held.gen == self.station_gen(st) => Some(held)
+    _ => None
   }
 }
 
 fn ClientCore::pace_held(self : ClientCore, st : String) -> PaceHeld {
-  let gen = self.station_gen(st)
-  match self.profile_pace.get(st) {
-    Some(held) if held.gen == gen => held
-    _ => {
-      let (value, compact, etag, rev, fh, mh, mq, has_legacy) = self.read_kept_profile_pace(st)
-      let held = PaceHeld::{
-        value,
-        compact,
-        etag,
-        rev,
-        from_hour: fh,
-        max_hour: mh,
-        max_quarter: mq,
-        prefix_key: "",
-        prefix_sha: "",
-        last_ok_at: None,
-        now_at: None,
-        last_written_at: None,
-        dirty: false,
-        write_due: false,
-        write_turn: 0L,
-        swr_pending: false,
-        swr_turn: 0L,
-        has_legacy,
-        gen,
-      }
+  match self.pace_held_now(st) {
+    Some(held) => held
+    None => {
+      let held = pace_held_kept(self.read_kept_profile_pace(st), self.station_gen(st))
       self.profile_pace.set(st, held)
       held
     }
+  }
+}
+
+/// What is kept of the pace of `stations` (workspace `ws`'s) that none is held of yet, read in one statement (and one
+/// more where some are kept only as the legacy row), as `pace_held` reads each: none read again after, none held
+/// where a read fails (`pace_held` reads it then, as ever).
+fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
+  if ws.length() == 0 {
+    return
+  }
+  let prefix = ws + "/"
+  let missing : Array[String] = []
+  for st in stations {
+    if st.starts_with(prefix) && !missing.contains(st) && self.pace_held_now(st).is_none() && self.station_read_open(st) && !self.observations_fenced(st) {
+      missing.push(st)
+    }
+  }
+  if missing.length() == 0 {
+    return
+  }
+  let rows = match store::get_workspace_profile_paces(self.db, ws) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => return
+  }
+  let left : Array[String] = []
+  for st in missing {
+    match rows.get(st) {
+      Some(row) => match pace_kept_of_row(row) {
+        Some(kept) => self.profile_pace.set(st, pace_held_kept(kept, self.station_gen(st)))
+        None => left.push(st)
+      }
+      None => left.push(st)
+    }
+  }
+  if left.length() == 0 {
+    return
+  }
+  let legacy = match store::get_workspace_legacy_profile_paces(self.db, ws) {
+    sql::SqlResult::Ok(docs) => docs
+    sql::SqlResult::Err(_) => return
+  }
+  for st in left {
+    let doc = match legacy.get(st) {
+      Some(json) => match base_codec::json_parse(json) {
+        base_codec::JsonParseResult::Ok(value) => value
+        _ => base_codec::Json::Null
+      }
+      None => base_codec::Json::Null
+    }
+    self.profile_pace.set(st, pace_held_kept(pace_kept_of_legacy(doc), self.station_gen(st)))
+  }
+}
+
+/// Whether a pace is held (`value`, or `compact` still to be made into it).
+fn pace_has_value(held : PaceHeld) -> Bool {
+  if held.lazy {
+    return true
+  }
+  match held.value {
+    base_codec::Json::Obj(_) => true
+    _ => false
+  }
+}
+
+/// A held pace whole, as a station says it: made of `compact` the first time it is asked.
+fn pace_whole(held : PaceHeld) -> base_codec::Json {
+  if held.lazy {
+    held.lazy = false
+    match held.compact {
+      Some(c) => held.value = match decode_pace_compact(c) { Some(d) => d; None => c }
+      None => ()
+    }
+  }
+  held.value
+}
+
+/// A held pace as the pages made of every station's read it (`present`'s pools and caches, which read a `compact=1`
+/// one as it is): never made whole for them. (A canonical one that says `compact` is read as the canonical one it is.)
+fn pace_for_read(held : PaceHeld) -> base_codec::Json {
+  if held.lazy {
+    return match held.compact { Some(c) => c; None => base_codec::Json::Null }
+  }
+  match held.value {
+    base_codec::Json::Obj(fields) if base_codec::json_get(held.value, "compact").is_some() => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if f.0 != "compact" { out.push(f) }
+      }
+      base_codec::json_obj(out)
+    }
+    v => v
   }
 }
 
@@ -325,8 +456,8 @@ fn ClientCore::write_profile_pace_now(self : ClientCore, st : String, held : Pac
   if !self.station_read_open(st) || self.observations_fenced(st) {
     return
   }
-  match held.value {
-    base_codec::Json::Obj(_) => {
+  if pace_has_value(held) {
+    {
       let compact = match held.compact {
         Some(c) => c
         None => {
@@ -358,7 +489,6 @@ fn ClientCore::write_profile_pace_now(self : ClientCore, st : String, held : Pac
         sql::SqlResult::Err(_) => ()
       }
     }
-    _ => ()
   }
 }
 
@@ -433,7 +563,16 @@ fn ClientCore::profile_pace_value(self : ClientCore, st : String) -> base_codec:
   if !self.station_read_open(st) {
     return base_codec::Json::Null
   }
-  self.pace_held(st).value
+  pace_whole(self.pace_held(st))
+}
+
+/// Station `st`'s pace as the pages made of every station's read it (`pace_for_read`): its kept `compact=1` answer
+/// as it is, never decoded for them.
+fn ClientCore::profile_pace_for_read(self : ClientCore, st : String) -> base_codec::Json {
+  if !self.station_read_open(st) {
+    return base_codec::Json::Null
+  }
+  pace_for_read(self.pace_held(st))
 }
 
 fn ClientCore::pace_topic_matches(self : ClientCore, topic : protocol::Topic, st : String) -> Bool {
@@ -499,7 +638,15 @@ fn ClientCore::read_profile_pace(self : ClientCore, st : String, force : Bool = 
   if !self.station_read_open(st) {
     return
   }
-  let held = self.pace_held(st)
+  // (what is kept of it is read only as its read takes a place, `read_profile_pace_k`: none held yet, it was never
+  // read here, so no answer is fresh)
+  let held = match self.pace_held_now(st) {
+    Some(h) => h
+    None => {
+      self.start_profile_pace_read(st)
+      return
+    }
+  }
   if !force {
     let now = self.choose_now()
     match held.last_ok_at {
@@ -577,7 +724,7 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
     }
   }
   let held = self.pace_held(st)
-  let has_prev = match held.value { base_codec::Json::Obj(_) => true; _ => false }
+  let has_prev = pace_has_value(held)
   let rev = if whole || !has_prev { "" } else { held.rev }
   let mut path = "/profiles/pace?v=2&compact=1"
   let mut inm : Option[String] = None
@@ -648,7 +795,7 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
         StationGot::Answered(404, _) => base_codec::json_obj([("profiles", base_codec::json_obj([]))])
         _ => { finish(); return }
       }
-      match merge_profile_pace(held.value, said, rev, req_tail=req_tail) {
+      match merge_profile_pace(pace_whole(held), said, rev, req_tail=req_tail) {
         PaceMerge::Refetch => if !whole {
           held.etag = ""
           held.rev = ""
@@ -664,6 +811,7 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
           held.rev = next_rev
           if changed {
             held.value = value
+            held.lazy = false
             let c = encode_pace_compact(value)
             let (fh, mh, mq) = pace_bounds(c)
             held.compact = Some(c)

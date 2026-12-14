@@ -326,7 +326,12 @@ fn vault_library_block(b : view::View, core : settings::Core, here : () -> setti
     }, loc="src/sfpages/vault.pion@stillfail")
     "all" =>
     // what it keeps (the profiles' accounts, the vaults' secrets), a page of its own
-    sf::group_node(b, fn(g) { sf::link_row_node(g, fn() { sf::t("web-pages.vault.all") }, fn() { (core.push)(.VaultItems) }, loc="src/sfpages/vault.pion@stillfail") }, loc="src/sfpages/vault.pion@stillfail")
+    sf::group_node(b, fn(g) {
+      sf::link_row_node(g, fn() { sf::t("web-pages.vault.all") }, fn() { (core.push)(.VaultItems) }, loc="src/sfpages/vault.pion@stillfail")
+      // (the grants held now, how many beside it: 当前授权, by secret)
+      let grants = vault_grants_of(core, ws)
+      sf::link_row_node(g, fn() { sf::t("web-pages.vault.grants.title") }, fn() { (core.push)(.VaultGrants) }, value=fn() { settings::text(grants(), "countText") }, loc="src/sfpages/vault.pion@stillfail")
+    }, loc="src/sfpages/vault.pion@stillfail")
     "workspace-create" =>
     sf::page_card_node(b, footed=true, fn(k) {
       sf::card_lines_node(k, fn() { sf::t("web-pages.vault.workspaceVault") }, note=fn() { sf::t("web-pages.vault.workspaceCreateNote") }, loc="src/sfpages/vault.pion@stillfail")

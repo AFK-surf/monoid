@@ -42,13 +42,13 @@ fn entry_thing_open(db : sql::Sql, defs : Map[String, String], pending : Bool, w
     }
     if empty {
       if pending {
-        match b.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
+        match b.run_typed("DELETE FROM meta WHERE key = ?", [sql::SqlParam::Text(ENTRY_THING_FILL_KEY)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
       }
     } else {
-      match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
+      match b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [sql::SqlParam::Text(ENTRY_THING_FILL_KEY)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }

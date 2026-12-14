@@ -22,7 +22,14 @@ fn DrawReads::new() -> DrawReads {
   DrawReads::{ stations: Map::new(), opened: Map::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: Map::new(), linked: Map::new(), held: Map::new(), originals: Map::new() }
 }
 
-fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, String)], links : Bool, failed : Option[Array[Bool]] = None) -> Map[String, store::ChatNamed] {
+fn DrawReads::named(
+  self : DrawReads,
+  db : sql::Sql,
+  targets : Array[(String, String)],
+  links : Bool,
+  failed : Option[Array[Bool]] = None,
+  opened_meta : Option[store::OpenedMetaPending] = None,
+) -> Map[String, store::ChatNamed] {
   let prior = if links { self.linked } else { self.opened }
   let next : Map[String, Option[store::ChatNamed]] = Map::new()
   let out : Map[String, store::ChatNamed] = Map::new()
@@ -36,7 +43,7 @@ fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, St
     }
   }
   if missing.length() > 0 {
-    match store::chat_named_many(db, missing, false, columns_only=links) {
+    match store::chat_named_many(db, missing, false, columns_only=links, opened_meta=if links { None } else { opened_meta }) {
       sql::SqlResult::Ok(read) => { for pair in missing {
         let (st, id) = pair
         let k = st + "\u{1}" + id

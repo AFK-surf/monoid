@@ -568,6 +568,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("item", ParamKind::PStr, ParamHow::HReq),
     ])
   }
+  if name == "vaultGrants" {
+    return Some([
+      ("workspace", ParamKind::PStr, ParamHow::HReq),
+      ("vault", ParamKind::PStr, ParamHow::HSkip),
+      ("item", ParamKind::PStr, ParamHow::HSkip),
+    ])
+  }
   None
 }
 
@@ -702,7 +709,8 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "plugin" ||
   n == "sttSession" ||
   n == "vaultItems" ||
-  n == "vaultUses" {
+  n == "vaultUses" ||
+  n == "vaultGrants" {
     return true
   }
   if n == "stationPart" {
@@ -734,7 +742,7 @@ pub fn is_device_global_topic(name : String) -> Bool {
 /// Vault-scoped topics requiring `vaultGen` on every outbound wire frame
 /// (1:1 with `apps/mbui/src/core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
 pub fn is_vault_topic(name : String) -> Bool {
-  name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
 }
 
 /// Cross-workspace aggregate topics tracked under `aggregateAuthGen`

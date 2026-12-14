@@ -118,7 +118,7 @@ fn vrb_seed_browser_grant(
     ).is_ok(),
     "insert vault_grants row",
   )
-  base_codec::json_stringify(grant)
+  plain_version(grant)
 }
 
 test "parity(vault-renewal-bounded): plain browser renewal routes to original workspace in O(1) vm_steps and rejects wrong session or missing workspace" {
