@@ -154,11 +154,13 @@ test "parsed_moved_top says what was parsed while a finger dragged by topic or c
   let prev_moved = parsed_moved.v
   parsed_moved_top() |> ignore
   // (what a message was, said by its name alone: no id, address or words)
-  if parsed_moved_label("topic chats value") != "chats" { panic("topic") }
-  if parsed_moved_label("topic chatRow delta") != "chatRow" { panic("topic delta") }
+  // (a topic's how in two characters: a whole value, a delta, kept, waiting, an error, the same)
+  for pair in [("topic chats value", "chats/v"), ("topic chatRow delta", "chatRow/d"), ("topic chat kept", "chat/k"), ("topic chat waiting", "chat/w"), ("topic chat error", "chat/e"), ("topic chat same", "chat/=")] {
+    if parsed_moved_label(pair.0) != pair.1 { panic("topic: " + pair.0 + " said " + parsed_moved_label(pair.0)) }
+  }
   if parsed_moved_label("answer chat.read") != "a:chat.read" { panic("answer") }
   if parsed_moved_label("progress chat.send") != "p:chat.send" { panic("progress") }
-  for what in ["?", "fatal", "topic ?", "answer ?", "progress ?", "topic wss://x.example/a value", "answer lin@example.com", "topic chats bogus", "other words"] {
+  for what in ["?", "fatal", "topic ?", "answer ?", "progress ?", "topic wss://x.example/a value", "answer lin@example.com", "topic chats bogus", "topic chats", "topic chats value more", "other words"] {
     if parsed_moved_label(what) != "?" { panic("not shaped as a name: " + what) }
   }
   // (sizes: bytes under 1 KiB, whole KiB rounded above)
@@ -186,6 +188,14 @@ test "parsed_moved_top says what was parsed while a finger dragged by topic or c
   let (cut, cut_most) = parsed_moved_top()
   if cut != long_a + ":1/5k" || cut_most != 5_000 { panic("cut: " + cut) }
   if cut.length() > 64 { panic("over 64") }
+  // (one topic's whole values and its deltas counted and ordered apart)
+  parsed_moved_note(parsed_moved_label("topic chat value"), 400_000)
+  parsed_moved_note(parsed_moved_label("topic chat delta"), 2_000)
+  parsed_moved_note(parsed_moved_label("topic chat delta"), 3_000)
+  parsed_moved_note(parsed_moved_label("topic chat value"), 200_000)
+  parsed_moved_note(parsed_moved_label("topic chats delta"), 10_000)
+  let (kinds, kinds_most) = parsed_moved_top()
+  if kinds != "chat/v:2/586k,chats/d:1/10k,chat/d:2/5k" || kinds_most != 400_000 { panic("kinds: " + kinds) }
   // (through parse_wire_json: only the foreground's within 100 ms of a move counted; a message no id holds said `?`)
   let now = signals::ref_new(5000.0)
   let fg = signals::ref_new(true)
