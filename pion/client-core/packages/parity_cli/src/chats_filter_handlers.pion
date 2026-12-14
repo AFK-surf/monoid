@@ -1,6 +1,6 @@
 // The `chats` topic's filters and project groups on a real database (`views`' `project_chats` with its `ChatFilter`,
-// `store`'s `chat_filter.pion`), its `sql.*` asks answered by the test's `node:sqlite` (`sqlReq`):
-// `test/parity-chats-filter.test.mjs` holds it to `client/core-ts/src/db/chat-reads.ts` and `views.ts` `projectGroupsOf`.
+// `store`'s `chat_filter.pion`), its `sql.*` asks answered by the test's `node:sqlite` (`sqlReq`), as
+// `core-perf-gate.test.mjs` asks it (`chats.filter`).
 
 import "base_codec"
 import "effect"
