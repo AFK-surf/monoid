@@ -757,6 +757,8 @@ test "desktop notice window cancels only its own notifications on focus and refo
   sfbase::open_chat(cw_chat)
   t.run_for(ui::move_most_ms)
   let tag = "ws1/st1/s-c1"
+  // (a chat's notifications are two: its own and its urgent one, notices.ts chatTag)
+  let urgent = tag + "#urgent"
   if !sys.cancelled.contains(tag) { panic("setup: no notification cancelled by the main chat") }
   sys.opened.set("/o/ws1/st1/s-c1\n3")
   let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
@@ -771,20 +773,20 @@ test "desktop notice window cancels only its own notifications on focus and refo
   if sys.cancelled != [] { panic("the placeholder cleared the chat's notification") }
   t.set_window_state(wid, true, true)
   t.run_for(ui::move_most_ms)
-  if sys.cancelled != [tag] { panic("the focused chat must cancel just its own notification once") }
+  if sys.cancelled != [tag, urgent] { panic("the focused chat must cancel just its own notification once") }
   t.set_window_state(wid, false, false)
   t.set_window_state(wid, true, false)
   t.run_for(ui::move_most_ms)
-  if sys.cancelled != [tag] { panic("an unfocused chat cleared a notification") }
+  if sys.cancelled != [tag, urgent] { panic("an unfocused chat cleared a notification") }
   t.set_window_state(wid, true, true)
   t.run_for(ui::move_most_ms)
-  if sys.cancelled != [tag, tag] { panic("the chat did not clear its next notification on refocus") }
+  if sys.cancelled != [tag, urgent, tag, urgent] { panic("the chat did not clear its next notification on refocus") }
   sfbase::open_setting("about")
   t.run_for(ui::move_most_ms)
   t.close_window_beside(wid)
   t.set_window_state(0, true, true)
   t.run_for(ui::move_most_ms)
-  if sys.cancelled != [tag, tag] { panic("closing the chat cleared a notification") }
+  if sys.cancelled != [tag, urgent, tag, urgent] { panic("closing the chat cleared a notification") }
 }
 
 fn notice_while_accounts_load(outcome : String) -> Unit {
@@ -1308,4 +1310,32 @@ test "desktop notice window Escape closes an unfocused search before closing a f
   if t.windows_beside() != [] { panic("Escape in a focused draft kept the chat") }
   guard collections::ordered_map_get_mapkey(sfbase::writings, draft_key(other)) is Some(w) else { panic("lost draft on close") }
   if w.field.text() != "保留这条草稿" || sfbase::app.nav.top() != .Chat(cw_chat) { panic("Escape lost the draft or changed the first window") }
+}
+
+test "desktop notice window: a notice of the system's (a bill, a login over, a device to let in, a connect, an invitation, a station's trouble) opens in the first window, never a window of its own" {
+  // (each as its notification opens it: profiles for a bill and a login over, 安全 for a device to let in, a station's
+  // page for its trouble or a connect gone wrong, settings by name, an invitation's link)
+  let taps = [
+    ("billed", "/w/ws1/s/st1/profiles\n"),
+    ("profile_login", "/w/ws1/s/st1/profiles\n"),
+    ("approve", "/w/ws1/security\n"),
+    ("connect", "settings:connects"),
+    ("invite", "/i/tok-1\n"),
+    ("station_trouble", "/w/ws1/s/st1\n"),
+    // (a chat's, as the control: the window of its own does open there)
+    ("chat", "/o/ws1/st1/s-c1?message=8\n3"),
+  ]
+  for tap in taps {
+    let (kind, opens) = tap
+    let src = sffixture::fixture("home")
+    new_run()
+    let sys = fake_system()
+    use_system(sys)
+    let t = wsw_tester(src, 60.0)
+    t.set_window_state(0, false, false)
+    t.run_for(ui::move_most_ms)
+    sys.opened.set(opens)
+    t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+    if (t.windows_beside().length() > 0) != (kind == "chat") { panic(kind + ": a window of its own opened, or a chat's did not") }
+  }
 }

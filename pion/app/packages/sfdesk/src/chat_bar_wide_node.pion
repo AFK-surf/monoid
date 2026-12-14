@@ -870,6 +870,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       |> ignore
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     // Linear-style attention triage workbench pill (only mounted while side_place == "attention" in the main window)
+    // (not in a chat's window of its own: there 待处理's group is the window's, window_inbox_node)
     slot.show(at_once=true, fn() { standalone is None && sfbase::inbox_on(src) && side_place() == "attention" }, fn(triage) {
       let qpos = fn() {
         match sfbase::workspace_in_view(src).0 {
@@ -944,6 +945,10 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         |> ignore
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    // a notice's chat in a window of its own, 待处理 holding more: 下一条 N, 在收件箱查看 (window_inbox.pion)
+    if standalone is Some(wid) && wid > 0 {
+      window_inbox_node(slot, src, r, tips)
+    }
     // grouped action pill: main window [info, more], standalone [pin, more, window-dock]
     // (idle remote screens live in the Station peek card; active jobs, driven screen, and led subchats live in wide_composer_bar_node)
     sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(k) {

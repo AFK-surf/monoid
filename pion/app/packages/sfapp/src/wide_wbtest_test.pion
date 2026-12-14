@@ -1372,6 +1372,9 @@ test "wide: settings' pages as the web's: 通知 (提醒方式, each kind), 权�
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Notifications))
   t.run_for(ui::move_most_ms)
   if !(t.find("提醒方式") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1379: expected true") }
+  // (the kinds under 临时免打扰, 提醒方式 and 多端策略: the page turned down to them)
+  t.wheel(900.0, 400.0, 600.0)
+  t.run_for(ui::move_most_ms)
   if !(t.find("通知类别") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1380: expected true") }
   if !(t.find("待你决定") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1381: expected true") }
   if !(t.find("横幅（离开时）") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1382: a done turn's banner while away") }

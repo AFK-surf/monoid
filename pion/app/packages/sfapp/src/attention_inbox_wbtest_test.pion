@@ -655,3 +655,131 @@ test "attention_inbox: inbox=ON isolates bell_lit and bell_tone from legacy bell
   if sfdesk::bell_lit(src, w) { panic("inbox=ON must NOT light bell from legacy bell_trouble when marks are empty") }
   if sfdesk::bell_tone(src, w) != "" { panic("inbox=ON must NOT show alert tone from legacy bell_trouble when marks are empty") }
 }
+
+///|
+/// The chats of 待处理 as the triage fixture's marks list them (its first workspace's), by station and session.
+fn inbox_chats(src : sfbase::Source) -> Array[sfbase::ChatRef] {
+  let marks = signals::untracked(fn() { src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value })
+  let out : Array[sfbase::ChatRef] = []
+  match settings::field(marks, "workspaces") {
+    Some(codec::Json::Object(by)) =>
+    match collections::ordered_map_get_mapkey(by, "ws1") {
+      Some(mark) => {
+        for it in settings::items(Some(mark), "items") {
+          let session = settings::text(Some(it), "session")
+          if session != "" && settings::text(Some(it), "source") == "" {
+            out.push(sfbase::chat_ref(settings::text(Some(it), "station"), session))
+          }
+        }
+      }
+      None => ()
+    }
+    _ => ()
+  }
+  out
+}
+
+///|
+test "attention_inbox: a chat's window of its own says 下一条 N while 待处理 holds more, goes on in place, and 在收件箱查看 brings it back beside 待处理" {
+  new_run()
+  let src = sffixture::fixture("triage-place")
+  let t = wsw_tester(src, 60.0)
+  let chats = inbox_chats(src)
+  if chats.length() < 2 { panic("the fixture lists fewer than two chats") }
+  let r = chats[0]
+  let opened = signals::ref_new(false)
+  ui::as_window(0, fn() { opened.v = sfbase::chat_window_open(src, r, notice=true) })
+  t.run_for(ui::move_most_ms)
+  guard opened.v && sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("no window of its own") }
+  let words = cw_words(t, wid)
+  let next = collections::arr_iter(words).find_first(fn(w) { w.starts_with("下一条 ") })
+  guard next is Some(label) else { panic("no 下一条 N: " + words.join(" | ")) }
+  if !cw_press_able(t, wid, "在收件箱查看") { panic("no 在收件箱查看") }
+  // on in place: the same window, another chat
+  if !cw_press(t, wid, label) { panic("cannot press " + label) }
+  t.run_for(ui::move_most_ms)
+  if sfbase::window_showing(.Chat(r)) is Some(_) { panic("still shows the first chat") }
+  guard sfbase::window_here_page(wid) is Some(.Chat(now)) else { panic("the window shows no chat") }
+  if t.windows_beside().length() != 1 { panic("a window more opened") }
+  // back beside 待处理
+  if !cw_press(t, wid, "在收件箱查看") { panic("cannot press 在收件箱查看") }
+  t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+  if sfbase::window_shows(.Chat(now)) { panic("the chat stayed in its window") }
+  if sfdesk::side_place() != "attention" { panic("not beside 待处理: " + sfdesk::side_place()) }
+}
+
+///|
+test "attention_inbox: a chat's window counts 待处理 whole while the first window shows 记录, and 在收件箱查看 puts 全部 back to show its row" {
+  new_run()
+  let src = sffixture::fixture("triage-place")
+  let t = wsw_tester(src, 60.0)
+  let chats = inbox_chats(src)
+  if chats.length() < 2 { panic("the fixture lists fewer than two chats") }
+  let r = chats[0]
+  ui::as_window(0, fn() { sfdesk::wide.attention_tab.set("history") })
+  let opened = signals::ref_new(false)
+  ui::as_window(0, fn() { opened.v = sfbase::chat_window_open(src, r, notice=true) })
+  t.run_for(ui::move_most_ms)
+  guard opened.v && sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("no window of its own") }
+  let words = cw_words(t, wid)
+  if !collections::arr_iter(words).any(fn(w) { w.starts_with("下一条 ") }) { panic("no 下一条 N under 记录: " + words.join(" | ")) }
+  if !cw_press(t, wid, "在收件箱查看") { panic("cannot press 在收件箱查看") }
+  t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+  let tab = signals::ref_new("")
+  ui::as_window(0, fn() { tab.v = sfdesk::wide.attention_tab.untracked() })
+  if tab.v != "all" { panic("the first window's tab stayed " + tab.v) }
+  if sfdesk::side_place() != "attention" { panic("not beside 待处理: " + sfdesk::side_place()) }
+}
+
+///|
+test "attention_inbox: phone top bar keeps 临时免打扰's key with nothing unread, and says until when once resting" {
+  for sz in [(390.0, 844.0), (320.0, 568.0)] {
+    new_run()
+    let src = fixture_app("triage-place")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=sz.0, h=sz.1, platform=2, loc="src/sfapp/attention_inbox_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    if !(t.query(.Button, label="免打扰") is Some(_)) { panic("missing 免打扰 on phone") }
+    // nothing unread: the key stays
+    match t.query(.Button, label="全部标为已读（2）") {
+      Some(b) => t.tap(b.rect.0 + b.rect.2 / 2.0, b.rect.1 + b.rect.3 / 2.0)
+      None => panic("missing read-all")
+    }
+    t.run_for(ui::move_most_ms)
+    if !(t.query(.Button, label="免打扰") is Some(_)) { panic("免打扰 gone with nothing unread") }
+  }
+}
+
+///|
+test "attention_inbox: resting, the phone top bar's key is a struck bell and its time, whole when read out, squeezing nothing at 320 in Chinese and English with unread and spaces" {
+  for lang in [("zh", "免打扰", "暂停 1 小时", "暂停至 "), ("en", "Pause notifications", "Pause for 1 hour", "Paused until ")] {
+    for sz in [(320.0, 568.0), (390.0, 844.0)] {
+      new_run()
+      let src = fixture_app("triage-place")
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=sz.0, h=sz.1, platform=2, corners_held=false, env=[("MBUI_LOCALE", lang.0), ("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp/attention_inbox_wbtest_test.pion@stillfail")
+      t.run_for(ui::move_most_ms)
+      let at = lang.0 + " " + sz.0.to_string()
+      guard t.query(.Button, label=lang.1) is Some(key) else { panic("missing the rest key at " + at) }
+      t.tap(key.rect.0 + key.rect.2 / 2.0, key.rect.1 + key.rect.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      t.tap_text(lang.2)
+      t.run_for(ui::move_most_ms)
+      // (its words the time alone: 15:13; read out whole)
+      let words = collections::arr_map(t.words(), fn(w) { w.0 })
+      if collections::arr_iter(words).any(fn(w) { w.starts_with(lang.3) }) { panic("the bar says it whole at " + at + ": " + words.join(" | ")) }
+      let timed = collections::arr_iter(t.words()).find_first(fn(w) { w.0.length() == 5 && w.0.index_of(":") == 2 })
+      guard timed is Some(time) else { panic("no HH:MM at " + at + ": " + words.join(" | ")) }
+      if time.1 < 0.0 || time.1 + time.3 > sz.0 { panic("its time outside the window at " + at) }
+      guard t.query(.Button, label=lang.3 + time.0) is Some(_) else { panic("not read out whole at " + at) }
+      let faults = collections::arr_concat(t.squeeze_faults(), t.words_over_now())
+      if faults.length() > 0 { panic("squeezed at " + at + ": " + faults.join(" | ")) }
+    }
+  }
+}
+
+///|
+/// Whether window `wid` has a button named `label`.
+fn cw_press_able(t : ui::Tester, wid : Int, label : String) -> Bool {
+  let found = signals::ref_new(false)
+  t.in_window(wid, fn() { found.v = t.query(.Button, label=label) is Some(_) })
+  found.v
+}

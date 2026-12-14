@@ -158,3 +158,16 @@ test("Notices: 50-item persistent ring buffer includes system notices", () => {
   assert.equal(n2.value("w1").items.length, 50);
   assert.equal(n2.value("w1").items[49].id, "n59");
 });
+
+test("a chat newly dismissed or snoozed, here or on another device, is said to be put aside once by its base tag", async () => {
+  const { newlyAsideKeys } = await import("../src/views/inbox-state.ts");
+  const { inboxStateOf } = await import("../../../shared/inbox-state.ts");
+  const was = inboxStateOf({ v: 1, dismissed: { "chat:w1/st/old": { at: 1 } }, snoozed: { "chat:w1/st/later": { until: 9000, at: 1 } } });
+  const now = inboxStateOf({
+    v: 1,
+    dismissed: { "chat:w1/st/old": { at: 1 }, "chat:w1/st/k": { at: 2 }, "chat:w1/st/thread:4": { at: 2 }, "fail:w1/st/1@1": { at: 2 }, "chat:w1/st/undone": { at: 2, deleted: true } },
+    snoozed: { "chat:w1/st/later": { until: 9000, at: 1 }, "chat:w1/st/z": { until: 9000, at: 2 }, "chat:w1/st/woke": { until: 0, at: 2 } },
+  });
+  assert.deepEqual(newlyAsideKeys(was, now, 5000), ["chat:w1/st/k", "chat:w1/st/z"]);
+  assert.deepEqual(newlyAsideKeys(now, now, 5000), []);
+});

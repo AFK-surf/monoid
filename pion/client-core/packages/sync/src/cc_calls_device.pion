@@ -587,6 +587,13 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     Some(base_codec::Json::Bool(b)) => { self.notify_in_front = b }
     _ => ()
   }
+  // (`dndUntil`, at or below 0 clearing it; `suppressWhenActive`: `attend.ts` `set`)
+  let rest_given = self.notify_rest_read(params)
+  if rest_given {
+    self.notify_rest_arm()
+    // (whether this device says its person is here may have changed: said, or taken back, at once)
+    self.presence_moved()
+  }
   // Support both `workspaces: { wsId: boolean }` patch (`true` = heard/unmuted, `false` = muted)
   // and explicit `muted: [wsId]` array.
   let muted_set : Map[String, Bool] = Map::new()
@@ -668,13 +675,17 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     ("message", base_codec::json_bool(self.notify_kinds.message)),
     ("billed", base_codec::json_bool(self.notify_kinds.billed)),
   ])
-  let persist_j = base_codec::json_obj([
+  let persist_fields : Array[(String, base_codec::Json)] = [
     ("on", base_codec::json_bool(self.notify_on)),
     ("asked", base_codec::json_bool(self.notify_asked)),
     ("kinds", kinds_j),
     ("preview", base_codec::json_bool(self.notify_preview)),
     ("muted", base_codec::json_arr(muted_j)),
-  ])
+  ]
+  for f in self.notify_rest_fields() {
+    persist_fields.push(f)
+  }
+  let persist_j = base_codec::json_obj(persist_fields)
   let _ = store::put_account_doc(self.db, "notify", base_codec::json_stringify(persist_j))
   match self.save_device_notify {
     Some(save) => {
@@ -688,6 +699,10 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
   }
   // (`attend.ts` `set`: turned off, nothing shown; else nothing shown of a workspace not heard of now)
   self.notify_set_shown()
+  // (a rest set or ended said to every page of `notify` at once: its key and its 设置 page)
+  if rest_given {
+    self.push_topic_changes("notify")
+  }
   self.push_topic_changes("chatWatch")
   // (a workspace turned off or on again: its mark says so and the badge counts it or not, `marks.ts` `marks` reading
   // `views.heard`)
@@ -705,7 +720,7 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     self.push_unregister_k(fn() -> Unit { self.reply_later(self.notify_set_answer(id)) })
     return None
   }
-  let mut shows_moved = false
+  let mut shows_moved = rest_given
   for f in ["kinds", "preview", "workspaces"] {
     match base_codec::json_get(params, f) {
       Some(base_codec::Json::Null) | None => ()

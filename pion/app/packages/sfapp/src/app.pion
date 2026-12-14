@@ -747,7 +747,7 @@ fn prefs_keymap_json(src : sfbase::Source) -> signals::Computed[Option[codec::Js
 /// before it lays anything out), its lines set as a browser's or not and the places' faces given the host (sfbase's
 /// faces). So the first frame measures its words once, in what they are drawn in, never in the system's face and lines
 /// and then all of them again as the old frame says otherwise; the old frame saying the same after it does nothing.
-fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, host? : () -> Bool) -> Unit {
+pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, host? : () -> Bool) -> Unit {
   let words_set = match words_set { Some(x) => x, None => true }
   // (the prefs' look the process's own: told by its host shell alone, sfbase's process_host_is)
   let host = host.unwrap_or(fn() { true })

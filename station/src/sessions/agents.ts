@@ -1346,7 +1346,10 @@ export const AgentsLive = (control: Control) =>
 
 
       // What the chats' people hear about while no client of theirs runs: pushed by the control plane.
-      const notifier = new Notifier(store, readers, cloud, (notices, ws) => Effect.runPromise(plane.notify(notices, ws)), { now: () => hub.clock.currentTimeMillisUnsafe(), deadline: (login) => hub.logins?.deadline?.(login) ?? null });
+      const notifier = new Notifier(store, readers, cloud, (notices, ws, dismiss) => Effect.runPromise(plane.notify(notices, ws, dismiss)), { now: () => hub.clock.currentTimeMillisUnsafe(), deadline: (login) => hub.logins?.deadline?.(login) ?? null });
+      // A chat seen on one of a person's devices (archived, put aside in 待处理; a read the notifier hears from the store):
+      // its notifications taken off their others.
+      hub.chatSeen = (of, email) => ("thread" in of ? notifier.threadSeen(of.thread, email) : notifier.seen(of.session, email));
       const billedCooldown = new BilledCooldown();
       // A profile's login over: the managers of each workspace it serves are told whose it is, to sign it in again.
       const profileLoginCooldown = new ProfileLoginCooldown();

@@ -31,7 +31,7 @@ export function serviceAccounts(json: string | undefined, more: string | undefin
  * chat's notification itself, by its tag). The token is gone when FCM says so (404, UNREGISTERED); "other" when it is
  * another project's app's (SENDER_ID_MISMATCH).
  */
-export async function fcmPush(account: ServiceAccount, token: string, data: Record<string, string>, told?: PushFailed): Promise<Outcome | "other"> {
+export async function fcmPush(account: ServiceAccount, token: string, data: Record<string, string>, told?: PushFailed, silent = false): Promise<Outcome | "other"> {
   const access = await accessToken(account, SCOPE);
   if (!access) {
     told?.({ error: "no access token" });
@@ -40,7 +40,8 @@ export async function fcmPush(account: ServiceAccount, token: string, data: Reco
   const response = await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`, {
     method: "POST",
     headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
-    body: JSON.stringify({ message: { token, data, android: { priority: "HIGH" } } }),
+    // (a dismissal takes notifications off and shows nothing: normal priority, never one of the app's high-priority budget)
+    body: JSON.stringify({ message: { token, data: silent ? { type: "dismiss", tag: data.tag ?? "", urgentTag: data.urgentTag ?? "" } : data, android: { priority: silent ? "NORMAL" : "HIGH" } } }),
   });
   if (response.ok) {
     await response.body?.cancel();
@@ -60,12 +61,12 @@ export async function fcmPush(account: ServiceAccount, token: string, data: Reco
  * came of it, and the project that took it. Gone only when none took it and one said gone; one project's "gone" for a
  * token of another's moves on to the next.
  */
-export async function fcmPushAny(accounts: ServiceAccount[], token: string, known: string | undefined, data: Record<string, string>, told?: PushFailed): Promise<{ outcome: Outcome; app?: string }> {
+export async function fcmPushAny(accounts: ServiceAccount[], token: string, known: string | undefined, data: Record<string, string>, told?: PushFailed, silent = false): Promise<{ outcome: Outcome; app?: string }> {
   const order = [...accounts.filter((a) => a.project_id === known), ...accounts.filter((a) => a.project_id !== known)];
   let failed = false, gone = false;
   for (const account of order) {
     // A transport failure for one project must still let the token reach its own project.
-    const outcome = await fcmPush(account, token, data, told).catch((error) => {
+    const outcome = await fcmPush(account, token, data, told, silent).catch((error) => {
       console.warn(`fcm push: ${error}`);
       told?.({ error: errorText(error) });
       return "failed" as const;

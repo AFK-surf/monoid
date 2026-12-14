@@ -65,6 +65,10 @@ export class InboxStateViews {
   #wakeFiber: Fiber.Fiber<void, never> | null = null;
   #wakeAt: number | null = null;
 
+  /// Chats newly put aside here or on another device (`chat:<ws>/<station>/<session>` keys dismissed or snoozed): their
+  /// notifications to be taken off (attention.ts gives it `Attend.withdrew`), by their base tag.
+  aside: (tag: string) => void = () => {};
+
   constructor(inner: Inner) {
     this.#inner = inner;
   }
@@ -105,7 +109,9 @@ export class InboxStateViews {
   }
 
   #write(ws: string, held: Held): void {
+    const was = heldOf(this.#inner.data, ws, held.sub).state;
     this.#inner.data.put(TABLE, ws, held);
+    if (held.state !== null) for (const key of newlyAsideKeys(was, held.state, this.#inner.host.nowMs())) this.aside(key.slice("chat:".length));
     this.#marks.touch();
     this.#armWake();
   }
@@ -286,6 +292,25 @@ export class InboxStateViews {
     };
     this.#take(ws, who.sub, next, null);
   }
+}
+
+/// The `chat:` keys (not a thread's) a state newly put aside: dismissed or snoozed now, not before.
+export function newlyAsideKeys(was: InboxState | null, now: InboxState, nowMs: number): string[] {
+  const out: string[] = [];
+  const chat = (key: string) => key.startsWith("chat:") && !/\/thread:[0-9]*$/.test(key);
+  for (const [key, d] of Object.entries(now.dismissed)) {
+    if (d.deleted === true || !chat(key)) continue;
+    const before = was?.dismissed[key];
+    if (before !== undefined && before.deleted !== true) continue;
+    if (!out.includes(key)) out.push(key);
+  }
+  for (const [key, z] of Object.entries(now.snoozed)) {
+    if (z.until <= nowMs || !chat(key)) continue;
+    const before = was?.snoozed[key];
+    if (before !== undefined && before.until > nowMs) continue;
+    if (!out.includes(key)) out.push(key);
+  }
+  return out;
 }
 
 export function install(inner: Inner): InboxStateViews {

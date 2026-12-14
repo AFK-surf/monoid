@@ -5,7 +5,7 @@ import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
 import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry } from "./personal-lock";
 import type { LockHead } from "./types";
-import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
+import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, clock, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
@@ -41,7 +41,28 @@ export type Live = boolean | "limited" | "not_beta";
  * One account's sessions, and its devices' `/v1/events` sockets (hibernatable, so idle ones cost nothing), on which
  * what the Directory tells it is sent (directory.ts #deliver). What it may reach is the Directory's business.
  */
+/** One of the person's apps in front (`POST /v1/presence`), as a push asks of it (push.ts `quieted`). */
+export interface ActivePresence {
+  sid: string;
+  app: PresenceApp;
+  workspace: string | null;
+  /** The chat it shows, `<workspace>/<station>/<session>`; null on any other page. */
+  chat: string | null;
+}
+export type PresenceApp = "desktop" | "web" | "android" | "ios";
+const PRESENCE_APPS: ReadonlySet<string> = new Set(["desktop", "web", "android", "ios"]);
+/** How long an app's word that it is in front holds without being said again (it says it every minute while it is). */
+const PRESENCE_KEEP_MS = 90_000;
+/** How often one account's apps may say where they are in a minute, apart from its account system's quota. */
+const PRESENCE_PER_MINUTE = 120;
+
 export class Account extends DurableObject<Env> {
+  /**
+   * Which of its sign-ins' apps are in front now, by session, kept in memory alone: never stored (nothing waits behind
+   * the storage's gate for it) and never the Directory's. An object evicted forgets it, and pushes go as if none were.
+   */
+  #active = new Map<string, ActivePresence & { focused: boolean; expiresAt: number }>();
+  #presenceMinute = { minute: -1, count: 0 };
   /** How many times it was told whether it is let into the test channel while this object lives (`beta`). */
   #betaTold = 0;
   /** Events sockets opening now (the Directory counts them already: `events`), and what it was told for them meanwhile. */
@@ -478,6 +499,8 @@ export class Account extends DurableObject<Env> {
     const ending = id ? data.sessions.filter((s) => s.id === id) : data.sessions;
     data.ended = [...(data.ended ?? []), ...ending.map((s) => ({ id: s.id, at: now, why }))].slice(-ENDED_KEPT);
     data.sessions = id ? data.sessions.filter((s) => s.id !== id) : [];
+    if (id) this.#active.delete(id);
+    else this.#active.clear();
     this.save(data);
     this.#liveSockets();
     await this.env.DIRECTORY.getByName("primary").revokeSessions(data.sub, id ? [id] : null);
@@ -688,11 +711,53 @@ export class Account extends DurableObject<Env> {
 
   /** Its last socket gone: the Directory need not tell it what is for them (the latest opening's, so not one after). */
   async #closed(gone: WebSocket): Promise<void> {
+    // (an app whose events socket went is not in front any more, unless the same sign-in keeps another open)
+    const goneSid = (gone.deserializeAttachment() as { sid?: string } | null)?.sid;
+    if (goneSid && !this.ctx.getWebSockets().some((ws) => ws !== gone && ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as { sid?: string } | null)?.sid === goneSid)) this.#active.delete(goneSid);
     if (this.ctx.getWebSockets().some((ws) => ws !== gone && ws.readyState === WebSocket.OPEN)) return;
     this.#lastSeenAt = null;
     const { sub } = gone.deserializeAttachment() as { sub: string };
     const gen = this.ctx.storage.kv.get<number>("events-gen");
     if (gen !== undefined) await this.env.DIRECTORY.getByName("primary").closed(sub, gen);
+  }
+
+  /**
+   * `POST /v1/presence` (api.ts): a desktop or web app says it is in front (`focused`, the workspace and chat it shows)
+   * or not any more. Held in memory for PRESENCE_KEEP_MS, gone at once as it says it is not, as its session ends or its
+   * last events socket closes. Its own minute's budget, never the account system's. An HTTP status: 204, 400, 401 or 429.
+   */
+  presence(claims: Pick<Claims, "sub" | "sid">, input: Record<string, unknown>): number {
+    if (!this.session(this.data(), claims)) return 401;
+    const now = clock.now();
+    const minute = Math.floor(now / 60_000);
+    if (this.#presenceMinute.minute !== minute) this.#presenceMinute = { minute, count: 0 };
+    if (++this.#presenceMinute.count > PRESENCE_PER_MINUTE) return 429;
+    if (typeof input.focused !== "boolean" || typeof input.app !== "string" || !PRESENCE_APPS.has(input.app)) return 400;
+    const short = (v: unknown, most: number): string | null => (typeof v === "string" && v.length > 0 && v.length <= most ? v : null);
+    if (!input.focused) {
+      this.#active.delete(claims.sid);
+      return 204;
+    }
+    this.#active.set(claims.sid, {
+      sid: claims.sid,
+      app: input.app as PresenceApp,
+      focused: true,
+      workspace: short(input.workspace, 64),
+      chat: short(input.chat, 700),
+      expiresAt: now + PRESENCE_KEEP_MS,
+    });
+    return 204;
+  }
+
+  /** Its apps in front now (`presence`), those not said again within PRESENCE_KEEP_MS let go: what a push asks (push.ts). */
+  activePresence(): ActivePresence[] {
+    const now = clock.now();
+    const out: ActivePresence[] = [];
+    for (const [sid, a] of this.#active) {
+      if (a.expiresAt <= now) this.#active.delete(sid);
+      else out.push({ sid: a.sid, app: a.app, workspace: a.workspace, chat: a.chat });
+    }
+    return out;
   }
 
   async fetch(request: Request): Promise<Response> {

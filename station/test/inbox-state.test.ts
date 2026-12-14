@@ -94,3 +94,17 @@ test("inbox-state route: GET/PUT LWW, 403/400/413, member isolation, and inboxSt
     done();
   }
 });
+
+test("inbox-state: a chat newly dismissed or snoozed is put aside once, for its notifications to go from the person's phones", async () => {
+  const { newlyAside } = await import("../src/api/routes/inbox-state.ts");
+  const was = inboxStateOf({ v: 1, dismissed: { "chat:w1/st/old": { at: 1 } }, snoozed: { "chat:w1/st/later": { until: 9000, at: 1 } } });
+  const merged = inboxStateOf({
+    v: 1,
+    dismissed: { "chat:w1/st/old": { at: 1 }, "chat:w1/st/chat:c-1/x": { at: 2 }, "chat:w1/st/thread:4": { at: 2 }, "fail:w1/st/1@1": { at: 2 }, "chat:w1/st/undone": { at: 2, deleted: true }, "chat:w2/st/other": { at: 2 }, "chat:w1/st2/elsewhere": { at: 2 } },
+    snoozed: { "chat:w1/st/later": { until: 9000, at: 1 }, "chat:w1/st/z": { until: 9000, at: 2 }, "chat:w1/st/woke": { until: 0, at: 2 } },
+  });
+  assert.deepEqual(newlyAside("w1", "st", was, merged, 5000).sort(), ["chat:c-1/x", "z"], "a session's own slashes kept; another workspace's or station's none");
+  assert.deepEqual(newlyAside("w1", "st", null, merged, 5000).sort(), ["chat:c-1/x", "later", "old", "z"]);
+  assert.deepEqual(newlyAside("w1", "st2", null, merged, 5000), ["elsewhere"], "station st2's own alone");
+  assert.deepEqual(newlyAside("w1", null, null, merged, 5000), [], "this station's id unknown: none");
+});

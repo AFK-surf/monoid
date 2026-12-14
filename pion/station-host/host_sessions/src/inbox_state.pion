@@ -222,7 +222,7 @@ fn merge_inbox_state(a : InboxState, b : InboxState, now_ms : Int64) -> InboxSta
   trim_inbox_state(InboxState::{dismissed:d_list,snoozed:s_list},now_ms)
 }
 
-fn inbox_state_route(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk, now_ms : Int64) -> host_http::Reply {
+fn inbox_state_route(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk, now_ms : Int64, aside~ : (String) -> Unit = fn(_ : String) { () }, self_station~ : () -> String = fn() { "" }) -> host_http::Reply {
   let v = ask.viewer
   if v.sub == "" { return said(403,"inbox state is a person's own") }
   let keys = [base_codec::json_str(v.workspace),base_codec::json_str(v.sub)]
@@ -248,6 +248,8 @@ fn inbox_state_route(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk, 
     }
     events.tell("inboxState",base_codec::json_obj([("workspace",keys[0])]),base_codec::json_obj([("workspace",keys[0]),("subs",base_codec::json_arr([keys[1]]))]),
       Some("inboxState\u{0}" + v.workspace + "\u{0}" + v.sub))
+    // (a chat put aside here: its notifications go from the person's other devices, inbox-state.ts `aside`)
+    for session in inbox_newly_aside(v.workspace, self_station(), kept, merged, now_ms) { aside(session) }
   }
   reply(200,base_codec::json_stringify(base_codec::json_obj([("state",merged_json)])))
 }

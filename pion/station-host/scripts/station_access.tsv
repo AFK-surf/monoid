@@ -103,7 +103,7 @@ config	host_sessions/src/chats.pion	create_chat	read:disk_json	path	2
 config	host_sessions/src/circuit_breaker.pion	circuit_account	config.json	path	1
 config	host_sessions/src/claude_handed.pion	local_claude_login	config.json	path	1
 config	host_sessions/src/claude_handed.pion	local_claude_login	read:disk_json	path	1
-config	host_sessions/src/cloud_notify.pion	CloudNotifier::take_due_from_disk	cloud.json	path	1
+config	host_sessions/src/cloud_notify.pion	CloudNotifier::take_due_with_cloud	cloud.json	path	1
 config	host_sessions/src/cloud_notify.pion	cloud_notify_billed_fallback_for	cloud.json	path	1
 config	host_sessions/src/cloud_notify.pion	post_cloud_notify_batch_with	cloud.json	path	1
 config	host_sessions/src/cmft_dispatch.pion	cmft_dispatch	config.json	path	1
