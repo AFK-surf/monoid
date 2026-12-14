@@ -2029,6 +2029,7 @@ test "hub wire cold /events semaphore is scoped per SharedHubLink across distinc
     stream_k: fn(_p, _h, _c, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) },
   }
   let dummy_sx = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, _oh, _op, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) },
     duplex_k: None,

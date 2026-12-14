@@ -192,6 +192,7 @@ fn EncodedRead::decode_k(self : EncodedRead, sink : (Bytes) -> Unit, k : (effect
 
 fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell, on_wire_bytes : (Int) -> Unit, on_answered : (String, Bytes, Int64) -> Unit) -> StationStreams {
   StationStreams::{
+    note_answering: self.note_answering,
     bulk_lanes: self.bulk_lanes,
     read_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       let report = path != "/events" && !path.starts_with("/events?") && path != "/admin/api/events" && !path.starts_with("/admin/api/events?")
