@@ -105,6 +105,9 @@ jobs:
       cold_start: ${{ steps.plan.outputs.cold_start }}
       mac_build_macos: ${{ steps.plan.outputs.mac_build_macos }}
       station_host_macos: ${{ steps.plan.outputs.station_host_macos }}
+      station_host_macos_unit: ${{ steps.plan.outputs.station_host_macos_unit }}
+      station_host_macos_sessions: ${{ steps.plan.outputs.station_host_macos_sessions }}
+      station_host_macos_build: ${{ steps.plan.outputs.station_host_macos_build }}
       station_host_sessions: ${{ steps.plan.outputs.station_host_sessions }}
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
@@ -168,13 +171,34 @@ jobs:
             all=$(node scripts/native.ts missing --linux --mac)
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # pion-station-main still needs the ARM64 shell for its portable host tests.
-            want="$BRANCH_NATIVES"
+            if grep -qE '^(check_base|check_linux|station_tests|station|mac_build_macos|release_smoke|side_core)=true$' "$RUNNER_TEMP/plan"; then
+              want="$BRANCH_NATIVES"
+            else
+              want=""
+              if grep -qE '^bundle=true$' "$RUNNER_TEMP/plan"; then want="$want iroh-wasm:wasm32"; fi
+              if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then want="$want mesh:linux-x64"; fi
+              if grep -qE '^station_host_sessions=true$' "$RUNNER_TEMP/plan"; then want="$want shell-station:linux-x64 runner:linux-x64 cli:linux-x64"; fi
+            fi
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
               want="$want screen-linux:linux-x64 pion-reader:linux-x64 station-pion:linux-x64 shell-station:linux-arm64"
             fi
-            all=$(node scripts/native.ts missing $want $BRANCH_HARNESS)
+            check_want="$want"
+            if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then check_want="$check_want $BRANCH_HARNESS"; fi
+            if [ -n "${check_want// /}" ]; then
+              all=$(node scripts/native.ts missing $check_want)
+            else
+              all=""
+            fi
           else
-            want="$BRANCH_NATIVES"
+            if grep -qE '^(check_base|check_linux|station_tests|station|mac_build_macos|release_smoke|side_core)=true$' "$RUNNER_TEMP/plan"; then
+              base_linux_want="$BRANCH_NATIVES"
+            else
+              base_linux_want=""
+              if grep -qE '^bundle=true$' "$RUNNER_TEMP/plan"; then base_linux_want="$base_linux_want iroh-wasm:wasm32"; fi
+              if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then base_linux_want="$base_linux_want mesh:linux-x64"; fi
+              if grep -qE '^station_host_sessions=true$' "$RUNNER_TEMP/plan"; then base_linux_want="$base_linux_want shell-station:linux-x64 runner:linux-x64 cli:linux-x64"; fi
+            fi
+            want="$base_linux_want"
             if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then want="$want $BRANCH_HARNESS"; fi
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
               want="$want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
@@ -185,10 +209,17 @@ jobs:
               want="$want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64"
             fi
             if grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
-              want="$want $BRANCH_MAC_SHELL_STATION cli:darwin-arm64"
+              want="$want $BRANCH_MAC_SHELL_STATION"
+            fi
+            if grep -qE '^station_host_macos_sessions=true$' "$RUNNER_TEMP/plan"; then
+              want="$want cli:darwin-arm64"
             fi
             if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
-            all=$(node scripts/native.ts missing $want)
+            if [ -n "${want// /}" ]; then
+              all=$(node scripts/native.ts missing $want)
+            else
+              all=""
+            fi
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all_linux=$(non_apple)
@@ -202,7 +233,7 @@ jobs:
             missing_mac_station_pion=$(printf '%s\n' $all_mac | grep -E '^station-pion:darwin-arm64$' || true)
             missing_mac_main=""
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            missing=$(pick $want)
+            if [ -n "${want// /}" ]; then missing=$(pick $want); else missing=""; fi
             missing_harness=""
             if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS); fi
             missing_win=""
@@ -212,7 +243,7 @@ jobs:
             missing_mac_station_pion=""
             missing_mac_main=""
           else
-            missing_want="$BRANCH_NATIVES"
+            missing_want="$base_linux_want"
             missing_win=""
             missing_mac_shell_station=""
             missing_mac_station_pion=""
@@ -233,7 +264,7 @@ jobs:
             if [ -z "$missing_mac_shell_station" ] && grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
             fi
-            missing=$(pick $missing_want)
+            if [ -n "${missing_want// /}" ]; then missing=$(pick $missing_want); else missing=""; fi
             missing_harness=""
             if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS); fi
             missing_harness=$(printf '%s\n' $missing_harness | xargs)
@@ -242,7 +273,7 @@ jobs:
             if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
               missing_mac=$(pick $BRANCH_MAC_NATIVES)
               missing_mac_reader=$(pick $BRANCH_MAC_READER)
-            elif grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
+            elif grep -qE '^station_host_macos_sessions=true$' "$RUNNER_TEMP/plan"; then
               missing_mac_reader=$(pick cli:darwin-arm64)
             fi
             # Only plan natives-mac-main when a branch Mac native job ran AND extra --mac parts (or lightweight
@@ -2240,7 +2271,7 @@ jobs:
   # from `desktop-build`/`desktop`/`station`; branches and `vars.MINI1 == 'off'` stay on `macos-26`.
   station-host-macos:
     needs: [plan, natives-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos_unit == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -2333,7 +2364,7 @@ jobs:
   # macOS arm64 host_sessions unit test shard (parallel with station-host-macos and station-host-macos-build).
   station-host-macos-sessions:
     needs: [plan, natives-mac-shell-station, natives-mac-reader]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.outputs.station_host_macos == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.outputs.station_host_macos_sessions == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -2421,7 +2452,7 @@ jobs:
   # macOS arm64 station-host build and contract/integration shard (parallel with unit test shards).
   station-host-macos-build:
     needs: [plan, natives-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos_build == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -2605,7 +2636,9 @@ jobs:
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
-          STATION_HOST_REQUIRED: ${{ needs.plan.outputs.station_host_macos }}
+          STATION_HOST_MACOS_UNIT_REQUIRED: ${{ needs.plan.outputs.station_host_macos_unit }}
+          STATION_HOST_MACOS_SESSIONS_REQUIRED: ${{ needs.plan.outputs.station_host_macos_sessions }}
+          STATION_HOST_MACOS_BUILD_REQUIRED: ${{ needs.plan.outputs.station_host_macos_build }}
           STATION_HOST_SESSIONS_REQUIRED: ${{ needs.plan.outputs.station_host_sessions }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
@@ -2613,22 +2646,20 @@ jobs:
             echo "::error::a branch job failed or was cancelled: main's protection keeps this branch out"
             exit 1
           fi
-          if [ "$STATION_HOST_SESSIONS_REQUIRED" = "true" ]; then
-            res=$(echo "$RESULTS" | jq -r '.["station-host-sessions"].result // ""')
-            if [ "$res" != "success" ]; then
-              echo "::error::planned station-host job station-host-sessions ended with result '$res' (must be success)"
-              exit 1
-            fi
-          fi
-          if [ "$STATION_HOST_REQUIRED" = "true" ]; then
-            for req in station-host-macos station-host-macos-sessions station-host-macos-build; do
-              res=$(echo "$RESULTS" | jq -r --arg k "$req" '.[$k].result // ""')
+          check_required() {
+            local flag="$1" job="$2" res
+            if [ "$flag" = "true" ]; then
+              res=$(echo "$RESULTS" | jq -r --arg k "$job" '.[$k].result // ""')
               if [ "$res" != "success" ]; then
-                echo "::error::planned station-host job $req ended with result '$res' (must be success)"
+                echo "::error::planned station-host job $job ended with result '$res' (must be success)"
                 exit 1
               fi
-            done
-          fi
+            fi
+          }
+          check_required "$STATION_HOST_SESSIONS_REQUIRED" station-host-sessions
+          check_required "$STATION_HOST_MACOS_UNIT_REQUIRED" station-host-macos
+          check_required "$STATION_HOST_MACOS_SESSIONS_REQUIRED" station-host-macos-sessions
+          check_required "$STATION_HOST_MACOS_BUILD_REQUIRED" station-host-macos-build
       # A run attempted again goes through only where what failed in the attempts before was GitHub's or the network's
       # (a runner that never came, a checkout, a 504), never a check that failed or ran its time out: those are found and
       # fixed in a new commit, never rerun green (the root AGENTS.md; scripts/gate-rerun-check.mjs says what is which).

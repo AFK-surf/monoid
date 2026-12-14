@@ -186,8 +186,8 @@ decide() {
       check_base=false
       check_linux=false
     else
-      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/app/tests/replay/.*\.trace$|pion/(app|ui)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/(ci_plan_pion_ui|test_ci_plan_pion_ui)\.py$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
-      local pure_excl='^(pion/app/packages/settings/src/usage_real\.pion$|pion/app/packages/sfrealsize/src/|pion/app/packages/sfbase/src/topic_policy_(gen|parity_test)\.pion$|pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|pion/client-core/packages/passwords/|pion/client-core/packages/views/src/card_shown_parity|pion/client-core/packages/sync/src/plugins_|pion/client-core/packages/protocol/src/topic_policy|docs/releases/)'
+      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/base/packages/.*\.pion$|pion/(app|ui|fullstack|client-core)/pion\.(toml|lock)$|pion/base/pion\.lock$|pion/app/tests/replay/.*\.trace$|pion/(app|ui)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/.*\.(sh|py)$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
+      local pure_excl='^(pion/app/packages/settings/src/usage_real\.pion$|pion/app/packages/sfrealsize/src/|pion/app/packages/sfbase/src/topic_policy_(gen|parity_test)\.pion$|pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|pion/client-core/packages/passwords/|pion/client-core/packages/views/src/card_shown_parity|pion/client-core/packages/sync/src/plugins_|pion/client-core/packages/protocol/src/topic_policy|pion/base/packages/(base_codec|wire)/)'
       local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.pion$"
       local linux_safe="${pure_safe}|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$"
       local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys"
@@ -211,13 +211,37 @@ decide() {
   mac_build_macos=false
   if has '^(station/src/platform/|scripts/station-bundle\.sh$|bin/stillfail$|pion/cli/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|station/native/helper/|station/test/station-bundle-builders\.test\.ts$)'; then mac_build_macos=true; fi
   # Linux also tests changes to the host even when the PR skips all Mac jobs.
-  local station_host_inputs=false
-  if has '^(pion/station-host/(host_[^/]+/|pion\.(toml|lock)$|scripts/build\.sh$|tests/(hub_rig|runtime|streams)/)|pion/station/(TOOLCHAIN$|pion\.toml$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/(packages/|pion\.(toml|lock)$)|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/(native\.ts|station-host-macos-cleanup\.sh)$|\.github/workflows/pipeline\.yml$|\.github/actions/pion-cas/)'; then station_host_inputs=true; fi
-  station_host_macos=$station_host_inputs
+  # Split macOS station-host into 3 independent shards (unit, sessions, build) and exclude external unit tests/docs.
+  local station_host_all=false
+  if [ "${range:-}" = all ] || has '^(client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/(native\.ts|station-host-macos-cleanup\.sh)$|\.github/workflows/pipeline\.yml$|\.github/actions/pion-cas/|pion/station-host/pion\.(toml|lock)$)' || has_but '^(pion/station/(TOOLCHAIN$|pion\.toml$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/(packages/|pion\.(toml|lock)$)|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$))' '(_test\.(pion|c)$|/README\.md$|^pion/sched/packages/sched_plugin/testdata/)' || has_but '^pion/station-host/host_[^/]+/' '(^pion/station-host/host_main/|_test\.(pion|c)$|/(tests|integration)/|/README\.md$)'; then station_host_all=true; fi
+  station_host_macos_unit=$station_host_all
+  station_host_macos_sessions=$station_host_all
+  station_host_macos_build=$station_host_all
+  if has_but '^pion/station-host/host_main/' '(_test\.(pion|c)$|/README\.md$)'; then
+    station_host_macos_unit=true
+    station_host_macos_build=true
+  fi
+  if has '^pion/station-host/host_sessions/.*_test\.(pion|c)$'; then
+    station_host_macos_sessions=true
+  fi
+  if has_but '^pion/station-host/host_[^/]+/.*_test\.(pion|c)$' '(^pion/station-host/host_sessions/|/(tests|integration)/)'; then
+    station_host_macos_unit=true
+  fi
+  if has_but '^pion/station-host/(tests/(hub_rig|runtime|streams)/|host_upkeep/tests/|host_connects/tests/|host_mesh/integration/|scripts/build\.sh$)' '/README\.md$'; then
+    station_host_macos_build=true
+  fi
+  if [ "$station_host_macos_unit" = true ] || [ "$station_host_macos_sessions" = true ] || [ "$station_host_macos_build" = true ]; then
+    station_host_macos=true
+  else
+    station_host_macos=false
+  fi
   station_host_sessions=false
-  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${range:-}" = all ] || [ "$station_host_inputs" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/(src/|test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|sessions-host-ops\.json|mb-harness\.ts)$)|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)'; then station_host_sessions=true; fi
+  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${range:-}" = all ] || [ "$station_host_all" = true ] || [ "$station_host_macos_sessions" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/(src/|test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|sessions-host-ops\.json|mb-harness\.ts)$)|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)'; then station_host_sessions=true; fi
   if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
     station_host_macos=false
+    station_host_macos_unit=false
+    station_host_macos_sessions=false
+    station_host_macos_build=false
     check_mac=false
     mac_build_macos=false
     release_smoke=false
@@ -235,6 +259,9 @@ decide() {
     fi
   elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
     station_host_macos=false
+    station_host_macos_unit=false
+    station_host_macos_sessions=false
+    station_host_macos_build=false
     station_host_sessions=false
   fi
 }
@@ -270,6 +297,9 @@ print() {
     echo "cold_start=$cold_start"
     echo "mac_build_macos=$mac_build_macos"
     echo "station_host_macos=$station_host_macos"
+    echo "station_host_macos_unit=$station_host_macos_unit"
+    echo "station_host_macos_sessions=$station_host_macos_sessions"
+    echo "station_host_macos_build=$station_host_macos_build"
     echo "station_host_sessions=$station_host_sessions"
   }
 }

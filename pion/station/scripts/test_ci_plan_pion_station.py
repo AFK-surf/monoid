@@ -397,5 +397,211 @@ class TestImportClosureSynthetic(unittest.TestCase):
         self.assertEqual(out["any_gate"], "true")
 
 
+class TestMainIncrementalAndPushPaths(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        cls.gate_tests = planner.parse_workflow_gate_tests(cls.workflow_text)
+        cls.push_patterns = planner.parse_workflow_push_paths(cls.workflow_text)
+
+    def _env(self, **overrides: str) -> dict[str, str]:
+        base = {
+            "GH_TOKEN": "test-token",
+            "GITHUB_REPOSITORY": "AFK-surf/monoid",
+            "GITHUB_RUN_ID": "200",
+            "GITHUB_RUN_NUMBER": "50",
+            "GITHUB_SHA": "b" * 40,
+        }
+        base.update(overrides)
+        return base
+
+    def _run_obj(
+        self,
+        *,
+        rid: int = 199,
+        rnum: int = 49,
+        conclusion: str = "success",
+        run_attempt: int = 1,
+        head_sha: str = "a" * 40,
+        updated_at: str = "2026-12-14T16:00:00Z",
+    ) -> dict:
+        return {
+            "id": rid,
+            "run_number": rnum,
+            "event": "push",
+            "head_branch": "main",
+            "status": "completed",
+            "conclusion": conclusion,
+            "run_attempt": run_attempt,
+            "head_sha": head_sha,
+            "path": ".github/workflows/pion-station.yml",
+            "head_repository": {"full_name": "AFK-surf/monoid"},
+            "updated_at": updated_at,
+        }
+
+    def _fake_git(self, diff_paths: list[str], *, head: str = "b" * 40, is_ancestor: bool = True):
+        def git_fn(*args: str) -> bytes:
+            if args[:2] == ("rev-parse", "HEAD"):
+                return (head + "\n").encode()
+            if args[:2] == ("merge-base", "--is-ancestor"):
+                if not is_ancestor:
+                    raise subprocess.CalledProcessError(1, ["git", *args])
+                return b""
+            if args[:4] == ("diff", "--no-renames", "--name-only", "-z"):
+                return ("\0".join(diff_paths) + ("\0" if diff_paths else "")).encode()
+            raise AssertionError(f"unexpected git call: {args}")
+        return git_fn
+
+    def test_every_push_path_pattern_maps_to_at_least_one_job(self) -> None:
+        self.assertGreaterEqual(len(self.push_patterns), 200)
+        for pat in self.push_patterns:
+            sample = pat.replace("**", "x/y.ts").replace("*", "x")
+            res = planner.plan([sample, DOC], self.gate_tests)
+            self.assertTrue(
+                any(res.values()),
+                f"on.push.paths entry {pat!r} (sample {sample!r}) routed to zero jobs",
+            )
+
+    def test_passkey_hook_pion_routes_to_browser_passkey_hook_parity_gate(self) -> None:
+        expected_gates = self.gate_tests["pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts"]
+        self.assertTrue(expected_gates)
+        res = planner.plan(
+            [
+                "pion/station-host/host_connects/src/chrome_screen_passkey_hook.pion",
+                "pion/station/AGENTS.md",
+            ],
+            self.gate_tests,
+        )
+        self.assertFalse(res["run_pion_unit"])
+        self.assertFalse(res["run_build_linux"])
+        for g in planner.ALL_GATE_KEYS:
+            self.assertEqual(res[g], g in expected_gates, g)
+
+    def test_main_incremental_green_baseline_narrows_to_affected_jobs(self) -> None:
+        now = 1797267600.0  # 2026-12-14T17:00:00Z
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            git_fn=self._fake_git(["station/test/read-tail.test.ts", "docs/operations.md"]),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(res["gate_data_2"])
+        self.assertFalse(res["gate_data_1_replica"])
+        self.assertFalse(res["gate_workers_sqlite"])
+        self.assertFalse(res["gate_w8_sessions_1"])
+        self.assertFalse(res["gate_w7_w8_sessions"])
+        self.assertFalse(res["run_pion_unit"])
+        self.assertFalse(res["run_build_linux"])
+
+    def test_main_incremental_skips_cancelled_and_picks_earlier_green(self) -> None:
+        now = 1797267600.0
+        runs = [
+            self._run_obj(rid=199, rnum=49, conclusion="cancelled", head_sha="c" * 40),
+            self._run_obj(rid=198, rnum=48, conclusion="success", head_sha="a" * 40),
+        ]
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: runs,
+            git_fn=self._fake_git(["pion/base/packages/sql/src/db.pion"]),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(res["run_pion_base_unit"])
+        self.assertTrue(res["run_pion_unit"])
+        self.assertFalse(res["run_pion_station_unit"])
+        self.assertFalse(res["run_build_linux"])
+        self.assertFalse(res["any_gate"])
+
+    def test_main_incremental_fails_open_on_failed_baseline(self) -> None:
+        now = 1797267600.0
+        runs = [
+            self._run_obj(rid=199, rnum=49, conclusion="failure", head_sha="c" * 40),
+            self._run_obj(rid=198, rnum=48, conclusion="success", head_sha="a" * 40),
+        ]
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: runs,
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"]),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(all(res.values()))
+
+    def test_main_incremental_fails_open_on_rerun_attempt(self) -> None:
+        now = 1797267600.0
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj(run_attempt=2)],
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"]),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(all(res.values()))
+
+    def test_main_incremental_fails_open_over_24h(self) -> None:
+        now = 1797267600.0 + 25 * 3600
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"]),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(all(res.values()))
+
+    def test_main_incremental_fails_open_when_not_ancestor(self) -> None:
+        now = 1797267600.0
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"], is_ancestor=False),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(all(res.values()))
+
+    def test_main_incremental_fails_open_on_api_error(self) -> None:
+        def boom(_api: str, _repo: str, _tok: str) -> list[dict]:
+            raise RuntimeError("502 Bad Gateway")
+
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=1797267600.0,
+            fetch_runs=boom,
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"]),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(all(res.values()))
+
+    def test_main_incremental_fails_open_on_unrecognized_push_path(self) -> None:
+        now = 1797267600.0
+        synthetic_wf = "on:\n  push:\n    branches: [main]\n    paths:\n      - \"some/new/unmapped.ts\"\n"
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=synthetic_wf,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            git_fn=self._fake_git(["station/test/read-tail.test.ts", "some/new/unmapped.ts"]),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(all(res.values()))
+
+
 if __name__ == "__main__":
     unittest.main()

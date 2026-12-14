@@ -552,7 +552,7 @@ on:
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('pion-station-pr-{0}', github.event.pull_request.number) || format('pion-station-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -593,12 +593,14 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
           if [ "$EVENT_NAME" != "push" ] && [ "$EVENT_NAME" != "pull_request" ]; then
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
           elif [ "$REF_NAME" = "refs/heads/main" ]; then
+            bash scripts/git-history.sh main || true
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --main)"
           else
             base=""
