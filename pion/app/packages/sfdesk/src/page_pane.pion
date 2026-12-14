@@ -848,7 +848,7 @@ fn pane_chat_narrower(src : sfbase::Source, n : view::View, serial : Int) -> sfb
       let way = side_way(key)
       way.said()
       let t = n.drawn_while(fn(at) { way.goes_at(at) })
-      (t != dmath::inf() && way.goes_at(t)) || side_setting_off(key, side_drawn_open(src, r, key))
+      (t != dmath::inf() && way.goes_at(t)) || side_setting_off(key, side_drawn_open(src, r))
     }
     Some((.NewChat, _)) => true
     _ => false

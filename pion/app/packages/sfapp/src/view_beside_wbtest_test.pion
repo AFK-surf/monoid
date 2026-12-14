@@ -1585,7 +1585,7 @@ test "大屏: a picture's tab steps to the one after it in its chat and back by 
 }
 
 ///|
-test "大屏: a picture's tab over the whole window steps by → there, still over the whole window, the one after in the panel's place under it; Escape closes it, its tab with it (put there only to go over the whole window)" {
+test "大屏: a picture over the whole window alone steps by → there, still over the whole window alone, the panel's tabs never told of either; Escape closes it, nothing left in the panel" {
   let t = beside_tester()
   sfbase::open_preview("ws1/st1", "s-c1", made_file("界面草图.png"), steps=.InChat(Some(1.0), "s-c1"), full=true)
   t.run_for(ui::move_most_ms)
@@ -1593,7 +1593,8 @@ test "大屏: a picture's tab over the whole window steps by → there, still ov
   t.key(ui::key_code_right)
   t.run_for(ui::move_most_ms)
   if !(full_now("第二版.png")) { panic("assertion failed at view_beside_wbtest.mbt:1591: the one after over the whole window") }
-  if !(view_tabs(t).length() == 1) { panic("assert_eq failed at view_beside_wbtest.mbt:1592: one tab") }
+  if !(view_tabs(t).length() == 0) { panic("assert_eq failed at view_beside_wbtest.mbt:1592: none in the panel") }
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: still over the whole window alone") }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed at view_beside_wbtest.mbt:1595: closed") }

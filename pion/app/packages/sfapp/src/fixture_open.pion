@@ -633,7 +633,11 @@ fn fixture_web(src : sfbase::Source, mode : String) -> Unit {
     _ => {
       sfdesk::web_page_beside(src, r, fixture_web_url, owner, at.epoch) |> ignore
       if mode == "chat-web-full" {
-        sfbase::tab_full_open(r, sfdesk::side_now(src, r).1)
+        // (no tab in front, none over the whole window: never one of no key)
+        let front = sfdesk::side_now(src, r).1
+        if front != "" {
+          sfbase::tab_full_open(r, front)
+        }
       }
     }
   }

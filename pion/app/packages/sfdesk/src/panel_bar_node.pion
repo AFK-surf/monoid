@@ -37,7 +37,7 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
       "screen" => {
         let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
         let sk = settings::text(card, "kind")
-        if sk == "simulator" {
+        if sk == "simulator" || screen.starts_with("android:") {
           "phone"
         } else if sk == "browser" || screen.starts_with("browser:") {
           "web"
@@ -80,8 +80,11 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     "spawned"
   } else if sfpages::side_tab(tab) {
     "chat"
-  } else {
+  } else if tab == "letters" {
     "chats"
+  } else {
+    // (a tab of no kind known here, or none: a plain file's, never agent 往来's)
+    "file"
   })
 }
 
