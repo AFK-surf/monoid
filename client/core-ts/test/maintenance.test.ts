@@ -4,6 +4,9 @@
 // counted too (kept-cache.ts `countLogsStep`). pion/client-core holds the same of its own (`maint_test.pion`).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Effect } from "effect";
 import { Data, dbName } from "../src/data.ts";
@@ -808,6 +811,44 @@ async function roomLeft(kept: number, free: number, compact = true) {
 }
 
 const freePages = (sql: NodeSql) => Number(sql.all("PRAGMA freelist_count")[0]?.[0]);
+
+test("a_database_made_new_keeps_its_free_pages_at_its_end_from_its_first_page_and_one_made_before_opens_as_it_was", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-room-made-"));
+  const opened = async (sql: NodeSql) => {
+    const host = new FakeHost();
+    host.openDbHook = () => sql;
+    const runner = new Runner(host.time.clock);
+    const data = new Data(host, runner, { owner: () => "s1" });
+    await run(data.open(["s1"]));
+    return { runner, db: data.of("w/a")! };
+  };
+  try {
+    // New: INCREMENTAL before WAL wrote its first page, so no first rewrite is ever asked.
+    const fresh = NodeSql.file(join(dir, "fresh.db"));
+    assert.equal(Number(fresh.all("PRAGMA auto_vacuum")[0]?.[0]), 2);
+    assert.equal(String(fresh.all("PRAGMA journal_mode")[0]?.[0]), "wal");
+    const made = await opened(fresh);
+    assert.equal(Number(fresh.all("PRAGMA auto_vacuum")[0]?.[0]), 2, "kept so once its tables are made");
+    assert.equal(made.db.vacuumTask(), null, "no first room.vacuum");
+    made.runner.shutdown();
+    // Made before (NONE, in WAL), some of it free: opened as it was, nothing rewritten, its first rewrite still asked.
+    const path = join(dir, "old.db");
+    const before = new DatabaseSync(path);
+    before.exec("PRAGMA journal_mode = WAL; CREATE TABLE kept (x); CREATE TABLE gone (x); INSERT INTO gone SELECT zeroblob(4000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64) SELECT i FROM n); DROP TABLE gone");
+    const free = Number((before.prepare("PRAGMA freelist_count").get() as Record<string, unknown>).freelist_count);
+    before.close();
+    assert.ok(free > 0);
+    const old = NodeSql.file(path);
+    assert.equal(Number(old.all("PRAGMA auto_vacuum")[0]?.[0]), 0, "kept NONE");
+    assert.equal(freePages(old), free, "nothing rewritten");
+    const reopened = await opened(old);
+    assert.equal(Number(old.all("PRAGMA auto_vacuum")[0]?.[0]), 0);
+    assert.notEqual(reopened.db.vacuumTask(), null, "room.vacuum still rewrites it once");
+    reopened.runner.shutdown();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("a_database_kept_compact_is_rewritten_again_only_where_most_of_it_is_free_and_on_the_web_what_it_uses_is_small", async () => {
   const MB = 1024 * 1024;

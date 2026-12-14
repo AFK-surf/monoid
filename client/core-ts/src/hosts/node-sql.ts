@@ -18,11 +18,12 @@ export class NodeSql implements Sql {
   }
 
   /// A file, opened as the core uses it: one process at a time (locking_mode EXCLUSIVE: a second process finds it
-  /// busy), a write-ahead log, a busy wait of 5 s set before the first statement.
+  /// busy), a write-ahead log, a busy wait of 5 s set before the first statement; a new file made keeping its free pages
+  /// at its end (`auto_vacuum` INCREMENTAL before the journal, schema.ts `roomRewritten`), one made before as it was.
   static file(path: string): NodeSql {
     const db = new DatabaseSync(path, { timeout: 5000 });
     try {
-      db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+      db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     } catch (e) {
       db.close();
       throw sqlError(e);

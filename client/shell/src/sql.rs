@@ -362,9 +362,11 @@ impl Inner {
                 };
                 conn.busy_timeout(self.open_wait).map_err(err)?;
                 conn.set_prepared_statement_cache_capacity(256);
-                // One process at a time: another one finds it busy.
+                // One process at a time: another one finds it busy. `auto_vacuum` INCREMENTAL before the journal: a new
+                // file is made keeping its free pages at its end (no first `room.vacuum` rewrite); an older one keeps its own.
                 conn.execute_batch(
                     "PRAGMA locking_mode = EXCLUSIVE; \
+                     PRAGMA auto_vacuum = INCREMENTAL; \
                      PRAGMA journal_mode = WAL; \
                      PRAGMA synchronous = NORMAL; \
                      PRAGMA cache_size = -16384; \
