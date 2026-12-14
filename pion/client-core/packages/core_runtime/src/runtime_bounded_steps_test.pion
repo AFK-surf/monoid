@@ -242,7 +242,7 @@ test "bounded steps: a station answer told by its task is the step, by its route
       h.sh.call_k("rbs.http", base_codec::json_obj([("path", base_codec::json_str(p))]), fn(_a : effect::Exit[shell::Answer]) -> Unit {
         // (reading it holds the thread 5 ms)
         pion_rt_test_set_mono_us(pion_core_mono_us() + 5000L)
-        let body = if p.starts_with("/chats?marks") { srp_marks(20) } else if p == "/threads" || p == "/sessions" { "[]" } else { "{}" }
+        let body = if p.starts_with("/chats?marks") { srp_marks(20) } else if p == "/threads?archived=0" || p == "/sessions" { "[]" } else { "{}" }
         k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
       })
     },

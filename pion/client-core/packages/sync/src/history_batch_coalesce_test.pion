@@ -231,7 +231,7 @@ test "thread list retry after concurrent live thread waits for digests and uses 
   let sh = sqlite_shell::SqliteShell::new(rt)
   let fs = FileStation::new()
   let core = dk_open(rt, sh, fs)
-  let answers = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads")
+  let answers = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0")
   // While GET /threads is in flight, a brand-new live thread 999 arrives and becomes listed.
   hbc_must(core.events.put_thread_one(nr_json("{\"id\":999,\"last\":1,\"title\":\"live\"}"), listed=Some(1)), "live thread 999")
   // Reply with enough rows (40) that thread-digests takes multiple turns.
@@ -248,7 +248,7 @@ test "thread list retry after concurrent live thread waits for digests and uses 
   rt.advance(retry_after_ms(0))
   let _ = rt.run_ready()
   hbc_must(fs.seen.length() == 2, "one retry sent after digests + timer, got " + fs.seen.length().to_string())
-  hbc_must(fs.seen[0] == "GET /threads" && fs.seen[1] == "POST /changed/threads", "retry used POST /changed/threads instead of whole GET /threads: " + fs.seen.join(", "))
+  hbc_must(fs.seen[0] == "GET /threads?archived=0" && fs.seen[1] == "POST /changed/threads?archived=0", "retry used POST /changed/threads instead of whole GET /threads: " + fs.seen.join(", "))
   core.stop()
   sh.dispose()
 }

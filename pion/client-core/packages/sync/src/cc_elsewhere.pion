@@ -604,6 +604,21 @@ pub fn ClientCore::chat_reads_touched(
   for pair in reads {
     if slack.contains(pair) || names_changed.contains(pair.0) { return true }
   }
+  // (one opened by its session with no thread yet, an archived one's: its detail come names it)
+  let has_thread = match topic.param("thread") {
+    Some(base_codec::Json::Num(_, _)) => true
+    _ => false
+  }
+  if !has_thread {
+    let tst = topic_text(topic, "station")
+    let sess = topic_text(topic, "session")
+    let tsess = if sess.length() > 0 { sess } else { topic_text(topic, "key") }
+    if tsess.length() > 0 {
+      for pair in sessions {
+        if pair.0 == tst && pair.1 == tsess { return true }
+      }
+    }
+  }
   false
 }
 

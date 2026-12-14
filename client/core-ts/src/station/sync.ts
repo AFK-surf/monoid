@@ -131,6 +131,9 @@ const sessionPath = (key: string) => `/sessions/${encode(key)}?turns=0&jobs=now`
 /// The station's open jobs, without the chat each is in: named here from the sidebar held (views.ts `longJobs`); a
 /// station from before names them all the same.
 const JOBS = "/jobs?chats=0";
+/// Live chats' threads (`archived=0`): an archived chat's are read by its session as it is opened (`session` detail's
+/// `threads`). A station from before reads past the parameter and answers them all.
+const THREADS = "/threads?archived=0";
 const SEARCHED = new Set(["session", "session-removed", "thread", "thread-removed", "job", "job-removed"]);
 /// The station's events that say what its reads bring too: told again on top of what a read asked before them brought
 /// (retold.ts).
@@ -905,7 +908,7 @@ export class StationsSync {
     }
     if (how.restored && link) {
       if (this.#core.data.of(address)?.needsAttachmentCheck(address) && !this.#core.scheduler.queued(address, `${address} threads`)) {
-        this.#enqueue(address, "threads", Priority.background, this.#read(address, { topic: "threads", station: address }, "/threads", undefined, null, 0, undefined, true));
+        this.#enqueue(address, "threads", Priority.background, this.#read(address, { topic: "threads", station: address }, THREADS, undefined, null, 0, undefined, true));
       }
       if (link.own === null && !this.#core.scheduler.queued(address, `${address} chats`)) {
         link.marksPending = true;
@@ -957,7 +960,7 @@ export class StationsSync {
       this.#enqueue(address, "jobs", p, read({ topic: "jobs", station: address }, JOBS)),
     ];
     const sessions = this.#enqueue(address, "sessions", p, read({ topic: "sessions", station: address }, "/sessions"));
-    const threads = this.#enqueue(address, "threads", p, read({ topic: "threads", station: address }, "/threads"));
+    const threads = this.#enqueue(address, "threads", p, read({ topic: "threads", station: address }, THREADS));
     const lists = Effect.flatMap(Effect.all([Deferred.await(sessions), Deferred.await(threads)], { mode: "result" }), (read) =>
       Effect.sync(() => {
         if (read.some((r) => r._tag === "Success") && link !== undefined && this.#links.get(address) === link) this.#historyStart(address);
@@ -5915,7 +5918,7 @@ export class StationsSync {
       this.#enqueue(address, "overview", Priority.shown, this.#read(address, { topic: "overview", station: address }, "/overview"));
       this.#enqueue(address, "shared", Priority.shown, this.#sharedWhole(address, null, undefined, 0, true));
       this.#enqueue(address, "sessions", Priority.shown, this.#read(address, { topic: "sessions", station: address }, "/sessions"));
-      this.#enqueue(address, "threads", Priority.shown, this.#read(address, { topic: "threads", station: address }, "/threads"));
+      this.#enqueue(address, "threads", Priority.shown, this.#read(address, { topic: "threads", station: address }, THREADS));
       for (const t of this.#core.store.liveTopics()) {
         if (t.station !== address) continue;
         switch (t.topic) {

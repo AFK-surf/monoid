@@ -486,7 +486,13 @@ async function openFile(read: Tools["read"], r: Request, key: string): Promise<A
 }
 
 const sessionsOf = (r: Request) => ({ connect: param(r, "connect") ?? null, archived: param(r, "archived") === "1", lang: r.lang, viewer: r.viewer });
-const threadsOf = (r: Request) => ({ viewer: r.viewer, session: param(r, "session") ?? null, lang: r.lang });
+// `archived=0`: only the threads a live chat is in (what a device lists first; it reads an archived one by its session).
+const threadsOf = (r: Request) => ({
+  viewer: r.viewer,
+  session: param(r, "session") ?? null,
+  lang: r.lang,
+  ...(param(r, "archived") === "0" ? { archived: false } : {}),
+});
 
 /// GET /sessions/:key/skills: slash-invocable skills available for session `key`'s attached runtime and workspace.
 async function sessionSkillsRoute(tools: Tools, _r: Request, key: string): Promise<Answer> {

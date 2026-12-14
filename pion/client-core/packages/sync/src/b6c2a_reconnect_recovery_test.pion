@@ -1200,7 +1200,7 @@ test "b6c2a reconnect-recovery [16]-[20],[23]-[26]: down causes (lock, unreached
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: k1_body.to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         let t7_body = "[" + t7_row_str + "]"
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: t7_body.to_bytes() }))
         return

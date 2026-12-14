@@ -3613,7 +3613,12 @@ export class Views implements Owner {
       const fromDetail = u64(get(own, "id"));
       if (fromDetail !== null) return fromDetail;
     }
-    return data.threadOf(station, key);
+    const listed = data.threadOf(station, key);
+    if (listed !== null) return listed;
+    // (an archived chat's thread is in no list the station sends (`/threads?archived=0`): its detail, read as it is
+    // opened, names it)
+    const own = arr(get(this.ok({ topic: "session", station, key }), "threads")).find((t) => isOwnSurface(str(get(t, "surface")) ?? ""));
+    return u64(get(own, "id"));
   }
 
   /// A thread among the station's (null when it lists none such, or its threads were never read).

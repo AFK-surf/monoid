@@ -426,7 +426,9 @@ fn ClientCore::answer_chat_view(
         Some(e) if e.code == "http_404" => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(host.lang, "core-views.error.no_chat") }))
         _ => ()
       }
-      if views::archived_session_needs_threads(self.db, final_st, key) {
+      // (an archived chat's thread comes with its detail, read as it is opened: no empty chat shown before it)
+      if views::archived_session_needs_threads(self.db, final_st, key) ||
+      (views::is_archived_session_without_chat(self.db, final_st, key) && self.transcripts.detail_reading.contains(tk(final_st, key))) {
         return Some(protocol::CoreEvent::Waiting(id))
       }
     }

@@ -410,7 +410,7 @@ test "client telemetry station open and initial reads share the exported trace" 
         if h1.0 == "traceparent" { requests.set(path, h1.1) }
       }
       let body = if path.starts_with("/chats?marks") { "{\"reads\":{},\"pins\":{}}" }
-      else if path.starts_with("/chats?shared") || path == "/threads" || path == "/sessions" { "[]" }
+      else if path.starts_with("/chats?shared") || path == "/threads?archived=0" || path == "/sessions" { "[]" }
       else if path.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else { "{}" }
       let answer = fn() { k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() })) }
@@ -442,7 +442,7 @@ test "client telemetry station open and initial reads share the exported trace" 
   (opened[0].chunk)("id: abcdef.40\nevent: overview\ndata: {}\n\n".to_bytes())
   rgn_settle(h, sess)
   let events_parent = requests.get("/events").unwrap_or("")
-  let threads_parent = requests.get("/threads").unwrap_or("")
+  let threads_parent = requests.get("/threads?archived=0").unwrap_or("")
   ct_must(events_parent.length() == 55 && threads_parent.length() == 55, "events and threads carry W3C traceparent")
   ct_must(events_parent.slice(3, 35) == threads_parent.slice(3, 35), "initial snapshot shares the stream's trace")
   send(h, sess, "{\"id\":201,\"call\":\"memory.get\",\"params\":{\"station\":\"" + addr + "\"}}")

@@ -135,6 +135,8 @@ const SAID = [
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
   ["station/src/api/routes/sessions.ts", sessionRoutes, [
     String.raw`method: "POST", pattern: /^\/changed\/threads$/, handle: (r) => changed(read, r, "threads", threadsOf(r), "id")`,
+    // (`?archived=0`: the live chats' threads alone, what the core lists first)
+    '...(param(r, "archived") === "0" ? { archived: false } : {}),',
   ]],
   ["station/src/api/routes/accounts.ts", paceRoutes, ['v: param(r, "v"),', 'sinceRev: param(r, "sinceRev"),', 'compact: param(r, "compact"),']],
   ["station/src/api/routes/presets.ts", presetRoutes, [
@@ -1954,12 +1956,14 @@ test("live contract: POST /changed/threads sends the held digests and applies on
     const list = e => e.path === "/threads" || e.path === "/changed/threads";
     const initial = await station.heard(list);
     assert.equal(`${initial.method} ${initial.path}`, "GET /threads");
+    assert.equal(initial.url.search, "?archived=0", "the live chats' threads first");
     await station.heard(e => e.path === "/batch");
     state.step = "read changed threads after a gap";
     station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];
     station.pushSse("missed", {});
     const ask = await station.heard(e => list(e) && e !== initial);
     assert.equal(`${ask.method} ${ask.path}`, "POST /changed/threads");
+    assert.equal(ask.url.search, "?archived=0", "what changed of the live chats' threads");
     assert.equal(ask.headers[STATION.readsHeader], "1");
     assert.equal(ask.headers["content-type"], "application/json");
     assert.equal(ask.headers["idempotency-key"], undefined);

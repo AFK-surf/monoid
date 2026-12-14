@@ -97,6 +97,7 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
       self.session_detail_read(st, anchor)
     }
     self.session_touch(st, key)
+    self.session_detail_page_changed(st, key, body, threads_changed)
     if changed { self.session_jobs_told(st, key) }
     if changed || threads_changed {
       self.push_subs_where(fn(t : protocol::Topic) -> Bool {
@@ -107,6 +108,29 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
     let error = self.station_refusal(status, body)
     self.transcripts.detail_refused.set(tkey, if status == 404 { protocol::CoreError::{ code: "http_404", message: error.message } } else { error })
     self.session_touch(st, key)
+    self.session_detail_page_changed(st, key, base_codec::json_null(), false)
+  }
+}
+
+/// A chat page reading a session's detail (one opened by its session, waiting on it) told it came, or was refused,
+/// and of each thread it put here: the runtime's subscriptions are said again by what they read.
+fn ClientCore::session_detail_page_changed(self : ClientCore, st : String, key : String, body : base_codec::Json, threads_changed : Bool) -> Unit {
+  let canon = self.page_station(st)
+  if canon == "" { return }
+  let deps = self.chat_page_reads.deps
+  deps.changed(page_session(canon, key))
+  if threads_changed {
+    match base_codec::json_get(body, "threads") {
+      Some(base_codec::Json::Arr(views)) => {
+        for v in views {
+          match base_codec::json_get(v, "id") {
+            Some(base_codec::Json::Num(n, _)) if n >= 1.0 => deps.changed(chat_thread_key(canon, n.to_int()))
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
   }
 }
 

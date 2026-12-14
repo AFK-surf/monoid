@@ -59,7 +59,7 @@ fn cco_station(gets : Array[String]) -> StationTransport {
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         k(json(base_codec::json_stringify(base_codec::json_arr([b6c2a_cor_thread_summary_json(7, 3, 3, 0)]))))
         return
       }

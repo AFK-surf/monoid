@@ -747,13 +747,14 @@ test "hub wire refuses DATA over the receive window before any WIN" {
   h.stop()
 }
 
-test "hub wire whole response stops at 16 MiB including the final chunk" {
+test "hub wire whole response stops at STATION_DECODE_MOST including the final chunk" {
   let h = FakeHub::new()
   let out : Array[effect::Exit[HttpReply]] = []
   h.get("/overview", out)
   h.welcome()
   let piece = Bytes::new(HUB_CHUNK)
-  let chunks = mesh::max_body / piece.length()
+  let chunks = STATION_DECODE_MOST / piece.length()
+  hub_must(chunks * piece.length() == STATION_DECODE_MOST && STATION_DECODE_MOST == 33554432, "32 MiB in whole chunks")
   for last in [true, false] {
     let sid = h.sent[h.sent.length() - 1].sid
     h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
@@ -762,7 +763,7 @@ test "hub wire whole response stops at 16 MiB including the final chunk" {
     }
     if last {
       match out[0] {
-        effect::Exit::Succeeded(reply) => hub_must(reply.body.length() == mesh::max_body, "16 MiB is accepted")
+        effect::Exit::Succeeded(reply) => hub_must(reply.body.length() == STATION_DECODE_MOST, "32 MiB is accepted")
         _ => panic("limit rejected")
       }
       h.get("/overview", out)
@@ -774,6 +775,30 @@ test "hub wire whole response stops at 16 MiB including the final chunk" {
         "one byte over the limit sends OVERFLOW even on FIN")
       hub_must(out.length() == 2 && hub_test_status(out, 1) == -1, "one byte over limit fails")
     }
+  }
+  h.stop()
+}
+
+test "hub wire answer of 18 MiB, past the mesh's 16 MiB, comes whole" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/threads?archived=0", out)
+  h.welcome()
+  let piece = Bytes::new(HUB_CHUNK)
+  let want = 18 * 1024 * 1024
+  hub_must(want > mesh::max_body && want < STATION_DECODE_MOST, "18 MiB lies between the two bounds")
+  let chunks = want / piece.length()
+  let sid = h.sent[h.sent.length() - 1].sid
+  h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  for i in 0..<chunks {
+    h.frame(hub_test_frame(HUB_DATA, sid, if i == chunks - 1 { HUB_FIN } else { 0 }, piece))
+  }
+  match out[0] {
+    effect::Exit::Succeeded(reply) => hub_must(reply.status == 200 && reply.body.length() == want, "18 MiB is accepted whole")
+    _ => panic("18 MiB rejected")
+  }
+  for i in 0..<h.sent.length() {
+    hub_must(h.sent[i].kind != HUB_RST, "no reset for 18 MiB")
   }
   h.stop()
 }
