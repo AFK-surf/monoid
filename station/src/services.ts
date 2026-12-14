@@ -411,6 +411,9 @@ export class Peers extends Context.Service<Peers, PeerBus>()("stillfail/Peers") 
 /// see (`runtimes`). The mesh no longer reaches into the agents' side.
 export type MeshSideShape = {
   beforePeersClose?: () => Promise<void>;
+  /// Set as the launcher hands over to the next process (main.ts): parts skip what that process does again as it starts
+  /// (the copies' final export and uploads, replica/module.ts). Not set on a stop or sleep.
+  handingOver?: boolean;
   relayControl?: { list(workspace: string): unknown[]; revoke(workspace: string, node: string): Promise<unknown> };
   readonly net: Net;
   readonly peers: { route: PeerRoute | null };
@@ -435,7 +438,7 @@ export type MeshSideShape = {
 export type HubSide = { current: HubNow | null; readonly listeners: Set<(hub: HubNow | null) => void> };
 export type HubNow = { mirror: HubMirror; client: HubClient; carries: (workspace: string) => boolean; describeChanged?: () => void };
 export class MeshSide extends Context.Service<MeshSide, MeshSideShape>()("stillfail/MeshSide") {
-  static readonly layer = Layer.sync(MeshSide, (): MeshSideShape => ({ net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null, traces: null, rescueDial: null, hub: { current: null, listeners: new Set() }, busy: new Set() }));
+  static readonly layer = Layer.sync(MeshSide, (): MeshSideShape => ({ net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null, traces: null, rescueDial: null, hub: { current: null, listeners: new Set() }, busy: new Set(), handingOver: false }));
 }
 
 /// A device as an agent is shown it (devices/, 2026-11-10): what it is, where it is attached, whose it is, and whether

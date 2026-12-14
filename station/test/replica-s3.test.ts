@@ -6,6 +6,7 @@ import { liveHeld } from "./live-s3-fixture.ts";
 import { liveOrigins } from "../src/replica/live-restore.ts";
 import { LiveView } from "../src/replica/live-roots.ts";
 import { createHash, createHmac } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -70,6 +71,11 @@ function escapeXml(s: string): string {
 class MockS3Server {
   ledgerReads = 0;
   denyFenceRead = false;
+  /// While set, every PUT waits for it before it is read: `heldPut` once one waits, `droppedPut` once one waiting was
+  /// dropped by its client.
+  holdPuts: Promise<void> | null = null;
+  readonly heldPut = Promise.withResolvers<void>();
+  readonly droppedPut = Promise.withResolvers<void>();
   readonly objects = new Map<string, Buffer>();
   readonly uploads = new Map<string, { key: string; parts: Map<number, { etag: string; data: Buffer }> }>();
   readonly abortedUploads: string[] = [];
@@ -156,6 +162,12 @@ class MockS3Server {
   }
 
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (this.holdPuts !== null && req.method === "PUT") {
+      res.on("close", () => { if (!res.writableEnded) this.droppedPut.resolve(); });
+      this.heldPut.resolve();
+      await this.holdPuts;
+      if (res.destroyed) return;
+    }
     const body = await this.#readBody(req);
     const url = new URL(req.url ?? "/", this.endpoint);
     if (this.requireAuth && !this.#verifySigV4(req, url, body)) {
@@ -1394,6 +1406,136 @@ test("S3 batches exports for a minute and flushes the latest head on close", asy
   await a.copies.settleExport();
   await a.copies.close();
   assert.equal(heads(), initial + 2);
+});
+
+for (const handover of [false, true]) test(`S3 close on ${handover ? "a process handover leaves the latest head to the next process" : "a stop flushes the latest head"}`, async () => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const mesh = new Mesh();
+  const id = sid("a");
+  mesh.rosters.set(HOME, [id]);
+  const made = station();
+  const a = mesh.add(id, [HOME], { made, backup: { mode: "manual", stations: [], acceptOthers: true, s3: [s3.target()] } });
+  await a.copies.start();
+  await mesh.settle();
+  const puts = s3.puts.length;
+  made.store.setRead("p@x", made.store.sessionThreads("chat:a")[0]!.thread.id, 11);
+  await a.copies.settleExport();
+  let archivesStopped = 0;
+  await a.copies.close(async () => { archivesStopped++; }, { handover });
+  assert.equal(archivesStopped, 1, "the archives are stopped either way");
+  if (handover) assert.equal(s3.puts.length, puts, "nothing uploaded while handing over: the next process levels it");
+  else assert.ok(s3.puts.slice(puts).some((key) => key.includes("/head/")), "a stop publishes the latest head");
+});
+
+test("S3 close on a process handover drops an upload under way at once", { timeout: 20_000 }, async () => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const mesh = new Mesh();
+  const id = sid("a");
+  mesh.rosters.set(HOME, [id]);
+  const made = station();
+  const a = mesh.add(id, [HOME], { made, backup: { mode: "manual", stations: [], acceptOthers: true, s3: [s3.target()] } });
+  await a.copies.start();
+  await mesh.settle();
+  const heads = s3.puts.filter((key) => key.includes("/head/")).length;
+  const hold = Promise.withResolvers<void>();
+  s3.holdPuts = hold.promise;
+  try {
+    made.store.setRead("p@x", made.store.sessionThreads("chat:a")[0]!.thread.id, 11);
+    await a.copies.settleExport();
+    await mesh.clock.move(S3_LEVEL_MIN_MS);
+    await s3.heldPut.promise;
+    // (no clock moves past here: the old 10 s shutdown budget never ends, only the handover's own path returns)
+    await a.copies.close(undefined, { handover: true });
+    await s3.droppedPut.promise;
+    assert.equal(s3.puts.filter((key) => key.includes("/head/")).length, heads, "no head published while handing over");
+  } finally {
+    hold.resolve();
+  }
+});
+
+test("ProgramRunner.close(0) kills the export process at once; a grace still asks it to close", { timeout: 20_000 }, async () => {
+  class FakeThread extends EventEmitter {
+    killed = false;
+    posted: { type: string; id: number }[] = [];
+    postMessage(m: { type: string; id: number }) {
+      this.posted.push(m);
+      if (m.type !== "pass") queueMicrotask(() => this.emit("message", { id: m.id }));
+    }
+    kill() {
+      this.killed = true;
+    }
+  }
+  const options = { db: "/tmp/x.db", replica: "/tmp/r", dataDir: "/tmp/d", origin: sid("a") };
+  const hung = new FakeThread();
+  const handingOver = new ProgramRunner(options, () => hung, 5_000);
+  await handingOver.places({ home: HOME, workspaces: [] });
+  const pending = assert.rejects(handingOver.pass({ rows: [], sessions: [], files: [], transcripts: false } as never), /closed/);
+  await handingOver.close(0);
+  assert.equal(hung.killed, true, "killed without waiting for the grace");
+  assert.equal(hung.posted.some((m) => m.type === "close"), false, "no close asked of it");
+  await pending;
+
+  const idle = new FakeThread();
+  const stopping = new ProgramRunner(options, () => idle, 5_000);
+  await stopping.places({ home: HOME, workspaces: [] });
+  await stopping.close(200);
+  assert.equal(idle.killed, false, "an idle process closes by itself");
+  assert.equal(idle.posted.at(-1)?.type, "close", "asked to close");
+});
+
+test("Copies.close on a process handover kills a pass under way without the runner's grace", { timeout: 20_000 }, async () => {
+  class FakeHungThread extends EventEmitter {
+    killed = false;
+    posted: { type: string }[] = [];
+    postMessage(m: { type: string }) {
+      this.posted.push(m);
+    }
+    kill() {
+      this.killed = true;
+    }
+  }
+  const fake = new FakeHungThread();
+  const data = dataDir("s3-handover-hung");
+  const clock = testClock();
+  const fibers = new Fibers("copies-handover", clock);
+  closing.push(async () => fibers.close());
+  const runner = new ProgramRunner({ db: join(data, "stillfail.db"), replica: join(data, "replica"), dataDir: data, origin: sid("a") }, () => fake, 5_000);
+  const copies = new Copies({
+    data,
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => {},
+    restart: async () => null,
+  });
+  copies.told({ type: "session", key: "s-hung" });
+  await clock.move(1_000);
+  assert.ok(fake.posted.some((m) => m.type === "pass"), "a pass is under way");
+  await copies.close(undefined, { handover: true });
+  assert.equal(fake.killed, true);
+  assert.equal(fake.posted.some((m) => m.type === "close"), false, "not asked to close: killed at once");
+});
+
+test("cloud deletions stop at once on a process handover: what is unacknowledged stays queued", async () => {
+  const fibers = new Fibers("deletes-handover", testClock());
+  closing.push(async () => fibers.close());
+  const draining = Promise.withResolvers<void>();
+  const deletes = cloudDeletes(fibers, () => ({ id: 1, attempts: 0 }), async () => {
+    draining.resolve();
+    return await new Promise<number>(() => {});
+  });
+  deletes.kick();
+  await draining.promise;
+  const never = new Promise<void>(() => {});
+  const closed = deletes.close(never, 0).then(() => "closed");
+  // (no clock moves: the stop's 1 s bound never ends; one turn of the loop is all a handover waits)
+  const turned = new Promise<string>((resolve) => setImmediate(() => resolve("waiting")));
+  assert.equal(await Promise.race([closed, turned]), "closed");
 });
 
 function shutdownCopies(t: TestContext, targets: NormalizedS3Target[]) {

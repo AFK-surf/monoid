@@ -312,6 +312,8 @@ function run() {
   // true so mesh and hub requests keep being answered until the fiber stops. Handing over, presence.json is the next
   // process's from then on.
   let retire = (_handover: boolean) => {};
+  // Said to the parts as the station hands over (services.ts MeshSide `handingOver`), before its fiber is interrupted.
+  let markHandover = () => {};
   // Said of this process in <data>/run/health.json (ops/health.ts) until it stops or hands over: what the next one says
   // from then on.
   let healthSaid = true;
@@ -323,6 +325,8 @@ function run() {
     const stationParts = yield* Parts;
     const plane = yield* ControlPlane;
     retire = (handover) => plane.retirePresence(handover);
+    const meshSide = yield* MeshSide;
+    markHandover = () => { meshSide.handingOver = true; };
     stationKey = plane.state.state?.station ?? null;
     plane.state.listen((s) => void (stationKey = s?.station ?? null));
     control.carried((what) => stationParts.takeUp(what));
@@ -612,6 +616,7 @@ function run() {
   control.on("stop", () => stop("asked to stop"));
   control.on("handover", () => {
     retire(true);
+    markHandover();
     // (what the parts carry is given first: some is asked of the sessions' program, which answers at once)
     void (stopping ? Promise.resolve() : carry().catch((error) => log.warn("station", "nothing carried over", { error: (error as Error).message }))).then(() => stop("handed over to the next station process"));
   });
