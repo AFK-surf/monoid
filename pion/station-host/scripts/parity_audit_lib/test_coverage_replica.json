@@ -550,6 +550,14 @@
       {
         "file": "pion/station-host/host_upkeep/tests/integration.mjs",
         "test": "S3 multipart upload, abort on part failure, and Pace streaming rate limit over local HTTP"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_s3_retiring_backoff_test.pion",
+        "test": "a failing S3 target with old generations to retire keeps its backoff; a healthy one skips the coalescing wait"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_s3_retiring_backoff_test.pion",
+        "test": "a backup config read anew starts every handover's backoff over"
       }
     ],
     "bugs_fixed": [
