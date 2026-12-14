@@ -392,13 +392,13 @@ class PlanPionUiTest(unittest.TestCase):
         )
 
     def test_pull_request_vs_merge_group_tiering(self) -> None:
-        # Ordinary UI change on pull_request keeps fast feedback (ui_check, ui_smoke, host, fullstack)
-        # while deferring heavy ui_suites (10 jobs) and host_win (2 Windows VMs) to merge_group.
+        # Ordinary UI change on pull_request keeps fast feedback (ui_check, ui_smoke, host)
+        # while deferring heavy ui_suites (10 jobs), host_win (2 Windows VMs), and fullstack to merge_group.
         pr = plan_paths(["pion/ui/packages/sf/src/button.pion"], event="pull_request")
         self.assertTrue(pr["ui_check"])
         self.assertTrue(pr["ui_smoke"])
         self.assertTrue(pr["host"])
-        self.assertTrue(pr["fullstack"])
+        self.assertFalse(pr["fullstack"])
         self.assertFalse(pr["ui_suites"])
         self.assertFalse(pr["host_win"])
 
@@ -406,23 +406,66 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertTrue(mg["ui_suites"])
         self.assertTrue(mg["host_win"])
         self.assertTrue(mg["ui_smoke"])
+        self.assertTrue(mg["fullstack"])
+
+        # sfpages/ changes keep fast feedback on pull_request and defer ui_suites/host_win/fullstack to merge_group.
+        sfpages_pr = plan_paths(["pion/app/packages/sfpages/src/chat_body_node.pion"], event="pull_request")
+        self.assertTrue(sfpages_pr["ui_check"])
+        self.assertTrue(sfpages_pr["ui_smoke"])
+        self.assertTrue(sfpages_pr["host"])
+        self.assertFalse(sfpages_pr["ui_suites"])
+        self.assertFalse(sfpages_pr["host_win"])
+        self.assertFalse(sfpages_pr["fullstack"])
+
+        sfpages_mg = plan_paths(["pion/app/packages/sfpages/src/chat_body_node.pion"], event="merge_group")
+        self.assertTrue(sfpages_mg["ui_suites"])
+        self.assertTrue(sfpages_mg["host_win"])
+        self.assertTrue(sfpages_mg["fullstack"])
 
         # Direct ui_suites inputs run ui_suites on pull_request too.
         for p in (
             "pion/app/scripts/ui-motion-weights.json",
             "pion/app/e2e/flows/chat.txt",
-            "pion/app/packages/sfpages/src/home.pion",
+            "pion/app/e2e/foo.pion",
         ):
             r = plan_paths([p], event="pull_request")
             self.assertTrue(r["ui_suites"], msg=p)
             self.assertFalse(r["host_win"], msg=p)
 
+        # Direct fullstack inputs run fullstack on pull_request too.
+        for p in (
+            "pion/fullstack/packages/sffullstack/src/main.pion",
+            "pion/station/packages/readops_views/src/entries.pion",
+            "pion/station-main/packages/station_store/src/store.pion",
+        ):
+            r = plan_paths([p], event="pull_request")
+            self.assertTrue(r["fullstack"], msg=p)
+
+        # Cross-platform window* / win_text_polish* paths must never trigger host_win on pull_request,
+        # while still triggering host_win on merge_group.
+        for p in (
+            "pion/app/packages/sfapp/src/window_chat_wbtest_test.pion",
+            "pion/app/packages/sfdesk/src/window_inbox.pion",
+            "pion/ui/packages/sf/src/presented_windows.pion",
+            "pion/app/scripts/check-window-globals.py",
+            "pion/app/packages/sfapp/src/win_text_polish_wbtest_test.pion",
+        ):
+            r_pr = plan_paths([p], event="pull_request")
+            self.assertFalse(r_pr["host_win"], msg=f"pull_request false positive host_win for {p}")
+            r_mg = plan_paths([p], event="merge_group")
+            self.assertTrue(r_mg["host_win"], msg=f"merge_group missing host_win for {p}")
+
         # Direct Windows paths run host_win on pull_request too.
         for p in (
             ".github/win-warm.py",
-            "pion/app/scripts/win.sh",
-            "pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c",
+            "pion/app/windows/setup.c",
+            "pion/app/e2e/win/setup.sh",
+            "pion/app/native/win_hello.h",
             "pion/app/native/win_hello_test.c",
+            "pion/app/native/station_uninstall_win.ps1",
+            "pion/app/packages/stillfail_host/native/stillfail_station_win.c",
+            "pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c",
+            "pion/app/scripts/win.sh",
         ):
             r = plan_paths([p], event="pull_request")
             self.assertTrue(r["host_win"], msg=p)
