@@ -45,12 +45,18 @@ struct ChatPage {
   mut older_gen : Int
   /// Its page calls on their way, let go of with it (`chat_page_let_go`).
   calls : Array[OpenCall]
+  /// The furthest entry its chat's row and asks name (`chat_view_frontier`), as its view last read them: a window at
+  /// its end that shows less is not at the chat's end, whatever the summary says (`chat_tail_mend`, `chat.latest`).
+  mut known_end : Int
+  /// Its known end, what it showed and its station's stream when its tail was last looked at for it (`chat_tail_mend`):
+  /// looked at once for each, so a tail the station cannot give costs no statement each time it is shown.
+  mut mend_seen : (Int, Int, Int)
 }
 
 fn chat_page_key(station : String, thread : Int) -> String { station + "\u{01}" + thread.to_string() }
 
 fn ChatPage::new(weighted : Bool) -> ChatPage {
-  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [] }
+  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0) }
 }
 
 fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool) -> ChatPage {
@@ -76,7 +82,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
           self.md_store_for(station).note_opened("entry", thread.to_string(), self.rt.now())
-          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [] }
+          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0) }
         }
       }
     }
@@ -739,6 +745,11 @@ fn ClientCore::call_chat_latest(self : ClientCore, id : Int64, params : base_cod
   let jump = self.chat_page_jump(page)
   let latest = self.chat_latest(st, th)
   if page.last.is_none() && page.shown_last() >= latest {
+    // (at its end as its summary says, short of what its row names: what is after what is held read, and shown as it
+    // comes, `chat_tail_mend`; a person asking asks again whatever the station answered before)
+    if page.known_end > page.shown_last() && self.chat_open_sync.slots.get(cos_slot_key(st, th)) is Some(_) && self.station_read_open(st) && !self.station_down(st) {
+      self.schedule_chat_open_after(st, th, self.held_entry_max_n(st, th), min_target=page.known_end)
+    }
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
   let from = if latest - CHAT_PAGE + 1 < 1 { 1 } else { latest - CHAT_PAGE + 1 }
