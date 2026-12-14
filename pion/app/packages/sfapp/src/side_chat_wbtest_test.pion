@@ -906,3 +906,21 @@ test "/btw with question restores base side draft after isolated send and disarm
     panic("base draft was not restored after retried -btw-* send committed")
   }
 }
+
+///|
+test "大屏: a side chat beside the chat has its station and agent over its composer, as the chat's page has, none of the window's own popovers among them" {
+  let calls : Array[Made] = []
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
+  sfdesk::side_chat_became(side_parent(), side_parent())
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(side_tabs_now(src).1 == sfpages::side_tab_of(side_parent())) { panic("the side chat's tab not in front") }
+  // (the page's own capsule and the side chat's: its agent in each, the side chat's in the panel's half)
+  for label in ["Claude"] {
+    let all = t.all(.Button, label=label)
+    if all.length() < 2 { panic("\{label}: \{all.length()} drawn, not the page's and the side chat's") }
+    if !collections::arr_iter(all).any(fn(b) { b.rect.0 > 640.0 }) { panic("\{label}: none in the side panel") }
+  }
+  let faults = t.corner_faults()
+  if !faults.is_empty() { panic("corner faults \{faults.join(" | ")}") }
+}
