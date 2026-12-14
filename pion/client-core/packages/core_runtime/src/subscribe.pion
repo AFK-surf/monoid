@@ -115,8 +115,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
             protocol::CoreEvent::Value(_, _, _) | protocol::CoreEvent::Err(_, _) => take_runtime_chat_opening(sess, sub)
             _ => None
           }
-          let (j, b) = sess.core.encode_sub_event(sub.topic, sev)
-          emit_event_wire(sev, j, b)
+          emit_sub(sess.core, sub.topic, sev)
           finish_runtime_chat_opening(sess, opening, sess.sh.rt.now(), began, mark, sev is protocol::CoreEvent::Err(_, _))
           if sub.last_val.is_some() { pool_chats_sent(sess, sub.topic) }
         }
@@ -309,8 +308,7 @@ fn runtime_subscribe(
       let first_opening = if waiting { None } else { take_runtime_chat_opening(sess, sub) }
       let timed_emit = topic.name == "chat"
       let emit_from = if timed_emit { sess.core.spent_from() } else { 0L }
-      let (out_j, out_b) = sess.core.encode_sub_event(topic, out_ev)
-      emit_event_wire(out_ev, out_j, out_b)
+      emit_sub(sess.core, topic, out_ev)
       if timed_emit { sess.core.spent_to("chat.emit", emit_from) }
       if waiting {
         match opening {
@@ -365,17 +363,14 @@ fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
             Some(last) => {
               // kept without what is never kept, told by that kept value's token (`sanitizeKeptValue`)
               let tok = sess.core.router.kept.remember(removed.topic, last, ag, vg, removed.kept_token)
-              let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, Some(tok)))
-              emit_wire(uj, payload=ub)
+              emit_sub(sess.core, removed.topic, protocol::CoreEvent::Unsubscribed(id, Some(tok)))
             }
             None => {
-              let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
-              emit_wire(uj, payload=ub)
+              emit_sub(sess.core, removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
             }
           }
         } else {
-          let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
-          emit_wire(uj, payload=ub)
+          emit_sub(sess.core, removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
         }
       }
       let _ = drain_and_emit(sess)

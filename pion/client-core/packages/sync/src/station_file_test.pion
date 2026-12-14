@@ -605,6 +605,7 @@ test "review R12 a whole image body timing out takes the one bulk retry" {
   let cut = [0]
   let reads = [0]
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(m, path, headers, body, head, piece, k) -> Unit {
       reads[0] += 1

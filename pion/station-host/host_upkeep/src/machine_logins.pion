@@ -2,6 +2,7 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "station_common"
+import "station_drivers"
 import "station_sys"
 import "sql_db"
 
@@ -386,7 +387,14 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
   let t = self.stopping
   let home = user_home(w)
   if runtime == "claude" {
-    match command(w,t,["env","-u","CLAUDE_CONFIG_DIR","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_AUTH_TOKEN","-u","CLAUDE_CODE_OAUTH_TOKEN","PATH=" + path,"claude","auth","status"],CLI_MS) {
+    let args : Array[String] = ["env","-u","CLAUDE_CONFIG_DIR","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_AUTH_TOKEN","-u","CLAUDE_CODE_OAUTH_TOKEN","PATH=" + path]
+    for kv in station_drivers::claude_privacy_env() {
+      if env_of(w, kv.0).is_none() { args.push(kv.0 + "=" + kv.1) }
+    }
+    args.push("claude")
+    args.push("auth")
+    args.push("status")
+    match command(w,t,args,CLI_MS) {
       Ok(text) => match base_codec::json_parse(text) {
         Ok(j) => {
           if !jtrue(j,"loggedIn") { return (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }

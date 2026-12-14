@@ -41,6 +41,7 @@ pub enum Route {
   ProfileAccount(String)
   VaultItems
   VaultItem(String, String)
+  VaultGrants
   AutoDecisions
   Progress
   AutoCompletion
@@ -104,6 +105,7 @@ pub fn Route::name(self : Route) -> String {
     Route::ProfileAccount(_) => "ProfileAccount"
     Route::VaultItems => "VaultItems"
     Route::VaultItem(_, _) => "VaultItem"
+    Route::VaultGrants => "VaultGrants"
     Route::AutoDecisions => "AutoDecisions"
     Route::Progress => "Progress"
     Route::AutoCompletion => "AutoCompletion"
@@ -179,6 +181,7 @@ pub fn Route::title(self : Route) -> String {
     Route::ProfileAccount(_) => "Account across stations"
     Route::VaultItems => "Vault items"
     Route::VaultItem(_, _) => "Vault item"
+    Route::VaultGrants => "Current grants"
     Route::AutoDecisions => "Automatic decisions"
     Route::Progress => "Progress reminders"
     Route::AutoCompletion => "Automatic completion"
@@ -213,7 +216,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::StationArchiving(_) | Route::StationBackup(_) | Route::StationMove(_) => SettingsPrototype::Form
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General => SettingsPrototype::Doc
+    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants => SettingsPrototype::Doc
     Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
@@ -346,7 +349,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("stationMove", [("station", str(station)), ("to", str("")), ("module", str(""))]),
       area_topic("stations", ws),
     ]
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General => []
+    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants => []
   }
 }
 
@@ -701,6 +704,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "Projects" => Some(Route::Projects)
     "Project" => Some(Route::Project(field(params, "name")))
     "Fonts" => Some(Route::Fonts)
+    "VaultGrants" => Some(Route::VaultGrants)
     "Workspace" => Some(Route::Workspace)
     "Security" => Some(Route::Security)
     "SecurityOpen" => Some(Route::SecurityOpen)

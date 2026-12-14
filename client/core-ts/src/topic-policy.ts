@@ -259,6 +259,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   filesTabs: LIVE,
   downloads: { retention: "live", unseen: true },
   vaultUses: SENSITIVE,
+  vaultGrants: SENSITIVE,
 };
 
 export const TOPIC_NAMES: readonly TopicName[] = Object.keys(TOPICS) as TopicName[];

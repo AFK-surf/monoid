@@ -528,8 +528,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   if app_changed {
     self.device_touch("chats")
     for pair in self.refresh_chats_headers() {
-      let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-      self.emit_wire_out(json, bytes=bytes)
+      self.emit_sub_out(pair.0, pair.1)
     }
   }
   self.device_touch("prefs")

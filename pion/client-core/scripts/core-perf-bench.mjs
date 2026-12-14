@@ -100,7 +100,7 @@ function buildPion(dir) {
   fs.writeFileSync(path.join(wrap, "pion.toml"), `[package]\nname = "core_runtime_direct"\nversion = "0.1.0"\n\n[dependencies]\ncore_runtime = { path = ${pkg("pion/client-core/packages/core_runtime")} }\nsql_native = { path = ${pkg("pion/client-core/packages/sql_native")} }\n`);
   fs.writeFileSync(path.join(wrap, "src/lib.pion"), `import "core_runtime"\nimport "sql_native"\n\npub fn linked() -> Unit {\n  let _ = core_runtime::pion_core_runtime_on_wake\n  let _ = sql_native::pion_sql_native_install\n}\n`);
   fs.copyFileSync(path.join(repoRoot, "pion/client-core/packages/core_runtime/pion.lock"), path.join(wrap, "pion.lock"));
-  // (the archive holds `sql_native`'s C too: `station_sqlite.c` over the shell's own `sqlite3_*`)
+  // (the archive holds `sql_native`'s C too: `station_sqlite.c` over the shell's own `sf_sqlite3_*`)
   execFileSync(pc, ["build", "--release", "--no-main", "--emit-staticlib", path.join(dir, "libcore_runtime.a"), wrap], { cwd: repoRoot, stdio: "pipe" });
   execFileSync("cc", ["-O2", `-I${rt}`, "-c", path.join(rt, "pion_rt.c"), "-o", path.join(dir, "pion_rt.o")], { stdio: "pipe" });
   cc("pion/base/packages/shell/native/shell_pion.c", "shell_pion.o");

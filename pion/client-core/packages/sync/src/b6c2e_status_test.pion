@@ -36,6 +36,7 @@ test "B6c-2e status shows bytes and speed before an ordinary Station JSON reply 
   let core = ops_core(rt, SimAccountDb::new(rt), station)
   let send_chunk : Array[(Bytes) -> Unit] = [fn(_ : Bytes) -> Unit {}]
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_method : String, _path : String, _headers : Array[(String, String)], _body : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, _end : (effect::Exit[Unit]) -> Unit) -> Unit {
       head(200, [("content-type", "application/json")])

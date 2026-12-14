@@ -402,7 +402,6 @@ pub fn ClientCore::refresh_dirty_pages(
 
 fn ClientCore::push_dirty_pages(self : ClientCore, immediate_only : Bool, source : Option[String] = None) -> Unit {
   for pair in self.refresh_dirty_pages("", immediate_only=immediate_only, source=source) {
-    let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(pair.0, pair.1)
   }
 }

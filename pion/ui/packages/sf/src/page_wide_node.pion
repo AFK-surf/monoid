@@ -391,9 +391,10 @@ fn none_said_node(parent : view::View, words : () -> String, narrow : () -> ui::
 /// 全部恢复默认 as its old view put it). Not the old view's section's narrow `actions`, which stand on its heading's line
 /// (heading's): a section whose actions belong there says its title's own (`ends`: what is done on its title's line,
 /// at its end, either way: narrow, heading_node's `ends`; wide, as `actions` stand). `title_after`: what its title holds
-/// after its words, wide (a count: 8 after them in a line, section_title_line's); narrow none, as section's.
+/// after its words, wide (a count: 8 after them in a line, section_title_line's); narrow none, as section's, unless
+/// `after_narrow` (then on its heading's line too, heading_node's `after`).
 
-pub fn section_node(parent : view::View, title : () -> String, body : (view::View) -> Unit, heads? : Bool, note? : () -> String, about? : () -> String, actions? : (() -> Bool, (view::View) -> Unit), ends? : (view::View) -> Unit, title_after? : (view::View) -> Unit, loc~ : String = "") -> Unit {
+pub fn section_node(parent : view::View, title : () -> String, body : (view::View) -> Unit, heads? : Bool, note? : () -> String, about? : () -> String, actions? : (() -> Bool, (view::View) -> Unit), ends? : (view::View) -> Unit, title_after? : (view::View) -> Unit, after_narrow? : Bool, loc~ : String = "") -> Unit {
   let heads = match heads { Some(v) => v, None => true }
   let note = match note { Some(v) => v, None => fn() { "" } }
   let about = match about { Some(v) => v, None => fn() { "" } }
@@ -403,7 +404,9 @@ pub fn section_node(parent : view::View, title : () -> String, body : (view::Vie
     .Narrow => {
       if heads {
         parent.show(fn() { title() != "" }, fn(h) {
-          heading_node(h, title, ends?=ends, loc="src/controls/page_wide_node.pion@ui")
+          // (`after_narrow`: what follows its title narrow too, on its title's line)
+          let after = if after_narrow.unwrap_or(false) { title_after } else { None }
+          heading_node(h, title, ends?=ends, after?=after, loc="src/controls/page_wide_node.pion@ui")
           h.show(fn() { note() != "" }, fn(n) { page_note_node(n, note, loc="src/controls/page_wide_node.pion@ui") }, loc="src/controls/page_wide_node.pion@ui")
         }, loc="src/controls/page_wide_node.pion@ui")
       }

@@ -101,8 +101,72 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "pion/app/packages/sfapp/src/x.pion",
                 "pion/ui/src/y.pion",
                 "web/src/z.ts",
+                "client/core-ts/test/core.test.ts",
+                "pion/client-core/test/foo.test.mjs",
+                "pion/client-core/scripts/check.mjs",
+                "pion/fullstack/packages/sffullstack/src/main.pion",
+                "client/i18n/catalog/en/web-main.json",
+                "cloud/test/foo.test.ts",
+                "client/web/src/app.ts",
             ]),
             {},
+        )
+
+        # Known zero-job test sources under CORE_E2E_PREFIXES / HOST_ONLY_SHARED_PREFIXES do not fail open.
+        self.assertEqual(
+            planner._input_changes([
+                "pion/client-core/packages/sync/src/chat_find_recent_test.pion",
+                "pion/client-core/packages/sync/src/profile_foreground_test.pion",
+                "pion/base/packages/wire/src/wire_test.pion",
+                "pion/plugin_registry/packages/plugin_registry/src/sync_test.pion",
+            ]),
+            {},
+        )
+        # Non-test source in the same directory still maps precisely to host_token.
+        self.assertEqual(
+            set(planner._input_changes(["pion/client-core/packages/sync/src/row_cache.pion"])),
+            {"host_token"},
+        )
+        # SHARED_STATION_PREFIXES test source still maps to main_unit.
+        self.assertEqual(
+            set(planner._input_changes(["pion/sched/packages/sched_core/sched_test.pion"])),
+            {"main_unit"},
+        )
+
+        # Other workflows map precisely to test_harness (ci-timeouts.py); pion-station-main.yml stays workflow-wide + c_shims.
+        self.assertEqual(
+            set(planner._input_changes([".github/workflows/pion-ui.yml"])),
+            {"test_harness"},
+        )
+        self.assertEqual(
+            set(planner._input_changes([".github/workflows/pion-station-main.yml"])),
+            set(planner.ALL_WORK_KEYS) | {"c_shims"},
+        )
+
+        # Positive anti-regression checks for matched files inside ignored prefixes and unknown roots.
+        self.assertEqual(
+            set(planner._input_changes(["pion/client-core/test/fixtures/hub-open.json"])),
+            {"host_e2e"},
+        )
+        for i18n_path in ("client/i18n/catalog/en/station.json", "client/i18n/brand.ts"):
+            self.assertEqual(
+                set(planner._input_changes([i18n_path])),
+                set(planner.ALL_WORK_KEYS),
+                i18n_path,
+            )
+        self.assertEqual(
+            set(planner._input_changes(["client/core-ts/src/prefs.ts"])),
+            {"host_portable_x64", "host_token"},
+        )
+        for cloud_dep in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts"):
+            self.assertEqual(
+                set(planner._input_changes([cloud_dep])),
+                {"host_portable_x64", "host_token"},
+                cloud_dep,
+            )
+        self.assertEqual(
+            set(planner._input_changes(["unknown_dir/foo.txt"])),
+            set(planner.ALL_WORK_KEYS),
         )
 
     def test_host_unit_test_only_skips_heavy_suites(self) -> None:
@@ -458,7 +522,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "station-host-e2e": "host_e2e",
             "station-host-token": "host_token",
             "station-host-engines": "host_engines",
-            "station-host-rows-parity": "host_engines",
+            "station-host-rows-parity": "host_rows_parity",
         }
         path_re = re.compile(
             r"(?:pion/station-host/(?:tests|host_upkeep/tests)/[A-Za-z0-9_./-]+\.(?:test\.ts|mjs)"
@@ -469,7 +533,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             plan = planner.plan_paths([manifest + ext])
             self.assertEqual(
                 {key for key, enabled in plan.items() if enabled},
-                {"host_unit", "host_e2e", "host_token", "host_engines"},
+                {"host_unit", "host_e2e", "host_token", "host_engines", "host_rows_parity"},
                 manifest + ext,
             )
         suites = json.loads((REPO_ROOT / (manifest + ".json")).read_text(encoding="utf-8"))
@@ -629,6 +693,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         non_linux = {
             "c-sys-shims-macos": "macos-26",
             "c-sys-shims-windows": "windows-latest",
+            "pion-station-main-gate": "ubuntu-24.04",
         }
         self.assertEqual(
             set(job_blocks.keys()),
@@ -683,7 +748,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
 
     def test_rows_parity_workflow_trigger_to_job_selection(self) -> None:
         wf = (REPO_ROOT / ".github/workflows/pion-station-main.yml").read_text(encoding="utf-8")
-        m = re.search(r"(?ms)^on:\n  push:\n    branches:[^\n]*\n    paths:\n(.*?)\n  schedule:", wf)
+        m = re.search(r"(?ms)^on:\n  push:\n    branches:[^\n]*\n    paths:\n(.*?)\n  pull_request:", wf)
         self.assertIsNotNone(m, "missing on.push.paths block in pion-station-main.yml")
         patterns = [
             line.strip().removeprefix("- ").strip().strip('"').strip("'")
@@ -707,11 +772,101 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/tests/e2e/rows-parity-baseline.json",
         ):
             self.assertTrue(matches_workflow(p), f"{p} must match pion-station-main.yml on.push.paths")
-            self.assertTrue(planner.plan_paths([p])["host_engines"], f"{p} must schedule host_engines / rows-parity")
+            self.assertTrue(planner.plan_paths([p])["host_rows_parity"], f"{p} must schedule host_rows_parity")
         # Documented #10484 boundary: Node-only station/src/** edits do not trigger pion-station-main.yml alone,
-        # while companion station/src/** edits alongside a trigger path still enable host_engines.
+        # while companion station/src/** edits alongside a trigger path still enable host_rows_parity.
         self.assertFalse(matches_workflow("station/src/sessions/hub.ts"))
-        self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_engines"])
+        self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_rows_parity"])
+
+    def test_pr_tiering_defers_heavy_suites_and_passes_direct_edits(self) -> None:
+        # Regular station-host / station-main edits defer e2e/portable/rows-parity/c-shims on PR,
+        # while merge_group (pr=False) runs the full set.
+        for path in (
+            "pion/station-host/host_sessions/src/app.pion",
+            "pion/station-main/packages/station_ops/src/config.pion",
+        ):
+            full = planner.plan_paths([path], pr=False)
+            pr_res = planner.plan_paths([path], pr=True)
+            for k in planner.HOST_RUNTIME_KEYS:
+                self.assertTrue(full[k], f"merge_group must enable {k} for {path}")
+            for kept in ("host_unit", "host_upkeep", "host_token", "host_engines"):
+                self.assertTrue(pr_res[kept], f"PR must keep {kept} for {path}")
+            for deferred in ("host_e2e", "host_portable_x64", "host_portable_arm64", "host_rows_parity", "c_shims"):
+                self.assertFalse(pr_res[deferred], f"PR must defer {deferred} for {path}")
+            self.assertEqual(planner.portable_targets_of(pr_res), [])
+
+        # Direct host_e2e edits stay enabled on PR.
+        for path in (
+            "station/test/mb-fault-lock-and-mesh.test.ts",
+            "pion/client-core/test/fixtures/hub-open.json",
+            "station/test/fixtures/refusal-routes.json",
+            "pion/station-host/tests/e2e/hub-streams.test.ts",
+            "pion/station-host/e2e/custom.test.ts",
+            "pion/station-host/tests/ci-tap-suites.json",
+        ):
+            self.assertTrue(planner.plan_paths([path], pr=True)["host_e2e"], path)
+        # Direct token/engines/rows-parity e2e files do not wake host_e2e on PR.
+        for path in (
+            "pion/station-host/tests/e2e/overview-workspaces.test.ts",
+            "pion/station-host/tests/e2e/cross-engine-move.test.ts",
+            "pion/station-host/tests/e2e/rows-parity.test.ts",
+        ):
+            self.assertFalse(planner.plan_paths([path], pr=True)["host_e2e"], path)
+
+        # Direct portable edits stay enabled on PR.
+        for path, want_arm64 in (
+            ("station/native/launcher/src/run.rs", False),
+            ("scripts/acquire-pipeline-natives.sh", False),
+            ("scripts/pion-station-e2e-gate.mjs", False),
+            ("station/side/login-peer-e2e.ts", False),
+            ("client/shell/src/net.rs", True),
+            ("libs/mesh-transport/src/lib.rs", True),
+            ("pion/station-host/scripts/build.sh", True),
+        ):
+            pr_res = planner.plan_paths([path], pr=True)
+            self.assertTrue(pr_res["host_portable_x64"], path)
+            self.assertEqual(pr_res["host_portable_arm64"], want_arm64, path)
+
+        # Direct rows-parity and station_store edits stay enabled on PR.
+        for path in (
+            "pion/station-host/tests/e2e/rows-parity.test.ts",
+            "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
+            "pion/station-host/tests/e2e/rows-parity-baseline.json",
+            "pion/station-main/packages/station_store/src/schema.pion",
+        ):
+            self.assertTrue(planner.plan_paths([path], pr=True)["host_rows_parity"], path)
+
+        # c_shims defers on PR unless workflow-wide; merge_group runs it.
+        shim_path = "pion/station-main/packages/station_sys/native/station_sys.c"
+        self.assertFalse(planner.plan_paths([shim_path], pr=True)["c_shims"])
+        self.assertTrue(planner.plan_paths([shim_path], pr=False)["c_shims"])
+
+        # Workflow-wide edits self-verify everything even under --pr.
+        for wf_path in (
+            ".github/workflows/pion-station-main.yml",
+            "pion/station-main/scripts/ci_plan_pion_station_main.py",
+        ):
+            pr_res = planner.plan_paths([wf_path], pr=True)
+            self.assertTrue(all(pr_res.values()), f"workflow-wide {wf_path} must run all under --pr: {pr_res}")
+
+    def test_pion_station_main_gate_and_triggers(self) -> None:
+        wf = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("  merge_group:\n    types: [checks_requested]\n", wf)
+        self.assertIn("pion-station-main-mg-{0}", wf)
+        self.assertIn("github.event_name != 'merge_group'", wf)
+        jobs_match = re.search(r"^jobs:\n([\s\S]*)$", wf, re.M)
+        self.assertIsNotNone(jobs_match)
+        job_blocks = dict(
+            re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M)
+        )
+        gate = job_blocks["pion-station-main-gate"]
+        needs_items = set(re.findall(r"^      - ([a-z0-9_-]+)\s*$", gate, re.M))
+        expected = set(job_blocks) - {"pion-station-main-gate"}
+        self.assertEqual(needs_items, expected)
+        for job in sorted(expected):
+            self.assertIn(f"needs.{job}.result", gate)
+        self.assertIn("if [ \"$RES_PLAN\" != \"success\" ]", gate)
+        self.assertNotIn("actions/checkout", gate)
 
 
 def _station_api_jobs(*skipped: str) -> list[dict]:
@@ -753,7 +908,7 @@ def _station_api_jobs(*skipped: str) -> list[dict]:
         for run_name in planner.GROUP_RUNS["host_e2e"]:
             jobs.append({"name": run_name, "status": "completed", "conclusion": "success", "run_attempt": 1, "steps": [{"name": "Run", "conclusion": "success"}]})
     # Remaining single-job groups
-    for g in ("host_unit", "host_upkeep", "host_token", "host_engines"):
+    for g in ("host_unit", "host_upkeep", "host_token", "host_engines", "host_rows_parity"):
         is_skip = g in skipped
         for run_name in planner.GROUP_RUNS[g]:
             jobs.append({
@@ -803,13 +958,18 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             "id": 50, "run_number": 50, "event": "push", "head_branch": "main",
             "status": "completed", "conclusion": "success", "path": planner.WORKFLOW,
             "head_sha": sha, "run_attempt": 1, "head_repository": {"full_name": "o/r"},
+            "updated_at": "2027-01-15T07:00:00Z",
         }
         r.update(kw)
         return r
 
-    def run_main(self, runs, jobs=None, attempt="1", sha=None, fail=None, pr_runs=None, pr_trees=None):
+    def run_main(
+        self, runs, jobs=None, attempt="1", sha=None, fail=None,
+        pr_runs=None, mg_runs=None, pr_trees=None, now_epoch=1800000000.0,
+    ):
         jobs = _station_api_jobs() if jobs is None else jobs
         pr_runs = [] if pr_runs is None else pr_runs
+        mg_runs = [] if mg_runs is None else mg_runs
         pr_trees = {} if pr_trees is None else pr_trees
 
         def gh(api, path, token, deadline):
@@ -819,6 +979,8 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
                 csha = path.rsplit("/", 1)[-1]
                 tsha = pr_trees.get(csha)
                 return {"tree": {"sha": tsha}} if tsha else {}
+            if "event=merge_group" in path:
+                return {"workflow_runs": mg_runs}
             if "event=pull_request" in path:
                 return {"workflow_runs": pr_runs}
             if "/jobs?" in path:
@@ -839,7 +1001,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             planner._gh = gh
             os.chdir(self.tmp)
             try:
-                res = planner.main_push(logs.append)
+                res = planner.main_push(logs.append, now_epoch=now_epoch)
             except Exception as e:
                 logs.append(repr(e))
                 res = {k: True for k in planner.ALL_BOOL_KEYS}
@@ -860,14 +1022,19 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         head_tree = self.git("rev-parse", "HEAD^{tree}")
         pr_sha = "d" * 40
         pr_run = self.base(pr_sha, id=90, run_number=90, event="pull_request", head_branch="feat/x")
-        # 1. All green same-repo PR at exact same tree skips everything.
-        got, logs = self.run_main([], jobs={90: _station_api_jobs()}, pr_runs=[pr_run], pr_trees={pr_sha: head_tree})
+        # 1. All green same-repo PR at exact same tree + fresh main CAS (< 4h) skips everything.
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _station_api_jobs(), 90: _station_api_jobs()},
+            pr_runs=[pr_run],
+            pr_trees={pr_sha: head_tree},
+        )
         self.assertEqual(got, set(), logs)
 
         # 2. Partial PR (test_harness ran & passed, others skipped with real API matrix names) + green main baseline at shas[1]:
         # shas[1]->shas[2] only changed station-test-harness, which passed in PR 90 -> skips everything!
         pr_partial = _station_api_jobs("c_shims", "main_unit", "host_unit", "host_upkeep", "host_portable_x64",
-                                       "host_portable_arm64", "host_e2e", "host_token", "host_engines")
+                                       "host_portable_arm64", "host_e2e", "host_token", "host_engines", "host_rows_parity")
         got, logs = self.run_main(
             [self.base(self.shas[1])],
             jobs={50: _station_api_jobs(), 90: pr_partial},
@@ -896,6 +1063,57 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             jobs={50: _station_api_jobs(), 90: _station_api_jobs()},
             pr_runs=[fork_pr],
             pr_trees={pr_sha: head_tree},
+        )
+        self.assertEqual(got, {"test_harness"}, logs)
+
+    def test_main_reuses_merge_group_tree_and_enforces_4h_cache_freshness(self) -> None:
+        head_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "c" * 40
+        pr_sha = "d" * 40
+        mg_run = self.base(mg_sha, id=95, run_number=95, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
+        pr_run = self.base(pr_sha, id=90, run_number=90, event="pull_request", head_branch="feat/x")
+
+        # 1. merge_group at head_tree is preferred over pull_request and skips all when main CAS is fresh (< 4h).
+        got, logs = self.run_main(
+            [self.base(self.shas[1], updated_at="2027-01-15T07:00:00Z")],
+            jobs={50: _station_api_jobs(), 95: _station_api_jobs(), 90: _station_api_jobs("host_e2e")},
+            mg_runs=[mg_run],
+            pr_runs=[pr_run],
+            pr_trees={mg_sha: head_tree, pr_sha: head_tree},
+            now_epoch=1800000000.0,  # 2027-01-15T08:00:00Z (1h after base)
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertTrue(any("merge_group tree match: run 95" in line for line in logs), logs)
+
+        # 2. When no push: main passed CAS groups within 4h (stale > 4h), CAS groups refresh while non-CAS stay skipped.
+        got, logs = self.run_main(
+            [self.base(self.shas[1], updated_at="2027-01-15T03:00:00Z")],
+            jobs={50: _station_api_jobs(), 95: _station_api_jobs()},
+            mg_runs=[mg_run],
+            pr_trees={mg_sha: head_tree},
+            now_epoch=1800000000.0,  # 5h after base
+        )
+        self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS), logs)
+        self.assertNotIn("c_shims", got)
+        self.assertNotIn("host_rows_parity", got)
+
+        # 3. When recent push: main (< 4h) skipped one CAS group (host_e2e), only that CAS group refreshes.
+        got, logs = self.run_main(
+            [self.base(self.shas[1], updated_at="2027-01-15T07:00:00Z")],
+            jobs={50: _station_api_jobs("host_e2e"), 95: _station_api_jobs()},
+            mg_runs=[mg_run],
+            pr_trees={mg_sha: head_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, {"host_e2e"}, logs)
+
+        # 4. Failed merge_group run (conclusion != success) is ignored.
+        failed_mg = dict(mg_run, conclusion="failure")
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _station_api_jobs(), 95: _station_api_jobs()},
+            mg_runs=[failed_mg],
+            pr_trees={mg_sha: head_tree},
         )
         self.assertEqual(got, {"test_harness"}, logs)
 

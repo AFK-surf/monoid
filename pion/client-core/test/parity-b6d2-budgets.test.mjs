@@ -3088,7 +3088,7 @@ test("archive hints only reproject the chat list when the hint itself changes", 
       assert.equal(chat.archivable, true, "the one-tap action is independent of the hint");
     }
 
-    put({ ...done, archiveReminderDismissed: true });
+    put({ ...done, archiveReminderDismissed: true, ownsSession: true, opened: [{ session: "child" }] });
     await call("budget.open", { workspace, station, email, sub: "s1", startMs: now, openAccount: true });
     const kept = listItems(await fresh());
     assert.deepEqual(kept.map(r => [r.id, r.settled, r.kept]), [
@@ -3096,6 +3096,10 @@ test("archive hints only reproject the chat list when the hint itself changes", 
     ]);
     const wholeRow = (await send({ id: id++, subscribe: { topic: "chatRow", station, session: done.session } })).value;
     assert.equal(wholeRow.kept, true);
+    assert.equal(wholeRow.deletable, true);
+    assert.equal(wholeRow.hasOpened, true);
+    assert.equal(kept[0].deletable, undefined);
+    assert.equal(kept[0].hasOpened, undefined);
   } finally { sql.close(); }
 });
 

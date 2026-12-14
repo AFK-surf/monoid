@@ -11,6 +11,7 @@ import { execFile } from "node:child_process";
 import { access, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { codexHome, type Env, readClaudeCredentials } from "../agents/machine-logins.ts";
+import { applyClaudePrivacyEnv } from "../agents/claude-privacy-env.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
@@ -138,7 +139,9 @@ async function run(command: string, args: string[], env: Env): Promise<{ ok: boo
 async function claudeLogin(env: Env, lang: Lang): Promise<MachineLogin> {
   const rt = "claude";
   const name = label(rt);
-  const ran = await run("claude", ["auth", "status"], machineEnv(env, CLAUDE_DROP));
+  const claudeEnv = machineEnv(env, CLAUDE_DROP);
+  applyClaudePrivacyEnv(claudeEnv);
+  const ran = await run("claude", ["auth", "status"], claudeEnv);
   if (ran === undefined) return login(rt, false, false, tr(lang, "station.machine.notInstalled", { name }));
   if (ran instanceof Error) return login(rt, true, false, tr(lang, "station.machine.unreadableFor", { name }));
   // `auth status` exits non-zero when signed out, still printing its JSON.

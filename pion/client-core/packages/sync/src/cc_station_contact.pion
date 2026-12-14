@@ -188,8 +188,7 @@ pub fn ClientCore::with_station_contact(
           _ => ()
         }
         // (what the core's thread is told now, by its route alone: `core_runtime`'s steps)
-        let keys = client_trace_query_keys(path)
-        self.client_reports.answering = method + " " + client_trace_route(path) + (if keys.length() > 0 { "?" + keys } else { "" })
+        self.client_reports.answering = answering_route(method, path)
         k(answer)
       })
     },
@@ -311,6 +310,13 @@ fn ClientCore::resume_station_contacts(self : ClientCore) -> Unit {
       None => ()
     }
   }
+}
+
+/// A station answer as the core's thread is told it (`take_answering`): its method, its route as its trace names it,
+/// its query's keys.
+fn answering_route(method : String, path : String) -> String {
+  let keys = client_trace_query_keys(path)
+  method + " " + client_trace_route(path) + (if keys.length() > 0 { "?" + keys } else { "" })
 }
 
 /// The route of the station request whose answer was told last since asked, let go of as it is taken ("" none).

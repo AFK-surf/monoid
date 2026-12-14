@@ -303,8 +303,7 @@ fn ClientCore::composer_told(self : ClientCore, keys : Array[String]) -> Unit {
     }
     match self.router.refresh_sub(sid) {
       Some(ev) => {
-        let (j, b) = self.encode_sub_event(t, ev)
-        self.emit_wire_out(j, bytes=b)
+        self.emit_sub_out(t, ev)
       }
       None => ()
     }

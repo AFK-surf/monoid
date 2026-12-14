@@ -491,6 +491,12 @@ fn ClientCore::choose_liked_first(
       overviews.push(self.overview_profiled_or_null(st))
     }
   }
+  // (the same overview objects as it was made of last: what it made, each kept overview parsed once a row)
+  let memo_key = scope_ws + "\u{1}" + (match station { Some(s) => s; None => "" })
+  match self.choose.liked_made.get(memo_key) {
+    Some(m) => if choose_same_objects(m.overviews, overviews) { return m.keys.copy() }
+    None => ()
+  }
   for i in 0..<overviews.length() {
     let raw_ps = present::cj_arr(overviews[i], "profiles")
     // Own station (i == 0) uses raw overview profile order; other stations match `present_overview` sort order (`choose.ts` `#likedFirst`).
@@ -518,6 +524,10 @@ fn ClientCore::choose_liked_first(
       }
     }
   }
+  if self.choose.liked_made.length() >= 64 {
+    self.choose.liked_made.clear()
+  }
+  self.choose.liked_made.set(memo_key, ChooseLikedMade::{ overviews, keys: out.copy() })
   out
 }
 

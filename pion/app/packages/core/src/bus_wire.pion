@@ -1,0 +1,265 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "hostapi"
+
+// The core's frames that came as values on its bus (`core_bus`, the native apps' in-process core): what the app's
+// queue hands on in a frame's place is its marker (`"\u{1}<gen>:<seq>:<id>:<tag>"`), and the frame is taken off the
+// bus by it the first time it is read (bus_take, bus_take_frame): as the message would have been parsed. Read into
+// the JSON a parse of what the core used to write gives (bus_frame_to_wire), the core's strings shared, never parsed.
+// Each marker's frame is taken once: what is not read at once (one let go of, one waiting for a drag to stop) keeps the
+// frame itself (`LaterItem::Frame`), never its marker. A marker of another generation (a core stopped since) or with
+// the bus off is no frame: read as nothing, as unparseable JSON was.
+
+///|
+/// What a message kept unread is kept as (Sub::later, Sub.drag_later): its JSON text, or the frame that came on the bus.
+enum LaterItem {
+  Raw(String)
+  Frame(core_bus::CoreBusFrame)
+}
+
+///|
+/// The marker `text` is, `(gen, seq, id, tag)`, where it is one of this core's bus (core_bus_gen); None for any other
+/// text (every JSON text).
+fn bus_mark(text : String) -> Option[(Int, Int64, Int64, Int)] {
+  if core_bus_gen.v <= 0 || text.length() == 0 || text.code_unit_at(0) != 1 {
+    return Option::None
+  }
+  match core_bus::parse_marker(text) {
+    Some(m) if m.0 == core_bus_gen.v => Some(m)
+    _ => Option::None
+  }
+}
+
+///|
+/// The frame marker `text` stands for, taken off the bus (once: None after, and for any text that is no marker).
+fn bus_take_frame(text : String) -> Option[core_bus::CoreBusFrame] {
+  match bus_mark(text) {
+    Some((gen, seq, _, _)) => core_bus::take(gen, seq)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The message marker `text` stands for, read as the core's JSON of it reads (the bytes beside it came beside the
+/// marker, as beside JSON): None where it is no marker or its frame is gone. Timed as a parse is (work_noted
+/// "decode"), never counted as one (decode_ms_total).
+fn bus_take(text : String) -> Option[codec::Json] {
+  guard bus_take_frame(text) is Some(frame) else { return Option::None }
+  let began = hostapi::work_began()
+  let out = bus_frame_to_wire(frame)
+  core_bus::release(frame)
+  let ms = work_long(began)
+  if ms >= 0.0 {
+    work_noted("decode", client.perf_name_seen(out), ms)
+  }
+  Some(out)
+}
+
+///|
+/// What waits unread let go of: the frames among it from `from` on (those before already read and let go of) let go
+/// of on the core's thread (core_bus::release).
+fn later_items_clear(items : Array[LaterItem], from? : Int) -> Unit {
+  let from = match from { Some(i) => i; None => 0 }
+  for i in from..<items.length() {
+    match items[i] {
+      LaterItem::Frame(f) => core_bus::release(f)
+      LaterItem::Raw(_) => ()
+    }
+  }
+  items.clear()
+}
+
+///|
+/// A frame taken off the bus and let be unread (stale, for an id nothing holds): let go of on the core's thread.
+fn bus_release_opt(frame : Option[core_bus::CoreBusFrame]) -> Unit {
+  match frame {
+    Some(f) => core_bus::release(f)
+    Option::None => ()
+  }
+}
+
+///|
+/// What a subscription kept unread let go of, never read (an authorization boundary, asked anew, let go of): its
+/// frames let go of on the core's thread.
+fn later_clear_opt(l : Option[Later]) -> Unit {
+  match l {
+    Some(x) => later_items_clear(x.items)
+    Option::None => ()
+  }
+}
+
+///|
+/// Whether `text` is a marker of this core's bus (its frame then taken by its reader, never parsed).
+fn is_bus_mark(text : String) -> Bool {
+  bus_mark(text) is Some(_)
+}
+
+///|
+/// A message kept unread, read: its JSON parsed, or its frame read (None: neither reads).
+fn later_item_msg(item : LaterItem) -> Option[codec::Json] {
+  match item {
+    LaterItem::Raw(text) => parse_wire_json(text)
+    LaterItem::Frame(frame) => {
+      let out = bus_frame_to_wire(frame)
+      core_bus::release(frame)
+      Some(out)
+    }
+  }
+}
+
+///|
+/// A number as the app reads the core's text of it (codec's parse of `base_codec::json_num_repr`'s text): an integer
+/// within 2^53 and any fraction keep no text, a larger integer keeps its digits; what is no number (NaN, infinite) was
+/// written `null`.
+fn bus_number(d : Double, repr : String) -> codec::Json {
+  if repr.length() == 0 {
+    if d != d || d - d != 0.0 {
+      return codec::Json::Null
+    }
+    if d == 0.0 {
+      return codec::Json::Number(0.0, Option::None)
+    }
+    if d >= -9007199254740991.0 && d <= 9007199254740991.0 {
+      return codec::Json::Number(d, Option::None)
+    }
+    return bus_number_text(d, core_bus::num_text(d))
+  }
+  bus_number_text(d, repr)
+}
+
+///|
+/// A number written `text`, as codec's parse keeps it: its text only where it is an integer past 2^53.
+fn bus_number_text(d : Double, text : String) -> codec::Json {
+  let n = text.length()
+  let mut i = if n > 0 && text.code_unit_at(0) == 45 { 1 } else { 0 }
+  let digits_from = i
+  let mut acc = 0L
+  let mut over = false
+  while i < n {
+    let ch = text.code_unit_at(i)
+    if ch < 48 || ch > 57 {
+      // (a fraction or an exponent: its value alone)
+      return codec::Json::Number(d, Option::None)
+    }
+    if !over {
+      let dg = (ch - 48).to_int64()
+      if acc > 900719925474099L || (acc == 900719925474099L && dg > 1L) {
+        over = true
+      } else {
+        acc = acc * 10L + dg
+      }
+    }
+    i += 1
+  }
+  if i == digits_from {
+    return codec::Json::Number(d, Option::None)
+  }
+  if over {
+    codec::Json::Number(d, Some(text))
+  } else if digits_from == 1 && acc == 0L {
+    codec::Json::Number(Double::from_bits(0x8000000000000000UL.reinterpret_as_int64()), Option::None)
+  } else {
+    codec::Json::Number(if digits_from == 1 { -(acc.to_double()) } else { acc.to_double() }, Option::None)
+  }
+}
+
+///|
+/// A value that came on the bus as the app's JSON: what codec's parse of the core's text of it gives, its strings the
+/// very ones the core made (a key said twice keeps its first place and its last value, as the parse does).
+fn bus_json_to_codec(j : core_bus::BusJson) -> codec::Json {
+  match j {
+    core_bus::BusJson::Null => codec::Json::Null
+    core_bus::BusJson::Bool(b) => if b { codec::Json::True } else { codec::Json::False }
+    core_bus::BusJson::Num(d, repr) => bus_number(d, repr)
+    core_bus::BusJson::Str(s) => codec::Json::String(s)
+    core_bus::BusJson::Arr(items) => {
+      let out : Array[codec::Json] = Array::with_capacity(items.length())
+      for x in items {
+        out.push(bus_json_to_codec(x))
+      }
+      codec::Json::Array(out)
+    }
+    core_bus::BusJson::Obj(fields) => {
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new_str()
+      for f in fields {
+        collections::ordered_map_set_mapkey(m, f.0, bus_json_to_codec(f.1))
+      }
+      codec::Json::Object(m)
+    }
+  }
+}
+
+///|
+/// An integer the core wrote with `base_codec::json_int64`, as codec's parse reads it.
+fn bus_int64(n : Int64) -> codec::Json {
+  if n >= -9007199254740991L && n <= 9007199254740991L {
+    codec::Json::Number(n.to_double(), Option::None)
+  } else {
+    codec::Json::Number(n.to_double(), Some(n.to_string()))
+  }
+}
+
+///|
+/// A frame that came on the bus as the message the core used to write of it reads (`protocol::encode_sub_event_with_auth`
+/// / `encode_core_event`, then codec's parse: `{id, value | delta, from?, kept? | waiting | same | v | ok | error,
+/// conn?, authGen?, vaultGen?}`).
+fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new_str()
+  match frame.kind {
+    core_bus::CoreFrameKind::Value(id, v) => {
+      m.set("id", bus_int64(id))
+      m.set("value", bus_json_to_codec(v))
+    }
+    core_bus::CoreFrameKind::Delta(id, ops, from, kept) => {
+      m.set("id", bus_int64(id))
+      let out : Array[codec::Json] = Array::with_capacity(ops.length())
+      for op in ops {
+        out.push(bus_json_to_codec(op))
+      }
+      m.set("delta", codec::Json::Array(out))
+      match from {
+        Some(f) => m.set("from", bus_int64(f))
+        Option::None => ()
+      }
+      if kept {
+        m.set("kept", codec::Json::True)
+      }
+    }
+    core_bus::CoreFrameKind::Waiting(id) => {
+      m.set("id", bus_int64(id))
+      m.set("waiting", codec::Json::True)
+    }
+    core_bus::CoreFrameKind::Same(id) => {
+      m.set("id", bus_int64(id))
+      m.set("same", codec::Json::True)
+    }
+    core_bus::CoreFrameKind::Unsubscribed(id, token) => {
+      m.set("id", bus_int64(id))
+      m.set("v", match token { Some(t) => codec::Json::String(t); Option::None => codec::Json::Null })
+    }
+    core_bus::CoreFrameKind::Ok(id, v) => {
+      m.set("id", bus_int64(id))
+      m.set("ok", bus_json_to_codec(v))
+    }
+    core_bus::CoreFrameKind::Err(id, e) => {
+      m.set("id", bus_int64(id))
+      m.set("error", bus_json_to_codec(e))
+    }
+  }
+  match frame.conn {
+    Some(c) => {
+      m.set("conn", bus_int64(c))
+      match frame.auth_gen {
+        Some(ag) => m.set("authGen", codec::Json::Number(ag.to_double(), Option::None))
+        Option::None => ()
+      }
+      match frame.vault_gen {
+        Some(vg) => m.set("vaultGen", codec::Json::Number(vg.to_double(), Option::None))
+        Option::None => ()
+      }
+    }
+    Option::None => ()
+  }
+  codec::Json::Object(m)
+}

@@ -1055,11 +1055,17 @@ fn mount_startup_account(
 fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   let core = sess.core
   core.set_frame_driven(fn() -> Bool { sess.live_sync_enabled })
+  // (what a station stream's chunk took said inside the step that hands it on: `sse:feed`, `sse:parse`, `sse:apply`)
+  let steps = sess.telemetry.steps
+  core.set_stream_parts(Some(sync::StreamParts::new(fn() -> Int64 { pion_core_mono_us() }, fn(name : String, from : Int64, to : Int64) -> Unit {
+    steps.note_part("sse", name, from, to)
+  })))
   // (a model's choice reads the stations' links and the wall clock as the runtime has them)
   core.set_choose_host(fn(addr : String) -> Bool { is_station_online(sess, addr) }, fn() -> Int64 { pion_core_wall_now_ms() })
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
     emit_wire(j, payload=b)
   })
+  core.set_event_sink(bus_sink)
   // (what the runtime answers itself made again with the router's each minute: `chat`, `stations`)
   core.set_minute_own(fn() -> Bool { runtime_ticks_shown(sess) }, fn() -> Unit { runtime_ticks_remake(sess) })
   // (which account signed in here a workspace is, of every account's `/v1/me` kept: `workspaces.owner`)

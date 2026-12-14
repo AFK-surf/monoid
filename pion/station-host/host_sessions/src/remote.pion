@@ -722,7 +722,14 @@ fn Remoting::archived(self : Remoting, session : String) -> Unit {
   let _ = self.computer_views.close_session(session)
   let now = (self.now_fn)()
   match self.hosts { Some(h) => { let _ = h.remote.close_session(session, now, fn(_ : Result[base_codec::Json, String]) -> Unit { () }) }; None => () }
-  match self.vault { Some((runs,_)) => runs.archived(session); None => () }
+  match self.vault {
+    Some((runs,_)) => {
+      for ws in runs.archived(session) {
+        self.events.tell("vault-grants-changed", base_codec::json_obj([]), base_codec::json_obj([("workspace",base_codec::json_str(ws))]), Some("vault-grants-changed\u{0}" + ws))
+      }
+    }
+    None => ()
+  }
   match self.plane {
     Some(p) => { let _ = p.forward_to(base_codec::json_obj([("session",base_codec::json_str(session)),("archived",base_codec::json_bool(true))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
     None => ()

@@ -222,8 +222,7 @@ fn ClientCore::refresh_peek_ids(self : ClientCore, ids : Array[Int64]) -> Unit {
       self.router.invalidate_sub_cache_by_id(id)
       match self.router.refresh_sub_force(id) {
         Some((t, sev)) => {
-          let (j, b) = self.encode_sub_event(t, sev)
-          self.emit_wire_out(j, bytes=b)
+          self.emit_sub_out(t, sev)
         }
         None => ()
       }

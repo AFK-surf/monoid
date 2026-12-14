@@ -408,6 +408,7 @@ fn fix_row_move(r : codec::Json) -> codec::Json {
     codec::Json::Object(m) if settings::text(Some(r), "id") == "c1" => {
       let o = m.copy()
       o.set("mayMove", codec::Json::True)
+      o.set("deletable", codec::Json::True)
       codec::Json::Object(o)
     }
     other => other

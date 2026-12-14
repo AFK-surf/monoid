@@ -13,8 +13,7 @@ fn ClientCore::set_output_in_view(self : ClientCore, in_view : Bool) -> Unit {
   }
   for change in self.router.set_in_view(in_view) {
     let (topic, event) = change
-    let (json, bytes) = self.encode_sub_event(topic, event)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(topic, event)
   }
 }
 
@@ -38,24 +37,21 @@ pub fn ClientCore::refresh_topic_out(self : ClientCore, name : String, include :
   }
   for sent in self.router.refresh_topic_with_topics(name, include=include) {
     let (topic, ev) = sent
-    let (json, bytes) = self.encode_sub_event(topic, ev)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(topic, ev)
   }
 }
 
 fn ClientCore::push_topic_changes(self : ClientCore, name : String) -> Unit {
   for sent in self.router.refresh_topic_with_topics(name) {
     let (topic, ev) = sent
-    let (json, bytes) = self.encode_sub_event(topic, ev)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(topic, ev)
   }
 }
 
 fn ClientCore::push_topic_changes_where(self : ClientCore, name : String, include : (protocol::Topic) -> Bool) -> Unit {
   for sent in self.router.refresh_topic_with_topics(name, include=include) {
     let (topic, ev) = sent
-    let (json, bytes) = self.encode_sub_event(topic, ev)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(topic, ev)
   }
 }
 
@@ -150,6 +146,57 @@ pub fn ClientCore::set_wire_sink(
       sink(drained[i].json, drained[i].bytes)
     }
   }
+}
+
+/// Register the host's sink of frames as values (`core_runtime`'s, onto `core_bus`): a subscription's frame
+/// (`emit_sub_out`) is offered it first, with the `WireOutGen` `encode_sub_event` would stamp, and goes as JSON
+/// (`encode_sub_event`, the wire sink) only where it says it did not take it. Set only beside a wire sink.
+pub fn ClientCore::set_event_sink(
+  self : ClientCore,
+  sink : (protocol::CoreEvent, Option[protocol::WireOutGen]) -> Bool,
+) -> Unit {
+  self.event_sink = Some(sink)
+}
+
+/// The `WireOutGen` a subscription's frame of `topic` is stamped with (`encode_sub_event`'s).
+pub fn ClientCore::sub_wire_out_gen(self : ClientCore, topic : protocol::Topic) -> protocol::WireOutGen {
+  self.auth.wire_out_gen(topic)
+}
+
+/// The `WireOutGen` a call's event is stamped with as `encode_call_event` stamps it: a progress value's peeked, an
+/// answer's taken (the call done), none for any other event or a call begun before the handshake.
+pub fn ClientCore::call_wire_gen_out(self : ClientCore, ev : protocol::CoreEvent) -> Option[protocol::WireOutGen] {
+  match ev {
+    protocol::CoreEvent::Value(id, _, _) => self.peek_call_wire_gen(id)
+    protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) | protocol::CoreEvent::CodedErr(id, _, _, _) =>
+    self.take_call_wire_gen(id)
+    _ => None
+  }
+}
+
+/// Subscription frame `ev` of `topic` sent the app: to the host's event sink where it takes it, else encoded
+/// (`encode_sub_event`) and sent as JSON (`emit_wire_out`).
+pub fn ClientCore::emit_sub_out(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Unit {
+  match self.event_sink {
+    Some(sink) => if sink(ev, Some(self.auth.wire_out_gen(topic))) { return }
+    None => ()
+  }
+  let (json, bytes) = self.encode_sub_event(topic, ev)
+  self.emit_wire_out(json, bytes=bytes)
+}
+
+/// A call's event sent the app under `gen` (none: as `encode_core_event` writes it): to the host's event sink where
+/// it takes it, else as JSON (`emit_wire_out`).
+pub fn ClientCore::emit_call_out(self : ClientCore, ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Unit {
+  match self.event_sink {
+    Some(sink) => if sink(ev, gen) { return }
+    None => ()
+  }
+  let (text, bytes) = match gen {
+    Some(g) => protocol::encode_sub_event_with_auth(ev, g)
+    None => protocol::encode_core_event(ev)
+  }
+  self.emit_wire_out(text, bytes=bytes)
 }
 
 /// Emit one outbound wire frame directly to the host sink if registered, or buffer it in
@@ -428,8 +475,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.router.invalidate_sub_cache_by_id(sid)
       match self.router.refresh_sub_force(sid) {
         Some((topic, sev)) => {
-          let (j, b) = self.encode_sub_event(topic, sev)
-          self.emit_wire_out(j, bytes=b)
+          self.emit_sub_out(topic, sev)
         }
         None => ()
       }

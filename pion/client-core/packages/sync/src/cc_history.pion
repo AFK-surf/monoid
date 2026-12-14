@@ -308,8 +308,7 @@ pub fn ClientCore::history_syncing(self : ClientCore, stations : Array[String]) 
 
 fn ClientCore::history_told(self : ClientCore, station : String = "") -> Unit {
   for pair in self.refresh_chats_headers() {
-    let (j,b) = self.encode_sub_event(pair.0,pair.1)
-    self.emit_wire_out(j,bytes=b)
+    self.emit_sub_out(pair.0, pair.1)
   }
   self.outbox.tell(CoreEvent::OverlayApplied(if station == "" { self.station } else { station }, "", "history_catching"))
   // (how far a station caught up moved: the workspace in view's first round may be had, `#inViewFirst`, and its

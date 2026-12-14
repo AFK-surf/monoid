@@ -14,7 +14,7 @@ import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import type { Attachment } from "../store/store.ts";
-import type { ChatEvent, Handler, InboundFile, ThreadRef } from "../sessions/chat.ts";
+import { type ChatEvent, type Handler, type InboundFile, type ThreadRef, passedEvents } from "../sessions/chat.ts";
 import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, isPhoto } from "./client.ts";
 import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
 import type { TailHow, TelegramState } from "./state.ts";
@@ -64,6 +64,8 @@ export function pollAction(error: unknown): PollAction {
   if (error.status === 429) return { kind: "wait", ms: Math.min(Math.max(error.retryAfter ?? 1, 1) * 1000, MAX_RETRY_AFTER_MS) };
   return { kind: "backoff" };
 }
+
+export { PASS_AFTER_FAILURES, PASS_AFTER_MS, passDue, updateFailureTransient } from "../sessions/telegram-pass.ts";
 
 const nameOf = (from: Json): string => {
   const full = [from?.first_name, from?.last_name].filter((s) => typeof s === "string" && s !== "").join(" ");
@@ -118,7 +120,7 @@ export function parseUpdate(update: Json, bot: { id: string; username: string },
   const edited = update?.message === undefined && update?.edited_message !== undefined;
   const msg = update?.message ?? update?.edited_message;
   const from = msg?.from;
-  if (!msg || !from || from.is_bot === true || msg.chat?.type === "channel") return { type: "ignore" };
+  if (!msg || !from || from.is_bot === true || !msg.chat || msg.chat.type === "channel") return { type: "ignore" };
   const user = { id: String(from.id), name: nameOf(from) };
   const raw: string = typeof msg.text === "string" ? msg.text : typeof msg.caption === "string" ? msg.caption : "";
   const bound = users.has(user.id);
@@ -571,7 +573,10 @@ export class TelegramSurface implements Connection {
     const key = `${p.chat}:${p.message}`;
     if (this.answered.has(key)) return answer(tr(lang, "station.telegram.answeredBefore"));
     if (p.user.name !== "") this.names.set(p.user.id, p.user.name);
-    await handler({ type: "message", message: { channel: p.channel, threadTs: p.threadTs, ts: `cb-${p.id}`, user: p.user.id, text: p.label, addressed: true } });
+    const press: ChatEvent = { type: "message", message: { channel: p.channel, threadTs: p.threadTs, ts: `cb-${p.id}`, user: p.user.id, text: p.label, addressed: true } };
+    await handler(press);
+    // (a press that was passed after it kept failing was not taken: its card is not marked answered, and keeps its keyboard)
+    if (passedEvents.has(press)) return answer();
     this.wasAnswered(key);
     this.book?.person(personKey(this.connect, p.user.id), async () => ({ name: p.user.name, email: "" }));
     await answer(tr(lang, "station.telegram.sent"));

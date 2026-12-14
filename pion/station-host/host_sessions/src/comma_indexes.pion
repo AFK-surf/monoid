@@ -1033,12 +1033,22 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   }
   let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_last: ChatsMoved::new(), notify_took: took, notify_spent: spent, notify_usage_at: 0L, notify_usage: false, notify_last_usage: false, reads: None, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
+  // (`released`: its connections' clean pages let go since it last worked. After work the first wait past one idle
+  // trim ends at it, once, to let them go on this thread; the next waits as before: no wake while it stays idle)
+  let mut released = true
   while true {
     let wait = k.due(clock_now_ms(w))
-    let got = if wait < 0L { match bridge.index_in.recv() { Some(m) => Some(m); None => break } } else {
-      match bridge.index_in.recv_timeout(wait) { Ok(Some(m)) => Some(m); Ok(None) => break; Err(_) => None }
+    let idle = !released && (wait < 0L || wait > host_runtime::IDLE_TRIM_WAIT_MS)
+    let got = if idle {
+      match bridge.index_in.recv_timeout(host_runtime::IDLE_TRIM_WAIT_MS) {
+        Ok(Some(m)) => Some(m)
+        Ok(None) => break
+        Err(_) => { k.release_memory(); host_runtime::trim_thread_if_due(); released = true; None }
+      }
+    } else if wait < 0L { match bridge.index_in.recv() { Some(m) => Some(m); None => break } } else {
+      match bridge.index_in.recv_timeout(wait) { Ok(Some(m)) => Some(m); Ok(None) => break; Err(_) => { released = false; None } }
     }
-    match got { Some(m) => k.take(m); None => () }
+    match got { Some(m) => { released = false; k.take(m) }; None => () }
   }
   k.stopping.store(1)
   let _ = bridge.index_kept.fetch_add(-1)
@@ -1048,6 +1058,12 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   match notices { Some(pool) => pool.cancel_all(); None => () }
   for ws in k.all.keys() { k.all[ws].db.close() }
   match k.reads { Some(db) => db.close(); None => () }
+}
+
+/// Lets go of the clean pages the keeper's own connections keep (its indexes' and its reads'), on its thread.
+fn IndexKeeper::release_memory(self : IndexKeeper) -> Unit {
+  for ws in self.all.keys() { self.all[ws].db.release_memory() }
+  match self.reads { Some(db) => db.release_memory(); None => () }
 }
 
 fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Unit {

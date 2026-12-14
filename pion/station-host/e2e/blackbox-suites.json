@@ -29,7 +29,9 @@
           "a Claude login kept but no longer renewable is one to sign in again; one not renewed for now is tried as it is",
           "a Claude subscription check fails when renewal fails and the old token is rejected, and retries renewal once on 401",
           "Claude subscription check refreshes plan from live /api/oauth/profile over stale local credentials and falls back on error",
-          "Claude subscription check forwards claudeVersion User-Agent to token refresh, /v1/models, and /api/oauth/profile"
+          "Claude subscription check forwards claudeVersion User-Agent to token refresh, /v1/models, and /api/oauth/profile",
+          "Claude auth status receives privacy env defaults without overwriting explicit values",
+          "ensureClaudeGroveDisabled disables true/null via PATCH 202, skips false, and fails open on errors"
         ],
         "blackbox HTTP: POST /automatic-decisions/refresh probes each profile's decision models with its own credentials, small ones first, real logprobs alone": [
           "decision discovery uses the profile's credentials and requires real logprobs",
@@ -46,6 +48,16 @@
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/accounts_check_parity_test.pion::parity(accounts-check): discover_decision_capability_core, resolved_decision_model_fs, and priority ordering"
+          ]
+        },
+        {
+          "assertion": "claudeClientOs maps macos->darwin, linux->linux, win32->win32 and grove_enabled=null / 403 / malformed JSON helper matrix",
+          "why": "Cross-OS client header mapping and in-process helper matrix are unit-tested directly against claude_grove_disable_with while the real binary black-box case covers GET true -> PATCH 202, GET false, and 500 fail-open",
+          "node_tests": [
+            "ensureClaudeGroveDisabled disables true/null via PATCH 202, skips false, and fails open on errors"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/claude_privacy_test.pion::parity(claude-privacy): claude_grove_disable_with disables true/null via PATCH 202, skips false, and fails open"
           ]
         }
       ]
@@ -2627,6 +2639,43 @@
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/inbound_format_test.pion::inbound: a person on a connect goes by the name its connect learned of them, else by their id"
+          ]
+        },
+        {
+          "assertion": "a Telegram update the hub keeps failing on, held until it failed 5 times over 10 minutes and then passed (its thread told once, a pressed button's card left unanswered), never while the error is the station's own, the station stops or hands on, a real write to the store fails or the hour's five are passed: Node's hub on a test clock and fake Bot API, held to the Pion actor by the shared vectors",
+          "why": "in-process Hub, store and TestClock doubles of Node's; the sessions actor's own judgment is the Pion tests' on a test clock, and the vectors (station/test/fixtures/telegram-vectors.json) fix the error classes and the due rule for both",
+          "node_tests": [
+            "classifies update failures and when one is passed as the vectors say (shared with the Pion station)",
+            "holds an edit as it holds a message while its workspace is handed on, and never passes it for that",
+            "never passes a failure of the station's accounts or model policy, which is its configuration's and not the message's",
+            "does not pass an update whose workspace is handed on while it was failing",
+            "is never passed while the error is the station's, however long (a busy store, a hand-over, a full disk)",
+            "is not counted while the notice of a refused chat is refused by Telegram, however long",
+            "is not counted while the station stops, and a restarted station counts anew",
+            "is not passed while the store takes no write, and is once it does",
+            "is passed no more than five an hour for a connect: the sixth waits until the first is an hour old",
+            "is passed once it failed enough times for long enough; the next update is taken, the thread told once",
+            "passes a button press that keeps failing without marking its card answered or taking its keyboard",
+            "passes two in a row of one thread, each after its own time, and takes the one after",
+            "probes the store with a real write: a full or read-only file refuses it, as a locked one does",
+            "takes a message that has no chat for nothing, not an error"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::a message failing for no reason of the station is passed once it failed 5 times and 10 minutes ago, told once in its thread",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::a notice that cannot go does not hold the passed message: acked true with no pool and with a full one",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::the station's own failures never pass a message, however long they last",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::a message taken clears its count, so earlier failures do not add to a later one",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::a message is not passed while the store cannot be written; once it can, it is",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::at most 5 messages of a connect are passed an hour",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::a message refused for good, a stop, or another kind's is never counted",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::the failure counts are bounded",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::a stop, a refusal of the station's routing and the station's other own failures never count or pass",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::an edit forwarded as slack-edit on its telegram surface is counted, passed and cleared as a Telegram update",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::the write probe fails on a full store and on a read only one, and never waits",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::the hour's share is looked at before the write probe, and a probe that fails counts nothing",
+            "pion/station-host/host_sessions/src/telegram_passed_test.pion::a button's press passed is marked for its reader, which leaves its card unanswered",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: a button press passed is taken once by its reader, and the marks are bounded",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update failure vectors (transient errors, when a failing message is passed)"
           ]
         }
       ]

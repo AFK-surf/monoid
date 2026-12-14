@@ -299,3 +299,50 @@ pub fn Burst::run_typed(self : Burst, sql : String, params : Array[SqlParam] = [
     SqlResult::Ok(_) => self.db.run_typed(sql, params=params)
   }
 }
+
+/// `query_in_chunks` with typed parameters, each row handed to `decode` where it stands (`query_each`).
+pub fn query_in_chunks_typed[T](
+  db : Sql,
+  keys : Array[String],
+  make_sql : (String) -> String,
+  decode : (SqlRow) -> Option[T],
+  chunk_size : Int = 200,
+  extra_params : Array[SqlParam] = [],
+) -> SqlResult[Array[T]] {
+  let out : Array[T] = []
+  if keys.length() == 0 {
+    return SqlResult::Ok(out)
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let unique : Array[String] = []
+  for k in keys {
+    if seen.get(k).is_none() {
+      seen.set(k, true)
+      unique.push(k)
+    }
+  }
+  let size = if chunk_size < 1 { 1 } else { chunk_size }
+  let mut at = 0
+  while at < unique.length() {
+    let end = if at + size < unique.length() { at + size } else { unique.length() }
+    let params : Array[SqlParam] = []
+    for p in extra_params {
+      params.push(p)
+    }
+    for i in at..<end {
+      params.push(SqlParam::Text(unique[i]))
+    }
+    match db.query_each(make_sql(placeholders(end - at)), params, fn(r : SqlRow) -> Bool {
+      match decode(r) {
+        Some(v) => out.push(v)
+        None => ()
+      }
+      true
+    }) {
+      SqlResult::Err(e) => return SqlResult::Err(e)
+      SqlResult::Ok(_) => ()
+    }
+    at = end
+  }
+  SqlResult::Ok(out)
+}

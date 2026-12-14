@@ -71,6 +71,8 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
   ["moveFailed", opt("ChatMoveFailed"), { doc: "The chat's latest move to another station failed or was refused (overview `move.failed`), until dismissed locally or retried. Absent otherwise." }],
   ["moving", opt("ChatMoving"), { doc: "It is going to another station now (its station's overview `move.chats`, or a move of it asked here and taken):\nread-only, its menu, swipes and cards offering no change (each refused `chat_moving` if asked). As the chat's page\nsays it (ChatView::moving) but how far (`progress`), which only the page says. Absent otherwise." }],
+  ["deletable", opt("bool"), { doc: "The station says this chat owns its session and the viewer can write." }],
+  ["hasOpened", opt("bool"), { doc: "Preview sub-chats before deleting this chat." }],
 ];
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).

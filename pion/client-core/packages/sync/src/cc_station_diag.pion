@@ -329,8 +329,7 @@ fn ClientCore::refresh_link_surface_subs(self : ClientCore, st : String) -> Unit
     let pairs = self.router.refresh_topic_with_topics(tname, include=only)
     for i in 0..<pairs.length() {
       let (topic, ev) = pairs[i]
-      let (j, b) = self.encode_sub_event(topic, ev)
-      self.emit_wire_out(j, bytes=b)
+      self.emit_sub_out(topic, ev)
     }
   }
 }

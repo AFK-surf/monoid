@@ -1200,6 +1200,18 @@ export class Store {
     }
   }
 
+  /// Whether the store takes a write now: in an immediate transaction (refused at once where another writer holds the
+  /// file) a table is made, given 64 KiB and dropped, and the transaction committed. An empty one writes nothing, so a
+  /// read-only file or a full one (`max_page_count`) would pass it; the Pion station's `tg_write_probe` does the same.
+  /// Throws what refused it. Asked before an update that keeps failing is passed (hub `receive`).
+  probeWrite(): void {
+    this.#tx(() => {
+      this.db.exec("CREATE TABLE IF NOT EXISTS tg_pass_probe (x BLOB)");
+      this.db.exec("INSERT INTO tg_pass_probe VALUES (zeroblob(65536))");
+      this.db.exec("DROP TABLE tg_pass_probe");
+    }, true);
+  }
+
   /// A transaction that writes, committed when `run` returns, rolled back when it throws: it takes the database's writing
   /// from its start, waiting its turn as long as busy_timeout says, unless tryWrite asks to retry elsewhere. Begun
   /// deferred (rusqlite's transaction()), it read

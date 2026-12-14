@@ -55,6 +55,7 @@ fn ClientCore::wire_station_hooks(
   let db = self.db
   let history = self.history
   sync.set_etag_cache(self.etag_cache)
+  events.woke.parts = self.stream_parts
   events.on_entry_numbers = fn(before, after, numbers) -> Unit {
     if db.is_read_only() { return }
     history.entry_suffix_committed(db.id, station, before, after, numbers)
@@ -632,8 +633,7 @@ fn ClientCore::wire_station_hooks(
 fn ClientCore::push_named_chat_row_topics(self : ClientCore, changed : Array[(String, String)]) -> Unit {
   for sent in self.refresh_chat_row_topics_for(false, changed) {
     let (topic, ev) = sent
-    let (json, bytes) = self.encode_sub_event(topic, ev)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(topic, ev)
   }
 }
 
@@ -652,8 +652,7 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
   let deltas = self.refresh_indexed_chat_rows(all_dirty, changed, row_ids)
   for i in 0..<deltas.length() {
     let (t, ev) = deltas[i]
-    let (j, b) = self.encode_sub_event(t, ev)
-    self.emit_wire_out(j, bytes=b)
+    self.emit_sub_out(t, ev)
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     (t.name == "search" || t.name == "chatSearch") && self.search_matches_station(t, st)
@@ -670,8 +669,7 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
     if ws.length() == 0 || eff == ws {
       match self.router.refresh_sub(sid) {
         Some(ev) => {
-          let (j, b) = self.encode_sub_event(t, ev)
-          self.emit_wire_out(j, bytes=b)
+          self.emit_sub_out(t, ev)
         }
         None => ()
       }
@@ -900,8 +898,7 @@ fn ClientCore::refresh_deferred_chats_changed(self : ClientCore, sc : ChatsChang
     if hit {
       match self.router.refresh_sub(sid) {
         Some(ev) => {
-          let (j, b) = self.encode_sub_event(t, ev)
-          self.emit_wire_out(j, bytes=b)
+          self.emit_sub_out(t, ev)
         }
         None => ()
       }

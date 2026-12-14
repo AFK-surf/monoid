@@ -28,10 +28,13 @@ export type ControlPlaneShape = {
   readonly notify: (notices: Notice[], workspace?: string, dismiss?: Dismiss[]) => Effect.Effect<void, Error>;
   /// Obtains a Cloud-signed post-quantum ML-DSA-87 `monoid-hub+jwt` bound to this station's ML-DSA-87 `pkSha256`.
   readonly hubToken: (pkSha256: string) => Effect.Effect<{ hub_url: string; token: string; expires_at: number; workspaces: string[] }, Error>;
-  /// A batch of the mesh's spans; dropped where the provider takes none.
-  readonly traces: (spans: unknown[]) => Effect.Effect<void, Error>;
-  /// A batch of the station's log (OTLP JSON, ops/log-export.ts); dropped where the provider takes none.
-  readonly logs: (body: string) => Effect.Effect<void, Error>;
+  /// A batch of the mesh's spans; dropped where the provider takes none. `signal` aborts it in flight.
+  readonly traces: (spans: unknown[], signal?: AbortSignal) => Effect.Effect<void, Error>;
+  /// A batch of the station's log (OTLP JSON, ops/log-export.ts); dropped where the provider takes none. `signal` aborts
+  /// it in flight.
+  readonly logs: (body: string, signal?: AbortSignal) => Effect.Effect<void, Error>;
+  /// Whether the presence socket was retired for a handover (`retirePresence(true)`): the next process is taking over.
+  readonly handedOver: () => boolean;
   /// Where the station's releases and installer are (`<base>/releases/station.json`, `<base>/install.sh`), while in a
   /// workspace.
   readonly releaseBase: () => string | null;
@@ -108,7 +111,7 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
   };
   type Telemetry = NonNullable<ProviderSpec["telemetry"]>;
   /// A batch of telemetry posted where `path` says, signed like the presence socket over its body's hash.
-  const telemetry = (path: (t: Telemetry) => string | null, made: (station: string) => string) =>
+  const telemetry = (path: (t: Telemetry) => string | null, made: (station: string) => string, signal?: AbortSignal) =>
     Effect.tryPromise({
       try: async () => {
         const plane = spec();
@@ -120,7 +123,7 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
         const digest = sha256hex(body);
         const targetOrigin = plane.provider === "stillfail" ? telemetryOrigin(s.origin) : s.origin;
         const headers = { "content-type": "application/json", ...signedHeaders(plane.telemetry.prefixes, s.station, ts, (prefix) => key.sign(`${prefix}-station-telemetry-v1:${targetOrigin}:${s.station}:${ts}:${digest}`)) };
-        const response = await (plane.provider === "stillfail" ? state.request : fetch)(`${targetOrigin}${to}`, { method: "POST", headers, body, signal: AbortSignal.timeout(30_000) });
+        const response = await (plane.provider === "stillfail" ? state.request : fetch)(`${targetOrigin}${to}`, { method: "POST", headers, body, signal: signal ? AbortSignal.any([AbortSignal.timeout(30_000), signal]) : AbortSignal.timeout(30_000) });
         await response.body?.cancel();
         if (!response.ok) {
           const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
@@ -179,8 +182,9 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
         },
         catch: (e) => e as Error,
       }),
-    traces: (spans) => telemetry((t) => t.path, (station) => otlpBody(station, spans, traceResource)),
-    logs: (body) => telemetry((t) => t.logs, () => body),
+    traces: (spans, signal) => telemetry((t) => t.path, (station) => otlpBody(station, spans, traceResource), signal),
+    logs: (body, signal) => telemetry((t) => t.logs, () => body, signal),
+    handedOver: () => handedOver,
     releaseBase: () => {
       const origin = state.state?.origin;
       return origin ? spec().releaseBase(origin) : null;

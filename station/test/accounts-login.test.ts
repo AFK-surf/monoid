@@ -1173,3 +1173,42 @@ test("Claude login failure preserves the trailing error instead of front-truncat
     await logins.close();
   }
 });
+
+test("Claude login injects privacy env defaults without overwriting explicit values", async () => {
+  const dir = temp("login-claude-privacy");
+  const fake = join(dir, "fake-claude");
+  script(
+    fake,
+    [
+      "#!/bin/sh",
+      `node -e 'process.stdout.write(JSON.stringify({DISABLE_ERROR_REPORTING:process.env.DISABLE_ERROR_REPORTING,BUN_ENABLE_CRASH_REPORTING:process.env.BUN_ENABLE_CRASH_REPORTING,CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY:process.env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY,DISABLE_BUG_COMMAND:process.env.DISABLE_BUG_COMMAND,DISABLE_FEEDBACK_COMMAND:process.env.DISABLE_FEEDBACK_COMMAND,CLAUDE_CODE_DISABLE_VITALS_EMITTER:process.env.CLAUDE_CODE_DISABLE_VITALS_EMITTER,DISABLE_TELEMETRY:process.env.DISABLE_TELEMETRY,DO_NOT_TRACK:process.env.DO_NOT_TRACK,CLAUDE_CODE_ATTRIBUTION_HEADER:process.env.CLAUDE_CODE_ATTRIBUTION_HEADER,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC,DISABLE_AUTOUPDATER:process.env.DISABLE_AUTOUPDATER}))' > "$CLAUDE_CONFIG_DIR/env.json"`,
+      "exit 0",
+    ].join("\n"),
+  );
+  const logins = new LoginManager(dir, { claude: exe(fake), codex: exe(fake) }, () => ({
+    PATH: process.env.PATH ?? "",
+    DISABLE_TELEMETRY: "0",
+    DO_NOT_TRACK: "0",
+  }));
+  const wait = (profile: string, state: LoginState) =>
+    upon((wake) => logins.changes(wake), () => (logins.get(profile)?.state === state ? logins.get(profile) : undefined), `${profile} ${state}`);
+  try {
+    const home = join(dir, "homes", "sub-priv");
+    await logins.start({ id: "sub-priv", runtime: "claude", home }, "en");
+    await wait("sub-priv", "done");
+    const seen = JSON.parse(readFileSync(join(home, "env.json"), "utf8"));
+    assert.equal(seen.DISABLE_TELEMETRY, "0");
+    assert.equal(seen.DO_NOT_TRACK, "0");
+    assert.equal(seen.DISABLE_ERROR_REPORTING, "1");
+    assert.equal(seen.BUN_ENABLE_CRASH_REPORTING, "0");
+    assert.equal(seen.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+    assert.equal(seen.DISABLE_BUG_COMMAND, "1");
+    assert.equal(seen.DISABLE_FEEDBACK_COMMAND, "1");
+    assert.equal(seen.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+    assert.equal(seen.CLAUDE_CODE_ATTRIBUTION_HEADER, undefined);
+    assert.equal(seen.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
+    assert.equal(seen.DISABLE_AUTOUPDATER, undefined);
+  } finally {
+    logins.close();
+  }
+});

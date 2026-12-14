@@ -91,7 +91,7 @@ test("a_chat_list_is_made_with_no_rows_menu_swipe_question_or_watch", async () =
   // (main: 8 menus, 8 swipes' questions, 1 watch: every row's, the list's)
   assert.deepEqual([made.rowMenus, made.swipeAsks, made.watches], [0, 0, 0]);
   // Nor what a row's whole row says besides: none of it goes out on the list.
-  for (const i of items(u.value)) for (const k of ["swipeAsk", "watch", "decision", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "kept", "time", "xshare"]) assert.equal(i[k], undefined, `${i.id}.${k}`);
+  for (const i of items(u.value)) for (const k of ["swipeAsk", "watch", "decision", "mayShare", "mayPublish", "mayMove", "deletable", "hasOpened", "slackUrl", "slackApp", "feishuUrl", "kept", "time", "xshare"]) assert.equal(i[k], undefined, `${i.id}.${k}`);
   // (silenced by the viewer: said on its row, and only there; one heard carries nothing for it)
   for (const i of items(u.value)) assert.ok(i.muted === undefined || i.muted === true, `${i.id}.muted`);
   assert.ok(items(u.value).some((i) => i.muted === true));
@@ -290,3 +290,23 @@ test("external_connect_row_without_chat_thread_projects_hidden_from_origin_threa
   assert.equal(wx.hidden, false);
 });
 
+
+test("permanent deletion needs a writable chat that owns its session", async () => {
+  for (const role of ["member", "viewer"]) {
+    const { t, u } = await listed();
+    t.data.put("me", "s1", { workspaces: [{ id: "ws", name: "WS", role }] });
+    t.set(workspace(), workspaceOf([{ ...ME, role }, ANA, BO], role));
+    const rowsNow = chatsOf(t.host.nowMs());
+    rowsNow[5] = { ...rowsNow[5], ownsSession: true, opened: [{ session: "opened", title: "子任务" }] };
+    t.set(rows("ws/a"), rowsNow);
+    const own = ui();
+    const other = ui();
+    t.subscribe(2, { topic: "chatRow", station: "ws/a", session: "done" });
+    t.subscribe(3, { topic: "chatRow", station: "ws/a", session: "run" });
+    await t.readAll([[u, 1], [own, 2], [other, 3]]);
+    assert.equal(own.value.deletable, role === "member" ? true : undefined);
+    assert.equal(own.value.hasOpened, role === "member" ? true : undefined);
+    assert.equal(other.value.deletable, undefined);
+    assert.ok(items(u.value).every(i => i.deletable === undefined && i.hasOpened === undefined));
+  }
+});

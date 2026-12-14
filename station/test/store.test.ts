@@ -1822,8 +1822,34 @@ test("usage: the sessions at work are found by when their turns ended, once each
   store.startTurn("t3", "b", "input");
   store.endTurn("t3", "completed", null, null, null);
   store.startTurn("t4", "b", "job");
+  store.setRunning("a", true);
+  store.setRunning("b", true);
   assert.deepEqual(store.usageActiveSessions(0).sort(), ["a", "b"]);
   assert.deepEqual(store.usageActiveSessions(Number.MAX_SAFE_INTEGER).sort(), ["a", "b"], "running ones whenever");
+});
+
+test("usage: a turn left open by a session no longer running is not read again, unless it began since", () => {
+  const store = memory();
+  const since = 1_000_000;
+  const open = (key: string, startedAt: number, running: boolean) => {
+    session(store, key);
+    store.startTurn(`t-${key}`, key, "input");
+    store.db.prepare("UPDATE turns SET started_at = ? WHERE id = ?").run(startedAt, `t-${key}`);
+    store.setRunning(key, running);
+  };
+  // Left open by a crash or an older station, its session stopped (or archived) long ago.
+  for (let i = 0; i < 200; i++) open(`zombie-${i}`, since - 86_400_000 - i, false);
+  // Running for days, still running.
+  open("long-1", since - 3 * 86_400_000, true);
+  open("long-2", since - 1, true);
+  // Begun since, not yet marked running.
+  open("fresh", since, false);
+  // Ended since.
+  session(store, "ended");
+  store.startTurn("t-ended", "ended", "input");
+  store.endTurn("t-ended", "completed", null, null, null);
+  store.db.prepare("UPDATE turns SET started_at = ?, ended_at = ? WHERE id = 't-ended'").run(since - 86_400_000, since + 5);
+  assert.deepEqual(store.usageActiveSessions(since).sort(), ["ended", "fresh", "long-1", "long-2"]);
 });
 
 test("what the station asks again and again is planned by an index, never a scan of what grows with time", () => {

@@ -16,11 +16,15 @@ pub fn trim_thread_if_due() -> Unit {
 // One receive of a resident worker. `trimmed_idle` says its caches were handed back since its last work: then it
 // blocks with no deadline. Otherwise it waits `wait_ms`, hands its caches back as that wait ends either way, and on
 // a timeout blocks with none. Returns what came (None once the channel is closed) and the next `trimmed_idle`.
+// `on_idle` runs once on that timeout alone, before the caches go back and the wait with no deadline: what the thread
+// keeps for its work but need not while idle (a connection's page cache: `sql_db::Db::release_memory`) let go of on
+// its own thread, never on a wait that brought work.
 pub fn[T] recv_trim_idle(
   trimmed_idle : Bool,
   recv_blocking : () -> Option[T],
   recv_timed : (Int64) -> Result[Option[T], Unit],
   wait_ms~ : Int64 = IDLE_TRIM_WAIT_MS,
+  on_idle~ : () -> Unit = fn() -> Unit { () },
 ) -> (Option[T], Bool) {
   if trimmed_idle { return (recv_blocking(), false) }
   match recv_timed(wait_ms) {
@@ -29,6 +33,7 @@ pub fn[T] recv_trim_idle(
       (v, false)
     }
     Err(_) => {
+      on_idle()
       pion_rt_trim_thread()
       (recv_blocking(), false)
     }

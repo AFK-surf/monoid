@@ -6633,6 +6633,7 @@ let words_keys : String =
 "web-main.chat.copyMessage\u{1e}" +
 "web-main.chat.copyMessageLink\u{1e}" +
 "web-main.chat.deleteFailed\u{1e}" +
+"web-main.chat.deletePermanently\u{1e}" +
 "web-main.chat.dismissAsk\u{1e}" +
 "web-main.chat.editFilesLost\u{1e}" +
 "web-main.chat.empty\u{1e}" +
@@ -10007,6 +10008,7 @@ let words_keys : String =
 "web-pages.stations.latency\u{1e}" +
 "web-pages.stations.mcp\u{1e}" +
 "web-pages.stations.mcpAdd\u{1e}" +
+"web-pages.stations.mcpAllOffline\u{1e}" +
 "web-pages.stations.mcpArgs\u{1e}" +
 "web-pages.stations.mcpArgsHint\u{1e}" +
 "web-pages.stations.mcpArgsPh\u{1e}" +
@@ -10025,20 +10027,31 @@ let words_keys : String =
 "web-pages.stations.mcpEnvBad\u{1e}" +
 "web-pages.stations.mcpEnvHint\u{1e}" +
 "web-pages.stations.mcpEnvPh\u{1e}" +
+"web-pages.stations.mcpFirst\u{1e}" +
+"web-pages.stations.mcpFirstLead\u{1e}" +
+"web-pages.stations.mcpFirstMember\u{1e}" +
 "web-pages.stations.mcpHeaders\u{1e}" +
 "web-pages.stations.mcpHeadersBad\u{1e}" +
 "web-pages.stations.mcpHeadersHint\u{1e}" +
 "web-pages.stations.mcpHeadersPh\u{1e}" +
+"web-pages.stations.mcpHostOffline\u{1e}" +
 "web-pages.stations.mcpLead\u{1e}" +
+"web-pages.stations.mcpLocalSection\u{1e}" +
 "web-pages.stations.mcpName\u{1e}" +
+"web-pages.stations.mcpNameExists\u{1e}" +
 "web-pages.stations.mcpNamePh\u{1e}" +
 "web-pages.stations.mcpNameRequired\u{1e}" +
 "web-pages.stations.mcpNoStations\u{1e}" +
 "web-pages.stations.mcpOffline\u{1e}" +
+"web-pages.stations.mcpOfflineMore\u{1e}" +
+"web-pages.stations.mcpProtoStdio\u{1e}" +
 "web-pages.stations.mcpReading\u{1e}" +
+"web-pages.stations.mcpReadingAll\u{1e}" +
+"web-pages.stations.mcpReadingMore\u{1e}" +
 "web-pages.stations.mcpReload\u{1e}" +
 "web-pages.stations.mcpReloadWhat\u{1e}" +
 "web-pages.stations.mcpReloaded\u{1e}" +
+"web-pages.stations.mcpRunning\u{1e}" +
 "web-pages.stations.mcpSave\u{1e}" +
 "web-pages.stations.mcpSaved\u{1e}" +
 "web-pages.stations.mcpShareWhat\u{1e}" +
@@ -10048,6 +10061,7 @@ let words_keys : String =
 "web-pages.stations.mcpStatusConnecting\u{1e}" +
 "web-pages.stations.mcpStatusDisabled\u{1e}" +
 "web-pages.stations.mcpStatusFailed\u{1e}" +
+"web-pages.stations.mcpStatusOffline\u{1e}" +
 "web-pages.stations.mcpStatusReady\u{1e}" +
 "web-pages.stations.mcpStatusReconnecting\u{1e}" +
 "web-pages.stations.mcpStatusStopped\u{1e}" +
@@ -10055,6 +10069,7 @@ let words_keys : String =
 "web-pages.stations.mcpSummaryDisabled\u{1e}" +
 "web-pages.stations.mcpSummaryWarn\u{1e}" +
 "web-pages.stations.mcpToggleWhat\u{1e}" +
+"web-pages.stations.mcpTools\u{1e}" +
 "web-pages.stations.mcpType\u{1e}" +
 "web-pages.stations.mcpTypeHttp\u{1e}" +
 "web-pages.stations.mcpTypeSse\u{1e}" +
@@ -11721,6 +11736,7 @@ let en_packed : String =
 "Copy message\u{1e}" +
 "Copy message link\u{1e}" +
 "Couldn't delete: {error}\u{1e}" +
+"Delete permanently\u{1e}" +
 "Dismiss attention\u{1e}" +
 "{n} attachment(s) had not reached the station and were not brought back. Add them again\u{1e}" +
 "Send a message here; agents in this chat reply here\u{1e}" +
@@ -15095,6 +15111,7 @@ let en_packed : String =
 "Latency {latency}\u{1e}" +
 "MCP servers\u{1e}" +
 "Add MCP server\u{1e}" +
+"All stations are offline. Their MCP servers show and can be managed once they are back.\u{1e}" +
 "Arguments\u{1e}" +
 "One argument per line\u{1e}" +
 "-y\n@modelcontextprotocol/server-github\u{1e}" +
@@ -15113,20 +15130,31 @@ let en_packed : String =
 "Environment variable line {n} should be NAME=value: {line}\u{1e}" +
 "One NAME=value per line; leave masked values as shown to keep them\u{1e}" +
 "GITHUB_TOKEN=ghp_...\u{1e}" +
+"No MCP servers yet\u{1e}" +
+"Add one on a station to use it; share it across stations when needed.\u{1e}" +
+"Only owners and admins can add MCP servers\u{1e}" +
 "Headers\u{1e}" +
 "Header line {n} should be Name: value: {line}\u{1e}" +
 "One Header: value per line; leave masked values as shown to keep them\u{1e}" +
 "Authorization: Bearer ...\u{1e}" +
+"{station} is offline. Save once it is back, or pick another station.\u{1e}" +
 "Third-party MCP servers hosted by your stations and automatically available to all agents; toggle cross-station sharing per server while secrets stay masked on the host.\u{1e}" +
+"Host only\u{1e}" +
 "Name\u{1e}" +
+"This station already has an MCP server named “{name}”\u{1e}" +
 "e.g. github, docs\u{1e}" +
 "Enter a server name\u{1e}" +
 "This workspace has no stations yet. MCP servers run on stations: add one, then manage them here.\u{1e}" +
 "This station is offline. Its MCP servers show and can be managed once it is back.\u{1e}" +
+"{n} more stations are offline; their MCP servers show once they are back.\u{1f}1 more station is offline; its MCP servers show once it is back.\u{1e}" +
+"Local\u{1e}" +
 "Reading this station's MCP servers…\u{1e}" +
+"Reading your stations' MCP servers…\u{1e}" +
+"Reading MCP servers on {n} more stations…\u{1f}Reading MCP servers on 1 more station…\u{1e}" +
 "Reconnect\u{1e}" +
 "reconnect MCP server\u{1e}" +
 "Reconnecting\u{1e}" +
+"Running\u{1e}" +
 "save MCP server\u{1e}" +
 "MCP server saved\u{1e}" +
 "toggle cross-station sharing\u{1e}" +
@@ -15136,6 +15164,7 @@ let en_packed : String =
 "Connecting…\u{1e}" +
 "Disabled\u{1e}" +
 "Connection failed\u{1e}" +
+"Station offline\u{1e}" +
 "Running, {tools} tools\u{1e}" +
 "Reconnecting…\u{1e}" +
 "Stopped\u{1e}" +
@@ -15143,6 +15172,7 @@ let en_packed : String =
 "{total} disabled\u{1e}" +
 "{enabled} enabled, {failed} failing\u{1e}" +
 "toggle MCP server\u{1e}" +
+"{n} tools\u{1f}1 tool\u{1e}" +
 "Connection\u{1e}" +
 "HTTP server\u{1e}" +
 "SSE server\u{1e}" +
@@ -16797,6 +16827,7 @@ let ja_packed : String =
 "メッセージをコピー\u{1e}" +
 "メッセージリンクをコピー\u{1e}" +
 "削除できませんでした：{error}\u{1e}" +
+"完全に削除\u{1e}" +
 "要対応を非表示\u{1e}" +
 "{n} 件の添付は Station に届いておらず、下書きに戻せませんでした。もう一度追加してください\u{1e}" +
 "ここにメッセージを送信すると、このチャットの agent がここに返信します\u{1e}" +
@@ -20171,6 +20202,7 @@ let ja_packed : String =
 "レイテンシ {latency}\u{1e}" +
 "MCP サーバー\u{1e}" +
 "MCP サーバーを追加\u{1e}" +
+"すべての Station がオフラインです。オンラインに戻ると MCP サーバーを表示・管理できます。\u{1e}" +
 "引数\u{1e}" +
 "1 行につき 1 つの引数\u{1e}" +
 "-y\n@modelcontextprotocol/server-github\u{1e}" +
@@ -20189,20 +20221,31 @@ let ja_packed : String =
 "環境変数の {n} 行目は「名前=値」の形式にしてください：{line}\u{1e}" +
 "1 行につき 1 つ「NAME=value」の形式で入力（マスク表示された値はそのままにすれば変更されません）\u{1e}" +
 "GITHUB_TOKEN=ghp_...\u{1e}" +
+"MCP サーバーはまだありません\u{1e}" +
+"Station に追加するとすぐ使えます。必要なら Station 間で共有できます。\u{1e}" +
+"MCP サーバーを追加できるのは owner または admin だけです\u{1e}" +
 "ヘッダー\u{1e}" +
 "リクエストヘッダーの {n} 行目は「名前: 値」の形式にしてください：{line}\u{1e}" +
 "1 行につき 1 つ「Header: value」の形式で入力（マスク表示された値はそのままにすれば変更されません）\u{1e}" +
 "Authorization: Bearer ...\u{1e}" +
+"{station} はオフラインです。オンラインに戻ってから保存するか、別の Station を選んでください。\u{1e}" +
 "各 Station がホストし、すべての agent から自動的に利用できるサードパーティ製 MCP サーバーです。サーバーごとに Station 間共有を切り替えられ、シークレットはホストマシン上にのみマスク状態で保持されます。\u{1e}" +
+"ホストのみ\u{1e}" +
 "名前\u{1e}" +
+"この Station には「{name}」という MCP サーバーがすでにあります\u{1e}" +
 "例：github、docs\u{1e}" +
 "サーバー名を入力してください\u{1e}" +
 "このワークスペースにはまだ Station がありません。MCP サーバーは Station 上で動きます。追加するとここで管理できます。\u{1e}" +
 "Station がオフラインです。オンラインに戻ると MCP サーバーを表示・管理できます。\u{1e}" +
+"ほかに {n} 台の Station がオフラインです。オンラインに戻るとその MCP サーバーを表示します。\u{1e}" +
+"ローカル\u{1e}" +
 "この Station の MCP サーバーを読み込み中…\u{1e}" +
+"各 Station の MCP サーバーを読み込み中…\u{1e}" +
+"ほかの {n} 台の Station の MCP サーバーを読み込み中…\u{1e}" +
 "再接続\u{1e}" +
 "MCP サーバーの再接続\u{1e}" +
 "再接続を開始しました\u{1e}" +
+"実行中\u{1e}" +
 "MCP サーバーの保存\u{1e}" +
 "MCP サーバーを保存しました\u{1e}" +
 "Station 間共有の切り替え\u{1e}" +
@@ -20212,6 +20255,7 @@ let ja_packed : String =
 "接続中…\u{1e}" +
 "無効\u{1e}" +
 "接続失敗\u{1e}" +
+"Station オフライン\u{1e}" +
 "実行中・ツール {tools} 個\u{1e}" +
 "再接続中…\u{1e}" +
 "停止済み\u{1e}" +
@@ -20219,6 +20263,7 @@ let ja_packed : String =
 "{total} 件無効\u{1e}" +
 "{enabled} 件有効・{failed} 件エラー\u{1e}" +
 "MCP サーバーの切り替え\u{1e}" +
+"ツール {n} 個\u{1e}" +
 "接続方式\u{1e}" +
 "HTTP サーバー\u{1e}" +
 "SSE サーバー\u{1e}" +
@@ -21873,6 +21918,7 @@ let ko_packed : String =
 "메시지 복사\u{1e}" +
 "메시지 링크 복사\u{1e}" +
 "삭제할 수 없습니다: {error}\u{1e}" +
+"영구 삭제\u{1e}" +
 "처리 필요 무시\u{1e}" +
 "첨부 파일 {n}개가 Station에 도달하지 않아 초안으로 돌아오지 않았습니다. 다시 추가하세요\u{1e}" +
 "여기에 메시지를 보내면 이 대화의 agent가 이곳에 답장합니다\u{1e}" +
@@ -25247,6 +25293,7 @@ let ko_packed : String =
 "지연 시간 {latency}\u{1e}" +
 "MCP 서버\u{1e}" +
 "MCP 서버 추가\u{1e}" +
+"모든 Station이 오프라인입니다. 다시 온라인이 되면 MCP 서버를 보고 관리할 수 있습니다.\u{1e}" +
 "인자\u{1e}" +
 "한 줄에 인자 하나씩 입력\u{1e}" +
 "-y\n@modelcontextprotocol/server-github\u{1e}" +
@@ -25265,20 +25312,31 @@ let ko_packed : String =
 "환경 변수 {n}번째 줄은 「이름=값」 형식이어야 합니다: {line}\u{1e}" +
 "한 줄에 하나씩 '변수명=값' 형식으로 입력하며 마스킹된 값은 그대로 두면 유지됩니다\u{1e}" +
 "GITHUB_TOKEN=ghp_...\u{1e}" +
+"아직 MCP 서버가 없습니다\u{1e}" +
+"Station에 추가하면 바로 사용할 수 있고, 필요하면 Station 간에 공유할 수 있습니다.\u{1e}" +
+"MCP 서버는 owner 또는 admin만 추가할 수 있습니다\u{1e}" +
 "요청 헤더\u{1e}" +
 "요청 헤더 {n}번째 줄은 「이름: 값」 형식이어야 합니다: {line}\u{1e}" +
 "한 줄에 하나씩 '이름: 값' 형식으로 입력하며 마스킹된 값은 그대로 두면 유지됩니다\u{1e}" +
 "Authorization: Bearer ...\u{1e}" +
+"{station}이(가) 오프라인입니다. 다시 온라인이 되면 저장하거나 다른 Station을 선택하세요.\u{1e}" +
 "각 Station에서 호스팅하는 서드파티 MCP 서버로 모든 agent에서 자동으로 사용할 수 있습니다. 서버별로 Station 간 공유를 켤 수 있으며, 시크릿은 호스트 기기에만 보관되고 마스킹되어 표시됩니다.\u{1e}" +
+"호스트 전용\u{1e}" +
 "이름\u{1e}" +
+"이 Station에는 이미 「{name}」 MCP 서버가 있습니다\u{1e}" +
 "예: github, docs\u{1e}" +
 "서버 이름을 입력하세요\u{1e}" +
 "이 워크스페이스에는 아직 Station이 없습니다. MCP 서버는 Station에서 실행되므로 추가한 뒤 여기서 관리하세요.\u{1e}" +
 "Station이 오프라인입니다. 다시 온라인이 되면 MCP 서버를 보고 관리할 수 있습니다.\u{1e}" +
+"Station {n}대가 더 오프라인입니다. 다시 온라인이 되면 MCP 서버가 표시됩니다.\u{1e}" +
+"로컬\u{1e}" +
 "이 Station의 MCP 서버를 읽는 중…\u{1e}" +
+"각 Station의 MCP 서버를 읽는 중…\u{1e}" +
+"Station {n}대의 MCP 서버를 더 읽는 중…\u{1e}" +
 "다시 연결\u{1e}" +
 "MCP 서버 다시 연결\u{1e}" +
 "다시 연결하는 중\u{1e}" +
+"실행 중\u{1e}" +
 "MCP 서버 저장\u{1e}" +
 "MCP 서버 저장됨\u{1e}" +
 "Station 간 공유 전환\u{1e}" +
@@ -25288,6 +25346,7 @@ let ko_packed : String =
 "연결 중…\u{1e}" +
 "사용 중지됨\u{1e}" +
 "연결 실패\u{1e}" +
+"Station 오프라인\u{1e}" +
 "실행 중, 도구 {tools}개\u{1e}" +
 "재연결 중…\u{1e}" +
 "중지됨\u{1e}" +
@@ -25295,6 +25354,7 @@ let ko_packed : String =
 "{total}개 사용 중지됨\u{1e}" +
 "{enabled}개 활성화됨, {failed}개 오류\u{1e}" +
 "MCP 서버 상태 전환\u{1e}" +
+"도구 {n}개\u{1e}" +
 "연결 방식\u{1e}" +
 "HTTP 서버\u{1e}" +
 "SSE 서버\u{1e}" +
@@ -26949,6 +27009,7 @@ let zh_packed : String =
 "复制消息\u{1e}" +
 "复制消息链接\u{1e}" +
 "无法删除：{error}\u{1e}" +
+"永久删除\u{1e}" +
 "忽略待处理\u{1e}" +
 "有 {n} 个附件还没传到 Station，未带回草稿，请重新添加\u{1e}" +
 "在此发送消息，此对话中的 agent 会在这里回复\u{1e}" +
@@ -30323,6 +30384,7 @@ let zh_packed : String =
 "当前延迟 {latency}\u{1e}" +
 "MCP 服务\u{1e}" +
 "添加 MCP 服务\u{1e}" +
+"所有 Station 都已离线，上线后可查看和管理 MCP 服务\u{1e}" +
 "参数\u{1e}" +
 "每行一个参数\u{1e}" +
 "-y\n@modelcontextprotocol/server-github\u{1e}" +
@@ -30341,20 +30403,31 @@ let zh_packed : String =
 "环境变量第 {n} 行格式不对，应为「变量名=值」：{line}\u{1e}" +
 "每行一个「变量名=值」，打码的值保持原样即不修改\u{1e}" +
 "GITHUB_TOKEN=ghp_...\u{1e}" +
+"还没有 MCP 服务\u{1e}" +
+"在一台 Station 上添加后即可调用，也可按需开启跨站共享。\u{1e}" +
+"只有 owner 或 admin 可以添加 MCP 服务\u{1e}" +
 "请求头\u{1e}" +
 "请求头第 {n} 行格式不对，应为「名称: 值」：{line}\u{1e}" +
 "每行一个「名称: 值」，打码的值保持原样即不修改\u{1e}" +
 "Authorization: Bearer ...\u{1e}" +
+"{station} 已离线，上线后再保存，或换一台 Station\u{1e}" +
 "由各 Station 托管的第三方 MCP 服务，所有 agent 自动可用；可按服务开启跨 Station 共享，密钥仅保存在宿主本机并打码显示。\u{1e}" +
+"仅宿主机可用\u{1e}" +
 "名称\u{1e}" +
+"这台 Station 上已存在名为「{name}」的 MCP 服务\u{1e}" +
 "例如 github、docs\u{1e}" +
 "请填写服务名称\u{1e}" +
 "工作区还没有 Station。MCP 服务由 Station 托管，添加 Station 后在这里管理。\u{1e}" +
 "Station 离线，上线后才能查看和管理它的 MCP 服务\u{1e}" +
+"另有 {n} 台 Station 离线，上线后可查看其 MCP 服务\u{1e}" +
+"本机\u{1e}" +
 "正在读取这台 Station 的 MCP 服务…\u{1e}" +
+"正在读取各 Station 的 MCP 服务…\u{1e}" +
+"正在读取另外 {n} 台 Station 的 MCP 服务…\u{1e}" +
 "重新连接\u{1e}" +
 "重新连接 MCP 服务\u{1e}" +
 "已发起重新连接\u{1e}" +
+"运行中\u{1e}" +
 "保存 MCP 服务\u{1e}" +
 "MCP 服务已保存\u{1e}" +
 "切换跨 Station 共享\u{1e}" +
@@ -30364,6 +30437,7 @@ let zh_packed : String =
 "连接中…\u{1e}" +
 "已停用\u{1e}" +
 "连接失败\u{1e}" +
+"Station 离线\u{1e}" +
 "运行中，{tools} 个工具\u{1e}" +
 "重连中…\u{1e}" +
 "已停止\u{1e}" +
@@ -30371,6 +30445,7 @@ let zh_packed : String =
 "{total} 个已停用\u{1e}" +
 "{enabled} 个已启用，{failed} 个异常\u{1e}" +
 "切换 MCP 服务状态\u{1e}" +
+"{n} 个工具\u{1e}" +
 "连接方式\u{1e}" +
 "HTTP 服务\u{1e}" +
 "SSE 服务\u{1e}" +
@@ -32025,6 +32100,7 @@ let zh_tw_packed : String =
 "複製訊息\u{1e}" +
 "複製訊息連結\u{1e}" +
 "無法刪除：{error}\u{1e}" +
+"永久刪除\u{1e}" +
 "忽略待處理\u{1e}" +
 "有 {n} 個附件還沒傳到 Station，未帶回草稿，請重新加入\u{1e}" +
 "在此傳送訊息，此對話中的 agent 會在這裡回覆\u{1e}" +
@@ -35399,6 +35475,7 @@ let zh_tw_packed : String =
 "目前延遲 {latency}\u{1e}" +
 "MCP 服務\u{1e}" +
 "新增 MCP 服務\u{1e}" +
+"所有 Station 都已離線，上線後可檢視和管理 MCP 服務\u{1e}" +
 "參數\u{1e}" +
 "每行一個參數\u{1e}" +
 "-y\n@modelcontextprotocol/server-github\u{1e}" +
@@ -35417,20 +35494,31 @@ let zh_tw_packed : String =
 "環境變數第 {n} 行格式不對，應為「變數名=值」：{line}\u{1e}" +
 "每行一個「變數名=值」，遮罩的值保持原樣即不修改\u{1e}" +
 "GITHUB_TOKEN=ghp_...\u{1e}" +
+"還沒有 MCP 服務\u{1e}" +
+"在一台 Station 上新增後即可呼叫，也可按需開啟跨站共享。\u{1e}" +
+"只有 owner 或 admin 可以新增 MCP 服務\u{1e}" +
 "請求標頭\u{1e}" +
 "請求標頭第 {n} 行格式不對，應為「名稱: 值」：{line}\u{1e}" +
 "每行一個「名稱: 值」，遮罩的值保持原樣即不修改\u{1e}" +
 "Authorization: Bearer ...\u{1e}" +
+"{station} 已離線，上線後再儲存，或換一台 Station\u{1e}" +
 "由各 Station 託管的第三方 MCP 服務，所有 agent 自動可用；可按服務開啟跨 Station 共享，金鑰僅儲存在宿主本機並遮罩顯示。\u{1e}" +
+"僅宿主機可用\u{1e}" +
 "名稱\u{1e}" +
+"這台 Station 上已存在名為「{name}」的 MCP 服務\u{1e}" +
 "例如 github、docs\u{1e}" +
 "請填寫服務名稱\u{1e}" +
 "工作區還沒有 Station。MCP 服務由 Station 託管，新增 Station 後在這裡管理。\u{1e}" +
 "Station 離線，上線後才能檢視和管理它的 MCP 服務\u{1e}" +
+"另有 {n} 台 Station 離線，上線後可檢視其 MCP 服務\u{1e}" +
+"本機\u{1e}" +
 "正在讀取這台 Station 的 MCP 服務…\u{1e}" +
+"正在讀取各 Station 的 MCP 服務…\u{1e}" +
+"正在讀取另外 {n} 台 Station 的 MCP 服務…\u{1e}" +
 "重新連線\u{1e}" +
 "重新連線 MCP 服務\u{1e}" +
 "已發起重新連線\u{1e}" +
+"執行中\u{1e}" +
 "儲存 MCP 服務\u{1e}" +
 "MCP 服務已儲存\u{1e}" +
 "切換跨 Station 共享\u{1e}" +
@@ -35440,6 +35528,7 @@ let zh_tw_packed : String =
 "連線中…\u{1e}" +
 "已停用\u{1e}" +
 "連線失敗\u{1e}" +
+"Station 離線\u{1e}" +
 "執行中，{tools} 個工具\u{1e}" +
 "重新連線中…\u{1e}" +
 "已停止\u{1e}" +
@@ -35447,6 +35536,7 @@ let zh_tw_packed : String =
 "{total} 個已停用\u{1e}" +
 "{enabled} 個已啟用，{failed} 個異常\u{1e}" +
 "切換 MCP 服務狀態\u{1e}" +
+"{n} 個工具\u{1e}" +
 "連線方式\u{1e}" +
 "HTTP 服務\u{1e}" +
 "SSE 服務\u{1e}" +

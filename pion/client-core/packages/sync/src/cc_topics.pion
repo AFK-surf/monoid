@@ -68,6 +68,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "vaults" => self.evaluate_vaults_topic(id, topic)
     "vaultItems" => self.evaluate_vault_items_topic(id, topic)
     "vaultUses" => self.evaluate_vault_items_topic(id, topic)
+    "vaultGrants" => self.evaluate_vault_grants_topic(id, topic)
     "presets" => self.evaluate_presets_topic(id, topic)
     "otherPresets" => self.evaluate_other_presets_topic(id, topic)
     "preset" => self.evaluate_preset_topic(id, topic)

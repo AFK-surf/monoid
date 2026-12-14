@@ -273,9 +273,9 @@ export const MeshLive = Layer.effectDiscard(
           await traces.close();
         }),
       );
-      if (traces.enabled) traces.exportTo((spans) => Effect.runPromise(plane.traces(spans)));
+      if (traces.enabled) traces.exportTo((spans, signal) => Effect.runPromise(plane.traces(spans, signal)));
       // The station's log, waiting since it started (ops/log-export.ts).
-      stationLog.sendWith((body) => Effect.runPromise(plane.logs(body)), plane);
+      stationLog.sendWith((body, signal) => Effect.runPromise(plane.logs(body, signal)), plane);
       const members: Members = { ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
       // The reads the reader answers itself (served.ts), where the front keeps the endpoint and the program is
       // here: the front hands it their streams, and this process only who each connection's member is.

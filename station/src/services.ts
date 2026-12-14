@@ -44,7 +44,7 @@ import { HelperApp, helperApp } from "./helper/app.ts";
 import { HelperGrants } from "./helper/grants.ts";
 import { HelperFiles } from "./helper/files.ts";
 import { ConfigFile } from "./ops/config.ts";
-import { stationLog } from "./ops/log-export.ts";
+import { HANDOVER_FLUSH_MS, stationLog } from "./ops/log-export.ts";
 import { Own as OwnPaths } from "./ops/own.ts";
 import { ownMark, previousExited, previousProcess } from "./ops/previous.ts";
 import { PeerBus } from "./mesh/bus.ts";
@@ -97,7 +97,8 @@ export class ControlPlane extends Context.Service<ControlPlane, ControlPlaneShap
         const traceResource: [string, string][] = [["service.version", stationVersion(app) ?? ""], ["os.type", platform.buildOs ?? platform.os], ["host.arch", process.arch], ["process.runtime.name", "nodejs"]];
         const plane = makeControlPlane({ state, changes, key, up, provider, traceResource });
         // (LIFO: flushes and detaches stationLog before state.close() closes CloudTransport)
-        yield* Effect.addFinalizer(() => Effect.promise(() => stationLog.flushAndDetach(plane)));
+        // (handing over, the next process waits on this to take its clients' event streams: HANDOVER_FLUSH_MS)
+        yield* Effect.addFinalizer(() => Effect.promise(() => stationLog.flushAndDetach(plane, plane.handedOver() ? HANDOVER_FLUSH_MS : undefined)));
         return ControlPlane.of(plane);
       }),
     );

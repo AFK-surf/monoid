@@ -30,9 +30,10 @@ const WORKSPACE_AGGREGATE_TOPICS = new Set(["workspaces", "lockPrompts", "downlo
 /// Classifies a topic into its isolation scope for `authGen` / `vaultGen` enforcement.
 export function topicScopeOf(topic: Topic): TopicScope {
   const name = topic.topic;
-  if (name === "vaultItems" || name === "vaultUses") {
+  if (name === "vaultItems" || name === "vaultUses" || (name === "vaultGrants" && typeof topic.vault === "string" && topic.vault !== "")) {
     return { kind: "vault", workspace: String(topic.workspace ?? ""), vault: String(topic.vault ?? "") };
   }
+  if (name === "vaultGrants") return { kind: "vaultWorkspace", workspace: String(topic.workspace ?? "") };
   if (name === "vaults") {
     return { kind: "vaultWorkspace", workspace: String(topic.workspace ?? "") };
   }

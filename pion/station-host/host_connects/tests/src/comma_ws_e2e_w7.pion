@@ -191,6 +191,10 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
   let refuse_stats = AtomicInt::new(0)
   let refused_sent = AtomicInt::new(0)
   let post_refusal = AtomicInt::new(0)
+  let heartbeat_acked = AtomicInt::new(0)
+  // When the latest task.index page reached the peer, in ms since t0.
+  let t0 = clock_now_ms(w)
+  let task_last_ms = AtomicInt::new(-1)
   let rpc_ok = AtomicInt::new(0)
   let send_rpcs = AtomicInt::new(0)
   let stop = host_runtime::CancelToken::new()
@@ -234,7 +238,9 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
           let raw = match e2e_ws_recv(w, conn) { Some(t) => t; None => break }
           let msg = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }
           let mt = e2e_jstr(msg, "type")
-          if mt == "metadata" {
+          if mt == "heartbeat" {
+            if refused_once { heartbeat_acked.store(1) }
+          } else if mt == "metadata" {
             if raw.contains("\"stats_index\":1") && raw.contains("\"task_index\":1") && raw.contains("\"task_say_cas\":1") && raw.contains("\"task_read_file\":1") {
               meta_ok.store(1)
             }
@@ -265,11 +271,14 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
                 refused_once = true
                 let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + id + "\",\"type\":\"error\",\"error\":\"unknown method\"}")
                 refused_sent.store(1)
+                // The worker reads its socket in order: its answer to this heartbeat says the refusal was taken.
+                let _ = e2e_ws_send(w, cfd, "{\"type\":\"heartbeat\"}")
               } else {
                 if p_reset || p_ep == s_ep { s_ep = p_ep; s_th = p_th }
                 let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + id + "\",\"type\":\"response\",\"result\":{\"epoch\":\"" + s_ep + "\",\"through\":" + s_th.to_string() + "}}")
               }
             } else if m == "task.index" {
+              task_last_ms.store((clock_now_ms(w) - t0).to_int())
               let rows = match base_codec::json_get(p, "rows") { Some(Arr(xs)) => xs; _ => [] }
               if rows.length() > 0 { let _ = task_pages.fetch_add(1) }
               if p_reset || p_ep == t_ep { t_ep = p_ep; t_th = p_th }
@@ -302,16 +311,24 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
         err = Some("w7-stats: timed out meta=" + meta_ok.load().to_string() + " task_pages=" + task_pages.load().to_string() + " rpc=" + rpc_ok.load().to_string())
       } else {
         // Trigger non-rate_limited refusal on stats.index -> worker must receive refusal frame and stop sending further stats.index pages.
+        // A change of the index version asks both indexes again within INDEX_SETTLE_MS whatever step they are on,
+        // so the next stats.index page reaches the peer after refuse_stats is set.
         refuse_stats.store(1)
-        let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Changed("ws-stats", false))
+        let _ = bridge.index_ver.fetch_add(1)
         let mut wr = 0
-        while refused_sent.load() == 0 && wr < 300 { sleep_ms(w, 10); wr = wr + 1 }
+        while (refused_sent.load() == 0 || heartbeat_acked.load() == 0) && wr < 300 { sleep_ms(w, 10); wr = wr + 1 }
         if refused_sent.load() != 1 {
           err = Some("w7-stats: peer never sent stats.index refusal frame")
+        } else if heartbeat_acked.load() != 1 {
+          err = Some("w7-stats: worker never answered the heartbeat after the refusal")
         } else {
-          sleep_ms(w, 100)
-          let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Changed("ws-stats", false))
-          sleep_ms(w, 250)
+          // Change the index again: task.index (after stats.index in the follows) is asked once its settle passes,
+          // so a stats.index the refusal did not end would reach the peer first.
+          let settled = (clock_now_ms(w) - t0).to_int() + 1000
+          let _ = bridge.index_ver.fetch_add(1)
+          let mut wp = 0
+          while task_last_ms.load() < settled && wp < 300 { sleep_ms(w, 10); wp = wp + 1 }
+          if task_last_ms.load() < settled { err = Some("w7-stats: task.index stopped advancing after stats.index refusal") }
         }
       }
       host_runtime::cancel(stop)

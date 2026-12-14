@@ -74,8 +74,7 @@ pub fn ClientCore::subchats_searches(self : ClientCore, topic : protocol::Topic)
     None => return out
   }
   let seen : Array[String] = []
-  for e in self.chat_opened_entries(st, row, self.lang, false) {
-    let (_, at, _, _, _) = e
+  for at in self.chat_opened_stations(st, row) {
     // (of a station this account may read alone)
     if seen.contains(at) || !self.can_read_station(at) {
       continue

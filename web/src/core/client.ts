@@ -165,7 +165,8 @@ export type Topic =
   | { topic: "driveTransfers"; workspace: string }
   // A chat's files being downloaded to this device (client/core-ts views/downloads.ts), how far each has come.
   | { topic: "downloads" }
-  | { topic: "vaultUses"; workspace: string; vault: string; item: string };
+  | { topic: "vaultUses"; workspace: string; vault: string; item: string }
+  | { topic: "vaultGrants"; workspace: string; vault?: string; item?: string };
 
 /** A chat as a page shows it (`client.focus`): by its thread, or its key before it has one; `end`: its end in view. */
 interface ChatShown { station: string; thread: number | null; session: string | null; end?: boolean }
@@ -753,10 +754,10 @@ export class CoreClient {
         }
       }
       for (const [id, sub] of this.#subs) {
-        if (sub.topic.topic === "vaults" && typeof sub.topic.workspace === "string" && deps.has(sub.topic.workspace)) {
+        if ((sub.topic.topic === "vaults" || (sub.topic.topic === "vaultGrants" && !sub.topic.vault)) && typeof sub.topic.workspace === "string" && deps.has(sub.topic.workspace)) {
           this.#invalidateSub(id, sub);
         } else if (
-          (sub.topic.topic === "vaultItems" || sub.topic.topic === "vaultUses") &&
+          (sub.topic.topic === "vaultItems" || sub.topic.topic === "vaultUses" || sub.topic.topic === "vaultGrants") &&
           sub.topic.workspace === auth.workspace &&
           sub.topic.vault === auth.vault
         ) {
@@ -767,7 +768,7 @@ export class CoreClient {
   }
 
   #isVaultTopic(topic: Topic): boolean {
-    return topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses";
+    return topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses" || topic.topic === "vaultGrants";
   }
 
   #topicWorkspace(topic: Topic): string | undefined {

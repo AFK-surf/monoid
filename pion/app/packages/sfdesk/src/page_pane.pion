@@ -526,6 +526,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("vault-items", fn(a, core, here, _stint, frame, width) {
       sfpages::vault_items_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
+    .Setting(.VaultGrants) =>
+    made("vault-grants", fn(a, core, here, _stint, frame, width) {
+      sfpages::vault_grants_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+    })
     .Setting(.KeptFiles) =>
     made("kept", fn(a, core, _here, _stint, frame, width) { settings::kept_node(a, core, on_back=core.pop, frame=frame, width=width, tips=tips) })
     // (by its station and thread: another chat's another page)

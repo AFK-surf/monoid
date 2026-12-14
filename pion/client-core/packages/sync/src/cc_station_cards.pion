@@ -572,8 +572,7 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
     if topic.name == "stationDiag" && topic_text(topic, "station") == st {
       match self.router.refresh_sub(id) {
         Some(ev) => {
-          let (j, bytes) = self.encode_sub_event(topic, ev)
-          self.emit_wire_out(j, bytes=bytes)
+          self.emit_sub_out(topic, ev)
         }
         None => ()
       }

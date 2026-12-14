@@ -291,6 +291,17 @@ fn ClientReports::end_station_open(reports : ClientReports, trace : ClientSpan, 
   }
 }
 
+/// A stream's chunks, each said as the station answer the core's thread is told while it is handed on
+/// (`take_answering`): what a chunk sets going (its events parsed and written) runs in the step that hands it on,
+/// whichever task that is (a race's own, where the stream fell back to its link).
+fn ClientReports::chunks_answering(reports : ClientReports, path : String, on_chunk : (Bytes) -> Unit) -> (Bytes) -> Unit {
+  let route = answering_route("GET", path)
+  fn(bytes : Bytes) -> Unit {
+    reports.answering = route
+    on_chunk(bytes)
+  }
+}
+
 fn StationEventStream::with_client_trace(
   t : StationEventStream,
   st : String,
@@ -315,12 +326,12 @@ fn StationEventStream::with_client_trace(
   StationEventStream::{
     open_k: fn(path, headers, on_head, on_chunk, k) {
       let (hs, head, done) = traced(path, headers, on_head, k)
-      (t.open_k)(path, hs, head, reports.first_round_counted(st, path, on_chunk), done)
+      (t.open_k)(path, hs, head, reports.chunks_answering(path, reports.first_round_counted(st, path, on_chunk)), done)
     },
     open_live_k: match t.open_live_k {
       Some(open) => Some(fn(path, headers, on_head, on_chunk, on_live, k) {
         let (hs, head, done) = traced(path, headers, on_head, k)
-        open(path, hs, head, reports.first_round_counted(st, path, on_chunk), on_live, done)
+        open(path, hs, head, reports.chunks_answering(path, reports.first_round_counted(st, path, on_chunk)), on_live, done)
       })
       None => None
     },
@@ -342,6 +353,7 @@ fn StationStreams::with_client_trace(
   way : Option[() -> Option[String]] = None,
 ) -> StationStreams {
   StationStreams::{
+    note_answering: Some(fn(method : String, path : String) -> Unit { reports.answering = answering_route(method, path) }),
     bulk_lanes: t.bulk_lanes,
     read_k: fn(method, path, headers, body, on_head, on_piece, k) {
       if !reports.enabled || reports.owns_file_span(headers) {

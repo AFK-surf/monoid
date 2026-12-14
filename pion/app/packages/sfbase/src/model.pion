@@ -107,6 +107,8 @@ pub struct ChatItem {
   pub may_share : Bool
   pub may_publish : Bool
   pub may_move : Bool
+  pub deletable : Bool
+  pub has_opened : Bool
   /// Going to another station now (ChatView's `moving`, the row's own): its row read only, saying so small.
   pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
@@ -452,6 +454,8 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     may_share: settings::flag(s, "mayShare"),
     may_publish: settings::flag(s, "mayPublish"),
     may_move: settings::flag(s, "mayMove"),
+    deletable: settings::flag(s, "deletable"),
+    has_opened: settings::flag(s, "hasOpened"),
     moving: chat_moving_of(settings::field(s, "moving")),
     move_failed: match settings::field(s, "moveFailed") {
       mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(mf, "to"), settings::text(mf, "toName"), settings::text(mf, "error"), settings::number(mf, "at")))
