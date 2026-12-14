@@ -6,6 +6,7 @@ import { FocusWindowMux } from "./pion-focus-mux.ts";
 import { loadAsyncPionCore, type PionMemory } from "./pion-host.ts";
 import type { LoadIroh } from "./pion-iroh.ts";
 import { pionShell } from "./pion-shell.ts";
+import { WorkerSubMux } from "./pion-sub-mux.ts";
 import { pionSqliteOwner } from "./pion-sqlite.ts";
 import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
@@ -40,13 +41,6 @@ export type StartPionWebOptions = {
   urls: PionCoreUrls;
 };
 
-type SubEntry = {
-  client: number;
-  localId: number;
-  isSub: boolean;
-  composerPickedIds?: number[];
-};
-
 const PICKED_HASH_MAX = 64 * 1024 * 1024;
 
 const IDB_MESSAGES: Record<string, string> = {
@@ -73,11 +67,9 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   const owner = pionSqliteOwner(dir);
 
   let nextClient = 0;
-  let nextCoreId = 0;
   let nextPickedId = 0;
   const connected = new Set<number>();
-  const coreToClient = new Map<number, SubEntry>();
-  const clientSubs = new Map<number, Map<number, number>>();
+  const subMux = new WorkerSubMux();
   const focusMux = new FocusWindowMux();
   const pickedBlobs = new Map<number, { client: number; localId: number; blob: Blob; composerOwned: boolean }>();
   const clientPicked = new Map<number, Map<number, number>>();
@@ -141,18 +133,11 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       for (const client of connected) emit(client, frame);
       return;
     }
-    const id = msg.id;
-    if (typeof id === "number") {
-      const entry = coreToClient.get(id);
-      if (!entry) return;
-      if (!entry.isSub && ("ok" in msg || "error" in msg)) {
-        coreToClient.delete(id);
-        if ("error" in msg && entry.composerPickedIds) {
-          for (const pid of entry.composerPickedIds) releasePicked(pid);
-        }
-      }
-      if (!connected.has(entry.client)) return;
-      emit(entry.client, entry.localId === id ? frame : { ...msg, id: entry.localId });
+    if (typeof msg.id === "number") {
+      const out = subMux.outbound(msg);
+      if (!out) return;
+      if (out.release) for (const pid of out.release) releasePicked(pid);
+      if (connected.has(out.client)) emit(out.client, out.msg);
       return;
     }
     for (const client of connected) emit(client, frame);
@@ -284,8 +269,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     closed = true;
     clearWakeTimer();
     connected.clear();
-    coreToClient.clear();
-    clientSubs.clear();
+    subMux.clear();
     focusMux.clear();
     pickedBlobs.clear();
     clientPicked.clear();
@@ -305,7 +289,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     if (options.userAgent) deviceParams.userAgent = options.userAgent;
     if (options.locale) deviceParams.locale = options.locale;
     if (Object.keys(deviceParams).length > 1) {
-      await core.send(JSON.stringify({ id: ++nextCoreId, call: "client.device", params: deviceParams }));
+      await core.send(JSON.stringify({ id: subMux.allocate(), call: "client.device", params: deviceParams }));
     }
     running = true;
     runWake();
@@ -386,7 +370,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     connect(): number {
       const client = ++nextClient;
       connected.add(client);
-      clientSubs.set(client, new Map());
+      subMux.connect(client);
       if (lastAuth !== null) queueMicrotask(() => { if (!closed && connected.has(client)) emit(client, lastAuth) });
       return client;
     },
@@ -400,19 +384,9 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         }
         clientPicked.delete(client);
       }
-      const subs = clientSubs.get(client);
-      clientSubs.delete(client);
-      if (subs) {
-        for (const coreId of subs.values()) {
-          coreToClient.delete(coreId);
-          sendToCore({ id: coreId, unsubscribe: true });
-        }
-      }
+      for (const unsub of subMux.disconnect(client)) sendToCore(unsub);
       for (const coreWin of focusMux.release(client)) {
-        sendToCore({ id: ++nextCoreId, call: "client.focus", params: { window: coreWin, closed: true } });
-      }
-      for (const [coreId, entry] of coreToClient) {
-        if (entry.client === client) coreToClient.delete(coreId);
+        sendToCore({ id: subMux.allocate(), call: "client.focus", params: { window: coreWin, closed: true } });
       }
     },
     receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>): void {
@@ -428,38 +402,13 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         : [];
       const rewritten = rewritePickedHostFiles(client, rawMsg, addedIds);
       const msg = focusMux.rewrite(client, rewritten.msg);
-      const localId = msg.id;
-      if (typeof localId !== "number") {
+      if (typeof msg.id !== "number") {
         sendToCore(msg, bytes);
         return;
       }
-      const subs = clientSubs.get(client)!;
-      if ("unsubscribe" in msg) {
-        const coreId = subs.get(localId);
-        if (coreId === undefined) return;
-        subs.delete(localId);
-        coreToClient.delete(coreId);
-        sendToCore({ ...msg, id: coreId }, bytes);
-        return;
-      }
-      const isSub = "subscribe" in msg;
-      if (isSub) {
-        const existing = subs.get(localId);
-        if (existing !== undefined) {
-          coreToClient.delete(existing);
-          subs.delete(localId);
-          sendToCore({ id: existing, unsubscribe: true });
-        }
-      }
-      const coreId = ++nextCoreId;
-      coreToClient.set(coreId, {
-        client,
-        localId,
-        isSub,
-        ...(rewritten.composerPickedIds ? { composerPickedIds: rewritten.composerPickedIds } : {}),
-      });
-      if (isSub) subs.set(localId, coreId);
-      sendToCore({ ...msg, id: coreId }, bytes);
+      const out = subMux.inbound(client, msg, rewritten.composerPickedIds);
+      // (the message itself, last, carries the bytes; a replaced subscription let go of before it does not)
+      out.forEach((payload, i) => sendToCore(payload, i === out.length - 1 ? bytes : undefined));
     },
     stop,
   };
