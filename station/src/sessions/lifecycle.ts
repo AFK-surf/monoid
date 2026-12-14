@@ -153,7 +153,9 @@ export function ensureConversationChat(hub: Hub, session: string, createdBy: str
 }
 
 /// Opens a chat on the station's pages with a session in it. More sessions can join it later (addToThread).
-export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null): ThreadRow {
+/// `lockProject`: the project was named by whoever opened it (`POST /sessions` `project`), kept from agents as a member's
+/// own choice is (`project_locked`).
+export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null, lockProject = false): ThreadRow {
   if (!hub.internal) throw new Error("still.fail chat is not available");
   const row = hub.store.getSession(session);
   if (!row) throw new Error(`unknown session ${session}`);
@@ -161,7 +163,7 @@ export function openChat(hub: Hub, session: string, createdBy: string, title: st
   const home = hub.store.homeChat(session) !== null ? null : session;
   // Its own chat keeps the name the session was given before it had one.
   const name = title ?? (home !== null ? row.title : null);
-  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject);
+  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject, lockProject);
 }
 
 function stillfailChat(hub: Hub, thread: number): ThreadRow {
@@ -265,6 +267,11 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
   return undefined;
 }
 
+/// A project the opener named (not a preset's default) is theirs: agents' `chat_configure` cannot move the chat away.
+function lockedByOpener(options: NewChat, project: string | null | undefined): boolean {
+  return typeof options.project === "string" && typeof project === "string" && project !== "";
+}
+
 function registerInitialProjectSoon(hub: Hub, ws: string | null, project: string | null | undefined): void {
   if (typeof project !== "string" || project === "") return;
   const agentHome = hub.config().agentHome;
@@ -290,7 +297,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     if (client !== null) hub.clientKeysMade.set(key, [client, hub.now()]);
     let thread = hub.store.homeChat(key);
     if (thread === null) {
-      thread = openChat(hub, key, options.createdBy, existing.title, initialProject);
+      thread = openChat(hub, key, options.createdBy, existing.title, initialProject, lockedByOpener(options, initialProject));
       registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
     } else if (thread.project !== undefined && thread.project !== "") {
       // Strictly idempotent retry: never mutate an already-created thread's classification; only ensure PROJECTS.jsonl registration.
@@ -412,7 +419,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   if (wantedProfiles?.length !== 1 && billedPerUse(profile) && candidatePool.some((p) => !billedPerUse(p))) {
     hub.noteBilledFallback({ session: key, workspace: options.ws ?? null, runtime, profile });
   }
-  const thread = openChat(hub, key, options.createdBy, title, initialProject);
+  const thread = openChat(hub, key, options.createdBy, title, initialProject, lockedByOpener(options, initialProject));
   registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
   return [key, thread];
 }

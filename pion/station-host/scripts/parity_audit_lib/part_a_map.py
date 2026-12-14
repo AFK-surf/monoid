@@ -317,8 +317,12 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_sessions/src/projects_rename.pion",
             "pion/station-host/host_sessions/src/projects_rename_store.pion",
             "pion/station-host/host_sessions/src/project_manage.pion",
+            "pion/station-host/host_sessions/src/projects_folder.pion",
+            "pion/station-host/host_sessions/src/projects_batch.pion",
+            "pion/station-host/host_sessions/src/projects_organize.pion",
+            "pion/station-host/host_sessions/src/projects_organize_job.pion",
         ],
-        "reason": "PROJECTS.jsonl info/watermarks, /projects/* and classification/proposal routes, rename/merge fan-out, and project_manage MCP tool implemented in host_sessions.",
+        "reason": "PROJECTS.jsonl info/watermarks, /projects/* and classification/proposal routes (one and many chats), the folder plan, folders' prompts said to agents, rename/merge fan-out, and project_manage MCP tool implemented in host_sessions.",
     },
     "read": {
         "counterparts": [

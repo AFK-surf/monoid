@@ -2006,6 +2006,8 @@ pub fn shared_rows(
         }
       }
     }
+    // (how often its own project was written: what classifies it writes its own)
+    readops_core::put_project_rev(row, Some(readops_core::field(t.thread, "project_rev")))
     row.push(("named", named))
     row.push(("mineOf", base_codec::json_arr(mine_of)))
     row.push(("said", said_val))

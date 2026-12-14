@@ -26,7 +26,7 @@ fn public_project_names(w : World, data : String, home : String, ws : String) ->
     }
     match project_time(row,"deletedAt") { Some(t) if t > removed.get(name).unwrap_or(-1L) => removed.set(name,t); _ => () }
     let mut updated = at
-    for key in ["noteAt","refsAt","noteClearedAt","refsClearedAt"] {
+    for key in ["noteAt","refsAt","noteClearedAt","refsClearedAt","iconAt","iconClearedAt"] {
       match project_time(row,key) { Some(t) if t > updated => updated = t; _ => () }
     }
     if updated >= live.get(name).unwrap_or(-1L) { live.set(name,updated) }
@@ -242,7 +242,7 @@ fn classify_one_in_tx(db : sql_db::Db, cloud : base_codec::Json, ws : String, as
   let tag_array = base_codec::json_arr(tag_json)
   if changed {
     let stored = if after_tags.length() == 0 { base_codec::json_null() } else { base_codec::json_str(base_codec::json_stringify(tag_array)) }
-    let _ = db.run("UPDATE threads SET project=?1,tags=?2 WHERE id=?3",[project,stored,id])?
+    let _ = db.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1,tags=?2 WHERE id=?3",[project,stored,id])?
   }
   Ok(base_codec::json_obj([("updated",base_codec::json_bool(changed)),("thread",id),("project",project),("projectLocked",base_codec::json_bool(locked)),("tags",tag_array)]))
 }

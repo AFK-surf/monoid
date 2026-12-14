@@ -924,6 +924,13 @@ fn deliver_pending_with(
     } else {
       ("", [], [])
     }
+    // (its folder's prompt where it changed, after the workspace's projects: projects_folder.pion)
+    let (folder_said, folder_now) = if !comma_managed && !isolated {
+      format_folder_context_delta(db, owner, key, row_ws, home_ws_res)
+    } else {
+      ("", [])
+    }
+    let folder_prefix = if folder_said == "" { "" } else { folder_said + "\n\n" }
     // (the station's notes are said as a turn begins, never into a turn under way: actor.ts `prepareTurn`)
     let (notes_text, next_told) = if running.is_some() { ("", None) } else {
       match prepare_turn_notes_and_instructions(db, owner, row, isolated, home_ws_res) {
@@ -944,13 +951,14 @@ fn deliver_pending_with(
     let after_moved = choices_prefix + body_text + widget_suffix
     let moved = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
-    let prompt = user_line(notes_prefix + projects_prefix + moved_prefix + after_moved)
+    let prompt = user_line(notes_prefix + projects_prefix + folder_prefix + moved_prefix + after_moved)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
         if r.steer(prompt, now_ms) {
           mark_workspace_projects_told(owner, key, proj_names, proj_tags)
+          mark_folder_told(owner, key, folder_now)
           r.pending = Some(pending)
           r.mark_unread_deliveries(batch.deliveries)
         }
@@ -963,6 +971,7 @@ fn deliver_pending_with(
           net_redeliver_drop(owner, key)
           commit_turn_notes(db, key, next_told)
           mark_workspace_projects_told(owner, key, proj_names, proj_tags)
+          mark_folder_told(owner, key, folder_now)
         }
       }
     }

@@ -243,6 +243,9 @@ export type ThreadRow = {
   projectLocked?: boolean;
   /// Up to 3 short tags (omitted when empty).
   tags?: string[];
+  /// How often its project was written (`threads.project_rev`; omitted when never): a device takes a later word on it
+  /// over an earlier one by it.
+  projectRev?: number;
   /// True when at least one unresolved platform file exists in `deferred_files` for this thread.
   hasDeferred?: boolean;
   /// True while its chat is let go to the cloud archive (`cloud_evicted_at`): a device leaves it there rather than read
@@ -797,6 +800,7 @@ export function toThread(r: Json): ThreadRow {
     ...(typeof r.project === "string" ? { project: r.project } : {}),
     ...(r.project_locked === 1 ? { projectLocked: true } : {}),
     ...(tags !== undefined ? { tags } : {}),
+    ...(typeof r.project_rev === "number" && r.project_rev > 0 ? { projectRev: r.project_rev } : {}),
     ...(r.has_deferred === 1 ? { hasDeferred: true } : {}),
     ...(r.cloud_evicted_at != null ? { cloudEvicted: true } : {}),
   };

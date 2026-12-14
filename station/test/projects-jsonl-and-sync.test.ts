@@ -621,10 +621,10 @@ test("R3 P1-1 & P1-2: pre-validated resolve 400, old-DB DEFAULT 1, GET lenient c
       proposal: { id: "prop-val", name: "monoid", status: "pending" },
     });
 
-    // 2001-char note must return 400 BEFORE resolveProposal mutates DB!
-    const badReq = { viewer: { workspace: "ws-1", email: "ada@example.com", sub: "u1" }, body: Buffer.from(JSON.stringify({ action: "accept", note: "x".repeat(2001) })) } as any;
+    // 4001-char note must return 400 BEFORE resolveProposal mutates DB!
+    const badReq = { viewer: { workspace: "ws-1", email: "ada@example.com", sub: "u1" }, body: Buffer.from(JSON.stringify({ action: "accept", note: "x".repeat(4001) })) } as any;
     const badAns = await postResolve.handle(badReq, [String(thread.id), String(propN)]);
-    assert.equal(badAns.status, 400, "2001-char note must return 400");
+    assert.equal(badAns.status, 400, "4001-char note must return 400");
     assert.equal(store.getEntry(thread.id, propN)?.proposal?.status, "pending", "proposal must stay pending after 400");
 
     // Valid note succeeds with 200 and persists!

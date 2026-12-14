@@ -199,6 +199,8 @@ enum Job {
   BoardCarried(BoardCarry)
   // A title or a selection's intent asked of a model (member_infer.pion).
   Infer(InferJob)
+  // The one-step tidy's folder plan asked of a model (projects_organize_job.pion).
+  Organize(OrganizeJob)
   McpList(McpListJob)
   McpCall(McpCallJob)
   PluginCall(PluginCallJob)
@@ -500,6 +502,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(BoardAsked(job)) => job.run()
           Some(BoardCarried(job)) => job.run()
           Some(Infer(job)) => job.run(w)
+          Some(Organize(job)) => job.run(w)
           Some(McpList(job)) => job.run(w)
           Some(McpCall(job)) => job.run(w)
           Some(PluginCall(job)) => job.run(w, stop_tok)
@@ -656,6 +659,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BoardAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    Organize(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)
     PluginCall(j) => answer(j.rid, Err("station stopping"), j.done)

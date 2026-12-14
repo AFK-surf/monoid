@@ -786,7 +786,7 @@ pub fn Store::update_thread_metadata(
   }
   with_write_tx(self.db, "st_update_thread_meta", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match t.run(
-      "UPDATE threads SET title = " + title_expr + ", project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags) WHERE id = ?5",
+      "UPDATE threads SET title = " + title_expr + ", project_rev = project_rev + (CASE WHEN ?2 IS NOT NULL AND ?2 IS NOT project THEN 1 ELSE 0 END), project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags) WHERE id = ?5",
       [
         opt_str_to_json(title),
         opt_str_to_json(project),

@@ -14,6 +14,8 @@ let WORKSPACE_PROJECTS_MAX_BYTES : Int = 1024
 struct ProjectsToldState {
   names : Array[String]
   tags : Array[String]
+  // What it was last told of its own folder, `[name, hash]` (projects_folder.pion), empty before.
+  folder : Array[String]
 }
 
 /// Reads home workspace id from `<data>/mesh/cloud.json`, strictly distinguishing `ENOENT` (`Ok(None)`)
@@ -103,7 +105,7 @@ fn format_workspace_projects_delta(
   all_names.sort()
   let prev = match owner.projects_told.get(key) {
     Some(st) => st
-    None => ProjectsToldState::{ names: [], tags: [] }
+    None => ProjectsToldState::{ names: [], tags: [], folder: [] }
   }
   let unseen : Array[String] = []
   let seen : Array[String] = []
@@ -164,7 +166,7 @@ fn mark_workspace_projects_told(owner : TurnOwner, key : String, names : Array[S
   let st = match owner.projects_told.get(key) {
     Some(existing) => existing
     None => {
-      let fresh = ProjectsToldState::{ names: [], tags: [] }
+      let fresh = ProjectsToldState::{ names: [], tags: [], folder: [] }
       owner.projects_told.set(key, fresh)
       fresh
     }
