@@ -86,6 +86,9 @@ pub enum Request {
   SubagentsCarried(SubagentsCarried)
   // What a turn's login renewal came to, by its lend key (claude_handed.pion).
   ClaudeHanded(String, Int64, Result[HandedToken, String])
+  // A start's Kimi sign-in made current on the wait pool, by profile (claude_handed.pion `kimi_waiting`; accounts_kimi.pion
+  // `KimiHandedJob`): what waited on it goes on and reads the file as it is now.
+  KimiHanded(String)
   CommitShared(SharedCommit)
   ReplayDeletion(station_store::CloudReplay)
   DeleteSessionDone(Int64, String, host_http::Reply)

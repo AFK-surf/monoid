@@ -267,6 +267,58 @@ fn local_claude_reading(w : World, owner : TurnOwner, profile : String, runtime 
   }
 }
 
+// A start on `row` whose Kimi sign-in's token is due: its renewal asked on the wait pool, off this actor, and true (the
+// start held meanwhile, `kimi_handed_arrived` going on with it). False where its key is good to give as it is, where
+// none can be made current (plan refuses it with the words to sign in again), and where no pool can take the ask (a
+// token still good is used as it is). Never a network call here: the sessions actor asks no model.
+fn kimi_waiting(w : World, owner : TurnOwner, row : Map[String,base_codec::Json]) -> Bool {
+  let profile = text_column(row, "profile")
+  let entry = profile_entry_json(w, owner.data, profile)
+  if !kimi_signed_in_profile(entry) || is_borrowed(entry) { return false }
+  let home = home_of_profile(owner.data, entry)
+  // (a sign-in renews where it signed in: the file says the origin, else its provider's, never always the domestic one)
+  let saved = match read_kimi(home) { Some(l) => l.auth_base; None => None }
+  kimi_waiting_core(owner, profile, home, kimi_auth_origin_for(w, field(prop(entry, "access"), "provider"), saved), clock_now_ms(w))
+}
+
+// `kimi_waiting`, its sign-in's home and origin given: the ask itself, what a test holds to the pool and the clock.
+fn kimi_waiting_core(owner : TurnOwner, profile : String, home : String, base : String, now : Int64) -> Bool {
+  if owner.failover.kimi_renewing.contains(profile) { return true }
+  match kimi_key_state(home, now) {
+    KimiKey::KeyDue => ()
+    _ => return false
+  }
+  // (one asked for and not made current - the network down - is not asked again at once: its start fails on the token
+  // as it is, or uses one not yet run out)
+  match owner.failover.kimi_asked.get(profile) { Some(at) if now - at < KIMI_ASK_AGAIN_MS => return false; _ => () }
+  match owner.failover.waits {
+    Some(pool) => {
+      let job = KimiHandedJob::{ profile: profile, home: home, base: base, box: owner.box, stop: owner.stop }
+      if !pool.submit(Job::KimiHanded(job)) { return false }
+      owner.failover.kimi_asked.set(profile, now)
+      owner.failover.kimi_renewing.set(profile, true)
+      true
+    }
+    None => false
+  }
+}
+
+// A start's Kimi sign-in made current on the wait pool (`kimi_waiting`): every start held for it goes on - a turn's
+// start (`resume_login_starts`), a retry, compaction or resume kept (`replay_parked`) - and reads the file as it is now.
+// One that could not be made current goes on too, failing in `plan` with the words to sign in again.
+fn kimi_handed_arrived(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : String, settle : (String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
+  // Stamp the arrival time too so a slow/timed-out renewal (>KIMI_ASK_AGAIN_MS) never re-queues held starts immediately.
+  owner.failover.kimi_asked.set(profile, clock_now_ms(w))
+  kimi_handed_arrived_with(owner, profile, fn() { resume_login_starts(w, s, e, db, owner, Some(profile), settle) }, fn() { replay_parked(w, s, e, db, owner, profile) })
+}
+
+// `kimi_handed_arrived`, what goes on with a held start and what was kept given: the one arrived at, never by another.
+fn kimi_handed_arrived_with(owner : TurnOwner, profile : String, resume : () -> Unit, replay : () -> Unit) -> Unit {
+  let _ = owner.failover.kimi_renewing.remove(profile)
+  resume()
+  replay()
+}
+
 // What asked for a process while its login was being read, done as it is (`replay_parked`) by the entry that asked
 // it, anew: a retry (its session, its body), a compaction (its session, whether the context cap asked it) or a resume
 // (`ResumeFrom`). None of it is kept on disk: a station stopping drops it. A turn's start is no such thing: its turn
@@ -419,7 +471,8 @@ fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
     if host_runtime::cancelled(cur.stop) { cur.input.release(w); settle(key, st.turn, None, TurnFailKind::Other); continue }
     match start_runner_from_login(w, s, e, db, owner, st, None, Some(cur)) {
       Ok(_) => ()
-      Err(err) => settle(key, st.turn, Some(err), TurnFailKind::Other)
+      // (a sign-in that cannot be made current is a login over here: rechecked and gone on from, as on another runtime)
+      Err(err) => settle(key, st.turn, Some(err), if is_open_auth_error(err) { TurnFailKind::Auth } else { TurnFailKind::Other })
     }
   }
 }

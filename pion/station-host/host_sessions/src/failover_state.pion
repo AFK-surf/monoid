@@ -96,6 +96,11 @@ struct FailoverState {
   // session_key -> the place it holds while a retry, compaction or resume it kept waits for its login (claude_handed.pion
   // `park_for_login`): the turn an auto-resume goes on with, else "".
   login_holds : Map[String, String]
+  // profile_id -> whether a start's Kimi sign-in's token is being made current on the wait pool (claude_handed.pion
+  // `kimi_waiting`), and when a start last asked for it (a renewal that fails is not asked again at once: the start
+  // goes on and fails on the token as it is, never a held start asking again every round).
+  kimi_renewing : Map[String, Bool]
+  kimi_asked : Map[String, Int64]
   // session_key -> the account its runtime session was last opened on here (actor.ts `how.profile`: what
   // `starts_afresh_for` goes by where the runtime session it is in has none recorded).
   opened_on : Map[String, String]
@@ -135,6 +140,8 @@ fn FailoverState::new() -> FailoverState {
     deferred_runner_launches: Map::new(),
     login_starts: Map::new(),
     login_holds: Map::new(),
+    kimi_renewing: Map::new(),
+    kimi_asked: Map::new(),
     opened_on: Map::new(),
     stalls: Map::new(),
   }

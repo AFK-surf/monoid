@@ -253,6 +253,8 @@ enum Job {
   CarrySubagents(CarrySubagentsJob)
   // A Claude login renewed before a turn starts on it (claude_handed.pion).
   ClaudeHanded(ClaudeHandedJob)
+  // A Kimi sign-in's token renewed before a turn starts on it (accounts_kimi.pion).
+  KimiHanded(KimiHandedJob)
   ShareUploads(SharedUploadJob)
   DeleteSessionFiles(DeleteSessionFilesJob)
   DeleteCascadeFiles(DeleteCascadeFilesJob)
@@ -571,6 +573,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PrepareMessage(job)) => job.run(w)
           Some(CarrySubagents(job)) => job.run()
           Some(ClaudeHanded(job)) => job.run(w)
+          Some(KimiHanded(job)) => job.run(w)
           Some(ShareUploads(job)) => job.run(stop_tok)
           Some(DeleteSessionFiles(job)) => job.run()
           Some(DeleteCascadeFiles(job)) => job.run()
@@ -727,6 +730,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PrepareMessage(j) => j.complete(Err("station stopping"))
     CarrySubagents(j) => j.refuse()
     ClaudeHanded(j) => j.refuse()
+    KimiHanded(j) => j.refuse()
     ShareUploads(j) => j.finish(said(503,"station stopping"))
     DeleteSessionFiles(j) => j.refuse()
     DeleteCascadeFiles(j) => j.refuse()

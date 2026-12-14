@@ -579,6 +579,12 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   if runtime == "codex" && text_column(row, "speed") == "ultrafast" && !station_drivers::access_kind_eq(profile.access_kind, station_drivers::AccessKind::Subscription) {
     return Err(host_upkeep::config_lang(w, data).tr("station.speed.ultrafast_unavailable", []))
   }
+  // A runtime is handed a Kimi sign-in's file as it opens, and reads it again only once it runs (drivers.pion
+  // `apiKeyHelper`): one that has run out fails every request, so none starts on it (accounts/index.ts `keyReady`).
+  // A token due is renewed before the start gets here, off the sessions actor (claude_handed.pion `kimi_waiting`).
+  if kimi_signed_in_profile(raw_profile) && !is_borrowed(raw_profile) && !kimi_ready_to_give(profile.home, clock_now_ms(w)) {
+    return Err(host_upkeep::config_lang(w, data).tr("station.profile.kimiSignInAgain", []))
+  }
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   // (the machine's login reaches a process only as `take_login` reads it: one with none would run signed out)
   if runtime == "claude" && profile.machine && external.is_none() && station_drivers::access_kind_eq(profile.access_kind,station_drivers::AccessKind::Subscription) { return Err("the machine's Claude login was not read for this process") }

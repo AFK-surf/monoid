@@ -291,6 +291,7 @@ export type AccountsDeps = {
       healthOf(id: string): ProfileHealth;
       healthReader?(): (id: string) => ProfileHealth;
       setRecheck?(recheck: (id: string, force?: boolean, reason?: string) => Promise<unknown>): void;
+      setKeyReady?(keyReady: (profile: Profile) => Promise<NoticeCode | null>): void;
       setRefreshModels?(refresh: (id: string) => unknown): void;
       setQuotaAgain?(read: (id: string) => Promise<unknown>): void;
       clearCreditCooldown?(id: string): void;
@@ -530,6 +531,9 @@ export class Accounts {
   private authRevoked = new Map<string, { detail: string; quota: ProfileQuota | undefined; quotaAt: number }>();
   /// OpenCode Console and Kimi tokens being renewed, by profile (a refresh token is spent once).
   private renewing = new Map<string, Promise<void>>();
+  /// Kimi sign-ins whose token file the minute renewal last found unreadable: said once, until one is read again
+  /// (`renewKimis`). A home that stays unreadable is one fault, not one a minute.
+  private kimiUnreadable = new Set<string>();
   /// The sign-ins for new profiles being settled (pendingChanged), by id: whether it was told again meanwhile.
   private settling = new Map<string, boolean>();
   private pending = new Map<string, Pending>();
@@ -639,6 +643,7 @@ export class Accounts {
     // (which Codex account each is on, for the pool's first picks)
     void this.codexAccountsRead().catch(() => {});
     this.deps.hub?.accounts.setRecheck?.((id, force, reason) => this.recheckProfile(id, force === true, reason));
+    this.deps.hub?.accounts.setKeyReady?.((profile) => this.keyReady(profile));
     this.deps.hub?.accounts.setRefreshModels?.((id) => this.refreshModels(id));
     // Asked after a turn failed for no reason its words gave: the one on its way waited for, else a new one.
     this.deps.hub?.accounts.setQuotaAgain?.(async (id) => {
@@ -2142,13 +2147,38 @@ export class Accounts {
   /// Each profile signed in to Kimi whose token is due (kimi.ts kimiDue), renewed (only on its station: it is not lent).
   private renewKimis() {
     for (const p of this.profiles()) {
-      if (!kimiSignedIn(p) || borrowed(p)) continue;
+      if (!kimiSignedIn(p) || borrowed(p) || p.enabled === false) continue;
       this.background.spawn(async () => {
         const login = await readKimi(p.home);
-        if (!login || !kimiDue(login, wall.now())) return;
+        // Its home not readable: said once, so a station whose minute timer is not the one keeping it current is seen,
+        // without a line a minute for a home that stays unreadable (read again and said anew once it is readable).
+        if (!login) {
+          if (!this.kimiUnreadable.has(p.id)) {
+            this.kimiUnreadable.add(p.id);
+            log.warn("accounts", "a Kimi sign-in's token cannot be read", { profile: p.id });
+          }
+          return;
+        }
+        this.kimiUnreadable.delete(p.id);
+        if (!kimiDue(login, wall.now())) return;
         await this.renewKimi(p.id);
       });
     }
+  }
+
+  /// A profile's key made current before a runtime is given it: a Kimi sign-in's token, renewed now where it is due.
+  /// Its minute timer may not have looked since the machine slept or the station came up, and a runtime is handed the
+  /// file's words once (agents/claude.ts `apiKeyHelper`), an expired one failing every request it then makes.
+  /// Null when the key is good to give; what a person must do when the sign-in is over or its token could not be renewed.
+  async keyReady(profile: Profile): Promise<NoticeCode | null> {
+    if (!kimiSignedIn(profile) || borrowed(profile)) return null;
+    const again = code("station.profile.kimiSignInAgain");
+    let login = await readKimi(profile.home);
+    if (!login || login.refresh === "") return again;
+    if (!kimiDue(login, wall.now())) return null;
+    await this.renewKimi(profile.id);
+    login = await readKimi(profile.home);
+    return !login || login.refresh === "" || login.expiresAt <= wall.now() ? again : null;
   }
 
   /// Renews a profile's Kimi token now (once at a time: its refresh token is spent); a token not yet due stays, and one
