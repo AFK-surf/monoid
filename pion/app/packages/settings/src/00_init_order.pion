@@ -1441,11 +1441,6 @@ fn peek_meters() -> ui::Style {
   css_kept("row w=Full h=S5 gap=S2 align=ACenter")
 }
 
-// origin: station_peek.mbt:402:1:28:28
-fn peek_net() -> ui::Style {
-  css_kept("w=Full pt=S1_5")
-}
-
 // origin: station_peek.mbt:588:1:27:27
 let peek_faded : Double = 0.45
 
@@ -2623,6 +2618,8 @@ let words_keys : String =
 "core-views.move.summary.to\u{1e}" +
 "core-views.move.why.offline\u{1e}" +
 "core-views.move.why.stable\u{1e}" +
+"core-views.present.net.relay\u{1e}" +
+"core-views.station.running\u{1e}" +
 "desktop.local.busy\u{1e}" +
 "desktop.local.byHand\u{1e}" +
 "desktop.local.move.2\u{1e}" +
@@ -3742,6 +3739,9 @@ let words_keys : String =
 "web-pages.settings.stations.kindExisting\u{1e}" +
 "web-pages.settings.stations.kindNew\u{1e}" +
 "web-pages.settings.stations.removeConfirm\u{1e}" +
+"web-pages.settings.stations.restart\u{1e}" +
+"web-pages.settings.stations.restartWhat\u{1e}" +
+"web-pages.settings.stations.restarting\u{1e}" +
 "web-pages.settings.stations.softIsolation\u{1e}" +
 "web-pages.settings.thisMac.add\u{1e}" +
 "web-pages.settings.thisPc.add\u{1e}" +
@@ -5148,6 +5148,8 @@ let en_packed : String =
 "Moving to {name}\u{1e}" +
 "Offline: available once it is back\u{1e}" +
 "Stable release: turn on Beta under its Software\u{1e}" +
+"Relay\u{1e}" +
+"{n} agents running\u{1f}1 agent running\u{1e}" +
 "The previous action is still in progress\u{1e}" +
 "This station was started manually and can only be stopped here\u{1e}" +
 "Can't move to this folder; choose another one\u{1e}" +
@@ -6267,6 +6269,9 @@ let en_packed : String =
 "Existing station\u{1e}" +
 "New machine\u{1e}" +
 "Remove station\u{1e}" +
+"Restart station\u{1e}" +
+"restart the station\u{1e}" +
+"Restarting; running sessions carry on\u{1e}" +
 "Runs agents and chats for this workspace. Each workspace keeps its own chats, memory, and folders, sharing the same system user (not a sandbox).\u{1e}" +
 "Add this Mac\u{1e}" +
 "Add this PC\u{1e}" +
@@ -7661,6 +7666,8 @@ let ja_packed : String =
 "{name} へ移行中\u{1e}" +
 "オフライン：オンラインになると選択できます\u{1e}" +
 "安定版：「ソフトウェアとアップデート」でベータ版を有効にすると選択できます\u{1e}" +
+"リレー\u{1e}" +
+"{n} 個の agent が実行中\u{1e}" +
 "前の操作がまだ完了していません\u{1e}" +
 "この station は手動で起動されたため、ここでは停止のみ可能です\u{1e}" +
 "このフォルダには移動できません。別のフォルダを選択してください\u{1e}" +
@@ -8780,6 +8787,9 @@ let ja_packed : String =
 "既存の station\u{1e}" +
 "新しいマシン\u{1e}" +
 "Station を削除\u{1e}" +
+"station を再起動\u{1e}" +
+"station の再起動\u{1e}" +
+"再起動しています。実行中のセッションはそのまま継続されます\u{1e}" +
 "参加すると、このワークスペースで agent とチャットを実行できます。マシン上の各ワークスペースのチャット、メモリ、フォルダは分離されますが、同じシステムユーザーを共有します（サンドボックスではありません）。\u{1e}" +
 "この Mac を追加\u{1e}" +
 "この PC を追加\u{1e}" +
@@ -10174,6 +10184,8 @@ let ko_packed : String =
 "{name}(으)로 이전 중\u{1e}" +
 "오프라인: 온라인 상태가 되면 선택할 수 있습니다\u{1e}" +
 "정식 버전: 해당 기기의 ‘소프트웨어’에서 베타를 켜면 선택할 수 있습니다\u{1e}" +
+"릴레이\u{1e}" +
+"agent {n}개 실행 중\u{1e}" +
 "이전 작업이 아직 진행 중입니다\u{1e}" +
 "이 station은 수동으로 시작되었으므로 여기서는 중지만 할 수 있습니다\u{1e}" +
 "이 폴더로 이동할 수 없습니다. 다른 폴더를 선택하세요\u{1e}" +
@@ -11293,6 +11305,9 @@ let ko_packed : String =
 "기존 station\u{1e}" +
 "새 기기\u{1e}" +
 "Station 제거\u{1e}" +
+"station 재시작\u{1e}" +
+"station 재시작\u{1e}" +
+"재시작하는 중 · 진행 중인 세션은 유지됩니다\u{1e}" +
 "추가하면 이 워크스페이스에서 agent와 대화를 실행할 수 있습니다. 기기 내 각 워크스페이스의 대화, 메모리, 파일 폴더는 서로 분리되지만 동일한 시스템 사용자를 공유합니다(샌드박스 아님).\u{1e}" +
 "이 Mac 추가\u{1e}" +
 "이 PC 추가\u{1e}" +
@@ -12687,6 +12702,8 @@ let zh_packed : String =
 "迁移到 {name}\u{1e}" +
 "离线：它上线后可选\u{1e}" +
 "正式版：在它的「软件与更新」里打开「测试版」后可选\u{1e}" +
+"中继\u{1e}" +
+"{n} 个 agent 正在运行\u{1e}" +
 "上一个操作尚未完成\u{1e}" +
 "此 station 为手动启动，此处只能停止\u{1e}" +
 "无法移到这个文件夹，请换一个文件夹\u{1e}" +
@@ -13806,6 +13823,9 @@ let zh_packed : String =
 "已有的 station\u{1e}" +
 "新机器\u{1e}" +
 "移除 Station\u{1e}" +
+"重启 station\u{1e}" +
+"重启 station\u{1e}" +
+"正在重启，进行中的会话不受影响\u{1e}" +
 "加入后可在此 workspace 运行 agent 与对话。机器上不同 workspace 的对话、记忆与文件目录相互隔离，但共用同一系统用户（非沙盒）。\u{1e}" +
 "添加这台 Mac\u{1e}" +
 "添加这台电脑\u{1e}" +
@@ -15200,6 +15220,8 @@ let zh_tw_packed : String =
 "遷移到 {name}\u{1e}" +
 "離線：它上線後可選\u{1e}" +
 "正式版：在它的「軟體與更新」裡開啟「測試版」後可選\u{1e}" +
+"中繼\u{1e}" +
+"{n} 個 agent 正在執行\u{1e}" +
 "上一個操作尚未完成\u{1e}" +
 "此 station 為手動啟動，此處只能停止\u{1e}" +
 "無法移到這個資料夾，請換一個資料夾\u{1e}" +
@@ -16319,6 +16341,9 @@ let zh_tw_packed : String =
 "已有的 station\u{1e}" +
 "新機器\u{1e}" +
 "移除 Station\u{1e}" +
+"重新啟動 station\u{1e}" +
+"重新啟動 station\u{1e}" +
+"正在重新啟動，進行中的工作階段不受影響\u{1e}" +
 "加入後可在此 workspace 執行 agent 與對話。機器上不同 workspace 的對話、記憶與檔案目錄相互隔離，但共用同一系統使用者（非沙盒）。\u{1e}" +
 "新增這台 Mac\u{1e}" +
 "新增這台電腦\u{1e}" +

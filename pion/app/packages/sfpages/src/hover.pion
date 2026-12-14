@@ -409,9 +409,8 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
     } else {
       match press {
         // (a hover card's: what its press opens)
-        // (a hover card's: what its press opens)
-        Some(f) => sf::action_box_node(t, fn() { sf::t("web-pages.chat.contextActions") }, f, fn(b) { made(b, fn() { 0.0 }) }, loc="src/sfpages/hover.pion@stillfail")
-        Option::None => t.box(fn(b) { made(b, fn() { 0.0 }) }, loc="src/sfpages/hover.pion@stillfail")
+        Some(f) => sf::action_box_node(t, fn() { sf::t("web-pages.chat.contextActions") }, f, fn(b) { made(b, fn() { 0.0 }) }, loc="src/sfpages/hover.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail")
+        Option::None => t.box(fn(b) { made(b, fn() { 0.0 }) }, loc="src/sfpages/hover.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail")
       }
     }
   }
@@ -445,7 +444,9 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
     }
     let compaction_sub : (view::View) -> Unit = fn(b : view::View) {
       b.show(at_once=true, fn() { compaction_text() != "" }, fn(s) {
-        s.margin(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/hover.pion@stillfail") |> ignore
+        if roomy {
+          s.margin(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/hover.pion@stillfail") |> ignore
+        }
         sf::words_node(s, compaction_text, fn() {
           match compaction_level() {
             "red" => agent_card_compaction_red
@@ -462,9 +463,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
       match context {
         Some(open) =>
         t.pick(at_once=true, has_ctx_tip, fn(k, show_tip) {
-          if roomy {
-            k.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail") |> ignore
-          }
+          k.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail") |> ignore
           let shown = tile(k, figure, fn() {
             if compacts() && (level() == "amber" || level() == "red") {
               sf::t("web-mobile.agent.contextCompactable")
@@ -492,9 +491,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
         }, loc="src/sfpages/hover.pion@stillfail")
         Option::None =>
         t.pick(at_once=true, has_ctx_tip, fn(k, show_tip) {
-          if roomy {
-            k.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail") |> ignore
-          }
+          k.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail") |> ignore
           let shown = tile(k, figure, fn() { sf::t("web-main.chat.agentCard.context") }, level, Option::None, Option::None, Some(compaction_sub))
           if show_tip {
             sf::tip_node(tips, shown, ctx_tip) |> ignore

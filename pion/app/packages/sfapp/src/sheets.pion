@@ -1011,6 +1011,26 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         })
         |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
+      // chat-level working directory
+      let ws_open = list.memo(fn() -> Option[String] {
+        let ws = settings::text(s(), "workspace")
+        guard ws != "" else { return Option::None }
+        let ok = match sfbase::dv_stations(src, settings::workspace_of(r.station)).0 {
+          Some(all) => collections::arr_any(all, fn(st) { st.station == r.station && st.anywhere })
+          Option::None => false
+        }
+        if ok { Some(ws) } else { Option::None }
+      })
+      list.show(fn() { ws_open() is Some(_) }, fn(p) {
+        agent_row_node(p, sfbase::tr("web-main.skillMenu.source.session"), fn() { ws_open().unwrap_or("") }, label_w, fn() {
+          let ws = signals::untracked(fn() { ws_open().unwrap_or("") })
+          close()
+          if ws != "" {
+            sfbase::open_page(.Drive(sfbase::DriveAt::{ station: r.station, root: Some(ws), path: "" }))
+          }
+        })
+        |> ignore
+      }, loc="src/sfapp/sheets.pion@stillfail")
     }, last=fn() { true }, loc="src/sfapp/sheets.pion@stillfail")
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
