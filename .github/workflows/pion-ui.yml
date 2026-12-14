@@ -2781,6 +2781,8 @@ jobs:
         with:
           path: ~/.cache/pion/git
           key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-win-v3-
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -2821,7 +2823,7 @@ jobs:
           # packages read: `sparse/<rev>` and its `.ro` seal).
           GIT_ROOT="$HOME/.cache/pion/git"
           CHECKOUT_PIDS=""
-          if [ ! -d "$GIT_ROOT/checkouts" ]; then
+          if [ "${{ steps.git-cache.outputs.cache-hit }}" != "true" ] || [ ! -d "$GIT_ROOT/checkouts" ]; then
             T_G0="$(date +%s)"
             bash pion/app/scripts/pion_git_checkouts.sh --repo https://github.com/AFK-surf/invar.git --webview2 pion/app/pion.lock \
               "$GIT_ROOT" "$RUNNER_TEMP/git-mirrors" pion/app/pion.lock pion/ui/pion.lock &
@@ -3101,6 +3103,8 @@ jobs:
         with:
           path: ~/.cache/pion/git
           key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-win-v3-
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -3139,7 +3143,7 @@ jobs:
           # packages read: `sparse/<rev>` and its `.ro` seal).
           GIT_ROOT="$HOME/.cache/pion/git"
           CHECKOUT_PIDS=""
-          if [ ! -d "$GIT_ROOT/checkouts" ]; then
+          if [ "${{ steps.git-cache.outputs.cache-hit }}" != "true" ] || [ ! -d "$GIT_ROOT/checkouts" ]; then
             T_G0="$(date +%s)"
             bash pion/app/scripts/pion_git_checkouts.sh --repo https://github.com/AFK-surf/invar.git --webview2 pion/app/pion.lock \
               "$GIT_ROOT" "$RUNNER_TEMP/git-mirrors" pion/app/pion.lock pion/ui/pion.lock &
