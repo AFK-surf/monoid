@@ -2697,7 +2697,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
   }))
   let base = sffixture::fixture("settings")
   let t = station_part_tester(fn(p) {
-    preset_others_content(p, base, rig_workspace, "ws1/st1", [], "", state.untracked(), fn() { state.get() }, fn() { }, fn() { }, false, false)
+    preset_others_content(p, base, rig_workspace, "ws1/st1", [], "", state.untracked(), fn() { state.get() }, fn() { }, fn() { }, false, false, fn() { })
   }, w=420.0, h=600.0, platform=0)
   if !(t.find("Alpha Preset") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:2347: expected true") }
   if !(t.find("Beta Preset") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:2348: expected true") }
