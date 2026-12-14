@@ -275,29 +275,17 @@ fn chat_said_keys(kept : ChatBodyKept, unread : Option[Double], seq : Double, ts
 }
 
 ///|
-/// The keys of the rows message JSON `j` is shown in (chat_body_parts_by's of it read as a Message), read of the few
-/// fields that say them alone: what a message's place among the list's keys costs, never the message read whole.
-fn chat_said_keys_raw(kept : ChatBodyKept, unread : Option[Double], j : codec::Json) -> Array[String] {
-  let s = Some(j)
-  chat_said_keys(kept, unread, settings::number(s, "seq"), settings::text(s, "ts"), settings::text(s, "outgoing"), collections::arr_map(settings::items(s, "elsewhere"), fn(e) { settings::text(Some(e), "key") }))
+/// The keys of the rows a message is shown in (chat_body_parts_by's of it read as a Message), read of what the list reads
+/// of every message (sfbase's ChatSaid) alone: what a message's place among the list's keys costs, never the message
+/// read whole.
+fn chat_said_keys_of(kept : ChatBodyKept, unread : Option[Double], s : sfbase::ChatSaid) -> Array[String] {
+  chat_said_keys(kept, unread, s.seq, s.ts, s.outgoing, s.elsewhere)
 }
 
 ///|
-/// How many slices message JSON `j`'s own row is drawn in (ChatBodyRow::slices' of it read as a Message), read of the few
-/// fields that say it alone: an agent's words in as many as sf's markdown_pieces cuts them into, but where a card is
-/// drawn in their place (message_cards_node's in_place_of); 1 for any other. Never the message read whole.
+/// How many slices message JSON `j`'s own row is drawn in (sfbase's chat_said_slices_raw).
 fn chat_said_slices_raw(j : codec::Json) -> Int {
-  let s = Some(j)
-  let author_kind = settings::text(s, "authorKind")
-  let in_place = match settings::field(s, "card") {
-    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_iter(["vaultAsk", "phoneAsk", "signinAsk", "rigAsk", "passwordAsk", "pluginAsk"]).any(fn(n) { (n != "pluginAsk" || sfbase::plugins_feature.get()) && settings::field(c, n) is Some(codec::Json::Object(_)) })
-    _ => false
-  }
-  guard !settings::flag(s, "mine") && !settings::flag(s, "system") && author_kind != "person" && !in_place else { return 1 }
-  match sf::markdown_pieces(settings::text(s, "text"), settings::field(s, "md")) {
-    Some(ps) if ps.length() > 1 => ps.length()
-    _ => 1
-  }
+  sfbase::chat_said_slices_raw(j)
 }
 
 ///|
@@ -433,11 +421,12 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     guard !on_way.is_empty() else { return (still, kept.sent_as.length()) }
     let least = collections::arr_fold(on_way, dmath::inf(), fn(n, l) { if l.newest < n { l.newest } else { n } })
     // (the core's rows of this device's own after the newest there as any of these was sent, in the list's order)
-    let came : Array[(sfbase::Message, String)] = []
+    // (read of what the list reads of each, none read whole)
+    let came : Array[(sfbase::ChatSaid, String)] = []
     let keys = msgs.keys()
     let mut i = keys.length() - 1
     while i >= 0 {
-      match msgs.get(keys[i]) {
+      match msgs.said(keys[i]) {
         Option::Some(m) => {
           if m.seq <= least {
             break
@@ -446,7 +435,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
             kept.sent.set(m.seq, m.outgoing)
           }
           if m.mine && !m.system {
-            came.push((m, chat_body_key_core(kept, m)))
+            came.push((m, chat_body_key_said(kept, m.seq, m.ts)))
           }
         }
         Option::None => ()
@@ -518,10 +507,10 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     let keys = msgs.keys()
     // (one of the viewer's own, not a station's line or another's: what goes close under it is theirs)
     guard collections::arr_last(keys) is Some(k) &&
-    msgs.raw(k) is Some(j) &&
-    settings::items(Some(j), "elsewhere").is_empty() &&
-    settings::flag(Some(j), "mine") &&
-    !settings::flag(Some(j), "system") else {
+    msgs.said(k) is Some(j) &&
+    j.elsewhere.is_empty() &&
+    j.mine &&
+    !j.system else {
       return None
     }
     Some(k)
@@ -582,7 +571,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   }
   // (whose each message-owned row is: a message's key, maintained solely by keys_of; head rows over/under never write here)
   let msg_owner : collections::OrderedMap[String, String] = collections::ordered_map_new()
-  // (each message's rows' keys, worked out of its JSON's few fields that say them (chat_said_keys_raw), never of its
+  // (each message's rows' keys, worked out of the few fields that say them (sfbase's ChatMessages::said, chat_said_keys_of), never of its
   // rows: so the list's keys read no message whole, and a message is read as a Message (parts_of, ChatMessages::get)
   // only as a row of it is asked, as it comes to show; told only as its keys change, not as a word comes into it)
   let keys_of = fn(mk : String) -> signals::Computed[(Array[String], Bool)] {
@@ -591,7 +580,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       Option::None => {
         let p = signals::computed(fn(was : Option[(Array[String], Bool)]) {
           let (unread_at, _, _, card_mk, _, _) = marks.get()
-          let own = msgs.raw(mk)
+          let own = msgs.said(mk)
           // (the card the words sent from here answer: as parts_of has it, the same keys as its own)
           let answered = if card_mk == Some(mk) {
             collections::opt_map(card(), fn(c) { c.1 })
@@ -601,7 +590,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
           let (now, foldable) = match (answered, own) {
             (Some(m), _) =>
             (chat_said_keys(kept, unread_at, m.seq, m.ts, m.outgoing, collections::arr_map(m.elsewhere, fn(e) { e.key })), false)
-            (None, Some(j)) => (chat_said_keys_raw(kept, unread_at, j), sfbase::notice_group_foldable_raw(j))
+            (None, Some(j)) => (chat_said_keys_of(kept, unread_at, j), j.notice_foldable)
             (None, None) => ([], false)
           }
           match was {
@@ -618,7 +607,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       }
     }
   }
-  // (how many slices each message's own row is drawn in, worked out of its JSON's few fields (chat_said_slices_raw), as
+  // (how many slices each message's own row is drawn in, worked out of its few fields (sfbase's ChatMessages::slices), as
   // its keys are: told only as that count changes, an in-place update to it waking nothing else)
   let slice_counts : collections::OrderedMap[String, signals::Computed[Int]] = collections::ordered_map_new()
   let slices_of = fn(mk : String) -> signals::Computed[Int] {
@@ -632,10 +621,9 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
           } else {
             None
           }
-          match (answered, msgs.raw(mk)) {
-            (Some(m), _) => chat_body_slice_count(chat_body_pieces(.Said(m)))
-            (None, Some(j)) => chat_said_slices_raw(j)
-            (None, None) => 1
+          match answered {
+            Some(m) => chat_body_slice_count(chat_body_pieces(.Said(m)))
+            None => msgs.slices(mk)
           }
         }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
         slice_counts.set(mk, p)
@@ -824,21 +812,16 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     let (_, gm, _) = groups.get()
     match collections::ordered_map_get_mapkey(gm, k) {
       Some(mks) if mks.length() >= 2 => {
-        guard msgs.raw(mks[0]) is Some(first_j) && msgs.raw(mks[mks.length() - 1]) is Some(last_j) else { return None }
-        let first_seq = settings::number(Some(first_j), "seq")
-        let ls = Some(last_j)
-        let last_seq = settings::number(ls, "seq")
-        Some((first_seq, sfbase::opt_number(settings::field(ls, "notice"), "lastSeq").unwrap_or(last_seq)))
+        guard msgs.said(mks[0]) is Some(first_j) && msgs.said(mks[mks.length() - 1]) is Some(last_j) else { return None }
+        Some((first_j.seq, last_j.notice_last_seq))
       }
       _ => {
         guard msg_owner.get(k) is Some(mk) else { return None }
         if marks.get().3 == Some(mk) && card() is Some((_, m)) {
           return Some((m.seq, m.notice_last_seq))
         }
-        guard msgs.raw(mk) is Some(j) else { return None }
-        let s = Some(j)
-        let seq = settings::number(s, "seq")
-        Some((seq, sfbase::opt_number(settings::field(s, "notice"), "lastSeq").unwrap_or(seq)))
+        guard msgs.said(mk) is Some(j) else { return None }
+        Some((j.seq, j.notice_last_seq))
       }
     }
   })
@@ -888,23 +871,17 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       let (_, gm, _) = groups.get()
       match collections::ordered_map_get_mapkey(gm, k) {
         Some(mks) if mks.length() >= 2 => {
-          guard msgs.raw(mks[0]) is Some(first_j) && msgs.raw(mks[mks.length() - 1]) is Some(last_j) else { return Option::None }
-          let fs = Some(first_j)
-          let ls = Some(last_j)
-          let first_ts = settings::text(fs, "ts")
-          let first_seq = settings::number(fs, "seq")
-          let last_seq = settings::number(ls, "seq")
-          let last_notice = settings::field(ls, "notice")
-          let last_notice_seq = sfbase::opt_number(last_notice, "lastSeq").unwrap_or(last_seq)
-          let failed = settings::flag(last_notice, "failed")
-          let last_said = settings::flag(ls, "said")
+          guard msgs.said(mks[0]) is Some(first_j) && msgs.said(mks[mks.length() - 1]) is Some(last_j) else { return Option::None }
+          let first_ts = first_j.ts
+          let first_seq = first_j.seq
+          let last_seq = last_j.seq
+          let last_notice_seq = last_j.notice_last_seq
+          let failed = last_j.notice_failed
+          let last_said = last_j.said
           let mut total = 0
           for mk in mks {
-            let cnt = match msgs.raw(mk) {
-              Some(j) => match sfbase::opt_number(settings::field(Some(j), "notice"), "count") {
-                Some(n) if n >= 2.0 => n.to_int()
-                _ => 1
-              }
+            let cnt = match msgs.said(mk) {
+              Some(j) => j.notice_count
               None => 1
             }
             total += cnt
@@ -936,11 +913,10 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
             load_seqs: fn(seqs) {
               let out : Array[sfbase::Message] = []
               for mk in mks {
-                match msgs.raw(mk) {
+                match msgs.said(mk) {
                   Some(j) => {
-                    let s = Some(j)
-                    let q = settings::number(s, "seq")
-                    let hi = sfbase::opt_number(settings::field(s, "notice"), "lastSeq").unwrap_or(q)
+                    let q = j.seq
+                    let hi = j.notice_last_seq
                     let wanted = collections::arr_iter(seqs).any(fn(w) { w == q || (q <= w && w <= hi) })
                     if wanted {
                       match msgs.get(mk) {
@@ -956,11 +932,10 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
             },
             find_target: fn(target) {
               for i in 0..<mks.length() {
-                match msgs.raw(mks[i]) {
+                match msgs.said(mks[i]) {
                   Some(j) => {
-                    let s = Some(j)
-                    let q = settings::number(s, "seq")
-                    let hi = sfbase::opt_number(settings::field(s, "notice"), "lastSeq").unwrap_or(q)
+                    let q = j.seq
+                    let hi = j.notice_last_seq
                     if q == target || (q <= target && target <= hi) {
                       return collections::opt_map(msgs.get(mks[i]), fn(m) { (i, m) })
                     }
@@ -1118,28 +1093,25 @@ fn chat_said_all(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase:
 }
 
 ///|
-/// Chat `r`'s first and last messages (its view `view`'s, else those `src` keeps by key: the first and last of its keys),
-/// as they change.
-fn chat_said_ends(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> (Option[sfbase::Message], Option[sfbase::Message]) {
+/// What the list reads of chat `r`'s last message (its view `view`'s, else of those `src` keeps by key: the last of its
+/// keys, never read whole), as it changes.
+fn chat_said_last(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> Option[sfbase::ChatSaid] {
   let v = view()
-  guard v.messages.is_empty() else { return (collections::arr_get(v.messages, 0), collections::arr_last(v.messages)) }
+  guard v.messages.is_empty() else { return collections::opt_map(collections::arr_last(v.messages), sfbase::chat_said_of_message) }
   match sfbase::chat_messages(src, r) {
-    Some(ms) => {
-      let keys = ms.keys()
-      (collections::opt_bind(collections::arr_get(keys, 0), fn(k) { ms.get(k) }), collections::opt_bind(collections::arr_last(keys), fn(k) { ms.get(k) }))
-    }
-    Option::None => (Option::None, Option::None)
+    Some(ms) => collections::opt_bind(collections::arr_last(ms.keys()), fn(k) { ms.said(k) })
+    Option::None => Option::None
   }
 }
 
 ///|
-/// The newest of chat `r`'s messages' seqs (-1: none), as chat_said_ends reads them: its last.
+/// The newest of chat `r`'s messages' seqs (-1: none), as chat_said_last reads them: its last.
 fn chat_said_latest(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> Double {
   let v = view()
   guard v.messages.is_empty() else {
     return collections::arr_fold(v.messages, -1.0, fn(m, x) { if x.seq > m { x.seq } else { m } })
   }
-  match chat_said_ends(src, r, view).1 {
+  match chat_said_last(src, r, view) {
     Some(m) => m.seq
     Option::None => -1.0
   }
@@ -1151,12 +1123,12 @@ fn chat_said_latest(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfba
 // moved to 00_init_order.pion: chat_no_entries
 
 ///|
-/// The key message `m` goes by among the core's rows (chat_body_rows' core key): the outbox entry it was sent from here
-/// as, else its own; before what was sent from here as takes it over (sent_as).
-fn chat_body_key_core(kept : ChatBodyKept, m : sfbase::Message) -> String {
-  match collections::ordered_map_get_mapkey(kept.sent, m.seq) {
+/// The key a message at `seq` and `ts` goes by among the core's rows (chat_body_rows' core key): the outbox entry it
+/// was sent from here as, else its own; before what was sent from here as takes it over (sent_as).
+fn chat_body_key_said(kept : ChatBodyKept, seq : Double, ts : String) -> String {
+  match collections::ordered_map_get_mapkey(kept.sent, seq) {
     Some(o) => "o:" + o
-    Option::None => "m:" + m.ts
+    Option::None => "m:" + ts
   }
 }
 
@@ -1201,13 +1173,16 @@ fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still :
     }
   }
   let keys = msgs.keys()
+  // (the last that is no system line, read whole only where it has a card whose decision says who answers)
   let last : Option[sfbase::Message] = {
     let mut i = keys.length() - 1
     let mut found : Option[sfbase::Message] = Option::None
     while i >= 0 {
-      match msgs.get(keys[i]) {
-        Option::Some(m) if !m.system => {
-          found = Some(message(keys[i], m))
+      match msgs.said(keys[i]) {
+        Option::Some(s) if !s.system => {
+          if s.has_card && s.by_agent != "" {
+            found = collections::opt_map(msgs.get(keys[i]), fn(m) { message(keys[i], m) })
+          }
           break
         }
         _ => ()
@@ -1221,8 +1196,8 @@ fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still :
       guard q.role == "agent" && q.ts != "" else { continue }
       match msgs.last_key_by_ts(keys, q.ts) {
         Some(k) =>
-        match msgs.get(k) {
-          Option::Some(m) if m.card is Some(_) => take(m.by.agent)
+        match msgs.said(k) {
+          Option::Some(m) if m.has_card => take(m.by_agent)
           _ => ()
         }
         Option::None => ()

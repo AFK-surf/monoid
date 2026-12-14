@@ -19,7 +19,9 @@
 // nothing holds, said while no app took the core) is dropped as a later one is taken.
 //
 // Where the app asks for it (`enable(typed=true)`), a `chats` list goes typed instead (`Typed`, `typed_chats.pion`):
-// read on the core's thread into the fields the app's list draws, never JSON on either thread.
+// read on the core's thread into the fields the app's list draws, never JSON on either thread; and a `chat` so too
+// (`typed_chat.pion`): each message whole beside what the app's list reads of every message, read into JSON on the UI
+// thread only as the app shows it.
 //
 // Pure Pion and wasm32-clean: no `extern "C"`.
 

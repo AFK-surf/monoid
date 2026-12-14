@@ -14,9 +14,10 @@
 
 import "base_codec"
 
-/// A view the core hands the app typed (only `chats` now).
+/// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
+  Chat(TypedChatView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).

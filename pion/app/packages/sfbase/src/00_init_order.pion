@@ -4729,7 +4729,7 @@ let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
 // origin-probes: mbt_val_set_probe=915:18
 let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
   chat_read_made.v += 1
-  let message_json = settings::items(Some(v), "messages")
+  let message_json = chat_message_jsons(v)
   // (made from nothing, a source's first: from what was read of this chat as a page of it was left, where it is the
   // same chat's, as from the read before: chat_read_seeds, Derived::seeded)
   let (read, messages) = match was {
@@ -4766,7 +4766,7 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
     Option::None => chat_entries(view)
   }
   ChatRead::{ raw: v, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
-}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), v, settings::items(Some(v), "messages")) })
+}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), v, chat_message_jsons(v)) })
 
 // origin: pick.mbt:59:1:30:42
 let pick_serial : signals::Ref[Int] = signals::ref_new(0)
@@ -5060,6 +5060,26 @@ let chats_typed_last : signals::Ref[Array[(core_bus::TypedChatItem, ChatItem)]] 
 /// The typed view a `chats` value came with (the app's host: `core::typed_of`); none where no host hands any.
 // monoid-process-global: installed once by the app host, for the one core every window reads
 pub let chats_typed_lookup : signals::Ref[(codec::Json) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_) { Option::None })
+
+/// What a message of a chat handed typed is read into JSON by (the app's host: `core::bus_json_to_codec`); none read
+/// where no host hands any.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let chat_typed_decode : signals::Ref[(core_bus::BusJson) -> codec::Json] = signals::ref_new(fn(_) { codec::Json::Null })
+
+/// The messages of a chat handed typed beside a subscription's keyed list of its `messages` (the app's host:
+/// `core::typed_messages_beside`); none where no host hands any.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let chat_typed_beside : signals::Ref[(signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]]] = signals::ref_new(fn(_) { Option::None })
+
+/// How many messages of chats handed typed were read into JSON (chat_typed_json) in this run: what a test of the work
+/// a change costs counts, never its value.
+// monoid-process-global: a count a test reads as the difference over what it does, kept across runs
+pub let chat_typed_decoded : signals::Ref[Int] = signals::ref_new(0)
+
+/// The view chat_message_jsons read last, its messages' JSON, and each message with its JSON: what the next view's
+/// messages that did not change are read as.
+// monoid-process-global: made of the core's messages, the same whichever window reads them; emptied as a run begins
+let chat_typed_jsons_last : signals::Ref[Option[(core_bus::TypedChatView, Array[codec::Json], Array[(core_bus::TypedChatMsg, codec::Json)])]] = signals::ref_new(Option::None)
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")

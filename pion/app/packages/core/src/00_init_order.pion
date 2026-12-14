@@ -93,6 +93,13 @@ let typed_heads : Array[(codec::Json, core_bus::TypedView)] = []
 /// subscription (left for the frame, `parsed_left`). What a list shows as kept keeps its own (sfbase's last_said).
 let typed_kept_most : Int = 4
 
+/// Whether the made-up core serving now hands its frames on the bus (serve's `bus`): its bus let go of as it ends.
+let served_on_bus : signals::Ref[Bool] = signals::ref_new(false)
+
+/// How many keys the typed lists of chats' messages worked out (typed_chat.pion's typed_msg_key): what a test of the
+/// work a change costs counts, never its value.
+pub let typed_keys_made : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: core.mbt:384:1:28:40
 let probe_env : signals::Ref[Int] = signals::ref_new(-1)
 

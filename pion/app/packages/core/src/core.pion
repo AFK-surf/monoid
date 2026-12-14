@@ -59,15 +59,21 @@ fn engine_send(s : String, b : Option[Bytes]) -> Unit {
 /// A made-up core in the engine's place (a test's: sffixture's round_trip_again), as a kept conversation takes it
 /// (Replay::attach): what the app's client sends goes to `send`, the client started anew; what it answers it gives
 /// `receive` as the engine's messages come. Its number, to tell whether it still serves (served). Till serve_end.
-pub fn serve(send : (String) -> Unit) -> Int {
+/// `bus`: it hands its frames on the core's bus as the engine does (`core_bus::send`'s markers, typed where the app
+/// asked for typed views: typed_views), not as JSON.
+pub fn serve(send : (String) -> Unit, bus? : Bool) -> Int {
   served_count.v += 1
   serving.v = served_count.v
   transport.v = fn(s, _) { send(s) }
   wall_override.v = Option::None
   receive_hook.v = Option::None
   parsed_left.v = Option::None
-  // (a made-up core says JSON: nothing of the engine's bus is read while it serves)
+  // (a made-up core says JSON unless it says it hands frames on the bus: nothing of the engine's bus read else)
   bus_off()
+  served_on_bus.v = bus == Some(true)
+  if served_on_bus.v {
+    bus_on()
+  }
   drag_reset()
   client.reset()
   serving.v
@@ -85,6 +91,10 @@ pub fn served() -> Int {
 pub fn serve_end() -> Unit {
   if serving.v != 0 {
     serving.v = 0
+    if served_on_bus.v {
+      served_on_bus.v = false
+      bus_off()
+    }
     transport.v = engine_send
     parsed_left.v = Option::None
     drag_reset()
@@ -142,8 +152,9 @@ fn bus_off() -> Unit {
 }
 
 ///|
-/// Whether the views the core may hand this app typed (the `chats` list) come so from the next start on: their
-/// value then holds what the list says beside its rows alone, and the rows are read of `typed_of` (sfbase's). Not for
+/// Whether the views the core may hand this app typed (the `chats` list, a `chat`) come so from the next start on:
+/// their value then holds what the list says beside its rows, or the chat beside its messages, alone, and the rows are
+/// read of `typed_of` (sfbase's), the messages of `typed_messages_beside`. Not for
 /// an app that prints or keeps the values' text (MBUI_CORE_DUMP, a run's trace, MBUI_DRAW_LOG: those take JSON), nor
 /// one that reads the list's JSON itself (the TUI).
 pub fn typed_views(on : Bool) -> Unit {
@@ -1254,4 +1265,15 @@ pub fn keyed_of(topic : String, params : collections::OrderedMap[String, codec::
   // (none till its subscription has a value: a subscription made anew, its first answer on its way, gives no empty list
   // in the place of the one a reader was given before)
   collections::opt_bind(client.peek_topic(topic, params=params), fn(s) { if s.value is Some(_) { Some(s.keyed(field, keys)) } else { None } })
+}
+
+///|
+/// The messages of the chat whose keyed list of `messages` is `list` (keyed_of's) where they come typed
+/// (Client::typed_messages_beside): none where no subscription holds that list.
+pub fn typed_messages_beside(list : signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]] {
+  // (none where the app reads no view typed: a browser's, a trace's, a printing app's)
+  if !core_bus::typed_enabled() {
+    return Option::None
+  }
+  client.typed_messages_beside(list)
 }
