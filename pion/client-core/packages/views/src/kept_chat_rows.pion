@@ -54,13 +54,34 @@ fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], 
 
 // Read kept rows beside their indexed owners. A miss carries its source record
 // in the same query. A hit whose viewer inputs moved is read by key afterwards.
-fn kept_listed_payloads(db : sql::Sql, keys : Array[store::ChatWindowRow]) -> sql::SqlResult[Array[Array[base_codec::Json]]] {
+/// A row `kept_listed_payloads` reads: its owner, its JSON where no row is kept for it, its unread, and what is kept.
+struct KeptListedRow {
+  station : String
+  id : String
+  raw_json : Option[String]
+  unread : Option[Int]
+  key : String
+  whole : String
+  sent : String
+}
+
+fn kept_listed_payloads(db : sql::Sql, keys : Array[store::ChatWindowRow]) -> sql::SqlResult[Array[KeptListedRow]] {
   let owners : Array[base_codec::Json] = []
   for wr in keys {
     owners.push(base_codec::json_arr([base_codec::json_str(wr.station), base_codec::json_int(wr.archived), base_codec::json_str(wr.id)]))
   }
-  db.all("SELECT c.station,c.id,CASE WHEN r.key IS NULL THEN c.json END,c.unread,r.key,r.whole,r.sent FROM json_each(?) j CROSS JOIN chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id AND r.key GLOB ?2 WHERE c.station=j.value->>0 AND c.archived=j.value->>1 AND c.id=j.value->>2",
-    params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(owners))), base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX + "*")])
+  store::rows_typed(db, "SELECT c.station,c.id,CASE WHEN r.key IS NULL THEN c.json END,c.unread,r.key,r.whole,r.sent FROM json_each(?) j CROSS JOIN chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id AND r.key GLOB ?2 WHERE c.station=j.value->>0 AND c.archived=j.value->>1 AND c.id=j.value->>2",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(owners))), sql::SqlParam::Text(store::LISTED_CHAT_KEY_PREFIX + "*")],
+    fn(r : sql::SqlRow) -> KeptListedRow {
+      let raw_json = r.col_opt_text(2)
+      // (a row read with its JSON has no kept row: its key, state and record are none)
+      let kept = raw_json.is_none()
+      KeptListedRow::{
+        station: r.col_text(0), id: r.col_text(1), raw_json,
+        unread: match r.col_opt_int64(3) { Some(v) => Some(v.to_int()); None => None },
+        key: if kept { r.col_text(4) } else { "" }, whole: if kept { r.col_text(5) } else { "" }, sent: if kept { r.col_text(6) } else { "" },
+      }
+  })
 }
 
 fn RowsMemo::queue_listed(self : RowsMemo, wr : store::ChatWindowRow, key : String, e : MemoEntry) -> Unit {

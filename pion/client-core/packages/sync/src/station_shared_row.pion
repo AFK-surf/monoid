@@ -827,52 +827,63 @@ fn StationEvents::reproject_shared_marks_in_burst(
   if !whole && sessions.length() == 0 && threads.length() == 0 {
     return sql::SqlResult::Ok(())
   }
-  let address = base_codec::json_str(self.station)
   let has_kept = b.db.verified_tables.contains("chat_row")
   let need_counts = self.old_columns()
   let cols = "SELECT c.json, s.said, c.ord, c.unread, c.mine, c.pinned_at, c.running, c.tone, c.asks, c.desk" + (if has_kept { ", r.key" } else { ", NULL" }) + count_columns(need_counts)
   let kept = if has_kept { " LEFT JOIN chat_row r ON r.station = c.station AND r.id = c.id" } else { "" }
   let sidecar = " CROSS JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id"
-  let rows = if whole {
-    b.all(cols + " FROM shared_sidecar s CROSS JOIN chat c ON c.station = s.station AND c.id = s.id AND c.archived = 0" + kept + " WHERE s.station = ?", params=[address])
+  // Each row as it was (its JSON parsed once, for the marks and for what it was), what it said, and its columns as
+  // the row alone is read (`ord .. desk` from 2, its JSON first, its kept key at 10, its count columns from 11).
+  let chats : Array[(base_codec::Json, base_codec::Json, ChatExistingRow)] = []
+  let take = fn(r : sql::SqlRow) -> Bool {
+    let held = shared_object_of_text(r.col_text(0))
+    // (its id as the put names it: the one its JSON says)
+    let existing = read_chat_existing_row(r, j_str(held, "id"), need_counts, 2, 0, 10, 11)
+    // (`null` is what an unreadable JSON is taken as here: it is parsed again where it is asked)
+    if !(held is base_codec::Json::Null) {
+      existing.parsed = Some(held)
+      existing.parse_tried = true
+    }
+    chats.push((held, shared_object_of_text(r.col_text(1)), existing))
+    true
+  }
+  let read = if whole {
+    b.query_each(cols + " FROM shared_sidecar s CROSS JOIN chat c ON c.station = s.station AND c.id = s.id AND c.archived = 0" + kept + " WHERE s.station = ?", [sql::SqlParam::Text(self.station)], take)
   } else {
     let ids : Array[base_codec::Json] = []
     for session in sessions { ids.push(base_codec::json_str(session)) }
     let ts : Array[base_codec::Json] = []
     for thread in threads { ts.push(base_codec::json_int(thread)) }
-    b.all(
+    b.query_each(
       cols + " FROM chat c" + sidecar + kept +
       " WHERE c.station = ?1 AND c.archived = 0 AND c.id IN (SELECT value FROM json_each(?2))" +
       " UNION ALL " + cols + " FROM chat c INDEXED BY chat_thread" + sidecar + kept +
       " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))" +
       " UNION ALL " + cols + " FROM chat c INDEXED BY chat_origin_thread" + sidecar + kept +
       " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IS NULL AND c.origin_thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))",
-      params=[address, base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ts)))],
+      [sql::SqlParam::Text(self.station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ts)))],
+      take,
     )
   }
-  let chats = match rows {
+  match read {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Ok(_) => ()
   }
   if chats.length() == 0 {
     return sql::SqlResult::Ok(())
   }
   let held_rows : Array[base_codec::Json] = []
-  for chat in chats { held_rows.push(shared_object_from_sql(chat, 0)) }
+  for chat in chats { held_rows.push(chat.0) }
   let keys = if whole { None } else { Some(scoped_shared_mark_keys(held_rows)) }
   let marks = match shared_marks_in_burst(b, self.station, keys=keys) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
   let mark = fn(kind : String, key : String) -> Option[String] { self.shown_read_mark(kind, key, marks.get(kind + ":" + key)) }
-  for i in 0..<chats.length() {
-    let projected = project_shared_marks(held_rows[i], shared_object_from_sql(chats[i], 1), self.viewer_email, selves, mark, hidden_known, muted_known)
-    let source = chats[i]
-    let prior : Array[base_codec::Json] = []
-    for col in 2..<10 { prior.push(source[col]) }
-    prior.push(source[0])
-    for col in 10..<source.length() { prior.push(source[col]) }
-    match upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, prior=Some(prior), place=shared_row_place(projected), need_counts~) {
+  for chat in chats {
+    let (held, said, existing) = chat
+    let projected = project_shared_marks(held, said, self.viewer_email, selves, mark, hidden_known, muted_known)
+    match upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, prior_row=Some(existing), place=shared_row_place(projected), need_counts~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         self.note_chat_put(put)

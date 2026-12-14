@@ -118,12 +118,12 @@ pub fn project_pending_chat_row(
   now_ms : Int64,
   lang : String,
 ) -> sql::SqlResult[base_codec::Json] {
-  let rows = match db.all(store::sql_pending_one(), params=[base_codec::json_str(key), base_codec::json_str(station)]) {
+  let text = match store::row_typed(db, store::sql_pending_one(), [sql::SqlParam::Text(key), sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(2) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Ok(Some(t)) => t
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(base_codec::Json::Null)
   }
-  if rows.length() == 0 { return sql::SqlResult::Ok(base_codec::Json::Null) }
-  let pj = parse_json_or_null(sql::col_text(rows[0], 2))
+  let pj = parse_json_or_null(text)
   let made = pending_made_of(pj)
   if made.is_some() || pending_unshown(pj, made) { return sql::SqlResult::Ok(base_codec::Json::Null) }
   match store::get_chat_by_client_key(db, station, key, active_only=false) {

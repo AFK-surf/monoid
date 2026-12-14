@@ -890,8 +890,8 @@ fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery,
   // already maintains new rows. Check once on a cold tag list, never per write.
   if f.tag.is_some() && missing.length() > 0 && !self.tags_checked {
     self.tags_checked = true
-    self.tags_ready = match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(store::CHAT_REMAKE)]) {
-      sql::SqlResult::Ok(rows) => rows.length() == 0
+    self.tags_ready = match store::row_typed(db, "SELECT 1 FROM meta WHERE key = ?", [sql::SqlParam::Text(store::CHAT_REMAKE)], fn(_r : sql::SqlRow) -> Bool { true }) {
+      sql::SqlResult::Ok(found) => found.is_none()
       sql::SqlResult::Err(_) => false
     }
   }
