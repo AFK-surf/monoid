@@ -304,6 +304,11 @@ fn list_place(mode : Int) -> String {
 fn rail_top_h(bar : Bool) -> Double {
   if bar {
     0.0
+  } else if comma_under_band() {
+    comma_band_under()
+  } else if comma_tape_row_on_bar() {
+    // (its first place's middle on the sidebar's first row's beside it: comma_tape_brand)
+    sf::dmax(sf::rail_in_tape(), comma_tape_brand() + band_new_top + sf::band_row_h() / 2.0 - rail_item_side / 2.0)
   } else if ui::window_keys_left() && wide.tape.get() {
     // (its first place's middle on the line of the sidebar's first row beside it, under the window's buttons: worked
     // out as that row's is, not read back from the frame's)
@@ -315,6 +320,72 @@ fn rail_top_h(bar : Bool) -> Double {
     sf::dmax(sf::rail_in_tape(), tape_first_row_mid() - rail_item_side / 2.0)
   } else {
     rail_top_corner()
+  }
+}
+
+///|
+/// Whether the rail and the sidebar stand under the window bar's band, off the tape (Comma's look: its WindowBar runs
+/// over its LeftRail on every platform, the Mac's buttons in that band too, centred on its keys' line by
+/// window_buttons_base; not beside the system's tabs).
+fn comma_under_band() -> Bool {
+  sf::comma_look_now() && !sf::native_on() && !wide.tape.get()
+}
+
+///|
+/// How far under the window's top the rail's first place and the sidebar's first row stand in Comma's look: the window
+/// bar's height and LeftRail's room under it. Out of the window's corner there, so the corner's rule no longer ties how
+/// far it is in from the window's top to how far from its side.
+fn comma_band_under() -> Double {
+  sf::wide_bar_h() + comma_under_bar
+}
+
+///|
+/// How much lower than the host centres them (on its first 44, window_buttons_row) the window's own buttons stand off
+/// the tape: none; in Comma's look on its window bar's keys' line (sf::bar_keys_top and half a key), so the band holds
+/// one line. Where the system has no such buttons the host does nothing with it.
+pub fn window_buttons_base() -> Double {
+  if sf::comma_look_now() {
+    sf::bar_keys_top() + sf::bar_key_side() / 2.0 - window_buttons_row / 2.0
+  } else {
+    0.0
+  }
+}
+
+///|
+/// Where a panel's bar's keys' line is on the tape, under the panel's top (pane_bar_node's: tape_bar_over, then its
+/// keys bar_keys_top down, half a key more), what Comma's look holds the sidebar's first row and the window's buttons
+/// to there.
+fn tape_keys_line() -> Double {
+  sf::tape_bar_over() + sf::bar_keys_top() + sf::bar_key_side() / 2.0
+}
+
+///|
+/// window_buttons_base on the tape, under the panels' top: none; in Comma's look on the panels' bars' keys' line
+/// (tape_keys_line).
+pub fn window_buttons_base_tape() -> Double {
+  if sf::comma_look_now() {
+    tape_keys_line() - window_buttons_row / 2.0
+  } else {
+    0.0
+  }
+}
+
+///|
+/// Whether the sidebar's first row on the tape is placed as Comma's look has it (comma_tape_brand), not on the tape's
+/// line in its corner.
+fn comma_tape_row_on_bar() -> Bool {
+  sf::comma_look_now() && !sf::native_on() && wide.tape.get()
+}
+
+///|
+/// The sidebar's top row's height on the tape in Comma's look: its first row's middle on the panels' bars' keys' line
+/// (tape_keys_line), the page's beside it; where the window's buttons are over it (a Mac's, on that line), its first
+/// row under the band they stand in, as far under it as off the tape (comma_under_bar).
+fn comma_tape_brand() -> Double {
+  if ui::window_keys_left_now() {
+    sf::tape_bar_over() + sf::wide_bar_h() + comma_under_bar - band_new_top
+  } else {
+    tape_keys_line() - band_new_top - sf::band_row_h() / 2.0
   }
 }
 

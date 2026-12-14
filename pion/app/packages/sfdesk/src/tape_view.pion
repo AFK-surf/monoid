@@ -900,7 +900,7 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   // (the window's buttons, a Mac's, as far lower as its panels stand under the window's top: as far below the panel
   // showing at the window's left as they are in from the window's side, the side panel's edge out of the window there;
   // the user, 2026-11-09: 红绿灯位置不对. Back where they were as the tape goes; each way moved, not put there: 不要瞬移.)
-  hostapi::window_buttons_down(bar_in_now(), ui::move_ms(bar_in_now()))
+  hostapi::window_buttons_down(bar_in_now() + window_buttons_base_tape(), ui::move_ms(bar_in_now()))
   // (at rest where it is in use as it is made: no move from wherever another frame left it)
   tape_goes.way.put(1.0, loc="src/sfdesk/tape_view.pion@stillfail")
   tape_goes.rest.set(true)
@@ -927,7 +927,7 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     wide.tape_drag.set(0.0)
     wide.tape_backing = false
     wide.tape.set(false)
-    hostapi::window_buttons_down(0.0, ui::move_ms(bar_in_now()))
+    hostapi::window_buttons_down(window_buttons_base(), ui::move_ms(bar_in_now()))
   })
   |> ignore
   // what the page's panel shows as the page on top changes, at its cause's moment (page_wait.mbt)

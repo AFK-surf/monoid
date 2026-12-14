@@ -611,6 +611,12 @@ fn pane_finger() -> Bool {
 fn side_brand_h(bar : Bool, top : Double) -> Double {
   if bar {
     0.0
+  } else if comma_tape_row_on_bar() {
+    // (in Comma's look on the tape: comma_tape_brand)
+    comma_tape_brand()
+  } else if comma_under_band() {
+    // (in Comma's look under its window bar, as far over the rail's first place beside it as ever)
+    comma_band_under() - side_over_rail + (if side_full_height(bar) { top } else { 0.0 })
     // (followed: as the window's buttons come into the app's top row or leave it, what reads it told)
   } else if ui::window_keys_left_now() && wide.tape.get() {
     tape_brand_under_buttons()
@@ -760,7 +766,7 @@ pub fn tape_shows_right() -> Double {
 /// panel's content, the band the buttons have in a window with no panel, 31 under the buttons).
 fn tape_brand_under_buttons() -> Double {
   let content_top = bar_in_now() + dock_line
-  let top = ui::window_points_to_content_now((window_buttons_row - window_buttons_side) / 2.0) + bar_in_now()
+  let top = ui::window_points_to_content_now((window_buttons_row - window_buttons_side) / 2.0 + window_buttons_base_tape()) + bar_in_now()
   let bottom = top + ui::window_points_to_content_now(window_buttons_side)
   let mid = bottom + (top - content_top) + rail_icon_size / 2.0 - content_top
   mid - band_new_top - sf::band_row_h() / 2.0

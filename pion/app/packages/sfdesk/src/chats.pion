@@ -121,6 +121,10 @@ fn tape_first_row_mid() -> Double {
 fn band_new_tape_over(at? : BandAt) -> Double {
   let at = match at { Some(v) => v, None => band_at_old() }
 
+  // (in Comma's look its row on the panels' bars' line, side_brand_h's: none over it)
+  if comma_tape_row_on_bar() {
+    return 0.0
+  }
   let brand = at.brand
   let lift = (sf::band_row_h() - filter_side) / 2.0
   let alone = brand + band_new_top + lift

@@ -210,6 +210,38 @@ test "on the tape the window's buttons stand as far lower as its panels stand un
 }
 
 ///|
+test "in Comma's look the window's buttons stand on its window bar's keys' line, off the tape and on it" {
+  new_run()
+  // (the fixture made under the Tester's env, its prefs Comma's look's)
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      kept.push(sffixture::fixture("chat"))
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=840.0, platform=0, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:220@stillfail")
+  t.set_window_inset(true)
+  t.run_for(ui::move_most_ms)
+  let fails : Array[String] = []
+  if !sf::comma_look_now() { fails.push("not in Comma's look") }
+  let base = sfdesk::window_buttons_base()
+  // (off the tape: the bar's keys' line, half a key under bar_keys_top, where the host centres them on its first 44)
+  if !((base - (sf::bar_keys_top() + sf::bar_key_side() / 2.0 - 22.0)).abs() < 0.001 && base < 0.0) { fails.push("base \{base}") }
+  if t.window_buttons_down().0 != base { fails.push("off the tape \{t.window_buttons_down().0}, not \{base}") }
+  t.resize(720.0, 840.0)
+  t.run_for(ui::move_most_ms)
+  let on_tape = sfdesk::closed_bar_in + sfdesk::window_buttons_base_tape()
+  if t.window_buttons_down().0 != on_tape { fails.push("on the tape \{t.window_buttons_down().0}, not \{on_tape}") }
+  t.resize(1280.0, 840.0)
+  t.run_for(ui::move_most_ms)
+  if t.window_buttons_down().0 != base { fails.push("off the tape again \{t.window_buttons_down().0}, not \{base}") }
+  sf::set_comma_look(false)
+  if fails.length() > 0 { panic("comma buttons: " + fails.join("; ")) }
+}
+
+///|
 test "on the tape the page or the side panel in use has the window but a strip of each beside it; the sidebar its own width" {
   let shows = sfdesk::tape_shows
   let (inside, apart) = (sfdesk::closed_bar_in, 8.0)
