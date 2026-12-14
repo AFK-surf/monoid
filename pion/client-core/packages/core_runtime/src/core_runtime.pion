@@ -183,11 +183,13 @@ fn on_wake_now() -> Int64 {
       let wake_start = pion_core_mono_us()
       // (what each station's stream asks for, as the app's messages before this wake left it, all of them as one: a
       // page left and one shown ask nothing anew; what a stream opening is asked meanwhile waits for it to open)
+      let wants_from = pion_core_mono_us()
       for s in all_slots(sess) {
         if !s.stopped && s.core.station_wants_dirty() {
           s.core.settle_station_wants()
         }
       }
+      steps.note_part("wake", "station_wants", wants_from, pion_core_mono_us())
       // (its parts noted each as it held the thread: an answer, a task, a frame, `drain.pion`)
       let mut next_due = drain_and_emit(sess)
       // (the app's messages waiting, tasks left ready, or the wake slice already spent: they go first,

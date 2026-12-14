@@ -202,6 +202,18 @@ fn prefs_moves_view_after_drain(req : protocol::CoreRequest) -> Bool {
   }
 }
 
+/// The drain of a `client.wake` told (to the primary's slot, or to every other account's: `tell_other_slots`): what
+/// the wake set going, every station's reconnect and probe, is no work of the message's own, so it is left to the wake
+/// after it (`core_pion.c` asks one as a message ends), run a task a step under its slice and the app's messages, the
+/// stations in view first, each step noted; the message's drain says its answer, `doing` and its frame alone.
+fn drain_wake_call(sess : RuntimeSession) -> Unit {
+  let steps = sess.telemetry.steps
+  let own = steps.own_mark
+  steps.own_mark = sess.sh.rt.ready_mark()
+  let _ = drain_and_emit(sess)
+  steps.own_mark = own
+}
+
 /// Hand one parsed request the runtime does not answer itself to `sess.core`, then refresh the
 /// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`). `quiet`: a device call
 /// told to another account's slot beside the primary (`tell_other_slots`), its answer said by the primary's alone.
@@ -238,7 +250,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       sess.core.begin_call_doing(id, call_name, params)
       handle_wake_call(sess, id, params)
       sess.core.call_doing_said(id)
-      let _ = drain_and_emit(sess)
+      drain_wake_call(sess)
       return
     } else if !reread_tried && is_device_prefs_write_call(call_name, params) && (slot_dev(sess).prefs_unread[0] || slot_dev(sess).prefs_reread_in_flight[0]) {
       enqueue_prefs_reread_call(sess, req, quiet)

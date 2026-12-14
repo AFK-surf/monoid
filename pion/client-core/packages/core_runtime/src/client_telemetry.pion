@@ -89,14 +89,15 @@ fn client_otlp_batch(sess : RuntimeSession, spans : Array[base_codec::Json]) -> 
   let suffix = "]}]}]}"
   let body = StringBuilder::new()
   body.write_string(prefix)
-  let mut used = prefix.to_bytes().length() + suffix.length()
+  // (a `String`'s length is its UTF-8 bytes: none copied to be counted)
+  let mut used = prefix.length() + suffix.length()
   let mut count = 0
   for span in spans {
     if count >= sync::CLIENT_SPANS_MOST {
       break
     }
     let wire = base_codec::json_stringify(otlp_span(span))
-    let size = wire.to_bytes().length() + (if count == 0 { 0 } else { 1 })
+    let size = wire.length() + (if count == 0 { 0 } else { 1 })
     if used + size > TRACE_EXPORT_BYTES {
       break
     }
@@ -108,7 +109,7 @@ fn client_otlp_batch(sess : RuntimeSession, spans : Array[base_codec::Json]) -> 
     count += 1
   }
   body.write_string(suffix)
-  (body.to_string().to_bytes(), count)
+  (body.take_bytes(), count)
 }
 
 fn ClientTelemetry::advance(t : ClientTelemetry, count : Int) -> Unit {
@@ -182,7 +183,9 @@ fn export_client_traces(
   }))
 }
 
-fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64]) -> Option[Int64] {
+/// `later`: an app's message being taken, or messages waiting: a batch due is not made now (up to
+/// `TRACE_EXPORT_BYTES` of spans written out), only said due at once, for the wake after them to make.
+fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64], later : Bool = false) -> Option[Int64] {
   let next = client_startup_trace_turn(sess, next)
   let t = sess.telemetry
   let gen = sess.core.client_trace_generation()
@@ -202,6 +205,9 @@ fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64]) -> Option[
   t.due = Some(due)
   // Once backing off, a full queue must still respect the retry deadline.
   if now >= due || (t.retry == 0L && sess.core.client_span_count() >= sync::CLIENT_SPANS_MOST) {
+    if later {
+      return Some(now)
+    }
     let session = sess.session_gen
     let current = fn() -> Bool {
       !sess.stopped && sess.session_gen == session && sess.core.client_trace_generation() == gen &&
