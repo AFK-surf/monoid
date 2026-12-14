@@ -1036,8 +1036,12 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual({k for k, v in out.items() if v}, {"fullstack"})
         for p in (".github/workflows/pion-ui.yml", "pion/app/TOOLCHAIN"):
             self.assertEqual(plan_main([p], self.sparse, ok)[0], {k: True for k in ALL_KEYS}, p)
+        # (root package.json and pnpm-lock.yaml only feed pion-client-core-contract via ./.github/actions/setup)
+        for p in ("package.json", "pnpm-lock.yaml"):
+            out, _ = plan_main([p], self.sparse, ok)
+            self.assertEqual({k for k, v in out.items() if v}, {"client_core_contract"}, p)
         # (what no rule maps runs the jobs whose checkout holds it: a file at the root every job's; one none holds, none)
-        out, why = plan_main(["package.json"], self.sparse, ok)
+        out, why = plan_main(["unmapped-root-sentinel.txt"], self.sparse, ok)
         self.assertEqual(out, {k: True for k in ALL_KEYS})
         # (scripts/ is whole in the web, Linux host and contract jobs' checkouts, its files beside with-timeout.sh in the
         # core's and beside native.ts in pion-ui-check's; neither Windows host job checks it out)
@@ -1765,6 +1769,72 @@ class MainPushTest(unittest.TestCase):
         proc = subprocess.run([sys.executable, PLANNER_SCRIPT, "--main", "--shadow", "--workflow", WORKFLOW_PATH],
                               cwd=self.tmp, env=env, capture_output=True, text=True, check=True)
         self.assertEqual(proc.stdout.split(), [f"{k}=true" for k in ALL_KEYS])
+
+    def test_gh_transient_retry(self) -> None:
+        import io
+        import time
+        import urllib.error
+        from unittest.mock import patch
+        import ci_plan_pion_ui as m
+
+        class FakeResp:
+            def __init__(self, body: bytes) -> None:
+                self._buf = io.BytesIO(body)
+
+            def __enter__(self):
+                return self._buf
+
+            def __exit__(self, *args):
+                return False
+
+        calls: list[float] = []
+
+        def urlopen_timeout_once(req, timeout):
+            calls.append(timeout)
+            if len(calls) == 1:
+                raise TimeoutError("transient timeout")
+            return FakeResp(b'{"ok": true}')
+
+        with patch("urllib.request.urlopen", side_effect=urlopen_timeout_once), patch("time.sleep") as mock_sleep:
+            res = m._gh("https://api.github.com", "/repos/o/r", "tok", time.monotonic() + 30.0)
+        self.assertEqual(res, {"ok": True})
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(t <= 10.0 for t in calls), calls)
+        self.assertEqual(mock_sleep.call_count, 1)
+
+        calls.clear()
+
+        def urlopen_502_once(req, timeout):
+            calls.append(timeout)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, None)
+            return FakeResp(b'{"retried": 502}')
+
+        with patch("urllib.request.urlopen", side_effect=urlopen_502_once), patch("time.sleep") as mock_sleep:
+            res = m._gh("https://api.github.com", "/repos/o/r", "tok", time.monotonic() + 30.0)
+        self.assertEqual(res, {"retried": 502})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(mock_sleep.call_count, 1)
+
+        calls.clear()
+
+        def urlopen_404(req, timeout):
+            calls.append(timeout)
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+        with patch("urllib.request.urlopen", side_effect=urlopen_404), patch("time.sleep") as mock_sleep:
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                m._gh("https://api.github.com", "/repos/o/r", "tok", time.monotonic() + 30.0)
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(mock_sleep.call_count, 0)
+
+        calls.clear()
+        with patch("urllib.request.urlopen", side_effect=urlopen_timeout_once), patch("time.sleep") as mock_sleep:
+            with self.assertRaises(TimeoutError):
+                m._gh("https://api.github.com", "/repos/o/r", "tok", time.monotonic() + 2.0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(mock_sleep.call_count, 0)
 
 if __name__ == "__main__":
     unittest.main()

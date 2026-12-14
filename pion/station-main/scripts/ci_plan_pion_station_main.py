@@ -35,6 +35,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 ALL_BOOL_KEYS = (
@@ -310,6 +311,11 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("host_unit", "host_token")),
     (("pion/station-host/tests/ci-tap-suites.mjs", "pion/station-host/tests/ci-tap-suites.json"),
      ("host_unit", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
+    (("package.json",),
+     ("test_harness", "host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
+    (("pnpm-lock.yaml", "cloud/package.json", "cloud/pnpm-lock.yaml",
+      "client/core-ts/package.json", "client/core-ts/pnpm-lock.yaml"),
+     ("host_portable_x64", "host_token")),
 )
 
 
@@ -781,16 +787,33 @@ def _planned_skip(group: str, jobs: list[dict]) -> bool:
 
 
 def _gh(api: str, path: str, token: str, deadline: float) -> dict:
-    left = deadline - time.monotonic()
-    if left <= 1:
-        raise TimeoutError("planning deadline")
-    req = urllib.request.Request(api + path, headers={
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
-    with urllib.request.urlopen(req, timeout=min(15.0, left)) as r:
-        return json.load(r)
+    for attempt in range(2):
+        left = deadline - time.monotonic()
+        if left <= 1:
+            raise TimeoutError("planning deadline")
+        req = urllib.request.Request(api + path, headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=min(10.0, max(1.0, left))) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if attempt == 1 or e.code not in (429, 500, 502, 503, 504):
+                raise
+            rem = deadline - time.monotonic()
+            if rem < 2.5:
+                raise
+            time.sleep(min(1.0, max(0.0, rem - 1.5)))
+        except (TimeoutError, OSError, urllib.error.URLError):
+            if attempt == 1:
+                raise
+            rem = deadline - time.monotonic()
+            if rem < 2.5:
+                raise
+            time.sleep(min(1.0, max(0.0, rem - 1.5)))
+    raise TimeoutError("planning deadline")
 
 
 def _git(*args: str) -> bytes:
@@ -882,6 +905,7 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "website/",
     "design/",
     "libs/ui/",
+    "test/",
 )
 
 
@@ -914,8 +938,11 @@ MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
 
 
 def _is_known_main_noop(path: str) -> bool:
-    """Test sources under CORE_E2E_PREFIXES (excluding SHARED_STATION_PREFIXES) or HOST_ONLY_SHARED_PREFIXES
-    are intentionally mapped to zero jobs by plan_paths() and must not fail open on push: main."""
+    """Test sources under CORE_E2E_PREFIXES (excluding SHARED_STATION_PREFIXES) or HOST_ONLY_SHARED_PREFIXES,
+    and unreferenced station/test/*.test.{ts,mjs,js} unit tests are intentionally mapped to zero jobs by
+    plan_paths() and must not fail open on push: main."""
+    if path.startswith("station/test/") and path.endswith((".test.ts", ".test.mjs", ".test.js")):
+        return True
     if not is_test_source(path) or path.startswith(SHARED_STATION_PREFIXES):
         return False
     return path.startswith(CORE_E2E_PREFIXES) or path.startswith(HOST_ONLY_SHARED_PREFIXES)
@@ -1180,17 +1207,23 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
         log(f"{v_event} tree match: run {verified_run['id']} (#{verified_run['run_number']}) at tree {head_tree[:12]}")
         verified_passed = {g for g in ALL_BOOL_KEYS if verified_ev.get(g) is None and _exact_runs(g, verified_jobs)}
 
-    listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?branch=main&event=push"
-                  f"&exclude_pull_requests=true&per_page=20", token, deadline)
-    raw_runs = listing.get("workflow_runs") or []
-
     tree_reused: set[str] = set()
     if verified_run is not None and verified_passed == set(ALL_BOOL_KEYS):
         v_event = verified_run["event"]
         out = {k: False for k in ALL_BOOL_KEYS}
         why = {k: f"passed in {v_event} run {verified_run['id']} at same tree {head_tree[:12]}" for k in ALL_BOOL_KEYS}
         tree_reused = set(ALL_BOOL_KEYS)
+        try:
+            listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?branch=main&event=push"
+                          f"&exclude_pull_requests=true&per_page=20", token, deadline)
+            raw_runs = listing.get("workflow_runs") or []
+        except Exception as e:
+            log(f"main push runs lookup skipped after verified full pass ({type(e).__name__}: {e}); refreshing main CAS cache groups only")
+            raw_runs = []
     else:
+        listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?branch=main&event=push"
+                      f"&exclude_pull_requests=true&per_page=20", token, deadline)
+        raw_runs = listing.get("workflow_runs") or []
         base, api_jobs, passed, prior_chain = choose_baseline(raw_runs, jobs_of, repo, run_id, run_number)
         for x in passed:
             log(f"passed over {x}")

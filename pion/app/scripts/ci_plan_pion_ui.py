@@ -51,6 +51,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 ALL_KEYS = (
@@ -183,6 +184,8 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("scripts/with-timeout.sh",), ("client_core_test",)),
     # The Windows host and client-core tests prune their Git caches before each save.
     (("pion/app/scripts/prune_pion_git_cache.py",), ("host_win", "client_core_test")),
+    # (only pion-client-core-contract calls ./.github/actions/setup, which reads root package.json and pnpm-lock.yaml)
+    (("package.json", "pnpm-lock.yaml"), ("client_core_contract",)),
     # (the contract's own action, what its pnpm-workspace.yaml links, and what the live contract reads beside the API)
     ((".github/actions/setup/", "client/core-ts/pnpm-workspace.yaml", "client/core-ts/no-cssom/",
       "client/core-ts/no-default-font/", "station/src/mesh/serve.ts",
@@ -583,16 +586,33 @@ def _apply_evidence(changed: dict[str, str], evidence: dict[str, str | None]) ->
 
 
 def _gh(api: str, path: str, token: str, deadline: float) -> dict:
-    left = deadline - time.monotonic()
-    if left <= 1:
-        raise TimeoutError("planning deadline")
-    req = urllib.request.Request(api + path, headers={
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
-    with urllib.request.urlopen(req, timeout=min(15.0, left)) as r:
-        return json.load(r)
+    for attempt in range(2):
+        left = deadline - time.monotonic()
+        if left <= 1:
+            raise TimeoutError("planning deadline")
+        req = urllib.request.Request(api + path, headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=min(10.0, max(1.0, left))) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if attempt == 1 or e.code not in (429, 500, 502, 503, 504):
+                raise
+            rem = deadline - time.monotonic()
+            if rem < 2.5:
+                raise
+            time.sleep(min(1.0, max(0.0, rem - 1.5)))
+        except (TimeoutError, OSError, urllib.error.URLError):
+            if attempt == 1:
+                raise
+            rem = deadline - time.monotonic()
+            if rem < 2.5:
+                raise
+            time.sleep(min(1.0, max(0.0, rem - 1.5)))
+    raise TimeoutError("planning deadline")
 
 
 def _git(*args: str) -> bytes:
