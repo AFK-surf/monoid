@@ -1050,12 +1050,12 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.2";
+const MAR_VERSION = "0.1.5";
 const MAR_URL = (target: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${target}.tar.gz`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64"), sha256: "770d83433d37a27429be0cdd8aace84f155f5d906b2b182074b495710ced74c9" },
-  "linux-x64": { url: MAR_URL("linux-x64"), sha256: "e17f54f0502d91279a1a4a4f88250149d20753ff8cd54c558fea1c0d3dfec5c9" },
-  "linux-arm64": { url: MAR_URL("linux-arm64"), sha256: "86fdd94c39330e078bcd806d75c31a0d72cefae8839e4ac1cb52e06ffe691b04" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64"), sha256: "aef0d6e4f0d027e7d705b824d6d2c07c728eb0fa47f593cb74d4ea27e5b488da" },
+  "linux-x64": { url: MAR_URL("linux-x64"), sha256: "17972ff61415484f01bfc3a3c2930fd2bc42278a85cc7422724e9086f0d080b0" },
+  "linux-arm64": { url: MAR_URL("linux-arm64"), sha256: "9999b059cfc8cf647b6da3cf86500e95d322f4cadeef05da46fd1c7f38d36c63" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its
