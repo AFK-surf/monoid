@@ -240,70 +240,56 @@ fn quote_prose_node(parent : view::View, words : () -> String, style : () -> ui:
 }
 
 ///|
-/// A quote in Comma's look, as Comma's own quote tile on a sent message (its SelectionAttachment): a raised card above
-/// the message's bubble, never inside it, of what it quotes and, under a hairline, what is said about it (`comment`, ""
-/// none). What it quotes: a plain passage behind a bar as tall as its words, whose it is (`author`) over up to three
-/// lines of it; a pin's (`pin`, "" none) its pin's mark and its first line; with its own picture (`pictured`, made by
-/// `picture` in a square slot) that picture at its start, concentric with the card (comma_quote_picture_corner), and
-/// its words beside it, no bar. Where it `jumps`, pressing its words does `jump` and its tip says so: with a picture,
-/// its words alone (its picture's press its own: the picture opened); without, all of what it quotes. A pin's that does
-/// not lead its tip its words whole. The card's node.
+/// A quote in Comma's look, as Comma's own quote tile on a sent message: a raised card above the message's bubble,
+/// never inside it, its parts one under another. What it quotes behind a bar as tall as its words: whose it is
+/// (`author`) over up to three lines of it, or a pin's (`pin`, "" none) mark and first line; none where it is a picture
+/// and nothing more (its author and words ""). Its own picture where it `pictured` (made by `picture`, as wide as the
+/// tile lets it, its corner concentric with the tile's: comma_quote_picture_corner). What is said about it under a
+/// hairline (`comment`, "" none). Where it `jumps`, pressing its words does `jump` and its tip says so; its picture's
+/// press its own (the picture opened). A pin's that does not lead its tip its words whole. The card's node.
 fn comma_quote_tile_node(parent : view::View, tips : TipLayer, author : () -> String, words : () -> String, pin : () -> String, comment : () -> String, jumps : () -> Bool, jump : () -> Unit, pictured : () -> Bool, picture : (view::View) -> Unit, loc~ : String = "") -> view::View {
+  let has_head = fn() { !pictured() || pin() != "" || author() != "" || words() != "" }
   parent.box(made_for=loc, fn(card) {
     card
     .max_width(.Is(Some(comma_quote_tile_most)), loc="src/controls/quote_card_node.pion@ui")
+    // (with its picture, as wide as it may be: the picture sized to the room it is given)
+    .fills_across(.By(pictured), loc="src/controls/quote_card_node.pion@ui")
     .radius(.Is(comma_float_corner), loc="src/controls/quote_card_node.pion@ui")
     .ground(.By(fn() { theme().p.raised }), loc="src/controls/quote_card_node.pion@ui")
     .edge(.By(fn() { (0.5, theme().p.line) }), loc="src/controls/quote_card_node.pion@ui")
     |> ignore
     // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
     card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
-    // (what it quotes, made anew as it comes to have its picture or not: the pick's own box is its row)
-    card.pick(pictured, fn(top, with_picture) {
+    // (what it quotes: its words leading to its message, never its picture under them)
+    card.show(at_once=true, has_head, fn(top) {
       top
       .row(.Is(true), loc="src/controls/quote_card_node.pion@ui")
-      .lines_up(.Is(if with_picture { Some(.Middle) } else { Option::None }), loc="src/controls/quote_card_node.pion@ui")
+      .lines_up(.Is(Option::None), loc="src/controls/quote_card_node.pion@ui")
+      .padding(.By(fn() {
+        let foot = if pictured() { comma_quote_tile_pic_pad } else { comma_quote_tile_pad }
+        (comma_quote_tile_pad, comma_quote_tile_pad, comma_quote_tile_pad, foot)
+      }), loc="src/controls/quote_card_node.pion@ui")
+      .gap(.Is(8.0), loc="src/controls/quote_card_node.pion@ui")
       |> ignore
-      if with_picture {
-        // (words beside its picture only where there are any: a picture quoted alone, its tile its picture alone, the
-        // same room all round it)
-        let has_side = fn() { pin() != "" || author() != "" || words() != "" }
-        top
-        .padding(.By(fn() {
-          let end = if has_side() { comma_quote_tile_pic_end } else { comma_quote_tile_pic_pad }
-          (comma_quote_tile_pic_pad, comma_quote_tile_pic_pad, end, comma_quote_tile_pic_pad)
-        }), loc="src/controls/quote_card_node.pion@ui")
-        .gap(.By(fn() { if has_side() { comma_quote_tile_pic_gap } else { 0.0 } }), loc="src/controls/quote_card_node.pion@ui")
+      top.box(fn(bar) {
+        bar
+        .width(.Is(Some(2.0)), loc="src/controls/quote_card_node.pion@ui")
+        .ground(.By(fn() { theme().p.line_strong }), loc="src/controls/quote_card_node.pion@ui")
         |> ignore
-        top.box(fn(slot) {
-          slot.shrink(.Is(0.0), loc="src/controls/quote_card_node.pion@ui") |> ignore
-          picture(slot)
-        }, loc="src/controls/quote_card_node.pion@ui")
-        |> ignore
-        // (its words alone lead to its message: its picture's press stays its own)
-        top.show(at_once=true, has_side, fn(side) {
-          side
-          .shrink(.Is(1.0), loc="src/controls/quote_card_node.pion@ui")
-          .min_width(.Is(Some(0.0)), loc="src/controls/quote_card_node.pion@ui")
-          |> ignore
-          comma_quote_tile_words_node(side, tips, author, words, pin, jumps, jump, comma_quote_picture_corner)
-        }, loc="src/controls/quote_card_node.pion@ui")
-      } else {
-        top
-        .padding(.Is((comma_quote_tile_pad, comma_quote_tile_pad, comma_quote_tile_pad, comma_quote_tile_pad)), loc="src/controls/quote_card_node.pion@ui")
-        .gap(.Is(8.0), loc="src/controls/quote_card_node.pion@ui")
-        |> ignore
-        top.box(fn(bar) {
-          bar
-          .width(.Is(Some(2.0)), loc="src/controls/quote_card_node.pion@ui")
-          .ground(.By(fn() { theme().p.line_strong }), loc="src/controls/quote_card_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/quote_card_node.pion@ui")
-        |> ignore
-        comma_quote_tile_words_node(top, tips, author, words, pin, jumps, jump, comma_float_corner)
-      }
+      }, loc="src/controls/quote_card_node.pion@ui")
+      |> ignore
+      comma_quote_tile_words_node(top, tips, author, words, pin, jumps, jump, comma_float_corner)
     }, loc="src/controls/quote_card_node.pion@ui")
-    |> ignore
+    // (its picture, the same room round it as its corner is in from the tile's; none over it under its words)
+    card.show(at_once=true, pictured, fn(pic) {
+      pic
+      .padding(.By(fn() {
+        let over = if has_head() { 0.0 } else { comma_quote_tile_pic_pad }
+        (comma_quote_tile_pic_pad, over, comma_quote_tile_pic_pad, comma_quote_tile_pic_pad)
+      }), loc="src/controls/quote_card_node.pion@ui")
+      |> ignore
+      picture(pic)
+    }, loc="src/controls/quote_card_node.pion@ui")
     // (what is said about it, where it is not the bubble's under it: under a hairline across its words' room)
     card.show(fn() { comment() != "" }, fn(b) {
       b.padding(.Is((comma_quote_tile_pad, 0.0, comma_quote_tile_pad, comma_quote_tile_pad)), loc="src/controls/quote_card_node.pion@ui") |> ignore
@@ -324,7 +310,7 @@ fn comma_quote_tile_node(parent : view::View, tips : TipLayer, author : () -> St
 }
 
 ///|
-/// The words of Comma's quote tile in `holder` (its row beside its bar, or its column beside its picture): whose it is
+/// The words of Comma's quote tile in `holder` (its row beside its bar): whose it is
 /// over up to three lines of its passage, or a pin's mark and its first line. Where it `jumps`, a button over all of
 /// `holder` (its focus ring at `corner`) does `jump`, its tip saying so, and the passage takes the text's ink under the
 /// pointer; a pin's that does not lead, its tip its words whole.

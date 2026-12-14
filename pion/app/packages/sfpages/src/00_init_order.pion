@@ -5410,16 +5410,6 @@ fn quote_card_row_start() -> ui::Style {
   css_kept("w=Full align=AStart")
 }
 
-/// A quote's own file in Comma's tile (quote_picture_node): a picture's or a video's square side, the column holding
-/// it as wide as it is, and how wide another file's card is at most beside the tile's words.
-let comma_quote_thumb : Double = 64.0
-
-fn quote_thumb_column() -> ui::Style {
-  css_kept("gap=S1_5 align=AStart")
-}
-
-let comma_quote_file_most : Double = 180.0
-
 // origin: message_row_node.mbt:98:1:34:34
 let msg_part_leave_ms : Double = sf::leave_ms
 

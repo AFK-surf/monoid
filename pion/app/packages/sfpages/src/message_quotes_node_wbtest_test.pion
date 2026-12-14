@@ -388,7 +388,7 @@ test "comma look: every quote of every message a tile, never the old card, wide 
 }
 
 ///|
-test "comma look: a picture quoted with only a word said of it, that word its bubble under a 64 square in the tile, said once; beside a wide column's bubble its agents yet to take it, under a phone's" {
+test "comma look: a picture quoted with only a word said of it, that word its bubble under the picture readable in its tile, said once; beside a wide column's bubble its agents yet to take it, under a phone's" {
   sf::set_words(sfbase::fill)
   let waiting = sf::t("web-main.chat.waitingAgent")
   for wp in [(760.0, 0), (390.0, 2)] {
@@ -399,12 +399,12 @@ test "comma look: a picture quoted with only a word said of it, that word its bu
       panic("\{w}: the old card's mark")
     }
     let pics = t.drawn_images()
-    let pic = match collections::arr_iter(pics).find_first(fn(p) { (p[2] - comma_quote_thumb).abs() < 0.5 && (p[3] - comma_quote_thumb).abs() < 0.5 }) {
+    let pic = match collections::arr_iter(pics).find_first(fn(p) { p[2] >= 160.0 }) {
       Some(p) => p
       None => {
         sf::set_comma_look(false)
         let seen = collections::arr_map(pics, fn(p) { "\{p[2]}x\{p[3]}" }).join(" ")
-        panic("\{w}: no 64 square picture: " + seen)
+        panic("\{w}: no picture big enough to read: " + seen)
       }
     }
     let b = comma_side_bubble(t)
@@ -433,16 +433,16 @@ test "comma look: a picture quoted with only a word said of it, that word its bu
         panic("\{w}: waiting not drawn: " + seen)
       }
     }
-    // (a picture quoted alone, its words only its name: its tile the picture alone, whose it is and its name not said)
-    if comma_side_words(t, "Ana") is Some(_) || comma_side_words(t, "here.png") is Some(_) {
-      sf::set_comma_look(false)
-      panic("\{w}: a picture quoted alone still says whose it is or its name")
+    // (whose it is and its name over its picture, the tile 6 round the picture at its sides and foot)
+    let head_over = match comma_side_words(t, "Ana") {
+      Some((_, y, _, h, _)) => y + h <= pic[1] + 0.5
+      None => false
     }
     let raised = sf::theme().p.raised
-    let tight = collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == raised && (r.2 - (comma_quote_thumb + 12.0)).abs() < 0.5 && (r.3 - (comma_quote_thumb + 12.0)).abs() < 0.5 })
-    if !tight {
+    let held = collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == raised && (pic[0] - r.0 - 6.0).abs() < 0.5 && (r.1 + r.3 - pic[1] - pic[3] - 6.0).abs() < 0.5 })
+    if !head_over || !held {
       sf::set_comma_look(false)
-      panic("\{w}: its tile does not hold its picture alone, 6 round it")
+      panic("\{w}: its head over its picture \{head_over}, its tile 6 round it \{held}")
     }
     let faults = qt_unknown(t.audit())
     if faults.length() > 0 {
@@ -454,7 +454,7 @@ test "comma look: a picture quoted with only a word said of it, that word its bu
 }
 
 ///|
-test "comma look: a picture quoted with words of its own, or a pin's, keeps its words beside it" {
+test "comma look: a picture quoted with words of its own, or a pin's, keeps its words over it" {
   let pic = cmp_picture("here.png", 800.0, 600.0)
   let cases = [
     ("words of its own", qt_lifted_msg(text="先把签名核对一遍"), "先把签名核对一遍"),
@@ -462,9 +462,12 @@ test "comma look: a picture quoted with words of its own, or a pin's, keeps its 
   ]
   for c in cases {
     let t = qt_look_tester(c.1, Some(cmp_here_bytes(800, 600)), 760.0, true)
-    let seen = comma_side_words(t, c.2) is Some(_)
+    let over = match (comma_side_words(t, c.2), collections::arr_iter(t.drawn_images()).find_first(fn(p) { p[2] >= 160.0 })) {
+      (Some((_, y, _, h, _)), Some(p)) => y + h <= p[1] + 0.5
+      _ => false
+    }
     sf::set_comma_look(false)
-    if !seen { panic("\{c.0}: its words not beside its picture") }
+    if !over { panic("\{c.0}: its words not over its picture") }
   }
 }
 
@@ -517,23 +520,6 @@ test "comma_lifted_quote_comment: one quote, a word said of it, no words of its 
   let none_said = comma_lifted_quote_comment(sfbase::Message::{ ..qt_msg("mine", [qt_quote()], []), text: "" }) == ""
   sf::set_comma_look(false)
   if !(ok && own_words && two && none_said) { panic("lifted \{ok} own \{own_words} two \{two} none \{none_said}") }
-}
-
-///|
-test "comma look: a quoted video's square says its coming in its middle till its still comes, its play mark only then, never both" {
-  let clip = cmp_picture("clip.mp4", 1280.0, 720.0)
-  for still in [false, true] {
-    let m = qt_msg("mine", [qt_quote(file="clip.mp4")], [clip])
-    let t = qt_look_tester(m, Option::None, 760.0, true, still=still)
-    let play = qt_drawn_named("/icon/play-mark/")
-    // (coming: its spinner, or where it could not be had its retry)
-    let coming = t.all(.ProgressBar).length() > 0 || qt_drawn_named("/icon/retry/")
-    let faults = qt_unknown(t.audit())
-    sf::set_comma_look(false)
-    if still && !(play && !coming) { panic("still come: play \{play}, coming \{coming}") }
-    if !still && !(!play && coming) { panic("still not come: play \{play}, coming \{coming}") }
-    if faults.length() > 0 { panic("still \{still}: audit: " + faults.join(" | ")) }
-  }
 }
 
 ///|

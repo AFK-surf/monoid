@@ -1112,12 +1112,10 @@ let comma_quote_tile_pad : Double = 12.0
 let comma_quote_tile_most : Double = 320.0
 let comma_quote_tile_author : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, max_lines=1, wrap=false)
 let comma_quote_tile_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, max_lines=3)
-/// A Comma quote tile with its own picture: the room round its picture (on the tile's three sides, more after its words),
-/// the picture's corner concentric with the tile's, and the room between the picture and its words.
+/// A Comma quote tile with its own picture: the room round its picture (on the tile's sides and foot, and over it where
+/// no words are), and the picture's corner concentric with the tile's.
 let comma_quote_tile_pic_pad : Double = 6.0
-let comma_quote_tile_pic_end : Double = 10.0
 pub let comma_quote_picture_corner : Double = paint::concentric(comma_float_corner, comma_quote_tile_pic_pad)
-let comma_quote_tile_pic_gap : Double = 10.0
 /// What is said about a quote in Comma's tile: under a hairline, this far below it.
 let comma_quote_tile_said_over : Double = 8.0
 
