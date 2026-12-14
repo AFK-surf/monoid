@@ -472,6 +472,8 @@ describe("allowances and renewing", { concurrency: true }, () => {
     // so `agyQuota` confirms an active tier via `loadCodeAssist` and falls back to `retrieveUserQuotaSummary` +
     // `fetchAvailableModels` to fill missing pools (e.g. Gemini).
     let paidTier = true;
+    let projectOnly = false;
+    let emptyDirectWindows = false;
     let geminiSpent = false;
     let dailyHasGeminiWeekly = false;
     let dailyHasGeminiFiveHour = false;
@@ -488,10 +490,16 @@ describe("allowances and renewing", { concurrency: true }, () => {
                 cloudaicompanionProject: "aicode-consumers",
                 ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }],
               }
-            : { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] },
+            : projectOnly
+              ? {
+                  cloudaicompanionProject: "aicode-consumers",
+                  ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }],
+                }
+              : { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] },
         };
       }
       if (req.url.endsWith(":retrieveUserQuotaSummary")) {
+        if (emptyDirectWindows) return { status: 200, body: { groups: [] } };
         const includeGemini = cliUserAgent.test(String(req.headers["user-agent"] ?? ""));
         const geminiBuckets = [
           ...(dailyHasGeminiWeekly ? [{ bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.68, resetTime: weeklyReset }] : []),
@@ -514,6 +522,7 @@ describe("allowances and renewing", { concurrency: true }, () => {
         };
       }
       if (req.url.endsWith(":fetchAvailableModels")) {
+        if (emptyDirectWindows) return { status: 200, body: { models: {} } };
         return {
           status: 200,
           body: {
@@ -576,9 +585,27 @@ describe("allowances and renewing", { concurrency: true }, () => {
       ]);
       dailyHasGeminiFiveHour = false;
 
-      // Account with neither a paid nor a current tier: Google sees no plan on it, said as that and held, never the
-      // location words nor a verification hold (#9040).
+      // Account with neither a paid nor a current tier, but routed to a Cloud AI Companion project (FB-157):
+      // do not block; query quota with the project, returning ok when windows exist and unavailable (never blocked)
+      // when neither summary nor models yield windows.
       paidTier = false;
+      projectOnly = true;
+      geminiSpent = false;
+      dailyHasGeminiWeekly = false;
+      const projectOnlyQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
+      assert.equal(projectOnlyQ.state, "ok");
+      assert.equal(projectOnlyQ.plan, undefined);
+      assert.deepEqual(projectOnlyQ.windows, fallbackQ.windows);
+
+      emptyDirectWindows = true;
+      const projectNoWindowsQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
+      assert.equal(projectNoWindowsQ.state, "unavailable");
+      assert.equal(projectNoWindowsQ.detail, tr("zh", "station.quota.agyLocationUnavailable"));
+      emptyDirectWindows = false;
+      projectOnly = false;
+
+      // Account with neither a paid/current tier nor a project: Google sees no plan on it, said as that and held,
+      // never the location words nor a verification hold (#9040).
       const trulyBlockedQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
       assert.equal(trulyBlockedQ.state, "blocked");
       assert.equal(trulyBlockedQ.detail, tr("zh", "station.quota.agyNoPlan"));
