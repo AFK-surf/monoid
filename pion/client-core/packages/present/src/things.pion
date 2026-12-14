@@ -14,19 +14,19 @@ pub let THING_KINDS : Array[String] = ["media", "files", "links", "pulls"]
 
 /// A text's code points (`[...s]`), each with its UTF-8 bytes' start and end.
 fn tg_points(s : String) -> Array[(Int, Int, Int)] {
-  let bs = s.to_bytes()
+  let len = s.length()
   let out : Array[(Int, Int, Int)] = []
   let mut i = 0
-  while i < bs.length() {
-    let b = bs[i].to_int()
+  while i < len {
+    let b = s.code_unit_at(i)
     let (n, first) = if b < 0x80 { (1, b) } else if b < 0xE0 { (2, b & 0x1F) } else if b < 0xF0 { (3, b & 0x0F) } else { (4, b & 0x07) }
     let mut cp = first
     for k in 1..<n {
-      if i + k < bs.length() {
-        cp = cp * 64 + (bs[i + k].to_int() & 0x3F)
+      if i + k < len {
+        cp = cp * 64 + (s.code_unit_at(i + k) & 0x3F)
       }
     }
-    out.push((cp, i, if i + n > bs.length() { bs.length() } else { i + n }))
+    out.push((cp, i, if i + n > len { len } else { i + n }))
     i += n
   }
   out

@@ -129,13 +129,23 @@ pub fn ov_json_num(v : Double) -> base_codec::Json {
 }
 
 fn ov_lower(s : String) -> String {
-  let b = s.to_bytes()
-  let out = Bytes::new(b.length())
-  for i in 0..<b.length() {
-    let c = b[i]
-    out[i] = if c >= b'A' && c <= b'Z' { c + (b'a' - b'A') } else { c }
+  // (what is changed begins at the first upper case letter: `s` itself where none is there)
+  let n = s.length()
+  let mut i = 0
+  while i < n && !(s.code_unit_at(i) >= 65 && s.code_unit_at(i) <= 90) {
+    i += 1
   }
-  out.to_string()
+  if i == n {
+    return s
+  }
+  let sb = StringBuilder::new()
+  sb.write_substring(s, 0, i)
+  while i < n {
+    let b = s.code_unit_at(i)
+    sb.write_byte((if b >= 65 && b <= 90 { b + 32 } else { b }) as Byte)
+    i += 1
+  }
+  sb.to_string()
 }
 
 /// `s.lastIndexOf(sep)` as a byte offset (-1: none).
@@ -202,23 +212,23 @@ pub fn ov_norm_scope(sco : String, label : String) -> String {
   ov_scope_of_label(label)
 }
 
-fn ov_word_byte(c : Byte) -> Bool {
-  (c >= b'0' && c <= b'9') || (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_'
+fn ov_word_byte(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
 }
 
 /// `/\b\d+h\b/`.
 fn ov_hours_word(l : String) -> Bool {
-  let b = l.to_bytes()
-  let n = b.length()
+  let n = l.length()
   for i in 0..<n {
-    if b[i] < b'0' || b[i] > b'9' || (i > 0 && ov_word_byte(b[i - 1])) {
+    let c = l.code_unit_at(i)
+    if c < 48 || c > 57 || (i > 0 && ov_word_byte(l.code_unit_at(i - 1))) {
       continue
     }
     let mut j = i
-    while j < n && b[j] >= b'0' && b[j] <= b'9' {
+    while j < n && l.code_unit_at(j) >= 48 && l.code_unit_at(j) <= 57 {
       j += 1
     }
-    if j < n && b[j] == b'h' && (j + 1 == n || !ov_word_byte(b[j + 1])) {
+    if j < n && l.code_unit_at(j) == 104 && (j + 1 == n || !ov_word_byte(l.code_unit_at(j + 1))) {
       return true
     }
   }
@@ -1236,8 +1246,7 @@ pub fn ov_speed_pool(model : String) -> Option[String] {
   let tail = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
   let bares = tail.split("@")
   let bare = if bares.length() > 0 { bares[0] } else { "" }
-  let bb = bare.to_bytes()
-  let digit_after_o = bb.length() >= 2 && bb[0] == b'o' && bb[1] >= b'0' && bb[1] <= b'9'
+  let digit_after_o = bare.length() >= 2 && bare.code_unit_at(0) == 111 && bare.code_unit_at(1) >= 48 && bare.code_unit_at(1) <= 57
   if bare.contains("fable") || bare.contains("mythos") {
     Some("Fable")
   } else if bare.contains("claude") || bare.starts_with("opus") || bare.starts_with("sonnet") || bare.starts_with("haiku") {
