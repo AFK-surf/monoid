@@ -281,3 +281,21 @@ pub fn resolve_chat_now_by_thread(
   }
   resolve_chat_now(db, station, session, checked=checked)
 }
+
+/// `moved_has_any`'s statement: the first key of `moved` (`SEARCH moved USING PRIMARY KEY (station>?)`), none read past it.
+pub fn sql_moved_has_any() -> String {
+  "SELECT 1 FROM moved WHERE station >= '' LIMIT 1"
+}
+
+/// Whether any chat is recorded as moved: where none is, no key can be followed anywhere (`resolve_chat_now` finds
+/// none for every key), so many keys' moves are asked of it once.
+pub fn moved_has_any(db : sql::Sql) -> sql::SqlResult[Bool] {
+  let found : Array[Bool] = []
+  match db.query_each(sql_moved_has_any(), [], fn(_ : sql::SqlRow) -> Bool {
+    found.push(true)
+    false
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(found.length() > 0)
+  }
+}

@@ -9,6 +9,10 @@
 // - each workspace's overlaid mark, held by the mark it was given (by reference), its `inbox_state_shown` (by
 //   reference), the badge's kinds, the language and the system items: the same object handed back while none of
 //   them (nor the chats kept read, as they are listed) moved, the clock went no back and passed no snooze's end it counted as running (`next_until`).
+// - each workspace's chats kept read as listed (`inbox_kept_items`), held by its `inbox_state_shown` (by reference),
+//   the account's handle, the language, the generations of `chat`, `moved` and `changing` (all it reads) and its
+//   stations' names as its marks were last made: the same array handed back, no statement asked, while none of them
+//   moved; a read-only handle holds none.
 // - the whole overlaid view, handed back as it went while each workspace's mark, the badge and the rest of it are
 //   as they were, so a page's change walk (`delta.pion`) stops at its root.
 
@@ -47,6 +51,17 @@ struct InboxMarkHeld {
   keyed_out : Array[base_codec::Json]
 }
 
+struct InboxKeptHeld {
+  db_id : Int
+  state : InboxState
+  lang : String
+  chat_gen : Int64
+  moved_gen : Int64
+  changing_gen : Int64
+  station_names : Option[Map[String, String]]
+  items : Array[base_codec::Json]
+}
+
 struct InboxRootHeld {
   marks : Array[(String, base_codec::Json)]
   badge : Int
@@ -58,18 +73,38 @@ struct InboxMemo {
   shown : Map[String, InboxShownHeld]
   marks : Map[String, InboxMarkHeld]
   roots : Map[String, InboxRootHeld]
+  kept : Map[String, InboxKeptHeld]
   /// No item: shared, never written.
   no_items : Array[base_codec::Json]
 }
 
 fn InboxMemo::new() -> InboxMemo {
-  InboxMemo::{ shown: Map::new(), marks: Map::new(), roots: Map::new(), no_items: [] }
+  InboxMemo::{ shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), no_items: [] }
 }
 
 fn inbox_opt_json_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
   match (a, b) {
     (None, None) => true
     (Some(x), Some(y)) => physical_equal(x, y) || base_codec::json_eq(x, y)
+    _ => false
+  }
+}
+
+/// Whether a workspace's stations' names are those held: the same map, or one made again of the same names.
+fn inbox_opt_map_same(a : Option[Map[String, String]], b : Option[Map[String, String]]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => {
+      if physical_equal(x, y) { return true }
+      if x.length() != y.length() { return false }
+      for k in x.keys() {
+        match (x.get(k), y.get(k)) {
+          (Some(p), Some(q)) => if p != q { return false }
+          _ => return false
+        }
+      }
+      true
+    }
     _ => false
   }
 }

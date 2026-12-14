@@ -729,6 +729,8 @@ pub fn ClientCore::prepare_chats_changed_scope(
   }
   let mut has_unfound_ids = false
   if ids.length() > 0 && preset_threads.is_none() {
+    // (every id not a thread's read in one statement: its listed row, else its archived one)
+    let lookup_ids : Array[String] = []
     for cid in ids {
       if cid.starts_with("thread:") {
         match base_codec::parse_int64_str(cid.slice(7, cid.length())) {
@@ -736,18 +738,18 @@ pub fn ClientCore::prepare_chats_changed_scope(
           _ => ()
         }
       }
-      let mut row_json : Option[(Option[Int], String)] = None
-      match store::search_chat_target(self.db, st, cid) {
-        Some(hit) => row_json = Some((hit.thread, hit.json))
-        None => match store::get_chat_by_key(self.db, st, 0, cid) {
-          sql::SqlResult::Ok(Some(rec)) => row_json = Some((None, rec.json))
-          _ => match store::get_chat_by_key(self.db, st, 1, cid) {
-            sql::SqlResult::Ok(Some(rec)) => row_json = Some((None, rec.json))
-            _ => ()
-          }
-        }
+      lookup_ids.push(cid)
+    }
+    let rows : Map[String, (Option[Int], String)] = if lookup_ids.length() == 0 {
+      Map::new()
+    } else {
+      match store::get_chat_scope_rows_many(self.db, st, lookup_ids) {
+        sql::SqlResult::Ok(m) => m
+        sql::SqlResult::Err(_) => Map::new()
       }
-      match row_json {
+    }
+    for cid in lookup_ids {
+      match rows.get(cid) {
         Some((th_col, raw_json)) => {
           match th_col {
             Some(th) if th > 0 => batch_threads.set(th, true)
