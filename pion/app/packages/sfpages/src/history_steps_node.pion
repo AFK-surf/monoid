@@ -1218,14 +1218,21 @@ fn card_plain_or_clip_node(v : view::View, title : String, words : String, style
       steps_words(host, fn() { words }, style)
     }
   }
-  let open_full = fn() { open_tool_reader(title, words, draw) }
+  let draw_reader = fn(rb : view::View) {
+    if mono {
+      tool_reader_mono_node(rb, words, style=style)
+    } else {
+      draw(rb)
+    }
+  }
+  let open_full = fn() { open_tool_reader(title, words, draw_reader) }
   if is_long_block(words) {
     steps_box_node(v, tool_field_stack(), fn(stack) {
       steps_box_node(stack, tool_block_bar(), fn(bar) {
         steps_words(bar, fn() { title }, tool_key_words)
         steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
         tool_copy_btn_node(bar, words)
-        tool_expand_btn_node(bar, title, words, draw)
+        tool_expand_btn_node(bar, title, words, draw_reader)
       })
       clip_lines_node(stack, 14, words_line, draw, on_full=Some(open_full))
     })
@@ -3316,6 +3323,85 @@ fn steps_prose_inline(parent : view::View, words : String, style : ui::TextStyle
 }
 
 ///|
+fn pretty_json_into(sb : StringBuilder, v : codec::Json, indent : String) -> Unit {
+  match v {
+    codec::Json::Array(xs) =>
+    if xs.length() == 0 {
+      sb.write_string("[]")
+    } else {
+      let inner = indent + "  "
+      sb.write_string("[\n")
+      for i in 0..<xs.length() {
+        if i > 0 {
+          sb.write_string(",\n")
+        }
+        sb.write_string(inner)
+        pretty_json_into(sb, xs[i], inner)
+      }
+      sb.write_string("\n" + indent + "]")
+    }
+    codec::Json::Object(m) => {
+      let fs : Array[(String, codec::Json)] = []
+      let it = m.iter2()
+      while true {
+        match (it.next)() {
+          Some(pair) => fs.push(pair)
+          None => break
+        }
+      }
+      if fs.length() == 0 {
+        sb.write_string("{}")
+      } else {
+        let inner = indent + "  "
+        sb.write_string("{\n")
+        for i in 0..<fs.length() {
+          if i > 0 {
+            sb.write_string(",\n")
+          }
+          sb.write_string(inner)
+          sb.write_string(codec::Json::String(fs[i].0).stringify())
+          sb.write_string(": ")
+          pretty_json_into(sb, fs[i].1, inner)
+        }
+        sb.write_string("\n" + indent + "}")
+      }
+    }
+    other => sb.write_string(other.stringify())
+  }
+}
+
+///|
+/// If `raw` is a JSON object or array (ignoring surrounding whitespace), returns it formatted with 2-space indentation.
+fn try_pretty_json(raw : String) -> Option[String] {
+  let trimmed = raw.trim().to_string()
+  guard (trimmed.starts_with("{") && trimmed.ends_with("}")) || (trimmed.starts_with("[") && trimmed.ends_with("]")) else {
+    return Option::None
+  }
+  match codec::parse_json(trimmed) {
+    Ok(j) => match j {
+      codec::Json::Object(_) | codec::Json::Array(_) => {
+        let sb = StringBuilder::new()
+        pretty_json_into(sb, j, "")
+        Some(sb.to_string())
+      }
+      _ => Option::None
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// Renders monospace text inside `open_tool_reader` with line wrapping and automatic JSON pretty-printing.
+fn tool_reader_mono_node(rb : view::View, text : String, style? : ui::TextStyle) -> Unit {
+  let style = match style { Some(x) => x, None => tool_mono }
+  let shown = match try_pretty_json(text) {
+    Some(pretty) => pretty
+    Option::None => text
+  }
+  steps_run(rb, fn() { shown }, style, mono=true)
+}
+
+///|
 /// Whether a code language tag represents Markdown that can be rendered as a rich preview in `open_tool_reader`.
 fn is_markdown_lang(lang : String) -> Bool {
   match utf16::to_lower(lang.trim()) {
@@ -3694,7 +3780,10 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
         if is_md {
           render_md_or_words(rb, code_text, Option::None, small=false, on_link=on_link)
         } else {
-          tool_code_block_node(rb, code_text, lang)
+          match try_pretty_json(code_text) {
+            Some(pretty) => steps_run(rb, fn() { pretty }, tool_mono, mono=true)
+            Option::None => tool_code_block_node(rb, code_text, lang)
+          }
         }
       }
       let reader_source : Option[(view::View) -> Unit] = if is_md {
@@ -3890,10 +3979,17 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
         let prose = settings::flag(rv, "prose") || is_prose_key(k)
         match form {
           "long" => {
+            let json_pretty = try_pretty_json(val_)
             let long = is_long_block(val_)
             let field_md = settings::field(rv, "md")
-            let render_full = fn(rb : view::View) { render_md_or_words(rb, val_, field_md, small=false, on_link=on_link) }
-            let render_source : Option[(view::View) -> Unit] = Some(fn(rb) { tool_code_block_node(rb, val_, "md") })
+            let render_full = match json_pretty {
+              Some(pretty) => fn(rb : view::View) { steps_run(rb, fn() { pretty }, tool_mono, mono=true) }
+              Option::None => fn(rb : view::View) { render_md_or_words(rb, val_, field_md, small=false, on_link=on_link) }
+            }
+            let render_source : Option[(view::View) -> Unit] = match json_pretty {
+              Some(_) => Option::None
+              Option::None => Some(fn(rb) { tool_code_block_node(rb, val_, "md") })
+            }
             let open_full = fn() {
               open_tool_reader(k, val_, render_full, source=render_source)
             }
@@ -3917,15 +4013,20 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
             })
           }
           "json" => {
-            let long = is_long_block(val_)
+            let shown = match try_pretty_json(val_) {
+              Some(pretty) => pretty
+              Option::None => val_
+            }
+            let long = is_long_block(shown)
+            let render_reader = fn(rb : view::View) { tool_reader_mono_node(rb, shown) }
             let open_full = fn() {
-              open_tool_reader(k, val_, fn(rb) { steps_across_run(rb, fn() { val_ }, tool_mono_nowrap) })
+              open_tool_reader(k, val_, render_reader)
             }
             let render_json_val = fn(host : view::View) {
-              if long || may_clip_block(val_) {
-                clip_lines_node(host, 14, words_line, fn(inner) { steps_across_run(inner, fn() { val_ }, tool_mono_nowrap) }, on_full=Some(open_full))
+              if long || may_clip_block(shown) {
+                clip_lines_node(host, 14, words_line, fn(inner) { steps_across_run(inner, fn() { shown }, tool_mono_nowrap) }, on_full=Some(open_full))
               } else {
-                steps_across_run(host, fn() { val_ }, tool_mono_nowrap)
+                steps_across_run(host, fn() { shown }, tool_mono_nowrap)
               }
             }
             steps_box_node(fs, tool_field_stack(), fn(f) {
@@ -3934,9 +4035,7 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
                 steps_box_node(head, h_grow(), fn(_) { }, in_row=true)
                 tool_copy_btn_node(head, val_)
                 if long {
-                  tool_expand_btn_node(head, k, val_, fn(rb) {
-                    steps_across_run(rb, fn() { val_ }, tool_mono_nowrap)
-                  })
+                  tool_expand_btn_node(head, k, val_, render_reader)
                 }
               })
               if in_card {
@@ -3967,8 +4066,9 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
       let is_failed = settings::flag(part, "failed")
       let box_look = if is_failed { tool_box_red() } else { tool_box() }
       let text_look = if is_failed { tool_mono } else { tool_mono_muted }
+      let render_reader = fn(rb : view::View) { tool_reader_mono_node(rb, out_text, style=text_look) }
       let open_full = fn() {
-        open_tool_reader("输出", out_text, fn(rb) { steps_run(rb, fn() { out_text }, text_look, mono=true) })
+        open_tool_reader("输出", out_text, render_reader)
       }
       let render_out = fn(host : view::View, show_copy : Bool) {
         let draw_line = fn(h : view::View) {
@@ -3990,9 +4090,7 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
             steps_words(bar, fn() { "输出" }, tool_key_words)
             steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
             tool_copy_btn_node(bar, out_text)
-            tool_expand_btn_node(bar, "输出", out_text, fn(rb) {
-              steps_run(rb, fn() { out_text }, text_look, mono=true)
-            })
+            tool_expand_btn_node(bar, "输出", out_text, render_reader)
           })
           if in_card && !is_failed {
             render_out(stack, false)
@@ -4008,32 +4106,35 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
     }
     "json" => {
       let json_text = settings::text(part, "text")
+      let shown = match try_pretty_json(json_text) {
+        Some(pretty) => pretty
+        Option::None => json_text
+      }
+      let render_reader = fn(rb : view::View) { tool_reader_mono_node(rb, shown) }
       let open_full = fn() {
-        open_tool_reader("JSON", json_text, fn(rb) { steps_across_run(rb, fn() { json_text }, tool_mono_nowrap) })
+        open_tool_reader("JSON", json_text, render_reader)
       }
       let render_json = fn(host : view::View, show_copy : Bool) {
         let draw_line = fn(h : view::View) {
           if show_copy {
-            steps_across_copy_row(h, json_text, tool_mono_nowrap)
+            steps_across_copy_row(h, shown, tool_mono_nowrap)
           } else {
-            steps_across_run(h, fn() { json_text }, tool_mono_nowrap)
+            steps_across_run(h, fn() { shown }, tool_mono_nowrap)
           }
         }
-        if is_long_block(json_text) || may_clip_block(json_text) {
+        if is_long_block(shown) || may_clip_block(shown) {
           clip_lines_node(host, 14, words_line, draw_line, on_full=Some(open_full))
         } else {
           draw_line(host)
         }
       }
-      if is_long_block(json_text) {
+      if is_long_block(shown) {
         steps_box_node(v, tool_field_stack(), fn(stack) {
           steps_box_node(stack, tool_block_bar(), fn(bar) {
             steps_words(bar, fn() { "JSON" }, tool_key_words)
             steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
             tool_copy_btn_node(bar, json_text)
-            tool_expand_btn_node(bar, "JSON", json_text, fn(rb) {
-              steps_across_run(rb, fn() { json_text }, tool_mono_nowrap)
-            })
+            tool_expand_btn_node(bar, "JSON", json_text, render_reader)
           })
           if in_card {
             render_json(stack, false)
