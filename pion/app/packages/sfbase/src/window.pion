@@ -139,8 +139,10 @@ pub fn window_title(p : Page) -> String {
 ///|
 /// What a window of its own is started with to show `p` (window_page reads it back): a station's screen, a terminal, a
 /// chat's tab (`screen`, `terminal`, `sideTab`), and how the window is made, as every host reads it (`role`, `title`,
-/// `w`, `h`, `minW`, `minH`: window_spec); None for a page that goes in none.
-pub fn window_text(p : Page, notice? : Bool) -> Option[String] {
+/// `w`, `h`, `minW`, `minH`: window_spec), and `atCursor` where it opens on the display under the pointer, not the
+/// app's first window's (a notice tapped outside the app), and `fromWindow`, the window of this run it was asked from
+/// (its display the one it opens on, whichever window is current as it opens); None for a page that goes in none.
+pub fn window_text(p : Page, notice? : Bool, at_cursor? : Bool, from_window? : Int) -> Option[String] {
   let (what, title) : (collections::OrderedMap[String, codec::Json], String) = match p {
     Page::Screen(at) =>
     (({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("screen", codec::Json::String(at.screen)), ("title", codec::Json::String(at.title)), ("owner", codec::Json::String(window_page_owner(p)))])))]; collections::ordered_map_from_array(pairs) }), window_title(p))
@@ -170,6 +172,13 @@ pub fn window_text(p : Page, notice? : Bool) -> Option[String] {
   what.set("h", codec::Json::Number(h, Option::None))
   what.set("minW", codec::Json::Number(min_w, Option::None))
   what.set("minH", codec::Json::Number(min_h, Option::None))
+  if at_cursor.unwrap_or(false) {
+    what.set("atCursor", codec::Json::True)
+  }
+  match from_window {
+    Some(wid) if wid >= 0 => what.set("fromWindow", codec::Json::Number(wid.to_double(), Option::None))
+    _ => ()
+  }
   Some(codec::Json::Object(what).stringify())
 }
 
@@ -327,12 +336,12 @@ enum WindowOpened {
 ///|
 /// Page `p` opened in a window of its own (window_opens_for): whether it was. Where it showed, the caller takes it off;
 /// a window of this run takes over what it showed (window_has_screen).
-pub fn open_window(p : Page, notice? : Bool, floating? : Bool) -> Bool {
+pub fn open_window(p : Page, notice? : Bool, floating? : Bool, at_cursor? : Bool, from_window? : Int) -> Bool {
   guard window_opens_for(p) else { return false }
   if window_front(p) {
     return true
   }
-  match (window_text(p, notice?=notice), window_key(p)) {
+  match (window_text(p, notice?=notice, at_cursor?=at_cursor, from_window?=from_window), window_key(p)) {
     (Some(what), Some(key)) => {
       if ui::windows_here() {
         // (what it plays goes on there as it was, not paused nor closed as the node that drew it here goes)
