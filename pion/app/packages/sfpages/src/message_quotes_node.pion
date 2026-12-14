@@ -43,7 +43,8 @@ fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     }
     cards.each(keys, fn(k) { k }, fn(slot, k) {
       // (its row as wide as the cards' column, as the old card is, w=Full in it: quote_box)
-      sf::style_node(slot, fn() { quote_card_row() }, loc="src/sfpages/message_quotes_node.pion@stillfail")
+      // (Comma's look: the viewer's tiles each at the column's end, whatever its width, over its bubble)
+      sf::style_node(slot, fn() { if mine && sf::comma_look() { quote_card_row_end() } else { quote_card_row() } }, loc="src/sfpages/message_quotes_node.pion@stillfail")
       // (sent from here a moment ago: the id its card in the composer was shared by, taken once as it is made)
       let made_i = signals::untracked(fn() { collections::arr_search(keys(), k.get()).unwrap_or(0) })
       let shared_id = collections::arr_get(shared_ids, made_i).unwrap_or("")
@@ -93,7 +94,8 @@ fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 ///|
 /// A quote's own file in its card (`own`, as it is now), as the old card's message_files lays its one file: at most as
 /// wide as the card has room for, a picture's and a video's box their data's, its corner concentric with the card's
-/// (quote_picture_corner).
+/// (quote_picture_corner). In Comma's look a picture's and a video's a square comma_quote_thumb on a side at the tile's
+/// start, its corner concentric with the tile's (comma_quote_picture_corner).
 fn quote_picture_node(b : view::View, src : sfbase::Source, here : MessageNodeHere, place : MessageFilesAt, own : () -> Option[sfbase::Attachment], at : () -> String, flies_of? : () -> Option[(Double, Double, Double, Double)], fly? : SentFly, part? : String) -> Unit {
   let flies_of = match flies_of { Some(x) => x, None => fn() { Option::None } }
   let fly = match fly { Some(x) => x, None => sent_fly_alone }
@@ -107,7 +109,9 @@ fn quote_picture_node(b : view::View, src : sfbase::Source, here : MessageNodeHe
   }
   let by = fn() -> Option[(String, String, String)] { Option::None }
   b.box(fn(column) {
-    sf::style_node(column, fn() { files_column() }, loc="src/sfpages/message_quotes_node.pion@stillfail")
+    let comma = sf::comma_look_now()
+    // (Comma's look: as wide as its square, beside the tile's words, never across the tile)
+    sf::style_node(column, fn() { if comma { quote_thumb_column() } else { files_column() } }, loc="src/sfpages/message_quotes_node.pion@stillfail")
     column.by_room(fn(r, room) {
       // (sent from here a moment ago: where its square stood in the composer's card, which it flies from as it is made;
       // taken once, and only in the change it was made in, the send's: made again later, there as it is)
@@ -119,19 +123,24 @@ fn quote_picture_node(b : view::View, src : sfbase::Source, here : MessageNodeHe
         // sizes it again, never makes it again; message_files_node's)
         match kind {
           "image" => {
-            message_image_node(p, src, place, a, by, at, fn(ra) { media_size(ra, image_least, image_min_side, room.width()) }, corner=sf::quote_picture_corner, flies=sent_flies(fly, part, from_now(p)))
+            if comma {
+              message_image_node(p, src, place, a, by, at, fn(_) { (comma_quote_thumb, comma_quote_thumb) }, corner=sf::comma_quote_picture_corner, flies=sent_flies(fly, part, from_now(p)))
+            } else {
+              message_image_node(p, src, place, a, by, at, fn(ra) { media_size(ra, image_least, image_min_side, room.width()) }, corner=sf::quote_picture_corner, flies=sent_flies(fly, part, from_now(p)))
+            }
           }
           "video" => {
-            let size = fn() { media_size(a(), video_least, 0.0, room.width()) }
+            let size = fn() { if comma { (comma_quote_thumb, comma_quote_thumb) } else { media_size(a(), video_least, 0.0, room.width()) } }
+            let corner = if comma { sf::comma_quote_picture_corner } else { sf::quote_picture_corner }
             // (made again only for another file: its still, its player's place)
             p.pick(at_once=true, fn() { sfbase::file_key(a()) }, fn(q, _) {
-              message_video_node(q, src, here.tips, place, a, by, at, fn() { size().0 }, fn() { size().1 }, corner=sf::quote_picture_corner, flies_from=from_now(q), fly=fly, part=part)
+              message_video_node(q, src, here.tips, place, a, by, at, fn() { size().0 }, fn() { size().1 }, corner=corner, flies_from=from_now(q), fly=fly, part=part, bare=comma)
             }, loc="src/sfpages/message_quotes_node.pion@stillfail")
             |> ignore
           }
           _ =>
           p.box(fn(item) {
-            item.max_width(.By(fn() { Some(room.width()) }), loc="src/sfpages/message_quotes_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/message_quotes_node.pion@stillfail") |> ignore
+            item.max_width(.By(fn() { Some(if comma { sf::dmin(room.width(), comma_quote_file_most) } else { room.width() }) }), loc="src/sfpages/message_quotes_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/message_quotes_node.pion@stillfail") |> ignore
             message_file_card_node(item, src, here.tips, place, a, by, at) |> ignore
           }, loc="src/sfpages/message_quotes_node.pion@stillfail")
           |> ignore

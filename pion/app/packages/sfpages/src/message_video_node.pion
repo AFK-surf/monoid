@@ -25,8 +25,10 @@ import "view"
 /// and let go: fill.ts), how far on its capsule (video_item's). What it reads of its data is bound: one sent from here,
 /// told its station's path and length as the core's row takes it over, has its still read anew for the file it is then
 /// (its station's, or the frame the preview was left at, kept by that file's id) and its capsule's length as told.
-fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, w : () -> Double, h : () -> Double, corner? : Double, flies_from? : Option[(Double, Double, Double, Double)], fly? : SentFly, part? : String) -> Unit {
+/// `bare`: too small a square for its capsule (Comma's quote thumbnail), its play mark alone in its middle.
+fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, w : () -> Double, h : () -> Double, corner? : Double, flies_from? : Option[(Double, Double, Double, Double)], fly? : SentFly, part? : String, bare? : Bool) -> Unit {
   let corner = match corner { Some(v) => v, None => sf::message_file_corner }
+  let bare = match bare { Some(v) => v, None => false }
   let flies_from = match flies_from { Some(v) => v, None => Option::None }
   let fly = match fly { Some(v) => v, None => sent_fly_alone }
   let part = match part { Some(v) => v, None => "" }
@@ -267,10 +269,25 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         }, loc="src/sfpages/message_video_node.pion@stillfail")
       }, loc="src/sfpages/message_video_node.pion@stillfail")
       // (its length as its data says it now: one sent from here told it as the core's row takes it over)
-      o.pick(at_once=true, fn() { a().duration }, fn(k, duration) {
-        k.over(.Is(true), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
-        sf::video_capsule_node(k, duration, corner=corner, coming=coming, loc="src/sfpages/message_video_node.pion@stillfail")
-      }, loc="src/sfpages/message_video_node.pion@stillfail")
+      if bare {
+        // (too small a square for its capsule in its corner, which its corner could not hold concentric: its mark alone
+        // in its middle)
+        o.box(fn(k) {
+          k.over(.Is(true), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
+          sf::style_node(k, fn() { ui::style(w=.Full, h=.Full, align=.ACenter, justify=.JCenter) }, loc="src/sfpages/message_video_node.pion@stillfail")
+          k.box(fn(mark) {
+            sf::style_node(mark, fn() { ui::style(w=.Fixed(sf::media_badge_h), h=.Fixed(sf::media_badge_h), radius=.Full, bg=sf::video_shade, align=.ACenter, justify=.JCenter) }, loc="src/sfpages/message_video_node.pion@stillfail")
+            sf::icon_node(mark, "play-mark", sf::media_badge_ring, .Is(sf::white), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/message_video_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_video_node.pion@stillfail")
+        |> ignore
+      } else {
+        o.pick(at_once=true, fn() { a().duration }, fn(k, duration) {
+          k.over(.Is(true), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
+          sf::video_capsule_node(k, duration, corner=corner, coming=coming, loc="src/sfpages/message_video_node.pion@stillfail")
+        }, loc="src/sfpages/message_video_node.pion@stillfail")
+      }
     }, loc="src/sfpages/message_video_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/message_video_node.pion@stillfail")

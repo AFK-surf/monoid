@@ -281,3 +281,200 @@ test "a quote's own picture and video: the card's room narrower sizes them again
     if !(narrow.length() > 0 && narrow[0][2] <= 200.0 + 0.5 && narrow[0][2] < wide[0][2]) { panic("assertion failed at message_quotes_node_wbtest.mbt:313: \{a.name} \{repr_array(collections::arr_map(narrow, fn(x) { repr_array(collections::arr_map(x, fn(e) { dmath::format_double_shortest(e) })) }))}") }
   }
 }
+
+///|
+/// A message's row drawn as nodes in Comma's look (`comma`) or the default, `w` wide on `platform`, its quote's
+/// picture answered as `answer` says; the Tester once it has come in.
+fn qt_look_tester(m : sfbase::Message, answer : Option[Result[(codec::Json, Option[Bytes]), codec::Json]], w : Double, comma : Bool, platform? : Int) -> ui::Tester {
+  let platform = match platform { Some(v) => v, None => 0 }
+  let asks = []
+  let a = match collections::arr_get(m.attachments, 0) {
+    Some(a) => a
+    Option::None => cmp_picture("none.png", 1.0, 1.0)
+  }
+  let src = cmp_src(CmpState::{ name: "comma", a: a, answer: answer, coming: Option::None, sent: "" }, asks)
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let view = said_view()
+  let pictures = [("mem:cmp/" + a.name, a.width.to_int(), a.height.to_int()), ("cmp/still.png", 1280, 720)]
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::set_comma_look(comma)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let here : MessageNodeHere = MessageNodeHere::{
+      station: "st",
+      session: "s1",
+      view: fn() { view },
+      width: fn() { w },
+      tips: tips,
+      stint: fn() { 0 },
+      jump: Some(fn(_, _) { }),
+      picture: Option::None,
+    }
+    root.box(fn(f) {
+      sf::style_node(f, fn() { head_frame }, loc="src/sfpages/message_quotes_node_wbtest.pion@stillfail")
+      let side = fn() { row_side(w) }
+      if m.mine {
+        mine_said_node(f, src, here, fn() { "m:ts5" }, side, fn() { 0.0 }, fn() { m }) |> ignore
+      } else {
+        person_said_node(f, src, here, fn() { "m:ts5" }, side, fn() { 0.0 }, fn() { m }) |> ignore
+      }
+    }, loc="src/sfpages/message_quotes_node_wbtest.pion@stillfail")
+    |> ignore
+  }, w=w, h=520.0, platform=platform, images=pictures, loc="src/sfpages/message_quotes_node_wbtest.pion@stillfail")
+  t.decode_after("cmp/still.png", cmp_decode)
+  t.draw()
+  for ask in asks {
+    ask()
+  }
+  t.run_for(cmp_at - t.time())
+  t.run_for(sf::reveal_ms + cmp_at)
+  t.draw()
+  t
+}
+
+///|
+fn qt_has_open_mark() -> Bool {
+  match ui::view_tree() {
+    Some(tree) => collections::arr_iter(tree.drawn()).any(fn(d) { tree.drawn_name(d.id) == "/icon/quote-open/" })
+    Option::None => false
+  }
+}
+
+///|
+/// The viewer's message quoting its picture with only a word said of it, no words of its own: the user's case.
+fn qt_lifted_msg(waiting? : Bool) -> sfbase::Message {
+  let waiting = match waiting { Some(v) => v, None => false }
+  let pic = cmp_picture("here.png", 800.0, 600.0, thumbhash="1QcSHQRnh493V4dIh4eXh1h4kJUI")
+  sfbase::Message::{ ..qt_msg("mine", [qt_quote(file="here.png", comment="好像少了执行任务的情况")], [pic]), text: "", md: Option::None, words: Option::None, waiting: waiting }
+}
+
+///|
+test "comma look: every quote of every message a tile, never the old card, wide and narrow, its audit clean" {
+  let differ = []
+  for s in qt_states() {
+    for w in [760.0, 390.0] {
+      let t = qt_look_tester(s.m, s.answer, w, true)
+      if qt_has_open_mark() {
+        differ.push("\{s.name} at \{dmath::format_double_shortest(w)}: the old card's mark")
+      }
+      let faults = qt_unknown(t.audit())
+      if faults.length() > 0 {
+        differ.push("\{s.name} at \{dmath::format_double_shortest(w)}: audit: " + faults.join(" | "))
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if differ.length() > 0 {
+    panic(differ.join("\n"))
+  }
+}
+
+///|
+test "comma look: a picture quoted with only a word said of it, that word its bubble under a 64 square in the tile, said once; beside a wide column's bubble its agents yet to take it, under a phone's" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  for wp in [(760.0, 0), (390.0, 2)] {
+    let (w, platform) = wp
+    let t = qt_look_tester(qt_lifted_msg(waiting=true), Some(cmp_here_bytes(800, 600)), w, true, platform=platform)
+    if qt_has_open_mark() {
+      sf::set_comma_look(false)
+      panic("\{w}: the old card's mark")
+    }
+    let pics = t.drawn_images()
+    let pic = match collections::arr_iter(pics).find_first(fn(p) { (p[2] - comma_quote_thumb).abs() < 0.5 && (p[3] - comma_quote_thumb).abs() < 0.5 }) {
+      Some(p) => p
+      None => {
+        sf::set_comma_look(false)
+        let seen = collections::arr_map(pics, fn(p) { "\{p[2]}x\{p[3]}" }).join(" ")
+        panic("\{w}: no 64 square picture: " + seen)
+      }
+    }
+    let b = comma_side_bubble(t)
+    match comma_side_words(t, "好像少了执行任务的情况") {
+      Some((x, y, ww, h, _)) =>
+      if !(x >= b.0 - 0.5 && x + ww <= b.0 + b.2 + 0.5 && y >= b.1 - 0.5 && y + h <= b.1 + b.3 + 0.5 && b.1 >= pic[1] + pic[3]) {
+        sf::set_comma_look(false)
+        panic("\{w}: what was said not the bubble under the tile: \{x},\{y} \{ww}x\{h}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}, picture y \{pic[1]}")
+      }
+      None => {
+        sf::set_comma_look(false)
+        panic("\{w}: what was said not drawn")
+      }
+    }
+    match comma_side_words(t, waiting) {
+      Some((x, y, ww, _, a)) => {
+        let ok = if platform == 0 { a > 0.99 && x + ww <= b.0 + 0.5 } else { a > 0.99 && y >= b.1 + b.3 }
+        if !ok {
+          sf::set_comma_look(false)
+          panic("\{w}: waiting misplaced: \{x},\{y} a=\{a}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+        }
+      }
+      None => {
+        sf::set_comma_look(false)
+        let seen = collections::arr_map(t.words(), fn(x) { x.0 + "@" + dmath::format_double_shortest(x.5) }).join(" | ")
+        panic("\{w}: waiting not drawn: " + seen)
+      }
+    }
+    let faults = qt_unknown(t.audit())
+    if faults.length() > 0 {
+      sf::set_comma_look(false)
+      panic("\{w}: audit: " + faults.join(" | "))
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "comma look: what is said of a quote stays in its tile where the message has words of its own or more quotes, or is someone else's" {
+  let cases = [
+    ("words of its own", qt_msg("mine", [qt_quote(comment="这句再看看")], [])),
+    ("two quotes", sfbase::Message::{ ..qt_msg("mine", [qt_quote(comment="这句再看看"), qt_quote(author="Bo", text="第二条", ts="ts3")], []), text: "", md: Option::None, words: Option::None }),
+    ("someone else's", sfbase::Message::{ ..qt_msg("person", [qt_quote(comment="这句再看看")], []), text: "", md: Option::None, words: Option::None }),
+  ]
+  for c in cases {
+    let t = qt_look_tester(c.1, Option::None, 760.0, true)
+    if qt_has_open_mark() {
+      sf::set_comma_look(false)
+      panic("\{c.0}: the old card's mark")
+    }
+    let said = comma_side_words(t, "这句再看看")
+    let primary = sf::theme().p.primary
+    let in_bubble = match said {
+      Some((x, y, _, _, _)) => collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == primary && x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3 })
+      None => {
+        sf::set_comma_look(false)
+        panic("\{c.0}: what was said not drawn")
+      }
+    }
+    if in_bubble {
+      sf::set_comma_look(false)
+      panic("\{c.0}: what was said taken into the bubble")
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "default look: a picture quoted with only a word said of it keeps the old card, what is said in it once" {
+  let t = qt_look_tester(qt_lifted_msg(), Some(cmp_here_bytes(800, 600)), 760.0, false)
+  if !qt_has_open_mark() { panic("default look lost the old card") }
+  if !(comma_side_words(t, "好像少了执行任务的情况") is Some(_)) { panic("default look: what was said not drawn") }
+  if comma_lifted_quote_comment(qt_lifted_msg()) != "" { panic("lifted outside Comma's look") }
+}
+
+///|
+test "comma_lifted_quote_comment: one quote, a word said of it, no words of its own, Comma's look alone" {
+  sf::set_comma_look(true)
+  let lifted = qt_lifted_msg()
+  let got = comma_lifted_message(lifted)
+  let ok = comma_lifted_quote_comment(lifted) == "好像少了执行任务的情况" && got.text == "好像少了执行任务的情况" && got.words is None && got.quotes.length() == 1 && got.quotes[0].comment == "" && got.quotes[0].file == "here.png"
+  let own_words = comma_lifted_quote_comment(qt_msg("mine", [qt_quote(comment="x")], [])) == ""
+  let two = comma_lifted_quote_comment(sfbase::Message::{ ..qt_msg("mine", [qt_quote(comment="x"), qt_quote()], []), text: "" }) == ""
+  let none_said = comma_lifted_quote_comment(sfbase::Message::{ ..qt_msg("mine", [qt_quote()], []), text: "" }) == ""
+  sf::set_comma_look(false)
+  if !(ok && own_words && two && none_said) { panic("lifted \{ok} own \{own_words} two \{two} none \{none_said}") }
+}
