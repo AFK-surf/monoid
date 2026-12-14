@@ -29,6 +29,7 @@ export function installChoose(inner: Inner): Choose {
     othersFound: (scope, id) => inner.presets?.othersFound(scope, id),
     starsChanged: (scope) => carryAll(inner, scope, "stars"),
     guard: (scope) => stationsGuard(inner, scope),
+    hubPickPool: (scope, id, route) => inner.views.hubPickPool(scope, id, route),
   });
   inner.router.owners.push(choose);
   // A profile its station has not checked since it started is checked, once a run.
@@ -124,9 +125,18 @@ export function installChoose(inner: Inner): Choose {
           return Effect.gen(function* () {
             const saved = yield* attempt(() => choose.save(field("station"), field("of"), params));
             if ("done" in saved) return saved.done;
+            // (a connect the Hub runs: its binding written through the Hub, as `connect.hubUpsert`)
+            // (the revision the Hub's write made, as it answered it: what the panel reads at next)
+            let savedRev: number | undefined;
+            const sent = "hub" in saved
+              ? Effect.tap(inner.hubConnectors.run(saved.hub), (made) => Effect.sync(() => {
+                const r = getU(made, "revision");
+                savedRev = typeof r === "number" && r > 0 ? r : (saved.hub.action === "upsert" ? saved.hub.revision : 0) + 1;
+              }))
+              : handlers.op!(inner, { kind: "op", op: saved.op }, progress, at, ctx);
             yield* Effect.ensuring(
-              Effect.tapError(handlers.op!(inner, { kind: "op", op: saved.op }, progress, at, ctx), () => Effect.sync(() => choose.unsaved(field("station"), field("of")))),
-              Effect.sync(() => choose.settled(field("station"), field("of"))),
+              Effect.tapError(sent, () => Effect.sync(() => choose.unsaved(field("station"), field("of")))),
+              Effect.sync(() => choose.settled(field("station"), field("of"), savedRev)),
             );
             return { saved: true, ...(saved.notice !== undefined ? { notice: saved.notice } : {}) };
           });

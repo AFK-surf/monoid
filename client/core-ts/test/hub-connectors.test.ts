@@ -8,7 +8,7 @@ import type { DuplexSocket, Host, WsFrame } from "../src/host.ts";
 import { hubOperation } from "../src/ops.ts";
 import { Runner } from "../src/runtime.ts";
 import { deleteHubConnect, moveToHub, moveToStation } from "../src/station/hub-connect-move.ts";
-import { HubConnectors, mergeHubConnectSettings } from "../src/station/hub-connectors.ts";
+import { HubConnectors, mergeHubConnectSettings, hubConnectShown } from "../src/station/hub-connectors.ts";
 import { HubConnectorRefused, HubStationWire, makeClientHubPqKey } from "../src/station/hub-wire.ts";
 
 test("Hub capability gates connector calls and status events on the existing socket", async (t) => {
@@ -339,4 +339,11 @@ test("a Hub model edit sends the original revision and refreshes from the Hub, n
   role = "member";
   await assert.rejects(Effect.runPromise(connectors.run(op)), (error: unknown) => error instanceof CoreError && error.code === "hub_connectors_unavailable");
   assert.equal(calls.length, 2);
+});
+
+test("a redacted Hub summary says no way of a session, nor what it runs", () => {
+  const shown = hubConnectShown({ connectId: "bot", kind: "slack" });
+  for (const key of ["modeText", "modeShort", "modeLabel", "modeSentence", "runtimeText", "runText"]) assert.equal(shown[key], "", key);
+  const told = hubConnectShown({ connectId: "bot", kind: "slack", mode: "multi-session" });
+  assert.notEqual(told.modeLabel, "");
 });

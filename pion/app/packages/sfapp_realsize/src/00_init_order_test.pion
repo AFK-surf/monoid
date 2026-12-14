@@ -763,12 +763,14 @@ let real_size_known : collections::OrderedMap[String, (Int, Int, Int)] = collect
   "phone profiles-manage", (1037, 747, 158)), ("phone profiles-manage-station", (766, 498, 52)), ("wide profiles-manage", (1334, 1041, 243)), ("wide profiles-manage-station", (1190, 774, 83)),
 ("phone settings-connects-hub", (850, 574, 108)),
 ("phone settings-connect-hub-source", (682, 481, 128)),
-("phone settings-connect-hub-hosted", (485, 342, 40)),
-("phone settings-connect-hub-codex", (503, 354, 43)),
+// Raised once, 2026-12-14: a Monoid Hub connect's page laid out as a station's connect's (sfpages hub_connect.pion: its
+// 运行方式 section, its session's way, its ⋯, and 它为什么不回我？ under it), still under a station's connect's (781, 570, 109).
+("phone settings-connect-hub-hosted", (571, 397, 54)),
+("phone settings-connect-hub-codex", (571, 397, 54)),
 ("wide settings-connects-hub", (1099, 788, 161)),
 ("wide settings-connect-hub-source", (809, 592, 117)),
-("wide settings-connect-hub-hosted", (570, 448, 65)),
-("wide settings-connect-hub-codex", (571, 447, 66)),
+("wide settings-connect-hub-hosted", (637, 491, 81)),
+("wide settings-connect-hub-codex", (637, 491, 81)),
 ("phone settings-security-trusted", (534, 367, 45)),
 ("phone settings-station-tasks-trusted", (664, 467, 76)),
 ("phone settings-vault-trusted", (665, 446, 64)),

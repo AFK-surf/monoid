@@ -1391,7 +1391,7 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     "connect" | "connectCandidates" => {
       let p = Some(codec::Json::Object(params))
       let all = fixture_topic_inner(f, "connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(p, "scope"))), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
-      settings::connect_said(all, settings::text(p, "station"), settings::text(p, "id"), name == "connectCandidates")
+      settings::connect_said(all, settings::text(p, "station"), settings::text(p, "id"), name == "connectCandidates", runtime=settings::text(p, "runtime"))
     }
     // (the accounts a row each and `profile` one whole, of the accounts whole the made-up cores describe: the settings'
     // fixture_profiles.mbt)
@@ -1891,6 +1891,11 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "adbCard" if f.mode == "chat-screens-pc" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("共享调试")), ("line", codec::Json::String("仅安卓 app 支持共享调试")), ("sharing", codec::Json::False), ("lendable", codec::Json::False)])))
     "screenCard" | "adbCard" | "terminalCard" => fixture_link_card(name, params)
+    // (a Hub connect's model control: the models its stations run, no account of theirs)
+    // (its route's stations all offline: no model to pick, its runtime alone)
+    "pick" if params.get("station") is Some(codec::Json::String(st)) && st.ends_with("/hub") && f.mode == "settings-new-hub-connect-offline" =>
+    Some(codec::Json::Object(collections::ordered_map_from_array([("options", codec::Json::Array([])), ("value", codec::Json::Object(collections::ordered_map_new())), ("combos", codec::Json::Array([]))])))
+    "pick" if params.get("station") is Some(codec::Json::String(st)) && st.ends_with("/hub") => Some(fix_hub_pick())
     "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("session:") => Some(if f.mode == "chat-model-pop-acp" { fix_session_pick_acp() } else { fix_session_pick() })
     "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("connect-worker:") =>
     Some(fix_worker_pick(settings::fixture_worker_model()))
