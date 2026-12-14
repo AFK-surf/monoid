@@ -95,6 +95,37 @@ test "connect page: the connects part keeps Telegram as a platform and the codes
   s.dispose()
 }
 
+test "connect page: a database kept by older triggers has the pairing codes made of its overviews as it opens (1:1 with settings-parts.test.ts)" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, s, "cp-migrate")
+  let ov = cp_overview(cp_pairing("mybot", "K7Q2M9XA"), "[]")
+  ce_send(core, OR_ST, "overview", ov)
+  ch_must(cp_column(core.db, OR_ST, "connects").contains("K7Q2M9XA"), "made as it is written")
+  // (what the triggers before made of it: the same without `telegramPairings`)
+  let old : Array[(String, String)] = []
+  match core.db.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%telegramPairings%'") {
+    sql::SqlResult::Ok(rows) => { for r in rows { old.push((sql::col_text(r, 0), sql::col_text(r, 1))) } }
+    sql::SqlResult::Err(e) => panic("connect pairing: " + e.message)
+  }
+  ch_must(old.length() > 0, "a trigger makes the connects column")
+  for t in old {
+    let kept : Array[String] = []
+    for line in t.1.split("\n") {
+      if !line.contains("'telegramPairings', json(CASE") { kept.push(line) }
+    }
+    let was = kept.join("\n").replace("'directory', json('[]'), 'telegramPairings', json('[]'),", "'directory', json('[]'),")
+    mt_run(core.db, "DROP TRIGGER " + t.0)
+    mt_run(core.db, was)
+  }
+  let dropped = "{\"connects\":[],\"slackApps\":[],\"profiled\":true,\"connectRuntimeChange\":false,\"directory\":[],\"platforms\":[\"slack\",\"telegram\"]}"
+  mt_run(core.db, "UPDATE station_part SET connects = ? WHERE address = ?", params=[base_codec::json_str(dropped), base_codec::json_str(OR_ST)])
+  ch_must(!cp_column(core.db, OR_ST, "connects").contains("K7Q2M9XA"), "the older triggers' part has no code")
+  let reopened = or_core(rt, s, "cp-migrate")
+  ch_must(cp_column(reopened.db, OR_ST, "connects").contains("K7Q2M9XA"), "made again of the overview: " + cp_column(reopened.db, OR_ST, "connects"))
+  s.dispose()
+}
+
 test "connect page: telegram.pair answers with an overview, and a page open on the connect is told its code and QR in the same subscription" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

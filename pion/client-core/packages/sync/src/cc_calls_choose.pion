@@ -143,15 +143,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
             }
           }
           OpEffect::Overview | OpEffect::OverviewAlso(_) | OpEffect::Connect(_) | OpEffect::Slack => {
-            let inline_ov : Option[base_codec::Json] = match present::cj_get(parsed, "overview") {
-              Some(ov) => if present::cj_is_obj(ov) && present::cj_get(ov, "connects").is_some() && present::cj_get(ov, "profiles").is_some() { Some(ov) } else { None }
-              None =>
-              if present::cj_is_obj(parsed) && present::cj_get(parsed, "connects").is_some() && present::cj_get(parsed, "profiles").is_some() {
-                Some(parsed)
-              } else {
-                None
-              }
-            }
+            let inline_ov = inline_overview_of(parsed)
             match inline_ov {
               Some(ov) => self.keep_inline_overview(canon, ov)
               None => ()
@@ -1059,5 +1051,19 @@ fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base
       })
     }
     sql::SqlResult::Err(_) => ()
+  }
+}
+
+///|
+/// The overview a write's answer carries inline: `{overview}` or the full overview itself.
+fn inline_overview_of(parsed : base_codec::Json) -> Option[base_codec::Json] {
+  match present::cj_get(parsed, "overview") {
+    Some(ov) => if present::cj_is_obj(ov) && present::cj_get(ov, "connects").is_some() && present::cj_get(ov, "profiles").is_some() { Some(ov) } else { None }
+    None =>
+    if present::cj_is_obj(parsed) && present::cj_get(parsed, "connects").is_some() && present::cj_get(parsed, "profiles").is_some() {
+      Some(parsed)
+    } else {
+      None
+    }
   }
 }

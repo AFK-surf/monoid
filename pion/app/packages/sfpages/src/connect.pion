@@ -729,15 +729,17 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
       }
     })
   }
+  // (the page not caught up with the answer's code: the answer's is the latest code known, so it is drawn, never the
+  // older code the page held, also while the station is away)
   let shown = fn() -> Option[codec::Json] {
-    if offline() { held.get() } else if caught_up.get() { pairing() } else { fallback.get() }
+    if !caught_up.get() { fallback.get() } else if offline() { held.get() } else { pairing() }
   }
   let shown_qr = fn() -> Option[codec::Json] {
-    if offline() { held_qr.get() } else if caught_up.get() { qr() } else { settings::field(fallback.get(), "qr") }
+    if !caught_up.get() { settings::field(fallback.get(), "qr") } else if offline() { held_qr.get() } else { qr() }
   }
   ask(fn() {
     open_dialog_nodes(sf::t("web-pages.connect.telegram.pair"), fn(v, _) {
-      v.reacts(at_start=true, fn() { settings::text(pairing(), "code") + "|" + telegram_user_ids(users()).join(",") }, fn(_) {
+      v.reacts(at_start=true, fn() { settings::text(pairing(), "code") + "|" + telegram_user_ids(users()).join(",") + "|" + (if offline() { "away" } else { "here" }) }, fn(_) {
         let live = live_code()
         let away = signals::untracked(offline)
         if live != "" {
@@ -753,7 +755,11 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
         if !signals::untracked(fn() { caught_up.get() }) {
           let want = signals::untracked(fn() { settings::text(fallback.get(), "code") })
           let ids = signals::untracked(fn() { telegram_user_ids(users()) })
-          if (live != "" && (live == want || live != signals::untracked(fn() { prior_code.get() }))) || ids != signals::untracked(fn() { open_ids.get() }) {
+          let prior = signals::untracked(fn() { prior_code.get() })
+          // (a page that held a code when the answer came and holds none now, its station there, says it let go of: the
+          // answer's code too, which is not waited for; a page that held none is still waiting for it)
+          let let_go = live == "" && !away && prior != ""
+          if (live != "" && (live == want || live != prior)) || ids != signals::untracked(fn() { open_ids.get() }) || let_go {
             caught_up.set(true)
             fallback.set(Option::None)
           }

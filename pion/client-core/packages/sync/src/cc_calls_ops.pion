@@ -522,10 +522,8 @@ fn ClientCore::call_station_read(
       // (an inline `overview` of the answer, `telegram.pair`'s: kept before the answer goes out, so a page open on what
       // it changed is told at once, as the writes' `afterWrite` does)
       (OpEffect::Overview, protocol::CoreEvent::Ok(_, value, _)) =>
-      match present::cj_get(value, "overview") {
-        Some(ov) => if present::cj_is_obj(ov) && present::cj_get(ov, "connects").is_some() && present::cj_get(ov, "profiles").is_some() {
-          self.keep_inline_overview(canon, ov)
-        }
+      match inline_overview_of(value) {
+        Some(ov) => self.keep_inline_overview(canon, ov)
         None => ()
       }
       _ => ()

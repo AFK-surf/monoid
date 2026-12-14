@@ -697,6 +697,14 @@ pub fn fixture_telegram_offline() -> Unit {
 }
 
 ///|
+/// Connect k1's station back (settings-connect-telegram): its page says what the station holds now, a code let go of
+/// while it was away (`fixture_telegram_pairing_gone`) included.
+pub fn fixture_telegram_online() -> Unit {
+  fx_telegram_offline.v = false
+  fx_changed()
+}
+
+///|
 /// `v`, the connects' rows, with connect k1's pairing code (fixture_telegram_pairing) and its QR code on its page, and its
 /// users as the used code left them (fixture_telegram_pairing_gone).
 fn fx_with_telegram_pairing(v : codec::Json) -> codec::Json {
