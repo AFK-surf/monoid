@@ -73,6 +73,7 @@ fn Plane::member_duplex_open(
     sid: sid,
     key: vkey,
     is_peer: false,
+    full_peer: false,
     in_box: in_box,
     cancel: cancel,
     plane_done: plane_done,
@@ -291,6 +292,7 @@ fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64
     sid: sid,
     key: req.viewer_key,
     is_peer: false,
+    full_peer: false,
     in_box: in_box,
     cancel: req.cancel,
     plane_done: plane_done,
@@ -461,15 +463,38 @@ fn Plane::peer_device_duplex_open(
   device : String,
   client_fin : Bool,
 ) -> Unit {
+  self.peer_duplex_open(s,ws,MemberDuplexKind::PeerRig,"PEER_RIG",device,"{}",client_fin,(404,"that station has no devices: it may need an update"),"device tunnel dispatcher is busy")
+}
+
+// Hands an admitted `stillfail/http/1` web request or WebSocket (`tcp` not true, peer-http.ts `answer`) of a full
+// station of `ws` to the same dispatcher (host_main serves it on a loopback port), cut as that station leaves `ws`.
+fn Plane::peer_http_duplex_open(self : Plane, s : Served, ws : String, head : base_codec::Json, path : String) -> Unit {
+  let method = station_common::json_str_field(head, "method").unwrap_or("GET")
+  let headers = base_codec::json_stringify(base_codec::json_get(head, "headers").unwrap_or(base_codec::json_arr([])))
+  self.peer_duplex_open(s,ws,MemberDuplexKind::PeerHttp,method,path,headers,s.frame.eof,(503,"that station cannot serve web requests now: try again shortly"),"that station is busy with web requests: try again shortly")
+}
+
+fn Plane::peer_duplex_open(
+  self : Plane,
+  s : Served,
+  ws : String,
+  kind : MemberDuplexKind,
+  method : String,
+  path : String,
+  headers : String,
+  client_fin : Bool,
+  unserved : (Int, String),
+  busy : String,
+) -> Unit {
   let sink = match self.members.duplex_sink {
     Some(q) => q
     None => {
-      self.refuse_served(s, 404, "that station has no devices: it may need an update")
+      self.refuse_served(s, unserved.0, unserved.1)
       return
     }
   }
   if !sink.try_reserve() {
-    self.refuse_served(s, 503, "device tunnel dispatcher is busy")
+    self.refuse_served(s, 503, busy)
     return
   }
   let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(32)
@@ -493,6 +518,7 @@ fn Plane::peer_device_duplex_open(
     sid: s.stream,
     key: pkey,
     is_peer: true,
+    full_peer: kind is PeerHttp,
     in_box: in_box,
     cancel: cancel,
     plane_done: plane_done,
@@ -522,13 +548,13 @@ fn Plane::peer_device_duplex_open(
     lock_proof: None,
   }
   let open_msg = MemberDuplexOpen::{
-    kind: MemberDuplexKind::PeerRig,
+    kind: kind,
     viewer: peer_viewer,
     viewer_key: pkey,
     conn: s.conn,
-    method: "PEER_RIG",
-    path: device,
-    headers: "{}",
+    method: method,
+    path: path,
+    headers: headers,
     head_json: head_json,
     carry: carry,
     client_fin: client_fin,
@@ -557,6 +583,13 @@ fn Plane::peer_duplex_conn_closed(self : Plane, conn : Int64) -> Unit {
   }
 }
 
+fn full_member_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Bool {
+  for m in store.full_memberships(secs.to_double()) {
+    if m.workspace == ws { return true }
+  }
+  false
+}
+
 // Re-checks active `stillfail/http/1` peer device tunnels and connections when `cloud.json`, rosters,
 // or workspace memberships change: immediately cuts tunnels for left/removed workspaces or evicted peers.
 fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
@@ -567,8 +600,15 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
     let sep = d.key.index_of("\u{0}")
     let ws = if sep >= 0 { d.key.slice(0, sep) } else { "" }
     let peer = if sep >= 0 { d.key.slice(sep + 1, d.key.length()) } else { "" }
-    let ws_gone = store.removed() || (store.rig_in(ws).is_none() && store.membership(ws, secs.to_double()).is_none())
-    let peer_gone = store.peers_current && eligible_peer_http(store, ws, peer, secs).is_none()
+    // A web request (`full_peer`) goes as its station or this one stops being a full one of `ws`; a device tunnel as
+    // neither is in `ws` at all.
+    let ws_gone = if d.full_peer {
+      store.removed() || !full_member_of(store, ws, secs)
+    } else {
+      store.removed() || (store.rig_in(ws).is_none() && store.membership(ws, secs.to_double()).is_none())
+    }
+    let still = if d.full_peer { eligible(store, ws, peer, secs) } else { eligible_peer_http(store, ws, peer, secs) }
+    let peer_gone = store.peers_current && still.is_none()
     if ws_gone || peer_gone {
       self.duplex_cut(token, d)
     }

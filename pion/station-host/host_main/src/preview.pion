@@ -143,9 +143,14 @@ fn find_header_end(buf : Bytes) -> Int {
   -1
 }
 
+// station/src/jobs/preview.ts:16 HOP but `authorization`: a hop's headers, never passed on either way.
+fn is_preview_hop_header(kl : String) -> Bool {
+  kl == "host" || kl == "connection" || kl == "keep-alive" || kl == "proxy-connection" || kl == "transfer-encoding" || kl == "upgrade" || kl == "te" || kl == "trailer" || kl == "traceparent" || kl == "tracestate" || kl == "stillfail-lang"
+}
+
 // Aligned with station/src/jobs/preview.ts:16,53 — strip hop headers, Authorization, and Accept-Encoding.
 fn is_stripped_preview_req_header(kl : String) -> Bool {
-  kl == "host" || kl == "connection" || kl == "keep-alive" || kl == "proxy-connection" || kl == "proxy-authorization" || kl == "transfer-encoding" || kl == "upgrade" || kl == "te" || kl == "trailer" || kl == "authorization" || kl == "traceparent" || kl == "tracestate" || kl == "stillfail-lang" || kl == "accept-encoding" || kl.starts_with("x-stillfail-")
+  is_preview_hop_header(kl) || kl == "authorization" || kl == "proxy-authorization" || kl == "accept-encoding" || kl.starts_with("x-stillfail-")
 }
 
 fn build_upstream_preview_head(

@@ -528,10 +528,12 @@ spawn	host_main/src/main.pion	serve_doors	status_roster.wait,status_events.try_s
 spawn	host_main/src/main.pion	serve_doors	updates.next_change,sessions.try_send	resident	1
 spawn	host_main/src/main.pion	serve_doors	watch_backup_config,Some	resident	1
 spawn	host_main/src/member_screen_stream.pion	serve_member_screen	host_connects::serve_desktop_screen,host_connects::simulator_screen_id	resource	1
+spawn	host_main/src/peer_http.pion	peer_http_exchange	peer_http_upload	resource	1
+spawn	host_main/src/peer_http.pion	serve_member_peer_http	peer_http_exchange,tcp_close	resource	1
+spawn	host_main/src/preview_ws.pion	bridge_member_preview_ws	host_runtime::subscribe,write_bytes_fd	resource	1
 spawn	host_main/src/preview_ws.pion	pump_preview_ws	host_runtime::subscribe,PreviewFrameReader::new	resource	1
 spawn	host_main/src/preview_ws.pion	pump_preview_ws	host_runtime::subscribe,ptr_alloc	resource	1
 spawn	host_main/src/preview_ws.pion	pump_preview_ws	host_runtime::subscribe,websocket::Decoder::new	resource	1
-spawn	host_main/src/preview_ws.pion	serve_member_preview_socket	host_runtime::subscribe,write_bytes_fd	resource	1
 spawn	host_main/src/replica.pion	service_loop	run_exporter_actor	resident	1
 spawn	host_main/src/rig.pion	run_rig_duplex_dispatcher	handle_peer_rig_duplex_open,open.reply_error	resource	1
 spawn	host_main/src/rig.pion	serve_rig	host_mesh::run_mesh_actor,Err	resident	1

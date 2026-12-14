@@ -451,6 +451,8 @@ pub enum MemberDuplexKind {
   PeerRig
   Phone
   PreviewSocket
+  // Another station's web request or WebSocket on `stillfail/http/1` (peer-http.ts `answer`), for a service here.
+  PeerHttp
 }
 
 pub fn classify_member_duplex(head : base_codec::Json) -> Option[MemberDuplexKind] {
@@ -533,7 +535,7 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
       }
       Ok(())
     }
-    MemberDuplexKind::PeerRig => Err((404, "not found"))
+    MemberDuplexKind::PeerRig | MemberDuplexKind::PeerHttp => Err((404, "not found"))
     MemberDuplexKind::Phone => {
       if viewer.read_only() {
         return Err((403, "read-only members cannot lend or use phones"))
