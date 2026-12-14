@@ -1940,24 +1940,21 @@ jobs:
       # (a branch saves no CAS: pion-ui.yml's pion-client-core-test, building the same packages, seeds it)
       - uses: ./.github/actions/pion-ui
         with: { slot: pion-scale-gate, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
-      - name: The TypeScript core's packages (its lockfile alone, for the corpus rig and the WASM SQLite the gate counts on)
-        run: cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline
-      # (the build and, where main kept none of this key, the corpus, side by side: one is the Pion toolchain's, the
-      # other node's)
+      - name: The root's packages (its lockfile alone, for the corpus's cryptography and the WASM SQLite the gate counts on)
+        run: pnpm install --frozen-lockfile --prefer-offline
+      # (parity_cli built once, then, where main kept none of this key, the corpus made by it: the corpus is made by the
+      # Pion core, so it waits on the build)
       - name: The build, and the corpus where main kept none
         run: |
           t0=$(date +%s)
-          ( "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli > "$RUNNER_TEMP/parity_cli.log" 2>&1; rc=$?; echo "[timing] pion-scale-gate build: $(( $(date +%s) - t0 )) s"; exit $rc ) &
-          build=$!
-          status=0
+          "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli > "$RUNNER_TEMP/parity_cli.log" 2>&1 || { cat "$RUNNER_TEMP/parity_cli.log"; exit 1; }
+          echo "[timing] pion-scale-gate build: $(( $(date +%s) - t0 )) s"
           if [ '${{ steps.kept.outputs.cache-hit }}' != 'true' ]; then
-            node pion/client-core/test/pion-scale-corpus.mjs --make "$PION_SCALE_CORPUS_DIR" || status=1
+            PION_PARITY_BIN="$RUNNER_TEMP/parity_cli" node pion/client-core/test/pion-scale-corpus.mjs --make "$PION_SCALE_CORPUS_DIR"
             echo "[timing] pion-scale-gate corpus: $(( $(date +%s) - t0 )) s"
           else
             echo "[timing] pion-scale-gate corpus: 0 s (main's, of this key)"
           fi
-          wait $build || { cat "$RUNNER_TEMP/parity_cli.log"; status=1; }
-          exit $status
       - name: The gate
         run: |
           t0=$(date +%s)

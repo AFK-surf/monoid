@@ -15,12 +15,13 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { dropOneFails, held, judge, said, wouldBe } from "../../../scripts/scale-gate.ts";
 import { Pion } from "./parity-b6d2-budgets-support.mjs";
-import { FACTOR, KNOBS, SIZES, corpusDir, corpusIn } from "./pion-scale-corpus.mjs";
+import { FACTOR, KNOBS, SIZES, corpusDir, corpusFaults, corpusIn, firstFrameFault } from "./pion-scale-corpus.mjs";
 import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-known.mjs";
 import { Replay, loadRealSize, seedOf } from "./real-size-replay.mjs";
 import { listCounts, projectCounts } from "../scripts/maint-sql.mjs";
@@ -34,6 +35,8 @@ const DAILY = FACTOR !== 3;
 /// How many sizes are made and replayed at once: a runner's two cores.
 const AT_ONCE = Number(process.env.PION_SCALE_AT_ONCE ?? "2");
 const print = process.env.PION_SCALE_PRINT === "1";
+/// The tables written before each way is first asked (`budget.written`): the chat list's.
+const WRITTEN = ["chat"];
 
 let dir;
 let bin;
@@ -60,7 +63,7 @@ after(() => {
 /// there first where none of the same is.
 async function corpusAt(realSize, to) {
   const t0 = Date.now();
-  fs.cpSync(await corpusIn(corpusDir(), realSize), to, { recursive: true });
+  fs.cpSync(await corpusIn(corpusDir(), realSize, bin), to, { recursive: true });
   if (print) console.log(`[timing] corpus ${JSON.stringify(realSize)}: ${Date.now() - t0} ms`);
 }
 
@@ -73,6 +76,14 @@ async function measured(name, realSize) {
   await corpusAt(realSize, at);
   const seeds = pathToFileURL(`${at}/`);
   const corpus = loadRealSize(seeds);
+  // (what it is made to hold, its databases' too: a corpus that lost a way asked or the stations down is never measured)
+  const dbs = Object.keys(corpus.runs).map((run) => new DatabaseSync(seedOf(run, at, seeds), { readOnly: true }));
+  try {
+    const rows = Object.fromEntries(Object.keys(corpus.runs).map((run, i) => [run, (sql, ...params) => dbs[i].prepare(sql).all(...params).map((r) => Object.values(r))]));
+    assert.deepEqual(await corpusFaults(corpus, realSize, rows), [], `${name}: the corpus`);
+  } finally {
+    for (const db of dbs) db.close();
+  }
   const runs = {};
   const text = {};
   for (const [run, r] of Object.entries(corpus.runs)) {
@@ -93,6 +104,10 @@ async function measured(name, realSize) {
     try {
       await rp.steps(r.steps.map(({ op, args, ref }) => ({ op, args: args ?? corpus.said[ref] })));
       await rp.advanceTo(r.at);
+      // (the chat list's rows written as the restart's events would write rows that differ from what the device kept: what
+      // the restart's own pages read of them is read again, so a database already as its events write it hides none of
+      // the statements a first answer of the lists, their groups, projects and tags runs)
+      await rp.step({ op: "budget.written", args: { tables: WRITTEN } });
       if (print) console.log(`[timing] ${name} ${run}: replayed in ${Date.now() - begun} ms`);
       for (const { name: way, id, subscribe } of r.asked) {
         buckets = {};
@@ -101,8 +116,11 @@ async function measured(name, realSize) {
         const t = meter.table(true);
         assert.equal(t.other.calls, 0, `${way}: the meter spilled statements into other`);
         for (const e of t.entries) text[e.fp] = e.text;
-        const value = frame && "value" in frame ? frame.value : frame;
-        runs[way] = { sql: sumsOf(t), buckets, out: Buffer.byteLength(JSON.stringify(value ?? null)) };
+        // (each way is first answered with its own value, of its shape: none, a refusal or another's, counted all the same,
+        // would hide it shrinking to nothing)
+        const fault = firstFrameFault(frame, 3000 + id, way);
+        assert.equal(fault, null, `${name} ${run} ${fault}`);
+        runs[way] = { sql: sumsOf(t), buckets, out: Buffer.byteLength(JSON.stringify(frame.value)) };
         buckets = undefined;
         await rp.wire({ id: 3000 + id, unsubscribe: true });
       }
@@ -125,11 +143,16 @@ test("what the Pion core runs answering each way the app asks follows what it se
   await Promise.all(Array.from({ length: AT_ONCE }, next));
   const text = Object.assign({}, ...Object.values(sizes).map((s) => s.text));
   const one = sizes["k = 1"].runs;
+  for (const knob of Object.keys(KNOBS)) {
+    assert.deepEqual(Object.keys(sizes[knob].runs).sort(), Object.keys(one).sort(), `${knob}: not the ways asked at k = 1`);
+  }
   const violations = [];
   for (const knob of Object.keys(KNOBS)) {
     for (const [way, a] of Object.entries(one)) {
       const b = sizes[knob].runs[way];
-      if (b !== undefined) violations.push(...judge(way, knob, a, byChatBuckets(way, a, b, a.buckets, b.buckets)));
+      // (every way asked at one is asked at each size: one missing would never be judged)
+      assert.ok(b !== undefined, `${way}: asked at k = 1, not at ${knob}`);
+      violations.push(...judge(way, knob, a, byChatBuckets(way, a, b, a.buckets, b.buckets)));
     }
   }
   const [tables, others] = DAILY ? [{ KNOWN_TEN }, { KNOWN_RUN, GROWS_RUN, FULLSCAN }] : [{ KNOWN_RUN, GROWS_RUN, FULLSCAN }, { KNOWN_TEN }];

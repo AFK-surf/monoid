@@ -34,7 +34,10 @@ export const KNOWN_RUN = {
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 1522,
   "fleet | chats | 27b20984e9467050 | steps": 529,
   "fleet | chats | 27b20984e9467050 | stepsMax": 632,
+  "fleet | chats | 483854e5a678ceb7 | steps": 182,
+  "fleet | chats | 483854e5a678ceb7 | stepsMax": 186,
   "fleet | stations | 27b20984e9467050 | calls": 15,
+  "fleet | stations | 483854e5a678ceb7 | calls": 12,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
   "fleet | stations | 9b676ab8d2d4b615 | steps": 713,
   "fleet | stations | 9b676ab8d2d4b615 | stepsMax": 713,
@@ -79,8 +82,11 @@ export const KNOWN_TEN = {
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 5022,
   "fleet | chats | 27b20984e9467050 | steps": 1782,
   "fleet | chats | 27b20984e9467050 | stepsMax": 2124,
+  "fleet | chats | 483854e5a678ceb7 | steps": 572,
+  "fleet | chats | 483854e5a678ceb7 | stepsMax": 576,
   "fleet | stations | 27b20984e9467050 | calls": 50,
   "fleet | stations | 27b20984e9467050 | stepsMax": 416,
+  "fleet | stations | 483854e5a678ceb7 | calls": 40,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
   "fleet | stations | 9b676ab8d2d4b615 | steps": 2288,
   "fleet | stations | 9b676ab8d2d4b615 | stepsMax": 2288,
@@ -139,6 +145,8 @@ export const WHY = {
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "42302604cbbbd0eb":
     "Its steps a run grow with the data (station). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "483854e5a678ceb7":
+    "The chats of a station in a state (chat_listed, `state IS ?`), read again for each station: its range grows with the station's chats and its runs with the stations. Measured since the gate writes the chat list's rows before each way is first asked (as a restart whose events rewrite them does), which the fleet's kept states hid before. Mender: the database performance line.",
   "67fabeb8c86340ff":
     "Its steps a run grow with the data (draft, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "7a00ead359814dd8":

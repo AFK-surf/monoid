@@ -139,6 +139,12 @@ test("changes to the SQLite WASM build or its hosts run the Pion scale gate on b
     "web/src/core/sql-meter.ts",
     "web/src/core/wasm-sql.ts",
     "pion/client-core/test/chat-counts-scale.ts",
+    "pion/client-core/scripts/pion-scale-corpus-gen.mjs",
+    "pion/client-core/test/scale/core.ts",
+    "pion/client-core/test/scale/real-size.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+    ".node-version",
   ]) {
     assert.equal(plan(file).pion_scale, "true", file);
     assert.equal(plan(file, { GITHUB_REF: "refs/heads/main" }).pion_scale, "false", file);
