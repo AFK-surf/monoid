@@ -1944,12 +1944,12 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.deepEqual([...mainPlanned].sort(), [...allParts].sort());
 
   const stationFlags = { station: "true", station_host_macos: "true", station_windows_test: "true" };
-  const pr = runNativesPlan("refs/pull/42/merge", { ...stationFlags, core_tests: "true" }, "pull_request");
+  const pr = runNativesPlan("refs/pull/42/merge", stationFlags, "pull_request");
   for (const key of ["mac", "mac_reader", "mac_shell_station", "mac_station_pion", "mac_main", "win"]) {
     assert.equal(pr[`missing_${key}_list`], "", key);
   }
   assert.doesNotMatch(pr.branch_manifests!, /win32|mac|ios|android/);
-  assert.equal(pr.missing_harness_list, "pion-harness:linux-x64");
+  assert.equal(pr.missing_harness_list, "");
   assert.match(pr.linux_host_matrix!, /screen-linux:linux-x64/);
   assert.match(pr.linux_host_matrix!, /iroh-wasm:wasm32/);
   assert.match(pr.linux_host_readers_matrix!, /station-pion:linux-x64/);
@@ -1957,8 +1957,8 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.deepEqual(JSON.parse(pr.linux_matrix!).include.map((e: { parts: string }) => e.parts), ["shell-station:linux-arm64"]);
   assert.equal(pr.linux_readers_matrix, '{"include":[]}');
   assert.equal(runNativesPlan("refs/pull/42/merge", {}, "pull_request").linux_matrix, '{"include":[]}');
-  const queue = runNativesPlan("refs/heads/gh-readonly-queue/main/pr-42", { ...stationFlags, core_tests: "true" }, "merge_group");
-  assert.equal(queue.missing_harness_list, "pion-harness:linux-x64");
+  const queue = runNativesPlan("refs/heads/gh-readonly-queue/main/pr-42", stationFlags, "merge_group");
+  assert.equal(queue.missing_harness_list, "");
   assert.match(queue.linux_matrix!, /win32-arm64/);
   assert.match(queue.linux_matrix!, /win32-x64/);
   assert.match(queue.linux_readers_matrix!, /station-pion:linux-arm64/);
@@ -1974,7 +1974,6 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     mac_build_macos: "false",
     check_mac: "false",
     station_host_macos: "false",
-    core_tests: "false",
   });
   assert.equal(quietBranch.linux_matrix, '{"include":[]}', "non-station branch builds zero cross targets");
   assert.equal(quietBranch.linux_readers_matrix, '{"include":[]}');
@@ -1990,7 +1989,6 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     check_mac: "false",
     station_host_macos: "true",
     station_host_macos_sessions: "true",
-    core_tests: "false",
   });
   assert.equal(macHostBranch.missing_mac_shell_station_list, "shell-apple-station:darwin-arm64");
   assert.equal(macHostBranch.missing_mac_reader_list, "cli:darwin-arm64");
@@ -2011,7 +2009,6 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     mac_build_macos: "false",
     check_mac: "false",
     station_host_macos: "false",
-    core_tests: "false",
   });
   assert.ok(winTestBranch.linux_matrix!.includes("win32-x64") && winTestBranch.linux_matrix!.includes("win32-arm64"), winTestBranch.linux_matrix);
   assert.ok(!winTestBranch.linux_matrix!.includes("android-arm64"), "branch never builds android-arm64");
@@ -2025,14 +2022,13 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     mac_build_macos: "false",
     check_mac: "false",
     station_host_macos: "false",
-    core_tests: "false",
   });
   assert.ok(smokeBranch.linux_host_matrix!.includes("screen-linux:linux-x64"), smokeBranch.linux_host_matrix);
   assert.equal(smokeBranch.linux_matrix, '{"include":[]}');
 
   // 6. check-base runs G3 (station-pion) whatever `station` says: a change to its test or the pipeline alone plans
   //    station-pion:linux-x64 for natives-readers-linux, once; without check-base it is not planned.
-  const quiet = { station: "false", station_windows_test: "false", release_smoke: "false", mac_build_macos: "false", check_mac: "false", station_host_macos: "false", core_tests: "false" };
+  const quiet = { station: "false", station_windows_test: "false", release_smoke: "false", mac_build_macos: "false", check_mac: "false", station_host_macos: "false" };
   const stationPionPlanned = (out: Record<string, string>) =>
     (JSON.parse(out.linux_host_readers_matrix!).include as Array<{ parts: string }>).flatMap((e) => e.parts.split(/\s+/)).filter((p) => p === "station-pion:linux-x64").length;
   for (const [ref, event] of [["refs/pull/42/merge", "pull_request"], ["refs/heads/gh-readonly-queue/main/pr-42", "merge_group"]] as const) {
@@ -2452,7 +2448,6 @@ exit 1
       release_smoke: "false",
       side_core: "false",
       bundle: "false",
-      core_tests: "false",
       station_host_sessions: "false",
       cold_start: "true",
     });
@@ -2465,14 +2460,6 @@ exit 1
   for (const ev of ["pull_request", "merge_group"]) {
     const r = runNatives(ev, { bundle: "true" });
     assert.deepEqual(r.missingCalls, ["iroh-wasm:wasm32"], `${ev} bundle-only wants iroh-wasm:wasm32`);
-  }
-
-  // Only core_tests=true: wants mesh:linux-x64 + pion-harness:linux-x64.
-  for (const ev of ["pull_request", "merge_group"]) {
-    const r = runNatives(ev, { core_tests: "true" });
-    assert.equal(r.missingCalls.length, 1);
-    assert.deepEqual(r.missingCalls[0]!.trim().split(/\s+/).sort(), ["mesh:linux-x64", "pion-harness:linux-x64"]);
-    assert.equal(r.out.natives_harness, "needed");
   }
 
   // Only station_host_sessions=true: wants shell-station, runner, cli on linux-x64.

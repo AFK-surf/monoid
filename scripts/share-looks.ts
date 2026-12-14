@@ -1,21 +1,17 @@
 // The share card's looks' files on still.fail's site (web/public/share-looks/<drawing>/: their pictures, the face their
-// words are in) as the core fetches them (client/core-ts/src/share-looks.ts: each file's size and hash, a file had
-// whole and checked by them before it is kept). Run after a drawing's files are put there or made again
-// (scripts/fonts.py --share makes its faces):
+// words are in) as the core fetches them (pion/client-core/packages/present/src/fonts_files.pion `share_looks_want`:
+// each file's size and hash, a file had whole and checked by them before it is kept). Run after a drawing's files are
+// put there or made again (scripts/fonts.py --share makes its faces):
 //
-//   node scripts/share-looks.ts               client/core-ts/src/share-looks.ts written again from the files
-//   node scripts/share-looks.ts --check       fails where it does not say the files as they are
+//   node scripts/share-looks.ts [--check]     fails where share_looks_want does not say the files as they are (every
+//                                             file there and nothing else, each its size and hash), printing its arms
 //   node scripts/share-looks.ts --self-test   what share_looks_want's check must refuse
-//
-// Both write and check also hold the Pion core's table of them (pion/client-core/packages/present/src/fonts_files.pion
-// `share_looks_want`) to the files: every file there and nothing else, each its size and hash.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..");
 const SITE = join(ROOT, "web/public/share-looks");
-const OUT = join(ROOT, "client/core-ts/src/share-looks.ts");
 const PION = "pion/client-core/packages/present/src/fonts_files.pion";
 
 /// Each file of the site's looks (`<drawing>/<name>`), its size and hash.
@@ -79,16 +75,9 @@ export function pionWrong(text: string, want: Map<string, { bytes: number; sha25
   return errors;
 }
 
-export function made(): string {
-  const lines: string[] = [];
-  for (const [file, { bytes, sha256 }] of files()) lines.push(`  "${file}": { bytes: ${bytes}, sha256: "${sha256}" },`);
-  return `// Made by scripts/share-looks.ts from web/public/share-looks/: do not edit.
-// The share card's looks' files on still.fail's site (\`<drawing>/<name>\`), each its size and hash: the core has one
-// whole and as said before it keeps it (font-files.ts \`share\`).
-export const SHARE_LOOKS_FILES: Record<string, { bytes: number; sha256: string }> = {
-${lines.join("\n")}
-};
-`;
+/// `share_looks_want`'s arms of the files as they are.
+export function arms(): string {
+  return [...files()].map(([file, { bytes, sha256 }]) => `    "${file}" => Some((${bytes}L, "${sha256}"))`).join("\n");
 }
 
 /// `pionWrong` held to what it must refuse: a guard, a computed answer, an arm after `_ => None`, none of it.
@@ -123,18 +112,7 @@ if (import.meta.main && process.argv.includes("--self-test")) {
 } else if (import.meta.main) {
   const pion = pionWrong(readFileSync(join(ROOT, PION), "utf8"), files());
   if (pion.length > 0) {
-    console.error(`${pion.join("\n")}\nwrite share_looks_want of the files as they are`);
+    console.error(`${pion.join("\n")}\nwrite share_looks_want of the files as they are:\n${arms()}\n    _ => None`);
     process.exit(1);
-  }
-  const text = made();
-  // (the TypeScript core's table, where that core is still checked out)
-  if (!existsSync(dirname(OUT))) process.exit(0);
-  if (process.argv.includes("--check")) {
-    if (readFileSync(OUT, "utf8") !== text) {
-      console.error("client/core-ts/src/share-looks.ts does not say web/public/share-looks/ as it is: node scripts/share-looks.ts");
-      process.exit(1);
-    }
-  } else {
-    writeFileSync(OUT, text);
   }
 }

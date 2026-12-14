@@ -4,11 +4,10 @@
 // what each is made of (`corpusKey`).
 //
 //   node pion/client-core/test/pion-scale-corpus.mjs --key          what every size's corpus is made of, one key (CI's cache)
-//   node pion/client-core/test/pion-scale-corpus.mjs --inputs       what check.sh checks the checked-in corpus by
 //   node pion/client-core/test/pion-scale-corpus.mjs --make <dir>   each size's made in <dir>, two at a time
 //
 // `PION_PARITY_BIN`: the `parity_cli` that makes them (else built once, `--release`). Needs the root's packages
-// (`pnpm install` there: `@noble/*`, as the workspace's records are signed and sealed), nothing of `client/core-ts`.
+// (`pnpm install` there: `@noble/*`, as the workspace's records are signed and sealed), no TypeScript core.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -93,18 +92,6 @@ export const MADE_OF = {
     "pnpm-lock.yaml",
   ],
 };
-
-/// What the checked-in corpus (real-size-replay.mjs `REAL_SIZE_DIR`, made by the TypeScript core's rig:
-/// scripts/real-size-corpus.mjs) is checked against as it is made again (scripts/check.sh's "the checked-in real-size
-/// corpus made again", `real-size-corpus.mjs --check`): the TypeScript core whole and what its rig is made of, and the
-/// checked-in corpus itself. Printed by `--inputs` for check.sh to run it by and remember it.
-export const CHECK_INPUTS = [
-  "client/core-ts/src", "client/core-ts/test", "client/i18n", "shared",
-  "pion/client-core/scripts/real-size-corpus.mjs", "pion/client-core/test/pion-scale-corpus.mjs", "pion/client-core/test/real-size-replay.mjs",
-  "pion/client-core/test/parity-b6d2-budgets-support.mjs", "client/base64.ts", "client/calendar.ts", "client/client-auth.ts", "client/delta-apply.ts",
-  "client/device-topics.ts", "client/format.ts", "client/host-sql.ts", "client/json.ts", "client/whitespace.ts", "client/core-ts/package.json",
-  "client/core-ts/pnpm-lock.yaml", ".node-version", "pion/app/TOOLCHAIN", "web/public/avatars/index.json", "pion/client-core/test/real-size",
-];
 
 let made;
 /// The files of `MADE_OF`, each with its bytes' digest, sorted (read once a process).
@@ -286,8 +273,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const h = createHash("sha256");
     for (const [, size] of SIZES) h.update(corpusKey(size));
     console.log(h.digest("hex").slice(0, 24));
-  } else if (mode === "--inputs") {
-    console.log(CHECK_INPUTS.join(" "));
   } else if (mode === "--make" && dir) {
     // (two at a time, the costliest first: a runner's two cores, each size's `parity_cli` a process of its own)
     const bin = parityBin();
@@ -303,7 +288,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await Promise.all([one(), one()]);
     console.log(`[timing] corpus: ${Date.now() - t0} ms`);
   } else {
-    console.error("usage: pion-scale-corpus.mjs --key | --inputs | --make <dir>");
+    console.error("usage: pion-scale-corpus.mjs --key | --make <dir>");
     process.exit(2);
   }
 }

@@ -61,7 +61,7 @@ const PARTS: [RegExp, Part[]][] = [
   [/^pion\/(app|ui)\//, ["web", "android", "desktop"]],
   // Android's native shell (the web's iroh, client/iroh-wasm, is among what Android does not carry).
   [/^client\/(shell\/|Cargo\.)/, ["android"]],
-  // The core, which every app carries; but what client/core-ts/scripts/not-carried.txt says the apps do not.
+  // The core, which every app carried; but what `NOT_CARRIED` says the apps did not.
   [/^client\//, ["web", "android"]],
   [/^web\//, ["web"]],
   [/^apps\/android\//, ["android"]],
@@ -79,8 +79,8 @@ const PARTS: [RegExp, Part[]][] = [
 ];
 
 // What changes no app by itself: tests, the lists of what the Android app carries, and the types the clients read
-// (client/core-ts/src/shapes/schema.ts, and the bindings made from it), which change with the code that fills them;
-// the core's scripts (what they make is in its src/) and the end-to-end runs (e2e/); mbui's tests, fixtures, tapes, kept answers, films, demos, tools
+// (shared/shapes/schema.ts, before it the TypeScript core's, and the bindings made from it), which change with the code
+// that fills them; the TypeScript core's scripts (what they made was in its src/) and the end-to-end runs (e2e/); mbui's tests, fixtures, tapes, kept answers, films, demos, tools
 // and docs.
 const CHANGES_NOTHING = new RegExp(
   [
@@ -110,7 +110,7 @@ const SAID_IN: Record<string, Part[]> = {
 };
 
 /**
- * The parts a commit's files reach (`notCarried`: the paths client/core-ts/scripts/not-carried.txt names). A commit that by itself
+ * The parts a commit's files reach (`notCarried`: the paths `NOT_CARRIED` names). A commit that by itself
  * changes nothing anyone uses (its tests, say, carrying the line for the commits before it) reaches where its files are.
  */
 export function partsOf(files: string[], notCarried: RegExp | null = null): Part[] {
@@ -126,11 +126,14 @@ export function partsOf(files: string[], notCarried: RegExp | null = null): Part
   return [...(code.size ? code : words)].sort();
 }
 
-/** client/core-ts/scripts/not-carried.txt's paths, as one expression (null: there is none). */
-export function readNotCarried(root: string): RegExp | null {
-  const file = join(root, "client/core-ts/scripts/not-carried.txt");
-  const paths = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#")) : [];
-  return paths.length ? new RegExp(paths.join("|")) : null;
+/** Paths under client/ that the apps' core never carried, for the commits from before the TypeScript core was deleted
+ * (its not-carried.txt as it last was: git show fc6fef1bae:client/core-ts/scripts/not-carried.txt): the web's iroh, and
+ * the TypeScript core's tests and its web and node hosts. */
+const NOT_CARRIED = /^client\/iroh-wasm\/|^client\/core-ts\/(test|bench|harness|side)\/|^client\/core-ts\/src\/hosts\/(web|node|node-iroh|node-addon|node-sql)\.ts$|^client\/core-ts\/src\/(index|comma|iroh|iroh-bindings|testing)\.ts$/;
+
+/** The paths under client/ the apps do not carry, as one expression (`root` kept for the callers from before). */
+export function readNotCarried(_root: string): RegExp | null {
+  return NOT_CARRIED;
 }
 
 const TRAILER = /^([A-Za-z][A-Za-z0-9-]*):\s*(.*)$/;

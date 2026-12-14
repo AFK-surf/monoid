@@ -313,8 +313,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("host_unit", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
     (("package.json",),
      ("test_harness", "host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
-    (("pnpm-lock.yaml", "cloud/package.json", "cloud/pnpm-lock.yaml",
-      "client/core-ts/package.json", "client/core-ts/pnpm-lock.yaml"),
+    (("pnpm-lock.yaml", "cloud/package.json", "cloud/pnpm-lock.yaml"),
      ("host_portable_x64", "host_token")),
 )
 
@@ -614,7 +613,7 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
         if matched_exact:
             continue
 
-        # Note: `station/src/`, `cloud/src/`, and `client/core-ts/src/` are not in `on.push.paths`;
+        # Note: `station/src/` and `cloud/src/` are not in `on.push.paths`;
         # these rules apply when such files change alongside a workflow-triggering path on the same branch.
         if p == "station/test/mb-harness.ts" or p.startswith("station/src/"):
             out["host_unit"] = True
@@ -625,7 +624,7 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             out["host_rows_parity"] = True
             continue
 
-        if p.startswith(("cloud/src/", "client/core-ts/src/")):
+        if p.startswith("cloud/src/"):
             out["host_portable_x64"] = True
             out["host_token"] = True
             continue
@@ -906,8 +905,8 @@ def choose_baseline(runs: list[dict], jobs_of, repo: str, run_id: int,
 # real compile/run dependencies under these prefixes (`pion/app/scripts/check-hygiene.sh`, `pion/app/native/`,
 # `pion/client-core/test/fixtures/hub-open.json`, `STATION_I18N_EXACT`, and `cloud/test/{dev,harness,bundles}.ts`)
 # are matched first via MAIN_INPUTS or plan_paths(), and all remaining subpaths are safely ignored.
-# Intentionally excludes `client/core-ts/`, `cloud/`, and `client/i18n/` as whole roots so `client/core-ts/src/`,
-# `cloud/src/`, `client/i18n/brand.ts`, and unknown top-level files are never silently ignored.
+# Intentionally excludes `cloud/` and `client/i18n/` as whole roots so `cloud/src/`, `client/i18n/brand.ts`, and
+# unknown top-level files are never silently ignored.
 MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "pion/ui/",
     "pion/app/",
@@ -921,7 +920,6 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     # (the end-to-end runs of scripts/side.sh: their driver, e2e/pion-core-driver.ts, is mapped above)
     "e2e/",
     "pion/fullstack/",
-    "client/core-ts/test/",
     "client/i18n/catalog/",
     "cloud/test/",
     "client/web/",
@@ -942,7 +940,6 @@ MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
     "scripts/changelog.ts",
     "scripts/undone.sh",
     "scripts/scale-gate.ts",
-    "scripts/core-slice.sh",
     "scripts/station-slice.sh",
     "scripts/station-host-macos-cleanup.sh",
     "scripts/release.sh",

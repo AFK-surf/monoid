@@ -258,7 +258,7 @@ class TestCiPlanPionStation(unittest.TestCase):
         self.assertFalse(res["run_pion_unit"])
         self.assertFalse(res["run_build_linux"])
         source = PLANNER_PATH.read_text(encoding="utf-8")
-        for prefix in ('"client/core-ts/', '"client/i18n/', '"shared/', "shared/whitespace.ts", "client/whitespace.ts"):
+        for prefix in ('"client/i18n/', '"shared/', "shared/whitespace.ts", "client/whitespace.ts"):
             self.assertNotIn(prefix, source)
 
 

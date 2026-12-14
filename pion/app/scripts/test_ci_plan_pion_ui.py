@@ -155,7 +155,6 @@ class PlanPionUiTest(unittest.TestCase):
         for p in (
             "pion/client-core/packages/sync/src/client.pion",
             "pion/client-core/packages/store/src/md_store.pion",
-            "client/core-ts/src/present.ts",
             "client/i18n/brand.ts",
             "shared/ops.ts",
             "pion/station/packages/sqlite_ffi/native/station_sqlite.c",
@@ -165,7 +164,7 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertFalse(plan_paths([p], main=True)["rules_sched"], msg=f"main {p}")
 
     def test_client_core_test_only_skips_host_fullstack_and_ui_check(self) -> None:
-        res = plan_paths(["pion/client-core/test/parity-stateful.test.mjs"])
+        res = plan_paths(["pion/client-core/test/pc-scale-gate.test.mjs"])
         self.assertEqual(
             res,
             {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS},
@@ -267,78 +266,34 @@ class PlanPionUiTest(unittest.TestCase):
             expected = {k: (k == "client_core_contract") for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
 
-        # client/core-ts/src/station/oldest.ts is both under client/core-ts/src/** (parity) and a contract source.
-        self.assertTrue(workflow_triggers_for("client/core-ts/src/station/oldest.ts", patterns))
-        oldest_res = plan_paths(["client/core-ts/src/station/oldest.ts"])
-        self.assertTrue(oldest_res["client_core_contract"])
-        self.assertTrue(oldest_res["client_core_test"])
-        self.assertFalse(oldest_res["ui_suites"])
-
-    def test_direct_and_transitive_core_ts_and_i18n_inputs_run_client_core_test_and_contract(self) -> None:
+    def test_i18n_and_shared_inputs_run_client_core_test_and_contract(self) -> None:
         patterns = load_workflow_paths()
-        core_ts_inputs = (
-            "client/core-ts/src/math-font.ts",
-            "client/core-ts/src/mermaid-widths.ts",
-            "client/core-ts/src/features.ts",
-            "client/core-ts/src/picture-relay.ts",
-            "client/core-ts/src/lang.zh.json",
-            "client/core-ts/src/lang.en.json",
-            "client/i18n/brand.ts",
-            "client/i18n/catalog/zh/station.json",
-        )
-        for p in core_ts_inputs:
+        for p in ("client/i18n/brand.ts", "client/i18n/catalog/zh/station.json"):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             res = plan_paths([p])
-            # (and the contract job: its stateful parity runs the TypeScript core whole beside the Pion core)
             expected = {k: (k in ("client_core_test", "client_core_contract")) for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
-        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/test/views-rig.ts", "station/test/fixtures/vault-vectors.json", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "client/core-ts/src/rules-frozen.js"):
+        for p in ("station/test/fixtures/vault-vectors.json", "shared/moved-from.ts"):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             self.assertTrue(plan_paths([p])["client_core_contract"], msg=p)
-
-        # The TypeScript core's database layer the cross-core test writes and reads with (ts-account-db.mjs) runs both.
-        for p in (
-            "client/core-ts/src/db/schema.ts",
-            "client/core-ts/src/db/kept-cache.ts",
-            "client/core-ts/src/util.ts",
-            "client/core-ts/src/titles.ts",
-            "client/core-ts/src/whitespace.ts",
-            "client/core-ts/src/work.ts",
-            "client/core-ts/src/views/plugin-module.ts",
-        ):
+        # (the client's shared modules the core's tests read: client_core_test alone)
+        for p in ("client/delta-apply.ts", "client/base64.ts"):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
-            res = plan_paths([p])
-            self.assertTrue(res["client_core_test"], msg=p)
-            self.assertTrue(res["client_core_contract"], msg=p)
-            self.assertFalse(res["ui_suites"], msg=p)
+            self.assertTrue(plan_paths([p])["client_core_test"], msg=p)
 
-        # station/usage-part.ts triggers both client_core_test and client_core_contract (under client/core-ts/src/station/).
-        self.assertTrue(workflow_triggers_for("client/core-ts/src/station/usage-part.ts", patterns))
-        usage_res = plan_paths(["client/core-ts/src/station/usage-part.ts"])
-        self.assertTrue(usage_res["client_core_test"])
-        self.assertTrue(usage_res["client_core_contract"])
-        self.assertFalse(usage_res["ui_suites"])
-
-        # Mixed UI + direct/transitive core-ts pushes must run both ui_suites and client_core_test.
-        for p in (
-            "client/core-ts/src/math-font.ts",
-            "client/core-ts/src/mermaid-widths.ts",
-            "client/core-ts/src/titles.ts",
-            "client/core-ts/src/whitespace.ts",
-            "client/core-ts/src/work.ts",
-        ):
+        # Mixed UI + core inputs must run both ui_suites and client_core_test.
+        for p in ("client/i18n/brand.ts", "client/delta-apply.ts"):
             mixed = plan_paths(["pion/app/web/app.js", p])
             self.assertTrue(mixed["ui_suites"], msg=p)
             self.assertTrue(mixed["client_core_test"], msg=p)
 
     def test_shell_contract_inputs_run_ui_check(self) -> None:
-        """net_ops.pion, bridge.ts and the Rust shell's sources run pion-ui-check's shell-contract-parity gate."""
+        """net_ops.pion and the Rust shell's sources run pion-ui-check's shell-contract-parity gate."""
         patterns = load_workflow_paths()
-        for p in ("client/shell/src/net.rs", "client/shell/src/iroh_ops.rs", "client/core-ts/src/hosts/bridge.ts", "pion/base/packages/shell/src/net_ops.pion"):
+        for p in ("client/shell/src/net.rs", "client/shell/src/iroh_ops.rs", "pion/base/packages/shell/src/net_ops.pion"):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             self.assertTrue(plan_paths([p])["ui_check"], msg=p)
         self.assertEqual(plan_paths(["client/shell/src/net.rs"]), {k: (k == "ui_check") for k in ALL_KEYS})
-        self.assertTrue(plan_paths(["client/core-ts/src/hosts/bridge.ts"])["client_core_test"])
 
     def test_operations_and_shapes_run_ui_check(self) -> None:
         """pion-ui-check's check-structure.mjs reads shared/ops.ts (rule 7) and shared/shapes (rule 8)."""
@@ -503,10 +458,8 @@ class PlanPionUiTest(unittest.TestCase):
         # Direct contract inputs keep client_core_contract enabled on pull_request.
         for p in (
             "cloud/src/auth.ts",
-            "client/core-ts/src/db/schema.ts",
-            "client/core-ts/test/station-fixture.ts",
             "client/format.ts",
-            "pion/client-core/test/parity-stateful.test.mjs",
+            "pion/client-core/test/b6d1b2a-core.test.mjs",
             "pion/app/e2e/traces/open-chat.trace",
             "pion/client-core/packages/sync/src/client.pion",
             "pion/client-core/packages/protocol/src/frame.pion",
@@ -589,8 +542,8 @@ class PlanPionUiTest(unittest.TestCase):
         ):
             self.assertEqual(plan_paths([p]), {k: True for k in ALL_KEYS}, msg=p)
 
-    def test_mixed_app_and_core_ts_parity_input(self) -> None:
-        res = plan_paths(["pion/app/packages/sfapp/src/home.pion", "client/core-ts/src/features.ts"])
+    def test_mixed_app_and_core_input(self) -> None:
+        res = plan_paths(["pion/app/packages/sfapp/src/home.pion", "client/i18n/brand.ts"])
         self.assertTrue(res["ui_suites"])
         self.assertTrue(res["client_core_test"])
         self.assertTrue(res["client_core_contract"])
@@ -627,7 +580,6 @@ class PlanPionUiTest(unittest.TestCase):
             "cloud/src/account.ts",
             "cloud/src/password.ts",
             "cloud/src/push.ts",
-            "client/core-ts/src/**",
             "client/i18n/**",
         ):
             self.assertIn(required, workflow_paths, msg=f"missing trigger path in pion-ui.yml: {required}")
@@ -736,7 +688,6 @@ NOT_INPUTS = {
     "client/Cargo.lock": "actions/setup's cache key",
     "cloud/pnpm-lock.yaml": "actions/setup's cache key",
     "station/pnpm-lock.yaml": "actions/setup's cache key",
-    "client/core-ts": "pnpm install's directory: its files are planned each (package.json, pnpm-lock.yaml, ...)",
 }
 
 
@@ -913,7 +864,7 @@ class JobInputsTest(unittest.TestCase):
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             text = fh.read()
         blocks = _job_blocks(text)
-        moved = ("parity-real-size.test.mjs", "parity-view-work-3scale.test.mjs", "pc-scale-gate.test.mjs")
+        moved = ("parity-view-work-3scale.test.mjs", "pc-scale-gate.test.mjs")
         for f in moved:
             self.assertIn(f, _code_of(blocks["pion-client-core-contract"]), f)
             self.assertNotIn(f, blocks["pion-client-core-test"], f)
@@ -932,7 +883,6 @@ class JobInputsTest(unittest.TestCase):
             "pion/client-core/test/stations-scale-gate-support.mjs",
             "pion/client-core/test/parity-b6d2-budgets-support.mjs",
             "pion/client-core/test/ci-node-tmp.sh",
-            "client/core-ts/src/db/schema.ts",
             ".node-version",
             ".github/actions/node/action.yml",
         ]:
@@ -1134,10 +1084,10 @@ class MainPlanTest(unittest.TestCase):
         ok = {k: None for k in ALL_KEYS}
         out, _ = plan_main([], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
-        out, _ = plan_main(["client/core-ts/src/present.ts"], self.sparse, ok)
+        out, _ = plan_main(["client/i18n/present.ts"], self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v}, {"client_core_test", "client_core_contract"})
         # (a group the baseline did not show passing runs, whatever changed; one it says nothing of too)
-        out, why = plan_main(["client/core-ts/src/present.ts"], self.sparse, dict(ok, host_win="pion-app-host-windows: failure"))
+        out, why = plan_main(["client/i18n/present.ts"], self.sparse, dict(ok, host_win="pion-app-host-windows: failure"))
         self.assertTrue(out["host_win"])
         self.assertIn("not shown passing", why["host_win"])
         out, _ = plan_main([], self.sparse, {k: None for k in ALL_KEYS if k != "fullstack"})
@@ -1244,7 +1194,7 @@ class MainPlanTest(unittest.TestCase):
     def test_a_group_skipped_last_run_is_run_this_one(self) -> None:
         # Without evidence from the preceding push, a skip alone proves nothing.
         ok = {k: None for k in ALL_KEYS}
-        out1, _ = plan_main(["client/core-ts/src/present.ts"], self.sparse, ok)
+        out1, _ = plan_main(["client/i18n/present.ts"], self.sparse, ok)
         # (a job two groups share ran for the planned one, the other's steps skipped: pion-app-realsize's full-stack steps)
         api = _history_jobs(*[g for g in ALL_KEYS if not out1[g]])
         out2, _ = plan_main([], self.sparse, group_evidence(api))
@@ -1348,7 +1298,7 @@ class MainPushTest(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp, ".github", "workflows"))
         with open(WORKFLOW_PATH, encoding="utf-8") as f, open(os.path.join(self.tmp, ".github/workflows/pion-ui.yml"), "w", encoding="utf-8") as g:
             g.write(f.read())
-        self.shas = [self.commit(p) for p in ("a.txt", "client/core-ts/src/present.ts", "pion/ui/packages/sf/src/b.pion")]
+        self.shas = [self.commit(p) for p in ("a.txt", "client/i18n/present.ts", "pion/ui/packages/sf/src/b.pion")]
 
     def git(self, *a) -> str:
         return subprocess.check_output(["git", *a], cwd=self.tmp).decode().strip()
@@ -1429,7 +1379,7 @@ class MainPushTest(unittest.TestCase):
 
     def test_cumulative_diff_against_the_baseline(self) -> None:
         got, logs = self.run_main([self.base(self.shas[0])])
-        self.assertEqual(got, self.planned("client/core-ts/src/present.ts", "pion/ui/packages/sf/src/b.pion"), logs)
+        self.assertEqual(got, self.planned("client/i18n/present.ts", "pion/ui/packages/sf/src/b.pion"), logs)
         got, logs = self.run_main([self.base(self.shas[1])])
         self.assertEqual(got, self.planned("pion/ui/packages/sf/src/b.pion"), logs)
         self.assertNotIn("client_core_test", got, logs)

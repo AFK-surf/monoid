@@ -45,7 +45,6 @@ on:
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
       - "client/shell/src/**"
       - "bin/stillfail.ps1"
-      - "client/core-ts/src/**"
       - "client/base64.ts"
       - "client/calendar.ts"
       - "client/client-auth.ts"
@@ -56,11 +55,6 @@ on:
       - "client/host-sql.ts"
       - "client/json.ts"
       - "client/whitespace.ts"
-      - "client/core-ts/test/station-fixture.ts"
-      - "client/core-ts/test/helpers.ts"
-      - "client/core-ts/test/views-rig.ts"
-      - "client/core-ts/package.json"
-      - "client/core-ts/pnpm-lock.yaml"
       - "client/i18n/**"
       - "shared/**"
       - ".github/workflows/pion-ui.yml"
@@ -3362,7 +3356,6 @@ jobs:
             # (the app's packages: check-structure.mjs's rule 6 holds what it ships to ask what pc-scale-gate holds)
             pion/app/packages
             pion/app/scripts
-            client/core-ts/src
             client/i18n
             shared
             pion/ui/packages/sf_assets_data
@@ -3494,7 +3487,7 @@ jobs:
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
           [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
           # The node tests' scratch files (SQLite databases each test makes and deletes) in memory: on a disk each
-          # commit's fsyncs wait on it (some 20,000 a file; schema-chat-tag 52 s and parity-b6d2-budgets 61 s on a
+          # commit's fsyncs wait on it (some 20,000 a file; a schema suite 52 s and parity-b6d2-budgets 61 s on a
           # colab-l4's disk, 10.5 s and 23.5 s on a tmpfs, the CPU the same). Taken once, by the step's first shell, only
           # where /dev/shm has 1 GiB free (the most these files held in its first hosted run, sampled once a second:
           # 269 MiB), a directory of its own is made there and a program runs from it (a test starts parity_cli from its
@@ -3599,15 +3592,13 @@ jobs:
             lane_begin native
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
-            # (a mermaid chart's words measured by the TypeScript core's table of Inter's advances)
-            node pion/client-core/scripts/gen-mermaid-widths.mjs --check
-            # (a formula's glyphs: the TypeScript core's TeX font, every outline id one the UIs hold)
+            # (a formula's glyphs: MathJax's TeX font as the core lays it out, every outline id one the UIs hold)
             node pion/client-core/scripts/gen-math-font.mjs --check
             # (the Hub OPEN contract the core's test holds its frames to, as the fixture the station's test sends)
             node pion/client-core/scripts/gen-hub-open-contract.mjs --check
-            # (what each page of a workspace no account reaches is told, as the TypeScript core's test says it is)
+            # (what each page of a workspace no account reaches is told, as test/fixtures/unreached-topics.json says)
             node pion/client-core/scripts/gen-unreached-topics.mjs --check
-            # (the maintenance register both cores run, as maintenance.json and maint-sql.mjs declare it)
+            # (the maintenance register the core runs, as maintenance.json and maint-sql.mjs declare it)
             node pion/client-core/scripts/gen-maint.mjs --check
             # (the bench's own checks: a figure not measured fails it, never a green median of what was)
             node pion/client-core/scripts/core-perf-bench.mjs --self-test
@@ -3641,8 +3632,7 @@ jobs:
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
             # split into separate files so the wire budgets run in parallel; what the hot steps allocate over the
             # real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls. The live contract job runs
-            # the real-size replay, 3-scale view work and account and station scale gate off these four CPUs, and the
-            # suites that only ask its release parity_cli (usage CSV, the chat_tag schema) beside its parity)
+            # the 3-scale view work and the account and station scale gate off these four CPUs)
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             PIONC="$RUNNER_TEMP/pionc-parity" \
@@ -3652,8 +3642,7 @@ jobs:
               --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
               pion/client-core/test/core-perf-gate.test.mjs \
               pion/client-core/test/core-alloc-gate.test.mjs \
-              pion/client-core/test/parity-b6d2-budgets.test.mjs \
-              pion/client-core/test/parity-b6e3-views.test.mjs
+              pion/client-core/test/parity-b6d2-budgets.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
@@ -3677,9 +3666,9 @@ jobs:
           wait "$PID_NATIVE" || RC_NATIVE=$?
           [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
           T2="$(date +%s)"
-          echo "::group::structure gate, secure natives, perf, alloc, budgets and b6e3 views"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
+          echo "::group::structure gate, secure natives, perf, alloc and budgets"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
           echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, native tail: $((T2 - T1))s"
-          [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, secure natives, perf, alloc, budgets or b6e3 views failed ($RC_NATIVE)"
+          [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, secure natives, perf, alloc or budgets failed ($RC_NATIVE)"
           [ "$RC" -eq 0 ] || echo "::error::pion/client-core fmt or release tests failed ($RC)"
           [ "$RC" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
 
@@ -3830,17 +3819,6 @@ jobs:
             pion/station-host/host_sessions/src/plugins_door.pion
             pion/station-host/host_plugins/src/install.pion
             pion/station-host/host_plugins/src/asks.pion
-            # (the TypeScript core whole: its database layer the cross-core test writes and reads with, ts-account-db.mjs;
-            # its plugin module request the contract pins; and the core itself with its tests' station, which the stateful
-            # parity feeds beside the Pion core's, with what it reads beside it)
-            client/core-ts/src
-            client/core-ts/test
-            client/core-ts/package.json
-            client/core-ts/pnpm-lock.yaml
-            client/core-ts/pnpm-workspace.yaml
-            client/core-ts/tsconfig.json
-            client/core-ts/no-cssom
-            client/core-ts/no-default-font
             client/i18n
             shared
             web/public/avatars
@@ -3929,22 +3907,16 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
-      # (the TypeScript core's packages, for the stateful parity: it runs that core itself)
-      - uses: ./.github/actions/setup
-        with:
-          node: 'false'
-          pnpm-save: 'false'
-
-      - name: Live contract against the cloud's and the station's sources, and the two cores' parity beside it
+      - name: Live contract against the cloud's and the station's sources, and the core's gates beside it
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          # Install the TypeScript packages and build one parity_cli for both lanes beside the live contract.
-          # One lane runs stateful, maintenance, real-size and 3-scale parity, then the account and station scale gate.
-          # The other checks the remaining parity suites and generated vectors.
+          # Build one parity_cli for both lanes beside the live contract (no packages installed: none of it needs any).
+          # One lane runs the 3-scale view work, then the account and station scale gate; the other the app's
+          # recordings replayed (sfreplay-audit), the core's own cases on real SQLite (b6d1b2a-core, maint-md-kept), its
+          # topics' and update card's answers (core-views) and the vectors.
           (
             set -euo pipefail
-            (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only)
             T1="$(date +%s)"
             "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli
             export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
@@ -3953,7 +3925,7 @@ jobs:
               set -euo pipefail
               # (the client core's own packages the web runs, each alone to wasm32, as `pion/client-core/AGENTS.md` asks:
               # here, where every change to them runs on a pull request, and pion-ui-check keeps the app's core and pion/ui.
-              # Beside the Node parity below, which needs no pionc, and waited for before the scale gate's own build)
+              # Beside the Node tests below, which need no pionc, and waited for before the scale gate's own build)
               (
                 set -euo pipefail
                 TW="$(date +%s)"
@@ -3964,22 +3936,13 @@ jobs:
                 echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
               ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
               PID_WASM=$!
-              # (a parity that fails first still lets the wasm32 builds end, so wasm.log below says all of theirs)
+              # (a test that fails first still lets the wasm32 builds end, so wasm.log below says all of theirs)
               trap 'wait "$PID_WASM" 2>/dev/null || true' EXIT
-              T2="$(date +%s)"
-              node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
-              echo "Stateful parity: $(( $(date +%s) - T2 ))s"
-              # (both cores' registers of what a database keeps up on one database: it runs that core itself too)
-              T3="$(date +%s)"
-              node --test --test-timeout=90000 pion/client-core/test/parity-maint.test.mjs
-              echo "Maintenance parity: $(( $(date +%s) - T3 ))s"
-              # (the real-size replay and the 3-scale view-work, moved here from pion-client-core-test's native lane,
-              # whose four CPUs its builds and other gates fill: on this release parity_cli, after the two above)
+              # (the 3-scale view-work, moved here from pion-client-core-test's native lane, whose four CPUs its builds
+              # and other gates fill: on this release parity_cli)
               T5="$(date +%s)"
-              node --test --test-concurrency=2 \
-                pion/client-core/test/parity-real-size.test.mjs \
-                pion/client-core/test/parity-view-work-3scale.test.mjs
-              echo "Real-size and 3-scale parity: $(( $(date +%s) - T5 ))s"
+              node --test pion/client-core/test/parity-view-work-3scale.test.mjs
+              echo "3-scale view work: $(( $(date +%s) - T5 ))s"
               # (the scale gate's --profile=alloc build starts only once the wasm32 builds ended; a failed one still
               # lets the gate run and say how it ended, and fails this lane after it)
               RC_WASM=0
@@ -4001,27 +3964,22 @@ jobs:
             PID_STATEFUL=$!
             (
               set -euo pipefail
-              # (the SQLite scratch files of schema-chat-tag and the parity suites on a tmpfs, as the scale gate's:
-              # on a disk each commit waits on its fsync)
+              # (the SQLite scratch files of the suites on a tmpfs, as the scale gate's: on a disk each commit waits on
+              # its fsync)
               parity_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
               if [ -n "$parity_tmp" ]; then
                 trap 'rm -rf "$parity_tmp" 2>/dev/null || true' EXIT
                 export TMPDIR="$parity_tmp"
               fi
               T4="$(date +%s)"
-              # (two files at a time, beside the contract on the same CPUs; the last two moved here from
-              # pion-client-core-test's native lane, which their CPU kept past its 3 minutes on a cold toolchain)
+              # (beside the contract on the same CPUs)
               node --test --test-concurrency=2 --test-timeout=90000 \
-                pion/client-core/test/parity.test.mjs \
-                pion/client-core/test/parity-l4.test.mjs pion/client-core/test/parity-l5.test.mjs \
-                pion/client-core/test/parity-vault.test.mjs pion/client-core/test/parity-asks.test.mjs \
-                pion/client-core/test/parity-mentions.test.mjs \
                 pion/client-core/test/sfreplay-audit.test.mjs \
-                pion/client-core/test/parity-usage-csv.test.mjs \
-                pion/client-core/test/schema-chat-tag.test.mjs
-              node pion/client-core/scripts/gen-notice-parity.mjs --check
+                pion/client-core/test/b6d1b2a-core.test.mjs \
+                pion/client-core/test/maint-md-kept.test.mjs \
+                pion/client-core/test/core-views.test.mjs
               node pion/client-core/scripts/gen-tofu-vectors.mjs --check
-              echo "Parity suites: $(( $(date +%s) - T4 ))s"
+              echo "Replay audit, the core's SQLite cases and vectors: $(( $(date +%s) - T4 ))s"
             ) > "$RUNNER_TEMP/parity.log" 2>&1 &
             PID_PARITY=$!
             rc=0

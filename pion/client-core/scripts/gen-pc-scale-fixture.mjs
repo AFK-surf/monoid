@@ -1,8 +1,7 @@
 // Writes pion/client-core/test/fixtures/pc-scale.json.br: the real-size workspace's stations and their overviews as
-// `client/core-ts/test/real-size.ts` makes them (its generator as it is, at its first size), what
-// `test/pc-scale-gate.test.mjs` grows along each of its dimensions. Checked in, so the gate runs where
-// `client/core-ts/test` is not checked out (`pion-client-core-test`'s sparse checkout). `--check` says whether it is
-// current.
+// `pion/client-core/test/scale/real-size.ts` makes them (the TypeScript core's generator moved there byte for byte, at
+// its first size), what `test/pc-scale-gate.test.mjs` grows along each of its dimensions. Checked in, so the gate runs
+// with no TypeScript or packages (`pion-client-core-test`'s sparse checkout). `--check` says whether it is current.
 //
 //   node pion/client-core/scripts/gen-pc-scale-fixture.mjs [--check]
 
@@ -13,7 +12,7 @@ import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const target = path.join(root, "pion/client-core/test/fixtures/pc-scale.json.br");
-const { STATIONS, UP, overviewOf } = await import(path.join(root, "client/core-ts/test/real-size.ts"));
+const { STATIONS, UP, overviewOf } = await import(path.join(root, "pion/client-core/test/scale/real-size.ts"));
 
 /// The moment every overview is made of (`real-size.ts`'s `now`).
 const NOW = 1_800_000_000_000;

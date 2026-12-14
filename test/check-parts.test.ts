@@ -197,19 +197,19 @@ test("a console input runs the admin tests once in full ts checks, including whe
     ${check.match(/^part\(\).*$/m)![0]}
     ${check.match(/^touches\(\).*$/m)![0]}
     ${check.match(/^touches_but\(\).*$/m)![0]}
-    prep() { case "$1" in root) root=1;; core) core=1;; esac; }
-    step() { echo "$root$core $*"; }
+    prep() { case "$1" in root) root=1;; esac; }
+    step() { echo "$root $*"; }
     wasm_pkg() { :; }
     remembered() { :; }
     later() { :; }
-    changed=$1 full=$2 STILLFAIL_CHECK_PART=$3 tests_ran=0 root=0 core=0 ts_cloud='^cloud/'
+    changed=$1 full=$2 STILLFAIL_CHECK_PART=$3 tests_ran=0 root=0 ts_cloud='^cloud/'
     ${check.slice(start, end)}
     fi`;
   const dir = mkdtempSync(join(tmpdir(), "admin-check-"));
   try {
     const run = (file: string, full = 1, parts = "ts") =>
       execFileSync("sh", ["-ec", selection, "sh", file, String(full), parts], { cwd: dir, encoding: "utf8" }).trim();
-    const admin = "11 tests: admin after root after core node --test --test-concurrency=1 test/admin-*.test.ts";
+    const admin = "1 tests: admin after root node --test --test-concurrency=1 test/admin-*.test.ts";
     for (const file of [
       "web/admin/index.html", "web/src/admin/views/admin.ts", "web/src/login/signin.ts", "web/src/channel.ts",
       "web/src/ui.tsx", "web/src/styles.css.ts", "web/ui/src/words.ts", "web/ui/package.json", "web/public/_headers",
@@ -225,7 +225,7 @@ test("a console input runs the admin tests once in full ts checks, including whe
     assert.equal(run(both), admin, "root suite deferred without wasm");
     mkdirSync(join(dir, "web/src/core/iroh-pkg"), { recursive: true });
     writeFileSync(join(dir, "web/src/core/iroh-pkg/built.js"), "");
-    assert.equal(run(both), "11 tests after root after core after station pnpm test");
+    assert.equal(run(both), "1 tests after root after station pnpm test");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
