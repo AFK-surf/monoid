@@ -847,9 +847,14 @@ export * from "./rows.ts";
 export { SCHEMA_VERSION } from "./schema.ts";
 
 // The chats a restart cut off, kept across restarts (cutOffKept, cutOffDetail, letCutOffBe): one text each with
-// host_sessions `cut_off_sql.pion`. Each read by an index (turns_ended, turns_by_session, entries' key, opened_chats').
+// host_sessions `cut_off_kept.pion`. Each read by an index (sessions_live, turns_by_session, entries' key,
+// opened_chats'). CUT_OFF_KEPT reads as WAITING_FOR_PEOPLE does: each session not archived (sessions_live), its latest
+// turn (turns_by_session, by rowid so the index covers it), kept when a restart cut that turn off. It costs as many
+// sessions as are open, not every turn of the week: read by turns_ended it went through every turn ended since ?1
+// for the few a restart cut off (306 ms at the median on a busy station). An archived chat is never offered again
+// (hub.ts `#interruptedRows`), so leaving it out changes nothing offered.
 export const CUT_OFF_KEPT =
-  "SELECT t.session_key FROM turns t WHERE t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.session_key = t.session_key AND u.started_at > t.started_at) AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = t.session_key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2";
+  "SELECT s.key AS session_key FROM sessions s INDEXED BY sessions_live JOIN turns t ON t.rowid = (SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = s.key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2";
 export const CUT_OFF_AT =
   "SELECT ended_at FROM turns WHERE session_key = ?1 AND detail = 'other: cut off by restart' ORDER BY started_at DESC LIMIT 1";
 export const CUT_OFF_LAST =
@@ -2691,7 +2696,7 @@ export class Store {
       .map((r) => ({ effort: r.effort as string, n: Number(r.n) }));
   }
 
-  /// The sessions whose latest turn a restart cut off (`detail` 'other: cut off by restart', ended since `since`) and
+  /// The sessions not archived whose latest turn a restart cut off (`detail` 'other: cut off by restart', ended since `since`) and
   /// that no person let be since (`cut_off_let_be`), newest cut off first, `most` at most: what hub.ts offers to take up
   /// again after a restart, so a second restart still offers them (host_sessions `cut_off_kept`, the same statement).
   cutOffKept(since: number, most: number): string[] {
