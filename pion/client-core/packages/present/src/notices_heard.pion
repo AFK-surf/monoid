@@ -421,15 +421,21 @@ fn nh_is_obj(v : Option[base_codec::Json]) -> Bool {
 
 /// ASCII's case folded, as the other ports here fold an email.
 fn nh_lower(s : String) -> String {
-  let b = s.to_bytes()
+  // (what is changed begins at the first upper case letter: `s` itself where none is there)
+  let n = s.length()
+  let mut i = 0
+  while i < n && !(s.code_unit_at(i) >= 65 && s.code_unit_at(i) <= 90) {
+    i += 1
+  }
+  if i == n {
+    return s
+  }
   let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    let c = b[i].to_int()
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32) as Byte)
-    } else {
-      sb.write_byte(b[i])
-    }
+  sb.write_substring(s, 0, i)
+  while i < n {
+    let b = s.code_unit_at(i)
+    sb.write_byte((if b >= 65 && b <= 90 { b + 32 } else { b }) as Byte)
+    i += 1
   }
   sb.to_string()
 }
@@ -812,11 +818,11 @@ fn nh_trim_end_marks(s : String) -> String {
 
 /// `cut`: at most `max` characters (code points), the last of a longer one `…`.
 fn nh_cut(text : String, max : Int) -> String {
-  let raw = text.to_bytes()
+  let len = text.length()
   let mut chars = 0
   let mut cut_at = -1
-  for i in 0..<raw.length() {
-    if (raw[i].to_int() & 0xC0) != 0x80 {
+  for i in 0..<len {
+    if (text.code_unit_at(i) & 0xC0) != 0x80 {
       if chars == max - 1 {
         cut_at = i
       }
@@ -827,8 +833,8 @@ fn nh_cut(text : String, max : Int) -> String {
     return text
   }
   let sb = StringBuilder::new()
-  for i in 0..<cut_at {
-    sb.write_byte(raw[i])
+  if cut_at > 0 {
+    sb.write_substring(text, 0, cut_at)
   }
   sb.write_string("…")
   sb.to_string()

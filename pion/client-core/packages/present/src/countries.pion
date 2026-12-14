@@ -30,15 +30,21 @@ pub fn country_name(code : String, lang : String) -> Option[String] {
 }
 
 fn ascii_upper(s : String) -> String {
-  let bytes = s.to_bytes()
+  // (what is changed begins at the first lower case letter: `s` itself where none is there)
+  let n = s.length()
+  let mut i = 0
+  while i < n && !(s.code_unit_at(i) >= 97 && s.code_unit_at(i) <= 122) {
+    i += 1
+  }
+  if i == n {
+    return s
+  }
   let sb = StringBuilder::new()
-  for i in 0..<bytes.length() {
-    let b = bytes[i].to_int()
-    if b >= 97 && b <= 122 {
-      sb.write_byte((b - 32) as Byte)
-    } else {
-      sb.write_byte(bytes[i])
-    }
+  sb.write_substring(s, 0, i)
+  while i < n {
+    let b = s.code_unit_at(i)
+    sb.write_byte((if b >= 97 && b <= 122 { b - 32 } else { b }) as Byte)
+    i += 1
   }
   sb.to_string()
 }
