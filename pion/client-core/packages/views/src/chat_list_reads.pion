@@ -25,6 +25,9 @@ struct ListReads {
   mut tags_ready : Bool
   mut db_id : Int
   mut refill : Option[(Array[store::ChatWindowRow], Int)]
+  /// Every session moved away from the list's stations (`station\x01session`), as its last read took them: a told row of
+  /// one is read apart however few of them `query.apart_sessions` names (`chat_list_overlays.pion`).
+  mut moved : Map[String, Bool]
   mut window_gen : Int64
   mut count_gen : Int64
   mut tag_gen : Int64
@@ -61,6 +64,7 @@ struct ListReads {
 fn ListReads::new() -> ListReads {
   ListReads::{
     body: None,
+    moved: Map::new(),
     moves: base_codec::Json::Null,
     unknown_runtimes: [],
     expires: 0L,
@@ -484,10 +488,13 @@ pub struct ListCountDelta {
 }
 
 // An overlaid row is read separately. Its title may still change the body.
-fn row_is_apart(cols : Option[ListCountRow], station : String, q : store::ChatWindowQuery) -> Bool {
+fn row_is_apart(cols : Option[ListCountRow], station : String, q : store::ChatWindowQuery, moved : Map[String, Bool]) -> Bool {
   let c = match cols { Some(v) => v; None => return false }
   match c.thread { Some(th) if q.apart_threads.length() > 0 && q.apart_threads.contains(station + "\u{1}" + th.to_string()) => return true; _ => () }
-  match c.session { Some(key) if q.apart_sessions.length() > 0 => q.apart_sessions.contains(station + "\u{1}" + key); _ => false }
+  match c.session {
+    Some(key) => (q.apart_sessions.length() > 0 && q.apart_sessions.contains(station + "\u{1}" + key)) || (moved.length() > 0 && moved.contains(station + "\u{1}" + key))
+    None => false
+  }
 }
 
 fn listed_count_row(
@@ -677,8 +684,8 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
       return
     }
   }
-  let was_apart = row_is_apart(delta.old, station, q)
-  let now_apart = row_is_apart(delta.next, station, q)
+  let was_apart = row_is_apart(delta.old, station, q, list.moved)
+  let now_apart = row_is_apart(delta.next, station, q, list.moved)
   let old = if was_apart { None } else { listed_count_row(before, delta.old, q, f) }
   let next = if now_apart { None } else { listed_count_row(after, delta.next, q, f) }
   if old.is_none() && next.is_none() {

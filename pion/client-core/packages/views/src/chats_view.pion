@@ -158,6 +158,7 @@ pub struct RowsMemo {
   lists : Map[String, ListReads]
   fleet : FleetRuns
   mut projects : Option[ProjectReads]
+  overlays : ListOverlayMemo
   list_keys : Array[String]
   mut next_list : Int
   pub mut whole : String
@@ -175,7 +176,7 @@ let memo_max_entries : Int = 512
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
-    fleet: FleetRuns::new(), projects: None,
+    fleet: FleetRuns::new(), projects: None, overlays: ListOverlayMemo::new(),
     lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(), archive_filters: ArchiveFiltersCache::new(),
     whole: "",
     scope_wholes: Map::new(),
@@ -807,24 +808,18 @@ pub fn project_chats(
   let changing_id_map : Map[String, Map[String, ChatChangeOverlay]] = Map::new()
   let changing_th_map : Map[String, Map[Int, ChatChangeOverlay]] = Map::new()
 
-  let moved = match store::list_moved_from_stations(db, station_addrs) {
+  // (only moves with a listed row left on their origin are read apart: `chat_list_overlays.pion`)
+  let sides = match read_list_overlays(memo.overlays, db, station_addrs, trusted) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Ok(o) => o
   }
-  for pair in moved {
-    let (station, session) = pair
-    let k = memo_key(station, session)
-    apart_sessions.push(k)
-    moved_set.set(k, true)
-  }
-  let pending = match store::list_pending_for_stations(db, station_addrs) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => rows
-  }
+  for pair in sides.moved { moved_set.set(memo_key(pair.0, pair.1), true) }
+  for k in sides.apart { apart_sessions.push(k) }
+  list.moved = moved_set
   // (only what the list shows of them: one listed, or an empty `chat.create` not sent, is no row, so it keeps no read
   // of the list from being taken again as it was, `has_pending`)
   let mut pending_shown = 0
-  for row in pending {
+  for row in sides.pending {
     let pj = parse_json_or_null(row.json)
     if pending_unshown(pj, pending_made_of(pj)) { continue }
     pending_shown += 1
@@ -832,22 +827,14 @@ pub fn project_chats(
     at.push(row)
     pending_by_station.set(row.station, at)
   }
-  let drafts = match store::list_drafts_for_stations(db, station_addrs) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => rows
-  }
-  for row in drafts {
+  for row in sides.drafts {
     let dj = parse_json_or_null(row.json)
     if j_str(dj, "text").length() > 0 || j_arr(dj, "attachments").length() > 0 {
       draft_set.set(memo_key(row.station, row.chat), true)
     }
   }
-  let changing = match store::list_changing_for_stations(db, station_addrs) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => rows
-  }
   let changing_by_station : Map[String, Array[store::ChangingRow]] = Map::new()
-  for row in changing {
+  for row in sides.changing {
     if j_bool(parse_json_or_null(row.json), "restoreGuard") { continue }
     let at = changing_by_station.get(row.station).unwrap_or([])
     at.push(row)

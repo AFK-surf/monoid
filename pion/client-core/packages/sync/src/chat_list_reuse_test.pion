@@ -73,11 +73,18 @@ fn lr_ran(s : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
   n
 }
 
-/// A list read again with `memo` that is the list a memo of nothing makes, and whether it read its tables again.
+/// Whether the read since `memo`'s counters were reset made its body again (each row made, reused or read), not taken
+/// whole as it was held (its side tables are held by their own generations: `views` `chat_list_overlays.pion`).
+fn lr_remade(memo : views::RowsMemo) -> Bool {
+  memo.rows_made + memo.rows_reused + memo.json_reads > 0
+}
+
+/// A list read again with `memo` that is the list a memo of nothing makes, and whether it made its body again.
 fn lr_again(s : sqlite_shell::SqliteShell, db : sql::Sql, memo : views::RowsMemo, marks : views::ViewerMarks, rows : Int, why : String) -> Bool {
-  let at = s.ran.length()
+  let _ = s
+  memo.reset_counters()
   let got = lr_read(db, memo, marks, rows)
-  let read = lr_ran(s, at, "FROM moved") > 0
+  let read = lr_remade(memo)
   lr_must(got == lr_read(db, views::RowsMemo::new(), marks, rows), why + ": not what a list of nothing held answers")
   read
 }
@@ -136,9 +143,9 @@ test "chat list reuse: a list read again with nothing told reuses its body until
   let by_thread : Map[Int, String] = Map::new()
   by_thread.set(140, "not sent")
   failed.set(LR_ST, by_thread)
-  let at = s.ran.length()
+  memo.reset_counters()
   let got = lr_read(db, memo, marks, 40, failed=failed)
-  lr_must(lr_ran(s, at, "FROM moved") > 0, "the outbox reads again")
+  lr_must(lr_remade(memo), "the outbox reads again")
   lr_must(got == lr_read(db, views::RowsMemo::new(), marks, 40, failed=failed), "the outbox as a list of nothing held")
   lr_must(lr_again(s, db, memo, marks, 40, "outbox gone"), "the outbox gone reads again")
   s.dispose()
@@ -258,14 +265,14 @@ test "chat list reuse: openers are named again on every read, the body made agai
   }
   let memo = views::RowsMemo::new()
   let first = read(memo)
-  let at = s.ran.length()
-  lr_must(read(memo) == first && lr_ran(s, at, "FROM moved") == 0, "named the same: held")
+  memo.reset_counters()
+  lr_must(read(memo) == first && !lr_remade(memo), "named the same: held")
   lr_must(named[0] == 2, "named again on the held body")
   name[0] = "Second"
-  let at2 = s.ran.length()
+  memo.reset_counters()
   let second = read(memo)
   lr_must(second.contains("Second") && !second.contains("First"), "the new name shown")
-  lr_must(lr_ran(s, at2, "FROM moved") > 0, "a moved name reads again")
+  lr_must(lr_remade(memo), "a moved name reads again")
   lr_must(second == read(views::RowsMemo::new()), "as a list of nothing held")
   s.dispose()
 }
