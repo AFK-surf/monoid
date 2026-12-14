@@ -145,7 +145,7 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     }
     guard framed() && (!wide.tape.get() || wide.tape_at.get() != Side) else { return false }
     match sfbase::app.nav.top() {
-      .Chat(r) if side_now(src, r).0.length() > 0 => {
+      .Chat(r) if side_visible_now(src, r).0.length() > 0 => {
         side_change(src, r, "clear", Option::None)
         true
       }
@@ -267,7 +267,7 @@ fn web_close(src : sfbase::Source) -> Bool {
   }
   match sfbase::app.nav.top() {
     .WebPage(at) => sfbase::close_page(.WebPage(at))
-    .Chat(r) if web_tab(side_now(src, r).1) is Some(_) => side_close_front(src, r)
+    .Chat(r) if web_tab(side_visible_now(src, r).1) is Some(_) => side_close_front(src, r)
     _ => false
   }
 }

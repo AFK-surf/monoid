@@ -163,7 +163,18 @@ fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
   if kind == "screen" {
     let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
     let name = settings::text(card, "title")
-    return Some(if name == "" { sf::t("web-pages.screen.section") } else { name })
+    if name != "" {
+      return Some(name)
+    }
+    // (untitled: named by its kind, as the station's screens list has it: sfpages' remote_node, side_mark_of's icon)
+    let sk = settings::text(card, "kind")
+    return Some(if sk == "browser" || screen.starts_with("browser:") {
+      sf::t("core-views.screen.kind.browser")
+    } else if sk == "simulator" || screen.starts_with("android:") {
+      sf::t("core-views.screen.kind.simulator")
+    } else {
+      sf::t("web-pages.screen.section")
+    })
   }
   if kind == "terminal" {
     if screen.starts_with("new") {

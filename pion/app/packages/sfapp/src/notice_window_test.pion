@@ -517,7 +517,14 @@ test "desktop notice window leaves ordinary links, in-app items, services and hi
     let t = wsw_tester(src, 60.0)
     if !sfbase::open_target(src, target, outside, None, notice=notice) { panic("target declined") }
     if t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(r) { panic("wrong destination for " + tab) }
-    if opened != (if tab == "" { [] } else { [tab] }) { panic("unexpected tabs: " + cw_listed(opened)) }
+    // (a service asked with no ⌘ held: over the whole window alone, never put in the panel's tabs)
+    if tab == "service:preview" {
+      if opened != [] || !(sfbase::tab_full_is(r.station, r.session, tab) && sfbase::tab_full_lone()) { panic("service not over the whole window alone: " + cw_listed(opened)) }
+    } else if tab == "" {
+      if opened != [] || !(sfbase::tab_full.get() is None) { panic("unexpected tabs: " + cw_listed(opened)) }
+    } else if opened != [tab] {
+      panic("unexpected tabs: " + cw_listed(opened))
+    }
   }
 }
 
