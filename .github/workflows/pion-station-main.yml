@@ -72,79 +72,17 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "pion/station-main/**"
-      - "pion/station-host/**"
-      - "pion/cli/**"
-      - "pion/station/packages/**"
-      - "pion/station-test-harness/**"
-      - "pion/tools/codecgen/**"
-      - "pion/station/TOOLCHAIN"
-      - "pion/station/scripts/ensure-pionc.sh"
-      - "pion/rules/packages/**"
-      - "pion/sched/packages/sched_core/**"
-      - "pion/base/packages/**"
-      # (the real client core tests/e2e/core-station.test.ts builds and runs against the host: its sources and natives)
-      - "pion/client-core/pion.toml"
-      - "pion/client-core/pion.lock"
-      - "pion/client-core/packages/**"
-      - "pion/client-core/packages/core_abi/native/core_api.h"
-      - "pion/plugin_registry/packages/plugin_registry/**"
-      - "pion/plugin_sdk/packages/plugin_proto/**"
-      - "pion/sched/packages/sched_plugin/**"
-      - "pion/station/pion.toml"
-      - "pion/base/pion.toml"
-      - "pion/sched/pion.toml"
-      - "pion/plugin_registry/pion.toml"
-      - "shared/lock.ts"
-      - "station/test/fixtures/refusal-routes.json"
-      - "pion/plugin_sdk/examples/tool_linear_demo/manifest.json"
-      - "client/shell/**"
-      - "client/Cargo.toml"
-      - "client/Cargo.lock"
-      - "libs/mesh-transport/**"
-      - "vendor/**"
-      - "client/i18n/catalog/zh/station.json"
-      - "client/i18n/catalog/zh-TW/station.json"
-      - "client/i18n/catalog/en/station.json"
-      - "client/i18n/catalog/ja/station.json"
-      - "client/i18n/catalog/ko/station.json"
-      - "client/i18n/catalog/zh/station.refused.json"
-      - "client/i18n/catalog/zh-TW/station.refused.json"
-      - "client/i18n/catalog/en/station.refused.json"
-      - "client/i18n/catalog/ja/station.refused.json"
-      - "client/i18n/catalog/ko/station.refused.json"
-      - "client/i18n/brand.ts"
-      - "station/native/launcher/**"
-      - "station/test/sessions-host-ops.json"
-      - "station/test/w10-0-station-pion-guards.test.ts"
-      - "station/test/mb-harness.ts"
-      - "station/test/mb-admin-cli.test.ts"
-      - "station/test/mb-station-e2e.test.ts"
-      - "station/test/mb-fault-lock-and-mesh.test.ts"
-      - "station/test/mb-fault-net-and-backpressure.test.ts"
-      - "pion/client-core/test/fixtures/hub-open.json"
-      - "station/side/login-peer-e2e.ts"
-      - "station/side/claude-token-e2e.ts"
-      - "station/side/multi-workspace-lock-e2e.ts"
-      - "scripts/native.ts"
-      - "scripts/acquire-shell-station.sh"
-      - "scripts/acquire-pipeline-natives.sh"
-      - "scripts/wait-shell.sh"
-      - "scripts/check.sh"
-      - "scripts/mesh-base.ts"
-      - "scripts/ci-timeouts.py"
-      - "scripts/pion-station-e2e-gate.mjs"
-      - ".github/workflows/pion-station-main.yml"
-      - ".github/actions/pion-cas/**"
-      - ".github/actions/ensure-sqlite-dev/**"
+    # Intentionally omit `paths:` so Ruleset `pion-station-main-gate` never deadlocks non-station PRs
+    # (`pion-main-unit` outputs all-false in ~12s and `pion-station-main-gate` passes; drafts/forks are skipped by job `if:`).
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('pion-station-main-pr-{0}', github.event.pull_request.number) || format('pion-station-main-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.event_name == 'pull_request' && format('pion-station-main-pr-{0}', github.event.pull_request.number) || (github.event_name == 'merge_group' && format('pion-station-main-mg-{0}', github.sha) || format('pion-station-main-{0}', github.ref)) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
 permissions:
   contents: read
@@ -1430,7 +1368,7 @@ jobs:
   # check-station when the Node station is deleted (pion/station-host/tests/e2e/AGENTS.md).
   station-host-rows-parity:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_rows_parity == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
@@ -1528,7 +1466,7 @@ jobs:
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
-      shell_missing: ${{ steps.shell-check.outputs.missing }}
+      shell_missing: ${{ steps.shell-check.outputs.missing || 'false' }}
       c_shims_changed: ${{ steps.plan.outputs.c_shims }}
       main_unit: ${{ steps.plan.outputs.main_unit }}
       test_harness: ${{ steps.plan.outputs.test_harness }}
@@ -1539,6 +1477,8 @@ jobs:
       host_e2e: ${{ steps.plan.outputs.host_e2e }}
       host_token: ${{ steps.plan.outputs.host_token }}
       host_engines: ${{ steps.plan.outputs.host_engines }}
+      host_rows_parity: ${{ steps.plan.outputs.host_rows_parity }}
+      launcher_guards: ${{ steps.plan.outputs.launcher_guards }}
       portable_targets: ${{ steps.plan.outputs.portable_targets }}
     steps:
       - name: Record job start time
@@ -1556,6 +1496,7 @@ jobs:
         id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py
@@ -1565,7 +1506,8 @@ jobs:
           lines = [l for l in sys.argv[1].splitlines() if l.strip()]
           expected_bools = {
               "c_shims", "main_unit", "test_harness", "host_unit", "host_upkeep",
-              "host_portable_x64", "host_portable_arm64", "host_e2e", "host_token", "host_engines",
+              "host_portable_x64", "host_portable_arm64", "host_e2e", "host_token",
+              "host_engines", "host_rows_parity",
           }
           if len(lines) != len(expected_bools) + 1:
               sys.exit(1)
@@ -1586,6 +1528,26 @@ jobs:
               sys.exit(1)
           PY
           }
+          emit_plan() {
+            local out="$1"
+            local force_guards="${2:-}"
+            local changed_z="${3:-}"
+            printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+            local guards="false"
+            if [ "$force_guards" = "true" ] || printf '%s\n' "$out" | grep -q '=true$'; then
+              guards="true"
+            elif [ -n "$changed_z" ] && python3 - "$changed_z" <<'PY'
+          import re, sys
+          data = open(sys.argv[1], "rb").read()
+          pat = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py)|\.github/workflows/[^/]+\.yml)$")
+          paths = [p.decode("utf-8", errors="surrogateescape") for p in data.split(b"\0") if p]
+          sys.exit(0 if any(pat.match(p) for p in paths) else 1)
+          PY
+            then
+              guards="true"
+            fi
+            echo "launcher_guards=$guards" >> "$GITHUB_OUTPUT"
+          }
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
             plan_out=""
             if ! plan_out="$(timeout 60 python3 pion/station-main/scripts/ci_plan_pion_station_main.py --schedule)"; then
@@ -1595,7 +1557,7 @@ jobs:
             if ! validate_plan "$plan_out" 2>/dev/null; then
               plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
             fi
-            printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
+            emit_plan "$plan_out"
             echo "Plan mode: schedule: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
@@ -1610,13 +1572,40 @@ jobs:
             if ! validate_plan "$plan_out" 2>/dev/null; then
               plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
             fi
-            printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
+            emit_plan "$plan_out"
             echo "Plan mode: main: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="${MERGE_GROUP_BASE_SHA:-}"
+            if [ -n "$base" ] && printf '%s' "$base" | grep -Eq '^[0-9a-f]{40}$' && git fetch --no-tags --depth=1 origin "$base" >/dev/null 2>&1; then
+              :
+            elif bash scripts/git-history.sh main >/dev/null 2>&1; then
+              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+            else
+              base=""
+            fi
+            if [ -z "$base" ]; then
+              plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
+              emit_plan "$plan_out" "true"
+              echo "Plan mode: merge_group fallback all (base unavailable): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+              exit 0
+            fi
+            changed_file="$RUNNER_TEMP/changed.z"
+            if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
+              plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
+              emit_plan "$plan_out" "true"
+              echo "Plan mode: merge_group fallback all (git diff failed): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+              exit 0
+            fi
+            plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --nul < "$changed_file")"
+            emit_plan "$plan_out" "" "$changed_file"
+            echo "Plan mode: merge_group ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
           if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
-            printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
+            emit_plan "$plan_out" "true"
             echo "Plan mode: all (event=$GITHUB_EVENT_NAME): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
@@ -1626,30 +1615,36 @@ jobs:
           fi
           if [ -z "$base" ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
-            printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
+            emit_plan "$plan_out" "true"
             echo "Plan mode: fallback all (base unavailable): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
           changed_file="$RUNNER_TEMP/changed.z"
           if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
-            printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
+            emit_plan "$plan_out" "true"
             echo "Plan mode: fallback all (git diff failed): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
-          plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --nul < "$changed_file")"
-          printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
-          echo "Plan mode: branch ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+          plan_args=(--nul)
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            plan_args+=(--pr)
+          fi
+          plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py "${plan_args[@]}" < "$changed_file")"
+          emit_plan "$plan_out" "" "$changed_file"
+          echo "Plan mode: ${GITHUB_EVENT_NAME} ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
-      - uses: ./.github/actions/node
+      - if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true'
+        uses: ./.github/actions/node
 
       - name: Check whether shell-station and e2e native targets are prebuilt
         id: shell-check
+        if: steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          NEED_X64: ${{ steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' }}
+          NEED_X64: ${{ steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' }}
           NEED_ARM64: ${{ steps.plan.outputs.host_portable_arm64 }}
-          NEED_E2E_NATIVES: ${{ steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' }}
+          NEED_E2E_NATIVES: ${{ steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' }}
         run: |
           set -euo pipefail
           if [ "$NEED_X64" != true ] && [ "$NEED_ARM64" != true ] && [ "$NEED_E2E_NATIVES" != true ]; then
@@ -1868,9 +1863,9 @@ jobs:
       - name: Wait for same-SHA native targets
         env:
           GH_TOKEN: ${{ github.token }}
-          NEED_X64: ${{ needs.pion-main-unit.outputs.test_harness == 'true' || needs.pion-main-unit.outputs.host_unit == 'true' || needs.pion-main-unit.outputs.host_upkeep == 'true' || needs.pion-main-unit.outputs.host_portable_x64 == 'true' || needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' }}
+          NEED_X64: ${{ needs.pion-main-unit.outputs.test_harness == 'true' || needs.pion-main-unit.outputs.host_unit == 'true' || needs.pion-main-unit.outputs.host_upkeep == 'true' || needs.pion-main-unit.outputs.host_portable_x64 == 'true' || needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' }}
           NEED_ARM64: ${{ needs.pion-main-unit.outputs.host_portable_arm64 }}
-          NEED_E2E_NATIVES: ${{ needs.pion-main-unit.outputs.host_unit == 'true' || needs.pion-main-unit.outputs.host_portable_x64 == 'true' || needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' }}
+          NEED_E2E_NATIVES: ${{ needs.pion-main-unit.outputs.host_unit == 'true' || needs.pion-main-unit.outputs.host_portable_x64 == 'true' || needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -1900,7 +1895,7 @@ jobs:
   # job's end, the job red if either fails. Only the harness's half has the private packages' token.
   launcher-guards-and-harness:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && !(github.event_name == 'schedule' && needs.pion-main-unit.outputs.main_unit == 'false' && needs.pion-main-unit.outputs.host_unit == 'false' && needs.pion-main-unit.outputs.test_harness == 'false') }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.launcher_guards == 'true' }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1961,6 +1956,7 @@ jobs:
         env:
           HARNESS_PION_TOKEN: ${{ env.RUN_HARNESS == 'true' && secrets.PION_TOKEN || '' }}
           GH_TOKEN: ${{ github.token }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           # (the token kept in this shell's variable alone, out of the environment: the harness's half exports it, with
@@ -1986,7 +1982,7 @@ jobs:
           launcher() {
             pnpm --dir station install --frozen-lockfile --prefer-offline
             need_rust_test=true
-            if [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
               base=""
               if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
                 before="${{ github.event.before }}"
@@ -1994,6 +1990,10 @@ jobs:
                   && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
                   base="$before"
                 fi
+              elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && [ -n "${MERGE_GROUP_BASE_SHA:-}" ] \
+                && printf '%s' "$MERGE_GROUP_BASE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
+                && git fetch --no-tags --depth=1 origin "$MERGE_GROUP_BASE_SHA" >/dev/null 2>&1; then
+                base="$MERGE_GROUP_BASE_SHA"
               elif bash scripts/git-history.sh main >/dev/null 2>&1; then
                 base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
               fi
@@ -2046,4 +2046,81 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::launcher-guards-and-harness took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-station-main-gate:
+    needs:
+      - pion-main-unit
+      - wait-shell
+      - station-host
+      - station-host-sessions
+      - station-host-portable
+      - station-host-e2e
+      - station-host-token
+      - station-host-upkeep
+      - station-host-engines
+      - station-host-rows-parity
+      - c-sys-shims-macos
+      - c-sys-shims-windows
+      - launcher-guards-and-harness
+    if: ${{ always() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Check pion-station-main job results
+        env:
+          RES_PLAN: ${{ needs.pion-main-unit.result }}
+          RES_WAIT_SHELL: ${{ needs.wait-shell.result }}
+          RES_STATION_HOST: ${{ needs.station-host.result }}
+          RES_STATION_HOST_SESSIONS: ${{ needs.station-host-sessions.result }}
+          RES_STATION_HOST_PORTABLE: ${{ needs.station-host-portable.result }}
+          RES_STATION_HOST_E2E: ${{ needs.station-host-e2e.result }}
+          RES_STATION_HOST_TOKEN: ${{ needs.station-host-token.result }}
+          RES_STATION_HOST_UPKEEP: ${{ needs.station-host-upkeep.result }}
+          RES_STATION_HOST_ENGINES: ${{ needs.station-host-engines.result }}
+          RES_STATION_HOST_ROWS_PARITY: ${{ needs.station-host-rows-parity.result }}
+          RES_C_SHIMS_MACOS: ${{ needs.c-sys-shims-macos.result }}
+          RES_C_SHIMS_WINDOWS: ${{ needs.c-sys-shims-windows.result }}
+          RES_LAUNCHER_GUARDS: ${{ needs.launcher-guards-and-harness.result }}
+        run: |
+          set -euo pipefail
+          bad=0
+          echo "pion-main-unit: $RES_PLAN"
+          if [ "$RES_PLAN" != "success" ]; then
+            echo "::error::pion-main-unit ended with $RES_PLAN"
+            bad=1
+          fi
+          for pair in \
+            "wait-shell:$RES_WAIT_SHELL" \
+            "station-host:$RES_STATION_HOST" \
+            "station-host-sessions:$RES_STATION_HOST_SESSIONS" \
+            "station-host-portable:$RES_STATION_HOST_PORTABLE" \
+            "station-host-e2e:$RES_STATION_HOST_E2E" \
+            "station-host-token:$RES_STATION_HOST_TOKEN" \
+            "station-host-upkeep:$RES_STATION_HOST_UPKEEP" \
+            "station-host-engines:$RES_STATION_HOST_ENGINES" \
+            "station-host-rows-parity:$RES_STATION_HOST_ROWS_PARITY" \
+            "c-sys-shims-macos:$RES_C_SHIMS_MACOS" \
+            "c-sys-shims-windows:$RES_C_SHIMS_WINDOWS" \
+            "launcher-guards-and-harness:$RES_LAUNCHER_GUARDS"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            echo "$job: $res"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::$job ended with $res"
+              bad=1
+            fi
+          done
+          exit "$bad"
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-station-main-gate took ${ELAPSED}s (> 60s budget)"
           fi

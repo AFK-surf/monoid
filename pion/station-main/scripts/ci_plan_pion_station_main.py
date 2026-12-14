@@ -14,14 +14,16 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   host_e2e            station-host-e2e shards (faults-0, faults-1, moves-0, moves-1, blackbox-0, blackbox-1, blackbox-2)
   host_token          station-host-token (claude-token-e2e + 12 workspace member suites + rows_parity's comparer + the
                       real client core against the host, tests/e2e/core-station.test.ts)
-  host_engines        station-host-engines (cross-engine handover/move/stall suites) + station-host-rows-parity (rows_parity)
+  host_engines        station-host-engines (cross-engine handover/move/stall suites)
+  host_rows_parity    station-host-rows-parity (Node vs Pion rows_parity side-by-side and handover suites)
   portable_targets    JSON array of targets for station-host-portable matrix
 
 Modes:
   --all       Enable every key (workflow_dispatch or git diff fallback).
+  --pr        Pull-request fast tiering: defer heavy e2e/portable/rows-parity/c-shims to merge_group unless directly touched.
   --schedule  Daily idle skip: skip if a full-pass main push/schedule succeeded at HEAD within 5 days.
-  --main      Plan a push to main using same-repo PR tree_id evidence + main baseline diff (up to 5 skips).
-  (default)   Scope all keys to the diff.
+  --main      Plan a push to main using merge_group/PR tree_id evidence + main baseline diff + 4h rolling CAS cache freshness.
+  (default)   Scope all keys to the diff (used by merge_group and non-PR branch runs).
 """
 from __future__ import annotations
 
@@ -46,6 +48,7 @@ ALL_BOOL_KEYS = (
     "host_e2e",
     "host_token",
     "host_engines",
+    "host_rows_parity",
 )
 
 ALL_WORK_KEYS = (
@@ -58,6 +61,7 @@ ALL_WORK_KEYS = (
     "host_e2e",
     "host_token",
     "host_engines",
+    "host_rows_parity",
 )
 
 HOST_RUNTIME_KEYS = (
@@ -68,6 +72,7 @@ HOST_RUNTIME_KEYS = (
     "host_e2e",
     "host_token",
     "host_engines",
+    "host_rows_parity",
 )
 
 C_SHIM_PREFIXES = (
@@ -173,6 +178,9 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
     "pion/station-host/tests/e2e/waiting-timers-handover.test.ts",
     "pion/station-host/tests/e2e/warm-runners-handover.test.ts",
+})
+
+HOST_ROWS_PARITY_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/rows-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
 })
@@ -281,11 +289,55 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("pion/app/native/",),
      ("host_unit", "host_token")),
     (("pion/station-host/tests/ci-tap-suites.mjs", "pion/station-host/tests/ci-tap-suites.json"),
-     ("host_unit", "host_e2e", "host_token", "host_engines")),
+     ("host_unit", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
 )
 
 
-def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
+def _is_host_e2e_pr_direct(path: str) -> bool:
+    if (
+        path in HOST_E2E_ONLY_EXACT
+        or path in (
+            "station/test/fixtures/refusal-routes.json",
+            "scripts/pion-station-e2e-gate.mjs",
+            "pion/station-host/tests/ci-tap-suites.mjs",
+            "pion/station-host/tests/ci-tap-suites.json",
+        )
+        or path.startswith("pion/station-host/e2e/")
+    ):
+        return True
+    if path.startswith("pion/station-host/tests/e2e/"):
+        return (
+            path not in HOST_TOKEN_TESTS_EXACT
+            and path not in HOST_ENGINES_TESTS_EXACT
+            and path not in HOST_ROWS_PARITY_TESTS_EXACT
+            and path not in HOST_UNIT_TESTS_EXACT
+            and path not in CORE_E2E_EXACT
+        )
+    return False
+
+
+def _is_host_portable_pr_direct(path: str) -> bool:
+    return (
+        path in REAL_E2E_EXACT
+        or path == "scripts/acquire-pipeline-natives.sh"
+        or path == "pion/station-host/scripts/build.sh"
+        or path.startswith((
+            "station/native/launcher/",
+            "client/shell/",
+            "libs/mesh-transport/",
+        ))
+    )
+
+
+def _is_host_rows_parity_pr_direct(path: str) -> bool:
+    return (
+        path in HOST_ROWS_PARITY_TESTS_EXACT
+        or path.startswith("pion/station-main/packages/station_store/")
+        or (path.startswith("pion/station-host/tests/e2e/") and "rows-parity" in path.rsplit("/", 1)[-1])
+    )
+
+
+def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> dict[str, bool]:
     if force_all:
         return {k: True for k in ALL_BOOL_KEYS}
 
@@ -391,6 +443,7 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host_e2e"] = True
             out["host_token"] = True
             out["host_engines"] = True
+            out["host_rows_parity"] = True
             continue
 
         if p.startswith("pion/station-host/"):
@@ -418,21 +471,25 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
                     out["host_upkeep"] = True
             elif p in HOST_ENGINES_TESTS_EXACT:
                 out["host_engines"] = True
+            elif p in HOST_ROWS_PARITY_TESTS_EXACT:
+                out["host_rows_parity"] = True
             elif p in HOST_TOKEN_TESTS_EXACT:
                 out["host_token"] = True
             elif p in HOST_E2E_ONLY_EXACT:
                 out["host_e2e"] = True
             elif p.startswith("pion/station-host/tests/e2e/") and p.endswith(".test.ts"):
-                # Unlisted e2e *.test.ts: fail open across e2e/token/engines.
+                # Unlisted e2e *.test.ts: fail open across e2e/token/engines/rows-parity.
                 out["host_e2e"] = True
                 out["host_token"] = True
                 out["host_engines"] = True
+                out["host_rows_parity"] = True
             elif p.startswith("pion/station-host/tests/"):
                 # Shared fixtures/harnesses under pion/station-host/tests/ (e.g. claude_fixture.mjs, member-door.ts).
                 out["host_unit"] = True
                 out["host_e2e"] = True
                 out["host_token"] = True
                 out["host_engines"] = True
+                out["host_rows_parity"] = True
             else:
                 # Production host source, manifest, lockfile, native C/H, codecs, build.sh.
                 for k in HOST_RUNTIME_KEYS:
@@ -443,6 +500,7 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host_portable_x64"] = True
             out["host_token"] = True
             out["host_engines"] = True
+            out["host_rows_parity"] = True
             continue
 
         matched_exact = False
@@ -469,12 +527,28 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host_e2e"] = True
             out["host_token"] = True
             out["host_engines"] = True
+            out["host_rows_parity"] = True
             continue
 
         if p.startswith(("cloud/src/", "client/core-ts/src/")):
             out["host_portable_x64"] = True
             out["host_token"] = True
             continue
+
+    if pr:
+        cleaned = [raw.strip() for raw in paths if raw.strip()]
+        if not any(_is_workflow_wide(p) for p in cleaned):
+            if out["host_e2e"] and not any(_is_host_e2e_pr_direct(p) for p in cleaned):
+                out["host_e2e"] = False
+            if (out["host_portable_x64"] or out["host_portable_arm64"]) and not any(
+                _is_host_portable_pr_direct(p) for p in cleaned
+            ):
+                out["host_portable_x64"] = False
+                out["host_portable_arm64"] = False
+            if out["host_rows_parity"] and not any(_is_host_rows_parity_pr_direct(p) for p in cleaned):
+                out["host_rows_parity"] = False
+            if out["c_shims"]:
+                out["c_shims"] = False
 
     return out
 
@@ -484,9 +558,23 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
 WORKFLOW = ".github/workflows/pion-station-main.yml"
 MAIN_RUNS_LOOKED_AT = 5
 MAX_SKIP_REUSE_DEPTH = 5
+MG_RUNS_LOOKED_AT = 5
 PR_RUNS_LOOKED_AT = 5
+MAIN_CACHE_MAX_AGE_S = 4 * 3600
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 MAIN_DEADLINE_S = 45.0
+
+MAIN_CACHE_GROUPS = (
+    "main_unit",
+    "test_harness",
+    "host_unit",
+    "host_upkeep",
+    "host_portable_x64",
+    "host_portable_arm64",
+    "host_e2e",
+    "host_token",
+    "host_engines",
+)
 
 PLAN_STEP = "Plan pion-station-main jobs"
 MAIN_UNIT_STEP = "Pion fmt, check, and unit tests"
@@ -516,7 +604,8 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
         "station-host-e2e (blackbox-2)": (),
     },
     "host_token": {"station-host-token": ()},
-    "host_engines": {"station-host-engines": (), "station-host-rows-parity": ()},
+    "host_engines": {"station-host-engines": ()},
+    "host_rows_parity": {"station-host-rows-parity": ()},
 }
 
 
@@ -824,51 +913,59 @@ def _reuse_skips(prior_chain: list[dict], base: dict, jobs: list[dict], jobs_of,
     return reused
 
 
-def _list_pr_runs(api: str, repo: str, token: str, deadline: float, log) -> list[dict]:
-    try:
-        listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?event=pull_request"
-                      f"&status=completed&per_page=10", token, deadline)
-    except Exception as e:
-        log(f"pull_request lookup skipped ({type(e).__name__}: {e})")
-        return []
-    cands = []
-    for r in listing.get("workflow_runs") or []:
-        if (r.get("event") == "pull_request" and r.get("status") == "completed"
-                and r.get("run_attempt") == 1
-                and str(r.get("path") or "").split("@")[0] == WORKFLOW
-                and (r.get("head_repository") or {}).get("full_name") == repo
-                and re.fullmatch(r"[0-9a-f]{40}", str(r.get("head_sha") or ""))
-                and isinstance(r.get("id"), int) and isinstance(r.get("run_number"), int)):
-            cands.append(r)
-    cands.sort(key=lambda r: r["run_number"], reverse=True)
-    return cands[:PR_RUNS_LOOKED_AT]
+def _list_verified_runs(api: str, repo: str, token: str, deadline: float, log) -> list[dict]:
+    """List recent completed attempt-1 same-repo merge_group (preferred) and pull_request runs."""
+    out: list[dict] = []
+    for ev_name, limit in (("merge_group", MG_RUNS_LOOKED_AT), ("pull_request", PR_RUNS_LOOKED_AT)):
+        if time.monotonic() >= deadline:
+            break
+        try:
+            listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?event={ev_name}"
+                          f"&status=completed&per_page=10", token, deadline)
+        except Exception as e:
+            log(f"{ev_name} lookup skipped ({type(e).__name__}: {e})")
+            continue
+        cands = []
+        for r in listing.get("workflow_runs") or []:
+            if (r.get("event") == ev_name and r.get("status") == "completed"
+                    and r.get("conclusion") == "success"
+                    and r.get("run_attempt") == 1
+                    and str(r.get("path") or "").split("@")[0] == WORKFLOW
+                    and (r.get("head_repository") or {}).get("full_name") == repo
+                    and re.fullmatch(r"[0-9a-f]{40}", str(r.get("head_sha") or ""))
+                    and isinstance(r.get("id"), int) and isinstance(r.get("run_number"), int)):
+                cands.append(r)
+        cands.sort(key=lambda r: r["run_number"], reverse=True)
+        out.extend(cands[:limit])
+    return out
 
 
-def _make_pr_matcher(api: str, repo: str, token: str, pr_cands: list[dict], jobs_of, deadline: float, log):
+def _make_verified_matcher(api: str, repo: str, token: str, verified_cands: list[dict], jobs_of, deadline: float, log):
     tree_cache: dict[str, str | None] = {}
     jobs_cache: dict[int, tuple[list[dict], dict[str, str | None]] | None] = {}
 
     def find_for_tree(target_tree: str) -> tuple[dict | None, list[dict], dict[str, str | None]]:
-        for r in pr_cands:
+        for r in verified_cands:
             if time.monotonic() >= deadline:
                 break
-            pr_sha = r["head_sha"]
-            if pr_sha not in tree_cache:
+            sha = r["head_sha"]
+            ev_name = r.get("event") or "verified"
+            if sha not in tree_cache:
                 try:
-                    commit_obj = _gh(api, f"/repos/{repo}/git/commits/{pr_sha}", token, deadline)
-                    tree_cache[pr_sha] = (commit_obj.get("tree") or {}).get("sha")
+                    commit_obj = _gh(api, f"/repos/{repo}/git/commits/{sha}", token, deadline)
+                    tree_cache[sha] = (commit_obj.get("tree") or {}).get("sha")
                 except Exception as e:
-                    log(f"pull_request commit {pr_sha[:12]} lookup skipped ({type(e).__name__}: {e})")
-                    tree_cache[pr_sha] = None
-            if tree_cache[pr_sha] != target_tree:
+                    log(f"{ev_name} commit {sha[:12]} lookup skipped ({type(e).__name__}: {e})")
+                    tree_cache[sha] = None
+            if tree_cache[sha] != target_tree:
                 continue
             rid = r["id"]
             if rid not in jobs_cache:
                 try:
-                    pr_jobs = jobs_of(rid)
-                    jobs_cache[rid] = (pr_jobs, group_evidence(pr_jobs))
+                    v_jobs = jobs_of(rid)
+                    jobs_cache[rid] = (v_jobs, group_evidence(v_jobs))
                 except Exception as e:
-                    log(f"pull_request run {rid} jobs lookup skipped ({type(e).__name__}: {e})")
+                    log(f"{ev_name} run {rid} jobs lookup skipped ({type(e).__name__}: {e})")
                     jobs_cache[rid] = None
             cached = jobs_cache[rid]
             if cached is not None:
@@ -876,16 +973,54 @@ def _make_pr_matcher(api: str, repo: str, token: str, pr_cands: list[dict], jobs
         return None, [], {}
 
     def passed_for_tree(target_tree: str, groups: set[str]) -> dict[str, int]:
-        pr_run, pr_jobs, pr_ev = find_for_tree(target_tree)
-        if pr_run is None:
+        v_run, v_jobs, v_ev = find_for_tree(target_tree)
+        if v_run is None:
             return {}
-        return {g: pr_run["id"] for g in groups if pr_ev.get(g) is None and _exact_runs(g, pr_jobs)}
+        return {g: v_run["id"] for g in groups if v_ev.get(g) is None and _exact_runs(g, v_jobs)}
 
     return find_for_tree, passed_for_tree
 
 
-def main_push(log) -> dict[str, bool]:
+def _fresh_main_cache_groups(
+    raw_runs: list[dict], repo: str, run_id: int, run_number: int,
+    jobs_of, groups: set[str], now_epoch: float, deadline: float, log,
+) -> set[str]:
+    """Return the subset of `groups` that actually executed and passed (not skipped) in a push:main run within 4h."""
+    remaining = set(groups)
+    fresh: set[str] = set()
+    if not remaining:
+        return fresh
+    try:
+        cands = _filter_main_push_runs(raw_runs, repo, run_id, run_number)
+    except Exception as e:
+        log(f"main CAS freshness check skipped ({type(e).__name__}: {e})")
+        return fresh
+    for r in cands:
+        if not remaining or time.monotonic() >= deadline:
+            break
+        age = _run_age_seconds(r, now_epoch)
+        if age is None:
+            continue
+        if age > MAIN_CACHE_MAX_AGE_S:
+            break
+        if r.get("run_attempt") != 1:
+            continue
+        try:
+            r_jobs = jobs_of(r["id"])
+        except Exception as e:
+            log(f"main CAS freshness run {r['id']} jobs unavailable ({type(e).__name__}: {e})")
+            break
+        ev = group_evidence(r_jobs)
+        for k in list(remaining):
+            if ev.get(k) is None and _exact_runs(k, r_jobs):
+                fresh.add(k)
+                remaining.remove(k)
+    return fresh
+
+
+def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
     deadline = time.monotonic() + MAIN_DEADLINE_S
+    now = time.time() if now_epoch is None else now_epoch
     env = os.environ
     all_true = {k: True for k in ALL_BOOL_KEYS}
     if env.get("GITHUB_RUN_ATTEMPT") != "1":
@@ -900,79 +1035,102 @@ def main_push(log) -> dict[str, bool]:
     api = env.get("GITHUB_API_URL", "https://api.github.com")
     run_id, run_number = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_NUMBER"])
 
-    def jobs_of(rid: int) -> list[dict]:
-        got = _gh(api, f"/repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", token, deadline)
-        jobs = got.get("jobs")
-        if not isinstance(jobs, list) or got.get("total_count") != len(jobs):
-            raise ValueError(f"run {rid}: its jobs are not listed whole")
-        return jobs
+    jobs_cache: dict[int, list[dict]] = {}
 
-    pr_cands = _list_pr_runs(api, repo, token, deadline, log)
-    find_pr_for_tree, pr_passed_for_tree = _make_pr_matcher(api, repo, token, pr_cands, jobs_of, deadline, log)
-    pr_run, pr_jobs, pr_ev = find_pr_for_tree(head_tree)
-    pr_passed: set[str] = set()
-    if pr_run is not None:
-        log(f"pull_request tree match: run {pr_run['id']} (#{pr_run['run_number']}) at tree {head_tree[:12]}")
-        pr_passed = {g for g in ALL_BOOL_KEYS if pr_ev.get(g) is None and _exact_runs(g, pr_jobs)}
-        if pr_passed == set(ALL_BOOL_KEYS):
-            for k in ALL_BOOL_KEYS:
-                log(f"{k}: skip (passed in pull_request run {pr_run['id']} at same tree {head_tree[:12]})")
-            return {k: False for k in ALL_BOOL_KEYS}
+    def jobs_of(rid: int) -> list[dict]:
+        if rid not in jobs_cache:
+            got = _gh(api, f"/repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", token, deadline)
+            jobs = got.get("jobs")
+            if not isinstance(jobs, list) or got.get("total_count") != len(jobs):
+                raise ValueError(f"run {rid}: its jobs are not listed whole")
+            jobs_cache[rid] = jobs
+        return jobs_cache[rid]
+
+    verified_cands = _list_verified_runs(api, repo, token, deadline, log)
+    verified_ids = {r["id"] for r in verified_cands}
+    find_verified_for_tree, verified_passed_for_tree = _make_verified_matcher(
+        api, repo, token, verified_cands, jobs_of, deadline, log,
+    )
+    verified_run, verified_jobs, verified_ev = find_verified_for_tree(head_tree)
+    verified_passed: set[str] = set()
+    if verified_run is not None:
+        v_event = verified_run["event"]
+        log(f"{v_event} tree match: run {verified_run['id']} (#{verified_run['run_number']}) at tree {head_tree[:12]}")
+        verified_passed = {g for g in ALL_BOOL_KEYS if verified_ev.get(g) is None and _exact_runs(g, verified_jobs)}
 
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?branch=main&event=push"
                   f"&exclude_pull_requests=true&per_page=20", token, deadline)
     raw_runs = listing.get("workflow_runs") or []
-    base, api_jobs, passed, prior_chain = choose_baseline(raw_runs, jobs_of, repo, run_id, run_number)
-    for x in passed:
-        log(f"passed over {x}")
 
-    out: dict[str, bool] = {k: True for k in ALL_BOOL_KEYS}
-    why: dict[str, str] = {k: "no earlier run of main given its jobs" for k in ALL_BOOL_KEYS}
-    if base is not None:
-        sha = str(base.get("head_sha") or "")
-        log(f"baseline: run {base['id']} (#{base['run_number']}, attempt {base.get('run_attempt')!r}, "
-            f"{base.get('conclusion')!r}) at {sha!r}")
-        valid_base = True
-        if not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == head:
-            log("baseline's commit is not an earlier one: all")
-            valid_base = False
-        else:
-            try:
-                _git("merge-base", "--is-ancestor", sha, "HEAD")
-            except subprocess.CalledProcessError:
-                log("baseline's commit is not an ancestor of this one: all")
-                valid_base = False
-        if valid_base:
-            paths = _changes(sha, "HEAD")
-            log(f"{len(paths)} files changed since the baseline")
-            if base.get("run_attempt") != 1:
-                evidence = {k: f"baseline run attempt {base.get('run_attempt')!r}" for k in ALL_BOOL_KEYS}
-            else:
-                evidence = group_evidence(api_jobs)
-            changed = _input_changes(paths)
-            out, why = _apply_evidence(changed, evidence)
-            if prior_chain or (pr_cands and not passed):
-                try:
-                    reused = _reuse_skips(
-                        prior_chain, base, api_jobs, jobs_of, head, changed, deadline,
-                        pr_passed_for_tree=pr_passed_for_tree if pr_cands else None,
-                    )
-                    for k, passed_rid in reused.items():
-                        out[k] = False
-                        why[k] = f"passed in run {passed_rid}, skipped as planned in run {base['id']}, no input changed"
-                except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
-                    log(f"cannot verify earlier runs ({e}), using the baseline alone")
+    tree_reused: set[str] = set()
+    if verified_run is not None and verified_passed == set(ALL_BOOL_KEYS):
+        v_event = verified_run["event"]
+        out = {k: False for k in ALL_BOOL_KEYS}
+        why = {k: f"passed in {v_event} run {verified_run['id']} at same tree {head_tree[:12]}" for k in ALL_BOOL_KEYS}
+        tree_reused = set(ALL_BOOL_KEYS)
     else:
-        log("no earlier run of main given its jobs: fallback to all for groups without pull_request evidence")
+        base, api_jobs, passed, prior_chain = choose_baseline(raw_runs, jobs_of, repo, run_id, run_number)
+        for x in passed:
+            log(f"passed over {x}")
 
-    if pr_run is not None:
-        for k in ALL_BOOL_KEYS:
-            if k in pr_passed:
-                out[k] = False
-                why[k] = f"passed in pull_request run {pr_run['id']} at same tree {head_tree[:12]}"
-            elif not _planned_skip(k, pr_jobs):
-                out[k] = True
-                why[k] = f"pull_request run {pr_run['id']} at same tree did not pass or cleanly skip: {pr_ev.get(k)}"
+        out = {k: True for k in ALL_BOOL_KEYS}
+        why = {k: "no earlier run of main given its jobs" for k in ALL_BOOL_KEYS}
+        if base is not None:
+            sha = str(base.get("head_sha") or "")
+            log(f"baseline: run {base['id']} (#{base['run_number']}, attempt {base.get('run_attempt')!r}, "
+                f"{base.get('conclusion')!r}) at {sha!r}")
+            valid_base = True
+            if not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == head:
+                log("baseline's commit is not an earlier one: all")
+                valid_base = False
+            else:
+                try:
+                    _git("merge-base", "--is-ancestor", sha, "HEAD")
+                except subprocess.CalledProcessError:
+                    log("baseline's commit is not an ancestor of this one: all")
+                    valid_base = False
+            if valid_base:
+                paths = _changes(sha, "HEAD")
+                log(f"{len(paths)} files changed since the baseline")
+                if base.get("run_attempt") != 1:
+                    evidence = {k: f"baseline run attempt {base.get('run_attempt')!r}" for k in ALL_BOOL_KEYS}
+                else:
+                    evidence = group_evidence(api_jobs)
+                changed = _input_changes(paths)
+                out, why = _apply_evidence(changed, evidence)
+                if prior_chain or (verified_cands and not passed):
+                    try:
+                        reused = _reuse_skips(
+                            prior_chain, base, api_jobs, jobs_of, head, changed, deadline,
+                            pr_passed_for_tree=verified_passed_for_tree if verified_cands else None,
+                        )
+                        for k, passed_rid in reused.items():
+                            out[k] = False
+                            why[k] = f"passed in run {passed_rid}, skipped as planned in run {base['id']}, no input changed"
+                            if passed_rid in verified_ids:
+                                tree_reused.add(k)
+                    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+                        log(f"cannot verify earlier runs ({e}), using the baseline alone")
+        else:
+            log("no earlier run of main given its jobs: fallback to all for groups without merge_group/PR evidence")
+
+        if verified_run is not None:
+            v_event = verified_run["event"]
+            for k in ALL_BOOL_KEYS:
+                if k in verified_passed:
+                    out[k] = False
+                    why[k] = f"passed in {v_event} run {verified_run['id']} at same tree {head_tree[:12]}"
+                    tree_reused.add(k)
+                elif not _planned_skip(k, verified_jobs):
+                    out[k] = True
+                    why[k] = f"{v_event} run {verified_run['id']} at same tree did not pass or cleanly skip: {verified_ev.get(k)}"
+
+    stale_check = {k for k in tree_reused if not out[k] and k in MAIN_CACHE_GROUPS}
+    if stale_check:
+        fresh = _fresh_main_cache_groups(raw_runs, repo, run_id, run_number, jobs_of, stale_check, now, deadline, log)
+        for k in sorted(stale_check - fresh):
+            out[k] = True
+            why[k] = "refreshing main CAS cache (no non-skipped push: main pass within 4h)"
 
     for k in ALL_BOOL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")
@@ -1058,7 +1216,8 @@ def read_paths_from_stream(nul: bool) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--all", action="store_true", help="Enable every job including c-sys-shims")
-    ap.add_argument("--main", action="store_true", help="Plan a push to main using same-repo PR tree evidence and main baseline")
+    ap.add_argument("--pr", action="store_true", help="Pull-request fast tiering (defer heavy e2e/portable/rows-parity/c-shims unless directly touched)")
+    ap.add_argument("--main", action="store_true", help="Plan a push to main using merge_group/PR tree evidence, main baseline, and 4h CAS freshness")
     ap.add_argument("--schedule", action="store_true", help="Daily idle skip: skip if a full-pass main run succeeded at HEAD within 5 days")
     ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin")
     args = ap.parse_args(argv)
@@ -1090,7 +1249,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     paths = [] if args.all else read_paths_from_stream(args.nul)
-    res = plan_paths(paths, force_all=args.all)
+    res = plan_paths(paths, force_all=args.all, pr=args.pr)
     for k in ALL_BOOL_KEYS:
         print(f"{k}={'true' if res[k] else 'false'}")
     print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
