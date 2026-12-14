@@ -935,7 +935,7 @@ fn item_node(v : view::View, src : sfbase::Source, station : String, key : Strin
           sf::style_node(pb, fn() { h_post_body() }, loc="src/sfpages/history_steps_node.mbt:1030:13-1030:53@stillfail")
           body_ref.v = Some(pb)
           steps_box_node(pb, if failed { h_card_failed() } else { h_card() }, fn(card) {
-            card.edge(.By(fn() { (1.0, ui::tree_theme().color(if failed { .Danger } else { .Line })) }), loc="src/sfpages/history_steps_node.mbt:1033:15-1033:104@stillfail") |> ignore
+            card.edge(.By(fn() { (if sf::comma_look_now() { sf::comma_surface_edge_w } else { 1.0 }, ui::tree_theme().color(if failed { .Danger } else { .Line })) }), loc="src/sfpages/history_steps_node.mbt:1033:15-1033:104@stillfail") |> ignore
             inside(card)
           })
         }, loc="src/sfpages/history_steps_node.mbt:1029:11-1036:13@stillfail")
@@ -2598,7 +2598,7 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                   sf::style_node(pb, fn() { h_post_body() }, loc="src/sfpages/history_steps_node.mbt:2991:25-2991:65@stillfail")
                   body_ref.v = Some(pb)
                   steps_box_node(pb, h_card(), fn(card) {
-                    card.edge(.By(fn() { (1.0, ui::tree_theme().color(.Line)) }), loc="src/sfpages/history_steps_node.mbt:2994:27-2994:86@stillfail") |> ignore
+                    card.edge(.By(fn() { (if sf::comma_look_now() { sf::comma_surface_edge_w } else { 1.0 }, ui::tree_theme().color(.Line)) }), loc="src/sfpages/history_steps_node.mbt:2994:27-2994:86@stillfail") |> ignore
                     inside(card)
                   })
                 }, loc="src/sfpages/history_steps_node.mbt:2990:23-2997:25@stillfail")

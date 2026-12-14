@@ -1698,6 +1698,10 @@ fn corner_step(corner : Double, t : Double, ladder? : Array[Double]) -> Option[(
 /// ground grown to the ladder's step nearest at or above it; wide under a finger, by the whole row's side, it is only
 /// as high as that line. How round it is, as it changes.
 pub fn row_corner_key_look(k : view::View, w : Double) -> () -> Double {
+  if comma_look_set.untracked() {
+    k.width(.Is(Some(w))).height(.Is(Some(w))).radius(.Is(comma_control_corner)) |> ignore
+    return fn() { comma_control_corner }
+  }
   let narrow = look_node(k) is .Narrow
   let th = fn() { ui::tree_theme() }
   let line = fn() {
@@ -1753,6 +1757,7 @@ pub fn row_corner_button_node(parent : view::View, label : () -> String, press :
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let b = row_end_button_node(loc=loc, parent, label, press, tone=tone, busy=busy, disabled=disabled)
+  if comma_look_set.untracked() { return b }
   let narrow = look_node(parent) is .Narrow
   if !narrow && signals::untracked(native_input) is .Finger {
     return b

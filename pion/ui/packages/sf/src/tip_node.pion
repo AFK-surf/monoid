@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "glass"
 import "headless"
 import "motion"
@@ -548,7 +549,7 @@ fn tip_cap_node(parent : view::View, cap : String, loc~ : String = "") -> Unit {
     k
     .height(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-595:39@ui")
     .min_width(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-596:42@ui")
-    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/tip_node.mbt:594:5-597:39@ui")
+    .radius(.By(fn() { if comma_look_set.untracked() { comma_tokens::radius_xs } else { side() / 2.0 } }), loc="src/controls/tip_node.mbt:594:5-597:39@ui")
     .ground(.By(fn() { mix(library_theme().p.text, tip_cap_ground, panel_ground()) }), loc="src/controls/tip_node.mbt:594:5-598:86@ui")
     |> ignore
     k.box(fn(w) {

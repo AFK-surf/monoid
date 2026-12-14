@@ -1079,7 +1079,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             let float_t = sheet_float_t(v)
             let fb = foot_back(layer.drawn_at(), own)
             let edge_w = if bleed_edge && !bare && !vanished() && (top().x.solid_sheet || v.glass_solid()) {
-              glass::liquid_overlay_solid_edge().0
+              overlay_solid_edge().0
             } else {
               0.0
             }
@@ -2251,7 +2251,7 @@ fn sheet_bottom_corner(screen_r : Double, inset : Double, foot_clear : Double, l
     return look_corner(dialog_r)
   }
   if screen_r <= 0.0 {
-    return dialog_r
+    return look_corner(dialog_r)
   }
   let r = screen_r - dmax(inset, foot_clear)
   if r < corner_fit.least || r > corner_fit.most {

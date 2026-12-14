@@ -263,7 +263,7 @@ fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::Chat
       // (in a drawer's corner, its corner the drawer's followed in so far: round, as the room was worked out for)
       let linked = fn() -> Option[paint::CornerOf] {
         if corner_room > 0.0 {
-          Some(.Follow(.Own(drawer_r()), corner_room, drawer_key_r()))
+          if sf::comma_look_now() { Some(.Own(sf::comma_menu_row_corner)) } else { Some(.Follow(.Own(drawer_r()), corner_room, drawer_key_r())) }
         } else {
           Option::None
         }

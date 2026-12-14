@@ -231,7 +231,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       }
     }, loc="src/sfpages/message_media_node.pion@stillfail")
     |> ignore
-    image_coming_node(f, src, place, a, id, asked, corner)
+    image_coming_node(f, src, place, a, id, asked, sf::look_corner(corner))
   }, loc="src/sfpages/message_media_node.pion@stillfail")
   |> ignore
 }

@@ -1,3 +1,5 @@
+import "comma_tokens"
+import "comma_ui"
 import "collections"
 import "dmath"
 import "glass"
@@ -281,6 +283,10 @@ pub fn window_follow(alone : Double) -> paint::CornerOf {
 /// page's with none open beside it) the window's (tape_edge); the others, never in the window's corners, the tape's
 /// corner. Whether the panel is in use now or on its way over: where it will be.
 pub fn tape_corners(left~ : Bool, right~ : Bool) -> FixedArray[paint::CornerOf] {
+  if comma_look_set.untracked() {
+    let corner : paint::CornerOf = .Own(comma_card_corner)
+    return [corner, corner, corner, corner]
+  }
   // (along a screen whose corners the host says, an iPhone Duo's: concentric with them, so the screen cuts none of a
   // panel's line, the user 2026-10-27: native_bars.mbt)
   // (each corner the screen's there: an iPhone Duo's outer screen square along its hinge)
@@ -605,6 +611,7 @@ pub fn pane_foot_card() -> ui::Style {
 /// button, a field there: concentric with the card's corner), and its ground reaching past the card's words (card_pad
 /// in) to there: across the card, or at its start with its words where they were (`words_in`: its own padding).
 pub fn card_foot_in(height : Double) -> Double {
+  if comma_look_set.untracked() { return comma_tokens::space_md }
   paint::capsule_in(card_corner, height)
 }
 
@@ -988,6 +995,7 @@ pub fn comma_look() -> Bool {
 pub fn set_dark(dark : Option[Bool]) -> Unit {
   dark_set.set(dark)
   glass::set_dark(dark)
+  comma_ui::set_dark(dark)
 }
 
 ///|
@@ -1518,13 +1526,17 @@ pub fn theme() -> Theme {
 ///|
 /// Comma's xs shadow under a raised control (blur, down, colour), light or dark as the theme.
 pub fn comma_shadow_xs() -> (Double, Double, Int64) {
-  if theme().dark { (2.0, 1.0, 0x00000052L) } else { (2.0, 1.0, 0x1018280DL) }
+  let layers = if theme().dark { comma_tokens::shadow_dark_xs() } else { comma_tokens::shadow_xs() }
+  let layer = layers[0]
+  (layer.blur, layer.y, layer.color)
 }
 
 ///|
 /// Comma's sm shadow under a card or popover (blur, down, colour), light or dark as the theme.
 pub fn comma_shadow_sm() -> (Double, Double, Int64) {
-  if theme().dark { (4.0, 2.0, 0x0000005CL) } else { (3.0, 1.0, 0x10182814L) }
+  let layers = if theme().dark { comma_tokens::shadow_dark_sm() } else { comma_tokens::shadow_sm() }
+  let layer = layers[1]
+  (layer.blur, layer.y, layer.color)
 }
 
 ///|
@@ -1535,7 +1547,7 @@ pub fn comma_shadow_sm() -> (Double, Double, Int64) {
 pub fn look_corner(own : Double) -> Double {
   if !comma_look_set.untracked() || own >= 1000.0 {
     own
-  } else if own >= 30.0 {
+  } else if own >= 25.0 {
     comma_card_corner
   } else if own >= 20.0 {
     comma_float_corner
@@ -2413,6 +2425,7 @@ pub fn bar_keys_link() -> Option[paint::CornerOf] {
 /// The corner of a bar's key standing at the window's top corner (bar_keys_link, the window's own buttons' last):
 /// the window's followed from as far in as it stands from the top (bar_keys_top), round where it cannot be.
 pub fn window_corner_key() -> paint::CornerOf {
+  if comma_look_set.untracked() { return .Own(comma_menu_row_corner) }
   .Follow(.Window, bar_keys_top(), bar_key_side() / 2.0)
 }
 
@@ -2429,8 +2442,13 @@ pub fn bar_keys_top() -> Double {
 }
 
 ///|
+pub fn tape_line_now() -> Double {
+  if comma_look_set.untracked() { paint::capsule_in(comma_card_corner, 32.0) } else { tape_line }
+}
+
+///|
 pub fn tape_bar_over() -> Double {
-  dmax(0.0, tape_line - bar_keys_top())
+  dmax(0.0, tape_line_now() - bar_keys_top())
 }
 
 ///|
@@ -2848,14 +2866,9 @@ pub fn panel_corner_foot() -> ui::Style {
 /// rail's corner `corner` (the closed bar's, the tape's sidebar panel's): linked to it, concentric with it; where that
 /// is as round as the ground's half, a circle (a corner round enough for one: a pane's 34, 19 in; a bar's 21, 6 in).
 pub fn rail_ground_radius(corner : paint::CornerOf, ground_in : Double, alone? : Double, roots? : paint::CornerRoots) -> ui::Radius {
+  if comma_look_set.untracked() { return .Exact(comma_menu_row_corner) }
   let roots = match roots { Some(v) => v, None => ui::corner_roots() }
   let alone = match alone { Some(v) => v, None => small_corner }
-
-  // (in Comma's look its icon keys' corner, radius-sm, where no corner it stands in makes it rounder (the corner
-  // rule's, concentric with the window's or the bar's there); never a circle: Comma's rail keys are not round)
-  if comma_look_set.untracked() {
-    return .Linked(.Follow(corner, ground_in, comma_menu_row_corner))
-  }
   let link : paint::CornerOf = .Follow(corner, ground_in, alone)
   // (as round as its half or rounder there, a circle: a corner round enough for one)
   if link.radius(roots) >= rail_ground_side / 2.0 - 0.5 {
@@ -2891,6 +2904,7 @@ pub fn closed_bar_corner(ground_in : Double) -> ui::Radius {
 ///|
 /// The same as a link.
 pub fn closed_bar_of(ground_in : Double) -> paint::CornerOf {
+  if comma_look_set.untracked() { return .Own(comma_float_corner) }
   window_follow(ground_in + rail_ground_side / 2.0)
 }
 

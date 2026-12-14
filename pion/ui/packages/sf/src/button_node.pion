@@ -1,3 +1,4 @@
+import "comma_ui"
 import "glass"
 import "headless"
 import "motion"
@@ -225,6 +226,17 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     if !on_night && !glass_pill && comma_made {
       // (Comma's look, as the button is made: a raised button's hairline and its xs shadow; none on a ghost. Nothing
       // is bound in still.fail's own look)
+      let surface : comma_ui::Surface = match tone {
+        .Primary | .DangerSolid => .Lit
+        .Plain | .Danger => .Flat
+        _ => .Bare
+      }
+      if surface is .Lit {
+        v.gradient(.By(fn() { if comma_look() && live() && pressed() == 0.0 { Some(comma_ui::surface_sheen()) } else { None } })) |> ignore
+      }
+      if !(surface is .Bare) {
+        v.inset_shadows(.By(fn() { if comma_look() && live() { comma_ui::surface_insets(surface, pressed() > 0.0, theme().dark) } else { [] } })) |> ignore
+      }
       v
       .edge(.By(fn() { if comma_look() && looks().1 != 0L { (1.0, looks().1) } else { (0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
       .shadow(.By(fn() { if comma_look() && looks().1 != 0L && live() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
