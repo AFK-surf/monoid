@@ -15,6 +15,8 @@ import "host_runtime"
 import "sqlite_ffi"
 import "reader_cli"
 import "json"
+import "sql_db"
+import "station_sys"
 
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
 extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
@@ -114,8 +116,24 @@ fn is_pion_reader_direct_args(args : Array[String]) -> Bool {
   has_reader_flag
 }
 
+/// What tells the file at `path` apart for `sql_db`'s schema shared between connections: its device and inode
+/// (`stat_raw`'s `kind|size|exec|mtime|dev|ino|…`, on Windows the volume serial and file index), none where it is no
+/// file or the system says no inode.
+fn schema_file_id_of(path : String) -> Option[String] {
+  let parts = match station_sys::stat_raw(path) {
+    Some(raw) => raw.split("|")
+    None => return None
+  }
+  if parts.length() >= 6 && parts[0] == "file" && parts[5] != "" && parts[5] != "0" {
+    Some("file:" + parts[4] + ":" + parts[5])
+  } else {
+    None
+  }
+}
+
 pub fn main(w : World) -> Int {
   station_cloud::set_home_gen_reader(Some(host_native::cloud_home_gen))
+  sql_db::set_schema_file_id(Some(schema_file_id_of))
   station_rules_bridge::set_mldsa87_verifier(Some(fn(pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
     host_mesh::verify_release_signature("ML-DSA-87", pk, sig, msg)
   }))
