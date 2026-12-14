@@ -3025,9 +3025,12 @@ export class Store {
     });
   }
 
-  /// A receipt that no longer holds what is on the disk (a transcript packed since): sealed again next round.
-  cloudReceiptStale(anchor: string, target: string): void {
-    this.db.prepare("UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ? AND target_id = ? AND evicted_at IS NULL").run(anchor, target);
+  /// A receipt that no longer holds what is on the disk (a transcript packed since): sealed again next round. An evicted
+  /// receipt is the only record of what was let go, so a missing object leaves it as it is; `includeEvicted` marks it too
+  /// once its archive checked out whole and the disk holds something it does not (a conversation partly back, which
+  /// otherwise is checked again every round and never sealed anew).
+  cloudReceiptStale(anchor: string, target: string, includeEvicted = false): void {
+    this.db.prepare(`UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ? AND target_id = ?${includeEvicted ? "" : " AND evicted_at IS NULL"}`).run(anchor, target);
   }
 
   /// A conversation's receipts marked as read again (brought back for a while: its eviction waits).

@@ -481,6 +481,84 @@ test("read back, then let go again: the same archive, nothing sent again, once i
   await r.close();
 });
 
+/// A receipt's `has_transcripts` as the table holds it (evicted or not).
+const hasTranscriptsOf = (r: Rig, key: string) => (r.store.db.prepare("SELECT has_transcripts AS h FROM cloud_archives WHERE conversation_key = ?").get(r.store.conversationOf(key)) as { h: number }).h;
+
+/// Let go, then only its chat read back: its session and receipt stay evicted while its thread is not (partly back).
+async function partlyBack(r: Rig, cloud: CloudArchive, at: (ms: number) => number) {
+  const s = await archivedSession(r);
+  const archivedAt = r.session(s.key).archivedAt!;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 16 * DAY_MS), { sealed: 1, evicted: 1 });
+  const back = at(archivedAt + 16 * DAY_MS);
+  await cloud.chats([s.thread]);
+  assert.equal(evictedAt(r, s.thread), null, "its chat is back");
+  assert.notEqual((r.store.db.prepare("SELECT cloud_evicted_at AS at FROM sessions WHERE key = ?").get(s.key) as { at: number | null }).at, null, "its session is not");
+  assert.notEqual(receipts(r, s.key)[0]!.evictedAt, null, "its receipt stays evicted");
+  assert.equal(hasTranscriptsOf(r, s.key), 1);
+  return { ...s, back };
+}
+
+test("partly back with a transcript its archive does not hold: marked stale, then brought back whole, sealed anew and let go once", async () => {
+  const { r, bucket, cloud, at } = rig();
+  const { key, transcript, back } = await partlyBack(r, cloud, at);
+  const first = receipts(r, key)[0]!;
+  const since = '{"type":"user","message":{"content":"written since"}}\n';
+  writeFileSync(transcript, since);
+  assert.deepEqual(await cloud.upkeep(back + 1.1 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.ok(existsSync(transcript), "it stays on the disk");
+  assert.equal(hasTranscriptsOf(r, key), 0, "its evicted receipt no longer counts");
+  assert.deepEqual(await cloud.upkeep(back + 1.2 * DAY_MS), { sealed: 1, evicted: 1 }, "brought back whole, sealed anew, let go");
+  assert.ok(!onDisk(transcript));
+  const now = receipts(r, key)[0]!;
+  assert.notEqual(now.archiveId, first.archiveId);
+  assert.equal(now.hasTranscripts, true);
+  assert.deepEqual(await cloud.upkeep(back + 1.3 * DAY_MS), { sealed: 0, evicted: 0 }, "nothing more to do");
+  // (what that round sends is the old archive's cleanup; after it, nothing more is sent)
+  const puts = bucket.puts;
+  assert.deepEqual(await cloud.upkeep(back + 1.4 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.equal(bucket.puts, puts, "nothing sent again");
+  await cloud.transcripts([key]);
+  assert.equal(readFileSync(existsSync(transcript) ? transcript : packed(transcript)).length > 0, true);
+  await r.close();
+});
+
+test("partly back with a file sent in its chat its archive does not hold: marked stale, then sealed anew and let go once", async () => {
+  const { r, cloud, at } = rig();
+  const { key, workspace, back } = await partlyBack(r, cloud, at);
+  const first = receipts(r, key)[0]!;
+  const later = join(workspace, "uploads", "later.png");
+  mkdirSync(dirname(later), { recursive: true });
+  writeFileSync(later, "another picture");
+  assert.deepEqual(await cloud.upkeep(back + 1.1 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.ok(existsSync(later), "it stays on the disk");
+  assert.equal(hasTranscriptsOf(r, key), 0, "its evicted receipt no longer counts");
+  assert.deepEqual(await cloud.upkeep(back + 1.2 * DAY_MS), { sealed: 1, evicted: 1 }, "brought back whole, sealed anew, let go");
+  assert.ok(!existsSync(later));
+  assert.notEqual(receipts(r, key)[0]!.archiveId, first.archiveId);
+  assert.deepEqual(await cloud.upkeep(back + 1.3 * DAY_MS), { sealed: 0, evicted: 0 }, "nothing more to do");
+  await cloud.transcripts([key]);
+  assert.equal(readFileSync(later, "utf8"), "another picture", "what was sent since comes back");
+  await r.close();
+});
+
+test("a piece of a let go conversation's archive gone from the bucket: its evicted receipt still counts; one not evicted is sealed again", async () => {
+  const { r, bucket, cloud, at } = rig();
+  const { key, back } = await partlyBack(r, cloud, at);
+  const { catalog, manifest } = await published(bucket, receipts(r, key)[0]!);
+  const chunk = await archivedObject(catalog, manifest.transcripts[0]!.chunks[0]!.key);
+  bucket.missing.add(chunk);
+  assert.deepEqual(await cloud.upkeep(back + 1.1 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.equal(hasTranscriptsOf(r, key), 1, "the only archive of what was let go is not given up for a miss");
+  // Wholly back, not evicted: a miss marks it to be sealed again.
+  bucket.missing.delete(chunk);
+  await cloud.transcripts([key]);
+  assert.equal(receipts(r, key)[0]!.evictedAt, null);
+  bucket.missing.add(chunk);
+  assert.equal(await cloud.evictNow(r.store.conversationOf(key)), false);
+  assert.equal(hasTranscriptsOf(r, key), 0);
+  await r.close();
+});
+
 test("a platform's thread that goes on while it is in its archive: numbered on, never over an archived message; sealed again before it goes again", async () => {
   const { r, cloud } = rig();
   const { m, key, thread } = await archivedSession(r);

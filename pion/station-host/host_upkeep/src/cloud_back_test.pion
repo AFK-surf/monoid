@@ -60,9 +60,9 @@ struct CbFixture {
 fn cb_fixture() -> CbFixture {
   let root = "/tmp/host-upkeep-cloud-" + station_sys::random_hex(8).unwrap_or("x")
   let workspace = root + "/sessions/thread/s1/workspace"
-  debug_assert(station_sys::mkdir_p(workspace), "workspace")
+  if !station_sys::mkdir_p(workspace) { panic("workspace") }
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  if !station_store::init_schema(db, 1).is_ok() { panic("init_schema") }
   cb_run(db, "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, cloud_evicted_at) VALUES ('s1', 'stillfail', 'thread', 'claude', 'cc', '" + workspace + "', 'tok', 1, 1, 2, 3)")
   cb_run(db, "INSERT INTO threads (id, surface, channel, thread_ts, created_at, cloud_evicted_at) VALUES (1, 'stillfail', 'CHAT', 't1', 1, 3)")
   cb_run(db, "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (1, 's1', 'stillfail', 1)")
