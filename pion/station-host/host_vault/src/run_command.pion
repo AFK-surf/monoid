@@ -208,7 +208,9 @@ pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,i
 }
 
 // Whether a grant sent to another station is still on, renewed by its use there (`vault.used`): until when.
-pub fn VaultDoor::used(self : VaultDoor,w : World,remote : Remote) -> Option[Int64] {
+// `foreground` (a command about to be sent) waits for the store's write lock as other foreground requests do; a
+// renewal heard from that station keeps the short wait.
+pub fn VaultDoor::used(self : VaultDoor,w : World,remote : Remote,foreground : Bool = false) -> Option[Int64] {
   let now = clock_now_ms(w)/1000L
   if remote.grant.locked {
     let state = match vault_lock(w,self.data,self.station,remote.caller.workspace) { Some(st) => st; None => return None }
@@ -216,10 +218,14 @@ pub fn VaultDoor::used(self : VaultDoor,w : World,remote : Remote) -> Option[Int
     return self.actor.renew_locked(remote.caller,remote.home,remote.grant,now)
   }
   let plain = fn() -> Bool { plain_library(w,self.data,remote.caller.workspace) }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return None }
+  let db = match self.used_db(foreground) { Ok(d) => d; Err(_) => return None }
   let until = renew_plain(db,remote.caller,remote.home,remote.grant,now,plain)
   db.close()
   until
+}
+
+fn VaultDoor::used_db(self : VaultDoor,foreground : Bool) -> Result[sql_db::Db, sql_db::SqlError] {
+  if foreground { self.foreground_db() } else { sql_db::Db::attach(self.actor.path) }
 }
 
 // A grant's command run here with its secret given as its mode says, while `active` (incoming.ts `runWith`).
