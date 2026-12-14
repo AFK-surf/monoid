@@ -153,7 +153,7 @@ struct MemoEntry {
 /// and preserving independent workspace slots across workspace switches.
 pub struct RowsMemo {
   pub archive_counts : Map[String, Int]
-  pub archive_search : Map[String, (String, Array[Array[base_codec::Json]])]
+  pub archive_search : Map[String, (String, Array[ArchivedRow])]
   pub archive_filters : ArchiveFiltersCache
   lists : Map[String, ListReads]
   fleet : FleetRuns

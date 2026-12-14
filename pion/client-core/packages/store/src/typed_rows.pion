@@ -36,3 +36,21 @@ pub fn typed_params(params : Array[base_codec::Json]) -> Array[sql::SqlParam] {
   }
   out
 }
+
+/// Column `i` bound back as the JSON row `all` answers would bind it (`sql::param_of_json` of `col`'s value): null,
+/// text, an integer by its exact digits, or a real. For a value read and written back unchanged (a cursor, a kept
+/// column) of a NULL, TEXT, INTEGER or finite REAL column alone: never a BLOB (bound as 0 here, as bytes from JSON), nor
+/// a JSON row's `true` (bound as 0 here, as 1 from JSON).
+pub fn param_as_read(r : sql::SqlRow, i : Int) -> sql::SqlParam {
+  if r.col_is_null(i) {
+    return sql::SqlParam::Null
+  }
+  match r.col_opt_text(i) {
+    Some(t) => sql::SqlParam::Text(t)
+    None => {
+      let d = r.col_double(i)
+      let n = r.col_int64(i)
+      if n.to_double() == d { sql::SqlParam::Int64(n) } else { sql::SqlParam::Double(d) }
+    }
+  }
+}
