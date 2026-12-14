@@ -223,6 +223,10 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
     // (histories_ticked)
     bar.show(at_once=true, fn() { !column_short.get() }, fn(e) {
       e.row(.Is(true), loc="src/sfdesk/panel_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/panel_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
+      // (in Comma's look its two keys gap-xs apart, as RightSidebar's actions: their grounds never meet)
+      if sf::comma_look_now() {
+        e.gap(.Is(sf::keys_apart()), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
+      }
       let plus_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       plus_ref.v = Some(sf::icon_button_node(e, "plus", fn() { sf::t("web-pages.chat.openPanelTab") }, fn() {
         match plus_ref.v {

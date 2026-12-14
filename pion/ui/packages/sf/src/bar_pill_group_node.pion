@@ -64,6 +64,8 @@ pub fn bar_pill_group_node(parent : view::View, body : (view::View) -> Unit, hei
   let height = match height { Some(v) => v, None => 40.0 }
   let pad = match pad { Some(v) => v, None => 3.0 }
   let gap = match gap { Some(v) => v, None => 2.0 }
+  // (in Comma's look its keys at least keys_apart apart, as WindowBar's (gap-xs): two lit at once never meet)
+  let gap = if comma_look_set.untracked() { dmax(gap, keys_apart()) } else { gap }
   let adaptive = match adaptive { Some(v) => v, None => false }
 
   // (`keys`: the side its icon keys take where none is said them (a bar's: bar_key_side, its look's), lent them)

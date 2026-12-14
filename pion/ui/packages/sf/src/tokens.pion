@@ -2283,7 +2283,8 @@ pub fn keys_apart(size? : Double, least? : Double) -> Double {
   let least = match least { Some(v) => v, None => 2.0 }
 
   ignore(size)
-  least
+  // (in Comma's look at least its keys' gap-xs: two keys' grounds never meet)
+  if comma_look_set.untracked() { dmax(least, comma_keys_gap) } else { least }
 }
 
 ///|
