@@ -782,7 +782,7 @@ test "hub wire whole response stops at STATION_DECODE_MOST including the final c
 test "hub wire answer of 18 MiB, past the mesh's 16 MiB, comes whole" {
   let h = FakeHub::new()
   let out : Array[effect::Exit[HttpReply]] = []
-  h.get("/threads?archived=0", out)
+  h.get("/threads?archived=0&page=", out)
   h.welcome()
   let piece = Bytes::new(HUB_CHUNK)
   let want = 18 * 1024 * 1024

@@ -242,5 +242,9 @@ export const ANSWER_GROWS: Record<string, string> = {
   "threads":
     "A device's list read whole by design: the device keeps the list whole and reads it again by what changed (changed/*). 500 \u2192 1500 items.",
   "threads active":
-    "A device's list of live chats' threads read whole by design: the device keeps it whole and reads it again by what changed (changed/*); it follows the live chats, never the archive. 50 \u2192 150 items.",
+    "A device's list of live chats' threads read whole, for cores from before its pages (GET /threads?archived=0 without page; current cores read it a page at a time, threads active page): the device keeps it whole and reads it again by what changed (changed/*); it follows the live chats, never the archive. 50 \u2192 150 items.",
+  "threads active page":
+    "A page of the live chats' threads: at most 200 threads and 512 KiB, the next below its last id; the scale station's live chats fit in one page, so it follows them up to 200. 50 \u2192 150 items.",
+  "threads active page mid":
+    "A page of the live chats' threads below an id: at most 200 threads and 512 KiB; the scale station's live chats below it fit in one page, so it follows them up to 200. 50 \u2192 150 items.",
 };

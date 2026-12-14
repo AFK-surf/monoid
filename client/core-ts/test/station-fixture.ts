@@ -138,7 +138,9 @@ export function stationHost(answers: Answers) {
     if (!(key in answers) && key === "GET /chats?shared=1") return jsonResponse(200, []);
     // The open jobs without their chats (`chats=0`): as a station from before, the list as the test answers it.
     if (!(key in answers) && key === "GET /jobs?chats=0") key = "GET /jobs";
-    // The live chats' threads (`archived=0`): as a station from before, which reads past it, the list as the test answers it.
+    // The live chats' threads (`archived=0`, a page at a time `&page=`): as a station from before, which reads past them,
+    // the list as the test answers it.
+    if (!(key in answers) && /^GET \/threads\?archived=0&page=/.test(key)) key = "GET /threads?archived=0";
     if (!(key in answers) && key === "GET /threads?archived=0") key = "GET /threads";
     if (key in answers) return answers[key] instanceof Status ? jsonResponse((answers[key] as Status).code, (answers[key] as Status).body) : jsonResponse(200, answers[key]);
     if (path === "/v1/me/personal-lock" && req.method === "POST") {

@@ -32,7 +32,7 @@ fn tlb_seed(core : ClientCore, rt : effect::Runtime, fs : FileStation, n : Int) 
   let link = core.history_link(DL_ST)
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(tl_rows(n, false))).to_bytes())
   let _ = rt.run_ready()
   hrb_must(answers == [true] && link.thread_held.is_some(), "first GET /threads built ThreadHeld")
