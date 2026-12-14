@@ -200,3 +200,49 @@ test "stations overview board of 30 machines in Comma's look: its pieces one car
     sf::set_comma_look(false)
   }
 }
+
+///|
+/// The hairlines drawn across a card (`rule_w` high, at least half the screen wide, not see-through), by where they
+/// start down the screen.
+fn sob_rules_drawn(t : ui::Tester, w : Double) -> Array[Double] {
+  let out = collections::arr_map(collections::arr_filter(t.drawn_rects(), fn(r) { (r.3 - sf::rule_w).abs() < 0.01 && r.2 > w / 2.0 && (r.4 & 0xFFL) != 0L }), fn(r) { r.1 })
+  collections::arr_sort_by(out, fn(a, b) { a.compare(b) })
+  out
+}
+
+///|
+test "stations overview on a phone in Comma's look: another workspace's card and the machines from elsewhere draw one hairline where two rows meet" {
+  let member = so_topic_over("workspace", fn(v) {
+    match v {
+      Some(codec::Json::Object(m)) => {
+        let copy = collections::ordered_map_new()
+        collections::ordered_map_each(m, fn(k, x) { copy.set(k, x) })
+        copy.set("role", codec::Json::String("member"))
+        Some(codec::Json::Object(copy))
+      }
+      other => other
+    }
+  })
+  for case in [("owner", "个人", fn(s : sfbase::Source) { s }), ("member", "Birch", member)] {
+    let (who, words, over) = case
+    let (w, h) = (390.0, 844.0)
+    let t = setting_tester(.StationsOverview, w, platform=2, mode="settings-stations-overview-fleet", h=h, over=over, host=fn(_) { sf::set_comma_look(true) })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    scrolled_to(t, w, words)
+    if t.find(words) is Option::None { sf::set_comma_look(false); panic(who + ": no " + words) }
+    for step in 0..<4 {
+      let ys = sob_rules_drawn(t, w)
+      for i in 1..<ys.length() {
+        if ys[i] - ys[i - 1] < 1.0 {
+          sf::set_comma_look(false)
+          panic(who + " step \{step}: two hairlines where one is: \{ys[i - 1]} and \{ys[i]}")
+        }
+      }
+      t.move_to(w / 2.0, h / 2.0)
+      t.wheel(w / 2.0, h / 2.0, h * 0.3)
+      t.run_for(ui::move_most_ms)
+    }
+    sf::set_comma_look(false)
+  }
+}

@@ -2079,7 +2079,8 @@ fn so_piece_skin_node(card : view::View, top : () -> Bool, foot : () -> Bool, co
 /// it): half of one over a piece that is not the card's top, half of one under a piece that is not its foot, so that
 /// laid out one under another they are group_node's lines.
 fn so_piece_rules_node(held : view::View, piece : () -> sf::CardPiece) -> Unit {
-  if !(sf::look_node(held) is .Narrow) || !sf::comma_look_now() {
+  // (none on a card drawn as Comma's flush one: card_piece_node draws its own between its rows there)
+  if !(sf::look_node(held) is .Narrow) || !sf::comma_look_now() || sf::list_row_flush(held) {
     return
   }
   let half = sf::rule_w / 2.0
@@ -2248,7 +2249,7 @@ fn so_board_row_node(b : view::View, piece : () -> sf::CardPiece, m : () -> SoBo
                 under.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(so_board_meter_gap), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
                 // (each meter a third of the row's room less the gaps between them: what flex gives each of three
                 // grown from nothing)
-                let meter_w = fn() { (room.width() - 2.0 * so_board_px - 2.0 * so_board_meter_gap) / 3.0 }
+                let meter_w = fn() { sf::dmax(0.0, (room.width() - 2.0 * so_board_px - 2.0 * so_board_meter_gap) / 3.0) }
                 for kind in [0, 1, 2] {
                   let g = fn() {
                     match kind {
