@@ -12,7 +12,12 @@ on:
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
       - "pion/app/packages/core/**"
-      - "pion/client-core/packages/core_bus/**"
+      - "pion/base/**"
+      - "pion/rules/**"
+      - "pion/client-core/**"
+      - "pion/station/packages/sqlite_ffi/**"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
       - ".github/workflows/pion-tui.yml"
   pull_request:
     paths:
@@ -24,7 +29,12 @@ on:
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
       - "pion/app/packages/core/**"
-      - "pion/client-core/packages/core_bus/**"
+      - "pion/base/**"
+      - "pion/rules/**"
+      - "pion/client-core/**"
+      - "pion/station/packages/sqlite_ffi/**"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
       - ".github/workflows/pion-tui.yml"
 
 concurrency:

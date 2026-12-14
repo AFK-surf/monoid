@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
@@ -1506,6 +1506,80 @@ test("pion-tui.yml and pion-wasm-vm.yml do not double-trigger internal PRs on bo
     assert.match(yml, /on:\n\s+push:\n\s+branches: \[main\]/, `${wf} should scope push to main when pull_request is present`);
     assert.match(yml, /\n  pull_request:\n/, `${wf} keeps pull_request coverage`);
   }
+});
+
+// pion-tui.yml checks the standalone `tui_host` and `monoid_app` against lockfiles of their own, so a change to any
+// local package they reach (by `path`, or by `{ workspace = true }` through that package's workspace) must run it on
+// the PR, before main's pipeline builds the TUI with `--locked`.
+test("pion-tui.yml runs on and checks out every local package the TUI reaches", () => {
+  const yml = readFileSync(join(root, ".github/workflows/pion-tui.yml"), "utf8");
+  const section = (text: string, name: string) =>
+    text.split(new RegExp(`^\\[${name.replace(".", "\\.")}\\]\\s*$`, "m"))[1]?.split(/^\s*\[/m)[0] ?? "";
+  const manifest = (dir: string) => readFileSync(join(root, dir, "pion.toml"), "utf8");
+  const workspaceOf = (dir: string) => {
+    for (let up = dirname(dir); up !== "." && up.startsWith("pion"); up = dirname(up)) {
+      try {
+        if (/^\[workspace\]\s*$/m.test(manifest(up))) return up;
+      } catch {}
+    }
+    return undefined;
+  };
+  const packages = new Set<string>();
+  const visit = (dir: string) => {
+    if (packages.has(dir)) return;
+    packages.add(dir);
+    for (const line of section(manifest(dir), "dependencies").split("\n")) {
+      const path = /\bpath\s*=\s*"([^"]+)"/.exec(line)?.[1];
+      if (path) {
+        visit(posix.normalize(posix.join(dir, path)));
+        continue;
+      }
+      const inherited = /^\s*([\w-]+)\s*=.*\bworkspace\s*=\s*true/.exec(line)?.[1];
+      if (!inherited) continue;
+      const ws = workspaceOf(dir);
+      assert.ok(ws, `${dir}: ${inherited} inherits from a workspace, but none encloses it`);
+      const entry = section(manifest(ws), "workspace.dependencies").split("\n").find((l) => new RegExp(`^\\s*${inherited}\\s*=`).test(l));
+      assert.ok(entry, `${ws}: no [workspace.dependencies] entry for ${inherited} (${dir})`);
+      const wsPath = /\bpath\s*=\s*"([^"]+)"/.exec(entry)?.[1];
+      if (wsPath) visit(posix.normalize(posix.join(ws, wsPath)));
+    }
+  };
+  visit("pion/tui/packages/tui_host");
+  visit("pion/tui/packages/monoid_app");
+  assert.ok(packages.has("pion/client-core/packages/core_runtime"), "the walk reaches core_runtime");
+  assert.ok(packages.has("pion/station/packages/sqlite_ffi"), "the walk follows workspace-inherited paths");
+
+  const listUnder = (head: RegExp) => {
+    const found = head.exec(yml);
+    assert.ok(found, `pion-tui.yml has ${head}`);
+    const rest = yml.slice(found.index + found[0].length).split("\n").slice(1);
+    const items: string[] = [];
+    for (const line of rest) {
+      const item = /^\s+-\s+"?([^"]+?)"?\s*$/.exec(line);
+      if (item) items.push(item[1]!);
+      else if (items.length || line.trim()) break;
+    }
+    return items;
+  };
+  const sparse = (() => {
+    const block = /sparse-checkout: \|\n((?:\s{12}.+\n)+)/.exec(yml);
+    assert.ok(block, "pion-tui.yml has a sparse checkout");
+    return block[1]!.split("\n").map((l) => l.trim()).filter(Boolean);
+  })();
+  const triggers = {
+    push: listUnder(/\n  push:\n    branches: \[main\]\n    paths:/),
+    pull_request: listUnder(/\n  pull_request:\n    paths:/),
+  };
+  const globCovers = (glob: string, dir: string) =>
+    glob.endsWith("/**") ? dir === glob.slice(0, -3) || dir.startsWith(glob.slice(0, -2)) : false;
+  const sparseCovers = (entry: string, dir: string) => entry.endsWith("/") && `/${dir}/`.startsWith(entry);
+  for (const dir of [...packages].sort()) {
+    for (const [event, paths] of Object.entries(triggers)) {
+      assert.ok(paths.some((g) => globCovers(g, dir)), `pion-tui.yml ${event}.paths misses ${dir}/**`);
+    }
+    assert.ok(sparse.some((e) => sparseCovers(e, dir)), `pion-tui.yml sparse-checkout misses /${dir}/`);
+  }
+  assert.deepEqual(triggers.push, triggers.pull_request, "push and pull_request watch the same paths");
 });
 
 test("pipeline.yml plan splits linux-x64+wasm32 from cross targets and scopes branch natives to consumers", { skip: process.platform === "win32" }, () => {
