@@ -345,8 +345,9 @@ jobs:
           trap 'kill ${p_pnpm:-} 2>/dev/null || true' EXIT
           # Phase 1: fmt + codecgen checks + station pnpm install + the host_main ELF build in parallel with workspace
           # unit tests (Linux host_sessions unit tests run in pipeline.yml's gate-blocking station-host-sessions shard;
-          # host_mesh/host_upkeep/host_connects unit tests and standalone pionc integration contract suites run in
-          # parallel in station-host-upkeep so both jobs stay comfortably below the 3m cap). Phase 3 needs only the
+          # host_upkeep/host_connects unit tests run in station-host-upkeep, host_mesh unit tests in
+          # station-host-sessions, and the standalone pionc integration contract suites are split between the two, so
+          # every job stays comfortably below the 3m cap). Phase 3 needs only the
           # binary and pnpm install, so it starts as soon as they are done, beside the unit tests still running.
           env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
             pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
@@ -486,7 +487,8 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
 
-  # Linux hub_rig integration suites and host_mesh/host_connects unit tests (on every host_upkeep run). Linux
+  # Linux hub_rig integration suites, the host_upkeep contract, the vault, runtime, streams, plugins, devices and mesh
+  # contracts and the host_mesh unit tests (on every host_upkeep run). Linux
   # host_sessions unit tests run only in pipeline.yml's gate-blocking station-host-sessions (every main push and every
   # branch touching them, on its own runner): beside hub_rig on these 4 vCPUs they cannot end within 3 minutes.
   station-host-sessions:
@@ -541,9 +543,10 @@ jobs:
           echo "ARCHIVE_RS=$(node scripts/native.ts file archive-rs linux-x64)" >> "$GITHUB_ENV"
       # Two lanes, at most two pionc builds at once on the runner's 4 cores: hub_rig (built, then 4 shards); the
       # host_upkeep contract (built, then its two Node suites beside the vault, runtime, streams, plugins, devices and
-      # mesh contracts one after another). station-host-upkeep runs under the same plan key (host_upkeep) and keeps the
-      # host_upkeep unit tests, the connects contract and the host_mesh/host_connects unit tests.
-      - name: Run hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh checks
+      # mesh contracts and the host_mesh unit tests one after another, the last on the CAS hub_rig and the mesh contract
+      # just filled). station-host-upkeep runs under the same plan key (host_upkeep) and keeps the host_upkeep unit
+      # tests, the connects contract and the host_connects unit tests.
+      - name: Run hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh checks and host_mesh unit tests
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -597,8 +600,8 @@ jobs:
               env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
                 bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/replica_heap_bounded.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep-extra] /'
             ) & p_heap=$!
-            # The vault, runtime, streams, plugins, devices and mesh contracts, one after another, once the contract no
-            # longer builds:
+            # The vault, runtime, streams, plugins, devices and mesh contracts and the host_mesh unit tests, one after
+            # another, once the contract no longer builds:
             # the runner never compiles more than two things at once.
             (
               set -o pipefail
@@ -621,6 +624,33 @@ jobs:
               bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' || rc_c=1
               bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' || rc_c=1
               at "vault, runtime, streams, plugins, devices and mesh contracts ended"
+              rc_um=0
+              bash scripts/with-timeout.sh "$deadline" pionc test --json --package host_mesh pion/station-host \
+                > "$RUNNER_TEMP/sessions-mesh-unit.out" 2>&1 || rc_um=$?
+              python3 - "$RUNNER_TEMP/sessions-mesh-unit.out" "$rc_um" <<'PY'
+          import json, sys
+          path, rc = sys.argv[1], int(sys.argv[2])
+          lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+          parsed = None
+          for line in reversed(lines):
+              if line.startswith('{"ok":'):
+                  try:
+                      parsed = json.loads(line)
+                      break
+                  except Exception:
+                      pass
+          if parsed is not None:
+              fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
+              print(f"[unit-mesh] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')}")
+              for t in fails[:20]:
+                  print(f"[unit-mesh] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+          if rc != 0:
+              for line in lines[-60:]:
+                  if not line.startswith('{"ok":'):
+                      print(f"[unit-mesh] {line}")
+          PY
+              at "host_mesh unit tests ended"
+              [ "$rc_um" -eq 0 ] || rc_c=1
               exit "$rc_c"
             ) & p_contracts=$!
             rc_up=0
@@ -633,7 +663,7 @@ jobs:
           ) & p_up=$!
           wait "$p_hr" || rc=1
           wait "$p_up" || rc=1
-          at "hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh ended"
+          at "hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh checks and host_mesh unit tests ended"
           exit "$rc"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -1127,7 +1157,7 @@ jobs:
           restore-keys: |
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
-      - name: host_upkeep, host_mesh and host_connects unit tests and connects contract on Linux
+      - name: host_upkeep and host_connects unit tests and connects contract on Linux
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -1158,9 +1188,9 @@ jobs:
           export STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
           deadline="@$((JOB_END - 15))"
           # Two lanes, at most two pionc builds at once: the host_upkeep unit tests; the host_connects tests built, then
-          # their four runs beside the host_mesh/host_connects unit tests, on the CAS the host_connects tests just
-          # filled. The host_upkeep contract and the vault, runtime, streams, plugins, devices and mesh contracts run in
-          # station-host-sessions (same plan key).
+          # their four runs beside the host_connects unit tests, on the CAS the host_connects tests just filled. The
+          # host_upkeep contract, the vault, runtime, streams, plugins, devices and mesh contracts and the host_mesh unit
+          # tests run in station-host-sessions (same plan key).
           (
             set -euo pipefail
             hc_bin="$RUNNER_TEMP/host-connects-tests-linux-x64"
@@ -1180,9 +1210,9 @@ jobs:
               set -o pipefail
               rc_u2=0
               bash scripts/with-timeout.sh "$deadline" \
-                pionc test --json --package host_mesh --package host_connects pion/station-host \
-                > "$RUNNER_TEMP/upkeep-mesh-connects-unit.out" 2>&1 || rc_u2=$?
-              python3 - "$RUNNER_TEMP/upkeep-mesh-connects-unit.out" "$rc_u2" <<'PY'
+                pionc test --json --package host_connects pion/station-host \
+                > "$RUNNER_TEMP/upkeep-connects-unit.out" 2>&1 || rc_u2=$?
+              python3 - "$RUNNER_TEMP/upkeep-connects-unit.out" "$rc_u2" <<'PY'
           import json, sys
           path, rc = sys.argv[1], int(sys.argv[2])
           lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
@@ -1196,15 +1226,15 @@ jobs:
                       pass
           if parsed is not None:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
-              print(f"[unit-mesh-connects] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')}")
+              print(f"[unit-connects] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')}")
               for t in fails[:20]:
-                  print(f"[unit-mesh-connects] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+                  print(f"[unit-connects] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
           if rc != 0:
               for line in lines[-60:]:
                   if not line.startswith('{"ok":'):
-                      print(f"[unit-mesh-connects] {line}")
+                      print(f"[unit-connects] {line}")
           PY
-              at "host_mesh and host_connects unit tests ended"
+              at "host_connects unit tests ended"
               exit "$rc_u2"
             ) & p_u2=$!
             wait "$p_hc1" || rc_hc=1
@@ -1248,7 +1278,7 @@ jobs:
           rc=0
           wait "$p_hc" || rc=1
           wait "$p_unit" || rc=1
-          at "host_upkeep, host_mesh and host_connects unit tests and connects contract ended"
+          at "host_upkeep and host_connects unit tests and connects contract ended"
           exit "$rc"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas

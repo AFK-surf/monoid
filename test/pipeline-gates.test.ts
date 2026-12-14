@@ -706,7 +706,8 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   assert.match(upkeep, /^    needs: \[pion-main-unit, wait-shell\]$/m);
   const suites: [string, RegExp][] = [
     ["hub_rig", /pionc build pion\/station-host\/tests\/hub_rig /],
-    ["host_mesh/host_connects unit", /pionc test --json --package host_mesh --package host_connects pion\/station-host/],
+    ["host_mesh unit", /pionc test --json --package host_mesh pion\/station-host/],
+    ["host_connects unit", /pionc test --json --package host_connects pion\/station-host/],
     ["host_upkeep contract", /pionc build pion\/station-host\/host_upkeep\/tests\/contract /],
     ["host_upkeep integration", /node pion\/station-host\/host_upkeep\/tests\/integration\.mjs /],
     ["replica_heap_bounded", /node pion\/station-host\/host_upkeep\/tests\/replica_heap_bounded\.mjs /],
@@ -734,13 +735,17 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     /pionc run pion\/station-host\/host_devices\/tests\/integration /, /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/]) {
     assert.ok(count(sessions, re) > 0, `${re} in station-host-sessions`);
   }
-  // The host_mesh/host_connects unit tests run in station-host-upkeep after the host_connects tests built, on the CAS
-  // they filled there: neither job compiles more than two things at once.
-  const meshConnectsUnit = /pionc test --json --package host_mesh --package host_connects pion\/station-host/;
-  assert.equal(count(sessions, meshConnectsUnit), 0, "host_mesh/host_connects unit tests are not station-host-sessions'");
+  // The host_mesh unit tests run in station-host-sessions after the mesh contract, on the CAS hub_rig and it filled;
+  // the host_connects unit tests in station-host-upkeep after the host_connects tests built, on the CAS they filled
+  // there: neither job compiles more than two things at once.
+  const meshUnit = /pionc test --json --package host_mesh pion\/station-host/;
+  const connectsUnit = /pionc test --json --package host_connects pion\/station-host/;
+  assert.equal(count(upkeep, meshUnit), 0, "host_mesh unit tests are not station-host-upkeep's");
+  assert.equal(count(sessions, connectsUnit), 0, "host_connects unit tests are not station-host-sessions'");
+  const meshAt = sessions.search(/pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/);
+  assert.ok(meshAt >= 0 && sessions.search(meshUnit) > meshAt, "host_mesh unit tests run after the mesh contract");
   const hcBuilt = upkeep.search(/pionc build pion\/station-host\/host_connects\/tests /);
-  const unitAt = upkeep.search(meshConnectsUnit);
-  assert.ok(hcBuilt >= 0 && unitAt > hcBuilt, "host_mesh/host_connects unit tests run after the host_connects tests built");
+  assert.ok(hcBuilt >= 0 && upkeep.search(connectsUnit) > hcBuilt, "host_connects unit tests run after the host_connects tests built");
   assert.match(sessions, /archive-rs:linux-x64/);
   assert.match(sessions, /echo "ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)" >> "\$GITHUB_ENV"/);
   // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.
