@@ -790,8 +790,13 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
         }
       }
     }
-    // An empty group cannot block a page at the end of the last surviving group.
-    if !hover || !items.is_empty() {
+    // An empty group cannot block a page at the end of the last surviving group,
+    // while a valid 0-item project group still present in `meta` stays visible.
+    let survive_empty = d.group_kind != "" && match collections::ordered_map_get_mapkey(meta, d.key) {
+      Some(m) => m.chat_count > 0
+      Option::None => false
+    }
+    if !hover || !items.is_empty() || survive_empty {
       out.push((collections::ordered_map_get_mapkey(meta, d.key).unwrap_or(d), items))
     }
   }
@@ -833,6 +838,34 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   }
   let mut left = held.length()
   for di, d in days {
+    if d.items.is_empty() {
+      if d.group_kind != "" && d.chat_count > 0 && !collections::ordered_map_contains_mapkey(out_at, d.key) {
+        if !hover {
+          let mut at = out.length()
+          for k, o in out {
+            if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) > di {
+              at = k
+              break
+            }
+          }
+          collections::arr_insert(out, at, (d, []))
+          held_groups_at(out, out_at)
+        } else if left == 0 {
+          let mut all_before = true
+          for o in out {
+            if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) >= di {
+              all_before = false
+              break
+            }
+          }
+          if all_before {
+            out.push((d, []))
+            out_at.set(d.key, out.length() - 1)
+          }
+        }
+      }
+      continue
+    }
     for i, item in d.items {
       if collections::ordered_map_contains_mapkey(held, row_name(item)) {
         left -= 1
@@ -871,22 +904,26 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
       }
     }
   }
-  let result = collections::arr_map(collections::arr_filter(out, fn(o) { o.1.length() > 0 }), fn(o : (ChatDay, Array[ChatItem])) {
-    let head : ChatDay = o.0
-    if head.group_kind == "" || row_day.is_empty() {
-      ChatDay::{ ..head, items: o.1 }
-    } else {
-      let breaks : Array[(Int, String)] = []
-      let mut last_lbl = ""
-      for i, item in o.1 {
-        let lbl = collections::ordered_map_get_mapkey(row_day, row_name(item)).unwrap_or("")
-        if lbl != "" && lbl != last_lbl {
-          breaks.push((i, lbl))
-          last_lbl = lbl
+  let result = collections::arr_map(
+    collections::arr_filter(out, fn(o) {
+      o.1.length() > 0 || (o.0.group_kind != "" && o.0.chat_count > 0 && collections::ordered_map_contains_mapkey(meta, o.0.key))
+    }),
+    fn(o : (ChatDay, Array[ChatItem])) {
+      let head : ChatDay = o.0
+      if head.group_kind == "" || row_day.is_empty() {
+        ChatDay::{ ..head, items: o.1 }
+      } else {
+        let breaks : Array[(Int, String)] = []
+        let mut last_lbl = ""
+        for i, item in o.1 {
+          let lbl = collections::ordered_map_get_mapkey(row_day, row_name(item)).unwrap_or("")
+          if lbl != "" && lbl != last_lbl {
+            breaks.push((i, lbl))
+            last_lbl = lbl
+          }
         }
+        ChatDay::{ ..head, day_breaks: breaks, items: o.1 }
       }
-      ChatDay::{ ..head, day_breaks: breaks, items: o.1 }
-    }
   })
   shown_days.set(key, result)
   held_from.set(key, days)
