@@ -362,7 +362,7 @@ fn ConnectsDoor::later(self : ConnectsDoor, db : sql_db::Db, pending : PendingOv
 }
 
 // What a route came to, on the actor (whether a chat was relayed, so what waits is delivered at once): the connects run as config.json says, the overview told, its asker answered.
-fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, connects_reload : Channel[host_connects::ConnectsCtl], publish : () -> Unit, pending : PendingOverviews) -> Bool {
+fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, connects_reload : host_connects::ConnectsCtlQueue, publish : () -> Unit, pending : PendingOverviews) -> Bool {
   let kept = self.asks.get(done.token)
   let done = match kept {
     Some((_,call,_)) if done.status == 200 && call.hub_enable != "" => match self.finish_enable(w,s,engine,db,owner,call) {
@@ -641,7 +641,7 @@ fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, ow
 
 // These connects (\n-joined ids) stopped taking what their platforms say (`Request::ConnectsPause`), `reply` told once
 // they did, by the token `pausing` keeps it by.
-fn pause_connects(w : World, pausing : Map[String,Channel[Bool]], reload : Channel[host_connects::ConnectsCtl], ids : String, reply : Channel[Bool]) -> Unit {
+fn pause_connects(w : World, pausing : Map[String,Channel[Bool]], reload : host_connects::ConnectsCtlQueue, ids : String, reply : Channel[Bool]) -> Unit {
   let token = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
   pausing.set(token,reply)
   if !reload.send(host_connects::ConnectsCtl::Pause(ids,token)) { let _ = pausing.remove(token); let _ = reply.send(false) }

@@ -690,7 +690,7 @@ fn test_slack_disconnect_hydration_and_no_starvation_e2e(w : World, base : Strin
     let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
       let on_change : Channel[Bool] = Channel::new(16)
-      let ctl : Channel[host_connects::ConnectsCtl] = Channel::new(8)
+      let ctl = host_connects::ConnectsCtlQueue::new()
       host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
       let fail_rn = fn(msg : String) -> Unit {
         let _ = slow_release.send(true)
