@@ -12,6 +12,9 @@
 //   trace.mjs mark TEST TRACE   the run's mark: the six digits the test's words and its trace share most
 //   trace.mjs maxbytes TRACE…   the most bytes beside a message the traces kept (at least 16384)
 //   trace.mjs private TRACE     exit 1 if the trace holds anything of this machine (the privacy check alone)
+//   trace.mjs stalls LOG MS     the frames of a run's log whose present held the app over MS milliseconds (its host's
+//                               `HANG trigger=stall … by: present`, a software renderer drawing a frame on the CPU):
+//                               each said, exit 1 if any; rerecord.sh drops such a take (presentStalls)
 //   trace.mjs files DIR         the files the runs attach (e2e-photo.jpg, e2e-data.bin) written to DIR byte for byte as
 //                               a replay has them (packages/sfreplay/src/e2e_files.pion)
 //
@@ -525,6 +528,32 @@ function machineMappings() {
   return pathMappings({ checkout, work, station, home: process.env.HOME ?? "" });
 }
 
+// The frames of a run's log (its host's lines) whose present held it over `ms` milliseconds: `HANG trigger=stall`,
+// put to the present (`by: present`), as Xvfb's llvmpipe draws a frame on the CPU now and then for a second or two. A
+// take with one keeps that stall in its timeline (a slide's end after the run's next step), which no device has and a
+// replay's strict pass refuses. Each as {page, phase, ms}.
+export function presentStalls(log, ms) {
+  const out = [];
+  for (const line of log.split("\n")) {
+    const at = line.indexOf("HANG trigger=stall ");
+    if (at < 0) continue;
+    const rest = line.slice(at);
+    const byAt = rest.indexOf(" by: ");
+    if (byAt < 0) continue;
+    const field = (k) => (rest.slice(0, byAt).match(new RegExp(`(?:^| )${k}=([^ ]+)`)) ?? [])[1] ?? "";
+    let maxPresent = -1;
+    for (const seg of rest.slice(byAt + 5).split(" | ")) {
+      const m = seg.trim().match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s+([0-9]+(?:\.[0-9]+)?)ms(?:\s|$|\()/);
+      if (m && m[1] === "present") {
+        const dur = Number.parseFloat(m[2]);
+        if (dur > maxPresent) maxPresent = dur;
+      }
+    }
+    if (maxPresent > ms) out.push({ page: field("page"), phase: field("phase"), ms: maxPresent });
+  }
+  return out;
+}
+
 // This machine's name, for the privacy check: none when it is a word still.fail's own text says (a machine named
 // `station` would be found in every trace), as a whole word in client/i18n/catalog.
 export function machineName(name, catalogTexts) {
@@ -603,11 +632,18 @@ function main(argv) {
       if (args.length !== 2) die("trace.mjs mark TEST TRACE");
       console.log(markOf(readFileSync(args[0], "utf8"), readFileSync(args[1], "utf8")));
       break;
+    case "stalls": {
+      if (args.length !== 2 || !(Number.parseFloat(args[1]) > 0)) die("trace.mjs stalls LOG MS");
+      const found = presentStalls(readFileSync(args[0], "utf8"), Number.parseFloat(args[1]));
+      for (const s of found) console.log(`a frame's present held the app ${s.ms} ms (page ${s.page}, ${s.phase})`);
+      if (found.length) process.exit(1);
+      break;
+    }
     case "maxbytes":
       console.log(maxBytesOf(args.map((p) => readFileSync(p, "utf8"))));
       break;
     default:
-      die("trace.mjs make LOG NAME | private TRACE | files DIR | diff OLD NEW | same A B | mark TEST TRACE | maxbytes TRACE…");
+      die("trace.mjs make LOG NAME | private TRACE | files DIR | diff OLD NEW | same A B | mark TEST TRACE | maxbytes TRACE… | stalls LOG MS");
   }
 }
 

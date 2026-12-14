@@ -26,6 +26,7 @@
 //   console paused (`role` none and no `workspace_trusted_hosts` said) borrows from no console's record (`paused`).
 
 import { createHash, createPublicKey, verify as edVerify } from "node:crypto";
+import { parsePoolLoginDirective, type PoolLoginDirective, PoolLoginRefused } from "./pool-login.ts";
 
 type Json = any;
 
@@ -50,8 +51,9 @@ export type PoolLease = { lease_id?: string; profile_id: string; share_id: strin
 export type PoolHostEntry = { station: string; workspace: string; name?: string; consumer_workspace?: string };
 /// The desired state the machine's agent puts (DESIGN-CONTRACT §2.2): `trusted_hosts` this station's own alone,
 /// `workspace_trusted_hosts` (none: not said) those its whole workspace trusts as console
-/// `workspace_trusted_hosts_owner`'s, kept level among its stations.
-export type PoolConfig = { revision: number; role: PoolRole; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string };
+/// `workspace_trusted_hosts_owner`'s, kept level among its stations; `login`, the console's sign-in on this pool
+/// station as it wants it now (pool-login.ts), never kept with the rest.
+export type PoolConfig = { revision: number; role: PoolRole; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string; login?: PoolLoginDirective };
 
 /// A pool station a consumer takes leases from: `source` `local` (the machine's agent, status socket) or `member` (a
 /// manager of the workspace, admin API); `consumerWorkspace`, the workspace of this station's it lends to (none: the
@@ -196,12 +198,12 @@ export function workspaceCounts(all: SaidTarget[]): { workspace: string; told: n
 /// The pool's state kept within POOL_STATE_BUDGET bytes of JSON (UTF-8), whatever it says (Pion
 /// `pool_state_budgeted`). Within it, it is left as it is. Over it, each account's `active_targets` names only the
 /// stations told by a whole workspace's target (`via_workspace`; those its lease names are all said in `named_told`),
-/// then, each step only while still over: fewer of them, one an account at the least; no `check_text`; `label` and
+/// then, each step only while still over: fewer of them, one an account at the least; no `plan`, `workspace_name`, `check_text`; `label` and
 /// `email` cut to 48 characters, then none; no `quota_summary`; a pool's `borrowed_leases` none; within it now, as many
 /// of those stations again as fit (sought by halves). Else, against what nothing above brings within it: none of them,
 /// fewer `borrowed_leases`, fewer `workspace_counts` an account, no `named_told`, fewer accounts.
 /// `said`: each account's stations, named and of whole workspaces alone.
-export function poolStateWithin(out: { role?: string; accounts: Json[]; borrowed_leases?: Json[] }, said: Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>): void {
+export function poolStateWithin(out: { role?: string; workspace_name?: string; accounts: Json[]; borrowed_leases?: Json[]; pending_revocations?: Json[] }, said: Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>): void {
   const over = () => Buffer.byteLength(JSON.stringify(out)) > POOL_STATE_BUDGET;
   if (!over()) return;
   const told = new Map<Json, SaidTarget[]>();
@@ -221,6 +223,8 @@ export function poolStateWithin(out: { role?: string; accounts: Json[]; borrowed
   const each = (f: (a: Json) => void) => {
     if (over()) for (const a of out.accounts) f(a);
   };
+  each((a) => delete a.plan);
+  if (over()) delete out.workspace_name;
   each((a) => (a.check_text = null));
   each((a) => {
     a.label = clipped(a.label, 48);
@@ -247,6 +251,11 @@ export function poolStateWithin(out: { role?: string; accounts: Json[]; borrowed
   }
   say(0);
   while (over() && Array.isArray(out.borrowed_leases) && out.borrowed_leases.length > 0) out.borrowed_leases = out.borrowed_leases.slice(0, Math.floor(out.borrowed_leases.length / 2));
+  while (over() && Array.isArray(out.pending_revocations) && out.pending_revocations.length > 0) {
+    const half = Math.floor(out.pending_revocations.length / 2);
+    if (half === 0) delete out.pending_revocations;
+    else out.pending_revocations = out.pending_revocations.slice(0, half);
+  }
   let counts = POOL_COUNTS_MOST;
   while (over() && counts > 0) {
     counts = Math.floor(counts / 2);
@@ -277,7 +286,15 @@ function nameOf(v: unknown, what: string): string | undefined {
 /// only for a consumer, a profile's leases one with all their targets.
 export function parsePoolConfig(body: unknown): PoolConfig {
   if (!isObject(body)) throw new PoolConfigError("the pool config is a JSON object");
-  only(body, ["revision", "role", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner"], "pool config");
+  only(body, ["revision", "role", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login"], "pool config");
+  let login: PoolLoginDirective | undefined;
+  if (body.login !== undefined && body.login !== null) {
+    try {
+      login = parsePoolLoginDirective(body.login);
+    } catch (e) {
+      throw new PoolConfigError(e instanceof PoolLoginRefused ? e.message : "login is not of its shape");
+    }
+  }
   const owner = body.workspace_trusted_hosts_owner;
   if (owner !== undefined && (typeof owner !== "string" || owner.length < 1 || owner.length > POOL_OWNER_MOST)) throw new PoolConfigError(`workspace_trusted_hosts_owner must be a string of 1 to ${POOL_OWNER_MOST} characters`);
   const revision = body.revision;
@@ -339,7 +356,7 @@ export function parsePoolConfig(body: unknown): PoolConfig {
     const all = new Set([...hosts, ...zone].map((h) => `${h.consumer_workspace ?? ""}/${h.workspace}/${h.station}`));
     if (all.size > HOSTS_MOST) throw new PoolConfigError(`trusted_hosts and workspace_trusted_hosts name at most ${HOSTS_MOST} together`);
   }
-  return { revision, role, leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}) };
+  return { revision, role, leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}), ...(login !== undefined ? { login } : {}) };
 }
 
 function parseHosts(hostsIn: unknown[], what: string): PoolHostEntry[] {

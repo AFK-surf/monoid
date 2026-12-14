@@ -99,14 +99,14 @@ Standard 可用邀请码解锁，或推荐 3 位好友解锁：每位好友通�
 
 - **station（`station/`、`pion/station/`）**：运行在内置 Node 上的 TypeScript 服务，搭配预编译原生组件（Rust 编写的 launcher、runner、mesh、screen，以及 macOS 上的 Swift Helper）和 Pion 编写的读取与索引程序（`pion/station/`，负责所有读取、索引构建与 agent 输出解析）。纯 Pion 实现的 station（`pion/station-host/`，基于 `pion/station-main/` 的包）随版本一起发布，可选启用。station 保持 agent 会话跨重启不中断，主动出站连接 Slack、飞书与 Comma，并将对话保存在本地 SQLite 中。除加密的 iroh mesh 外，外界没有任何入口可以连入 station。
 - **workspace 与云端（`cloud/`）**：workspace 将成员与 station 组织在一起。云端（Cloudflare Workers 或自托管 `workerd`）仅承担账号系统职责：账号、workspace、成员凭证、station 名录和加密中继。对话内容从不进入云端数据库。
-- **客户端（`pion/app/`、`pion/ui/`、`client/core-ts/`、`pion/client-core/`）**：Android、iOS、macOS、Windows、Linux 与网页共用同一套 app，使用 Pion 在 `AFK-surf/invar` 上编写。各端运行 TypeScript 客户端 core（`client/core-ts/`：原生 App 中跑在 Hermes 里，网页版跑在 worker 里），负责本地缓存 workspace 数据并通过 mesh 与各 station 同步。纯 Pion 客户端 core（`pion/client-core/`）已随 Android 正式包一同内置，可按进程手动开启（启动异常时自动回退 Hermes），其他平台可在源码构建时选用（`STILLFAIL_CORE=pion`）。
+- **客户端（`pion/app/`、`pion/ui/`、`client/core-ts/`、`pion/client-core/`）**：Android、iOS、macOS、Windows、Linux 与网页共用同一套 app，使用 Pion 在 `AFK-surf/invar` 上编写。所有原生端（Android、iOS、macOS、Windows、Linux）只运行纯 Pion 核心（`pion/client-core/`），不含任何 Hermes，也没有第二个核心可切换或回退；网页版在 worker 中运行编译为 WebAssembly 的同一核心。TypeScript 核心（`client/core-ts/`）是 Pion 核心对齐的参照实现。客户端核心负责本地缓存 workspace 数据并通过 mesh 与各 station 同步。
 
 ## 仓库结构
 
 | 路径 | 内容 |
 | --- | --- |
 | `station/` | station 服务（agent runtime、Slack / 飞书 / Comma、任务、文件、屏幕、密钥库）、原生组件（`station/native/`）与 Docker 镜像配置（`station/docker/`） |
-| `client/` | 共享客户端 core（`core-ts/`）及其 Hermes 宿主（`hermes-host/`）、Rust 原生外壳（`shell/`）、浏览器端 iroh（`iroh-wasm/`）与多语言文案（`i18n/`） |
+| `client/` | 网页端客户端 core 及 Pion core 的对照实现（`core-ts/`）、Rust 原生外壳（`shell/`）、浏览器端 iroh（`iroh-wasm/`）与多语言文案（`i18n/`） |
 | `apps/extension/` | Chrome / Edge 浏览器扩展，可将网页、链接和选中文本发送到对话（[README](apps/extension/README.md)） |
 | `libs/` | `mesh-transport`（Rust 编写的 mesh 数据包传输层） |
 | `pion/` | Pion 工作区：跨平台客户端（`app`：Android、iOS、macOS、Windows、Linux、网页）及其组件库（`ui`）、终端客户端（`tui`）、station 读取与索引程序（`station`）、纯 Pion station（`station-host`、`station-main`、`station-test-harness`）、`client-core`、station 命令行（`cli`）、自动更新器（`updater`）、调度（`sched`）、插件（`plugin_sdk`、`plugin_registry`）及其 Wasm 解释器（`wasm_vm`）、安全锁与密钥库规则（`rules`）、`base` 与 `tools` |
@@ -151,14 +151,12 @@ monoid 和 still.fail 的官方版本默认发送以下诊断数据：
 
 | 类型 | 发送方 | 发送内容 | 关闭方式 |
 | --- | --- | --- | --- |
-| **使用统计与错误报告**（PostHog） | 各端 app（仅在登录 still.fail 自己的云端时发送） | 程序里写定的操作名和页面类别计数（不含操作携带的任何内容或参数、输入文字、对话/station/文件名及消息内容）、闪退、卡顿和错误，以账号 ID 标识 | 在 app 设置中关闭「发送使用统计和错误报告」，关闭后该设备不再向 PostHog 发送任何数据，也不再发送链路追踪。 |
-| **客户端请求链路追踪**（Google Cloud） | 各端 app（经所登录的官方云端转发，monoid 或 still.fail） | 操作名称、耗时、错误和账号 ID，以及云端附上的网络归属（运营商、国家、省份和城市，不含 IP 地址）；不含消息内容。启动读到开关前暂留本机并标记不记录。 | 在 app 设置中关闭「发送使用统计和错误报告」（只要 app 会发送追踪就显示该开关），关闭后云端仅保留该设备失败、被限流或很慢的请求。 |
+| **客户端请求链路追踪**（Google Cloud） | 各端 app（经所登录的官方云端转发，monoid 或 still.fail） | 操作名称、耗时、崩溃和卡顿摘要、错误和账号 ID，以及云端附上的网络归属（运营商、国家、省份和城市，不含 IP 地址）；不含消息内容。启动读到开关前暂留本机并标记不记录。 | 在 app 设置中关闭「发送使用统计和错误报告」（只要 app 会发送追踪就显示该开关），关闭后云端仅保留该设备失败、被限流或很慢的请求。 |
 | **station 请求链路追踪**（Google Cloud） | station | 默认仅发送失败或很慢的 mesh 请求 span，以及云端附上的网络归属（运营商、国家、省份和城市，不含 IP 地址）；不含消息内容。 | 在 `config.json` 中设置 `"telemetry": { "traces": false }`。 |
 | **station 运行日志**（Google Cloud） | station | 脱敏后的运行日志（发送前去掉家目录路径、邮箱、密钥和引号内的文字），以及云端附上的网络归属（运营商、国家、省份和城市，不含 IP 地址） | 由 workspace 管理员在 station 设置的「诊断」中关闭，或在 `config.json` 中设置 `"telemetry": { "logs": false }`。 |
 
-- station 发往 PostHog 的错误报告默认关闭，仅在 station 管理者开启后发送。
 - 本项目不读取其他工具的账号来识别你的身份：station 读取所运行 agent runtime 的登录仅用于驱动 agent，并且只向本 workspace 的设备展示。
-- 从本仓库自行构建的版本不含 PostHog key，不会发送使用统计与错误报告；登录官方云端时链路追踪仍适用上述同一开关。monoid 官方客户端连接 `app.monoid.build`。详见[隐私政策](https://monoid.build/privacy)。
+- 从本仓库自行构建的版本，登录官方云端时链路追踪仍适用上述同一开关。monoid 官方客户端连接 `app.monoid.build`。详见[隐私政策](https://monoid.build/privacy)。
 
 ## 状态
 

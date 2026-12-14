@@ -28,6 +28,7 @@ function placeName(place: string): string {
   if (place === "slack") return "Slack";
   if (place === "feishu") return t("core-views.usage.summary.feishu");
   if (place === "weixin") return t("core-views.usage.summary.weixin");
+  if (place === "telegram") return t("core-views.usage.summary.telegram");
   return place;
 }
 

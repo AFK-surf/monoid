@@ -7,8 +7,7 @@
   listing it as the other kind changes nothing on the machine by itself, `station/AGENTS.md`), members' credentials and their revocation, the
   provisioning keys a workspace's managers give a console to enroll whole stations with (`src/directory/stations.ts`:
   each works only while its maker manages the workspace and is not blocked, and opens `/v1/provision/*` alone),
-  still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config (the
-  user, 2026-11-17: 「env 不保留，外部要用让他们自己配」), a relay putting itself on it only with a token the operator
+  still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config, a relay putting itself on it only with a token the operator
   made for it (`src/relay-registry.ts`), so deploying a relay puts it on no cloud's list. An enrolled IPv4 relay whose row
   has an operator-configured `move_to` allowlist may move its own URL to an allowed target IPv4 (or IPv4:port) via
   `x-stillfail-relay-now` on `POST /v1/relays/load` when the request comes from that IP and the previous URL has been quiet. A workspace's own relays and the ways it turned off are its stations'
@@ -17,6 +16,7 @@
   first. The stations say theirs on their presence sockets (`ways.put`), the newest record kept (`#waysPut`). A
   station's chats, sessions, runtime accounts and usage are the station's; the cloud never holds them nor passes a
   request on to a station (the root AGENTS.md, No way into a station from outside).
+- The API Worker supplies the compiled rules module at startup. Keep Wasm instantiation and RNG calls out of module evaluation.
 - Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
   (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed
   only when it changed), the static web, admin, preview, status and site. Their
@@ -51,6 +51,7 @@
   sockets, and stations/clients mint short-lived `monoid-hub+jwt` tokens via `POST /v1/stations/hub/token` and
   `POST /v1/hub/token`.
   Hub pods send operational counters to `POST /v1/hub/load` and serverless wake requests to `POST /v1/hub/wake`.
+  Hub's last wake attempt reads the sandbox once more (3 s, within Hub's 15 s) to say why, never the token or target.
   Both routes authenticate Hub pods with zero static secrets: Hub signs short-lived, request-bound ML-DSA-87 JWTs
   (`monoid-hub-service+jwt`, bound to `aud`, `htm`, `htu`, `bsh`, and `jti`), and Directory fetches and caches Hub's
   ML-DSA-87 public keys from `<hub_config.url origin>/.well-known/monoid-hub-identity` behind a config-version fence
@@ -78,9 +79,8 @@
   an explicit `force` on its own delete; disconnecting, deleting a workspace or an account is refused while any is
   left, and only the operator's delete goes past them (`src/directory/l4es.ts` `managedGuard`).
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
-  (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
-  without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal
-  lock receives a `cas: true` or `replace` write, it latches into strict linear CAS mode (`personal-lock-strict`):
+  (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked by `pion/rules` Wasm (`shared/lock.ts`)
+  without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Both locks always use linear CAS. For personal locks,
   conflicting writes return 409 with `{ head, entries }`, and replacing an active genesis requires explicit
   `replace: <currentGenesis>` (while a terminally retired active chain may be replaced by a fresh active `seq === 0`
   genesis, archiving the retired chain under `personal-lock-root:<root>`; `extendReplacedRevoke` accepts `device.remove`
@@ -91,8 +91,8 @@
   entry kept, differs from it and brings back nothing the kept chain took off (`shared/revocations.ts`), sent in one write (`tryReconcile`): a fork from before the CAS settled by the rules, never by the cloud. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
   `person_lock.get`; when an Account DO stays unreachable past inline retries, Cloud replies with
-  `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
-  `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
+  `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace writes ignore `keep` and need no flag for CAS.
+  Conflicts return 409 with `{ head, entries }`. A new root only restarts an
   already-persisted `disable` chain (never in the same unverified batch). A device's lock write (`appendLock`) that
   leaves the chain holding, by the rules' own state, a station it did not hold past `stationCap(workspace)` is refused
   with 429 `too_many_stations` before anything is written (a restart counts from nothing); past a lowered cap, writes
@@ -104,17 +104,18 @@
   that moved before keeps its entries, their idempotent re-submission and its reset by receipts. `ALLOW_MOVED_FOR_TESTS=1`
   is the tests' cloud's alone (`test/harness.ts` `allowMoved`), never a deployed var. Conditional `DELETE /v1/workspaces/:id/lock?genesis=...&head=...`
   on a moved lock (`kind === "moved"`), and on a linear one whenever the body carries `resets` (without it, clients
-  from before receipts still clear by genesis and head), acts as defense-in-depth against stale/buggy clients (distinct from
-  unconditional owner `DELETE`, with zero new Cloud state and zero hot-path coupling to personal-lock writes): it
+  from before receipts still clear by genesis and head), acts as defense-in-depth against stale/buggy clients: it
   requires 1..64 Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
   from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)
   and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Plaintext moved-workspace
-  statement bodies never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`), so Cloud cannot derive the
+  statement bodies never enter `cloud/` (they stay workspace-only per `pion/rules/AGENTS.md`), so Cloud cannot derive the
   moved station roster; full moved-roster completeness (`lackingOf === 0`, verified receipts from EVERY in-force
   `inForce.f.stations` member, post-DELETE re-check) and per-station fail-closed pinning are enforced by Client Core
-  and stations (which also works when the root owner's account has been deleted). Once a chain moved (`moved` its last entry)
-  whether it is on is said in its root's log, never here: its `locked` stays true for those from before, and nothing
-  here refuses by it as if it knew (`enroll`; the stations and the core go by the lock they hold).
+  and stations. A linear lock on keeps the roster: a role (`setRole`), another member or added email out, a whole
+  station it holds out are refused 409 (`lock_role_required`, `lock_member_required`, `lock_station_required`) until
+  a device signs it there, lest the cloud's roster part from the stations'; leaving, and a managed station its provider
+  deleted, go at once. Once a chain moved (`moved` its last entry) whether it is on is said in its root's log: its
+  `locked` stays true, only an invitation raising a member's role refused by it (as by any lock).
 - Admin API keys (`sfa_`, `src/admin.ts`) default to `["read"]` on `POST /v1/admin/keys`, require explicit `scopes` on
   `POST /v1/admin/keys/scoped` (used by scoped consoles so older rolled-back servers fail 404 before writing), reject
   `/v1/admin/keys*` unconditionally for API keys, and fail closed (`403 insufficient_scope`) for any route not
@@ -123,8 +124,8 @@
   `POST /v1/admin/hub/rotate-key` refuses 409 `rotation_in_progress` while a previous key is still in its 24 h grace
   window unless `{ force: true }`, and `POST /v1/admin/move/export` requires `MOVING` (passed through from the process
   environment by `selfhost/config.ts` too, unset by default).
-- One cloud answers as the other product too (`src/guests.ts`; the user, 2026-11-12: still.fail's accounts move into
-  monoid's cloud, both apps staying, each its own name): still.fail's hosts stay in still.fail's account, its API
+- One cloud answers as the other product too (`src/guests.ts`: still.fail's accounts moved into
+  monoid's cloud, each app keeping its name): still.fail's hosts stay in still.fail's account, its API
   Worker forwarding there (`FORWARD_TO`), monoid's answering a forwarded request as still.fail's (`GUESTS`, under
   `FORWARD_SECRET`). The move itself is `src/move.ts`, run by `.github/workflows/move-cloud.yml`.
 - `selfhost/` runs the same Workers on workerd outside Cloudflare (its README.md). Its config is made from the

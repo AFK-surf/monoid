@@ -210,7 +210,7 @@ pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back :
   }
   let m = sf::player_opened(parent, reader_key(at), file, siblings)
   let width = fn() { sf::player_stage_w(parent.window_w()) }
-  drive_player_native(parent, at, file, m, fn() { sf::playlist_for(file, siblings()).length() > 1 }, width, back)
+  drive_player_native(parent, at, file, m, fn() { sf::has_multiple_playlist_for(file, siblings()) }, width, back)
   // (its stage's ground under all of it, the column's room too)
   let picture = !(file.kind == "audio" || file.mime.starts_with("audio/"))
   parent.box(fn(g) { g.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").ground(.By(fn() { sf::media_ink(picture).stage }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore

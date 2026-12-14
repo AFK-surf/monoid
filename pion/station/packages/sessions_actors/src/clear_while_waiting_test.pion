@@ -11,6 +11,7 @@ struct CwScript {
   mut busy : Bool
   mut known : Bool
   mut abort_fails : Bool
+  mut untitled : Bool
   mut pending_left : Bool
 }
 
@@ -19,7 +20,7 @@ fn cw_new() -> CwScript {
   let host = sessions_core::SessionHost::for_test(mem)
   let gen = sessions_core::HubGen::new(host, 0)
   let actors = Actors::new_with_store_provider(host, gen, "/", ActorRunHandlers::real(), no_store_db)
-  CwScript::{ s: NodeScript::new(mem, actors), busy: false, known: false, abort_fails: false, pending_left: true }
+  CwScript::{ s: NodeScript::new(mem, actors), busy: false, known: false, abort_fails: false, untitled: false, pending_left: true }
 }
 
 fn CwScript::drive(self : CwScript) -> Unit {
@@ -38,6 +39,9 @@ fn CwScript::drive(self : CwScript) -> Unit {
     }
     if f == "deps.held" || f == "agent.holding" {
       return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "deps.untitled" && self.untitled {
+      return Some(Ok(sessions_core::jstr("s1")))
     }
     if f == "store.hasPending" {
       return Some(Ok(sessions_core::jbool(self.pending_left)))

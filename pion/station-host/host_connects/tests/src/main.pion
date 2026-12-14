@@ -410,6 +410,9 @@ pub fn main(w : World) -> Int {
     for i in 3..<args.length() { reqs.push(args[i]) }
     return run_interop_verify(w, args[2], reqs)
   }
+  if args.length() == 5 && args[1] == "--weixin-state" {
+    return run_weixin_state_interop(w, args[2], args[3], args[4])
+  }
   if args.length() >= 2 && args[1] == "--screen-stream" {
     match test_screen_stream_release_parity(w) {
       Ok(_) => io_println(w, "PASS: screen_stream_release_parity")
@@ -439,6 +442,12 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if args.length() >= 2 && args[1] == "--platform-places-perms" {
     if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
     io_println(w, "PASS: platform_places_perms_e2e")
+    return 0
+  }
+  if args.length() >= 2 && (args[1] == "--read-lane" || args[1] == "--read-lane-only") {
+    if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
     return 0
   }
   if args.length() >= 2 && args[1] == "--agy-version-probe" {
@@ -524,6 +533,12 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--feishu-wsr" {
+    match test_feishu_ws_reliability_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: feishu_ws_reliability_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 && args[1] == "--r2-parity" {
     match test_group_connect_parity_e2e(w, base) {
       Ok(_) => io_println(w, "PASS: group_connect_parity_e2e")
@@ -550,8 +565,11 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if args.length() >= 2 && args[1] == "--tail-only" {
     return run_tail_e2e_suite(w, base)
   }
-  let core_only = args.length() >= 2 && args[1] == "--core-only"
-  let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
+  if args.length() >= 2 && args[1] == "--terminal-hub-tail" {
+    return run_terminal_hub_tail(w, base)
+  }
+  let core_only = args.length() >= 2 && (args[1] == "--core-only" || args[1] == "--terminal-hub-core")
+  let hub_only = args.length() >= 2 && (args[1] == "--terminal-hub" || args[1] == "--terminal-hub-core")
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
     match run_skills_share(w, base) {
@@ -670,9 +688,17 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: feishu_api_files_e2e")
     Err(e) => return fail(w, e)
   }
-  match test_comma_ws_inflight_and_surface_scope(w, base) {
-    Ok(_) => io_println(w, "PASS: comma_ws_inflight_and_surface_scope")
+  // (in the connects' core run, with the other connects' end to end tests, once per CI invocation of it)
+  match test_telegram_download_stop_e2e(w) {
+    Ok(_) => io_println(w, "PASS: telegram_download_stop_e2e")
     Err(e) => return fail(w, e)
+  }
+  let without_comma_ws = args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws"
+  if !without_comma_ws {
+    match test_comma_ws_inflight_and_surface_scope(w, base) {
+      Ok(_) => io_println(w, "PASS: comma_ws_inflight_and_surface_scope")
+      Err(e) => return fail(w, e)
+    }
   }
   match test_search_job_bg_start_with_gate(w, base) {
     Ok(_) => io_println(w, "PASS: search_job_bg_start_with_gate")
@@ -690,6 +716,7 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
     Err(e) => return fail(w, e)
   }
+  if let Err(e) = run_e2e_step(w, "feishu_ws_reliability_e2e", test_feishu_ws_reliability_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "group_connect_parity_e2e", test_group_connect_parity_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "r2_parity_e2e_all", test_r2_parity_e2e_all(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "agent_env_connect_proxy_e2e", test_agent_env_connect_proxy_e2e(w)) { return fail(w, e) }
@@ -699,6 +726,13 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if let Err(e) = run_e2e_step(w, "colab_closed_key_e2e", test_colab_closed_key_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "connect_fence_foreground_and_coalesce_e2e", test_connect_fence_foreground_and_coalesce_e2e(w, base)) { return fail(w, e) }
   if core_only { return 0 }
+  run_terminal_hub_tail(w, base)
+}
+
+fn run_terminal_hub_tail(w : World, base : String) -> Int {
+  if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) { return fail(w, e) }
   run_tail_e2e_suite(w, base)
 }

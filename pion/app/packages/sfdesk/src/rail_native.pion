@@ -864,6 +864,7 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
       chat_own.info_open.set(false)
       chat_own.jobs_open.set(false)
       chat_own.subchats_open.set(false)
+      chat_own.gpus_open.set(false)
       sf::close_all_presented()
     }
     if id == now {

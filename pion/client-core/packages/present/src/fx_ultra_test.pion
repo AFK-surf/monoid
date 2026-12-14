@@ -21,7 +21,7 @@ fn fxu_ids(view : base_codec::Json) -> String {
 }
 
 test "fx is a tool of Google AI Ultra beside Pi where the station runs it, signing in to the plan" {
-  let both = fxu_json("{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"pi\",\"name\":\"Pi\",\"installed\":true},{\"id\":\"fx\",\"name\":\"fx\",\"installed\":true}],\"profiles\":[]}")
+  let both = fxu_json("{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"pi\",\"name\":\"Pi\",\"installed\":true},{\"id\":\"fx\",\"name\":\"fx\",\"installed\":true}],\"ultraRuntimes\":[\"pi\",\"fx\"],\"profiles\":[]}")
   let d = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
   let _ = fm_profile_edit(d, both, fxu_json("{\"provider\":\"google\"}"), "zh")
   let view = fm_profile_view("ws/st", d.value, both, true, d.rev, "zh")
@@ -30,8 +30,14 @@ test "fx is a tool of Google AI Ultra beside Pi where the station runs it, signi
   let chosen = fm_profile_view("ws/st", d.value, both, true, d.rev, "zh")
   let sign_in = base_codec::json_stringify(cj_at(chosen, "signIn"))
   fxu_must(sign_in == "{\"runtime\":\"fx\",\"plan\":\"google-ai-ultra\",\"provider\":\"Google\",\"kind\":\"google-ultra\"}", "sign-in: " + sign_in)
+  // (an older station listing pi and fx without ultraRuntimes offers no Ultra section)
+  let older = fxu_json("{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"pi\",\"name\":\"Pi\",\"installed\":true},{\"id\":\"fx\",\"name\":\"fx\",\"installed\":true}],\"profiles\":[]}")
+  let f = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+  let _ = fm_profile_edit(f, older, fxu_json("{\"provider\":\"google\"}"), "zh")
+  let older_view = fm_profile_view("ws/st", f.value, older, true, f.rev, "zh")
+  fxu_must(fm_str(older_view, "step") == "connect" && fm_str(older_view, "method") == "key" && cj_get(older_view, "ultra") is None, "older station skips Ultra")
   // (a station that does not list fx offers none of it)
-  let none = fxu_json("{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"name\":\"Antigravity CLI\",\"installed\":true}],\"profiles\":[]}")
+  let none = fxu_json("{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"name\":\"Antigravity CLI\",\"installed\":true}],\"ultraRuntimes\":[\"pi\",\"fx\"],\"profiles\":[]}")
   let e = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
   let _ = fm_profile_edit(e, none, fxu_json("{\"provider\":\"google\"}"), "zh")
   fxu_must(cj_get(fm_profile_view("ws/st", e.value, none, true, e.rev, "zh"), "ultra") is None, "no Ultra without its tools")

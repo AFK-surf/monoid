@@ -198,6 +198,7 @@ pub fn http_request_bytes_hdr(
   timeout_ms : Int,
   max_bytes : Int,
   want_hdr : String,
+  cancel_fd~ : Int = -1,
 ) -> Result[(Int, Bytes, String), String] {
   let sb = StringBuilder()
   for h in headers {
@@ -229,7 +230,7 @@ pub fn http_request_bytes_hdr(
     body_ptr,
     blen,
     timeout_ms,
-    -1,
+    cancel_fd,
     max_bytes,
     want_hdr.as_cstr(),
     st_ptr,
@@ -535,7 +536,7 @@ fn form_encode_json(params : base_codec::Json) -> String {
       for pair in fs {
         let v = match pair.1 {
           Str(s) => s
-          Num(_, repr) => repr
+          Num(n, repr) => base_codec::json_num_repr(n, repr)
           Bool(b) => if b { "true" } else { "false" }
           Null => continue
           other => base_codec::json_stringify(other)

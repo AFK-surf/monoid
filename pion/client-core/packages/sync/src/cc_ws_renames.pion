@@ -294,7 +294,7 @@ fn ClientCore::ws_rename_next(self : ClientCore, ws : String) -> Unit {
           // (refused: what it showed let go of, what was asked before it shown again)
           self.ws_rename_drop(ws, a.seq)
           self.ws_renames_told(ws)
-          self.put_failed_said("workspace.rename", a.params, e)
+          self.doing_fail_brief("workspace.rename", a.params, e.message)
         } else {
           // (its answer never came: it may have been made. Shown till the cloud's word comes, read again now)
           a.state = 2

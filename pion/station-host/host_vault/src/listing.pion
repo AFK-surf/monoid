@@ -5,6 +5,9 @@ import "sql_db"
 import "station_store"
 import "station_vault"
 
+// An owner's plain items' listings in id order (`vault_plain_by_ws_owner_lc`).
+let PLAIN_LISTINGS_SQL : String = "SELECT id,json_extract(body,'$.listing') AS listing FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id"
+
 let PLATFORM_STARTER_UNKNOWN : String = "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here yet: nothing was asked of them. Try again in a moment, or pass person (their email) once they have written in this chat from the still.fail app."
 
 fn is_platform_starter(owner : String) -> Bool {
@@ -28,12 +31,18 @@ fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[Stri
     return Err(Refused(403, EXTERNAL_REFUSED))
   }
   if starter.starts_with("slack:") {
+    // (an account's by the app first; else the email its platform said of them, as host_sessions asked it, never a
+    // word of the agent's or the request's: sessions/starter.ts `starterOf`)
     match db.first("SELECT email_lower FROM session_creators WHERE session_key=?1 LIMIT 1", args) {
       Ok(Some(r)) => {
         let known = jscase::lower(row_text(r, "email_lower").trim())
         if known != "" { starter = known }
       }
       _ => ()
+    }
+    if starter.starts_with("slack:") {
+      // (the platform's user id as it was kept: ids are told apart by case)
+      match station_store::platform_starter_email(row_text(row,"created_by")) { Some(e) => starter = e; None => () }
     }
   }
   let person = jscase::lower(named.trim())
@@ -72,7 +81,7 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
   // SQL projects individual listing fields. Neither secret fields nor the
   // full stored item can enter the result, including future item formats.
   let items : Array[base_codec::Json] = []
-  let rows = match db.all("SELECT id,json_extract(body,'$.listing') AS listing FROM vault_plain WHERE ws=? AND owner<>'' AND LOWER(owner)=? AND COALESCE(json_extract(body,'$.deleted'),0)=0 ORDER BY id",[text(caller.workspace),text(owner)]) {
+  let rows = match db.all(PLAIN_LISTINGS_SQL,[text(caller.workspace),text(owner)]) {
     Ok(rows) => rows; Err(_) => return Err(Storage)
   }
   for row in rows {
@@ -174,7 +183,7 @@ pub fn VaultDoor::list(self : VaultDoor,w : World,caller : Caller,home : String,
     }
     return match page { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
   }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let result = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] { list_plain(db,caller,home,person,now) })
   db.close()
   if !plain_library(w,self.data,caller.workspace) { return Err("vault authorization changed") }

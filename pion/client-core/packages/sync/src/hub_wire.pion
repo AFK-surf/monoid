@@ -256,7 +256,7 @@ pub fn HubClientPool::retire(self : HubClientPool) -> Unit {
 /// Hub, as `hub-wire.ts` asks `/v1/hub/token` again for the next request after `isHubTokenRefused`). True where one was
 /// held, so the caller probes again; nothing is dialled here.
 pub fn HubClientPool::forget_refusals(self : HubClientPool) -> Bool {
-  if self.refused_urls.keys().length() == 0 {
+  if self.refused_urls.length() == 0 {
     return false
   }
   self.refused_urls.clear()
@@ -1241,7 +1241,7 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
   let life = match self.links.get(url) {
     Some(link) => {
       if !link.closed { return Some(link) }
-      if link.streams.keys().length() > 0 { self.draining.push(link) }
+      if link.streams.length() > 0 { self.draining.push(link) }
       let retained : Map[String, HubLife] = Map::new()
       for key in link.life.keys() {
         if link.is_sleeping(key) { retained.set(key, link.life[key]) }
@@ -1295,7 +1295,7 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
       if self.draining.length() == 0 { return }
       let kept : Array[SharedHubLink] = []
       for link in self.draining {
-        if link.streams.keys().length() > 0 { kept.push(link) }
+        if link.streams.length() > 0 { kept.push(link) }
       }
       self.draining = kept
     },

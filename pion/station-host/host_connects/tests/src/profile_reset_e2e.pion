@@ -376,6 +376,7 @@ fn test_parallel_oauth_lock_and_cli_quota_e2e(w : World, base : String) -> Resul
 
 pub fn run_profile_reset(w : World, base : String) -> Result[Unit, String] {
   test_codex_reset_launch(w, base)?
+  test_codex_catalog_e2e(w, base)?
   test_claude_renewal(w, base)?
   test_check_profile_full_recheck_e2e(w, base)?
   test_parallel_oauth_lock_and_cli_quota_e2e(w, base)?

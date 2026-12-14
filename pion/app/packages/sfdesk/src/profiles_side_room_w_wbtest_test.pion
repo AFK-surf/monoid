@@ -249,7 +249,7 @@ test "profiles_side_node aligns quota columns across sibling rows (including mis
 }
 
 ///|
-test "profiles_side_node: a row's trouble after its station's name is a tag on its tone's ground from the sidebar's own width, plain words below it and with no station, its station's name never cut to nothing" {
+test "profiles_side_node: a row's trouble is said in plain words in its tone's colour at every width, with no station's name on the row" {
   let o = fn(a : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(a)) }
   let s = fn(x : String) -> codec::Json { codec::Json::String(x) }
   let st : codec::Json = o([("station", s("st1")), ("name", s("g1")), ("emoji", s("")), ("icon", s("")), ("online", codec::Json::True)])
@@ -276,7 +276,6 @@ test "profiles_side_node: a row's trouble after its station's name is a tag on i
   // (from the sidebar's own width a tag; below it, at its least, words in their tone's colour)
   for cfg in [(side_own + 8.0, 1.0), (280.0, 1.0), (side_own + 8.0, 1.3), (side_min, 1.0), (side_min, 1.3)] {
     let (laid_w, scale) = cfg
-    let tagged = laid_w >= side_own
     sfbase::reset()
     sf::set_words(sfbase::fill)
     let src = sfbase::made_source(topic=fn(name, _) {
@@ -321,23 +320,13 @@ test "profiles_side_node: a row's trouble after its station's name is a tag on i
     let shown : Array[(String, Int64)] = [("对此 workspace 停用", p.neutral_bg), ("需要登录", p.amber_bg), ("ChatGPT sign-in is no longer valid. Sign in again.", p.red_bg)]
     // (no station before it: its words in its tone's colour, on no ground of their own, at every width)
     if grounds_of("不可用", p.red_bg).length() != 0 { panic("a trouble with no station before it wants no ground at \{at}") }
-    // (its station's name whole on each of its three rows: never cut to nothing, nor short, beside a long trouble)
+    // (no station's name on any row: the account's page says where it runs)
     let names = collections::arr_filter(t.words(), fn(x) { x.0 == "g1" })
-    if names.length() != 3 { panic("the station's name wanted whole on three rows at \{at}, found \{names.length().to_string()}") }
+    if names.length() != 0 { panic("no station's name wanted on a row at \{at}, found \{names.length().to_string()}") }
+    // (what is wrong with it said in its tone's words, on no ground of its own, at every width)
     for pair in shown {
       let (said, ground) = pair
-      let held = grounds_of(said, ground)
-      if !tagged {
-        if held.length() != 0 { panic("\{said} wants plain words, no tag, in a sidebar narrower than its own at \{at}") }
-        continue
-      }
-      if held.length() != 1 { panic("\{said} wants one tag on its tone's ground at \{at}, found \{held.length().to_string()}") }
-      let tag = held[0]
-      // (after the station's name on its line, no higher than that name's line, so the row is as tall as it was)
-      let name = collections::arr_filter(names, fn(n) { (n.2 + n.4 / 2.0 - (tag.1 + tag.3 / 2.0)).abs() < tag.3 })
-      if name.length() != 1 { panic("no station's name on the tag's line at \{at}") }
-      if !(tag.0 >= name[0].1 + name[0].3 - 0.5) { panic("the tag begins before the station's name ends at \{at}") }
-      if tag.3 > name[0].4 + 0.5 { panic("a tag \{dmath::format_double_shortest(tag.3)} high beside a name's line \{dmath::format_double_shortest(name[0].4)} high at \{at}") }
+      if grounds_of(said, ground).length() != 0 { panic("\{said} wants plain words, no tag, at \{at}") }
     }
   }
 }

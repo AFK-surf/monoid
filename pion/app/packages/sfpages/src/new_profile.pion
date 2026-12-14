@@ -110,13 +110,26 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
   let install = fn() { settings::field(d(), "install") }
   let plan = fn() { step() == "connect" && signs_in(settings::text(d(), "method")) }
   let planning = fn() { plan() && !(install() is Some(codec::Json::Object(_))) && sign() is Some(codec::Json::Object(_)) }
-  // a plan's sign-in starts as its step comes; left unfinished, let go as it goes
-  v.reacts(planning, fn(on) {
-    if on && !n.asked {
+  let planning_key = fn() {
+    if !planning() {
+      ""
+    } else {
+      let sv = sign()
+      settings::text(sv, "runtime") + "|" + settings::text(sv, "access") + "|" + settings::text(sv, "service") + "|" + settings::text(sv, "plan")
+    }
+  }
+  // a plan's sign-in starts as its step comes (and restarts when its region switches); left unfinished, let go as it goes
+  v.reacts(planning_key, fn(key) {
+    if key == "" {
+      if n.asked {
+        settings::drop_login(core, station, n)
+      }
+    } else {
+      if n.asked {
+        settings::drop_login(core, station, n)
+      }
       let sv = signals::untracked(sign)
       settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"), plan=settings::text(sv, "plan"))
-    } else if !on && n.asked {
-      settings::drop_login(core, station, n)
     }
   })
   let pending = fn() { if n.login.get() == "" { None } else { settings::pending_login(core, station, n.login.get()) } }
@@ -194,7 +207,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
       machine_offers_node(b, core, station, s, fn() { settings::field(settings::field(s(), "overview"), "machineLogins") }, fn(rt) { edit([("provider", settings::str(if rt == "claude" { "anthropic" } else { "openai" })), ("method", settings::str("plan"))]) }, tips)
       "method" => new_profile_methods_node(b, d, fn(id) { edit([("method", settings::str(id))]) })
       "ultra" => provider_group_node(b, fn() { settings::field(d(), "ultra") }, fn(id) { edit([("method", settings::str(id))]) })
-      "plan" => new_profile_plan_node(b, core, station, n, s, d, install)
+      "plan" => new_profile_plan_node(b, core, station, n, s, d, install, edit)
       "form" => new_profile_form_node(b, core, station, n, d, edit)
       _ => {
         let gid = utf16::exact_view(key, start=6)
@@ -395,14 +408,39 @@ fn new_profile_methods_node(b : view::View, d : () -> Option[codec::Json], choos
 /// A plan's sign-in (`d`'s connect step, its method the plan) in node `b`: the runtime it signs in with installed first
 /// where the station has none (install_step_node); else what the person does in the browser (login_steps_node), or why
 /// it did not go on and the way to start it again; what it will be usable for under it.
-fn new_profile_plan_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, s : () -> Option[codec::Json], d : () -> Option[codec::Json], install : () -> Option[codec::Json]) -> Unit {
+fn new_profile_plan_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, s : () -> Option[codec::Json], d : () -> Option[codec::Json], install : () -> Option[codec::Json], edit : (Array[(String, codec::Json)]) -> Unit) -> Unit {
   let on = fn() { [("station", station), ("id", n.login.get())] }
   let job = fn() { settings::field(if n.login.get() == "" { Option::None } else { settings::pending_login(core, station, n.login.get()) }, "job") }
   let state = fn() { settings::text(job(), "state") }
   let failed = fn() { n.error.get() != "" || state() == "failed" || state() == "cancelled" }
   let copied : signals::Signal[Bool] = signals::signal(false)
+  let regions = fn() { settings::items(d(), "regions") }
+  b.reacts(fn() { n.login.get() + "|" + settings::text(d(), "region") }, fn(_) { copied.set(false) })
   b.box(fn(f) {
     sf::style_node(f, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
+    f.show(fn() { regions().length() > 1 }, fn(x) {
+      sf::field_node(x, fn() { sf::t("web-pages.addProfile.region") }, fn(c) {
+        sf::page_choice_node(c, fn() { collections::arr_map(regions(), fn(r) { settings::text(Some(r), "label") }) }, fn() {
+          let rs = regions()
+          if rs.is_empty() {
+            0
+          } else {
+            let cur = settings::text(d(), "region")
+            collections::arr_search_by(rs, fn(r) { settings::text(Some(r), "id") == cur }).unwrap_or(0)
+          }
+        }, fn(i) {
+          match collections::arr_get(signals::untracked(regions), i) {
+            Some(r) => {
+              let want = settings::text(Some(r), "id")
+              if want != "" && want != settings::text(signals::untracked(d), "region") {
+                edit([("region", settings::str(want))])
+              }
+            }
+            Option::None => ()
+          }
+        }, loc="src/sfpages/new_profile.pion@stillfail")
+      }, loc="src/sfpages/new_profile.pion@stillfail")
+    }, loc="src/sfpages/new_profile.pion@stillfail")
     f.pick(fn() { if install() is Some(codec::Json::Object(_)) { 0 } else if failed() { 1 } else { 2 } }, fn(q, what) {
       q.gap(.Is(pf_card_gap), loc="src/sfpages/new_profile.pion@stillfail") |> ignore
       match what {
@@ -563,8 +601,8 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
   // draft's own `error`; a key's form says its draft's under the key)
   let wrong = fn() {
     match refused.get() {
-      "" => if settings::flag(d(), "showKey") { "" } else { settings::text(d(), "error") }
-      r => if settings::flag(d(), "showKey") && r == settings::text(d(), "error") { "" } else { r }
+      "" => if settings::flag(d(), "showKey") || settings::flag(d(), "showAcp") { "" } else { settings::text(d(), "error") }
+      r => if (settings::flag(d(), "showKey") || settings::flag(d(), "showAcp")) && r == settings::text(d(), "error") { "" } else { r }
     }
   }
   // (what is typed told to the core as it is typed, where it is not what the draft says already)
@@ -578,8 +616,16 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
   }
   let endpoint = ui::Field::new(text=settings::text(signals::untracked(d), "endpoint"))
   let key = ui::Field::new(text=settings::text(signals::untracked(d), "key"))
+  let acp_name = ui::Field::new(text=settings::text(signals::untracked(d), "acpName"))
+  let acp_command = ui::Field::new(text=settings::text(signals::untracked(d), "acpCommand"))
+  let acp_args = ui::Field::new(text=settings::text(signals::untracked(d), "acpArgs"))
+  let acp_env = ui::Field::new(text=settings::text(signals::untracked(d), "acpEnv"))
   typed(endpoint, "endpoint")
   typed(key, "key")
+  typed(acp_name, "acpName")
+  typed(acp_command, "acpCommand")
+  typed(acp_args, "acpArgs")
+  typed(acp_env, "acpEnv")
   b.box(fn(f) {
     sf::style_node(f, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { settings::flag(d(), "showEndpoint") }, fn(x) {
@@ -645,10 +691,29 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
         |> ignore
       }, loc="src/sfpages/new_profile.pion@stillfail")
     }, loc="src/sfpages/new_profile.pion@stillfail")
+    f.show(fn() { settings::flag(d(), "showAcp") }, fn(x) {
+      sf::style_node(x, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::field_node(x, fn() { sf::t("core-views.flow.acp_name") }, fn(c) {
+        sf::input_node(c, acp_name, placeholder=sf::t("core-views.flow.acp_name_placeholder"), disabled=pending, submitted=fn(_) { submit() })
+        |> ignore
+      }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::field_node(x, fn() { sf::t("core-views.flow.acp_command") }, hint=fn() { settings::text(d(), "acpHint") }, error=fn() { settings::text(d(), "error") }, fn(c) {
+        sf::input_node(c, acp_command, placeholder=sf::t("core-views.flow.acp_command_placeholder"), disabled=pending, submitted=fn(_) { submit() })
+        |> ignore
+      }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::field_node(x, fn() { sf::t("core-views.flow.acp_args") }, fn(c) {
+        sf::textarea_node(c, acp_args, rows=3, placeholder=sf::t("core-views.flow.acp_args_placeholder"), disabled=pending)
+        |> ignore
+      }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::field_node(x, fn() { sf::t("core-views.flow.acp_env") }, fn(c) {
+        sf::textarea_node(c, acp_env, rows=3, placeholder=sf::t("core-views.flow.acp_env_placeholder"), disabled=pending)
+        |> ignore
+      }, loc="src/sfpages/new_profile.pion@stillfail")
+    }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { wrong() != "" }, fn(x) { sf::words_node(x, wrong, fn() { ap_submit_wrong }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore }, loc="src/sfpages/new_profile.pion@stillfail")
     f.box(fn(r) {
       sf::style_node(r, fn() { ap_submit() }, loc="src/sfpages/new_profile.pion@stillfail")
-      r.pick(fn() { settings::flag(d(), "showKey") }, fn(y, keyed) {
+      r.pick(fn() { settings::flag(d(), "showKey") || settings::flag(d(), "showAcp") }, fn(y, keyed) {
         sf::button_node(y, fn() { settings::text(d(), "submitLabel") }, submit, tone=.Primary, icon=if keyed { "" } else { "plus" }, busy=fn() { submitting() || pending() }, disabled=fn() { !settings::flag(d(), "canSubmit") }, loc="src/sfpages/new_profile.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/new_profile.pion@stillfail")

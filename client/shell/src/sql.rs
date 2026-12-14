@@ -2,13 +2,13 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::sql_meter::{BY_MS, BY_STEPS, BY_YIELD, Budget, ConnMeter, Cost, Gate, MeterSlot, Print, QuickMap, Sums, Waiting, by_name, hex, turn_json};
+use crate::sql_meter::{BY_MS, BY_STEPS, BY_YIELD, Budget, ConnMeter, Cost, Gate, MeterSlot, Print, QuickMap, Sums, Waiting, TOTAL_CALLS, TOTAL_US, by_name, hex, turn_json};
 use crate::{Answer, Done, Inner, err, id_of, str_of};
 
 /// How long a statement on an account's database waits while another connection holds it.
@@ -109,6 +109,10 @@ pub(crate) struct Conn {
     gate: Option<Arc<Gate>>,
     /// The connection's cache misses as last read (none yet).
     misses: Option<u64>,
+    /// The connection's dirty page writes as last read (`SQLITE_DBSTATUS_CACHE_WRITE`).
+    cache_writes: Option<u64>,
+    /// Real SQLite commits observed by `commit_hook` since last drained into the meter.
+    commits: Arc<AtomicU64>,
 }
 
 impl Conn {
@@ -132,6 +136,19 @@ impl Conn {
         let since = now.saturating_sub(self.misses.unwrap_or(now));
         self.misses = Some(now);
         since
+    }
+
+    /// Dirty cache pages written since they were last read (`SQLITE_DBSTATUS_CACHE_WRITE`).
+    fn cache_writes_since(&mut self) -> u64 {
+        let now = self.conn.as_ref().map(cache_writes).unwrap_or(0);
+        let since = now.saturating_sub(self.cache_writes.unwrap_or(now));
+        self.cache_writes = Some(now);
+        since
+    }
+
+    /// Real SQLite commits since they were last drained.
+    fn commits_since(&self) -> u64 {
+        self.commits.swap(0, Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -159,6 +176,39 @@ fn cache_misses(conn: &rusqlite::Connection) -> u64 {
     cur.max(0) as u64
 }
 
+fn cache_writes(conn: &rusqlite::Connection) -> u64 {
+    let (mut cur, mut hi) = (0, 0);
+    // SAFETY: the handle is the open connection's, used on this thread under its lock.
+    unsafe { rusqlite::ffi::sqlite3_db_status(conn.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_WRITE, &mut cur, &mut hi, 0) };
+    cur.max(0) as u64
+}
+
+/// Runs every statement in `sql` to completion, draining all `SQLITE_ROW`s.
+/// `rusqlite::Connection::execute_batch` steps each statement only once, leaving multi-row pragmas
+/// such as `PRAGMA incremental_vacuum(N)` stopped after a single page.
+fn exec_all(conn: &rusqlite::Connection, sql: &str) -> rusqlite::Result<()> {
+    let c_sql = std::ffi::CString::new(sql)?;
+    let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
+    // SAFETY: the handle is the open connection's, used on this thread under its lock; `c_sql` is
+    // NUL-terminated for the call; any `errmsg` SQLite allocates is freed below.
+    let rc = unsafe { rusqlite::ffi::sqlite3_exec(conn.handle(), c_sql.as_ptr(), None, std::ptr::null_mut(), &mut errmsg) };
+    let msg = if errmsg.is_null() {
+        None
+    } else {
+        // SAFETY: `errmsg` is a NUL-terminated string allocated by SQLite via `sqlite3_malloc`.
+        let s = unsafe { std::ffi::CStr::from_ptr(errmsg) }.to_string_lossy().into_owned();
+        unsafe { rusqlite::ffi::sqlite3_free(errmsg.cast()) };
+        Some(s)
+    };
+    if rc == rusqlite::ffi::SQLITE_OK {
+        return Ok(());
+    }
+    // SAFETY: the handle is still open and holds the extended error code of `sqlite3_exec`.
+    let ext = unsafe { rusqlite::ffi::sqlite3_extended_errcode(conn.handle()) };
+    let code = if ext != rusqlite::ffi::SQLITE_OK { ext } else { rc };
+    Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), msg))
+}
+
 fn interrupted(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::OperationInterrupted)
 }
@@ -166,7 +216,7 @@ fn interrupted(e: &rusqlite::Error) -> bool {
 fn costs_of(statement: &rusqlite::Statement<'_>) -> Cost {
     use rusqlite::StatementStatus as S;
     let n = |s| statement.reset_status(s).max(0) as u64;
-    Cost { steps: n(S::VmStep), fullscan: n(S::FullscanStep), sorts: n(S::Sort), autoindex: n(S::AutoIndex), misses: 0, us: 0 }
+    Cost { steps: n(S::VmStep), fullscan: n(S::FullscanStep), sorts: n(S::Sort), autoindex: n(S::AutoIndex), misses: 0, dirty_pages: 0, commits: 0, us: 0 }
 }
 
 fn row_values(row: &rusqlite::Row<'_>, columns: usize) -> rusqlite::Result<Value> {
@@ -181,6 +231,41 @@ fn row_values(row: &rusqlite::Row<'_>, columns: usize) -> rusqlite::Result<Value
         });
     }
     Ok(Value::Array(values))
+}
+
+// Native positional rows (pion/base/packages/sql): zero, u32 rows, u32 columns, then tagged
+// cells in row order, all little-endian. Errors still start with the JSON envelope's '{'.
+// Limit the frame to what fits in one Pion Bytes, before narrowing any length.
+fn too_large() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_TOOBIG), None)
+}
+
+pub(super) fn binary_cell(out: &mut Vec<u8>, cell: rusqlite::types::ValueRef<'_>) -> rusqlite::Result<()> {
+    use rusqlite::types::ValueRef as V;
+    const MAX: usize = i32::MAX as usize - 16;
+    let append = |out: &mut Vec<u8>, tag: u8, bytes: &[u8]| -> rusqlite::Result<()> {
+        let sized = tag == 3 || tag == 4;
+        let header = if sized { 5 } else { 1 };
+        if bytes.len() > MAX - header || out.len() > MAX - header - bytes.len() {
+            return Err(too_large());
+        }
+        out.push(tag);
+        if sized {
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        }
+        out.extend_from_slice(bytes);
+        Ok(())
+    };
+    match cell {
+        V::Integer(n) => append(out, 1, &n.to_le_bytes()),
+        V::Real(n) if n.is_finite() => append(out, 2, &n.to_le_bytes()),
+        V::Text(bytes) => match std::str::from_utf8(bytes) {
+            Ok(_) => append(out, 3, bytes),
+            Err(_) => append(out, 3, String::from_utf8_lossy(bytes).as_bytes()),
+        },
+        V::Blob(bytes) => append(out, 4, bytes),
+        V::Null | V::Real(_) => append(out, 0, &[]),
+    }
 }
 
 impl Inner {
@@ -217,7 +302,23 @@ impl Inner {
     fn keep_sql(&self, path: Option<PathBuf>, conn: rusqlite::Connection) -> Result<Value, SqlFail> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let meter = Arc::new(Mutex::new(ConnMeter::default()));
-        let held = Arc::new(Mutex::new(Conn { conn: Some(conn), prints: QuickMap::default(), meter: meter.clone(), step: Step::None, gate: None, misses: None }));
+        let commits = Arc::new(AtomicU64::new(0));
+        let hook_commits = commits.clone();
+        conn.commit_hook(Some(move || {
+            hook_commits.fetch_add(1, Ordering::Relaxed);
+            false
+        }));
+        let initial_writes = cache_writes(&conn);
+        let held = Arc::new(Mutex::new(Conn {
+            conn: Some(conn),
+            prints: QuickMap::default(),
+            meter: meter.clone(),
+            step: Step::None,
+            gate: None,
+            misses: None,
+            cache_writes: Some(initial_writes),
+            commits,
+        }));
         let mut sqls = self.sqls.lock().map_err(|_| "the databases are gone".to_string())?;
         sqls.insert(id, (path, held, meter));
         self.sqls_count.store(sqls.len(), Ordering::Release);
@@ -229,6 +330,11 @@ impl Inner {
     fn close_all(&self, list: Vec<Open>) {
         for (_, c, meter) in list {
             let mut c = c.lock().unwrap_or_else(|p| p.into_inner());
+            let dirty_pages = c.cache_writes_since();
+            let commits = c.commits_since();
+            if dirty_pages > 0 || commits > 0 {
+                meter.lock().unwrap_or_else(|p| p.into_inner()).record_writes(dirty_pages, commits);
+            }
             c.conn = None;
             c.prints.clear();
             let mut sums = Sums::default();
@@ -257,7 +363,16 @@ impl Inner {
                 conn.busy_timeout(self.open_wait).map_err(err)?;
                 conn.set_prepared_statement_cache_capacity(256);
                 // One process at a time: another one finds it busy.
-                conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;").map_err(err)?;
+                conn.execute_batch(
+                    "PRAGMA locking_mode = EXCLUSIVE; \
+                     PRAGMA journal_mode = WAL; \
+                     PRAGMA synchronous = NORMAL; \
+                     PRAGMA cache_size = -16384; \
+                     PRAGMA wal_autocheckpoint = 4000; \
+                     PRAGMA journal_size_limit = 33554432; \
+                     PRAGMA temp_store = MEMORY;",
+                )
+                .map_err(err)?;
                 conn.busy_timeout(DB_WAIT).map_err(err)?;
                 self.keep_sql(path, conn)
             }
@@ -306,7 +421,8 @@ impl Inner {
                 if let Some(on) = a.get("waiting").and_then(Value::as_bool) {
                     self.waiting.set_own(on);
                 }
-                let take = a.get("take").and_then(Value::as_bool).unwrap_or(false);
+                let take = a.get("take").and_then(Value::as_bool).unwrap_or(false)
+                    || a.get("reset").and_then(Value::as_bool).unwrap_or(false);
                 // (each connection's own table in turn, then the closed ones': no statement is waited on)
                 let mut sums = Sums::default();
                 for meter in self.meters()? {
@@ -319,6 +435,9 @@ impl Inner {
                 }
                 Ok(sums.json())
             }
+            // Every statement run so far and the µs they took, only ever growing (a turn of the core's, as it begins and
+            // as it ends).
+            "sql.total" => Ok(json!({ "calls": TOTAL_CALLS.load(Ordering::Relaxed), "us": TOTAL_US.load(Ordering::Relaxed) })),
             // The statements of the most steps among those that ended in the last `ms` (a turn of the core's that held
             // it long, asked as it ends).
             "sql.turn" => {
@@ -345,22 +464,34 @@ impl Inner {
                     self.close_all(gone.into_iter().collect());
                     return Ok(Value::Null);
                 }
-                let held = self.conn_of(id)?;
-                let mut c = held.lock().map_err(|_| "the database is gone".to_string())?;
-                let c = &mut *c;
-                if c.conn.is_none() {
-                    return Err(format!("no database {id}").into());
-                }
-                match op {
+                self.with_conn(id, |c| match op {
                     // Whether a transaction is open on it (node:sqlite's `isTransaction`: station/src/vault/schema-install.ts).
                     "sql.inTransaction" => Ok(json!(!c.conn.as_ref().expect("open").is_autocommit())),
                     "sql.begin" => self.begin(c, a),
                     "sql.end" => self.end(c, a),
-                    "sql.exec" | "sql.run" | "sql.all" => self.statement(c, op, a),
+                    "sql.exec" | "sql.run" | "sql.all" => self.statement(c, op, a, None),
                     _ => Err(format!("no operation {op}").into()),
-                }
+                })
             }
         }
+    }
+
+    fn with_conn<T>(&self, id: u64, run: impl FnOnce(&mut Conn) -> Result<T, SqlFail>) -> Result<T, SqlFail> {
+        let held = self.conn_of(id)?;
+        let mut c = held.lock().map_err(|_| "the database is gone".to_string())?;
+        if c.conn.is_none() {
+            return Err(format!("no database {id}").into());
+        }
+        run(&mut c)
+    }
+
+    pub(crate) fn sql_all_bin(&self, a: &Value) -> Result<Vec<u8>, SqlFail> {
+        if a.get("named").and_then(Value::as_bool) == Some(true) {
+            return Err(SqlFail::Refused("named"));
+        }
+        let mut frame = Vec::new();
+        self.with_conn(id_of(a)?, |c| self.statement(c, "sql.all", a, Some(&mut frame)))?;
+        Ok(frame)
     }
 
     /// `sql.begin {id, budget}`: a step of the core's own, `BEGIN IMMEDIATE` with its budget armed till `sql.end`;
@@ -408,7 +539,6 @@ impl Inner {
     /// `sql.end {id, commit}`: the step committed (or rolled back) and its budget let go: {steps} it took; or, when it
     /// ran out, {preempted} as it was told.
     fn end(&self, c: &mut Conn, a: &Value) -> Result<Value, SqlFail> {
-        let conn = c.conn.as_ref().expect("open");
         match std::mem::replace(&mut c.step, Step::None) {
             Step::None => Err("no step open".to_string().into()),
             Step::Preempted(p) => Ok(json!({ "preempted": p })),
@@ -416,15 +546,25 @@ impl Inner {
                 let gate = c.gate.clone().expect("armed as the step began");
                 gate.disarm();
                 let commit = a.get("commit").and_then(Value::as_bool).unwrap_or(false);
-                if conn.is_autocommit() {
-                    return Ok(json!({ "steps": gate.steps() }));
-                }
-                if let Err(e) = conn.execute_batch(if commit { "COMMIT" } else { "ROLLBACK" }) {
-                    if !conn.is_autocommit() {
-                        let _ = conn.execute_batch("ROLLBACK");
+                let res = {
+                    let conn = c.conn.as_ref().expect("open");
+                    if conn.is_autocommit() {
+                        Ok(())
+                    } else if let Err(e) = conn.execute_batch(if commit { "COMMIT" } else { "ROLLBACK" }) {
+                        if !conn.is_autocommit() {
+                            let _ = conn.execute_batch("ROLLBACK");
+                        }
+                        Err(e)
+                    } else {
+                        Ok(())
                     }
-                    return Err(e.into());
+                };
+                let dirty_pages = c.cache_writes_since();
+                let commits = c.commits_since();
+                if dirty_pages > 0 || commits > 0 {
+                    c.meter.lock().unwrap_or_else(|p| p.into_inner()).record_writes(dirty_pages, commits);
                 }
+                res?;
                 Ok(json!({ "steps": gate.steps() }))
             }
         }
@@ -435,7 +575,7 @@ impl Inner {
     fn unmetered(conn: &rusqlite::Connection, op: &str, sql: &str, a: &Value) -> Result<Value, SqlFail> {
         match op {
             "sql.exec" => {
-                conn.execute_batch(sql)?;
+                exec_all(conn, sql)?;
                 Ok(Value::Null)
             }
             "sql.run" => Ok(json!(conn.prepare_cached(sql)?.execute(rusqlite::params_from_iter(sql_params(a)))?)),
@@ -453,7 +593,7 @@ impl Inner {
     }
 
     /// `sql.exec`, `sql.run` or `sql.all`, measured; under its `budget`, or the step's, or a test's `strict` ceiling.
-    fn statement(&self, c: &mut Conn, op: &str, a: &Value) -> Result<Value, SqlFail> {
+    fn statement(&self, c: &mut Conn, op: &str, a: &Value, binary: Option<&mut Vec<u8>>) -> Result<Value, SqlFail> {
         let sql = str_of(a, "sql")?;
         if let Step::Preempted(p) = &c.step {
             return Err(SqlFail::Preempted(p.clone()));
@@ -505,7 +645,7 @@ impl Inner {
             g.arm(b);
         }
         #[cfg(test)]
-        if arming.is_none() && !stepping && METER_OFF.load(Ordering::Relaxed) {
+        if binary.is_none() && arming.is_none() && !stepping && METER_OFF.load(Ordering::Relaxed) {
             return Self::unmetered(conn, op, sql, a);
         }
         let started = Instant::now();
@@ -513,7 +653,7 @@ impl Inner {
         let mut cost = Cost::default();
         let ran: Result<Value, rusqlite::Error> = (|| match op {
             "sql.exec" => {
-                conn.execute_batch(sql)?;
+                exec_all(conn, sql)?;
                 Ok(Value::Null)
             }
             "sql.run" => {
@@ -530,8 +670,21 @@ impl Inner {
                 let mut out = Vec::new();
                 let read = (|| {
                     let mut rows = statement.query(rusqlite::params_from_iter(sql_params(a)))?;
-                    while let Some(row) = rows.next()? {
-                        out.push(row_values(row, columns)?);
+                    if let Some(frame) = binary {
+                        frame.extend_from_slice(&[0; 5]);
+                        frame.extend_from_slice(&(columns as u32).to_le_bytes());
+                        let mut count = 0u32;
+                        while let Some(row) = rows.next()? {
+                            count = count.checked_add(1).ok_or_else(too_large)?;
+                            for i in 0..columns {
+                                binary_cell(frame, row.get_ref(i)?)?;
+                            }
+                        }
+                        frame[1..5].copy_from_slice(&count.to_le_bytes());
+                    } else {
+                        while let Some(row) = rows.next()? {
+                            out.push(row_values(row, columns)?);
+                        }
                     }
                     Ok::<(), rusqlite::Error>(())
                 })();
@@ -552,7 +705,7 @@ impl Inner {
         }
         cost.us = us;
         if op == "sql.exec" || ran.is_err() {
-            // execute_batch's statements are SQLite's own to finalize: their steps as the progress handler saw them
+            // exec_all's statements are SQLite's own to finalize: their steps as the progress handler saw them
             cost.steps = cost.steps.max(gate.as_ref().map(|g| g.steps()).unwrap_or(0));
         }
         let by = match &ran {
@@ -560,6 +713,8 @@ impl Inner {
             _ => 0,
         };
         cost.misses = c.misses_since();
+        cost.dirty_pages = c.cache_writes_since();
+        cost.commits = c.commits_since();
         // (this connection's own table: a lock no other connection's statements take)
         let counted = c.meter.lock().unwrap_or_else(|p| p.into_inner()).count(&print, entry, &cost, by != 0, ended);
         if counted != entry

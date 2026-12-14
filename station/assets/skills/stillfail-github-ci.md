@@ -17,6 +17,9 @@ signed in (else use the login tool) and `jq`.
 - Known runs (a release, a deploy after merging): `bash <this skill>/run-wait.sh <owner/name> <run id> ...`, exits 1
   as soon as a job fails, 0 when every run succeeded, 2 when a run cannot be read at the first look or for about 10
   minutes in a row (`RUN_WAIT_UNREAD` looks).
+  Both scripts exit 2 without asking GitHub when a run id or PR number is not digits, or a repository not
+  `owner/name`. `gh api` writes the error body to stdout when it fails: check the exit code before using what it
+  captured (`ids=$(gh api …) || …`), or the error's words become run ids.
 - Each look is one GraphQL query (REST only where GraphQL fails or cannot say it whole): the REST quota a token's
   sessions share is what the other `gh` commands need. Do not poll with `gh pr checks` or `gh run view` yourself.
 - Every session of the workspace shares the token's GraphQL quota (5000 points an hour) and REST quota (5000 calls an

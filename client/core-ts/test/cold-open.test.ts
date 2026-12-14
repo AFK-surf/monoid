@@ -53,10 +53,14 @@ let traced: [NodeSql, string, J][] | null = null;
 {
   // (a step of what a database keeps up after its first views (db/maintenance.ts) is none of what a page reads: it
   // grows with what the database holds by design, a bounded step at a time, counted apart)
+  // (nor a page of what `cache.usage` reads a step at a time (kept-cache.ts `CacheUsageRead`): their number grows with
+  // the rows it counts by design, each one statement of at most `CACHE_ROWS_STEP` rows in a turn of its own,
+  // cache-usage-steps.test.ts)
   const proto = NodeSql.prototype as J;
   const all = proto.all, run = proto.run, exec = proto.exec;
+  const paged = /^SELECT [^;]* FROM (log_bytes|thread_member|file_kept) (WHERE \([^)]*\) > \([?, ]*\) )?ORDER BY [^;]* LIMIT \?$/;
   proto.all = function (...a: J[]) {
-    if (maintaining.now) return all.apply(this, a);
+    if (maintaining.now || paged.test(String(a[0]))) return all.apply(this, a);
     statements++;
     said?.push(String(a[0]));
     traced?.push([this, String(a[0]), a[1] ?? []]);

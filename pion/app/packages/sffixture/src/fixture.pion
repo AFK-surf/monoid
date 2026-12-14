@@ -21,6 +21,7 @@ import "utf16"
 
 ///|
 pub struct Fixture {
+  pub mut device_approved : Bool
   pub mode : String
   pub mut workspace : String
   pub mut appearance : String
@@ -31,9 +32,10 @@ pub struct Fixture {
   pub mut haptics : String
   pub mut swipe_archive : String
   pub mut ground_tint : String
+  pub mut notice_window : String
+  pub mut notice_window_on_top : String
   pub mut app_update : String
   pub mut send_key : String
-  pub mut poke_model : String
   // (each account's built-in browser's store's name, the prefs' webPartitions: kept as the core's prefs.ts keeps a map)
   pub web_partitions : collections::OrderedMap[String, codec::Json]
   pub test_channel : Bool
@@ -57,9 +59,9 @@ pub struct Fixture {
   pub mut monoid_mixed_dismissed : Bool
   pub hidden_workspaces : collections::OrderedMap[String, codec::Json]
   pub mut workspace_order : codec::Json
+  pub mut workspace_pinned : codec::Json
   pub rails : collections::OrderedMap[String, Array[String]]
   pub mut cpu_dial : String
-  pub mut rate_overlay : String
   pub windows : collections::OrderedMap[String, Int]
 }
 
@@ -82,7 +84,7 @@ pub fn fixture_chat_tabs(mode : String) -> collections::OrderedMap[String, codec
     "chat-drive-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("drive:[\"ws1/st1\"]"))]; collections::ordered_map_from_array(pairs) })
     "chat-station-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("files"), codec::Json::String("station:[\"ws1/st1\"]")])), ("active", codec::Json::String("station:[\"ws1/st1\"]"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-service-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("service:j-web"))]; collections::ordered_map_from_array(pairs) })
-    "chat-history-side" | "chat-history-side-working" | "chat-model-pop" | "chat-model-accounts" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("s-c1"))]; collections::ordered_map_from_array(pairs) })
+    "chat-history-side" | "chat-history-side-working" | "chat-model-pop" | "chat-model-pop-acp" | "chat-model-accounts" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("s-c1"))]; collections::ordered_map_from_array(pairs) })
     "chat-tabs-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("s-c1"), codec::Json::String("jobs")])), ("active", codec::Json::String("jobs"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-terminal-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"), codec::Json::String("s-c1")])), ("active", codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-mbui" | "chat-view-side-memory-mbui" =>
@@ -410,6 +412,23 @@ fn fix_row_move(r : codec::Json) -> codec::Json {
     }
     other => other
   }
+}
+
+///|
+/// 整理发布清单 going to another station (chat-moving): its row says where, as the core's list says it (no step nor measure).
+fn fix_row_moving(r : codec::Json, f : Fixture) -> codec::Json {
+  guard r is codec::Json::Object(m) && settings::text(Some(r), "id") == "c1" else { return r }
+  let o = m.copy()
+  match fixture_moving(f, true) {
+    Some(moving) => o.set("moving", moving)
+    None => {
+      o.set("station", codec::Json::String("ws1/st3"))
+      o.set("stationName", codec::Json::String("Cedar"))
+      o.set("stationEmoji", codec::Json::String("🌲"))
+      o.set("stationIcon", codec::Json::String(""))
+    }
+  }
+  codec::Json::Object(o)
 }
 
 ///|
@@ -821,11 +840,27 @@ fn fixture_days_head(f : Fixture) -> Array[codec::Json] {
     row("c4", "给设置页加一个深色模式开关", "ws1/st1", "40 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("stateText", codec::Json::String("做完了：开关和三处颜色都改好了")), ("stateLead", codec::Json::String("done")), ("stateRest", codec::Json::String("开关和三处颜色都改好了")), ("last", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(6.0, Option::None))]))), ("agents", codec::Json::Array([agent("deepseek", "dsh")]))]; collections::ordered_map_from_array(pairs) })),
     row("c5", "盯着 CI，绿了告诉我", "ws1/st2", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("stateText", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateLead", codec::Json::String("watch")), ("stateRest", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateAbout", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("watch", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("监控中：主干构建")), ("ask", codec::Json::String("「主干构建」仍在监控。归档会停止监控。"))])))]; collections::ordered_map_from_array(pairs) })),
   ]
+  // A station offering every row action, for both the list and the chat bar.
+  let today = if f.mode == "projects-chat-more" || f.mode == "projects-row-menu" {
+    collections::arr_map(today, fn(r) {
+      match fix_row_move(r) {
+        codec::Json::Object(m) if settings::text(Some(r), "id") == "c1" => {
+          m.set("stationIcon", codec::Json::String("glyph:mini"))
+          m.set("pinned", codec::Json::False)
+          m.set("muted", codec::Json::False)
+          m.set("hidden", codec::Json::False)
+          codec::Json::Object(m)
+        }
+        _ => r
+      }
+    })
+  } else { today }
   // home-pins: rows from a station that knows pins, for their menus' 固定 and 保留
   let today = if f.mode == "home-pins" || f.mode == "chat-actions" { collections::arr_map(today, fix_pins) } else { today }
   let today = if f.mode == "home-share" { collections::arr_map(today, fix_row_share) } else { today }
   // home-move: 整理发布清单's menu offers 迁移到另一台 station (its viewer an owner: the core's mayMove)
-  let today = if f.mode == "home-move" { collections::arr_map(today, fix_row_move) } else { today }
+  let today = if f.mode == "home-move" || f.mode == "home-move-held" { collections::arr_map(today, fix_row_move) } else { today }
+  let today = if f.mode.starts_with("chat-moving") || (f.mode == "home-move-held" && f.step == 5) { collections::arr_map(today, fn(r) { fix_row_moving(r, f) }) } else { today }
   // chat-opener: the first row's chat and 夜里的构建 opened by 和 Ana 一起看新版的引导页's agent (chat_create)
   let today = if f.mode.starts_with("chat-opener") {
     collections::arr_mapi(today, fn(i, r) { if i == 0 || i == 2 { with_opener(Some(r)).unwrap_or(r) } else { r } })
@@ -983,7 +1018,9 @@ fn fixture_chat_row(f : Fixture, params : collections::OrderedMap[String, codec:
   }
   let asked = fn(r : codec::Json) {
     let r = Some(r)
-    settings::text(r, "station") == station && (settings::text(r, "session") == session || settings::text(r, "id") == session)
+    // The original chatRow key follows the chat after the handover.
+    let moved = (f.mode == "chat-moving-film" || f.mode == "home-move-held") && f.step >= 5 && station == "ws1/st1" && settings::text(r, "id") == "c1"
+    (moved || settings::text(r, "station") == station) && (settings::text(r, "session") == session || settings::text(r, "id") == session)
   }
   // a long account's rows, made once (long_paged_days), as the app has them (paged_row)
   if f.mode == "long-paged" {
@@ -1009,9 +1046,10 @@ fn fixture_chat_row(f : Fixture, params : collections::OrderedMap[String, codec:
   let rows = collections::arr_flatten(collections::arr_map(fixture_days_head(f), fn(d) { settings::items(Some(d), "items") }))
   let hide = f.mode == "home-hide"
   for hidden in [false, true] {
-    for r in rows {
+    for idx, r in rows {
       if (!hide || settings::flag(Some(r), "hidden") == hidden) && asked(r) {
-        return Some(r)
+        // A menu reads chatRow. Give it the same project and tags as the list.
+        return Some(if fx_projects_on.v { fx_decorate_chat_item(r, idx) } else { r })
       }
     }
     if !hide {
@@ -1362,6 +1400,10 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     "profile" =>
     settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) })), params)
     // (an account's bounded page and where it may be used, of the account whole and its station's page)
+    "profileModels" => {
+      let address = settings::text(Some(codec::Json::Object(params)), "station")
+      settings::profile_models_said(settings::station_said(wholes(), address, ""), params)
+    }
     "profileDetail" | "profilePlaces" => {
       let scope_ = settings::text(Some(codec::Json::Object(params)), "scope")
       let whole = settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_))]; collections::ordered_map_from_array(pairs) })), params)
@@ -1389,6 +1431,11 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     fixture_with_tabs(f, params, subchats_dressed(with_subchats_one_note(value)))
     "chat" if f.mode.starts_with("chat-subchats") && params.get("session") is Some(codec::Json::String("s-c1")) =>
     fixture_with_tabs(f, params, subchats_dressed(with_subchats(value)))
+    "chat" if f.mode == "chat-colab-gpu-crowded" && params.get("session") is Some(codec::Json::String("s-c1")) =>
+    fixture_with_tabs(f, params, match subchats_dressed(with_subchats(value)) {
+      Some(j) => Some(with_chat_screens(j, true))
+      Option::None => Option::None
+    })
     "chat" if f.mode == "chat-lineage-long" && params.get("session") is Some(codec::Json::String("s-c1")) =>
     fixture_with_tabs(f, params, with_lineage_long(value))
     "chat" if f.mode == "chat-lineage" && params.get("session") is Some(codec::Json::String("s-c1")) =>
@@ -1620,6 +1667,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // this device off the person's own lock, its request to be approved first (chat-phone-outside), or no lock of
     // theirs yet, the request as the core says it then: nothing first (chat-phone-none). Granted on the phone (-linked-,
     // -step-): lent to the chat's station as the card says it holds the phone (fixture_phone_lend)
+    "lock" | "adbShare" | "rigs" | "vaults" if approval_chat(f.mode) => approval_topic(f, name)
     "adbShare" if f.mode.starts_with("chat-phone") =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("sharing", codec::Json::False), ("phase", codec::Json::String("off")), ("tunnels", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("on", (if (f.mode != "chat-phone-off" && f.mode != "chat-phone-step-off") { codec::Json::True } else { codec::Json::False })), ("lends", fixture_phone_lend(f.mode)), ("pairPort", if f.mode == "chat-phone-step-code" { codec::Json::Number(37115.0, Option::None) } else { codec::Json::Null }), ("personal", if f.mode == "chat-phone-multi" {
       // (two accounts signed in here: another's lock has this device on it; the workspace's account, u1, is to be
@@ -1631,12 +1679,10 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       })]))])
     } else {
       codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s")), ("email", codec::Json::String("lin@example.com")), ("standing", match f.mode {
-        "chat-phone-outside" => codec::Json::String("outside")
         "chat-phone-none" => codec::Json::String("none")
         _ => codec::Json::String("member")
       }), ("devices", codec::Json::Array([]))]))])
     }), ("grants", match f.mode {
-      "chat-phone-outside" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("sub", codec::Json::String("s")), ("join", codec::Json::True)]))])
       "chat-phone-multi" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("sub", codec::Json::String("u1")), ("join", codec::Json::True)]))])
       "chat-phone-none" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("sub", codec::Json::String("s"))]))])
       _ => codec::Json::Array([])
@@ -1647,7 +1693,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
     "workspace" | "plugins" if plugin_mode(f.mode) && (name == "plugins" || fixture_plugin_ask_topic(f.mode, name) is Some(_)) => fixture_plugin_ask_topic(f.mode, name)
     "rigs" if f.mode.starts_with("chat-rig") =>
-    Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("app", (if (f.mode != "chat-rig-web") { codec::Json::True } else { codec::Json::False })), ("personal", if f.mode == "chat-rig-outside" { codec::Json::String("outside") } else { codec::Json::String("member") }), ("rigs", codec::Json::Array([]))])))
+    Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("app", (if (f.mode != "chat-rig-web") { codec::Json::True } else { codec::Json::False })), ("personal", codec::Json::String("member")), ("rigs", codec::Json::Array([]))])))
     // the workspace's own plugins on its station (plugins_fixture.pion)
     "plugins" => fixture_plugins_topic(f.mode, params)
     "plugin" => fixture_plugin_topic(f.mode, params)
@@ -1696,7 +1742,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "workspaces" =>
     Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", account), ("workspaces", if f.mode == "webdemo" {
       codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Acme")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))])
-    } else if f.mode == "home-workspaces" {
+    } else if f.mode.starts_with("home-workspaces") {
       fix_many_workspaces()
     } else if f.mode == "chat-screen-tab" ||
     f.mode == "chat-browser-tab" ||
@@ -1711,7 +1757,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       { let it = collections::ordered_map_iter_lazy(f.filters); while true { match (it.next)() { Some((k, v)) => {
         lf.set(k, codec::Json::String(v))
       }, None => break } } }
-      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { codec::Json::Null } else { codec::Json::String(f.glass_frost) }), ("haptics", codec::Json::String(f.haptics)), ("swipeArchive", if f.swipe_archive == "" { codec::Json::Null } else { codec::Json::String(f.swipe_archive) }), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("monoidMixedDismissed", (if f.monoid_mixed_dismissed { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("rateOverlay", if f.rate_overlay == "" { codec::Json::Null } else { codec::Json::String(f.rate_overlay) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("pokeModel", if f.poke_model == "" { codec::Json::Null } else { codec::Json::String(f.poke_model) }), ("webPartitions", codec::Json::Object(f.web_partitions.copy())), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
+      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { codec::Json::Null } else { codec::Json::String(f.glass_frost) }), ("haptics", codec::Json::String(f.haptics)), ("swipeArchive", if f.swipe_archive == "" { codec::Json::Null } else { codec::Json::String(f.swipe_archive) }), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("monoidMixedDismissed", (if f.monoid_mixed_dismissed { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("workspacePinned", f.workspace_pinned), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("webPartitions", codec::Json::Object(f.web_partitions.copy())), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
         "testChannel", (if f.test_channel { codec::Json::True } else { codec::Json::False })), ("experimental", fixture_experimental_json(f.experimental)), ("features", fixture_features_json(f.test_channel, f.experimental)), ("experimentalItems", fixture_experimental_items_json(f.test_channel, f.experimental)), ("keymap", fixture_keymap(f.keys, send_key=f.send_key)), (// the rail as the core says it (rail.ts railView), none kept: its default
         "railView", match fixture_kept("railView", codec::Json::Object(collections::ordered_map_new()), Option::None) {
           // (home-foot: no bell in the rail, what it would list in the sidebar's foot)
@@ -1722,6 +1768,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       })])
       // the board's (board_fixture.mbt)
       board_prefs_into(o)
+      if f.notice_window != "" { o.set("noticeWindow", codec::Json::String(f.notice_window)) }
+      if f.notice_window_on_top != "" { o.set("noticeWindowOnTop", codec::Json::String(f.notice_window_on_top)) }
       let chosen_lang = f_language(f)
       if chosen_lang != "" {
         o.set("language", codec::Json::String(chosen_lang))
@@ -1816,7 +1864,12 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "workspaceMarks" if f.mode == "home-attention" || f.mode.starts_with("home-shared") =>
     Some(fix_attention_marks())
     "workspaceMarks" if board_mode(f.mode) => Some(board_marks())
-    "workspaceMarks" if f.mode == "home-workspaces" => Some(fix_many_workspaces_marks())
+    "workspaceMarks" if f.mode.starts_with("home-workspaces") => Some(fix_many_workspaces_marks())
+    // (triage-phase2: Phase 2 inbox with the system items answered in place, snoozed footer, and live dismiss/snooze)
+    "workspaceMarks" if f.mode == "triage-phase2" => Some(fix_triage_phase2_marks(f_inbox_dismissed(f), f_inbox_snoozed(f)))
+    // (triage-*: what a phone goes through in 待处理, cards answered in place)
+    "workspaceMarks" if f.mode.starts_with("triage-") => Some(fix_triage_marks())
+    "notices" if f.mode == "triage-place" || f.mode == "triage-phase2" => Some(fix_triage_phase2_notices())
     "workspaceMarks" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([(// (each with what the other has waiting)
       "ws1", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("wait", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("alert")), ("others", codec::Json::String("done"))]))), ("ws2", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("done")), ("others", codec::Json::String("alert"))])))]))), (// what the badge counts, as the core says it (the prefs' badgeKinds, or their defaults)
@@ -1835,7 +1888,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "adbCard" if f.mode == "chat-screens-pc" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("共享调试")), ("line", codec::Json::String("仅安卓 app 支持共享调试")), ("sharing", codec::Json::False), ("lendable", codec::Json::False)])))
     "screenCard" | "adbCard" | "terminalCard" => fixture_link_card(name, params)
-    "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("session:") => Some(fix_session_pick())
+    "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("session:") => Some(if f.mode == "chat-model-pop-acp" { fix_session_pick_acp() } else { fix_session_pick() })
     "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("connect-worker:") =>
     Some(fix_worker_pick(settings::fixture_worker_model()))
     // a tier of connect k1's automatic run (settings-connect-auto): Opus for high, Sonnet for medium, GPT for low
@@ -1942,13 +1995,48 @@ pub fn round_trip(base : sfbase::Source, ms : Double) -> sfbase::Source {
 }
 
 ///|
+/// `base` with the calls `spec` names answered late, each its own (`name=ms,name=ms`, src/sffilm's MBUI_CALL_MS: a
+/// station's round trip on what a page might wait for), every other as it was.
+pub fn calls_late(base : sfbase::Source, spec : String) -> sfbase::Source {
+  let late : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+  for part in spec.split(",") {
+    let kv = part.split("=")
+    if kv.length() == 2 {
+      let digits = kv[1].trim()
+      let mut ms = 0
+      for i in 0..<digits.length() {
+        let b = digits[i].to_int()
+        if b >= 48 && b <= 57 { ms = ms * 10 + (b - 48) }
+      }
+      late.set(kv[0].trim(), ms.to_double())
+    }
+  }
+  sfbase::Source::{ ..base, call: fn(name, params, done) {
+    match late.get(name) {
+      Some(ms) => (base.call)(name, params, fn(r) { ui::later_between_frames(ms, "made core", fn() { done(r) }) })
+      Option::None => (base.call)(name, params, done)
+    }
+  } }
+}
+
+///|
 /// `base` answering as round_trip does, each ask `ms()` late as it is asked: a test's own setup answered at once, what
 /// it watches late (a chat opened once the first is shown: its view on its way while the test looks).
-pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source {
+pub fn round_trip_by(base : sfbase::Source, ms : () -> Double, delay_topic? : (String, collections::OrderedMap[String, codec::Json]) -> Bool) -> sfbase::Source {
   let read : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  sfbase::Source::{ ..base, call: fn(name, params, done) { (base.call)(name, params, fn(r) { fix_later(ms(), fn() { done(r) }) }) }, topic_read: fn(name, params) {
+  let later = fn(f : () -> Unit) {
+    if delay_topic.is_some() {
+      ui::later_between_frames(ms(), "made core", fn() { fix_now(f) })
+    } else {
+      fix_later(ms(), f)
+    }
+  }
+  sfbase::Source::{ ..base, call: fn(name, params, done) { (base.call)(name, params, fn(r) { later(fn() { done(r) }) }) }, topic_read: fn(name, params) {
     settings::fixture_followed()
     let t = base.topic(name, params).get().snapshot()
+    if let Some(wants_delay) = delay_topic {
+      if !wants_delay(name, params) { return t }
+    }
     let k = name + codec::Json::Object(params).stringify()
     // (its first value come late: set at its moment and told then (fix_later), what reads it following the made-up
     // core's changes as it reads it (fixture_followed); nothing set as it is read)
@@ -1957,7 +2045,7 @@ pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source
       Some(false) => sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }
       Option::None => {
         read.set(k, false)
-        fix_later(ms(), fn() {
+        later(fn() {
           read.set(k, true)
           fix_first.v = true
         })
@@ -2362,6 +2450,9 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
     // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
     ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
+  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "home-foot-inbox" {
+    // (home-foot-inbox: home-foot's list and its foot's station down, with 收件箱 on)
+    ({ let pairs : Array[(String, Bool)] = [("inbox", true)]; collections::ordered_map_from_array(pairs) })
   } else {
     collections::ordered_map_new()
   }
@@ -2420,6 +2511,32 @@ fn f_screen_prefs(f : Fixture) -> collections::OrderedMap[String, codec::Json] {
 }
 
 ///|
+fn f_inbox_dismissed(f : Fixture) -> collections::OrderedMap[String, Bool] {
+  let id = fixture_id(f)
+  match fixture_inbox_dismissed.get(id) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+      fixture_inbox_dismissed.set(id, m)
+      m
+    }
+  }
+}
+
+///|
+fn f_inbox_snoozed(f : Fixture) -> collections::OrderedMap[String, Double] {
+  let id = fixture_id(f)
+  match fixture_inbox_snoozed.get(id) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+      fixture_inbox_snoozed.set(id, m)
+      m
+    }
+  }
+}
+
+///|
 fn fixture_id(f : Fixture) -> Int {
   f.windows.get(fixture_id_key).unwrap_or(0)
 }
@@ -2454,6 +2571,7 @@ fn f_language(f : Fixture) -> String {
 /// A made-up core of `mode` as it begins (fixture: what it serves).
 fn made_fixture(mode : String) -> Fixture {
   Fixture::{
+    device_approved: false,
     mode: if mode == "" { "home" } else { mode },
     workspace: "ws1",
     appearance: if mode.ends_with("-dark") || ui::env("MBUI_DARK") == "1" {
@@ -2468,9 +2586,10 @@ fn made_fixture(mode : String) -> Fixture {
     haptics: "",
     swipe_archive: "",
     ground_tint: "",
+    notice_window: "",
+    notice_window_on_top: "",
     app_update: "",
     send_key: "",
-    poke_model: "",
     web_partitions: collections::ordered_map_new(),
     test_channel: !fixture_stable_mode(mode),
     experimental: fixture_experimental(mode),
@@ -2491,9 +2610,9 @@ fn made_fixture(mode : String) -> Fixture {
     windows: ({ let pairs : Array[(String, Int)] = [(fixture_id_key, fixture_ids.next())]; collections::ordered_map_from_array(pairs) }),
     hidden_workspaces: collections::ordered_map_new(),
     workspace_order: codec::Json::Array([]),
+    workspace_pinned: codec::Json::Array([]),
     rails: collections::ordered_map_new(),
     cpu_dial: "",
-    rate_overlay: "",
     monoid_hint_dismissed: false,
     monoid_mixed_dismissed: false,
     share_look: if mode.starts_with("share-card-") && mode != "share-card-dark" && mode != "share-card-motion" {
@@ -2530,6 +2649,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
     new_fix.station_many = true
   }
   let f = made_fixture(mode)
+  // (home-workspaces-kept: home-workspaces with two of them kept on the rail, as a person with two workspaces has them)
+  if mode.starts_with("home-workspaces-kept") {
+    f.workspace_pinned = codec::Json::Array([codec::Json::String("ws1"), codec::Json::String("ws2")])
+  }
   sfbase::workspace_owners_sync_json(fixture_topic_inner(f, "workspaces", collections::ordered_map_new()))
   fixture_preview(mode)
   if f.mode == "drive-motion" {
@@ -2556,6 +2679,19 @@ pub fn fixture(mode : String) -> sfbase::Source {
     // the workspace changing on its own: a person and a station come at 2 s, one of each goes at 3.6 s
     fix_later(2000.0, fn() { settings::fixture_motion(1) })
     fix_later(3600.0, fn() { settings::fixture_motion(2) })
+  }
+  if f.mode == "settings-new-connect-telegram-pair-paired" {
+    // the code used soon after the step is drawn: the station lets it go and says who paired
+    fix_later(500.0, fn() { settings::fixture_telegram_paired() })
+  }
+  // A move from the row can land before a single progress update reaches the phone.
+  if f.mode == "home-move-held" {
+    fix_later(9000.0, fn() { f.step = 5 })
+  }
+  if f.mode == "chat-moving-film" {
+    for k in 1..=5 {
+      fix_later(k.to_double() * 1500.0, fn() { f.step = k })
+    }
   }
   if f.mode == "share-card-motion" {
     // the card's figures changing on their own, a step every 1.6 s from 2 s (fixture_fleet)
@@ -2674,6 +2810,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
     topic_alive: fn() { true },
     topic_lease_own: Option::None,
     call: fn(name, params, done) {
+      if name == "move.start" && f.mode == "home-move-held" { return }
       // (answered at once, as a core's answer comes from outside: what it changes of what is no signal taken so; but one
       // whose answer changes only signals, as the core's is taken as it comes, sfbase's calls_said. One asked as a read
       // works its value out (the client's chats.window before a chat's topic) once that read is over, as a core's
@@ -2743,6 +2880,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
         })
         return
       }
+      // chat-ask-multi-busy: hold decision.answer in-flight so offscreen capture shows checked rows + spinner + dimmed unchecked
+      if name == "decision.answer" && f.mode == "chat-ask-multi-busy" {
+        return
+      }
       // a sign-in's card answered from Bitwarden (chat-signin-bitwarden…: chat_fixture.mbt fixture_signin_bitwarden)
       if name == "password.signinFill" && f.mode.starts_with("chat-signin-bitwarden") {
         done(fixture_signin_bitwarden(f.mode, params))
@@ -2760,6 +2901,15 @@ pub fn fixture(mode : String) -> sfbase::Source {
       // an account moved to Maple, its answer held where a test says so (the settings' fixture_profile_move.pion)
       if name == "profile.move" {
         settings::profile_move_fixture_call(params, done)
+        return
+      }
+      // an archived chat deleted with the chats its agents opened, as the settings' fixture_cascade says (its preview
+      // held unanswered while it says `loading`)
+      if settings::fixture_cascade.v != "" && (name == "session.deletePreview" || (name == "session.delete" && settings::flag(Some(params), "cascade"))) {
+        match settings::fixture_cascade_call(name, params) {
+          Some(r) => done(r)
+          Option::None => ()
+        }
         return
       }
       match settings::fixture_call(name, params) {
@@ -2832,7 +2982,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
         "session.cancelRetry" => {
-          if f.mode == "chat-overload-after" || f.mode == "chat-turn-network-wait" {
+          if f.mode == "chat-overload-after" || f.mode == "chat-turn-network-wait" || f.mode == "chat-turn-quota" {
             f.step += 1
             f.changed()
           }
@@ -2948,8 +3098,35 @@ pub fn fixture(mode : String) -> sfbase::Source {
         }
         "chat.classify" | "proposal.resolve" | "preset.setProject" | "project.updateInfo" | "project.rename" | "project.merge" =>
         fx_projects_call(f, name, params, done) |> ignore
+        "inbox.dismiss" => {
+          let key = settings::text(Some(params), "key")
+          let undo = settings::flag(Some(params), "undo")
+          if key != "" {
+            if undo { f_inbox_dismissed(f).remove(key) } else { f_inbox_dismissed(f).set(key, true) }
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        "inbox.snooze" => {
+          let key = settings::text(Some(params), "key")
+          let until = settings::number(Some(params), "until")
+          if key != "" {
+            f_inbox_snoozed(f).set(key, if until > 0.0 { until } else { 0.0 })
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        "invitation.accept" | "invitation.decline" => {
+          let iid = settings::text(Some(params), "invitation")
+          if iid != "" {
+            f_inbox_dismissed(f).set("invite:" + iid, true)
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
         "prefs.set" => {
           if settings::field(Some(params), "workspaceOrder") is Some(codec::Json::Array(order)) { f.workspace_order = codec::Json::Array(order) }
+          if settings::field(Some(params), "workspacePinned") is Some(codec::Json::Array(kept)) { f.workspace_pinned = codec::Json::Array(kept) }
           // (a workspace's rail kept: rail.ts railOf's, told back in railView; null, none kept: prefs.ts's whole field
           // let go)
           match settings::field(Some(params), "rails") {
@@ -3010,11 +3187,6 @@ pub fn fixture(mode : String) -> sfbase::Source {
             Some(codec::Json::Null) => f.cpu_dial = ""
             _ => ()
           }
-          match settings::field(Some(params), "rateOverlay") {
-            Some(codec::Json::String(r)) => f.rate_overlay = r
-            Some(codec::Json::Null) => f.rate_overlay = ""
-            _ => ()
-          }
           match settings::field(Some(params), "motion") {
             Some(codec::Json::String(m)) => f.motion = m
             Some(codec::Json::Null) => f.motion = ""
@@ -3045,6 +3217,16 @@ pub fn fixture(mode : String) -> sfbase::Source {
             Some(codec::Json::Null) => f.ground_tint = ""
             _ => ()
           }
+          match settings::field(Some(params), "noticeWindow") {
+            Some(codec::Json::String(value)) => f.notice_window = value
+            Some(codec::Json::Null) => f.notice_window = ""
+            _ => ()
+          }
+          match settings::field(Some(params), "noticeWindowOnTop") {
+            Some(codec::Json::String(value)) => f.notice_window_on_top = value
+            Some(codec::Json::Null) => f.notice_window_on_top = ""
+            _ => ()
+          }
           match settings::field(Some(params), "appUpdate") {
             Some(codec::Json::String(u)) => f.app_update = u
             Some(codec::Json::Null) => f.app_update = ""
@@ -3053,12 +3235,6 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "sendKey") {
             Some(codec::Json::String(k)) => f.send_key = k
             Some(codec::Json::Null) => f.send_key = ""
-            _ => ()
-          }
-          // (戳一下's model: "<runtime> <model>", null automatic)
-          match settings::field(Some(params), "pokeModel") {
-            Some(codec::Json::String(k)) => f.poke_model = k
-            Some(codec::Json::Null) => f.poke_model = ""
             _ => ()
           }
           match settings::field(Some(params), "webPartitions") {
@@ -3668,6 +3844,11 @@ fn fixture_agent_rates() -> codec::Json {
 /// those reaches the pages that read these.
 pub fn account_pages_over(s : sfbase::Source) -> sfbase::Source {
   sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    if name == "profileModels" {
+      let pairs : Array[(String, codec::Json)] = [( "scope", params.get("scope").unwrap_or(codec::Json::Null)), ("station", params.get("station").unwrap_or(codec::Json::Null))]
+      let st = (s.topic_read)("station", collections::ordered_map_from_array(pairs))
+      return sfbase::Topic::{ value: settings::profile_models_said(st.value, params), error: st.error, version: st.version }
+    }
     if name != "profileDetail" && name != "profilePlaces" {
       return (s.topic_read)(name, params)
     }
@@ -3691,7 +3872,7 @@ pub fn account_pages_over(s : sfbase::Source) -> sfbase::Source {
 }
 
 ///|
-/// home-workspaces: a dozen workspaces, as a person in many companies has them (their marks a letter or an emoji), the
+/// home-workspaces (home-workspaces-kept: two of them kept on the rail; -list: its list open): a dozen workspaces, as a person in many companies has them (their marks a letter or an emoji), the
 /// rail's switcher and its list with more than its foot holds.
 fn fix_many_workspaces() -> codec::Json {
   let one = fn(id : String, name : String, emoji : String) -> codec::Json {

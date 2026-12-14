@@ -105,13 +105,21 @@ pub fn web_owner_now() -> Option[String] {
 pub struct WebTap {
   pub owner : String
   pub epoch : Int
+  // A detached chat may be closed and its id reused before link.parse or the browser store replies.
+  origin : Option[(Int, Int, ChatRef)]
 }
 
 ///|
 /// The account a link tapped now is of, with its sign-in (web_owner_now, web_owner_epoch).
-pub fn web_tap_now() -> Option[WebTap] {
+pub fn web_tap_now(in_app~ : Bool = false) -> Option[WebTap] {
+  if in_app && chat_display() {
+    let id = display_in.v
+    guard window_here_page(id) is Some(.Chat(r)) && window_here_owner_matches(id, r.station) else { return None }
+    guard windows_here_owner.get(id) is Some(owner) else { return None }
+    return Some(WebTap::{ owner: owner, epoch: web_owner_epoch(owner), origin: Some((id, shell_gen_of(id), r)) })
+  }
   match web_owner_now() {
-    Some(o) => Some(WebTap::{ owner: o, epoch: web_owner_epoch(o) })
+    Some(o) => Some(WebTap::{ owner: o, epoch: web_owner_epoch(o), origin: None })
     Option::None => Option::None
   }
 }
@@ -968,10 +976,12 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
   for id in mine {
     web_forget(id)
   }
-  // (its side tabs, of every chat, shown or not: gone, nothing of them kept)
+  // (its side tabs, of every chat, shown or not: gone, nothing of them kept; and those held while their chat's owner
+  // was not known (sfdesk's web_side_key_of: by no account, a side chat's alone), which no account is left to tell
+  // apart from its own)
   let prefix = who + "\u{1}"
   for k in web_side_held.keys() {
-    if k.starts_with(prefix) {
+    if k.starts_with(prefix) || k.starts_with("\u{1}") {
       web_side_put(k, [], "")
     }
   }
@@ -1214,6 +1224,29 @@ pub fn web_page_held_at(url : String, owner? : String) -> Option[WebPageAt] {
 }
 
 ///|
+/// Only a window opened for this chat can already have the right quote action. A tab in another
+/// chat and an address held in the shell's history keep their own views.
+fn web_from_chat(url : String, tap : WebTap, r : ChatRef) -> Bool {
+  if !web_browser_here() || web_cleartext_refused(url) { return false }
+  let address = web_scheme_lowered(url)
+  let key = web_url_key(address)
+  for s in web_sessions.values() {
+    if s.at.owner == tap.owner && s.at.epoch == tap.epoch && web_chats.get(s.at.id) is Some(chat) &&
+    chat.station == r.station && chat.session == r.session &&
+    web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key &&
+    window_showing(.WebPage(s.at)) is Some(wid) && ui::window_front_here(wid) {
+      return true
+    }
+  }
+  let at = web_page_new_at(address, tap.owner, epoch=tap.epoch)
+  guard web_session(at) is Some(_) else { return false }
+  web_chats.set(at.id, r)
+  if open_window(.WebPage(at)) { return true }
+  web_page_left(at)
+  false
+}
+
+///|
 /// A link tapped (a message's) that is not one of still.fail's, `tap` the account of the workspace it was tapped in and
 /// its sign-in as it was tapped (web_tap_now; None: not known, still read or revoked): opened nowhere where that
 /// sign-in ended since it was tapped (signed out, switched from: neither here nor by the system, as the person left
@@ -1244,6 +1277,13 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
     (WebLink::Inside(url), Some(t)) =>
     if !in_app {
       open_in_system(url)
+    } else if t.origin is Some((id, gen, r)) {
+      guard shell_gen_of(id) == gen && window_here_page(id) is Some(.Chat(now)) &&
+      now.station == r.station && now.session == r.session && window_here_owner_matches(id, r.station) else { return }
+      let leave = shell_enter(id)
+      let opened = web_from_chat(url, t, r)
+      leave()
+      if !opened { open_in_system(url) }
     } else if !open_web_page(url, t.owner, epoch=t.epoch) {
       open_in_system(url)
     }

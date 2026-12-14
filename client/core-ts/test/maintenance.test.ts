@@ -9,7 +9,7 @@ import { Effect } from "effect";
 import { Data, dbName } from "../src/data.ts";
 import { IDLE_HIDDEN_MS, IDLE_MS, Maint, type MaintDb, type MaintEvent, OPENS, type Quiet, SPEC, Size, type StepCtx, type Stepped, TRIES, type Task, WHOLE_MS, budgetOf, nextOf, wholeMay } from "../src/db/maintenance.ts";
 import { type WasmDb, WasmSql, wasmCapiOf } from "../src/hosts/wasm-sql.ts";
-import { VACUUM_FREE_OF, vacuumWorth } from "../src/db/schema.ts";
+import { LOG_CURSOR_TABLES, LOG_RECOUNT, ROOM_BACK_PAGES, VACUUM_AGAIN_MOST, VACUUM_AGAIN_OF, VACUUM_AGAIN_WEB_MOST, vacuumAgainWorthOf, VACUUM_FREE_OF, ensureFilesKept, ensureMdKept, vacuumAgainWorth, vacuumWorth } from "../src/db/schema.ts";
 import { SqlMeter } from "../src/hosts/sql-meter.ts";
 import type { SqlBudget } from "../src/host.ts";
 import { WakingHost, Wakes } from "../src/wake.ts";
@@ -394,7 +394,7 @@ test("the_logs_are_counted_a_part_of_a_station_at_a_time_with_what_is_written_be
   assert.ok(steps > 6);
   assert.deepEqual(kept(), sums());
   assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'pc_log_count_%'"), [], "its triggers let go of once whole");
-  assert.deepEqual(sql.all("SELECT tbl FROM log_bytes_done WHERE station = '' ORDER BY tbl").map((r) => r[0]), ["entry", "transcript"]);
+  assert.deepEqual(sql.all("SELECT tbl FROM log_bytes_done WHERE station = '' ORDER BY tbl").map((r) => r[0]), ["entry", "entry_preview", "transcript"]);
   runner.shutdown();
 });
 
@@ -550,3 +550,211 @@ test("A3_a_burst_waiting_on_its_commit_is_settled_before_a_step_and_the_step_out
   db.settle();
   runner.shutdown();
 });
+
+test("every table with a BEFORE INSERT trigger in an account's database made whole is one LOG_CURSOR_TABLES counts", async () => {
+  // (an insert into one that skips a row already there runs that trigger alone: scripts/counted-writes.ts holds the
+  // writes into those LOG_CURSOR_TABLES lists, so a table given one stays out of that check no more)
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  host.openDbHook = () => sql;
+  const data = new Data(host, runner, { owner: () => "s1" });
+  await run(data.open(["s1"]));
+  data.putItems("entry", "w/a", "1", [[1, { text: "x" }]]);
+  await run(data.written);
+  await run(data.maintained);
+  // (the tables made as their first row comes too)
+  ensureMdKept(sql, true);
+  ensureFilesKept(sql);
+  const tables = sql.all("SELECT DISTINCT tbl_name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%BEFORE INSERT%' ORDER BY tbl_name").map((r) => r[0]);
+  assert.deepEqual(tables, LOG_CURSOR_TABLES.map(([t]) => t).sort());
+  runner.shutdown();
+});
+
+test("the_logs_counts_are_made_again_once_as_they_are_first_read_where_former_records_were_put_and_only_marked_elsewhere", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  host.openDbHook = () => sql;
+  const data = new Data(host, runner, { owner: () => "s1" });
+  await run(data.open(["s1"]));
+  for (const st of ["w/a", "w/b"]) {
+    for (let t = 1; t <= 3; t++) data.putItems("entry", st, String(t), Array.from({ length: 4 }, (_, i) => [i + 1, { text: "x".repeat(10 * (i + t)) }]));
+    data.putItems("transcript", st, "k", Array.from({ length: 5 }, (_, i) => [i, { a: "y".repeat(7 * i) }]));
+    data.mdStore(st, "t:1")!.put("1.1.a", '{"b":1}');
+  }
+  data.flushMd();
+  await run(data.written);
+  await run(data.maintained);
+  const sums = () => [
+    ...sql.all("SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY station, thread"),
+    ...sql.all("SELECT 'transcript', station, session, sum(length(json)) FROM transcript GROUP BY station, session"),
+    ...sql.all("SELECT 'md_kept', station, of, sum(size) FROM md_kept GROUP BY station, of"),
+  ].map((r) => r.join(" ")).sort();
+  const kept = () => sql.all("SELECT tbl, station, id, bytes FROM log_bytes").map((r) => r.join(" ")).sort();
+  const marked = () => sql.all("SELECT value FROM meta WHERE key = ?", [LOG_RECOUNT]).map((r) => r[0]);
+  assert.deepEqual(marked(), [], "nothing looked at as the database opened or kept up");
+  // A database no former records were put in: marked, its counts as they were (here short, and kept so).
+  await run(data.logsCounted());
+  assert.deepEqual(kept(), sums());
+  assert.deepEqual(marked(), ["done"]);
+  sql.exec("UPDATE log_bytes SET bytes = bytes - 5 WHERE tbl = 'entry' AND station = 'w/a' AND id = '1'");
+  const short = kept();
+  sql.exec(`DELETE FROM meta WHERE key = '${LOG_RECOUNT}'`);
+  await run(data.logsCounted());
+  assert.deepEqual(kept(), short, "only marked: none of this core's writes keeps a count short");
+  // One an older pion core put its former records in (`formerRows`), the counts left short and below 0: let go of and
+  // counted anew, `cache.usage` answered only after.
+  sql.exec(`DELETE FROM meta WHERE key = '${LOG_RECOUNT}'`);
+  sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('formerRows', '1')");
+  sql.exec("UPDATE log_bytes SET bytes = -40 WHERE tbl = 'transcript' AND station = 'w/b'");
+  sql.exec("UPDATE log_bytes SET bytes = bytes - 10 WHERE tbl = 'md_kept' AND station = 'w/a'");
+  await run(data.logsCounted());
+  assert.deepEqual(kept(), sums(), "counted to their rows");
+  assert.deepEqual(sql.all("SELECT tbl FROM log_bytes_done WHERE station = '' ORDER BY tbl").map((r) => r[0]), ["entry", "entry_preview", "md_kept", "transcript"]);
+  assert.deepEqual(marked(), ["done"]);
+  // Once: short again after, the mark kept, nothing counted again.
+  sql.exec("UPDATE log_bytes SET bytes = bytes - 5 WHERE tbl = 'entry' AND station = 'w/b' AND id = '2'");
+  const after = kept();
+  await run(data.logsCounted());
+  assert.deepEqual(kept(), after, "made again once alone");
+  runner.shutdown();
+});
+
+/// An account's database as `cache.clearAll` leaves one: kept its free pages at its end (`room.vacuum` ran once), most
+/// of it free now (`free` MB let go of beside `kept` MB in use).
+async function roomLeft(kept: number, free: number, compact = true) {
+  const host = new FakeHost();
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  host.openDbHook = () => sql;
+  const runner = new Runner(host.time.clock);
+  const data = new Data(host, runner, { owner: () => "s1" });
+  await run(data.open(["s1"]));
+  // (what the open asks done first, its first rewrite among it: nothing free to give back yet)
+  await run(data.maintained);
+  if (compact) sql.exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM");
+  const fill = (table: string, mb: number) => sql.exec(`CREATE TABLE ${table} (x); INSERT INTO ${table} SELECT zeroblob(1000000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${mb}) SELECT i FROM n)`);
+  if (kept > 0) fill("kept_mb", kept);
+  fill("gone_mb", free);
+  sql.exec("DROP TABLE gone_mb");
+  return { sql, runner, data, db: data.of("w/a")! };
+}
+
+const freePages = (sql: NodeSql) => Number(sql.all("PRAGMA freelist_count")[0]?.[0]);
+
+test("a_database_kept_compact_is_rewritten_again_only_where_most_of_it_is_free_and_on_the_web_what_it_uses_is_small", async () => {
+  const MB = 1024 * 1024;
+  assert.deepEqual([VACUUM_AGAIN_OF, VACUUM_AGAIN_WEB_MOST, VACUUM_AGAIN_MOST], [4, 32 * MB, 256 * MB], "maintenance.json");
+  // Natively too what it uses is bounded (SQLite copies it in memory there as well: client/shell/src/sql.rs), at 256 MB:
+  // 300 MB in use beside 1.5 GB free is cut off a part at a time instead, by the pages alone.
+  const page = 4096;
+  const pages = (mb: number) => (mb * MB) / page;
+  assert.equal(vacuumAgainWorthOf(pages(1500), page, pages(300), false), false, "native: over what it may rewrite in memory");
+  assert.equal(vacuumAgainWorthOf(pages(1500), page, pages(250), false), true, "native: within it");
+  assert.equal(vacuumAgainWorthOf(pages(1500), page, pages(40), true), false, "web: over its own");
+  // 70 MB free beside 1 MB in use: rewritten, on the web too.
+  const small = await roomLeft(1, 70);
+  assert.equal(vacuumAgainWorth(small.sql, true), true);
+  assert.ok(small.db.roomAgainTask(true) !== null);
+  // A database never rewritten keeps the first rewrite's own test (`vacuumWorth`): never this one.
+  const first = new NodeSql(new DatabaseSync(":memory:"), true);
+  first.exec("CREATE TABLE kept (x); INSERT INTO kept SELECT zeroblob(1000000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70) SELECT i FROM n); DELETE FROM kept");
+  assert.equal(vacuumAgainWorth(first, false), false, "not kept compact: room.vacuum's first rewrite decides");
+  small.runner.shutdown();
+  // Free past 64 MB but not four times what is in use: its free pages cut off a part at a time instead.
+  const half = await roomLeft(20, 70);
+  assert.equal(vacuumAgainWorth(half.sql, false), false, "not most of it free");
+  assert.equal(half.db.roomAgainTask(false), null);
+  half.runner.shutdown();
+  // Most of it free, what it uses over 32 MB: rewritten natively, not on the web (its worker rewrites in memory).
+  const large = await roomLeft(34, 140);
+  assert.equal(vacuumAgainWorth(large.sql, false), true, "native");
+  assert.equal(vacuumAgainWorth(large.sql, true), false, "web: over what it may rewrite in memory");
+  assert.equal(large.db.roomAgainTask(true), null);
+  large.runner.shutdown();
+  // Less than 64 MB free: not worth a rewrite.
+  const little = await roomLeft(0, 30);
+  assert.equal(vacuumAgainWorth(little.sql, true), false);
+  little.runner.shutdown();
+});
+
+test("the_rewrite_again_interrupted_once_is_let_go_of_and_the_free_pages_are_cut_off_after_it_in_the_same_quiet", async () => {
+  for (const interrupted of [false, true]) {
+    const { sql, runner, db } = await roomLeft(1, 70);
+    const ran: string[] = [];
+    const fake = new FakeDb();
+    fake.ctx = (n: number) => ({
+      n,
+      within: <T>(fn: () => T) => ({ done: fn() }),
+      alone: (statement: string) => {
+        ran.push(statement);
+        if (interrupted) return { preempted: { by: "yield" as const, steps: 1000, ms: 1 } };
+        sql.exec(statement);
+        return { done: 0 };
+      },
+    }) as unknown as StepCtx;
+    const now = 100_000;
+    const e = executor(fake, () => ({ since: now - IDLE_MS, hidden: false, firstPending: false }), () => now);
+    e.m.add(db.roomAgainTask(true));
+    e.m.add(db.trimTask(ROOM_BACK_PAGES));
+    await run(e.m.until());
+    assert.deepEqual(ran, ["VACUUM"], "tried once");
+    assert.deepEqual(e.told.map((t) => [t.task, t.outcome]), interrupted ? [["room.vacuum", "refused"], ["room.trim", "done"]] : [["room.vacuum", "done"], ["room.trim", "done"]], interrupted ? "let go of: room.trim not held back" : "rewritten");
+    assert.equal(freePages(sql), 0, "every free page given back");
+    assert.equal(e.m.has("room.vacuum"), false, "nothing left pending");
+    e.m.stop();
+    runner.shutdown();
+  }
+});
+
+test("a_database_never_rewritten_is_rewritten_a_first_time_after_every_chat_is_let_go_of_by_the_same_test_and_never_after_one", async () => {
+  // The test a first rewrite after `cache.clearAll` takes is the same as again (most of it free, small on the web).
+  const never = await roomLeft(1, 70, false);
+  assert.equal(vacuumAgainWorth(never.sql, false), false, "not again: never rewritten");
+  assert.equal(vacuumAgainWorth(never.sql, true, true), true, "a first time: most of it free, small");
+  assert.equal(never.db.roomAgainTask(true), null);
+  const big = await roomLeft(34, 140, false);
+  assert.equal(vacuumAgainWorth(big.sql, true, true), false, "web: over what it may rewrite in memory");
+  assert.equal(vacuumAgainWorth(big.sql, false, true), true, "native");
+  big.runner.shutdown();
+  // One chat let go of (`cache.clear`): no first rewrite asked, whatever is free; every chat (`cache.clearAll`): the
+  // file rewritten, its free pages kept at its end from then on.
+  const roomed = () => run(never.data.roomGivenBack);
+  never.data.forgetChat("w/a", 1);
+  await roomed();
+  assert.equal(Number(never.sql.all("PRAGMA auto_vacuum")[0]?.[0]), 0, "not rewritten after one chat");
+  assert.ok(freePages(never.sql) > 0);
+  allLetGo(never.data.clearAllKept());
+  await run(never.data.roomGivenBack);
+  assert.equal(Number(never.sql.all("PRAGMA auto_vacuum")[0]?.[0]), 2, "rewritten after every chat");
+  assert.equal(freePages(never.sql), 0);
+  never.runner.shutdown();
+});
+
+test("a_first_rewrite_after_every_chat_interrupted_once_is_let_go_of_as_again_is", async () => {
+  const { sql, runner, db } = await roomLeft(1, 70, false);
+  const ran: string[] = [];
+  const fake = new FakeDb();
+  fake.ctx = (n: number) => ({
+    n,
+    within: <T>(fn: () => T) => ({ done: fn() }),
+    alone: (statement: string) => {
+      ran.push(statement);
+      return { preempted: { by: "yield" as const, steps: 1000, ms: 1 } };
+    },
+  }) as unknown as StepCtx;
+  const now = 100_000;
+  const e = executor(fake, () => ({ since: now - IDLE_MS, hidden: false, firstPending: false }), () => now);
+  e.m.add(db.roomAgainTask(true, true));
+  await run(e.m.until());
+  assert.deepEqual(ran, ["VACUUM"], "tried once");
+  assert.deepEqual(e.told.map((t) => [t.task, t.outcome]), [["room.vacuum", "refused"]]);
+  assert.equal(e.m.has("room.vacuum"), false);
+  e.m.stop();
+  runner.shutdown();
+});
+
+function allLetGo(done: { failed: unknown; any: boolean }): void {
+  assert.equal(done.failed, null);
+  assert.equal(done.any, true);
+}

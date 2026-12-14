@@ -3,6 +3,7 @@
 import { conform, type Ty } from "./conform.ts";
 import * as format from "./format.ts";
 import { current as language, t } from "./i18n.ts";
+import { publicEntry } from "./inline-previews.ts";
 import { authorNameOf } from "./entries.ts";
 import { STATION_PARTS, type Topic } from "./protocol.ts";
 import * as brand from "./brand.ts";
@@ -137,6 +138,34 @@ export function refillsOf(resetsAt: unknown, left: number, now: number): { refil
 export function rowRefillsOf(resetsAt: unknown, left: number, now: number): ReturnType<typeof refillsOf> {
   if (typeof resetsAt === "number") byMinute();
   return refillsOf(resetsAt, left, now);
+}
+
+/// When a time-limited subscription sign-in (such as Google AI Ultra's 7-day OAuth grant) must be renewed, in words.
+export function reauthTextOf(reauthAt: number, c: Clock): string {
+  if (reauthAt <= c.now) return t("core-views.present.profile.reauth_due");
+  return t("core-views.present.profile.reauth_at", { time: format.dateClock(reauthAt, c.offsetMin) });
+}
+
+/// A kept profile row tracks the minute only when it has a next sign-in time to show.
+export function rowReauthText(reauthAt: unknown, c: Clock): string | undefined {
+  if (typeof reauthAt !== "number" || !Number.isFinite(reauthAt) || reauthAt <= 0) return undefined;
+  byMinute();
+  return reauthTextOf(reauthAt, c);
+}
+
+/// The renewal said short for a narrow row: its time today, its month/day after, or that it is due.
+export function reauthShortOf(reauthAt: number, c: Clock): string {
+  if (reauthAt <= c.now) return t("core-views.present.profile.reauth_due");
+  const [, month, day] = format.local(reauthAt, c.offsetMin);
+  const date = format.localDay(reauthAt, c.offsetMin) === format.localDay(c.now, c.offsetMin) ? format.clock(reauthAt, c.offsetMin) : `${month}/${day}`;
+  return t("core-views.present.profile.reauth_short", { date });
+}
+
+/// As `rowReauthText`, said short.
+export function rowReauthShort(reauthAt: unknown, c: Clock): string | undefined {
+  if (typeof reauthAt !== "number" || !Number.isFinite(reauthAt) || reauthAt <= 0) return undefined;
+  byMinute();
+  return reauthShortOf(reauthAt, c);
 }
 
 /// What a window with `used` percent of it used has left, and how full it is.
@@ -295,6 +324,116 @@ function presentMachine(m: Record<string, unknown>, checkedAt: unknown): Record<
   };
 }
 
+const COLAB_GPU_SHORT: Record<string, string> = {
+  T4: "T4",
+  L4: "L4",
+  G4: "RTX PRO 6000",
+  A100: "A100",
+  H100: "H100",
+};
+
+/// Short hardware label for the chat composer capsule (`RTX PRO 6000`, `L4`, `T4`, `v5e-1 TPU`, `CPU`).
+export function colabGpuShort(gpu: string | null): string {
+  if (gpu === null || gpu === "") return t("core-views.present.machine.cpu");
+  if (Object.prototype.hasOwnProperty.call(COLAB_GPU_SHORT, gpu)) return COLAB_GPU_SHORT[gpu]!;
+  const tpu = /^V(\d+)E(\d+)$/.exec(gpu);
+  if (tpu !== null) return t("core-views.present.machine.tpu", { tpu: `v${tpu[1]}e-${tpu[2]}` });
+  return t("core-views.present.machine.gpu", { gpu });
+}
+
+export type ChatGpuInput = {
+  station: string;
+  stationName: string;
+  profile: string;
+  account: string;
+  isCrossStation: boolean;
+  machine: Record<string, unknown>;
+  checkedAt: unknown;
+};
+
+/// Formats active/warm Google Colab pool GPUs serving a chat into a `ChatGpusView` payload.
+export function presentChatGpus(entries: readonly ChatGpuInput[]): Record<string, unknown> {
+  const prepared = entries.map((e) => {
+    const m = e.machine;
+    const gpu = str(m.gpu) ?? null;
+    const pool = isObject(m.pool) ? m.pool : null;
+    const startedAt = pool !== null && finite(pool.startedAt) && pool.startedAt > 0 ? pool.startedAt : null;
+    const rate = finite(m.rateHourly) && m.rateHourly > 0 ? m.rateHourly : null;
+    const presented = presentMachine(m, e.checkedAt);
+    const title = typeof presented.title === "string" ? presented.title : "";
+    const machineNote = typeof presented.note === "string" ? presented.note : "";
+    const machineUsage = typeof presented.usage === "string" ? presented.usage : "";
+    const shortTitle = colabGpuShort(gpu);
+    const note = [
+      e.account,
+      ...(e.isCrossStation && e.stationName !== "" ? [e.stationName] : []),
+      ...(machineNote !== "" ? [machineNote] : []),
+    ].filter(Boolean).join(" · ");
+    const ran = startedAt !== null && finite(e.checkedAt) && e.checkedAt > startedAt ? e.checkedAt - startedAt : null;
+    const minutes = ran === null ? 0 : Math.round(ran / 60_000);
+    const usage = machineUsage !== ""
+      ? machineUsage
+      : startedAt !== null
+        ? t("core-views.present.machine.ranUnderMinute")
+        : "";
+    const compactDuration = ran !== null
+      ? (minutes < 1 ? t("core-views.present.machine.ranUnderMinute") : minutesWords(minutes))
+      : startedAt !== null
+        ? t("core-views.present.machine.ranUnderMinute")
+        : "";
+    const rateText = rate !== null ? t("core-views.present.machine.rate", { cu: rate.toFixed(2) }) : "";
+    const infoEnd = [compactDuration, rateText].filter(Boolean).join(" · ");
+    const id = str(m.id) ?? "";
+    return {
+      sortStarted: startedAt ?? Number.POSITIVE_INFINITY,
+      rate,
+      item: {
+        id,
+        station: e.station,
+        stationName: e.stationName,
+        profile: e.profile,
+        account: e.account,
+        title,
+        shortTitle,
+        note,
+        usage,
+        infoEnd,
+      },
+    };
+  });
+  prepared.sort((a, b) => {
+    if (a.sortStarted !== b.sortStarted) return a.sortStarted - b.sortStarted;
+    if (a.item.station !== b.item.station) return a.item.station < b.item.station ? -1 : 1;
+    if (a.item.profile !== b.item.profile) return a.item.profile < b.item.profile ? -1 : 1;
+    if (a.item.id !== b.item.id) return a.item.id < b.item.id ? -1 : 1;
+    return 0;
+  });
+  const items = prepared.map((p) => p.item);
+  if (items.length === 0) {
+    return { items: [], capsuleTitle: "", infoTitle: "", infoEnd: "" };
+  }
+  if (items.length === 1) {
+    return {
+      items,
+      capsuleTitle: items[0]!.shortTitle,
+      infoTitle: items[0]!.title,
+      infoEnd: items[0]!.infoEnd,
+    };
+  }
+  const countText = t("core-views.present.machine.count", { n: items.length });
+  const allHaveRate = prepared.every((p) => p.rate !== null);
+  const totalRate = allHaveRate ? prepared.reduce((acc, p) => acc + p.rate!, 0) : 0;
+  const infoEnd = allHaveRate
+    ? `${countText} · ${t("core-views.present.machine.rate", { cu: totalRate.toFixed(2) })}`
+    : countText;
+  return {
+    items,
+    capsuleTitle: String(items.length),
+    infoTitle: "Colab GPU",
+    infoEnd,
+  };
+}
+
 /// Every time in a value, in words beside it: an object with some gets `time: { <field>: stamp }`; a quota's windows
 /// are put as they are drawn. A new value where anything is put; a part with nothing put is the part as it was.
 /// An object is copied only as something is first put in it, its keys looked up in sets: walking a station's 150 KB
@@ -320,6 +459,12 @@ export function times(value: unknown, c: Clock): unknown {
     if (typeof v === "number" && v > 0) {
       if (SECONDS.has(key)) (stamps ??= {})[key] = stamp(v * 1000, c);
       else if (MILLIS.has(key)) (stamps ??= {})[key] = stamp(v, c);
+      else if (key === "reauthAt" && !("state" in from) && c.now > 0) {
+        byMinute();
+        map ??= { ...from };
+        map.reauthText = reauthTextOf(v, c);
+        map.reauthShort = reauthShortOf(v, c);
+      }
     } else if (key === "windows" && Array.isArray(v) && [v, (map ?? from).scoped].some((l) => Array.isArray(l) && l.some((w) => get(w, "usedPercent") !== undefined))) {
       // What its models have to themselves (`scoped`: Fable's week) drawn after the account's own. Where one model
       // is asked about (a chat's agent, an account to run a model on), views/models.ts quotaFor has left only its.
@@ -394,6 +539,7 @@ export function shapeOf(topic: Topic): Ty | undefined {
     return ty === undefined ? undefined : typeof ty === "object" && "opt" in ty ? ty : { opt: ty };
   }
   if (topic.topic === "usage" && topic.prices === true) return "UsagePricesView";
+  if (topic.topic === "connectCandidates" && topic.station === "hub") return "HubModelCandidates";
   return TOPIC_SHAPES[topic.topic];
 }
 
@@ -415,7 +561,7 @@ export function fieldOf(ty: Ty, field: string): Ty | undefined {
 export function decorateItem(topic: Topic, item: unknown, c: Clock): unknown {
   // (a list's station rows say their times in words themselves, views.ts: none put in to be dropped by their shape)
   if (!ticks(topic) || topic.topic === "stations") return item;
-  return times(topic.topic === "sessions" ? session(item as J) : item, c);
+  return times(topic.topic === "sessions" ? session(item as J, c.now) : item, c);
 }
 
 export function conformTopic(topic: Topic, value: unknown): { ok: unknown } | { error: string } {
@@ -592,7 +738,7 @@ export type Lead = { kind: "need" | "done" | "wait" | "watch" | "decision"; text
 /// (the chat's page, which shows the card itself).
 export function rowStateLine(row: J, cards = true, alreadySaid: (agent: J) => boolean = () => false): [string, number | null, string, Lead | null] | null {
   const thread = u64(get(row, "thread")) ?? null;
-  const p = cards ? decisions.pending(row) : null;
+  const p = cards ? decisions.readPending(row) : null;
   const lead = t("core-logic.decisions.line", { text: "" });
   const given = str(p?.text);
   const cardLine = p ? (given ?? decisions.line(str(get(p.message, "text")) ?? "")) : "";
@@ -941,7 +1087,47 @@ export function lastByMine(row: J, me: J, slackUsers: string[]): boolean | null 
 }
 
 /// A session's summary with what the clients show of it.
-export function session(s: J): J {
+const COMPACTION_RECENT_MS = 3 * 60 * 60 * 1000;
+
+export type CompactionMetrics = {
+  total: number;
+  recent: number;
+  avgMinutes: number | null;
+  level: "amber" | "red" | null;
+  badge: string | null;
+};
+
+/// Compaction count, 3-hour recent frequency, average interval, and tension level (`amber` / `red`) for a session.
+export function compactionMetrics(session: unknown, now: number): CompactionMetrics {
+  const rawCount = get(session, "compactions");
+  const total = typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount > 0 ? Math.round(rawCount) : 0;
+  const rawTimes = get(session, "compactionTimes");
+  const times: number[] = [];
+  if (Array.isArray(rawTimes)) {
+    for (const item of rawTimes) {
+      if (typeof item === "number" && Number.isFinite(item)) times.push(Math.round(item));
+    }
+    times.sort((a, b) => a - b);
+  }
+  let recent = 0;
+  if (now > 0) {
+    const cutoff = now - COMPACTION_RECENT_MS;
+    for (const ts of times) {
+      if (ts >= cutoff) recent += 1;
+    }
+  }
+  let avgMinutes: number | null = null;
+  if (times.length >= 2) {
+    const span = times[times.length - 1]! - times[0]!;
+    if (span > 0) avgMinutes = Math.max(1, Math.round(span / (times.length - 1) / 60_000));
+  }
+  const level: "amber" | "red" | null =
+    total >= 10 || recent >= 5 ? "red" : total >= 5 || recent >= 3 ? "amber" : null;
+  const badge = level !== null ? `${total > 0 ? total : recent}×` : null;
+  return { total, recent, avgMinutes, level, badge };
+}
+
+export function session(s: J, now: number): J {
   if (!isObject(s)) return s;
   const { text, tone, lead, rest } = statusOf(s);
   const o = s as J;
@@ -961,8 +1147,10 @@ export function session(s: J): J {
   const turn = get(s, "lastTurn");
   const waitingOpen =
     strOf("runtimeSessionId") !== null && isObject(turn) && turn.endedAt == null && str(turn.declared) === "waiting";
+  const cm = compactionMetrics(s, now);
+  const { compactions: _compactions, compactionLevel: _compactionLevel, compactionBadge: _compactionBadge, ...base } = o;
   return {
-    ...o,
+    ...base,
     statusText: text,
     ...(lead !== null ? { statusLead: lead, statusRest: rest } : {}),
     tone,
@@ -978,6 +1166,8 @@ export function session(s: J): J {
     efforts: format.efforts(runtime),
     canCompact: between && actions.includes("compact"),
     canClear: (between || waitingOpen) && actions.includes("clear"),
+    ...(cm.total > 0 ? { compactions: cm.total } : {}),
+    ...(cm.level !== null && cm.badge !== null ? { compactionLevel: cm.level, compactionBadge: cm.badge } : {}),
   };
 }
 
@@ -994,12 +1184,14 @@ export function maker(m: string | null | undefined, said?: J): J {
 
 /// The platforms a station's overview offers a connect on (`overview`): Slack's always; Feishu's where it says
 /// `feishuRegistrations` (a station from before the Feishu connect says none), WeChat's where it says `weixin` or
-/// `weixinRegistrations`, Comma's where it says `comma`, the group's where it says `group`.
+/// `weixinRegistrations`, Telegram's where it says `telegram`, Comma's where it says `comma`, the group's where it says
+/// `group`.
 export function connectPlatforms(overview: J): string[] {
   return [
     "slack",
     ...(Array.isArray(get(overview, "feishuRegistrations")) ? ["feishu"] : []),
     ...(get(overview, "weixin") === true || Array.isArray(get(overview, "weixinRegistrations")) ? ["weixin"] : []),
+    ...(get(overview, "telegram") === true ? ["telegram"] : []),
     ...(get(overview, "comma") === true ? ["comma"] : []),
     ...(get(overview, "group") === true ? ["group"] : []),
   ];
@@ -1056,11 +1248,13 @@ export function connect(c: J): J {
           : t("web-pages.connect.feishu.name")
         : kind === "weixin"
           ? t("web-pages.connect.weixin.name")
-          : kind === "comma"
-            ? (commaHost ?? commaName ?? "Comma")
-            : kind === "group"
-              ? t("web-pages.connect.group.name")
-              : "Slack"),
+          : kind === "telegram"
+            ? t("web-pages.connect.telegram.name")
+            : kind === "comma"
+              ? (commaHost ?? commaName ?? "Comma")
+              : kind === "group"
+                ? t("web-pages.connect.group.name")
+                : "Slack"),
     runtimeText: format.runtimeLabel(runtime),
     runText: `${format.runtimeLabel(runtime)} · ${label}`,
     modelName: bm ? model.name(bm) : null,
@@ -1074,8 +1268,8 @@ export function connect(c: J): J {
 /// and what waiting for an @ does there, on and off; a Feishu connect's in its groups' words, with its thread mode.
 export function modeWords(kind: string | null): J {
   const feishu = kind === "feishu";
-  // (a group or WeChat connect's in its conversations' words)
-  const own = feishu || kind === "group" || kind === "weixin" ? kind : null;
+  // (a group, WeChat or Telegram connect's in its conversations' words)
+  const own = feishu || kind === "group" || kind === "weixin" || kind === "telegram" ? kind : null;
   const way = (m: string) => ({
     label: t(own !== null ? `web-main.mode.${own}.${m}.label` : `web-main.mode.${m}.label`),
     description: t(own !== null ? `web-main.mode.${own}.${m}.description` : `web-main.mode.${m}.description`),
@@ -1092,9 +1286,9 @@ export function modeChanges(c: J, running: number): J[] {
   const mode = str(get(c, "mode")) ?? "multi-session";
   const mention = get(c, "requireMention") !== false;
   const threads = mode === "multi-session" && get(get(c, "feishu"), "threads") === true;
-  // a Feishu connect's groups in place of Slack's threads and channels
+  // a Feishu connect's groups, a Telegram connect's private chats, groups and topics, in place of Slack's threads and channels
   const say = (key: string, o?: Record<string, unknown>) =>
-    t(kind === "feishu" && ["toSingle", "toMulti", "threadsRestart", "mentionOnly", "noMention"].some((k) => key.endsWith(`.${k}`)) ? `${key}.feishu` : key, o);
+    t((kind === "feishu" || kind === "telegram") && ["toSingle", "toMulti", "threadsRestart", "mentionOnly", "noMention"].some((k) => key.endsWith(`.${k}`)) ? `${key}.${kind}` : key, o);
   const effects = (next: string, nextMention: boolean, nextThreads: boolean): string[] => {
     const out: string[] = [];
     if (mode === "multi-session" && next === "multi-session") {
@@ -1197,7 +1391,7 @@ const API_CREDITS: Record<string, Record<string, [string, number]>> = {
   codex: { "pro 100": ["openai", 100], "pro 200": ["openai", 200], "pro 500": ["openai", 500] },
 };
 const API_CREDITS_AT: Record<string, string> = {
-  gemini: "https://aistudio.google.com/",
+  gemini: "https://me.developers.google.com/benefits",
   claude: "https://claude.ai/settings/billing",
   openai: "https://chatgpt.com/settings/billing",
 };
@@ -1271,26 +1465,30 @@ export function profile(p: J): J {
   // models the profile offers and lets each be toggled on or off independently of other profiles.
   const enabled = strs(arr(o.models) ?? []);
   const disabled = strs(arr(o.disabledModels) ?? []);
-  const allSeen = new Set(enabled.map(model.key));
+  const allowlist = o.modelPolicy === "allowlist";
+  const keyOf = allowlist ? (m: string) => m.trim().toLowerCase() : model.key;
+  const allSeen = new Set(enabled.map(keyOf));
   const all = [...enabled];
   for (const m of disabled) {
-    const k = model.key(m);
+    const k = keyOf(m);
     if (m === "" || allSeen.has(k)) continue;
     allSeen.add(k);
     all.push(m);
   }
-  const found = new Set(strs(arr(get(o.check, "models")) ?? []).map(model.key));
+  const found = new Set(strs(arr(get(o.check, "models")) ?? []).map(keyOf));
   const makers: Record<string, J> = {};
   for (const m of all) makers[m] = maker(m);
   const modelsText =
-    all.length === 0
+    allowlist
+      ? t("core-views.present.profile.models_allowlist", { enabled: enabled.length, total: all.length })
+      : all.length === 0
       ? t("core-views.present.profile.no_models")
       : enabled.length === all.length
         ? t("core-views.present.profile.models", { n: all.length })
         : t("core-views.present.profile.models_enabled", { enabled: enabled.length, total: all.length });
   const bySeries = series([...all].sort());
   // Named by hand and not listed by its provider: the ones that can be taken off.
-  const added = strs(arr(o.named) ?? []).filter((m) => !found.has(model.key(m)));
+  const added = strs(arr(o.named) ?? []).filter((m) => !found.has(keyOf(m)));
   const names: Record<string, string> = {};
   for (const m of [...all, ...strs(o.model !== undefined ? [o.model] : [])]) if (m !== "") names[m] = model.name(m);
   const [usesList, provider] = uses(o);
@@ -1329,10 +1527,11 @@ export function profile(p: J): J {
   o.disabledModels = disabled;
   o.added = added;
   o.modelsReading = !isObject(o.check) && !decisionOnly && kind !== "service";
-  // What it is, in a word (a page's facts): the machine's own login, its provider, else its kind of account.
-  o.kindText = o.machine === true ? t("core-views.present.profile.machine") : (o.providerName ?? accessLabel(str(kind) ?? ""));
+  // What it is, in a word (a page's facts): the machine's own login, custom ACP harness, its provider, else its kind of account.
+  o.kindText = o.machine === true ? t("core-views.present.profile.machine") : o.runtime === "acp" ? t("core-views.flow.acp") : (o.providerName ?? accessLabel(str(kind) ?? ""));
   // Who a sign-in goes to and the steps' words for it, as the add-profile pages say them (`signInOf`).
-  const signInAccess = kind === "opencode-go" ? "opencode-go" : get(o.access, "provider") === "kimi-code" ? "kimi-code" : "";
+  const prov = get(o.access, "provider");
+  const signInAccess = kind === "opencode-go" ? "opencode-go" : prov === "kimi-code" || prov === "kimi-code-global" ? String(prov) : "";
   const signIn = signInOf(str(o.runtime) ?? "", signInAccess, serviceId ?? "", str(get(o.access, "plan")) ?? "");
   o.signInProvider = signIn.provider;
   o.signInKind = signIn.kind;
@@ -1346,6 +1545,12 @@ export function profile(p: J): J {
   o.checkLine = o.enabled === false ? "" : isObject(o.check)
     ? withoutPart(detail, o.runtime === "claude" && checkPlan?.toLowerCase() === "ultra" ? "max" : "")
     : t("core-views.present.profile.never_checked");
+  const checkReauthAt = get(o.check, "reauthAt");
+  if (o.enabled !== false && get(o.check, "state") === "ok" && typeof checkReauthAt === "number" && Number.isFinite(checkReauthAt) && checkReauthAt > 0) {
+    o.reauthAt = checkReauthAt;
+  } else {
+    delete o.reauthAt;
+  }
   return o;
 }
 
@@ -1424,7 +1629,7 @@ export function signInOf(runtime: string, access = "", service = "", plan = ""):
   // steps' words its own: no code shown, the address the browser ends on pasted back)
   if (plan === ULTRA_PLAN || (plan === "" && ULTRA_RUNTIMES.includes(runtime))) return { provider: "Google", kind: "google-ultra" };
   if (access === "opencode-go") return { provider: "OpenCode", kind: "opencode" };
-  if (access === "kimi-code") return { provider: "Kimi", kind: "kimi" };
+  if (access === "kimi-code" || access === "kimi-code-global") return { provider: "Kimi", kind: "kimi" };
   // (own keys alone: a profile whose runtime or access is `constructor` is no sign-in, never a prototype's)
   const own = <T>(o: Record<string, T>, k: string): T | undefined => (Object.hasOwn(o, k) ? o[k] : undefined);
   const kiro = runtime === "kiro" ? own(KIRO_SIGN_IN, access) : undefined;
@@ -1779,6 +1984,14 @@ export function decorateWith(topic: string, decorator: Decorator): void {
 /// What goes out of a topic, with what the clients show of it put in. Returns the (possibly new) value.
 export function decorate(topic: Topic, value: unknown, c: Clock): unknown {
   switch (topic.topic) {
+    case "thread":
+    case "letters": {
+      // The raw log topics have no output shape. Only the core's own readers get the source alongside the file.
+      if (!isObject(value)) return value;
+      const out: Record<string, unknown> = { ...value };
+      for (const key of ["entries", "letters"]) if (Array.isArray(value[key])) out[key] = value[key].map(publicEntry);
+      return out;
+    }
     case "host":
       return host(value);
     case "drive":
@@ -1790,10 +2003,10 @@ export function decorate(topic: Topic, value: unknown, c: Clock): unknown {
   const v = value as J;
   switch (topic.topic) {
     case "sessions":
-      if (Array.isArray(v)) value = v.map((s) => (shaped.has(s) ? s : session(s)));
+      if (Array.isArray(v)) value = v.map((s) => (shaped.has(s) ? s : session(s, c.now)));
       break;
     case "session":
-      if (isObject(v) && v.session !== undefined) value = { ...v, session: session(v.session) };
+      if (isObject(v) && v.session !== undefined) value = { ...v, session: session(v.session, c.now) };
       break;
     case "overview":
       if (isObject(v)) value = overview(v as J, c, typeof topic.station === "string" ? topic.station : null);

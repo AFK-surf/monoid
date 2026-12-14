@@ -12,7 +12,10 @@ This directory is the image's one source: Monoid builds and publishes it, L4ES o
 - `monoid-station.service` and `monoid-station-start`: start after L4ES's `sbx-persist` mounts the volume, install the
   station from the cloud named by `STILLFAIL_ORIGIN` (the cloud passes its own origin in the sandbox's env, which the
   unit reads from `/etc/sbx/env`) on first boot, enroll from the secret file, and reuse the persisted identity on every
-  later boot. Exit 42 (the station went to sleep) powers the guest off; Hub wakes it through the cloud.
+  later boot. The guest lives only while the station runs or is about to start again: when the unit ends for good (exit
+  42, the station went to sleep, which Hub wakes through the cloud; 2, no station to start: uninstalled, or no identity
+  on the volume and no enrollment secret; or five starts in ten minutes that did not stay up) the guest powers off. A
+  first boot that never enrolled cannot be woken after that: delete the station and make it again.
 - `mk-image.sh` (its shared steps in `scripts/l4es-image.sh`, which still.fail's relay and TCP entry images in `cloud/l4es/` use too): L4ES's standard x86_64 image, pinned by its published sha256 (systemd, OpenSSH, sudo, curl, fuse3 and
   the pinned juicefs volumes need), with the overlay above, repacked as EROFS with a dm-verity tree and compressed.
   Raise the pin in `scripts/l4es-image.sh` to take a newer base. `.github/workflows/monoid-station-image.yml` runs it on main when this

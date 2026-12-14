@@ -8,7 +8,7 @@ import { managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import { referralSteps } from "./referrals";
-import { LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type WorkspaceCaps } from "./types";
+import { LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type Row, type WorkspaceCaps } from "./types";
 
 // ── workspaces, accounts, sign-in, and view diffs ───────────────────────
 
@@ -114,8 +114,17 @@ export class DirectoryWorkspaces {
    * `station_memberships` (which is computed live on GET alone), the managers' parts (invitations, added) of it,
    * `rigs` with none too. */
   #alike(id: string, includeManager = true): AlikeView | null {
-    const w = this.#db.one("SELECT id, name, created_at, relays, ways_off, emoji, icon FROM workspaces WHERE id = ?", id);
+    return this.#alikeOf(id, includeManager)?.view ?? null;
+  }
+
+  /** `#alike`, with the workspace's `hub_enabled` of the same read of its row (`#told`'s). */
+  #alikeOf(id: string, includeManager = true): { view: AlikeView; hubEnabled: unknown } | null {
+    const w = this.#db.one("SELECT id, name, created_at, relays, ways_off, emoji, icon, hub_enabled FROM workspaces WHERE id = ?", id);
     if (!w) return null;
+    return { view: this.#alikeFrom(id, w, includeManager), hubEnabled: w.hub_enabled ?? null };
+  }
+
+  #alikeFrom(id: string, w: Row, includeManager: boolean): AlikeView {
     const members = this.#db.rows(`
       SELECT m.sub, COALESCE(u.email, '') AS email, COALESCE(u.name, '') AS name, COALESCE(${SHOWN_PICTURE}, '') AS picture, m.role, m.added_at
       FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ? ORDER BY m.added_at`, id) as unknown as MemberView[];
@@ -137,8 +146,9 @@ export class DirectoryWorkspaces {
    * `before` is null.
    */
   #told(workspace: string, bump = false): { before: AlikeView | null; now: AlikeView; rev: [number, number]; change: (manager: boolean) => ViewTold; entry: (role: Role) => WorkspaceSummary } | null {
-    const now = this.#alike(workspace);
-    if (!now) return null;
+    const alike = this.#alikeOf(workspace);
+    if (!alike) return null;
+    const now = alike.view;
     const kept = this.#db.one("SELECT rev, view FROM told WHERE workspace = ?", workspace);
     const before = kept ? (JSON.parse(kept.view as string) as AlikeView) : null;
     const text = JSON.stringify(now);
@@ -147,8 +157,7 @@ export class DirectoryWorkspaces {
     const rev: [number, number] = [was, kept && moved ? was + 1 : was];
     if (moved) this.#db.run("INSERT INTO told (workspace, rev, view) VALUES (?, ?, ?) ON CONFLICT (workspace) DO UPDATE SET rev = excluded.rev, view = excluded.view", workspace, rev[1], text);
     const { members, stations, ...rest } = now;
-    const hubRow = this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace);
-    const hubUrl = this.#host.hubUrlFor(hubRow?.hub_enabled);
+    const hubUrl = this.#host.hubUrlFor(alike.hubEnabled);
     return {
       before,
       now,
@@ -166,12 +175,14 @@ export class DirectoryWorkspaces {
    */
   accountFor(sub: string, email: string): { sub: string; name: string; picture: string } | null {
     const adminEmail = isAdmin(this.#db.env, email);
-    const row =
-      this.#db.one("SELECT sub, name, picture FROM users WHERE sub = ?", sub) ??
-      this.#db.one(
-        `SELECT sub, name, picture FROM users WHERE lower(email) = lower(?) AND sub NOT LIKE 'pw-%'${adminEmail ? " AND sub NOT LIKE 'apple_%'" : ""} ORDER BY created_at, rowid LIMIT 1`,
-        email,
+    const byEmail = () => {
+      this.#db.lowerEmails();
+      return this.#db.one(
+        `SELECT sub, name, picture FROM users WHERE email_lower = ? AND sub NOT LIKE 'pw-%'${adminEmail ? " AND sub NOT LIKE 'apple_%'" : ""} ORDER BY created_at, rowid LIMIT 1`,
+        email.toLowerCase(),
       );
+    };
+    const row = this.#db.one("SELECT sub, name, picture FROM users WHERE sub = ?", sub) ?? byEmail();
     return row ? { sub: row.sub as string, name: row.name as string, picture: row.picture as string } : null;
   }
 
@@ -197,9 +208,10 @@ export class DirectoryWorkspaces {
       // Stale link after user deletion: clean up and fall through.
       this.#db.run("DELETE FROM apple_identities WHERE apple_sub = ?", appleSub);
     }
+    this.#db.lowerEmails();
     const existing = this.#db.one(
-      "SELECT sub, email, name, picture FROM users WHERE lower(email) = lower(?) AND sub NOT LIKE 'pw-%' ORDER BY created_at, rowid LIMIT 1",
-      email,
+      "SELECT sub, email, name, picture FROM users WHERE email_lower = ? AND sub NOT LIKE 'pw-%' ORDER BY created_at, rowid LIMIT 1",
+      email.toLowerCase(),
     );
     if (existing) {
       return {
@@ -234,13 +246,14 @@ export class DirectoryWorkspaces {
     const nextName = identity.name || ((old?.name as string | undefined) ?? "");
     const nextPicture = identity.picture || ((old?.picture as string | undefined) ?? "");
     this.#db.run(
-      `INSERT INTO users (sub, email, name, picture, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (sub) DO UPDATE SET
          email = excluded.email,
+         email_lower = excluded.email_lower,
          name = CASE WHEN excluded.name != '' THEN excluded.name ELSE users.name END,
          picture = CASE WHEN excluded.picture != '' THEN excluded.picture ELSE users.picture END,
          last_seen = excluded.last_seen`,
-      identity.sub, identity.email, identity.name, identity.picture, nowSeconds(), nowSeconds(),
+      identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(),
     );
     this.#joinAdded(identity.sub, identity.email);
     this.#takePending(identity.sub, identity.email);
@@ -318,9 +331,10 @@ export class DirectoryWorkspaces {
     const open = this.#db.rows("SELECT id, created_by FROM workspaces WHERE sign_in_joins = 1");
     const changed = new Map<string, string[]>();
     this.#db.ctx.storage.transactionSync(() => {
+      if (open.length > 0) this.#db.lowerEmails();
       for (const row of open) {
         const workspace = row.id as string;
-        const members = this.#db.rows("SELECT m.sub, m.role FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = ?", workspace, address);
+        const members = this.#db.rows("SELECT m.sub, m.role FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, address);
         if (members.length > 0) {
           if (role === null) continue;
           for (const m of members) {
@@ -622,7 +636,7 @@ export class DirectoryWorkspaces {
     const told = [...this.#db.members(id), ...this.#db.invitees(id)];
     const stations = this.#db.stationsIn(id).map((station) => ({ station, home: this.#db.memberships(station)[0] }));
     this.#db.ctx.storage.transactionSync(() => {
-      for (const table of ["members", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "lock_aside", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
+      for (const table of ["members", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
     });
     this.#host.resetDevicesSeen({ workspace: id });

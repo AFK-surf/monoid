@@ -563,6 +563,8 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     let tokenFetches = 0;
     const conns = [];
     const sockets = new Set();
+    let settleRead;
+    const readSettled = new Promise((resolve) => { settleRead = resolve; });
     const waiters = [];
     const changed = () => { for (const w of waiters.splice(0)) w(); };
     // One drip down a socket: a station's life and a byte of its open /events stream.
@@ -617,7 +619,17 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
       const conn = { no: conns.length + 1, socket, swallowing: false, halfDead: false, deadAt: 0, closed: false, closedAt: 0, opens: 0, swallowed: 0, pings: 0, deadPings: 0, drips: 0, deadDrips: 0, eventsSid: 0, peeks: 0, lastSid: 0 };
       conns.push(conn);
       socket.on("close", () => { sockets.delete(socket); conn.closed = true; conn.closedAt = Date.now(); changed(); });
-      sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${conn.no}` }));
+      // (a replacement socket is let in only once the read asked while half-dead settled: a read fallen back to the P2P
+      // link races its dial against the Hub coming back, `hub_race_k`, and the Hub back first asks it again there, so
+      // the P2P path this case holds is taken only with the Hub kept out till then; the Hub first is
+      // `hub_wire_fallback_test.pion`'s)
+      const challenge = () => {
+        if (!conn.closed && !socket.destroyed && socket.writable) {
+          sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${conn.no}` }));
+        }
+      };
+      if (conn.no === 1) challenge();
+      else readSettled.then(challenge);
       attachWsReader(socket, (text) => {
         const frame = JSON.parse(text);
         if (frame.type === "ping") conn.pings += 1;
@@ -729,7 +741,7 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     // is taken as it settles, not after the socket closed.
     const asked = Date.now();
     let settledAt = 0;
-    const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" }).then((m) => { settledAt = Date.now(); changed(); return m; });
+    const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" }).then((m) => { settledAt = Date.now(); settleRead(); changed(); return m; });
     // (told at once, never waited out, where the read's OPEN can no longer come up conn #1: conn #1 closed first, or
     // the read settled first. Only what was seen is told: the cause may be this process stalling, or the core routing the
     // read elsewhere)

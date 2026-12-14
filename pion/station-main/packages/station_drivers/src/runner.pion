@@ -292,7 +292,10 @@ pub fn allowed_in(p : Profile, ws : Option[String], home : Option[String]) -> Bo
   }
   match at {
     None => true
-    Some(a) => if p.borrowed { station_common::str_array_contains(p.share_workspaces, a) } else { !station_common::str_array_contains(p.withheld, a) }
+    Some(a) => {
+      if p.runtime is Some(RuntimeKind::Acp) && home != Some(a) { return false }
+      if p.borrowed { station_common::str_array_contains(p.share_workspaces, a) } else { !station_common::str_array_contains(p.withheld, a) }
+    }
   }
 }
 

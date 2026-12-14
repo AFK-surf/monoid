@@ -469,3 +469,61 @@ test "a station's own page keeps how it goes, its round trip and where it leaves
     halt::saying(wrong.join("\n"), loc="station_net_node_wbtest.page")
   }
 }
+
+///|
+test "peek_screen_items puts 打开浏览器 before agent browser tabs and formats chat title and agent role" {
+  let core = first_core(["ws1/st1"], "member")
+  let screens = Some(obj([
+    ("known", codec::Json::True),
+    ("confirmed", codec::Json::True),
+    ("outdated", codec::Json::False),
+    ("control", codec::Json::True),
+    ("browser", codec::Json::True),
+    ("screens", codec::Json::Array([
+      obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕"))]),
+      obj([
+        ("id", str("browser:a1")),
+        ("kind", str("browser")),
+        ("title", str("新标签页")),
+        ("agent", codec::Json::True),
+        ("chat", obj([("title", str("整理发布清单"))])),
+      ]),
+      obj([
+        ("id", str("browser:a2")),
+        ("kind", str("browser")),
+        ("title", str("Sign in")),
+        ("agent", codec::Json::True),
+      ]),
+      obj([
+        ("id", str("browser:a3")),
+        ("kind", str("browser")),
+        ("title", str("Docs")),
+        ("chat", obj([("title", str("调研文档"))])),
+      ]),
+    ])),
+  ]))
+  let out = peek_screen_items(core, "ws1/st1", screens, fn() { })
+  let labels : Array[String] = []
+  for entry in out {
+    match entry {
+      Some(item) => labels.push(item.label)
+      Option::None => ()
+    }
+  }
+  let idx_of = fn(needle : String) -> Int {
+    for i = 0; i < labels.length(); i = i + 1 {
+      if labels[i] == needle {
+        return i
+      }
+    }
+    -1
+  }
+  let i_heading = idx_of(tr("web-pages.screen.browser"))
+  let i_open = idx_of(tr("web-pages.screen.openBrowserRow"))
+  let i_a1 = idx_of("新标签页 · 整理发布清单 · " + tr("web-pages.chat.screenAgent"))
+  let i_a2 = idx_of("Sign in · " + tr("web-pages.chat.screenAgent"))
+  let i_a3 = idx_of("Docs · 调研文档")
+  if !(i_heading >= 0 && i_open == i_heading + 1 && i_a1 == i_open + 1 && i_a2 == i_a1 + 1 && i_a3 == i_a2 + 1) {
+    panic("unexpected browser group order/labels: " + labels.join(" | "))
+  }
+}

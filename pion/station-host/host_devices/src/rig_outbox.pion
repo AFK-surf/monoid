@@ -2,6 +2,7 @@
 // and whole-station `heard` cache populated by `rig.hello` / `rig.changed` and on-demand `rig.describe`.
 import "base_codec"
 import "sqlite_ffi"
+import "station_common"
 import "station_rig"
 
 let RIG_OUTBOX_DDL : String =
@@ -29,8 +30,11 @@ struct RigHeardEntry {
 struct RigSnapshotOrderEntry {
   mut boot : String
   mut rev : Int64
-  retired : Array[String]
+  // The boots it ran before, the last `RIG_BOOTS_RETIRED`: one coming back is stale.
+  retired : station_common::BoundedFifoMap[Bool]
 }
+
+let RIG_BOOTS_RETIRED : Int = 16
 
 struct RigOutboxState {
   carry : Map[String, RigCarryEntry]
@@ -61,7 +65,7 @@ fn rig_snapshot_order_accept(outbox : RigOutboxState, ws : String, rig_id : Stri
   let k = rig_pair_key(ws, rig_id)
   match outbox.order.get(k) {
     None => {
-      outbox.order.set(k, RigSnapshotOrderEntry::{ boot: boot, rev: rev, retired: [] })
+      outbox.order.set(k, RigSnapshotOrderEntry::{ boot: boot, rev: rev, retired: station_common::BoundedFifoMap::new(RIG_BOOTS_RETIRED) })
       true
     }
     Some(cur) => {
@@ -70,16 +74,8 @@ fn rig_snapshot_order_accept(outbox : RigOutboxState, ws : String, rig_id : Stri
         cur.rev = rev
         return true
       }
-      for r in cur.retired {
-        if r == boot { return false }
-      }
-      cur.retired.push(cur.boot)
-      if cur.retired.length() > 16 {
-        let next : Array[String] = []
-        for i in 1..<cur.retired.length() { next.push(cur.retired[i]) }
-        cur.retired.clear()
-        for x in next { cur.retired.push(x) }
-      }
+      if cur.retired.contains(boot) { return false }
+      let _ = cur.retired.put(cur.boot, true)
       cur.boot = boot
       cur.rev = rev
       true

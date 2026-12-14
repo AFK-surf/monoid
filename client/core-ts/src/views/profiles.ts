@@ -73,7 +73,7 @@ export function isUltra(p: J): boolean {
 
 export function group(p: J): (typeof GROUPS)[number] {
   if (p.access?.kind === "service") return (p.access?.service ?? p.service) === "colab" ? "colab" : "service";
-  if (p.access?.login === true) return p.access?.provider === "kimi-code" ? "kimi" : "opencode";
+  if (p.access?.login === true) return p.access?.provider === "kimi-code" || p.access?.provider === "kimi-code-global" ? "kimi" : "opencode";
   if (p.access?.kind === "api-provider" && provider(String(p.access?.provider ?? ""))?.served === true) return "local";
   if (p.access?.kind !== "subscription") return "key";
   return p.runtime === "codex" ? "chatgpt" : p.runtime === "grok" ? "grok" : p.runtime === "cursor" ? "cursor" : p.runtime === "devin" ? "devin" : p.runtime === "copilot" ? "copilot" : p.runtime === "kiro" ? "kiro" : p.runtime === "agy" || isUltra(p) ? "agy" : "claude";
@@ -244,8 +244,8 @@ export function workspaceProfiles(stations: J[], options?: { overviewOnly?: bool
     const usable = members.some((m) => m.usable);
     const anyServesHere = servesHere.some(Boolean);
     const hostOnline = byId.get(host)?.online === true;
-    // Unusable with its host up and none of its copies on a station that is: those stations, not the host, are missing.
-    const awayMs = hostOnline && !members.some((m, i) => m.online && m.enabled && servesHere[i]) ? members.filter((m, i) => !m.online && m.enabled && servesHere[i]) : [];
+    // When all eligible receiving stations are offline, report those stations. An external pool has no roster entry here.
+    const awayMs = (poolName !== null || hostOnline) && !members.some((m, i) => m.online && m.enabled && servesHere[i]) ? members.filter((m, i) => !m.online && m.enabled && servesHere[i]) : [];
     // The row names its station (`s`) before its state: where that is the one away, 离线 alone, not its name again.
     const rowId = String(s.id);
     const awayAt = stationsOf(awayMs);

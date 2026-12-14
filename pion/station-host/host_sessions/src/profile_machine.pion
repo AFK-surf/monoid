@@ -35,7 +35,7 @@ fn machine_login_plan(w : World, machine_logins : Option[host_upkeep::MachineLog
 // it lacks has it checked again. `said`: each runtime's reading as last told (none: none told yet).
 fn ProfileDoor::machine_logins_read(self : ProfileDoor, w : World, db : sql_db::Db, ml : host_upkeep::MachineLogins, said : Map[String,String]) -> Unit {
   let logins = ml.overview_json(w)
-  let first = said.keys().length() == 0
+  let first = said.length() == 0
   let changed : Array[String] = []
   for runtime in ["claude", "codex"] {
     let mut now = "[]"

@@ -283,6 +283,12 @@ pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh", times :
   push_opt_str(out, "runtime", j_opt_str(raw, "runtime"))
   push_opt_str(out, "service", j_opt_str(raw, "service"))
   push_opt_str(out, "providerMark", j_opt_str(raw, "providerMark"))
+  match base_codec::json_get(raw, "reauthAt") {
+    Some(base_codec::Json::Num(n, _)) if n > 0.0 => out.push(("reauthAt", base_codec::json_int64(n.to_int64())))
+    _ => ()
+  }
+  push_opt_str(out, "reauthText", j_opt_str(raw, "reauthText"))
+  push_opt_str(out, "reauthShort", j_opt_str(raw, "reauthShort"))
   match base_codec::json_get(raw, "quota") {
     Some(q) =>
     match q {
@@ -333,7 +339,7 @@ fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> Stri
   }
   if j_bool(access, "login") {
     let prov = j_str(access, "provider")
-    return if prov == "kimi-code" { "kimi" } else { "opencode" }
+    return if prov == "kimi-code" || prov == "kimi-code-global" { "kimi" } else { "opencode" }
   }
   if akind == "api-provider" && served(j_str(access, "provider")) {
     return "local"
@@ -693,7 +699,10 @@ pub fn project_profiles(
           if raw.length() > 0 {
             let profiles = match base_codec::json_get(doc, "machineProfileBindings") {
               Some(base_codec::Json::Arr(xs)) => xs
-              _ => extract_overview_profiles_mpv(doc)
+              _ => match prepared.get(r.address) {
+                Some(prep_items) => machine_profile_bindings_of(prep_items)
+                None => extract_overview_profiles_mpv(doc)
+              }
             }
             let offered = project(raw, profiles)
             if offered.length() > 0 {

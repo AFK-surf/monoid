@@ -227,7 +227,7 @@ fn notify_archived_session_up_jobs_done(db_path : String, session_key : String) 
     Some(per_db) => {
       let found = per_db.get(session_key)
       let _ = per_db.remove(session_key)
-      if per_db.keys().length() == 0 { let _ = st.pending_archived_stops.remove(key) }
+      if per_db.length() == 0 { let _ = st.pending_archived_stops.remove(key) }
       found
     }
     None => None
@@ -377,6 +377,10 @@ pub fn ReadIndexBuilder::waiter_count(self : ReadIndexBuilder, key : String) -> 
   let n = match ws_map.get(key) { Some(xs) => xs.length(); None => 0 }
   self.waiters.unlock()
   n
+}
+
+pub fn ReadIndexBuilder::prepare_read_indexes(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  self.wait_key(KEY_READ_INDEXES, cancel)
 }
 
 pub fn ReadIndexBuilder::prepare_session_bindings(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {

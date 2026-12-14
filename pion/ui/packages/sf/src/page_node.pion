@@ -1341,8 +1341,10 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     Some(p) => (p.out, p.side)
     Option::None => (0.0, text_in)
   }
+  // (on a card, concentric with the card's corner as it is drawn: in Comma's look the step of Comma's scale for the
+  // card's (look_corner) less how far in the row stands, not the step for the row's own, which stands off its curve)
   let corner = if in_panel is Option::None {
-    if in_panel_card { dialog_row_corner } else { paint::concentric(group_corner, list_pad) }
+    if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else { look_concentric(group_corner, list_pad) }
   } else if at.small {
     small_panel_inner(r_menu)
   } else {
@@ -1357,7 +1359,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     // both across its middle; at its top, a tile shorter than its words stood off the row's middle, the user,
     // 2026-11-08: 「workspace 怎么不居中」)
     .padding(.Is(if lead is .LeadTile(_) { (side, corner_inset, side, corner_inset) } else { (side, text_in, side, text_in) }), loc="src/controls/page_node.pion@ui")
-    .radius(.Is(look_corner(corner)), loc="src/controls/page_node.pion@ui")
+    .radius(.Is(if in_panel is Option::None { corner } else { look_corner(corner) }), loc="src/controls/page_node.pion@ui")
     .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.pion@ui")
     .lines_up(.By(fn() { Some(if under() && !(lead is .LeadTile(_)) && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.pion@ui")
     |> ignore

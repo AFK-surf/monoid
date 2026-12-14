@@ -120,11 +120,9 @@ fn copies_comparable(c : base_codec::Json) -> base_codec::Json {
 }
 
 // A top-level value as compared (`prev`: the value told before under the same key, for the disk's hysteresis).
-fn overview_value_comparable(key : String, v : base_codec::Json, prev : Option[base_codec::Json], now~ : Option[Int64] = None) -> String {
+fn overview_value_comparable(key : String, v : base_codec::Json, prev : Option[base_codec::Json]) -> String {
   if key == "machine" { return "" }
-  let norm = if key == "profiles" {
-    normalize_profiles_comparable(v, now=now)
-  } else if key == "disk" {
+  let norm = if key == "disk" {
     disk_comparable(v, prev)
   } else if key == "processes" {
     match v {

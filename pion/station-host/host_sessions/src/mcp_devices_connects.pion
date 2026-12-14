@@ -205,7 +205,7 @@ fn call_devices_or_connects_tool(
           None => ()
         }
       }
-      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args)))
+      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box))))
     }
     if name == "adb_devices" {
       return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
@@ -594,7 +594,7 @@ fn phone_ask_after_latest_prep(
 
 // P1-5 R3: Reuse host_devices' single `adb.request` card format (never post a second card on fresh ask)
 // and NEVER swallow `release_phone_grants` failures on `done`.
-fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json) -> base_codec::Json {
+fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None) -> base_codec::Json {
   let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
   let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
   let now = clock_now_ms(w)
@@ -659,13 +659,16 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
       _ => ()
     }
     return match svc.reask_phone_grant(session, reask_owner, reason, now) {
-      Ok(rec) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(rec.card_ts.unwrap_or(""))) + ",\"request\":" + base_codec::json_stringify(base_codec::json_str(rec.id)) + ",\"status\":\"pending\",\"reask\":true}", false)
+      Ok(rec) => {
+        say_phone_card_in_platform(db, box, session, now)
+        text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(rec.card_ts.unwrap_or(""))) + ",\"request\":" + base_codec::json_stringify(base_codec::json_str(rec.id)) + ",\"status\":\"pending\",\"reask\":true}", false)
+      }
       Err(e) => text_result(e, true)
     }
   }
   // Fresh ask: host_devices atomically persists adb_requests AND posts the canonical `adb.request` card.
   match svc.ask_phone_grant_mcp_json(session, ws, assignee, base_codec::json_stringify(args), now) {
-    Ok(v) => text_result(v, false)
+    Ok(v) => { say_phone_card_in_platform(db, box, session, now); text_result(v, false) }
     Err(e) => text_result(e, true)
   }
 }
@@ -687,7 +690,18 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
   let saved : Array[base_codec::Json] = []
   let not_saved : Array[String] = []
   let ws_base = if job.workspace_dir != "" { job.workspace_dir } else { job.data + "/sessions/" + job.session + "/workspace" }
-  let dir = ws_base + "/uploads"
+  let dir = match uploads_of_session(job.data, job.session, ws_base) {
+    Some(u) => u
+    None => {
+      if files_raw.length() == 0 { return resp }
+      let out : Array[(String, base_codec::Json)] = [
+        ("saved_files", base_codec::json_arr([])),
+        ("not_saved", base_codec::json_str("cannot open the chat's uploads")),
+      ]
+      for kv in parsed { out.push(kv) }
+      return base_codec::json_stringify(base_codec::json_obj(out))
+    }
+  }
   if files_raw.length() > 0 { let _ = station_sys::mkdir_p(dir) }
   for f in files_raw {
     let raw_name = { let n = field(f, "name").trim(); if n != "" { n } else { field(f, "id").trim() } }
@@ -727,4 +741,25 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
   ]
   for kv in parsed { out.push(kv) }
   base_codec::json_stringify(base_codec::json_obj(out))
+}
+
+// A phone request asked just now (`at`: not one already waiting, asked again) in a platform thread: its words (whose phone, why, where to approve it) said there as the
+// session's, as adb/grants.ts `#post` posts them; its card is for a still.fail chat alone (host_devices
+// `adb_request_words`).
+fn say_phone_card_in_platform(db : sql_db::Db, box : Option[host_runtime::Mailbox[Request]], session : String, at : Int64) -> Unit {
+  let b = match box { Some(b) => b; None => return }
+  let found = match db.first(
+    "SELECT e.thread, e.text FROM adb_requests r JOIN entries e ON e.thread = json_extract(r.body, '$.thread') AND e.ts = json_extract(r.body, '$.cardTs') WHERE r.session = ?1 AND r.status = 'pending' AND e.at = ?2 ORDER BY r.rowid DESC LIMIT 1",
+    [base_codec::json_str(session), sql_db::int64_to_json(at)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  match thread_post_place(db, int_column(found, "thread"), session) {
+    Some(p) if p.surface.contains(":") => {
+      let text = text_column(found, "text")
+      if text != "" && b.try_send(Request::StationSaysOnly(StationSaysOnly::{ ..p, text, marked: false })) { wake() }
+    }
+    _ => ()
+  }
 }

@@ -5,8 +5,12 @@
 // connection and serves no page. Each host has an old name too (ember.3720.org, admin.ember.3720.org: the
 // *_ORIGIN_ALIASES, compat.ts), answered the same; links, and signing in with Google, use the new ones.
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
+import rulesWasm from "../../pion/rules/js/rules.wasm";
+import { initWasm } from "../../shared/rules-runtime.ts";
 import { verifyMlDsa87With } from "../../shared/lock.ts";
 import { installScript, releaseType, sharedRelease, tuiInstallScript } from "./install.ts";
+
+initWasm(rulesWasm);
 
 // Cloudflare workerd's `node:crypto` does not implement OpenSSL 3.5 ML-DSA-87 SPKI; register audited `@noble/post-quantum`
 // once at the Worker entrypoint (keeping `cloud/src/{lock,personal-lock}.ts` free of cloud-only npm deps for station tests).
@@ -135,10 +139,14 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext): Promis
   try {
     handled = await handle(request, env, ctx);
   } catch (error) {
-    // (thrown on as before: the runtime answers it as it did; the line is what is left of it)
+    const ended = clock.now();
+    // (thrown on as before: the runtime answers it as it did; the line and the span are what is left of it)
     console.error(`${request.method} ${loggedPath}:`, error);
-    // (nor is telemetry's own failing here logged through it, as below)
-    if (!path.startsWith("/v1/telemetry/")) ctx.waitUntil(cloudLogToTelemetry(env, "ERROR", "http", "unhandled worker error", { method: request.method, path: loggedPath, error: errorMessage(error) }));
+    // (nor is telemetry's own failing here logged or traced through it, as below)
+    if (!path.startsWith("/v1/telemetry/")) {
+      ctx.waitUntil(cloudLogToTelemetry(env, "ERROR", "http", "unhandled worker error", { method: request.method, path: loggedPath, error: errorMessage(error) }));
+      if (traced) observeThrown(env, ctx, request, path, parent, started, ended);
+    }
     throw error;
   }
   const ended = clock.now();
@@ -193,6 +201,17 @@ function observe(env: Env, ctx: ExecutionContext, request: Request, path: string
   if (reason === null) return;
   ctx.waitUntil(recordRootSpan(env, "cloud.http", started, ended, { ...notes, "http.request.method": request.method, "http.route": route(path), "http.response.status_code": status, "stillfail.sampled_reason": reason }, status >= 500, 2));
   if (status === 429) ctx.waitUntil(cloudLogToTelemetry(env, "WARN", "http", "rate limited", { method: request.method, path: route(path), status, ms }));
+}
+
+/**
+ * What is recorded of a /v1/* call that threw before it was answered: a failed span with no status (there was no
+ * answer), of the recorded trace it was made in, else a trace of its own as `observe` makes of a failing one, its
+ * `stillfail.sampled_reason` telling it from a 5xx. Never the error's text: that is the ERROR line's.
+ */
+function observeThrown(env: Env, ctx: ExecutionContext, request: Request, path: string, parent: TraceParent | null, started: number, ended: number): void {
+  if (parent?.sampled) ctx.waitUntil(recordCall(env, parent, request, null, started, ended));
+  else if (SOCKETS.has(path)) ctx.waitUntil(recordRootSpan(env, "cloud.ws.upgrade", started, ended, { "http.route": path, "stillfail.ws.ok": false, "stillfail.sampled_reason": "exception" }, true, 2));
+  else ctx.waitUntil(recordRootSpan(env, "cloud.http", started, ended, { "http.request.method": request.method, "http.route": route(path), "stillfail.sampled_reason": "exception" }, true, 2));
 }
 
 /**

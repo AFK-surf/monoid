@@ -251,14 +251,8 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   device.push(settings_row(.Network, "network", "refresh", sf::t("web-pages.settings.nav.network"), words=settings_words_network))
   device.push(settings_row(.KeptFiles, "files", "disk", sf::t("android-settings.files.title"), value=kept, words=settings_words_files))
   let exp = settings::experimental_items_from(prefs)
-  // (纯 Pion 核心 is one of them where the app carries both cores; the workspaces' Antigravity file input is always
-  // there: the page is there even with no experiment of this device's)
-  let core_mode = sfbase::core_mode_status()
-  let core_on = match core_mode {
-    Some(bits) if sfbase::core_mode_on(bits) => 1
-    _ => 0
-  }
-  let exp_on = collections::arr_filter(exp, fn(i) { i.1 }).length() + core_on
+  // (the workspaces' Antigravity file input is always there: the page is there even with no experiment of this device's)
+  let exp_on = collections::arr_filter(exp, fn(i) { i.1 }).length()
   device.push(settings_row(.Experimental, "experimental", "sparks", sf::t("web-pages.experimental.title"), value=if exp_on > 0 {
     sf::t("web-pages.experimental.enabledCount", args=[("n", exp_on.to_string())])
   } else {
@@ -510,7 +504,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       if settings::flag(lock, "locked") {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
       } else {
-        [("turn-on", sf::t("web-pages.security.turnOn"), .SecurityOpen, "开启安全模式 启用 turn on enable"), ("signing", sf::t("web-pages.security.signing"), .Security, "受信任设备 签名设备 trusted signing device")]
+        [("turn-on", sf::t("web-pages.security.turnOn"), .SecurityOpen, "开启安全模式 启用 turn on enable"), ("signing", sf::t("web-pages.security.trustedDevices"), .Security, "受信任设备 签名设备 trusted signing device")]
       }
     }
     "vault" =>
@@ -602,8 +596,15 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       a.push(("agyFileInput", sf::t("web-pages.agyFileInput.title"), settings::Route::Experimental, sf::t("web-pages.agyFileInput.description") + " agyFileInput Antigravity agy 文件传参"))
       a
     }
-    "notifications" =>
-    [("ways", sf::t("web-pages.notifications.ways.title"), .Notifications, "横幅 声音 角标 图标数字 提醒方式 banner sound badge"), ("kinds", sf::t("web-pages.notifications.kinds.title"), .Notifications, "待处理 失败 完成 新消息 后台服务 通知类别 wait failed done message"), ("preview", sf::t("web-pages.notifications.preview"), .Notifications, "显示消息内容 预览 隐藏内容 preview content"), ("permissions", sf::t("web-pages.settings.nav.permissions"), .Permissions, "系统权限 通知权限 授权 允许 permission system")]
+    "notifications" => {
+      let a : Array[(String, String, settings::Route, String)] = [("ways", sf::t("web-pages.notifications.ways.title"), .Notifications, "横幅 声音 角标 图标数字 提醒方式 banner sound badge"), ("kinds", sf::t("web-pages.notifications.kinds.title"), .Notifications, "待处理 失败 完成 新消息 后台服务 通知类别 wait failed done message"), ("preview", sf::t("web-pages.notifications.preview"), .Notifications, "显示消息内容 预览 隐藏内容 preview content"), ("permissions", sf::t("web-pages.settings.nav.permissions"), .Permissions, "系统权限 通知权限 授权 允许 permission system")]
+      if sfbase::notice_windows_here() {
+        let open = sf::t("web-pages.notifications.window.open") + " 独立窗口 小窗 separate window"
+        let top = if ui::window_level_supported() { " " + sf::t("web-pages.notifications.window.onTop") + " 置顶 最上层 always on top" } else { "" }
+        a.push(("window", sf::t("web-pages.notifications.window.title"), .Notifications, open + top))
+      }
+      a
+    }
     "shortcuts" =>
     [("sending", sf::t("web-main.shortcuts.sending"), .Shortcuts, "回车发送 Enter ⌘Enter Ctrl+Enter 换行 发送消息 send message")]
     "network" => {
@@ -858,13 +859,27 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
       ""
     }
   }, loc="src/sfpages/settings_list.pion@stillfail")
-  let lights = fn(r : SettingsRow) {
+  let lit_key = v.selected(fn() -> Option[String] {
     if searching() {
-      chosen.get() == r.key
+      let c = chosen.get()
+      if c == "" { Option::None } else { Some(c) }
     } else {
-      collections::opt_map(lit(), settings_row_of) == Some(r.route)
+      match collections::opt_map(lit(), settings_row_of) {
+        Some(route) => {
+          for p in parts.get() {
+            for r in p.rows {
+              if r.route == route {
+                return Some(r.key)
+              }
+            }
+          }
+          Option::None
+        }
+        Option::None => Option::None
+      }
     }
-  }
+  })
+  let lights = fn(r : SettingsRow) { lit_key(r.key) }
   v.reacts(fn() { settings::kept_asked() }, fn(_) { settings::kept_ask(core) })
   // (its lines in their order: a heading over a group, the room between two groups with none, the rows; none found)
   let lines = fn() -> Array[String] {
@@ -886,16 +901,21 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
     out
   }
   let part_of = fn(key : String) { collections::arr_iter(parts.get()).find_first(fn(p) { p.key == key }) }
-  // (the row by its key, and whether another of its group is under it)
-  let row_of = fn(key : String) -> Option[(SettingsRow, Bool)] {
+  // (the row by its key, and whether another of its group is under it; indexed once per parts update)
+  let row_map_c = signals::computed_by(fn(_) -> collections::OrderedMap[String, (SettingsRow, Bool)] {
+    let m : collections::OrderedMap[String, (SettingsRow, Bool)] = collections::ordered_map_new()
     for p in parts.get() {
+      let n = p.rows.length()
       for i, r in p.rows {
-        if r.key == key {
-          return Some((r, i + 1 < p.rows.length()))
+        if !collections::ordered_map_contains_mapkey(m, r.key) {
+          m.set(r.key, (r, i + 1 < n))
         }
       }
     }
-    Option::None
+    m
+  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/settings_list.pion@stillfail")
+  let row_of = fn(key : String) -> Option[(SettingsRow, Bool)] {
+    collections::ordered_map_get_mapkey(row_map_c.get(), key)
   }
   // (as the search's words change, at once: the list is what they find, never on its way to it)
   v.each(lines, fn(k) { k }, at_once=true, fn(line, k) {

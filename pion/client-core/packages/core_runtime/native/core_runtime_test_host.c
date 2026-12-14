@@ -14,11 +14,22 @@
 
 #include "core_former_file.h"
 #include "core_worker_slot.h"
+#include "core_runtime_test_queue.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+// ── multi-threaded mode ──
+
+extern void pion_enter_mt(void);
+
+// The runtime's switch to multi-threaded mode, for tests that enter it as an app's host does
+// (`worker_root_ownership_test.pion`): Pion code may not bind `pion_enter_mt` itself.
+void core_runtime_test_enter_mt(void) {
+    pion_enter_mt();
+}
 
 // ── frames the core emitted ──
 
@@ -37,6 +48,7 @@ static void put_bytes(char **buf, size_t *len, const char *p, size_t n) {
 }
 
 int32_t mb_core_emit(const char *json, int64_t len, const uint8_t *bytes, int64_t blen) {
+    measure_reply(json, len);
     if (len > 0) {
         put_bytes(&g_emitted, &g_emitted_len, json, (size_t)len);
     }
@@ -145,23 +157,8 @@ void pion_rt_test_set_cpu_us(int64_t us) {
 
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
-static int64_t g_queued = 0;
-static int64_t g_taken_wait_ms = 0;
-
-int64_t mb_core_queued(void) {
-    return g_queued;
-}
-
-const int64_t *mb_core_queued_word(void) {
-    return &g_queued;
-}
-
-int64_t mb_core_taken_wait_ms(void) {
-    return g_taken_wait_ms;
-}
-
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
-    g_queued = n;
+    __atomic_store_n(&g_queued, n, __ATOMIC_RELEASE);
     g_taken_wait_ms = taken_wait_ms;
 }
 

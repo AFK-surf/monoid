@@ -132,7 +132,11 @@
     },
     {
      "file": "pion/station-host/host_vault/src/vault_mine_test.pion",
-     "test": "parity(vault-mine): a reused grant is itself a source once the first chat is archived"
+     "test": "parity(vault-mine): the station keeps its shared grant when the chats that used it are archived, and its chats' own end with them"
+    },
+    {
+     "file": "pion/station-host/host_vault/src/vault_mine_test.pion",
+     "test": "parity(vault-mine): approved for 7 days: idle, each use keeps it another timeout; never past 30 days from its approval; fixed ends at its end"
     },
     {
      "file": "pion/station-host/host_vault/src/vault_mine_test.pion",

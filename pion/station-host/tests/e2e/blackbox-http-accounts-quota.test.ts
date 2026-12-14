@@ -513,7 +513,7 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual([ran.home, ran.geminiDir], [join(homeOf("ag"), "agy"), join(homeOf("ag"), "agy", ".gemini")]);
     assert.deepEqual([ran.fileTokens, ran.forceFileTokens], ["127.0.0.1 0 0", "1"]);
     assert.equal(ran.key, null, "scrubs inherited GEMINI_API_KEY");
-    assert.equal(ran.updates, "1");
+    assert.equal(ran.updates, "true");
     assert.equal(ran.cloudCodeUrl, dailyBase, "Google's endpoint the CLI's too");
     // Without the Gemini week (no Google API asked by default): the windows it said.
     agyKnobs("export FAKE_AGY_USAGE_NO_GEMINI_WEEKLY=1\n");
@@ -611,12 +611,12 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual((await quota("ag-d")).windows, [prodWeek, ...q.windows.slice(1)]);
     assert.deepEqual(asked(prodAsked), [["/v1internal:retrieveUserQuotaSummary", { project: "aicode-consumers" }, "antigravity/cli/1.5.15"]]);
 
-    // An account the CLI refuses for its free tier's location: not turned on, said as what it means, nothing asked.
+    // An account the CLI refuses for its location: not turned on, reported concisely, nothing asked.
     const locationErr = "Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.";
     agyKnobs(`export FAKE_AGY_USAGE_ERROR='${locationErr}'\n`);
     reset(dailyAsked, prodAsked);
     const refused = await quota("ag");
-    assert.deepEqual([refused.state, refused.detail], ["unavailable", zh["station.quota.agyLocation"]]);
+    assert.deepEqual([refused.state, refused.detail], ["unavailable", zh["station.quota.agyLocationUnavailable"]]);
     assert.deepEqual(dailyAsked, []);
     // Turned on, a paid tier: its plan and its pools from Google's summary and models (no week anywhere: production's
     // asked, then left out).
@@ -654,10 +654,10 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     agyKnobs("export FAKE_AGY_USAGE_ERROR='Eligibility check failed: Your current account is not eligible for Antigravity. Your administrator has turned it off.'\n");
     assert.ok((await quota("ag-d")).detail.includes("Your administrator has turned it off"));
     assert.ok((await quota("ag")).detail.includes("Your administrator has turned it off"));
-    // Google's API not answering: the CLI's refusal said as what it means.
+    // Google's API not answering: fall back to the concise location refusal.
     agyKnobs(`export FAKE_AGY_USAGE_ERROR='${locationErr}'\n`);
     googleDown = true;
-    assert.equal((await quota("ag-d")).detail, zh["station.quota.agyLocation"]);
+    assert.equal((await quota("ag-d")).detail, zh["station.quota.agyLocationUnavailable"]);
     googleDown = false;
     // A sign-in run out (the CLI asking for an interactive sign-in) is one to sign in again, read without waiting it out.
     agyKnobs("export FAKE_AGY_SIGNED_OUT=1\n");
@@ -1431,8 +1431,17 @@ const handed = laneC(async () => {
       assert.ok(sent.status < 300, sent.text);
       const entries = async () => ((await ask("GET", `/threads/${thread}/entries`)).json?.entries ?? []) as any[];
       await given("the chat answered", async () => (await entries()).some((e) => String(e.text ?? "").startsWith("a-reply-")), async () => `${JSON.stringify((await entries()).map((e) => e.text))}; ${station.err()}`);
+      // Its reply is posted before its turn ends: what asks the session idle (a compaction) waits for the turn ended
+      // and the session no longer running, written after the turn was let go.
+      const key = made.json.key as string;
+      const shown = () => ask("GET", `/sessions/${encodeURIComponent(key)}`);
+      await given("the turn finished", async () => {
+        const r = await shown();
+        const d = r.json;
+        return r.status === 200 && d?.session?.running === false && Array.isArray(d?.turns) && d.turns.length > 0 && d.turns.every((t: any) => t.endedAt != null);
+      }, async () => `${(await shown()).text}; ${station.err()}`);
       assert.equal(given_().length, before + 1, `one process started: ${JSON.stringify(given_())}`);
-      return { key: made.json.key as string, token: given_().at(-1), said: (await entries()).map((e) => String(e.text ?? "")) };
+      return { key, token: given_().at(-1), said: (await entries()).map((e) => String(e.text ?? "")) };
     };
 
     // ① Run out: renewed once before the process starts, the new token handed to it and kept in its file.
@@ -1493,12 +1502,12 @@ const handed = laneC(async () => {
     // A turn's nudge (it ended saying nothing) started while the machine's login came due: waits for its renewal, then
     // runs on the renewed token, never failed for it nor signed out.
     {
-      login("m-near", Date.now() + 3_600_000 + 3_000, join(machineHome, ".claude"));
-      answer = () => ({ status: 200, body: { access_token: "m-nudge", refresh_token: "refresh-m-nudge", expires_in: 28800, scope: "user:profile user:inference" } });
-      asked.length = 0;
       const made = await ask("POST", "/sessions", { runtime: "claude", profile: "mc3" });
       assert.equal(made.status, 200, made.text);
       const thread = made.json.thread.id as number;
+      login("m-near", Date.now() + 3_600_000 + 3_000, join(machineHome, ".claude"));
+      answer = () => ({ status: 200, body: { access_token: "m-nudge", refresh_token: "refresh-m-nudge", expires_in: 28800, scope: "user:profile user:inference" } });
+      asked.length = 0;
       const before = given_().length;
       const sent = await ask("POST", `/threads/${thread}/messages`, { text: "go-silent" });
       assert.ok(sent.status < 300, sent.text);

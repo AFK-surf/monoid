@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { Env } from "../agents/machine-logins.ts";
 import { linkCodexAuthSoon, parseClaudeCredentials } from "../agents/machine-logins.ts";
 import { fileCredentialsSoon, takeBack } from "../agents/no-keychain.ts";
-import { type AccessKind, OPENCODE, profileRuntimes, type Runtime, vertexAccount, type Via } from "../agents/profiles.ts";
+import { type AccessKind, isKimiCode, OPENCODE, profileRuntimes, type Runtime, vertexAccount, type Via } from "../agents/profiles.ts";
 import { type Endpoints, endpoints, find, type Source } from "../agents/providers.ts";
 import type { Capability } from "../sessions/decision.ts";
 import { claudeUserAgent, type QuotaReset } from "./claude-reset.ts";
@@ -18,8 +18,8 @@ import { CONSOLE, RenewRefused } from "./console.ts";
 import { CURSOR, type CursorUrls, cursorMe, cursorModels, readCursor } from "./cursor.ts";
 import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
 import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, type KiroMethod, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
-import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
-import { ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
+import { AGY_LOGIN_ENV, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
+import { resolveUltraAccount, ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
 import { platform } from "../platform/index.ts";
@@ -54,6 +54,8 @@ export type ProfileCheck = {
   models: string[] | null;
   /// Opt-in Devin Fusion pairings (`fusion-*-sidekick-*`), factored by lead and sidekick.
   fusion?: DevinFusion;
+  /// When a time-limited subscription grant (such as Google AI Ultra's 7-day third-party OAuth) must be signed in again.
+  reauthAt?: number;
   checkedAt: number;
 };
 
@@ -154,6 +156,8 @@ export type Urls = {
   commandCode?: string;
   /// Kiro / CodeWhisperer quota endpoint override for tests (`https://q.<region>.amazonaws.com` when not given).
   kiroApi?: string;
+  /// Google OIDC UserInfo endpoint override for tests (`https://www.googleapis.com/oauth2/v2/userinfo` when not given).
+  googleUserinfo?: string;
 };
 
 export const URLS: Urls = {
@@ -173,7 +177,8 @@ export function accessKinds(runtime: Runtime): AccessKind[] {
 }
 
 function ownAccessKinds(runtime: Runtime): AccessKind[] {
-  if (runtime === "hermes") return ["env"];
+  if (runtime === "mar") return ["subscription", "opencode-go", "anthropic-api", "api-provider"];
+  if (runtime === "hermes" || runtime === "acp") return ["env"];
   // fx: a Gateway or Gemini key, or its own variables (its Google AI Ultra plan sign-in aside, ultra.ts).
   if (runtime === "fx") return ["env"];
   // Antigravity CLI: a Google account signed in to (its plan: Google AI Pro / Ultra), a Gemini key, or its own variables.
@@ -204,15 +209,18 @@ export const needsKey = (kind: AccessKind, provider: string | undefined): boolea
 /// The runtimes an access kind runs without its provider: a provider's follow from where it
 /// speaks (`runtimesFor`).
 export function runtimesOf(kind: AccessKind, runtime: Runtime | undefined): Runtime[] {
-  if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi"];
-  if (kind === "anthropic-api") return ["claude", "dsh", "pi"];
+  if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi", "mar"];
+  if (kind === "anthropic-api") return ["claude", "dsh", "pi", "mar"];
   if (kind === "api-provider") return [];
   if (kind === "subscription" && runtime === "dsh") return [];
+  if (runtime === "mar") return [];
+  if (kind === "subscription" && runtime === "codex") return [runtime, "mar"];
   return runtime ? [runtime] : [];
 }
 
 /// The runtimes of an access as config.json has it (with its provider and address).
-export const runtimesFor = (access: Json, runtime: unknown): Runtime[] => profileRuntimes({ id: "", home: "", runtime: runtime as Runtime, access });
+export const runtimesFor = (access: Json, runtime: unknown): Runtime[] =>
+  runtime === "acp" && access?.kind === "env" ? ["acp"] : profileRuntimes({ id: "", home: "", runtime: runtime as Runtime, access });
 
 /// The command to sign a subscription profile in, run on the station's machine.
 /// None for DeepSeek Harness, which has no subscription here. One on the Google AI Ultra plan (`plan`, ultra.ts) is
@@ -227,7 +235,7 @@ export const loginCommand = (runtime: Runtime | undefined, home: string, machine
   : runtime === "codex" ? `CODEX_HOME=${home} codex login`
   : runtime === "grok" ? `GROK_HOME=${join(home, "grok")} grok login --device-auth`
   : runtime === "devin" ? `XDG_DATA_HOME=${devinData(home)} devin auth login --force-manual-token-flow`
-  : runtime === "agy" ? `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE} SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=${agyHome(home)} agy`
+  : runtime === "agy" ? `AGY_UNIFIED_LOGIN=${AGY_LOGIN_ENV.AGY_UNIFIED_LOGIN} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_LOGIN_ENV.AGY_CLI_FORCE_FILE_TOKEN_STORAGE} SSH_CLIENT='${AGY_LOGIN_ENV.SSH_CLIENT}' HOME=${agyHome(home)} agy`
   : runtime === "kiro" ? (os === "macos" ? `HOME=${kiroMacAuthHome(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow` : `XDG_DATA_HOME=${kiroData(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow`)
   : runtime === "copilot" ? ""
   : "";
@@ -378,7 +386,13 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
       return check("failed", text === "" ? head : `${head}\n${text}`, null);
     }
     if (said === "too_old") return check("failed", t("station.login.ultraTooOld", { runtime: runtimeLabel(o.runtime!), version: ultra.minVersion }), null);
-    if (said === "ok") return check("ok", t("station.profile.signedIn"), [...ultra.models]);
+    if (said === "ok") {
+      const acct = await resolveUltraAccount(ultra, o.home, { userinfoUrl: urls.googleUserinfo });
+      const detail = [t("station.profile.signedIn"), acct.email ?? ""].filter((s) => s !== "").join(t("station.list.comma"));
+      const result = check("ok", detail, [...ultra.models]);
+      if (acct.reauthAt !== null) result.reauthAt = acct.reauthAt;
+      return result;
+    }
     if (said === "login") return check("login", t("station.profile.signedOut"), null);
     throw new Error(`Command failed: ${[ultra.command, ...ultra.check.args].join(" ")}\n${text}`);
   }
@@ -758,7 +772,12 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
   }
   // Command Code lists its models to anyone, a key wrong or none: its chat completions refuse a key first (401) and an
   // empty body after (400, nothing billed), so a key is tried there before the list is read (checked 2026-11-24).
-  const listAt = source.id === "command-code" ? (urls.commandCode ?? base) : base;
+  const listAt =
+    source.id === "command-code"
+      ? (urls.commandCode ?? base)
+      : isKimiCode(source.id) && urls.kimiApi
+        ? urls.kimiApi.replace(/\/+$/, "")
+        : base;
   if (source.id === "command-code") {
     const probe = await profileFetch(`${listAt}/chat/completions`, {
       method: "POST",

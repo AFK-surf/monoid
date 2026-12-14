@@ -3,6 +3,7 @@ import "builders_core"
 import "host_connects"
 import "readops_core"
 import "sql_db"
+import "station_common"
 import "station_store"
 import "station_sys"
 
@@ -430,21 +431,9 @@ fn post_state_core(
           let identity = base_codec::json_stringify(base_codec::json_obj([("model",sql_db::row_val(th,"model")),("effort",sql_db::row_val(th,"effort")),("runtime",sql_db::row_val(th,"runtime"))]))
           let card = match prop(args,"card") {
             Null => None
-            value => {
-              if field(value,"type") == "login" {
-                if field(value,"login").trim() == "" { return Err(reject("login card requires login id")) }
-                Some(base_codec::json_stringify(value))
-              } else {
-                let card = match ConversationCard::from_json_value(value) { Ok(c) => c; Err(e) => return Err(reject(e)) }
-                if card.kind == "options" {
-                  let opts = card.options.unwrap_or([])
-                  if opts.length() < 1 || opts.length() > 6 { return Err(reject("choose between one and six options")) }
-                  for opt in opts {
-                    if opt.label.trim() == "" || (opt.action.is_some() && opt.action != Some("reply") && opt.action != Some("close")) { return Err(reject("invalid option")) }
-                  }
-                } else if card.kind != "text" { return Err(reject("unsupported conversational card")) }
-                Some(card.to_json())
-              }
+            value => match validate_and_serialize_card(value) {
+              Ok(s) => Some(s)
+              Err(e) => return Err(reject(e))
             }
           }
           let ws_dir = text_column(th, "workspace")
@@ -565,10 +554,10 @@ fn post_state_core(
           let final_attachments : Option[String] = match pre_staged {
             Some(ps) => if ps.attachments_json != "" { Some(ps.attachments_json) } else { None }
             None => if post_paths.length() > 0 && post_ws != "" {
-              let uploads_real = match uploads_of(owner_data, post_ws) {
+              let uploads_real = match uploads_of_session(owner_data, key, post_ws) {
                 Some(u) => {
                   let _ = station_sys::mkdir_p(u)
-                  match uploads_of(owner_data, post_ws) {
+                  match uploads_of_session(owner_data, key, post_ws) {
                     Some(r) => r
                     None => return Err(reject("cannot use chat uploads directory"))
                   }
@@ -579,7 +568,7 @@ fn post_state_core(
                 Some(p) => p
                 None => host_connects::Places::new(station_sys::os_name() == "darwin", "", own=owner_data)
               }
-              match copy_attachments(post_ws, uploads_real, post_paths, now_ms, post_places) {
+              match copy_attachments(post_ws, uploads_real, post_paths, now_ms, post_places, inline_previews=true) {
                 Ok(items) => {
                   for item in items {
                     let p = field(item, "path")
@@ -643,7 +632,7 @@ fn post_state_core(
             None => ()
           }
         }
-        if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." })) } else { Ok("Recorded state "+kind+".") }
+        if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + post_titled(t, match owner_opt { Some(o) => Some(o.box); None => None }, post_num, args)) } else { Ok("Recorded state "+kind+".") }
       })
     }
     result = if try_now { station_store::try_now_db(db, run_tx) } else { run_tx() }

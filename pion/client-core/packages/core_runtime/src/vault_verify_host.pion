@@ -1,5 +1,6 @@
 // Reuse the TypeScript core's device/verified table. Disk reads happen before
-// the account is mounted. Checks consult memory and queue writes for a later turn.
+// the account is mounted. Checks consult memory and queue writes for a later turn. The table keeps at most
+// `vault_core::verified_kept_most` verdicts, the oldest written let go first (`verified.ts` `boundedKept`).
 import "base_codec"
 import "effect"
 import "shell"
@@ -43,16 +44,18 @@ fn vault_host_verify(sh : shell::Shell, alg : String, key : Bytes, sig : Bytes, 
 
 struct VaultVerifiedStorage {
   entries : Map[String, base_codec::Json]
+  order : vault_core::KeptOrder
   mut queued : Bool
 }
 
 fn vault_verified_store(sh : shell::Shell, tables : DeviceWrites, read : StorageRead) -> Option[vault_core::VerifiedKept] {
-  let store = VaultVerifiedStorage::{ entries: Map::new(), queued: false }
+  let store = VaultVerifiedStorage::{ entries: Map::new(), order: vault_core::KeptOrder::new(vault_core::verified_kept_most), queued: false }
   match read {
     StorageRead::Absent => ()
     StorageRead::Found(base_codec::Json::Obj(entries)) => {
       for entry in entries {
         store.entries.set(entry.0, entry.1)
+        store.order.read(entry.0)
       }
     }
     _ => return None
@@ -66,12 +69,15 @@ fn vault_verified_store(sh : shell::Shell, tables : DeviceWrites, read : Storage
     },
     put: fn(key : String, ok : Bool) -> Unit {
       store.entries.set(key, base_codec::json_bool(ok))
+      for gone in store.order.written(key) {
+        store.entries.remove(gone)
+      }
       if store.queued { return }
       store.queued = true
       let _ = sh.rt.fork_quiet_named("vault verification cache write", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
         store.queued = false
         let entries : Array[(String, base_codec::Json)] = []
-        for id in store.entries.keys() {
+        for id in store.order.kept() {
           match store.entries.get(id) {
             Some(value) => entries.push((id, value))
             None => ()

@@ -1120,7 +1120,7 @@ export class Remote {
 
   /// `describe`'s answer: what this station takes, and how busy it is (`load`, LOAD_WAIT_MS at most).
   private async describe(peer = "", workspace = ""): Promise<Json> {
-    const answer: Json = { protocol: 1, version: this.version, os: OS, arch: ARCH, tasks: true, peerPool: true, sessions: true, messages: true, reads: true, files: true, chats: true, acceptAutoChats: this.acceptAutoChats?.() === true, sync: 1, smallTasks: 1, fileChunkBytes: CHUNK, maxFileBytes: MAX_FILE };
+    const answer: Json = { protocol: 1, version: this.version, os: OS, arch: ARCH, tasks: true, peerPool: true, caps: ["modelPolicy"], sessions: true, messages: true, reads: true, files: true, chats: true, acceptAutoChats: this.acceptAutoChats?.() === true, sync: 1, smallTasks: 1, fileChunkBytes: CHUNK, maxFileBytes: MAX_FILE };
     if (await this.diskGate.isPaused()) answer.diskLow = true;
     if (this.load !== null) answer.load = await this.measuredLoad();
     const ws = workspace || undefined;
@@ -1362,7 +1362,8 @@ export class Remote {
       }
       const workspace = text(request, "workspace");
       if (text(request, "method") === "describe") {
-        const described = await this.bus.ask(remote.hostId, { method: "describe", workspace });
+        // (work asked of the sandbox by name wakes its host: `wake` kept)
+        const described = await this.bus.ask(remote.hostId, { method: "describe", workspace, ...(request?.wake === true ? { wake: true } : {}) });
         const want = remote.name.toLowerCase();
         const found = this.advertisedSandboxes(remote.hostId, remote.hostId, described).find((s) => s.name.toLowerCase() === want);
         if (found === undefined) throw new Refused(`Colab sandbox ${remote.name} is not available on station ${remote.hostId}`);

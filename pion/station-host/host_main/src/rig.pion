@@ -83,8 +83,8 @@ fn has_rig_due_in_raw_cloud_json(raw : String) -> Bool {
 }
 
 fn is_rig_in_data(data : String) -> Bool {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => is_rig_raw_cloud_json(b.to_string())
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => is_rig_raw_cloud_json(b.raw)
     Err(_) => false
   }
 }
@@ -126,7 +126,7 @@ fn run_rig_duplex_dispatcher(
 }
 
 fn rig_update_channel(w : World, data : String) -> String {
-  match fs_read(w, data + "/config.json") {
+  match host_native::station_text(w, data + "/config.json") {
     Ok(raw) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => match base_codec::json_obj_get(fs, "updateChannel") {
         Some(base_codec::Json::Str(s)) if s == "beta" => "beta"
@@ -139,7 +139,7 @@ fn rig_update_channel(w : World, data : String) -> String {
 }
 
 fn rig_fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken) -> Unit {
-  let cloud_doc = match fs_read(w, data + "/mesh/cloud.json") {
+  let cloud_doc = match host_native::station_text(w, data + "/mesh/cloud.json") {
     Ok(raw) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(j) => j
       _ => return
@@ -383,6 +383,17 @@ fn serve_rig(
                 }
               }
             })
+            // (rig/main.ts `Upkeep`: its logs, runners, jobs' and remote tasks' upkeep, its files; no sessions)
+            let rig_patrol = fn() -> host_upkeep::Patrol { host_upkeep::Patrol::{
+              sessions: None,
+              jobs: fn() -> Unit { host_sessions::ask_job_upkeep(job_notices) },
+              remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(job_notices, task) },
+              error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
+            } }
+            match host_upkeep::start_patrol(w, owners, data, data + "/stillfail.db", Mutex::new(0), token, rig_patrol) {
+              Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
+              Ok(_) => ()
+            }
             let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
             read_indexes_bg = Some(bg)
             let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)

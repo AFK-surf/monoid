@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -23,7 +23,10 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
-    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    profiles: [
+      { id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] },
+      { id: "custom", name: "ACP fixture", runtime: "acp", home: "homes/custom", access: { kind: "env" }, acp: { command: "unused-harness", args: ["local-fixture-arg"] }, env: { LOCAL_FIXTURE_ENV: "value" } },
+    ],
   });
   // Place app inside data/app with BUILD and CHANNEL so station_note() recognizes an installed station.
   const installedApp = join(a.data, "app");
@@ -32,8 +35,8 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
   writeFileSync(join(installedApp, "CHANNEL"), "beta\n");
 
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
-  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [] };
-  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers, revocations: [] }] };
+  const p = await plane(() => ({ ...membership, workspaces: membership.joined }));
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
 
@@ -48,7 +51,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
 
   const station = await launch(a.data, installedApp, env);
-  const eps = [await bound(), await bound(), await bound(), await bound()];
+  const eps = [await bound(), await bound(), await bound(), await bound(), await bound()];
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -57,13 +60,15 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     const admin = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "admin", { sub: "u-a", email: "a@example.com" }));
     const member = await openAdminConn(eps[2]!, a.id, at, signMemberJwt("w1", eps[2]!.id(), "member", { sub: "u-m", email: "m@example.com" }));
     const viewer = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w1", eps[3]!.id(), "viewer", { sub: "u-v", email: "v@example.com" }));
-    assert.ok(owner.helloReply.ok && admin.helloReply.ok && member.helloReply.ok && viewer.helloReply.ok);
+    const joined = await openAdminConn(eps[4]!, a.id, at, signMemberJwt("w2", eps[4]!.id(), "admin", { sub: "u-j", email: "j@example.com" }));
+    assert.ok(owner.helloReply.ok && admin.helloReply.ok && member.helloReply.ok && viewer.helloReply.ok && joined.helloReply.ok);
 
     const ask = async (c: typeof owner, method: string, path: string, body?: unknown, lang = "en") => {
       const bytes = body === undefined ? undefined : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
       const r = await adminRaw(c.conn, method, path, {
         "content-type": "application/json",
         "stillfail-lang": lang,
+        "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,acp",
         ...(bytes ? { "content-length": String(bytes.length) } : {}),
       }, bytes);
       const text = r.body.toString("utf8");
@@ -73,6 +78,34 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     };
 
     const stationOf = (lines: any) => (Array.isArray(lines) ? lines.find((v: any) => v?.id === "station") : undefined);
+
+    const acpOverview = await ask(admin, "GET", "/overview");
+    assert.equal(acpOverview.status, 200, acpOverview.text);
+    assert.equal(acpOverview.json.canManageAcp, true);
+    assert.equal((await ask(member, "GET", "/overview")).json.canManageAcp, false);
+    assert.deepEqual(acpOverview.json.updates.find((line: { id: string }) => line.id === "acp"), {
+      id: "acp", name: "ACP", installed: true, version: null, latest: null, newer: false, updatable: false, uninstallable: false, state: "idle",
+    });
+    const acp = { runtime: "acp", access: { kind: "env" }, acp: { command: "unused-harness", args: [] } };
+    assert.equal((await ask(member, "POST", "/profiles", acp)).status, 403);
+    assert.equal((await ask(admin, "POST", "/profiles", { ...acp, env: { node_options: "--version" } })).status, 400);
+    const joinedOverview = await ask(joined, "GET", "/overview");
+    assert.equal(joinedOverview.status, 200, joinedOverview.text);
+    assert.equal(joinedOverview.json.canManageAcp, false);
+    assert.equal(joinedOverview.json.profiles.some((p: { id: string }) => p.id === "custom"), false);
+    assert.ok(!joinedOverview.text.includes("local-fixture-arg") && !joinedOverview.text.includes("LOCAL_FIXTURE_ENV"));
+    for (const [method, path, payload] of [
+      ["PUT", "/profiles/custom", { enabled: false }],
+      ["PUT", "/profiles/custom", { withheld: ["w1"] }],
+      ["PUT", "/profiles/custom", { name: "changed" }],
+      ["POST", "/profiles/custom/check", { byPerson: true }],
+      ["POST", "/profiles/custom/check", {}],
+    ] as const) {
+      const refused = await ask(joined, method, path, payload);
+      assert.equal(refused.status, 403, refused.text);
+      assert.equal(refused.json.errorCode?.key, "station.profile.acpManagersOnly");
+    }
+    assert.notEqual((await ask(joined, "POST", "/sessions", { runtime: "acp", profile: "custom" })).status, 200);
 
     // 1. Member and read-only viewer are refused 403 on all /updates/* routes.
     for (const nonMgr of [member, viewer]) {
@@ -97,6 +130,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       chk.json.map((l: any) => l.id),
       ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"],
     );
+    assert.equal((await ask(admin, "POST", "/updates", { id: "acp" })).status, 400);
     const stLine = stationOf(chk.json);
     assert.ok(stLine, `missing station line: ${chk.text}`);
     assert.equal(stLine.channel, "beta");
@@ -189,7 +223,18 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     const deltaGate = new Promise<void>((r) => (releaseDelta = r));
     const peers2 = [{ id: a2.id, name: "a2", ips: [] as string[] }];
     const mem2 = { workspace: "w1", workspace_name: "Home", name: "a2", peers: peers2, grant_keys: grantKeys, joined: [], workspaces: [] };
+    // How the feed answers: as it is, with a 404, or with a page that is no JSON.
+    let feedMode: "ok" | "404" | "html" = "ok";
     const feedServer = createServer((req, res) => {
+      if ((req.url === "/releases/station.json" || req.url === "/releases/station-beta.json") && feedMode === "404") {
+        res.writeHead(404).end("gone");
+        return;
+      }
+      if ((req.url === "/releases/station.json" || req.url === "/releases/station-beta.json") && feedMode === "html") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<html>not a feed</html>");
+        return;
+      }
       if (req.url === "/releases/station.json" || req.url === "/releases/station-beta.json") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(withDeltas(feedOf(1310, release.build), [release.entry(1300)])));
@@ -239,6 +284,30 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       };
       const c2 = await ask2("/updates/check", {});
       assert.equal(c2.status, 200, c2.text);
+      // A feed that fails: its status, a body that is no JSON (the code beside the words as they were), none for a back
+      // asked while the station runs a local OVERRIDE (a code Node, which goes back as it is, does not have).
+      feedMode = "404";
+      const f404 = await ask2("/updates", { id: "station" });
+      assert.equal(f404.status, 400, f404.text);
+      assert.deepEqual(f404.json, { error: `${feedOrigin}/releases/station.json: 404`, errorCode: { key: "station.refused.update.feedStatus", args: { status: 404 } } });
+      const b404 = await ask2("/updates", { id: "station", to: "0.1.1200" });
+      assert.equal(b404.status, 400, b404.text);
+      assert.deepEqual(b404.json, { error: "release download failed or did not match its signed size and SHA-256", errorCode: { key: "station.refused.update.feedStatus", args: { status: 404 } } });
+      feedMode = "html";
+      const fHtml = await ask2("/updates", { id: "station" });
+      assert.equal(fHtml.status, 400, fHtml.text);
+      assert.deepEqual(Object.keys(fHtml.json), ["error", "errorCode"]);
+      assert.match(fHtml.json.error, /^invalid feed JSON: /);
+      assert.deepEqual(fHtml.json.errorCode, { key: "station.refused.update.feedInvalid" });
+      const bHtml = await ask2("/updates", { id: "station", to: "0.1.1200" });
+      assert.equal(bHtml.status, 400, bHtml.text);
+      assert.deepEqual(bHtml.json, { error: "invalid station release feed", errorCode: { key: "station.refused.update.feedInvalid" } });
+      feedMode = "ok";
+      writeFileSync(join(app2, "OVERRIDE"), JSON.stringify({ kind: "overlay", baseVersion: "0.1.1200", baseBuild: 1200, baseCommit: "deadbeef1234", replacedAt: Date.now(), note: "local-patch-test" }));
+      const back = await ask2("/updates", { id: "station", to: "0.1.1200" });
+      rmSync(join(app2, "OVERRIDE"), { force: true });
+      assert.equal(back.status, 400, back.text);
+      assert.deepEqual(back.json, { error: "remove the local OVERRIDE before rolling back", errorCode: { key: "station.refused.update.localOverride" } });
       const u2 = await ask2("/updates", { id: "station" });
       assert.equal(u2.status, 200, u2.text);
       const stLine2 = (u2.json as any[]).find((v: any) => v?.id === "station");

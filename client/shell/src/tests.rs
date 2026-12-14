@@ -1203,6 +1203,56 @@ fn answers_of_a_closed_endpoint() {
     });
 }
 
+#[test]
+fn closing_with_an_unanswered_dial_notifies_the_peer_and_releases_the_port() {
+    use std::time::{Duration, Instant};
+    use tokio::time::timeout;
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test";
+        let key = [41u8; 32];
+        let bind = |at: &str| inner.run("iroh.bind", json!({ "relayUrls": [], "alpns": [hex::encode(alpn)], "bindAddr": at }), Some(key.to_vec()));
+        let id = bind("127.0.0.1:0").await.unwrap().json["id"].as_u64().unwrap();
+        let sockets = inner.run_sync("iroh.sockets", &json!({ "id": id })).unwrap();
+        let fixed = sockets.as_array().unwrap().iter().filter_map(Value::as_str).find(|s| s.starts_with("127.0.0.1:")).unwrap();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(SecretKey::from_bytes(&key).public().as_bytes()), "ips": [fixed] })).unwrap();
+        let peer = mesh_transport::pq_endpoint_builder().relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let (accepted, connected) = tokio::join!(inner.run("iroh.accept", json!({ "id": id }), None), peer.connect(addr, alpn));
+        let taken = accepted.unwrap().json["id"].as_u64().unwrap();
+        let established = connected.unwrap();
+
+        // Observe the actual Initial before closing. The bound socket never replies.
+        let quiet = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let silent = json!({ "id": hex::encode(SecretKey::from_bytes(&[42; 32]).public().as_bytes()), "ips": [quiet.local_addr().unwrap().to_string()] });
+        let dial = tokio::spawn({
+            let inner = inner.clone();
+            async move { inner.run("iroh.connect", json!({ "id": id, "addr": silent }), Some(alpn.to_vec())).await }
+        });
+        let mut buf = [0u8; 2048];
+        let (size, from) = timeout(Duration::from_secs(2), quiet.recv_from(&mut buf)).await.unwrap().unwrap();
+        assert!(size >= 1200);
+        assert_eq!(from.to_string(), fixed);
+        assert!(!dial.is_finished());
+        assert!(established.close_reason().is_none());
+
+        let start = Instant::now();
+        inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(250), "endpoint close took {elapsed:?}");
+        let again = bind(fixed).await.unwrap().json["id"].as_u64().unwrap();
+        assert!(inner.run_sync("iroh.sockets", &json!({ "id": again })).unwrap().as_array().unwrap().contains(&json!(fixed)));
+        assert!(matches!(inner.handle(taken), Ok(Handle::Gone { .. })));
+        assert_eq!(dial.await.unwrap().err().as_deref(), Some("the endpoint is closed"));
+        let reason = timeout(Duration::from_secs(1), established.closed()).await.unwrap();
+        assert!(matches!(reason, iroh::endpoint::ConnectionError::ApplicationClosed(_)), "{reason:?}");
+        inner.run("iroh.close", json!({ "id": again, "forget": true }), None).await.unwrap();
+        peer.close().await;
+    });
+}
+
 /// An endpoint closed (`iroh.close`, let go or kept as closed) is bound again at its fixed port at once, though its
 /// accepting was waiting in iroh's `accept`, a connection it took is kept for the core, one coming is held unanswered and
 /// an `iroh.accept` waits on it (its answer then the end). Each of those held a clone of the endpoint (or of its sockets)
@@ -5214,6 +5264,69 @@ fn iroh_relay_token_rides_every_relay_config() {
 }
 
 #[test]
+fn iroh_qad_disabled_for_lookup_clients_and_preserved_for_stations() {
+    let url: iroh::RelayUrl = "https://relay-qad.invalid/".parse().unwrap();
+    assert!(crate::iroh_ops::relay_config(&url, std::iter::empty(), Some("tok"), false).quic.is_none());
+    assert!(crate::iroh_ops::relay_config(&url, std::iter::empty(), Some("tok"), true).quic.is_some());
+
+    let prod: Vec<Arc<iroh::RelayConfig>> = iroh::defaults::prod::default_relay_map().relays();
+    assert!(!prod.is_empty());
+    let prod_url = prod[0].url.to_string();
+    for config in &prod {
+        assert_eq!(crate::iroh_ops::public_relay_config(config.clone(), true).quic, config.quic);
+        assert!(crate::iroh_ops::public_relay_config(config.clone(), false).quic.is_none());
+    }
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let call = |id: u64, op: &str, a: Value, bytes: Option<Vec<u8>>| {
+        shell.call(id, op.into(), a.to_string().as_bytes(), bytes);
+        let (json, error, _) = answer(id);
+        assert_eq!(error, "", "{op}");
+        serde_json::from_str::<Value>(&json).unwrap()
+    };
+    let endpoint_of = |ep: u64| match shell.inner.handles.lock().unwrap().get(&ep) {
+        Some(Handle::Endpoint(endpoint, _)) => endpoint.clone(),
+        _ => panic!("expected endpoint handle"),
+    };
+    let taken = |endpoint: &iroh::Endpoint, url: &str| shell.runtime.block_on(endpoint.remove_relay(&url.parse().unwrap())).expect("relay in the map");
+
+    let r1 = "https://r1.invalid/";
+    let r2 = "https://r2.invalid/";
+    // Client endpoint (`lookup: true`): QAD disabled on bind, insertRelay, and publicRelays.
+    let client = call(
+        97_220,
+        "iroh.bind",
+        json!({ "relayUrls": [r1], "alpns": [], "lookup": true, "dht": false, "relayOnly": true }),
+        Some(vec![11; 32]),
+    );
+    let client_id = client["id"].as_u64().unwrap();
+    let client_ep = endpoint_of(client_id);
+    assert!(taken(&client_ep, r1).quic.is_none());
+    call(97_221, "iroh.insertRelay", json!({ "id": client_id, "url": r2 }), None);
+    assert!(taken(&client_ep, r2).quic.is_none());
+    call(97_222, "iroh.publicRelays", json!({ "id": client_id, "on": true }), None);
+    assert!(taken(&client_ep, &prod_url).quic.is_none());
+    call(97_223, "iroh.close", json!({ "id": client_id, "forget": true }), None);
+
+    // Station endpoint (`lookup: false`): QAD preserved on bind, insertRelay, and publicRelays.
+    let station = call(
+        97_224,
+        "iroh.bind",
+        json!({ "relayUrls": [r1], "alpns": [], "lookup": false, "dht": false, "relayOnly": true }),
+        Some(vec![12; 32]),
+    );
+    let station_id = station["id"].as_u64().unwrap();
+    let station_ep = endpoint_of(station_id);
+    assert!(taken(&station_ep, r1).quic.is_some());
+    call(97_225, "iroh.insertRelay", json!({ "id": station_id, "url": r2 }), None);
+    assert!(taken(&station_ep, r2).quic.is_some());
+    call(97_226, "iroh.publicRelays", json!({ "id": station_id, "on": true }), None);
+    assert!(taken(&station_ep, &prod_url).quic.is_some());
+    call(97_227, "iroh.close", json!({ "id": station_id, "forget": true }), None);
+}
+
+#[test]
 fn minimal_net_report_omits_http_ping_and_captive_portal_probes() {
     use iroh::Watcher as _;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -5442,4 +5555,140 @@ async fn a_silent_tv_keeps_the_tls_handshake_waiting_past_ten_seconds_until_it_i
     // timer: test assertion deadline for the socket the cancelled handshake drops
     let closed = tokio::time::timeout(std::time::Duration::from_secs(5), hearing.recv()).await.expect("socket closed");
     assert_eq!(closed, Some(None));
+}
+
+/// A call whose arguments are not JSON is refused with the parser's reason, not run as `null`; no arguments at all
+/// (an empty slice) are still `null`.
+#[test]
+fn malformed_args_json_is_refused_and_empty_args_are_null() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+
+    shell.call(97_301, "storage.path".into(), b"{bad", None);
+    let (json, error, bytes) = answer(97_301);
+    assert_eq!(json, "");
+    assert!(error.starts_with("invalid args json: "), "unexpected error: {error}");
+    assert!(bytes.is_none());
+
+    let out: Value = serde_json::from_slice(&shell.call_sync("storage.path", b"{bad")).unwrap();
+    let error = out["error"].as_str().unwrap_or_default();
+    assert!(error.starts_with("invalid args json: "), "unexpected answer: {out}");
+    assert!(out.get("value").is_none());
+
+    assert_eq!(crate::parse_args_json(&[]), Ok(Value::Null));
+    assert_eq!(crate::parse_args_json(br#"{"key":"k"}"#), Ok(json!({ "key": "k" })));
+    // An empty slice reaches the op as `null`, as before: `conn.remoteId` answers its own refusal, not a parse error.
+    let out: Value = serde_json::from_slice(&shell.call_sync("conn.remoteId", &[])).unwrap();
+    assert!(!out["error"].as_str().unwrap_or_default().starts_with("invalid args json"), "unexpected answer: {out}");
+    shell.call(97_302, "conn.remoteId".into(), &[], None);
+    let (_, error, _) = answer(97_302);
+    assert!(!error.starts_with("invalid args json"), "unexpected error: {error}");
+}
+
+#[test]
+fn ws_open_bounds_default_and_validate_max_frames_and_max_bytes() {
+    use crate::net::{DEFAULT_WS_BOUNDS, ws_bounds_of};
+
+    let b = ws_bounds_of(&json!({ "url": "ws://x" })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (DEFAULT_WS_BOUNDS.max_frames, DEFAULT_WS_BOUNDS.max_bytes));
+    let b = ws_bounds_of(&json!({ "maxFrames": null, "maxBytes": null })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (256, 16 * 1024 * 1024));
+    let b = ws_bounds_of(&json!({ "maxFrames": 2048 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (2048, 16 * 1024 * 1024));
+    let b = ws_bounds_of(&json!({ "maxFrames": 1, "maxBytes": 65536 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (1, 65536));
+    let b = ws_bounds_of(&json!({ "maxFrames": 4096, "maxBytes": 64 * 1024 * 1024 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (4096, 64 * 1024 * 1024));
+
+    for bad in [json!(0), json!(-1), json!(4097), json!(2048.5), json!(1.0), json!("2048"), json!(true), json!([1])] {
+        let e = ws_bounds_of(&json!({ "maxFrames": bad })).err().unwrap_or_else(|| panic!("maxFrames {bad} must be refused"));
+        assert!(e.contains("maxFrames must be a whole number from 1 to 4096"), "unexpected error: {e}");
+    }
+    for bad in [json!(0), json!(65535), json!(64 * 1024 * 1024 + 1), json!(-65536), json!(65536.5), json!("65536")] {
+        let e = ws_bounds_of(&json!({ "maxBytes": bad })).err().unwrap_or_else(|| panic!("maxBytes {bad} must be refused"));
+        assert!(e.contains("maxBytes must be a whole number from 65536 to 67108864"), "unexpected error: {e}");
+    }
+
+    // `ws.open` refuses them before it dials.
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let e = inner.run("ws.open", json!({ "url": "ws://127.0.0.1:9/ws", "maxFrames": 0 }), None).await.err().unwrap();
+        assert!(e.contains("maxFrames must be a whole number"), "unexpected error: {e}");
+    });
+}
+
+/// A socket opened with `maxFrames: 2048` takes a 400-frame burst its consumer has not read yet into its queue whole
+/// (the Hub outbox may hold 2048 frames), where the default 256 parks its reading at 256.
+#[test]
+fn ws_open_max_frames_takes_a_burst_beyond_the_default_bound() {
+    use futures::StreamExt;
+    use tokio::net::TcpListener;
+
+    const BURST: usize = 400;
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+
+    shell.runtime.block_on(async move {
+        for (max_frames, whole) in [(Some(2048), true), (None, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            // The burst, then a Close: the client answers the Close only once its reading has taken every frame before it.
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                for i in 0..BURST {
+                    ws.send(Message::binary((i as u32).to_be_bytes().to_vec())).await.unwrap();
+                }
+                ws.send(Message::Close(None)).await.unwrap();
+                loop {
+                    match ws.next().await {
+                        Some(Ok(Message::Close(_))) | None => return,
+                        Some(Err(e)) => panic!("expected the client's Close, got error: {e}"),
+                        Some(Ok(_)) => continue,
+                    }
+                }
+            });
+
+            let mut args = json!({ "url": format!("ws://127.0.0.1:{port}/ws"), "binary": true });
+            if let Some(n) = max_frames {
+                args["maxFrames"] = json!(n);
+            }
+            let bounds = crate::net::ws_bounds_of(&args).unwrap();
+            assert_eq!(bounds.max_frames, max_frames.unwrap_or(256));
+            let parked = Arc::new(tokio::sync::Notify::new());
+            let parked_wait = parked.notified();
+            tokio::pin!(parked_wait);
+            parked_wait.as_mut().enable();
+            let opened = inner.ws_open_with_bounds(&args, bounds, Some(parked.clone())).await.unwrap();
+            let wid = opened.json["id"].as_u64().unwrap();
+            let incoming_bytes = match inner.handle(wid).unwrap() {
+                Handle::Ws { incoming_bytes, .. } => incoming_bytes,
+                _ => unreachable!(),
+            };
+
+            if whole {
+                // timer: test assertion deadline for the client's reading to take the whole burst and answer the Close
+                tokio::time::timeout(std::time::Duration::from_secs(5), server)
+                    .await
+                    .expect("a 2048-frame bound must take the whole 400-frame burst unread and answer the Close")
+                    .unwrap();
+                assert_eq!(incoming_bytes.load(Ordering::Acquire), BURST * 4, "every frame of the burst queued unread");
+            } else {
+                // timer: test assertion deadline for the default bound's reading to park on its full queue
+                tokio::time::timeout(std::time::Duration::from_secs(5), &mut parked_wait)
+                    .await
+                    .expect("the default 256-frame bound must park before the 400-frame burst is queued");
+                assert_eq!(incoming_bytes.load(Ordering::Acquire), 256 * 4, "reading parks with 256 frames queued");
+            }
+            for i in 0..BURST {
+                let a = inner.run("ws.next", json!({ "id": wid }), None).await.unwrap_or_else(|e| panic!("frame {i}: {e}"));
+                assert_eq!(a.json, json!({ "binary": true }), "frame {i}");
+                assert_eq!(a.bytes.unwrap(), (i as u32).to_be_bytes().to_vec(), "frame {i}");
+            }
+            inner.run("ws.close", json!({ "id": wid }), None).await.unwrap();
+        }
+    });
 }

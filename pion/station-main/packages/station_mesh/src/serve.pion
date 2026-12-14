@@ -7,6 +7,7 @@ import "base_codec"
 import "mesh_wire"
 import "mesh_door"
 import "mesh_accept"
+import "station_ops"
 
 pub struct MemberSession {
   pub workspace : String
@@ -217,6 +218,20 @@ pub fn ServeEndpoint::accept_member_stream(
 /// Exact `NOT_GIVEN` waiting refusal message (`station/src/cloud/state.ts`).
 pub let NOT_GIVEN_WAITING : String = "this station has not yet been given this workspace's settings by a trusted device: connect from a device of the workspace's owner, or wait for another of its stations to bring them"
 
+/// Refusal code for a member-door `LockRefusal` message when it matches one of the station's own fixed wordings;
+/// `None` for any other wording so no generic fallback code is invented (1:1 with `serve.ts` `lockHandshakeRefusalCode`).
+pub fn lock_handshake_refusal_code(msg : String) -> Option[base_codec::Json] {
+  if msg == "this station's workspace lock is broken; run `stillfail lock reset` on it" {
+    Some(station_ops::notice_code("station.refused.lock.broken"))
+  } else if msg == "this device goes by its person's own lock in this workspace, and it brought none" {
+    Some(station_ops::notice_code("station.refused.lock.needsPersonLock"))
+  } else if msg == "this device brought a lock at odds with the one its person has here" {
+    Some(station_ops::notice_code("station.refused.lock.atOdds"))
+  } else {
+    None
+  }
+}
+
 pub enum RefusalKind {
   LockRefusal(String)
   CredentialError(String)
@@ -236,8 +251,14 @@ pub fn refusal_of_lock(
       let needs_update = first && !checked_first_admission
       if needs_update || msg == NOT_GIVEN_WAITING || msg == NOT_GIVEN {
         let reason = if needs_update { "Update the app on this device to request approval for its first trusted app." } else { msg }
+        let error_code = if needs_update {
+          station_ops::notice_code("station.refused.lock.updateApp")
+        } else {
+          station_ops::notice_code("station.refused.lock.notGiven")
+        }
         let line = base_codec::json_obj([
           ("error", base_codec::json_str(reason)),
+          ("errorCode", error_code),
           ("code", base_codec::json_str("lock_station")),
           ("why", base_codec::json_str(if needs_update { "update" } else { "waiting" })),
         ])
@@ -249,6 +270,10 @@ pub fn refusal_of_lock(
         }
       }
       let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(msg))]
+      match lock_handshake_refusal_code(msg) {
+        Some(ec) => fields.push(("errorCode", ec))
+        None => ()
+      }
       let mut has_code = false
       let mut is_lock_station = false
       for i in 0..<extra_fields.length() {

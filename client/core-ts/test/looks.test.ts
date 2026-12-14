@@ -219,6 +219,28 @@ test("messages_not_at_the_station_say_they_wait_for_its_update", () => {
   assert.equal(outboxWaits(outbox, null)[0].waits, undefined);
 });
 
+test("a chat shows a local restore's progress and error without offering to replace it", () => {
+  const update = (state: string) => stationUpdate({
+    updates: [{ id: "station", state, overridden: true, newer: true, updatable: true, message: "disk full" }],
+  }, null, null, false, true);
+  assert.equal(update("idle"), null);
+  assert.equal(update("updating").tone, "busy");
+  const failed = update("failed");
+  assert.deepEqual([failed.tone, failed.detail, failed.canUpdate], ["trouble", "disk full", false]);
+});
+
+test("a station waiting on conditions of its own before it updates itself offers no newer release, but shows its progress and error", () => {
+  const update = (patch: J) => stationUpdate({
+    updates: [{ id: "station", state: "idle", newer: true, updatable: true, auto: false, latest: "2", channel: "beta", message: "disk full", ...patch }],
+  }, null, null, false, true);
+  assert.equal(update({ autoWhen: ["until 2026-12-14T08:20:00Z"] }), null);
+  assert.equal(update({ autoWhen: [] }).tone, "notice");
+  assert.equal(update({ autoWhen: [""] }).tone, "notice");
+  assert.equal(update({ autoWhen: ["until 2026-12-14T08:20:00Z"], state: "updating" }).tone, "busy");
+  const failed = update({ autoWhen: ["until 2026-12-14T08:20:00Z"], state: "failed" });
+  assert.deepEqual([failed.tone, failed.detail, failed.canUpdate], ["trouble", "disk full", true]);
+});
+
 test("dismissal_is_version_and_channel_scoped_and_never_hides_progress", () => {
   const overview: J = { updates: [{ id: "station", state: "idle", newer: true, updatable: true, latest: "2", channel: "stable" }] };
   assert.equal(stationUpdate(overview, null, "stable:2", false, true), null);

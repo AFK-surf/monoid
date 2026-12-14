@@ -13,7 +13,6 @@ import { nowSecs } from "../ops/files.ts";
 import { version } from "../ops/version.ts";
 import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, cloudHubOf, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
 import { type Entry, asEntry, entryHash, fold } from "../../../shared/lock.ts";
-import { hashOf } from "../../../shared/log-keep.ts";
 import type { StationKey } from "./key.ts";
 import type { CloudSaid } from "./plane.ts";
 import { type ProviderSpec, signedHeaders } from "./provider.ts";
@@ -48,18 +47,24 @@ export const ROSTER_GRACE_MS = 60_000;
 /// Whether the station is online at still.fail cloud, and since when or why not: <data>/run/presence.json, for
 /// `stillfail status`.
 /// Each write after the one before (in the order said), whole: to a file of this process's beside it, renamed into place.
-function presenceWriter(data: string): (online: boolean, error: string | null, conflict?: boolean) => void {
+/// Once `handedOver` says so, nothing more: the file is the next process's then, a write said earlier and still
+/// queued too (looked at as it begins and again before it renames into place).
+export function presenceWriter(data: string, handedOver: () => boolean = () => false): (online: boolean, error: string | null, conflict?: boolean) => Promise<void> {
   const path = join(data, "run", "presence.json");
   let written: Promise<void> = Promise.resolve();
   return (online, error, conflict = false) => {
     const text = JSON.stringify({ online, at: nowSecs(), error, ...(conflict ? { conflict } : {}) }) + "\n";
+    const own = `${path}.${process.pid}`;
     written = written
       .then(async () => {
+        if (handedOver()) return;
         await mkdir(join(data, "run"), { recursive: true });
-        await writeFile(`${path}.${process.pid}`, text);
-        await rename(`${path}.${process.pid}`, path);
+        await writeFile(own, text);
+        if (handedOver()) return void (await rm(own, { force: true }));
+        await rename(own, path);
       })
       .catch((e: Error) => log.warn("presence", "presence.json not written", { error: e.message }));
+    return written;
   };
 }
 
@@ -69,6 +74,9 @@ export type PresenceParts = {
   cloud: { state: CloudState; changes: Stream.Stream<void> };
   key: StationKey;
   up: SubscriptionRef.SubscriptionRef<boolean>;
+  /// Per-presence retirement signal (plane.ts `retirePresence`): once true, closes the socket at once and never
+  /// reconnects, without changing the station's global `up` state.
+  retired?: SubscriptionRef.SubscriptionRef<boolean>;
   spec: () => ProviderSpec;
   /// What the cloud tells the station of besides its state (plane.ts `told`).
   said?: (event: CloudSaid) => void;
@@ -76,6 +84,8 @@ export type PresenceParts = {
   every?: (ms: number, f: () => void) => () => void;
   /// One-shot timer for bounded failure retries (tests: theirs).
   after?: (ms: number, f: () => void) => () => void;
+  /// Whether this process handed the station over (plane.ts `retirePresence`): presence.json is the next one's then.
+  handedOver?: () => boolean;
   /// What ends the process on a lock handover failed half way (`HandoverFailed`): thrown on a tick of its own, where
   /// nothing catches it (tests: theirs).
   fatal?: (error: Error) => void;
@@ -118,15 +128,20 @@ export class Replaced {
   }
 }
 
-/// Keeps the socket for good (until interrupted): open while the station is up.
-export const presence = ({ cloud, key, up, spec, said, every = wall.every, after = wall.after, fatal = endProcess }: PresenceParts) => Effect.gen(function* () {
+/// Keeps the socket for good (until interrupted): open while the station is up and presence has not been retired.
+export const presence = ({ cloud, key, up, retired, spec, said, every = wall.every, after = wall.after, fatal = endProcess, handedOver }: PresenceParts) => Effect.gen(function* () {
+  const isRetired = () => (retired ? SubscriptionRef.get(retired) : Effect.succeed(false));
   const until = (wanted: boolean) => SubscriptionRef.changes(up).pipe(Stream.filter((now) => now === wanted), Stream.runHead);
+  const untilRetired = () => (retired ? SubscriptionRef.changes(retired).pipe(Stream.filter((now) => now), Stream.runHead) : Effect.never);
+  const untilDown = () => (retired ? Effect.raceFirst(until(false), untilRetired()) : until(false));
   let backoff = 1000;
-  const writePresence = presenceWriter(cloud.state.data);
+  const writePresence = presenceWriter(cloud.state.data, handedOver);
   const replaced = new Replaced((conflict) => writePresence(!conflict, conflict ? CONFLICT_ERROR : null, conflict));
   for (;;) {
+    if (yield* isRetired()) return yield* Effect.never;
     if (!(yield* SubscriptionRef.get(up))) {
       yield* until(true);
+      if (yield* isRetired()) return yield* Effect.never;
       backoff = 1000;
     }
     const s = cloud.state;
@@ -142,9 +157,9 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every, after
     const started = yield* Clock.currentTimeMillis;
     const attemptOrigin = s.state?.origin;
     const plane = spec();
-    // The socket, until it ends or the station stops answering (then it is closed: offline at the cloud).
+    // The socket, until it ends or the station stops answering / presence is retired (then it is closed: offline at the cloud).
     const notAnswering = { why: `station not answering; went offline at ${plane.name}`, code: null, held: false, reconnectNow: false };
-    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence, fatal), Effect.as(until(false), notAnswering)));
+    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence, fatal), Effect.as(untilDown(), notAnswering)));
     lapse(s);
     if (ended._tag === "Success") replaced.ended(ended.success.code, ended.success.held);
     const why = ended._tag === "Success" ? ended.success.why : failureText(ended.failure);
@@ -157,6 +172,7 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every, after
         continue;
       }
     } else log.warn("presence", `no presence socket to ${plane.name}`, { error: why });
+    if (yield* isRetired()) return yield* Effect.never;
     // A socket that held a while starts over quickly; failing again and again backs off to a minute; another station
     // on this key waits the minute at once.
     if ((yield* Clock.currentTimeMillis) - started > 60_000) backoff = 1000;
@@ -176,8 +192,9 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every, after
     });
     const waited = yield* Effect.raceFirst(
       Effect.as(Effect.sleep(backoff), "slept" as const), // timer: a retry after a failure, with a backoff
-      Effect.as(originChanged, "origin" as const),
+      Effect.raceFirst(Effect.as(originChanged, "origin" as const), Effect.as(untilRetired(), "retired" as const)),
     );
+    if (waited === "retired") return yield* Effect.never;
     if (waited === "origin") {
       backoff = 1000;
       continue;
@@ -446,6 +463,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
 /// workspace's, and each joined one's (`workspace` says which); and the locks joining named, asked for (pendingAsks).
 /// `tell` as cloud.json changes, `askPending` as the station hears it joined and at each ping.
 export function planeTeller(s: CloudState, send: (frame: unknown) => void, open: () => boolean) {
+  s.planeLockSent = new Map();
   const told = new Map<string, number>();
   const asked = new Set<string>();
   const askPending = () => {
@@ -460,15 +478,8 @@ export function planeTeller(s: CloudState, send: (frame: unknown) => void, open:
       const was = told.get(m.workspace) ?? (s.chain(ws)?.state?.seq ?? -1);
       if (!told.has(m.workspace)) told.set(m.workspace, was);
       if (seq === undefined || !open() || plane === null) continue;
-      // (a plane whose chain parted from the one gone by here, this station's having moved to another branch since the
-      // plane said its head, at the same place too: given what it goes by from where they part, planeParted)
-      if (!planeOnChain(s, ws, plane)) {
-        planeParted(s, ws, send);
-        continue;
-      }
-      if (seq <= was) continue;
-      const entries = s.lockAfter(Math.max(plane, -1), ws);
-      if (entries.length > 0) send({ type: "lock.put", entries, ...(ws === null ? {} : { workspace: ws }) });
+      if (seq <= was || plane >= seq) continue;
+      if (!sendLockSuffix(s, ws, plane, send)) continue;
       told.set(m.workspace, seq);
     }
     askPending();
@@ -811,7 +822,7 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
       of.revocations.push({ kind: body.kind, id: body.id, at: body.at });
     });
   } else if (body?.type === "lock" && Array.isArray(body.entries)) {
-    takeFromPlane(s, body.entries, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null, send);
+    takeFromPlane(s, body.entries, send, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null);
   } else if (body?.type === "person_lock" && s.provider() === "stillfail") {
     void applyPersonLockFrame(s, body, send, personOpts);
   } else if (body?.type === "person_lock_retry" && s.provider() === "stillfail") {
@@ -853,14 +864,34 @@ export function pendingAsks(s: CloudState, asked: Set<string>): (string | null)[
   return out;
 }
 
-/// The control plane's lock head against this station's, in `ws` (the home workspace when null): asks for what it
-/// lacks, gives what the plane lacks (the plane only keeps and carries the lock: a station brings it back what it
-/// lost). Where none is pinned, it asks only for a lock `enroll --lock` (or joining) named. Its entries are taken only
-/// where they go on from the head (cloud/state.ts `keepLock` says why); it is given what follows its head where that is
-/// on the chain this station goes by, and where its chain parted from it (it kept an entry that lost, or that no
-/// station took) what this station goes by from there, as another keeper's (`planeParted`): a plane of today keeps it
-/// by the rules' fork choice and comes to the stations' chain (cloud/src/lock.ts `keepLockAt`), one from before
-/// refuses it as before.
+// A refused put can cause another state frame with the very same head. Share the guard between
+// state frames and local changes. A new socket can retry a frame lost on the old one.
+function planeOnce(s: CloudState, ws: string | null, action: "put" | "get" | "warn"): boolean {
+  const key = ws ?? "";
+  const plane = s.planeLockHashes?.get(key) ?? (ws === null ? s.planeLockSeq : s.planeLockSeqs.get(ws));
+  const pair = `${plane}/${s.chain(ws)?.state?.head}`;
+  const sent = (s.planeLockSent ??= new Map());
+  const slot = `${action}:${key}`;
+  if (sent.get(slot) === pair) return false;
+  sent.set(slot, pair);
+  return true;
+}
+
+function askWholeLock(s: CloudState, ws: string | null, send: (frame: unknown) => unknown) {
+  if (planeOnce(s, ws, "get")) send({ type: "lock.get", after: -1, ...(ws === null ? {} : { workspace: ws }) });
+}
+
+function sendLockSuffix(s: CloudState, ws: string | null, plane: number, send: (frame: unknown) => unknown): boolean {
+  const hash = s.planeLockHashes?.get(ws ?? "");
+  if (plane >= 0 && hash !== undefined && s.lockHashAt(plane, ws) !== hash) return false;
+  if (planeOnce(s, ws, "put")) {
+    const entries = s.lockAfter(plane, ws);
+    if (entries.length > 0) send({ type: "lock.put", entries, ...(ws === null ? {} : { workspace: ws }) });
+  }
+  return true;
+}
+
+/// Send a linear suffix or ask for the missing entries, from genesis on divergence.
 function syncLock(s: CloudState, head: any, send: (frame: unknown) => unknown, ws: string | null = null) {
   const theirs = head !== null && typeof head === "object" && Number.isSafeInteger(head.seq) ? (head.seq as number) : -1;
   const which = ws === null ? {} : { workspace: ws };
@@ -882,54 +913,14 @@ function syncLock(s: CloudState, head: any, send: (frame: unknown) => unknown, w
   // it. Asked for the rest of its own (the plane keeps a chain turned off): its `disable` lets it go.
   const genesis = s.chain(ws)?.state?.genesis;
   if (head !== null && typeof head === "object" && typeof head.genesis === "string" && genesis !== undefined && head.genesis !== genesis) send({ type: "lock.get", after: mine, genesis, ...which });
-  else if (!planeOnChain(s, ws, theirs)) planeParted(s, ws, send);
   else if (theirs > mine) send({ type: "lock.get", after: mine, ...which });
-  else if (theirs < mine) send({ type: "lock.put", entries: s.lockAfter(theirs, ws), ...which });
-}
-
-/// Whether the control plane's head of `ws`'s lock (`seq`, its hash as its frame said) is on the chain this station goes
-/// by, or may be: further than it goes (what it lacks is asked for), none, or a plane that says no hash.
-function planeOnChain(s: CloudState, ws: string | null, seq: number): boolean {
-  const hash = s.planeLockHashes?.get(ws ?? "");
-  if (seq < 0 || hash === undefined) return true;
-  const at = s.lockAfter(seq - 1, ws)[0];
-  if (at !== undefined && at.seq === seq) return hashOf(at) === hash;
-  // Further: unless it is an entry kept here off the chain.
-  return !s.lockKept(ws).some((e) => hashOf(e) === hash);
-}
-
-/// At most this many entries a `lock.put` brings the plane (cloud/src/directory.ts takes no more at once).
-const PUT_MOST = 256;
-
-/// The control plane's chain of `ws`'s lock parted from the one gone by here: given, once for each head of the plane's
-/// and of this station's (found as the plane says its head, or as this station's chain moves), what this station
-/// goes by from where the plane's parts from it (that head's nearest entry on this chain, where this station keeps the
-/// head aside; else the last PUT_MOST of its chain), with `keep`, as what another keeper took: a plane of today keeps it
-/// by the rules' fork choice, so it moves to this chain where that wins, and the entries after it are taken there again
-/// (a plane that kept the entry that lost refused every one after the chain that won, 2026-11-12). A plane from before
-/// refuses it and says its head again, which is said here already. Nothing is taken from it that would not be before:
-/// what it brings is taken only where it goes on from the head (`takeFromPlane`).
-function planeParted(s: CloudState, ws: string | null, send: (frame: unknown) => unknown) {
-  const key = ws ?? "";
-  const hash = s.planeLockHashes?.get(key) ?? "";
-  const which = ws === null ? {} : { workspace: ws };
-  const said = (s.planeParted ??= new Map());
-  const chain = s.lockAfter(-1, ws);
-  const both = `${hash}>${chain.length === 0 ? "" : hashOf(chain.at(-1)!)}`;
-  if (said.get(key) === both) return;
-  said.set(key, both);
-  const on = new Set(chain.map(hashOf));
-  const kept = new Map(s.lockKept(ws).map((e) => [hashOf(e), e] as const));
-  let at = kept.get(hash);
-  while (at !== undefined && !on.has(hashOf(at))) at = at.prev === null ? undefined : kept.get(at.prev);
-  const entries = at !== undefined ? chain.filter((e) => e.seq > at!.seq).slice(0, PUT_MOST) : chain.slice(-PUT_MOST);
-  log.warn("lock", "the control plane's copy of the lock parted from the chain this station goes by; it is given this station's", { plane: hash.slice(0, 12), seq: s.chain(ws)?.state?.seq, from: entries[0]?.seq, ...which });
-  if (entries.length > 0) send({ type: "lock.put", entries, keep: true, ...which });
+  else if (theirs >= 0 && hashes.has(ws ?? "") && s.lockHashAt(theirs, ws) !== hashes.get(ws ?? "")) askWholeLock(s, ws, send);
+  else if (theirs < mine && head !== undefined) sendLockSuffix(s, ws, theirs, send);
 }
 
 /// Entries the control plane brought, of `ws`'s lock (the home workspace's when null): more of the pinned lock, or the
 /// lock `enroll --lock` (or joining) named (pinned only when its chain holds that entry).
-function takeFromPlane(s: CloudState, raw: unknown[], ws: string | null = null, send: (frame: unknown) => unknown = () => {}) {
+function takeFromPlane(s: CloudState, raw: unknown[], send: (frame: unknown) => unknown, ws: string | null = null) {
   const entries = raw.map(asEntry);
   if (entries.some((e) => e === null)) return log.warn("lock", "the control plane sent a malformed lock entry");
   try {
@@ -962,25 +953,36 @@ function takeFromPlane(s: CloudState, raw: unknown[], ws: string | null = null, 
       if (ws !== null) s.pendingTaken(ws);
       void rm(ws === null ? pendingLockPath(s.data) : joinedPendingPath(s.data, ws), { force: true }).catch(() => {});
     } else {
-      // (the rules' refusal, or none: whether its chain parted is looked at either way; one not written, never, as
-      // what is kept here is what it was and the plane is asked again)
-      let refused: unknown = null;
+      const first = entries[0];
+      if (!first) return;
       try {
         s.takeLock(entries as Entry[], ws);
-      } catch (e) {
-        if (typeof (e as NodeJS.ErrnoException).syscall === "string") throw e;
-        refused = e;
+      } catch (error) {
+        if (diskError(error)) throw error;
+        if (first.seq > 0) return askWholeLock(s, ws, send);
+        if (first.seq !== 0 || entryHash(first) !== s.chain(ws)?.state?.genesis) throw error;
+        // Check the entire candidate before the local keeper considers even a prefix of a competing branch.
+        fold(entries as Entry[], null);
+        s.keepLock(entries as Entry[], ws, true);
+        const local = s.chain(ws)?.state;
+        const plane = s.planeLockHashes?.get(ws ?? "") ?? entryHash(entries.at(-1)!);
+        if (local && local.head !== plane && planeOnce(s, ws, "warn")) {
+          log.warn("lock", "the control plane's branch did not win local fork choice", { workspace: ws, seq: local.seq });
+        }
       }
-      // What it brought did not bring its head here: its chain parted below the one gone by here.
-      const hash = s.planeLockHashes?.get(ws ?? "");
-      if (hash !== undefined && s.chain(ws) !== null && !s.lockKept(ws).some((e) => hashOf(e) === hash)) planeParted(s, ws, send);
-      if (refused !== null) throw refused;
     }
   } catch (e) {
-    // Not written (a full disk): not the rules' refusal; the socket's handler says it and asks for it again.
-    if (typeof (e as NodeJS.ErrnoException).syscall === "string") throw e;
-    log.warn("lock", "the control plane's lock entries were refused", { error: (e as Error).message });
+    if (diskError(e)) {
+      s.planeLockSent?.delete("get:" + (ws ?? ""));
+      throw e;
+    }
+    if (planeOnce(s, ws, "warn")) log.warn("lock", "the control plane's lock entries were refused", { error: (e as Error).message });
   }
+}
+
+function diskError(error: unknown): boolean {
+  const e = error as NodeJS.ErrnoException;
+  return e.errno !== undefined || e.syscall !== undefined;
 }
 
 /// The lock hash `enroll --lock` left to pin, if any.

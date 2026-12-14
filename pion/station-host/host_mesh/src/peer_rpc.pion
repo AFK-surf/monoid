@@ -682,9 +682,6 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   if !self.net.below_capacity(id,priority,background=background) { return Err((PEER_TRANSPORT_BUSY,true)) }
   let env=station_mesh::PeerRequestEnvelope::{workspace:ws,request:request,has_bytes:has_bytes}
   let head=match station_mesh::encode_peer_request(env,true) { Ok(b) => b; Err(e) => return Err((e,false)) }
-  let mut ips = collect_peer_ips(store, wanted, id, secs)
-  if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
-  let addr=self.dial_addr(ws,id,secs)
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
   q.wanted_workspace=wanted
   q.method=method
@@ -692,6 +689,13 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   q.priority=priority
   q.background=background
   q.source=source; q.keep_on_no_bytes=keep_on_no_bytes; q.allow_lock_off=allow_lock_off; q.allow_moved_offered=used_moved_offered; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof"); q.outside=outside.is_some(); q.outside_owed=outside.is_some() && outside_owed
+  if q.close_ask() {
+    if outside.is_some() { return Err(("peer is not a station of this workspace",false)) }
+    return self.pool_ask_closing(q,now)
+  }
+  let mut ips = collect_peer_ips(store, wanted, id, secs)
+  if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
+  let addr=self.dial_addr(ws,id,secs)
   self.pool_ask(q,addr.relays,ips,now,secs)
   Ok(())
 }
@@ -714,7 +718,7 @@ fn Plane::roster(self : Plane,wanted : Option[String],secs : Int64) -> base_code
 
 fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   let store=self.client.store
-  let (station,removed,rig)=match store.state { Some(st) => (st.station,st.removed_at.is_some(),st.rig.is_some()); None => ("",false,false) }
+  let (station,home_name,removed,rig)=match store.state { Some(st) => (st.station,st.workspace_name,st.removed_at.is_some(),st.rig.is_some()); None => ("","",false,false) }
   let workspaces : Array[base_codec::Json]=[]
   for m in store.full_memberships(secs.to_double()) {
     let ids : Array[base_codec::Json]=[]
@@ -725,12 +729,16 @@ fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
     workspaces.push(base_codec::json_obj([("workspace",base_codec::json_str(m.workspace)),("stations",base_codec::json_arr(ids))]))
   }
   base_codec::json_obj([
-    ("station",base_codec::json_str(station)),("home",base_codec::json_str(store.home().unwrap_or(""))),
+    ("station",base_codec::json_str(station)),("home",base_codec::json_str(store.home().unwrap_or(""))),("home_name",base_codec::json_str(home_name)),
     ("current",base_codec::json_bool(store.peers_current && store.state.is_some())),("removed",base_codec::json_bool(removed)),("rig",base_codec::json_bool(rig)),
     ("workspaces",base_codec::json_arr(workspaces)),
     // (what an account pool checks a consumer's membership token by: this station's origin and grant keys,
     // membership.pion `verify_membership`)
     ("origin",base_codec::json_str(match store.state { Some(st) => st.origin; None => "" })),("grant_keys",store.grant_keys(secs.to_double())),
+    ("membership_token",match self.membership_token {
+      Some((tok, exp)) => base_codec::json_obj([("token",base_codec::json_str(tok)),("expires_at",base_codec::json_int64(exp))])
+      None => base_codec::json_null()
+    }),
   ])
 }
 
@@ -747,6 +755,7 @@ fn Plane::described(self : Plane, workspace : String) -> base_codec::Json {
     ("version", base_codec::json_str(self.version)),
     ("tasks", base_codec::json_bool(false)),
     ("peerPool", base_codec::json_bool(true)),
+    ("caps", base_codec::json_arr([base_codec::json_str("modelPolicy")])),
   ]
   let out=base_codec::json_obj(fields)
   match out {

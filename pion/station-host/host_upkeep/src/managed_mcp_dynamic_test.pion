@@ -13,7 +13,7 @@ fn mcpd_manager() -> ManagedMcp {
     stop: host_runtime::CancelToken::new(), plane: None, peers: host_mesh::PeerQueue::new(),
     roster_latch: host_mesh::RosterLatch::new(),
     local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
-    peer_synced: Mutex::new(Map::new()), peer_inflight: Mutex::new(Map::new()), peer_last_attempt: Mutex::new(Map::new()),
+    peer_synced: Mutex::new(Map::new()), refresh: None, versions: peer_versions(), peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()), persist_lock: Mutex::new(0),
     calls: AtomicInt::new(0),
   }
@@ -35,6 +35,7 @@ fn mcpd_ready(m : ManagedMcp, entries : Array[(String, Option[String], station_t
     held.set(name, Slot::{
       name: name, cfg_raw: raw, workspace: ws, enabled: true, shared: c.shared, key: name, status: "ready",
       tools_raw: "[{\"name\":\"loop_list\",\"description\":\"List loops\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]",
+      tools_truncated: false,
       error: None, failures: 0, connected_at: 1L, gen: 1, retry_at: 0L, stdio: None, http: Some(HttpMcp::new(name, raw)), sse: None,
     })
   }

@@ -10,6 +10,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { MAR_WIRE } from "../../../../station/test/runtime-cases.ts";
 import { Station, Twins, mcp, script, skip, until, type Made } from "./cross-engine-harness.ts";
 
 /// What every fake shares (CommonJS: a fake SDK, an ES module, makes `require` first): its lines logged in
@@ -23,9 +24,9 @@ const log = (name, s) => fs.appendFileSync(out + "/" + name + ".log", s + "\\n")
 function call(url, token, name, args) {
   if (!url || !token) return Promise.resolve();
   return new Promise((resolve) => {
-    const u = new URL(url);
+    const u = new URL(typeof url === "string" ? url : "http://localhost/mcp");
     const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
-    const req = http.request({ hostname: u.hostname, port: Number(u.port), path: u.pathname, method: "POST", timeout: 10000,
+    const req = http.request({ ...(url.unix_sock ? {socketPath:url.unix_sock} : {}), hostname: u.hostname, port: Number(u.port), path: u.pathname, method: "POST", timeout: 10000,
       headers: { "content-type": "application/json", authorization: "Bearer " + token, "content-length": Buffer.byteLength(body) } },
       (res) => { res.resume(); res.on("end", resolve); });
     req.on("error", resolve);
@@ -98,13 +99,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
   let m;
   try { m = JSON.parse(line); } catch { return; }
   if (m.method) log("${runtime}", "in " + m.method + " pid=" + process.pid);
-  if (m.method === "initialize") return say({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: "${runtime}", version: "${version}" } } });
-  if (m.method === "session/new" || m.method === "session/load") {
+  if (m.method === "initialize") return say({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: "${runtime}", version: "${version}" }, ${runtime === "acp" ? "agentCapabilities: { loadSession: true, sessionCapabilities: { resume: true }, mcpCapabilities: { http: true } }" : ""} } });
+  if (m.method === "session/new" || m.method === "session/load" || m.method === "session/resume") {
     const srv = (m.params && m.params.mcpServers || [])[0] || {};
     url = srv.url || url;
     token = ${tokenOf('((srv.headers || []).find((h) => h.name === "Authorization") || {}).value')} || token;
-    if (m.method === "session/load") return say({ id: m.id, result: {} });
-    return say({ id: m.id, result: { sessionId: "${runtime}-" + process.pid, models: { currentModelId: "m1", availableModels: [{ modelId: "m1" }] } } });
+    if (m.method !== "session/new") return say({ id: m.id, result: {} });
+    return say({ id: m.id, result: { sessionId: ${runtime === "acp" ? '"a:/../1"' : `"${runtime}-" + process.pid`}, models: { currentModelId: "m1", availableModels: [{ modelId: "m1" }] } } });
   }
   if (m.method === "session/prompt") {
     const text = (m.params.prompt || []).map((b) => b.text || "").join("");
@@ -229,16 +230,19 @@ function sdk(data: string, rt: string, name: string, entry: string, body: string
 /// A fake's body with where it logs written in (a runtime's environment is cleaned of the test's variables).
 const outIn = (s: Station, body: string) => body.replace("process.env.FAKE_OUT", JSON.stringify(s.out));
 
-const RUNTIMES = ["codex", "hermes", "kiro", "cursor", "copilot", "pi"] as const;
+const RUNTIMES = ["codex", "hermes", "kiro", "cursor", "copilot", "pi", "acp", "mar"] as const;
 type Runtime = (typeof RUNTIMES)[number];
 
 /// The station of `twins`, its profiles of every runtime beside Claude Code's and their fakes laid out, then launched.
 async function station(twins: Twins): Promise<Station> {
   const s = await twins.station("node", { later: true });
-  for (const [name, body] of [["codex", fakeCodex], ["hermes", fakeAcp("hermes", "0.22.0")], ["kiro-cli", fakeAcp("kiro", "1.0.0")], ["pi", fakePi]] as const) {
+  for (const [name, body] of [["codex", fakeCodex], ["hermes", fakeAcp("hermes", "0.22.0")], ["kiro-cli", fakeAcp("kiro", "1.0.0")], ["pi", fakePi], ["custom-acp", fakeAcp("acp", "1.0.0")]] as const) {
     writeFileSync(join(s.bin, name), `#!${process.execPath}\n${outIn(s, body)}`);
     chmodSync(join(s.bin, name), 0o755);
   }
+  const mar = join(s.bin, "agent-runtime");
+  writeFileSync(mar, "#!" + process.execPath + "\n" + outIn(s, agentCommon.slice(0, agentCommon.indexOf("if (process.argv.includes")) + MAR_WIRE), { mode: 0o755 });
+  twins.env.STILLFAIL_MAR_BIN = mar;
   if (!existsSync(join(s.bin, "node"))) copyFileSync(process.execPath, join(s.bin, "node"));
   chmodSync(join(s.bin, "node"), 0o755);
   sdk(s.data, "cursor", "@cursor/sdk", "dist/esm/index.js", outIn(s, fakeCursorSdk));
@@ -257,8 +261,11 @@ async function station(twins: Twins): Promise<Station> {
     { id: "pkiro", runtime: "kiro", home: "homes/pkiro" },
     { id: "pcur", runtime: "cursor", home: "homes/pcur", key: "crsr_fake" },
     { id: "pcop", runtime: "copilot", home: "homes/pcop" },
+    { id: "pmar", home: "homes/pmar", model: "local", access: { kind: "api-provider", provider: "ollama", endpoint: "http://127.0.0.1:19111" } },
     { id: "ppi", runtime: "pi", home: "homes/ppi" },
+    { id: "pacp", runtime: "acp", home: "homes/pacp", access: { kind: "env" }, acp: { command: join(s.bin, "custom-acp"), args: [] } },
   );
+  mkdirSync(join(s.data, "homes", "pacp"), { recursive: true, mode: 0o700 });
   writeFileSync(join(s.data, "config.json"), JSON.stringify(config));
   twins.stations.push(s);
   await twins.launch(s);
@@ -297,11 +304,12 @@ const runtimeSession = (s: Station, key: string) => {
   }
 };
 
-// (the store's own tables, made as it opened: a query that fails fails the test, never reads as no notice)
+// (the store's own tables, made as it opened: a query that fails fails the test, never reads as no notice; a restart's
+// notice by its code, which both engines keep, in whichever language the station says it)
 const cutOff = (s: Station, key: string) => {
   const db = s.db();
   try {
-    return db.prepare("SELECT e.text FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread WHERE ts.session = ? AND e.text LIKE '%could not take up the agent''s process%'").all(key);
+    return db.prepare("SELECT e.text FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread WHERE ts.session = ? AND e.notice LIKE '%\"station.notice.cutOffRestart\"%'").all(key);
   } finally {
     db.close();
   }
@@ -315,7 +323,7 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
     const s = await station(twins);
     const made = new Map<Runtime | "claude", Made>();
     for (const rt of [...RUNTIMES, "claude" as const]) {
-      const profile = rt === "claude" ? "cc" : { codex: "pcx", hermes: "pher", kiro: "pkiro", cursor: "pcur", copilot: "pcop", pi: "ppi" }[rt];
+      const profile = rt === "claude" ? "cc" : { codex: "pcx", hermes: "pher", kiro: "pkiro", cursor: "pcur", copilot: "pcop", pi: "ppi", acp: "pacp", mar: "pmar" }[rt];
       const said = await s.ask("POST", "/sessions", { runtime: rt, profile });
       assert.equal(said.status, 200, `${rt}: ${said.text}`);
       made.set(rt, { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id });
@@ -378,6 +386,63 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
         assert.equal(dones.length, 1, `${h.name}: ${rt}: answered once`);
         assert.equal(/pid=(\d+)/.exec(dones[0]!)![1], /pid=(\d+)/.exec(prompts[0]!)![1], `${h.name}: ${rt}: ended by the process that began it`);
       }
+      if (i === 0) {
+        at = "Pion ACP stdio profile and tools";
+        const trace = join(s.out, "acp-stdio.rpc");
+        const registered = await s.ask("POST", "/profiles", {
+          runtime: "acp", access: { kind: "env" },
+          acp: { command: process.execPath, args: [fileURLToPath(new URL("../../../../station/test/fake/generic-acp.mjs", import.meta.url)), "Fixture stdio", "a:/../1", "stdio"] },
+          env: { ACP_TEST_DUMP: trace, ACP_TEST_CALL_TOOLS: "1", ACP_TEST_INITIAL: "initial probe env" },
+        });
+        assert.equal(registered.status, 200, registered.text);
+        const probe = JSON.parse(readFileSync(trace, "utf8").split("\n")[0]!);
+        assert.equal(probe.initial, "initial probe env");
+        const overview = await s.ask("GET", "/overview", undefined, { "stillfail-runtimes": "claude,codex,acp" });
+        assert.equal(overview.status, 200, overview.text);
+        const kept = JSON.parse(readFileSync(join(s.data, "config.json"), "utf8")).profiles;
+        const profile = overview.json.profiles.find((p: { id: string }) => p.id === registered.json.id);
+        assert.equal(profile?.name, "Fixture stdio", JSON.stringify({
+          replyId: registered.json.id,
+          shown: overview.json.profiles.map(({ id, name }: { id: string; name: string }) => [id, name]),
+          kept: kept.map(({ id, name }: { id: string; name: string }) => [id, name]),
+        }));
+        assert.equal((await s.ask("POST", "/sessions", { runtime: "acp" })).status, 400, "require a profile when two are available");
+        assert.equal((await s.ask("POST", "/sessions", { runtime: "acp", profile: profile.id, profiles: ["pacp"] })).status, 400);
+        const started = await s.ask("POST", "/sessions", { runtime: "acp", profile: profile.id, title: "ACP stdio" });
+        assert.equal(started.status, 200, started.text);
+        const key = started.json.key;
+        const thread = started.json.thread?.id ?? started.json.thread?.thread?.id;
+        const posted = await s.ask("POST", `/threads/${thread}/messages`, { text: "Call the station tools." });
+        assert.ok(posted.status >= 200 && posted.status < 300, posted.text);
+        await until("Pion ACP stdio declared its turn", () => turnsOf(s, key).find((turn) => turn.declared === "all_done"), s.tail, 30_000, s.exited);
+        const frames = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+        const bridged = frames.findLast((frame) => frame.method === "session/new");
+        assert.equal(bridged.params.mcpServers[0].args[0], "mcp-stdio");
+        const answers = frames.filter((frame) => frame.mcp).map((frame) => frame.mcp);
+        assert.equal(answers.length, 2);
+        assert.ok(answers.every((answer) => answer.error === undefined && answer.result?.isError !== true), JSON.stringify(answers));
+        const bId = runtimeSession(s, key);
+        assert.notEqual(bId, sessionIds.get("acp"), "another profile's identical raw ID stays separate");
+        const transcript = (id: string) => join(s.data, "transcripts", "acp", id.split(":")[1] + ".jsonl");
+        const aPath = transcript(sessionIds.get("acp")!);
+        const bPath = transcript(bId!);
+        assert.ok(existsSync(aPath) && existsSync(bPath));
+        const moved = await s.ask("POST", `/profiles/${profile.id}/move`, { station: "another" });
+        assert.equal(moved.status, 400, moved.text);
+        assert.equal(moved.json.errorCode?.key, "station.share.acpLocalOnly");
+        const switched = await s.ask("POST", `/sessions/${encodeURIComponent(key)}/settings`, { profile: "pacp" });
+        assert.equal(switched.status, 200, switched.text);
+        const db = s.db();
+        try {
+          const row = db.prepare("SELECT profile, profile_pinned, profiles, runtime_session_id, context_before FROM sessions WHERE key = ?").get(key);
+          assert.deepEqual({ ...row }, { profile: "pacp", profile_pinned: 1, profiles: '["pacp"]', runtime_session_id: null, context_before: null });
+          assert.equal(db.prepare("SELECT profile FROM runtime_sessions WHERE session_key = ? AND id = ?").get(key, bId!)?.profile, profile.id);
+        } finally { db.close(); }
+        assert.ok(existsSync(bPath));
+        const gone = await s.ask("DELETE", `/sessions/${encodeURIComponent(key)}`);
+        assert.equal(gone.status, 200, gone.text);
+        assert.ok(existsSync(aPath) && !existsSync(bPath), "the other profile keeps its transcript when this chat is deleted");
+      }
     }
     // (each goes on on Node after the hops: the same conversation of its runtime's, Codex's one app-server throughout)
     at = "after the hops";
@@ -392,8 +457,9 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
       await until(`after: ${rt}'s turn ended with its state`, () => turnsOf(s, m.key).length > before.get(rt)! && settledAll(rt), s.tail, 60_000, s.exited);
       const last = turnsOf(s, m.key).at(-1)!;
       assert.deepEqual({ outcome: last.outcome, declared: last.declared }, { outcome: "completed", declared: "all_done" }, `after: ${rt}: ${JSON.stringify(last)}`);
-      if (rt === "cursor" || rt === "copilot" || rt === "pi" || rt === "codex") assert.equal(runtimeSession(s, m.key), sessionIds.get(rt), `after: ${rt}: its runtime's conversation kept through the hops`);
+      if (rt === "cursor" || rt === "copilot" || rt === "pi" || rt === "codex" || rt === "acp" || rt === "mar") assert.equal(runtimeSession(s, m.key), sessionIds.get(rt), `after: ${rt}: its runtime's conversation kept through the hops`);
     }
+    assert.match(sessionIds.get("acp") ?? "", /^acp1:[^:]+:pacp:b64:YTovLi4vMQ$/);
     // (an app-server is what is asked `initialize`: a station's probe of the CLI is not one)
     const served = new Set(lines(s, "codex").filter((l) => /^in (initialize|turn\/start) /.test(l)).map((l) => /pid=(\d+)/.exec(l)![1]));
     assert.equal(lines(s, "codex").filter((l) => l.startsWith("in initialize ")).length, 1, `Codex's app-server started once:\n${lines(s, "codex").join("\n")}`);

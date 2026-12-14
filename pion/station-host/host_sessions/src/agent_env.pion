@@ -152,12 +152,19 @@ fn parse_env_text(text : String, kept : Array[(String,String)]) -> Result[Array[
 
 // What config.json's check refuses of the variables (`checkAgentEnv`), else None.
 fn check_agent_env(env : Array[(String,String)]) -> Option[String] {
-  if env.length() > AGENT_ENV_MOST_VARS { return Some("agentEnv: at most " + AGENT_ENV_MOST_VARS.to_string() + " variables") }
+  match check_agent_env_coded(env) { Some((words,_,_)) => Some(words); None => None }
+}
+
+// `check_agent_env` with the refusal's catalog key and the variable's name (the key's `name`; "" for the count): the
+// count (`station.refused.env.tooMany`), a value (`station.refused.env.valueTooLong`), or no key for a name config.json
+// alone can hold wrong (the route checks names first).
+fn check_agent_env_coded(env : Array[(String,String)]) -> Option[(String,String,String)] {
+  if env.length() > AGENT_ENV_MOST_VARS { return Some(("agentEnv: at most " + AGENT_ENV_MOST_VARS.to_string() + " variables","station.refused.env.tooMany","")) }
   for kv in env {
     let (key,value) = kv
-    if !env_name_ok(key) { return Some("agentEnv: invalid environment variable name " + key) }
+    if !env_name_ok(key) { return Some(("agentEnv: invalid environment variable name " + key,"","")) }
     if js_json::utf16_len(value) > AGENT_ENV_MOST_VALUE || value.contains("\u{0}") || value.contains("\n") || value.contains("\r") {
-      return Some("agentEnv." + key + ": one line of at most " + AGENT_ENV_MOST_VALUE.to_string() + " characters")
+      return Some(("agentEnv." + key + ": one line of at most " + AGENT_ENV_MOST_VALUE.to_string() + " characters","station.refused.env.valueTooLong",key))
     }
   }
   None

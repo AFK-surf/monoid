@@ -38,7 +38,7 @@ fn pulse_named_source(names : Map[String,String], source : String) -> Bool {
 }
 
 fn pulse_number(value : base_codec::Json) -> String {
-  match value { Str(s) => s; Num(_,raw) => raw; _ => "" }
+  match value { Str(s) => s; Num(n, raw) => base_codec::json_num_repr(n, raw); _ => "" }
 }
 
 fn pulse_sort_ids(ids : Array[String]) -> Unit {

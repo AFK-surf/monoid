@@ -16,6 +16,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Clock } from "effect";
 import { devicesFor, memberWithEmail, membersWithEmail, type LockState } from "../../../shared/lock.ts";
 import type { To } from "../api/events.ts";
+import type { SignInInstallReport } from "../browser/signins.ts";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
@@ -230,7 +231,7 @@ export type SignIns = {
   passkeysIn?(session: string, d: { request?: string; sites: string[]; cookies: string }): Promise<void>;
   /// Grant `request`'s sign-in put into `session`'s chat's browser until `until` (unix seconds): its cookies of `sites`
   /// set now, taken out again then.
-  signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<void>;
+  signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<SignInInstallReport | void>;
   extendSignIn?(session: string, request: string, until: number): void;
   /// Immediately revokes an active sign-in (strips its cookies and passkeys without returning renewals).
   revokeSignIn?(session: string, request: string): Promise<void>;
@@ -377,6 +378,8 @@ export class Secrets {
     };
     this.keeper = new Keeper(() => Math.floor(d.now() / 1000), {
       ended,
+      // The station's shared grant ends for good once its item no longer gives it so, however it is listed after.
+      fits: (h) => this.#mineFits(h),
       mineRev: () => {
         try {
           const n = Number((d.db.prepare(MINE_ENDED_LAST).get() as { n: number | bigint }).n);
@@ -943,7 +946,7 @@ export class Secrets {
         if (signer !== null) held.push({ ...h, signer });
       }
     }
-    this.keeper.carry({ boxes: c.keeper?.boxes ?? [], held });
+    this.keeper.carry({ boxes: c.keeper?.boxes ?? [], held, pool: (c.keeper?.pool ?? []).filter((p) => p.request.vault !== PLAIN && hasValidSigner(p)) });
     this.recheck();
     for (const [id, fields, scopes] of c.unsaved ?? []) {
       if (this.#unsaved.has(id)) continue;
@@ -1200,68 +1203,25 @@ export class Secrets {
       .flatMap((vault) => this.#vaultListings(lock, vault, this.#d.vaults.items(lock.ws, vault.id)));
   }
 
-  /// A use needs only the first matching listing. Names can equal another item's id, so retain the list's order.
+  #choiceLabel(l: Listed): string {
+    const origin = l.cross
+      ? `${l.cross.workspaceName} / ${l.cross.vaultName}`
+      : l.vault !== PLAIN && l.vaultName
+        ? `this workspace / ${l.vaultName}`
+        : "this workspace";
+    const hosts = l.listing.hosts.length > 0 ? `; ${l.listing.hosts.join(", ")}` : "";
+    return `${l.item} (${origin}${hosts})`;
+  }
+
+  /// Resolves an item by exact id (case-insensitive, early-stop) or unique name across all visible local & cross-workspace
+  /// listings in one snapshot. Ambiguous names (>= 2 matches) are always refused with every matching item's id.
   #findListing(session: string, wanted: string, person: string | undefined): Listed | undefined {
+    const target = wanted.trim().toLowerCase();
+    if (target === "") return undefined;
     const { ws, lock } = this.#placeOf(session);
     const email = this.#personFor(session, person);
     if (email === null) return undefined;
-    const matches = (l: Listed) => l.item.toLowerCase() === wanted || l.listing.name.toLowerCase() === wanted;
-    const checkLocalCollision = (localFound: Listed): Listed => {
-      if (localFound.item.toLowerCase() === wanted) return localFound;
-      const crossMatches = this.#crossListings(ws, session, email).filter((e) => e.listing.name.toLowerCase() === wanted);
-      if (crossMatches.length > 0) {
-        const choices = [
-          `${localFound.item} (this workspace)`,
-          ...crossMatches.map((e) => `${e.item} (${e.sourceWsName} / ${e.vaultName})`),
-        ].join(", ");
-        throw new Refused(`Multiple secrets named ${JSON.stringify(localFound.listing.name)}: pass the item id instead: ${choices}.`);
-      }
-      return localFound;
-    };
-    // Keep the prefix and any remaining reads in one snapshot: another connection may change an earlier item between them.
-    this.#d.db.exec("SAVEPOINT vault_find_listing");
-    try {
-      if (lock === null) {
-        const prefix = this.#d.plain.firstItems(ws, email, LISTING_PREFIX);
-        const found = this.#plainListings(prefix.map((entry) => entry.value)).find(matches);
-        if (found !== undefined) return checkLocalCollision(found);
-        if (prefix.length >= LISTING_PREFIX) {
-          const rest = this.#plainListings(this.#d.plain.itemsAfter(ws, email, prefix.at(-1)!.id)).find(matches);
-          if (rest !== undefined) return checkLocalCollision(rest);
-        }
-        return this.#findCrossListing(ws, session, wanted, email);
-      }
-      const sub = memberWithEmail(lock, email)?.sub;
-      if (sub === undefined) return this.#findCrossListing(ws, session, wanted, email);
-      const inVault = (vault: Vault, short: boolean): Listed | undefined => {
-        if (!vault.members.includes(sub)) return undefined;
-        const listings = (items: Item[]) => this.#vaultListings(lock, vault, items);
-        // After the short vault prefix, use the original full item read: a miss across many vaults should not pay a
-        // prefix probe for every vault.
-        if (!short) return listings(this.#d.vaults.items(lock.ws, vault.id)).find(matches);
-        const prefix = this.#d.vaults.firstItems(lock.ws, vault.id, LISTING_PREFIX);
-        const found = listings(prefix.map((entry) => entry.value)).find(matches);
-        if (found !== undefined || prefix.length < LISTING_PREFIX) return found;
-        return listings(this.#d.vaults.itemsAfter(lock.ws, vault.id, prefix.at(-1)!.id)).find(matches);
-      };
-      const prefix = this.#d.vaults.firstVaults(lock.ws, LISTING_PREFIX);
-      for (const entry of prefix) {
-        const found = inVault(entry.value, true);
-        if (found !== undefined) return checkLocalCollision(found);
-      }
-      if (prefix.length >= LISTING_PREFIX) {
-        for (const vault of this.#d.vaults.vaultsAfter(lock.ws, prefix.at(-1)!.id)) {
-          const found = inVault(vault, false);
-          if (found !== undefined) return checkLocalCollision(found);
-        }
-      }
-      return this.#findCrossListing(ws, session, wanted, email);
-    } finally { this.#d.db.exec("RELEASE vault_find_listing"); }
-  }
-
-  #findCrossListing(ws: string, session: string, wanted: string, email: string): Listed | undefined {
-    const entries = this.#crossListings(ws, session, email);
-    const toListed = (e: CrossListing & { owner?: string }): Listed => ({
+    const toCrossListed = (e: CrossListing & { owner?: string }): Listed => ({
       vault: e.vault,
       vaultName: e.vaultName,
       scope: "personal",
@@ -1270,15 +1230,70 @@ export class Secrets {
       listing: e.listing,
       cross: { workspace: e.sourceWs, workspaceName: e.sourceWsName, vaultName: e.vaultName },
     });
-    const byId = entries.find((e) => e.item.toLowerCase() === wanted);
-    if (byId !== undefined) return toListed(byId);
-    const byName = entries.filter((e) => e.listing.name.toLowerCase() === wanted);
-    if (byName.length === 1) return toListed(byName[0]!);
-    if (byName.length > 1) {
-      const choices = byName.map((e) => `${e.item} (${e.sourceWsName} / ${e.vaultName})`).join(", ");
-      throw new Refused(`Multiple cross-workspace secrets are named ${JSON.stringify(byName[0]!.listing.name)}: pass the item id instead: ${choices}.`);
-    }
-    return undefined;
+    // Keep the prefix and any remaining reads in one snapshot: another connection may change an earlier item between them.
+    this.#d.db.exec("SAVEPOINT vault_find_listing");
+    try {
+      const localByName: Listed[] = [];
+      if (lock === null) {
+        const scanPlain = (items: PlainItem[]): Listed | undefined => {
+          for (const l of this.#plainListings(items)) {
+            if (l.item.toLowerCase() === target) return l;
+            if (l.listing.name.toLowerCase() === target) localByName.push(l);
+          }
+          return undefined;
+        };
+        const prefix = this.#d.plain.firstItems(ws, email, LISTING_PREFIX);
+        const exact = scanPlain(prefix.map((entry) => entry.value));
+        if (exact !== undefined) return exact;
+        if (prefix.length >= LISTING_PREFIX) {
+          const exactRest = scanPlain(this.#d.plain.itemsAfter(ws, email, prefix.at(-1)!.id));
+          if (exactRest !== undefined) return exactRest;
+        }
+      } else {
+        const sub = memberWithEmail(lock, email)?.sub;
+        if (sub !== undefined) {
+          const scanVault = (vault: Vault, short: boolean): Listed | undefined => {
+            if (!vault.members.includes(sub)) return undefined;
+            const scanItems = (items: Item[]): Listed | undefined => {
+              for (const l of this.#vaultListings(lock, vault, items)) {
+                if (l.item.toLowerCase() === target) return l;
+                if (l.listing.name.toLowerCase() === target) localByName.push(l);
+              }
+              return undefined;
+            };
+            if (!short) return scanItems(this.#d.vaults.items(lock.ws, vault.id));
+            const prefix = this.#d.vaults.firstItems(lock.ws, vault.id, LISTING_PREFIX);
+            const exact = scanItems(prefix.map((entry) => entry.value));
+            if (exact !== undefined || prefix.length < LISTING_PREFIX) return exact;
+            return scanItems(this.#d.vaults.itemsAfter(lock.ws, vault.id, prefix.at(-1)!.id));
+          };
+          const prefix = this.#d.vaults.firstVaults(lock.ws, LISTING_PREFIX);
+          for (const entry of prefix) {
+            const exact = scanVault(entry.value, true);
+            if (exact !== undefined) return exact;
+          }
+          if (prefix.length >= LISTING_PREFIX) {
+            for (const vault of this.#d.vaults.vaultsAfter(lock.ws, prefix.at(-1)!.id)) {
+              const exact = scanVault(vault, false);
+              if (exact !== undefined) return exact;
+            }
+          }
+        }
+      }
+      const crossEntries = this.#crossListings(ws, session, email);
+      const exactCross = crossEntries.find((e) => e.item.toLowerCase() === target);
+      if (exactCross !== undefined) return toCrossListed(exactCross);
+      const crossByName = crossEntries.filter((e) => e.listing.name.toLowerCase() === target).map(toCrossListed);
+      const allByName = [...localByName, ...crossByName];
+      if (allByName.length === 0) return undefined;
+      if (allByName.length === 1) return allByName[0];
+      const choices = allByName.map((x) => this.#choiceLabel(x)).join(", ");
+      const label = JSON.stringify(allByName[0]!.listing.name);
+      if (localByName.length === 0) {
+        throw new Refused(`Multiple cross-workspace secrets are named ${label}: pass the item id instead: ${choices}.`);
+      }
+      throw new Refused(`Multiple secrets named ${label}: pass the item id instead: ${choices}.`);
+    } finally { this.#d.db.exec("RELEASE vault_find_listing"); }
   }
 
   /// Whether `viewer` decides request `r`: the plain library's item's owner, a member of the vault, or the owner for
@@ -1583,9 +1598,11 @@ export class Secrets {
     }
     const now = this.#d.now();
     const id = `r_${ulid(now)}`;
-    const mine = this.#mineOffer(session, ws, lock, found, decider, mode, runOn);
+    const owned = this.#mineOffer(session, ws, lock, found, decider, mode, runOn);
+    // (shared already: reused or offered as `mine`; not yet: offered all the same, `mineAsk`, the app sharing it first)
+    const mine = owned !== null && found.listing.mine === true ? owned : null;
     if (mine !== null) {
-      const source = this.keeper.source({ ws, vault: found.vault, item: found.item, mode, hosts, sub: mine, fits: (h) => this.#mineFits(h) });
+      const source = this.keeper.source({ ws, vault: found.vault, item: found.item, mode, hosts, sub: mine });
       if (source !== null) {
         const reused = await this.#reuse(session, thread, source, {
           id, ws, vault: found.vault, item: found.item, session, chat: thread === null ? "" : threadAddress(thread.thread.channel, thread.thread.threadTs), mode, reason: a.reason.trim(),
@@ -1602,7 +1619,7 @@ export class Secrets {
       box: plain ? "" : this.keeper.open(id), at: Math.floor(now / 1000), status: "pending", ...(ownerEmail ? { owner: ownerEmail } : {}),
       ...(cross !== undefined ? { cross } : {}),
       ...(mode === "browser" && !plain && cross === undefined ? this.#renewalOf(ws, found.item) : {}),
-      ...(mine !== null ? { mine: true as const } : {}),
+      ...(mine !== null ? { mine: true as const } : owned !== null ? { mineAsk: true as const } : {}),
     };
     const kept: Kept = { request, thread: null, cardTs: null };
     if (thread !== null) {
@@ -1630,30 +1647,31 @@ export class Secrets {
   }
 
   /// The vault owner's sub where a request of `session` for `found` in `mode` (run on `runOn`, null: here) is offered for
-  /// all the chats they start here (`mine`), else null: never the plain library, another workspace's item, another
-  /// station's commands or a sign-in (`#mineOf` the rest).
+  /// all the chats they start here (`mine` or `mineAsk`), else null: never the plain library, another workspace's item,
+  /// another station's commands or a sign-in (`#mineOf` the rest).
   #mineOffer(session: string, ws: string, lock: LockState | null, found: Listed, decider: string | null, mode: Mode, runOn: unknown, own?: { chat?: boolean }): string | null {
     return found.cross === undefined && found.vault !== PLAIN && runOn === null && mode !== "browser" ? this.#mineOf(session, ws, lock, found, decider, own) : null;
   }
 
   /// secret_list: whether this chat's request for `found` as `secret_use` asks it by default (here, its first mode that
-  /// is not a sign-in; `person` as named) would be offered for all the chats its owner starts here (`mine`). `own`: one
-  /// call's memo of whether the chat is its starter's own, so a list walks the chat once, not once an item.
+  /// is not a sign-in; `person` as named) would be offered for all the chats its owner starts here (`mine` or `mineAsk`).
+  /// `own`: one call's memo of whether the chat is its starter's own, so a list walks the chat once, not once an item.
   offersMine(session: string, found: Listed, person?: string, own?: { chat?: boolean }): boolean {
     const mode = found.listing.modes.find((m) => m !== "browser");
-    if (mode === undefined || found.listing.mine !== true) return false;
+    if (mode === undefined) return false;
     const { ws, lock } = this.#placeOf(session);
     return this.#mineOffer(session, ws, lock, found, this.#deciderFor(session, ws, lock, found, person), mode, null, own) !== null;
   }
 
   /// The vault owner's sub where a use of `found` may be approved for all the chats they start here (`mine`), else null:
-  /// its item shared so by its owner, in a personal vault of this workspace; the chat started by that owner (an email, not
+  /// its item in a personal vault of this workspace (shared so by its owner or not: the caller says); the chat started by that owner (an email, not
   /// a platform's name), who decides it, and no one else has written in it. (Not the plain library, another workspace's
   /// item, another station's commands or a sign-in: the caller says.)
   #mineOf(session: string, ws: string, lock: LockState | null, found: Listed, decider: string | null, own?: { chat?: boolean }): string | null {
-    if (lock === null || found.listing.mine !== true) return null;
+    if (lock === null) return null;
     const vault = this.#d.vaults.vault(ws, found.vault);
     if (vault === null || vault.deleted || vault.scope === "workspace") return null;
+    if (!allows(found.listing.lasts ?? vault.lasts, "chat")) return null;
     const starter = this.#starter(session);
     if (starter === null || isPlatformName(starter) || !starter.includes("@") || decider !== starter) return null;
     const sub = this.#memberOf(lock, starter);
@@ -1766,7 +1784,7 @@ export class Secrets {
       ],
       ...(owner ? { assignee: owner.toLowerCase() } : {}),
       // The request as the app draws it; its outcome added once decided (#settle).
-      vault: { request: r.id, name: l.name, reason: r.reason, ...(r.command ? { command: r.command } : {}), mode: r.mode, hosts: hosted(r.mode) ? (r.hosts ?? l.hosts) : [], ...(r.runOn ? { station: r.runOn.name } : {}), ...(r.timeout ? { timeout: r.timeout } : {}), ...(r.cross ? { cross: r.cross } : {}), ...(r.mine ? { mine: true } : {}) },
+      vault: { request: r.id, name: l.name, reason: r.reason, ...(r.command ? { command: r.command } : {}), mode: r.mode, hosts: hosted(r.mode) ? (r.hosts ?? l.hosts) : [], ...(r.runOn ? { station: r.runOn.name } : {}), ...(r.timeout ? { timeout: r.timeout } : {}), ...(r.cross ? { cross: r.cross } : {}), ...(r.mine ? { mine: true } : {}), ...(r.mineAsk ? { mineAsk: true } : {}) },
     };
     return this.#postCard(session, thread, text, tr(stationLang(), "station.vault.card.hintApprove"), card, owner, requireEmpty, r, signal);
   }
@@ -2649,10 +2667,7 @@ export class Secrets {
     const read = this.#d.db.prepare("SELECT body, thread, card_ts FROM vault_requests WHERE ws = ? AND id = ? AND status = 'pending'");
     const write = this.#d.db.prepare(`UPDATE vault_requests SET body = ?
       WHERE ws = ? AND id = ? AND status = 'pending' AND body = ? AND thread IS ? AND card_ts IS ?
-        AND (
-          EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ? AND body = ?)
-          OR EXISTS (SELECT 1 FROM vault_boxes WHERE ws = ? AND device = ? AND body = ?)
-        )`);
+        AND EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ? AND body = ?)`);
     let checked = JSON.stringify(cert), complete = true;
     for (const id of requests) {
       let settled = false;
@@ -2671,7 +2686,7 @@ export class Secrets {
         if (row === undefined) { settled = true; break; }
         const k: Kept = { request: JSON.parse(row.body), thread: row.thread ?? null, cardTs: row.card_ts ?? null };
         if (!this.#sealSave(k.request, lock, held.value, sub, email)) { settled = true; break; }
-        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, signer, held.body, lock.ws, cert.device, held.body).changes === 0) continue;
+        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, signer, held.body).changes === 0) continue;
         this.#trackSaved(k);
         this.#told(k.request);
         settled = true;
@@ -2803,13 +2818,14 @@ export class Secrets {
     if (status !== "granted") this.keeper.drop(r.id);
     this.#audit(k.request, k.request.browse !== undefined && status === "granted" ? "browse_granted" : status, "");
     this.#told(k.request);
+    const deferBrowserUseNotice = status === "granted" && k.request.mode === "browser" && !k.request.save && !k.request.describe && !k.request.remove && this.#d.browsers !== undefined;
     if (status === "granted" && k.request.mode === "browser" && !k.request.describe && !k.request.remove) {
       this.#renewalGranted(k.request);
-      this.#signIn(k.request);
+      this.#signIn(k.request, deferBrowserUseNotice ? this.#saidDecided(k.request, browseItems) : undefined);
     }
     // The agent is told in its session: no tool call waits for it.
     // (one the agent withdrew itself: it knows, from secret_cancel's answer)
-    if (status !== "expired" && status !== "withdrawn") {
+    if (!deferBrowserUseNotice && status !== "expired" && status !== "withdrawn") {
       try {
         this.#d.hub.notify(r.session, this.#saidDecided(k.request, browseItems));
       } catch {
@@ -2847,24 +2863,60 @@ export class Secrets {
     if (currentVault === undefined || currentItem === undefined) throw new Refused("the request's vault or item changed; try again");
   }
 
+  #formatBrowserInstallNotice(base: string, report: SignInInstallReport | void): string {
+    if (!report) return base;
+    const notes: string[] = [];
+    if (report.replacedRequests.length > 0) {
+      notes.push(`Cleared prior browser state on overlapping site(s) and replaced previous grant(s): ${report.replacedRequests.join(", ")}.`);
+    }
+    if (report.skippedExpired > 0) {
+      const when = report.latestExpiredAt !== null ? ` (latest expired at ${new Date(report.latestExpiredAt * 1000).toISOString()})` : "";
+      notes.push(`Note: skipped ${report.skippedExpired} expired cookie(s)${when}; ${report.installedCookies} live cookie(s) installed. If the site still asks to sign in, the server session may have expired — use sign_in with again: true to re-authenticate and update the vault item.`);
+    }
+    return notes.length > 0 ? `${base}\n${notes.join("\n")}` : base;
+  }
+
   /// A sign-in granted: put into the chat's browser while the grant lasts.
-  #signIn(r: Request) {
+  #signIn(r: Request, grantedNotice?: string) {
+    const tell = (text: string) => {
+      try { this.#d.hub.notify(r.session, text); } catch { /* The session is gone: nobody to tell. */ }
+    };
+    const tellFailed = (why: string) => {
+      if (grantedNotice !== undefined) {
+        tell(`The sign-in request ${r.id} was approved, but its state could not be installed in this chat's browser: ${why}`);
+      }
+    };
     const held = this.keeper.usable(r.session, r.id);
     const cookies = typeof held === "string" ? null : valueOf(held.secret);
-    if (typeof held === "string" || cookies === null || this.#d.browsers === undefined) return;
+    if (typeof held === "string" || cookies === null || this.#d.browsers === undefined) {
+      if (grantedNotice !== undefined) tellFailed(typeof held === "string" ? held : "no saved browser state");
+      return;
+    }
     if (held.request.vault === PLAIN && held.grant.scope === "once" && !this.#previousExited) {
       // An older process may still use its in-memory copy without the conditional claim. Wait for its real exit.
-      void this.#d.backfill!.previousGone!.then(() => this.#signIn(r)).catch((error) =>
-        log.warn("vault", "a sign-in could not wait for the previous station", { request: r.id, error: (error as Error).message }));
+      void this.#d.backfill!.previousGone!.then(() => this.#signIn(r, grantedNotice)).catch((error) => {
+        const msg = (error as Error).message;
+        log.warn("vault", "a sign-in could not wait for the previous station", { request: r.id, error: msg });
+        tellFailed(msg);
+      });
       return;
     }
     if (!this.keeper.spend(r.id)) {
       log.warn("vault", "a one-use sign-in grant was already used or changed", { request: r.id });
+      tellFailed("the one-use sign-in grant was already used or changed");
       return;
     }
     this.#audit(r, "use", `browser ${held.grant.hosts.join(" ")}`);
-    void this.#d.browsers.signIn(r.session, { request: r.id, workspace: r.ws, sites: held.grant.hosts, cookies, until: held.grant.exp }).catch((e) =>
-      log.warn("vault", "a sign-in could not be put into its chat's browser", { request: r.id, error: (e as Error).message }));
+    void this.#d.browsers.signIn(r.session, { request: r.id, workspace: r.ws, sites: held.grant.hosts, cookies, until: held.grant.exp }).then(
+      (report) => {
+        if (grantedNotice !== undefined) tell(this.#formatBrowserInstallNotice(grantedNotice, report));
+      },
+      (e) => {
+        const msg = (e as Error).message;
+        log.warn("vault", "a sign-in could not be put into its chat's browser", { request: r.id, error: msg });
+        tellFailed(msg);
+      },
+    );
   }
 
   /// `session`'s chat has a new context in the browser (Chrome started again): its sign-ins still granted put in again.

@@ -34,6 +34,11 @@
 //
 // Each size of each way is measured in a worker thread of its own (`pc-scale-gate-support.mjs`), beside the tests.
 //
+// One station's event, as the sidebar's stations (`stations`) and a new chat's page (`newChat`) held open take it, is
+// held the same way (`stations-scale-gate-support.mjs`): each kind of event costs as much at 120 stations as at 12 (its
+// statements, writes, overview bytes read and stations' rows made within 5 %), and one that changes neither page (a
+// machine's reading whose row says the same, a tick no page reads) makes neither again.
+//
 //   PIONC=<pionc> node --test pion/client-core/test/pc-scale-gate.test.mjs
 //   PC_GATE_PRINT=1 ... (prints what was counted)
 
@@ -47,6 +52,7 @@ import { fileURLToPath } from "node:url";
 
 import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
 import { DIMS, READS, VIEWED, WS, byId, clone, costOf, dbOf, measureIn, opened, read, workspaceOf } from "./pc-scale-gate-support.mjs";
+import { SIZES, eventsAt, stationsFaults } from "./stations-scale-gate-support.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -351,6 +357,84 @@ describe("pc-scale-gate", { concurrency: true }, () => {
       assert.equal(down.values.at(-1).state, "fresh", "then made whole of it");
       assert.equal(down.values.at(-1).station.online, false, "its station said down");
       await sameAsWhole(pion, db, "a station down as a run began", [down.values.at(-1).key]);
+    } finally {
+      pion.close();
+    }
+  });
+
+  // (one station's event as the sidebar's stations and a new chat's page, both held, take it: each kind of event as much
+  // at 120 stations as at 12, and one that changes neither page makes neither again: `stations-scale-gate-support.mjs`)
+  test("one station's event costs the stations' list and a new chat's page as much at 120 stations as at 12", async () => {
+    const [a, b] = await Promise.all(SIZES.map((n) => eventsAt(bin, dir, n)));
+    if (process.env.PC_GATE_PRINT) console.log(JSON.stringify({ stations: { small: a, big: b } }, null, 1));
+    assert.deepEqual(stationsFaults(a, b), []);
+    // (the judging itself: a count that grows past 1.05x, a recompute on an irrelevant event, or a write on a zero-write event fails)
+    const grown = structuredClone(b);
+    grown[0].statements = Math.max(a[0].statements + 2, Math.ceil(a[0].statements * 1.1));
+    assert.ok(stationsFaults(a, grown).length > 0, "grown statements must fail");
+    const recomputed = structuredClone(b);
+    recomputed[0].newChatRuns = 1;
+    assert.ok(stationsFaults(a, recomputed).length > 0, "irrelevant event recomputing must fail");
+    const wrote = structuredClone(b);
+    wrote[1].writes = 1;
+    assert.ok(stationsFaults(a, wrote).length > 0, "zero-write event writing must fail");
+    const unacc = structuredClone(b);
+    unacc[0].unaccounted = 1;
+    assert.ok(stationsFaults(a, unacc).length > 0, "unaccounted station row reset must fail");
+    const missingUnacc = structuredClone(b);
+    missingUnacc[0].unaccounted = undefined;
+    assert.ok(stationsFaults(a, missingUnacc).length > 0, "missing unaccounted counter must fail");
+    const silentMove = structuredClone(b);
+    const moveIdx = silentMove.findIndex((r) => r.moves);
+    silentMove[moveIdx].saidNewChat = 0;
+    silentMove[moveIdx].newChatRuns = 0;
+    assert.ok(stationsFaults(a, silentMove).length > 0, "moving event missing newChat refresh must fail");
+    const dupFrame = structuredClone(b);
+    dupFrame[moveIdx].saidNewChat = 2;
+    assert.ok(stationsFaults(a, dupFrame).length > 0, "duplicate frame on moving event must fail");
+    const missingSaid = structuredClone(b);
+    missingSaid[moveIdx].saidNewChat = undefined;
+    assert.ok(stationsFaults(a, missingSaid).length > 0, "missing saidNewChat must fail");
+    const badPayload = structuredClone(b);
+    badPayload[moveIdx].payloadOk = false;
+    assert.ok(stationsFaults(a, badPayload).length > 0, "moving event with payloadOk=false must fail");
+  });
+
+  test("the model panel pages through an OpenRouter catalog under the frame cap", async () => {
+    const stations = workspaceOf("stations", 5);
+    const { overview } = byId(stations, "maple");
+    const id = "openrouter-maple-0";
+    const profile = overview.profiles.find((p) => p.id === id);
+    const models = Array.from({ length: 334 }, (_, i) => `example/openrouter-model-${i}`);
+    const disabled = models[0];
+    Object.assign(profile, { models: models.slice(1), named: [disabled], check: { ...profile.check, models }, disabledModels: [disabled] });
+    overview.profileModelDelta = true;
+    const { db } = dbOf(dir, stations, "model-pages");
+    const pion = new Pion(bin);
+    try {
+      await opened(pion, db, stations);
+      const target = { scope: WS, station: VIEWED.station, id };
+      const detail = (await read(pion, db, { topic: "profileDetail", ...target })).values.at(-1);
+      assert.equal(detail.profile.id, id);
+      assert.equal(detail.profile.availableCount, models.length);
+      assert.equal(detail.profile.check?.models, undefined);
+      assert.ok(Buffer.byteLength(JSON.stringify(detail)) <= DETAIL_BYTES);
+      const rows = [];
+      let cursor;
+      do {
+        const value = (await read(pion, db, { topic: "profileModels", ...target, ...(cursor ? { cursor } : {}) })).values.at(-1);
+        assert.equal(value.state, "fresh");
+        assert.equal(value.profileModelDelta, true);
+        assert.equal(value.totalCount, cursor ? undefined : models.length);
+        assert.equal(value.enabledCount, cursor ? undefined : models.length - 1);
+        assert.ok(Buffer.byteLength(JSON.stringify(value)) <= 24 * 1024);
+        rows.push(...value.items);
+        assert.equal(value.hasMore, !!value.nextCursor);
+        if (value.nextCursor) assert.ok(Number(value.nextCursor) > Number(cursor ?? 0));
+        cursor = value.nextCursor;
+      } while (cursor);
+      assert.deepEqual(rows.map((r) => r.id).sort(), models.sort());
+      assert.deepEqual(rows.filter((r) => r.disabled).map((r) => r.id), [disabled]);
     } finally {
       pion.close();
     }

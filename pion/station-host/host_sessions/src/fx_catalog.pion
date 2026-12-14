@@ -1,6 +1,5 @@
 import "base_codec"
 import "host_runtime"
-import "pieces"
 import "proc"
 import "station_sys"
 import "station_drivers"
@@ -129,13 +128,22 @@ fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profil
   let walk = FxWalk::new()
   let _ = host_runtime::with_child(w, argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: p.home, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
     match walk.heard(base_codec::json_null(), p.home) { Some(line) => write_line(w, child, line)?; None => () }
-    let parts = pieces::Pieces::new()
+    let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
     let deadline = clock_now_ms(w) + 60000L
     while !walk.done && !host_runtime::cancelled(stop) && clock_now_ms(w) < deadline {
       let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
       match proc::child_read_stdout_timeout(w, child, 65536, 50)? {
         Data(bytes) => {
-          for raw in parts.lines(bytes) {
+          let (lines,_) = scanner.push(bytes)
+          for item in lines {
+            let raw = match item {
+              Whole(b) => b
+              Skipped(_,head,_) => {
+                let id = extract_json_rpc_str_id(head)
+                if (id == Some("init") || id == Some("open") || id == Some("config")) && field(rpc_head(head),"method") == "" { return Ok(()) }
+                continue
+              }
+            }
             match base_codec::json_parse(raw.to_string()) {
               Ok(frame) => match walk.heard(frame, p.home) { Some(line) => write_line(w, child, line)?; None => () }
               Err(_) => ()

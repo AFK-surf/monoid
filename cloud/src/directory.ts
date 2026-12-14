@@ -25,6 +25,7 @@ import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput
 import type { Listed, Relays, relays } from "./relays";
 import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
 import { DirectoryAdmin } from "./directory/admin";
+import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
@@ -64,6 +65,7 @@ export class Directory extends DurableObject<Env> {
   #referrals: DirectoryReferrals;
   #compute!: DirectoryCompute;
   #admin: DirectoryAdmin;
+  #pages: DirectoryAdminPages;
   #feedback: DirectoryFeedback;
   #hub: DirectoryHub;
 
@@ -98,7 +100,7 @@ export class Directory extends DurableObject<Env> {
       betaTold: (sub) => this.#admin.betaTold(sub),
       setBeta: (sub, on) => this.setBeta(sub, on),
       setMayCreate: (sub, on) => this.setMayCreate(sub, on),
-      inviteCodes: () => this.inviteCodes(),
+      inviteCodes: (usedBy, codes) => this.inviteCodes(usedBy, codes),
       keepCounts: (force) => this.#admin.keepCounts(force),
       changed: (workspace, list, also, only, stations, membershipsChanged) => this.#workspaces.changed(workspace, list, also, only, stations, membershipsChanged),
       notifyStationPeers: (workspace, skip) => this.#workspaces.notifyStationPeers(workspace, skip),
@@ -127,10 +129,12 @@ export class Directory extends DurableObject<Env> {
       locked: (workspace) => this.#locks.locked(workspace),
       moved: (workspace) => this.#locks.moved(workspace),
       lockAllowsStation: (workspace, station) => this.#locks.lockAllowsStation(workspace, station),
+      lockMembers: (workspace) => this.#locks.lockMembers(workspace),
+      lockStations: (workspace) => this.#locks.lockStations(workspace),
       lockRequestCount: (workspace, sub, role) => this.#locks.lockRequestCount(workspace, sub, role),
       lockTurnedOff: (workspace, genesis, after) => this.#locks.lockTurnedOff(workspace, genesis, after),
       lockAfter: (workspace, after) => this.#locks.lockAfter(workspace, after),
-      appendLockInternal: (workspace, raw, fork) => this.#locks.appendLockInternal(workspace, raw, fork),
+      appendLockInternal: (workspace, raw) => this.#locks.appendLockInternal(workspace, raw),
       stationSeesSub: (station, sub, workspace) => this.#locks.stationSeesSub(station, sub, workspace),
       resetFixesMarked: () => this.#feedback.resetFixesMarked(),
       resetDevicesSeen: (of) => this.#locks.resetDevicesSeen(of),
@@ -148,11 +152,12 @@ export class Directory extends DurableObject<Env> {
     this.#workspaces = new DirectoryWorkspaces(this.#db, host);
     this.#members = new DirectoryMembers(this.#db, host);
     this.#referrals = new DirectoryReferrals(this.#db, host);
-    this.#compute = new DirectoryCompute(this.#db, host, (sub, workspace, station) => this.#stations.removeStation(sub, workspace, station), {
+    this.#compute = new DirectoryCompute(this.#db, host, (sub, workspace, station) => this.#stations.removeStation(sub, workspace, station, true), {
       seal: async (token) => SEALED + (await seal(this.env, L4ES_TOKEN_PURPOSE, token)),
       unseal: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, L4ES_TOKEN_PURPOSE, sealed.slice(SEALED.length)) : null),
     });
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
+    this.#pages = new DirectoryAdminPages(this.#db, this.#admin);
     this.#feedback = new DirectoryFeedback(this.#db, host);
     this.#hub = new DirectoryHub(this.#db, host);
 
@@ -389,10 +394,8 @@ export class Directory extends DurableObject<Env> {
     sub: string,
     workspace: string,
     entries: unknown,
-    keep = false,
-    cas = false,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
-    return this.#locks.appendLock(sub, workspace, entries, keep, cas);
+    return this.#locks.appendLock(sub, workspace, entries);
   }
 
   personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {
@@ -695,12 +698,39 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.adminWorkspaces();
   }
 
+  // ── the console a page at a time (directory/admin-pages.ts) ──
+
+  adminOverview(fixes?: { number: number; version: number; parts: string[] }[]): AdminOverview {
+    if (fixes) this.#feedback.markFixed(fixes);
+    return this.#pages.adminOverview();
+  }
+
+  adminUsersPage(ask: PageAsk): PageOf<"users", AdminUser> & { pending: AdminPending[] } {
+    return this.#pages.adminUsersPage(ask);
+  }
+
+  adminWorkspacesPage(ask: PageAsk): PageOf<"workspaces", AdminWorkspace> & { newest_version: string | null } {
+    return this.#pages.adminWorkspacesPage(ask);
+  }
+
+  adminInviteCodesPage(ask: PageAsk, redact: boolean): PageOf<"codes", InviteCodeView> & { next_expiry: number | null } {
+    return this.#pages.adminInviteCodesPage(ask, redact);
+  }
+
+  adminUser(id: string): { user: AdminUser; workspaces: AdminWorkspace[]; codes: InviteCodeView[] } | { pending: AdminPending } {
+    return this.#pages.adminUser(id);
+  }
+
+  adminWorkspace(id: string): { workspace: AdminWorkspace; users: { sub: string; last_seen: number | null }[]; newest_version: string | null } {
+    return this.#pages.adminWorkspace(id);
+  }
+
   adminLoad(): DirectoryLoad {
     return this.#admin.adminLoad();
   }
 
-  inviteCodes(): InviteCodeView[] {
-    return this.#admin.inviteCodes();
+  inviteCodes(usedBy: string | null = null, codes: readonly string[] | null = null): InviteCodeView[] {
+    return this.#admin.inviteCodes(usedBy, codes);
   }
 
   createInviteCode(sub: string, note: unknown, days: unknown, beta = false): InviteCodeView {
@@ -840,11 +870,14 @@ export class Directory extends DurableObject<Env> {
     return this.#feedback.addFeedback(input);
   }
 
-  adminFeedback(slim = false): AdminFeedback[] {
+  /** The console's reports; `fixes` (the changelog's) marked first, in this one call (api.ts feedbackList). */
+  adminFeedback(slim = false, fixes?: { number: number; version: number; parts: string[] }[]): AdminFeedback[] {
+    if (fixes) this.#feedback.markFixed(fixes);
     return this.#feedback.adminFeedback(slim);
   }
 
-  adminFeedbackItem(idOrRef: string): AdminFeedback {
+  adminFeedbackItem(idOrRef: string, fixes?: { number: number; version: number; parts: string[] }[]): AdminFeedback {
+    if (fixes) this.#feedback.markFixed(fixes);
     return this.#feedback.adminFeedbackItem(idOrRef);
   }
 

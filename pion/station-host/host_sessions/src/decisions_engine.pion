@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "host_connects"
@@ -442,7 +443,9 @@ fn decision_fingerprint_fs(data : String, profile : base_codec::Json) -> String 
     Some(conn) => base_codec::json_arr([base_codec::json_str(conn.base), base_codec::json_str(conn.key), base_codec::json_str(conn.provider)])
     None => base_codec::json_null()
   }
-  let disabled = match prop(profile, "disabledModels") { Arr(xs) => base_codec::json_arr(xs); _ => base_codec::json_arr([]) }
+  let disabled = if field(profile, "modelPolicy") == "allowlist" {
+    base_codec::json_arr([base_codec::json_str("allowlist"), strs_json(station_drivers::profile_allowed_models(profile).unwrap_or([]))])
+  } else { match prop(profile, "disabledModels") { Arr(xs) => base_codec::json_arr(xs); _ => base_codec::json_arr([]) } }
   let named = match prop(profile, "models") { Arr(xs) if xs.length() > 0 => base_codec::json_arr(xs); _ => base_codec::json_arr([]) }
   let payload = base_codec::json_arr([
     base_codec::json_str(field(profile, "id")),
@@ -490,6 +493,9 @@ fn sort_dedup_decision_models(models : Array[String]) -> Array[String] {
 }
 
 fn dec_model_disabled(profile : base_codec::Json, model : String) -> Bool {
+  if field(profile, "modelPolicy") == "allowlist" {
+    return station_drivers::profile_model_disabled_for(driver_profile_of_json(profile), "", model)
+  }
   string_items(prop(profile, "disabledModels")).contains(model)
 }
 
@@ -764,7 +770,7 @@ fn dec_gather_undecided_page(db : sql_db::Db, has_cursor : Bool, cur_at : Int64,
 /// Live pre-dispatch check against `<data>/config.json`: returns `true` only if automatic decisions are still enabled
 /// and still configured for `rule_model`. Prevents queued manual/auto tasks from invoking an old provider after disable/switch.
 fn dec_task_still_active(data : String, rule_model : String) -> Bool {
-  let raw = match station_sys::read_file_strict(data + "/config.json") { Ok(b) => b.to_string(); Err(_) => return false }
+  let raw = match host_native::config_snapshot(data) { Ok(b) => b.raw; Err(_) => return false }
   let cfg = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return false }
   let comp = prop(prop(cfg, "automaticDecisions"), "completion")
   prop(comp, "enabled") is Bool(true) && field(comp, "model") == rule_model

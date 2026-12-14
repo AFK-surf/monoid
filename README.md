@@ -35,7 +35,7 @@ Use each runtime's own subscription login, a provider API key, or a local model 
 
 | Category | Supported |
 | --- | --- |
-| **Agent runtimes (11)** | Claude Code, Codex, Cursor, GitHub Copilot, Kiro, Devin, Grok Build, DeepSeek Harness, Hermes Agent, Antigravity CLI, Pi |
+| **Agent runtimes (14)** | Claude Code, Codex, Cursor, GitHub Copilot, Kiro, Devin, Grok Build, DeepSeek Harness, Hermes Agent, Antigravity CLI, Pi, fx, ACP, Monoid Agent Runtime (separate installation) |
 | **Model providers and gateways** | OpenAI, Anthropic, Google Gemini, Google Vertex AI, xAI, Mistral, DeepSeek, Qwen, Kimi / Kimi Code, Z.ai, MiniMax, Xiaomi MiMo, Ant Ling, OpenRouter, Vercel AI Gateway, OpenCode Zen / Go, Command Code, Open Design, Cloudflare AI Gateway, Azure OpenAI, Cloudflare Workers AI, Groq, Together AI, Fireworks, Cerebras, Hugging Face, NVIDIA, Baseten (plus China endpoints for Qwen, Kimi, Z.ai, and MiniMax) |
 | **Local and custom endpoints** | Ollama, custom OpenAI-compatible or Anthropic-compatible HTTP endpoints |
 | **GPU sandboxes** | Google Colab (G4, L4, T4) via your own Google Colab accounts |
@@ -99,14 +99,14 @@ Standard is unlocked with an invite code, or by referring 3 friends: each friend
 
 - **Station (`station/`, `pion/station/`).** TypeScript on bundled Node with prebuilt native parts (Rust launcher, runner, mesh, and screen, plus Swift Helper on macOS) and a Pion reader/builder (`pion/station/`) that does every read, index build, and output parse. A pure-Pion station (`pion/station-host/` on the packages in `pion/station-main/`) ships beside it as an opt-in engine. The station keeps agent sessions alive across restarts, connects outbound to Slack, Feishu, and Comma, and stores chats in local SQLite. Nothing reaches a station from outside except over the encrypted iroh mesh.
 - **Workspace and cloud (`cloud/`).** A workspace groups people and stations. The cloud (Cloudflare Workers or self-hosted `workerd`) is the account system and nothing else: accounts, workspaces, member credentials, station registry, and encrypted relays. Chat content never passes through its database.
-- **Clients (`pion/app/`, `pion/ui/`, `client/core-ts/`, `pion/client-core/`).** One cross-platform app for Android, iOS, macOS, Windows, Linux, and the web, written in Pion on `AFK-surf/invar`. Every client runs the TypeScript client core (`client/core-ts/`: in Hermes in the native apps, in a worker on the web), which caches workspace state locally and syncs with stations over the mesh. The pure-Pion client core (`pion/client-core/`) ships alongside it in Android releases as a per-process opt-in (falling back to Hermes on startup failure), and can be selected at build time (`STILLFAIL_CORE=pion`) on other platforms.
+- **Clients (`pion/app/`, `pion/ui/`, `client/core-ts/`, `pion/client-core/`).** One cross-platform app for Android, iOS, macOS, Windows, Linux, and the web, written in Pion on `AFK-surf/invar`. Every native app (Android, iOS, macOS, Windows, Linux) runs the pure-Pion core (`pion/client-core/`) alone, with nothing of Hermes and no second core to switch or fall back to. The web app runs the same core compiled to WebAssembly in a worker. The TypeScript core (`client/core-ts/`) is the reference the Pion core is held to. The core caches workspace state locally and syncs with stations over the mesh.
 
 ## Repository
 
 | Path | Contents |
 | --- | --- |
 | `station/` | Station daemon (agent runtimes, Slack/Feishu/Comma, jobs, files, screens, vault), native parts (`station/native/`), and Docker setup (`station/docker/`) |
-| `client/` | Shared client core (`core-ts/`), its Hermes host (`hermes-host/`), Rust native shell (`shell/`), browser iroh (`iroh-wasm/`), and translations (`i18n/`) |
+| `client/` | The web's client core and the reference of the Pion one (`core-ts/`), Rust native shell (`shell/`), browser iroh (`iroh-wasm/`), and translations (`i18n/`) |
 | `apps/extension/` | Chrome and Edge extension to send browser pages, links, and selections to a chat ([README](apps/extension/README.md)) |
 | `libs/` | `mesh-transport` (Rust mesh packet transport) |
 | `pion/` | Pion workspaces: the cross-platform app (`app`: Android, iOS, macOS, Windows, Linux, web) and its component library (`ui`), the terminal client (`tui`), the station's reader/builder (`station`), the pure-Pion station (`station-host`, `station-main`, `station-test-harness`), `client-core`, the station CLI (`cli`), the auto-updater (`updater`), scheduling (`sched`), plugins (`plugin_sdk`, `plugin_registry`) and their Wasm interpreter (`wasm_vm`), lock and vault rules (`rules`), `base`, and `tools` |
@@ -151,14 +151,12 @@ Official monoid and still.fail builds send the following by default:
 
 | Signal | Sent by | Contents | How to turn off |
 | --- | --- | --- | --- |
-| **Usage counts and error reports** (PostHog) | Apps, only while signed in to still.fail's own cloud | Action names and page kinds fixed in code (never what an action carried, parameters, typed text, chat/station/file names, or message content), crashes, hangs, and errors, tied to account ID | Turn off **Send usage and error reports** in app settings. The device then sends nothing to PostHog and no traces either. |
-| **App request traces** (Google Cloud) | Apps, through the official cloud they sign in to (monoid or still.fail) | Operation names, timings, errors, account ID, and cloud-added network metadata (carrier, country, region, city, never IP). Never message content. Until startup reads the switch, traces stay on the device and requests ask not to be recorded. | Turn off **Send usage and error reports** in app settings (shown wherever the app sends traces). The cloud then keeps only failed, rate-limited, or slow requests from that device. |
+| **App request traces** (Google Cloud) | Apps, through the official cloud they sign in to (monoid or still.fail) | Operation names, timings, crash and hang summaries, errors, account ID, and cloud-added network metadata (carrier, country, region, city, never IP). Never message content. Until startup reads the switch, traces stay on the device and requests ask not to be recorded. | Turn off **Send usage and error reports** in app settings (shown wherever the app sends traces). The cloud then keeps only failed, rate-limited, or slow requests from that device. |
 | **Station request traces** (Google Cloud) | Stations | Failed or slow mesh request spans by default, plus cloud-added network metadata (carrier, country, region, city, never IP). Never message content. | Set `"telemetry": { "traces": false }` in `config.json`. |
 | **Station run logs** (Google Cloud) | Stations | Scrubbed runtime logs (home paths, emails, secrets, and quoted text removed), plus cloud-added network metadata (carrier, country, region, city, never IP) | A workspace admin turns them off in station **Diagnostics** settings, or with `"telemetry": { "logs": false }` in `config.json`. |
 
-- Station error reports to PostHog stay off unless the station operator turns them on.
 - Nothing in monoid reads other tools' accounts to identify you. Stations read agent runtime logins only to run agents and show them only to workspace devices.
-- Builds from this repository include no PostHog key and send no usage counts or error reports. Request traces follow the same settings switch when signed in to an official cloud. Official monoid apps connect to `app.monoid.build`. See the [privacy policy](https://monoid.build/en/privacy).
+- In builds from this repository, request traces follow the same settings switch when signed in to an official cloud. Official monoid apps connect to `app.monoid.build`. See the [privacy policy](https://monoid.build/en/privacy).
 
 ## Status
 

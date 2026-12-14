@@ -2231,6 +2231,13 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     Option::None => ()
   }
   let tail_open : signals::Signal[Bool] = signals::signal(false)
+  // Whether the page's numbers came: a chart still empty and waiting on its stations (or preparing its details) is
+  // short, so its foot is in view at once; the tail opened then mounted the workload and asked its windows before a
+  // single `/usage` answered, racing them on the same links (a cold open's 43 s on a phone of 12 stations).
+  let chart_settled = fn() {
+    let c = chart()
+    c is Some(_) && !settings::flag(c, "detailsPreparing") && !(settings::flag(c, "empty") && settings::flag(settings::field(c, "wait"), "reading"))
+  }
   let workload_mounted : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   // On non-phone windows (>= 600pt), keep `usageWorkload` warm while the workload block is still
   // unmounted (behind `tail_open` or `scrolls_window` virtualization), so shrinking the breakdown
@@ -2241,7 +2248,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     if v.window_w() >= 600.0 &&
     !workload_mounted.get() &&
     (sfbase::usage_workload_enabled.v)() &&
-    chart() is Some(_) &&
+    chart_settled() &&
     !usage_pick.summary.get() {
       ignore(workload())
     }
@@ -2260,7 +2267,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     }
     out
   }
-  sf::page_node(v, fn() { sf::t("web-pages.settings.usage.title") }, blocks, near_foot=(0.5, fn() { !tail_open.get() && chart() is Some(_) }, fn() { tail_open.set(true) }), fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.settings.usage.title") }, blocks, near_foot=(0.5, fn() { !tail_open.get() && chart_settled() }, fn() { tail_open.set(true) }), fn(b, key) {
     if key == "workload" {
       workload_mounted.set(true)
       b.owns(fn() { workload_mounted.set(false) }) |> ignore

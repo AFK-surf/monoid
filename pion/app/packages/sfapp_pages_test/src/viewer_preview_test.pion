@@ -379,6 +379,9 @@ test "viewer preview: copying a Mermaid SVG puts rasterized PNG on the clipboard
   let v = collections::opt_unwrap(sfbase::viewer.get())
   let host = hostapi::host()
   let prev_clip = host.clipboard_set_image
+  // (none confirming: a host with one takes the image by it, @hostapi.clipboard_set_image_then, past this hook)
+  let prev_then = host.clipboard_set_image_then
+  host.clipboard_set_image_then = Option::None
   let copied : Array[Bytes] = []
   host.clipboard_set_image = fn(b) {
     copied.push(b)
@@ -402,6 +405,7 @@ test "viewer preview: copying a Mermaid SVG puts rasterized PNG on the clipboard
   if !(v.copied == 1) { panic("assert_eq failed at viewer_preview_test.mbt:317") }
   if !(copied.length() == 1) { panic("assert_eq failed at viewer_preview_test.mbt:318") }
   host.clipboard_set_image = prev_clip
+  host.clipboard_set_image_then = prev_then
   t.draw()
 }
 

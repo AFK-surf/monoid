@@ -5,16 +5,16 @@ import { Effect } from "effect";
 import { Changelog } from "../src/changelog.ts";
 import { Choose } from "../src/choose.ts";
 import { Devices } from "../src/devices.ts";
-import type { PersonalLock } from "../src/personal-lock.ts";
+import { checkChain, type PersonalLock } from "../src/personal-lock.ts";
 import { pendingRow } from "../src/lock-pending.ts";
 import type { Rigs } from "../src/rigs.ts";
 import { parseTopic, type Topic } from "../src/protocol.ts";
 import { deepFreeze, isObject } from "../src/util.ts";
 import {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, PEOPLE, CHAT_MESSAGES, DRIVE, LETTERS_COUNT, JOB, JOB_LOG_LINES, OPENS, OTHER_WORKSPACE, OUTLINED, PEEKS, PLAIN_WORKSPACE, SEARCH, UP, VAULT_ITEM, cardCame, changelogFeed, changelogReleased,
-  chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
-  netOf, outlinedEdit, outlinedLog, outlinedSaid, outlinedWorking, overviewMoved, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
-  usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf,
+  chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, thingsHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
+  netOf, outlinedEdit, outlinedLog, outlinedRevision, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, telegramMoved, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
+  usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf, withInlineReport,
 } from "./real-size.ts";
 import { workloadWindow } from "../src/views/usage-workload.ts";
 import { logged } from "../src/log-lines.ts";
@@ -26,6 +26,7 @@ import { driveCount, kindOf } from "../src/drive.ts";
 import { Notices } from "../src/notices.ts";
 import { screensView } from "../src/screens.ts";
 import { terminalsView } from "../src/terminals.ts";
+import * as revisions from "../src/station/attachment-revisions.ts";
 import { sharedPlace } from "../src/station/rows-made.ts";
 import type { Store, Value } from "../src/store.ts";
 import { type FakeHost, flush } from "../src/testing.ts";
@@ -73,6 +74,7 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   // (an account's page on a station, sfpages/accounts.mbt: a Claude subscription of the chat's station lent to two more,
   // its allowance's resets of each kind; an account's page of all its stations by its key, settings/profile_new.mbt: the
   // ChatGPT one of the chat's station lent to three, its allowance the one read again, `quota`)
+  "profileModels": { topic: "profileModels", scope: "ws", station, id: "openrouter-maple-0" },
   "profile": { topic: "profile", scope: "ws", station, id: "claude-maple-0" },
   "profile key": { topic: "profile", scope: "ws", key: `sub:codex:${PEOPLE[0]!.email}` },
   // (the Profile overview's pools, sfpages/profiles_overview.mbt: 大屏's Profile place, 概览 switched to)
@@ -107,6 +109,7 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   "resources": { topic: "resources", scope: "ws", station },
   "workspace": { topic: "workspace", workspace: "ws" },
   "workspaceMarks": { topic: "workspaceMarks" },
+  "workspaceMarks summary": { topic: "workspaceMarks", summary: true },
   "longJobs": { topic: "longJobs", scope: "ws" },
   "archive": { topic: "archive", scope: "ws", limit: 60 },
   "search": { topic: "search", scope: "ws", query: SEARCH },
@@ -183,8 +186,12 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
 /// rows its room shows and a screen more, rounded up to ten, the same 30 on 小屏 (390×844, rows of 66) and on a wide
 /// screen (1280×800, rows of 54); `WINDOW_STEP` more as one is scrolled near its foot (`window_step`: a screen of rows,
 /// 20 at least).
-export const WINDOWS: Record<string, number> = { "chats": 30, "chats mine": 30, "chats grouped": 25 };
+export const WINDOWS: Record<string, number> = { "chats": 30, "chats mine": 30, "chats grouped": 26 };
 export const WINDOW_STEP = 20;
+/// A list grouped by project scrolled near its foot holds each group's first rows already (views.ts `GroupPaging`): what
+/// shows it more is a group's 还有 N 个对话 pressed (pion/app sfbase `chats_expand_group_query`: the group a step more,
+/// the window as many more), told so as it is grown: `project:board`, of every size of the workspace.
+export const WINDOW_GROUPS: Record<string, { group: string; groupRows: number }> = { "chats grouped": { group: "project:board", groupRows: WINDOW_STEP } };
 
 /// Those measured with the chat's six pages loaded (`CHAT_MESSAGES`), the rest with its last alone.
 export const LONG = new Set(["chat six pages", "chat compact six pages"]);
@@ -213,13 +220,12 @@ function innerOf(parts: { host: FakeHost; store: Store; data: Data; views?: View
   const personal = {
     standing: () => "member",
     root: () => null,
-    chain: () => null,
+    chain: (sub: string) => checkChain(OWN_LOCK, sub),
+    keyId: () => OWN_LOCK[0]!.sig.key,
     pinnedOf: () => OWN_LOCK,
-    // (their stations keeping as many other geneses as are told of at most, CANDIDATE_ROOTS_MAX: the vaults' notice
-    // and its `elsewhereRoots` at their largest)
-    elsewhereRoots: () => Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0").repeat(32)),
+    nonCasHead: () => null,
     signerUnsaid: () => false,
-    pendingShown: () => ownPendingOf(parts.host.nowMs()).map((item) => ({ item, row: pendingRow(item, STATIONS.map((s) => s.name)) })),
+    pendingShown: () => ownPendingOf(parts.host.nowMs()).map((item) => ({ item, row: pendingRow(item) })),
   };
   const inner = {
     host: parts.host, store: parts.store, runner: parts.store.runner, data: parts.data, views: parts.views, workspaces,
@@ -361,7 +367,7 @@ function devicesOf(base: number): J[] {
   return v;
 }
 
-export async function held(long = false, on: { host?: FakeHost; cold?: boolean } & HeldWith = {}) {
+export async function held(long = false, on: { host?: FakeHost; cold?: boolean; inline?: boolean | { text: string; inline: boolean } } & HeldWith = {}) {
   const chat = long ? CHAT_MESSAGES : OPENS;
   // (the workspace's devices as core.ts makes them: what each up station says, the rigs' none here)
   let devices: Devices | null = null;
@@ -401,6 +407,14 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
         workspaces: inner.workspaces, now: () => host.nowMs(), emailOf: (ws) => (ws === "ws" ? "me@x.com" : null),
         members: (ws) => ((data.shared({ topic: "workspace", workspace: ws }) as J)?.members ?? []),
         slackUsers: (station) => ((data.shared({ topic: "overview", station }) as J)?.slackUsers ?? []),
+        stationNameOf: (station) => {
+          const at = station.indexOf("/");
+          if (at < 0) return null;
+          const ws = station.slice(0, at);
+          const sid = station.slice(at + 1);
+          const st = ((data.shared({ topic: "workspace", workspace: ws }) as J)?.stations ?? []).find((s: J) => s?.id === sid);
+          return typeof st?.name === "string" && st.name !== "" ? st.name : null;
+        },
       });
       devices = new Devices({
         host, store, rigs: () => ({ devices: () => [] }) as unknown as Rigs, personal: () => null as unknown as PersonalLock,
@@ -420,6 +434,13 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
       ];
     },
   });
+  if (on.host === undefined) t.host.origin = "https://app.still.fail";
+  if (on.inline) {
+    const report = typeof on.inline === "object" ? on.inline : undefined;
+    // All reads of the same entries use the same files, including letters and later events.
+    const set = t.set;
+    t.set = (topic, value) => set(topic, (topic.topic === "thread" || topic.topic === "letters") && topic.station === CHAT.station && topic.thread === CHAT.thread ? withInlineReport(value, report) : value);
+  }
   if (on.after !== undefined) {
     const after = on.after({ host: t.host, store: t.store, data: t.data, inner: innerFor(t) });
     const compute = t.router.compute.bind(t.router);
@@ -574,11 +595,12 @@ export const CAUSES: Record<string, Cause> = {
       const said = messageAdded(base, t.host.nowMs(), chat, thingSaid(t.host.nowMs()));
       told(t, base, said);
       // (and the chat's whole log, where its things are found: views.ts `#thingsMade`)
-      t.set({ topic: "letters", station, thread: CHAT.thread }, lettersHeld(base, undefined, [(said[0]![1] as J).entries.at(-1)]));
+      t.set({ topic: "letters", station, thread: CHAT.thread, legacy: true }, lettersHeld(base, undefined, [(said[0]![1] as J).entries.at(-1)]));
+      t.set({ topic: "letters", station, thread: CHAT.thread, things: true }, thingsHeld(base, [(said[0]![1] as J).entries.at(-1)]));
     },
   },
   // A letter more from another chat.
-  letter: { run: ({ t, base }) => t.set({ topic: "letters", station, thread: CHAT.thread }, lettersHeld(base, LETTERS_COUNT + 1)) },
+  letter: { run: ({ t, base }) => t.set({ topic: "letters", station, thread: CHAT.thread, legacy: true }, lettersHeld(base, LETTERS_COUNT + 1)) },
   // A chat of the viewer's coming to wait on a card: its row, and the notice it makes (attention.ts `look`).
   card: {
     run: ({ t, base, notices }) => {
@@ -602,7 +624,7 @@ export const CAUSES: Record<string, Cause> = {
   // The chats' lists scrolled near their foot: each told a window a step more (the rows added go out, not the list).
   grown: {
     run: ({ t }) => {
-      for (const [name, rows] of Object.entries(WINDOWS)) t.window(topicOf(name), rows + WINDOW_STEP);
+      for (const [name, rows] of Object.entries(WINDOWS)) t.window(topicOf(name), rows + WINDOW_STEP, WINDOW_GROUPS[name]);
     },
   },
   // Another station gone down.
@@ -644,6 +666,9 @@ export const CAUSES: Record<string, Cause> = {
   login: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "login")) },
   archiving: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "archiving")) },
   off: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "off")) },
+  // Willow's Telegram connect: the code used by a second person (its users). A new code for it reaches no topic asked
+  // here: only the wizard's `connectFlow` (a form's, in NOT_MEASURED) carries the overview's pairing.
+  telegramPaired: { run: ({ t, base }) => t.set(overview("ws/willow"), telegramMoved(base)) },
   // A preset of Maple's changed on another device (its `presets` event, read again).
   preset: { run: ({ t, base }) => t.set({ topic: "presets", station }, presetsChanged(base, t.host.nowMs())) },
   // One of the person's presets changed on another device of theirs, carried here as a station told it
@@ -651,6 +676,13 @@ export const CAUSES: Record<string, Cause> = {
   carried: { run: ({ t, base }) => t.data.put("presetRecords", "ws", presetRecordsChanged(base, t.host.nowMs())) },
   // Others' presets read again as Maple told `presets` while they are shown: one of them changed.
   others: { run: ({ t, base, presets }) => presets.heard("ws", station, othersPresetsChanged(base, t.host.nowMs())) },
+  // Maple sends an overview-patch with only the account whose model another device disabled.
+  modelToggle: { run: ({ t, base }) => {
+    const profile = overviewOf(base, 0).profiles.find((p: J) => p.id === "openrouter-maple-0");
+    if (!profile) throw new Error("Maple's model catalog is missing");
+    const changed = { ...profile, models: profile.models.slice(1), disabledModels: [...profile.disabledModels, profile.models[0]] };
+    if (!t.data.patchOverview(station, null, null, { set: [changed] })) throw new Error("Maple's model update was not applied");
+  } },
   // A chat of Maple's moved to Willow and the next one moving (its `move` event, read again where shown).
   moving: { run: ({ t, base }) => { for (const a of MOVES_ASKED) t.set({ topic: "stationMove", station, ...a }, moveOf(base, a, 1)); } },
   // A build more out: the changelog read again (changelog.ts `read`: kept, and both of its ways told).
@@ -709,6 +741,21 @@ export const CAUSES: Record<string, Cause> = {
       }
     },
   },
+  // The station corrects a file on an existing row of the long chat. Use the same pending
+  // document, page validation and update as sync, including the original kept beside the entry.
+  attachmentRevision: {
+    run: ({ t, base }) => {
+      const { station, thread } = OUTLINED;
+      const db = t.data.of(station)!;
+      const answer = outlinedRevision(base);
+      revisions.check(db, station, thread);
+      const summary = { ...db.thread(station, thread), id: thread, entryRevision: answer.revisedThrough };
+      t.data.putThread(station, summary);
+      revisions.remember(db, station, thread, summary, true);
+      const page = revisions.page(answer, thread, 0, 0)!;
+      revisions.apply(db, station, thread, 0, page.items, page.through);
+    },
+  },
 };
 
 /// What goes out to each of `ASKED` as each cause happens, on a rig of its own (the chat's six pages' too where it is
@@ -731,7 +778,7 @@ async function sweepOf(): Promise<Sweep> {
   const causes: Caused[] = [];
   for (const [cause, c] of Object.entries(CAUSES)) {
     for (const long of c.long ? [false, true] : [false]) {
-      const h = await held(long);
+      const h = await held(long, { inline: true });
       try {
         // (frozen before the cause runs: what it was sent whole stays as sent, whatever the cause or a test does)
         for (const m of h.first.values()) deepFreeze(m);

@@ -24,6 +24,7 @@ mod crypto;
 mod dedup;
 mod ffi;
 mod fs_ops;
+mod handles;
 #[cfg(feature = "station")]
 mod image_thumb;
 #[cfg(feature = "station")]
@@ -187,7 +188,7 @@ pub(crate) struct Inner {
     /// Fetch calls still owned by the core. Their exchange is dropped when its caller stops waiting, even between
     /// response headers and the body. Registered before spawning, so an immediate cancellation cannot miss it.
     pub(crate) fetches: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
-    pub(crate) handles: Mutex<HashMap<u64, Handle>>,
+    pub(crate) handles: Mutex<handles::Handles>,
     pub(crate) next: AtomicU64,
     /// The accounts' databases open, by id, with their files: each with a lock of its own (sql.rs `Sqls`).
     pub(crate) sqls: sql::Sqls,
@@ -211,8 +212,6 @@ pub(crate) struct Inner {
     pub(crate) adb: adb::Adb,
     /// Each connection's datagrams' reader, by its handle, while a view takes them (screen_dgram.rs `route`).
     pub(crate) demuxes: Mutex<HashMap<u64, Arc<Mutex<std::sync::Weak<screen_dgram::Demux>>>>>,
-    /// What the app sends each tapped view straight (`sf_shell_screen_input`), by the view's call, in order.
-    pub(crate) inputs: Mutex<HashMap<u64, Arc<istream::InputLine>>>,
     /// Live routed-worker tables for `conn.hand`, keyed by the client's `streams` Unix socket path so
     /// route updates (`conn.routes`) take effect immediately on already-open QUIC connections.
     pub(crate) routed: Mutex<HashMap<String, Arc<istream::RoutedTable>>>,
@@ -424,6 +423,7 @@ impl Inner {
             | "tcp.write"
             | "tcp.end"
             | "unix.open"
+            | "dns.resolve"
             | "reset" => self.run_net(op, &a, bytes).await,
             "zstd.compress"
             | "zstd.unpack"
@@ -566,14 +566,50 @@ impl Shell {
         let http_follow = Mutex::new(http_client(&tls, true));
         let db = Arc::new(Mutex::new(DbHandle { path: dir.join("core.db"), conn: None }));
         let adb = adb::Adb::new(dir.clone());
-        let inner = Arc::new(Inner { complete, ctx: Ctx(ctx), dir, disk: Mutex::new(jobs), db, tls, tls_h1, http, http_follow, entries: Mutex::default(), fetches: Mutex::default(), handles: Mutex::default(), next: AtomicU64::new(1), sqls: Mutex::default(), closed: Mutex::default(), waiting: Arc::default(), strict: AtomicU64::new(0), sqls_count: AtomicUsize::new(0), texts: Mutex::default(), open_wait, say: Mutex::default(), media: Mutex::default(), adb, demuxes: Mutex::default(), inputs: Mutex::default(), routed: Mutex::default() });
+        let inner = Arc::new(Inner {
+            complete,
+            ctx: Ctx(ctx),
+            dir,
+            disk: Mutex::new(jobs),
+            db,
+            tls,
+            tls_h1,
+            http,
+            http_follow,
+            entries: Mutex::default(),
+            fetches: Mutex::default(),
+            handles: Mutex::default(),
+            next: AtomicU64::new(1),
+            sqls: Mutex::default(),
+            closed: Mutex::default(),
+            waiting: Arc::default(),
+            strict: AtomicU64::new(0),
+            sqls_count: AtomicUsize::new(0),
+            texts: Mutex::default(),
+            open_wait,
+            say: Mutex::default(),
+            media: Mutex::default(),
+            adb,
+            demuxes: Mutex::default(),
+            routed: Mutex::default(),
+        });
         STATS.lock().unwrap().shells.push(Arc::downgrade(&inner));
         Ok(Shell { runtime, inner })
     }
 
     pub fn call(&self, id: u64, op: String, json: &[u8], bytes: Option<Vec<u8>>) {
         let inner = self.inner.clone();
-        let args: Value = serde_json::from_slice(json).unwrap_or(Value::Null);
+        let args = match parse_args_json(json) {
+            Ok(args) => args,
+            // Refused before any registration (fetch cancel, dedup), answered on a runtime thread like any other call.
+            Err(error) => {
+                self.runtime.spawn(async move {
+                    let error = error.into_bytes();
+                    (inner.complete)(inner.ctx.0, id, std::ptr::null(), 0, error.as_ptr(), error.len(), std::ptr::null(), 0, 0);
+                });
+                return;
+            }
+        };
         // A fetch, a dial's handshake (iroh.connect), a WebSocket's opening (ws.open) and a stream's head or next piece
         // (stream.open, stream.read): given up when the core cancels the call, its connection dropped, which closes it (a
         // dial left going retransmitted its Initial for the connection's whole idle timeout: the station addon's `dial`,
@@ -632,11 +668,21 @@ impl Shell {
     /// `crypto.mldsa87Sign` {seed, message} returns {signature}. The signature is 4627 bytes, with an empty FIPS 204 context.
     /// `crypto.mldsa87Verify` {publicKey, message, signature} returns {ok}. The public key is 2592 bytes.
     pub fn call_sync(&self, op: &str, json: &[u8]) -> Vec<u8> {
-        let args: Value = serde_json::from_slice(json).unwrap_or(Value::Null);
+        let args = match parse_args_json(json) {
+            Ok(args) => args,
+            Err(error) => return serde_json::to_vec(&json!({ "error": error })).unwrap_or_default(),
+        };
         counted(op, true);
         counted(op, false);
         // `preempted` and `refused` only for a call that gave a budget or opened a step (sql.rs `SqlFail`).
-        let done = if op.starts_with("sql.") { self.inner.sql(op, &args) } else { self.inner.run_sync(op, &args).map_err(sql::SqlFail::Error) };
+        let done = match op {
+            "sql.all.bin" => match self.inner.sql_all_bin(&args) {
+                Ok(frame) => return frame,
+                Err(e) => Err(e),
+            },
+            _ if op.starts_with("sql.") => self.inner.sql(op, &args),
+            _ => self.inner.run_sync(op, &args).map_err(sql::SqlFail::Error),
+        };
         let out = match done {
             Ok(value) => json!({ "value": value }),
             Err(sql::SqlFail::Error(error)) => json!({ "error": error }),
@@ -645,4 +691,13 @@ impl Shell {
         };
         serde_json::to_vec(&out).unwrap_or_default()
     }
+}
+
+/// A call's arguments: none (an empty slice) are `null`; anything else must be JSON, refused with the parser's reason
+/// rather than run as `null`.
+pub(crate) fn parse_args_json(json: &[u8]) -> Result<Value, String> {
+    if json.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(json).map_err(|e| format!("invalid args json: {e}"))
 }

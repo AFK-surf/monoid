@@ -222,9 +222,9 @@ pub struct RelayState {
     pub token: Option<String>,
 }
 
-/// A custom relay's config, with the relay token when there is one.
+/// A custom relay's config, with QAD disabled and the relay token when there is one.
 fn relay_config(url: &RelayUrl, token: Option<&str>) -> RelayConfig {
-    let config = RelayConfig::from(url.clone());
+    let config = RelayConfig::new(url.clone(), None);
     match token {
         Some(token) => config.with_auth_token(token),
         None => config,
@@ -1243,6 +1243,18 @@ mod tests {
         } else {
             assert!(validate_dscp(43).is_err());
         }
+    }
+
+    #[test]
+    fn relay_config_disables_qad_and_preserves_auth_token() {
+        let url: RelayUrl = "https://relay.example.test/".parse().unwrap();
+        let bare = relay_config(&url, None);
+        assert!(bare.quic.is_none());
+        assert_eq!(bare.auth_token, None);
+
+        let authed = relay_config(&url, Some("h.p.s~sig"));
+        assert!(authed.quic.is_none());
+        assert_eq!(authed.auth_token.as_deref(), Some("h.p.s~sig"));
     }
 
     #[test]

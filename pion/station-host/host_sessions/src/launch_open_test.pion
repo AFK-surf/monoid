@@ -15,6 +15,20 @@ fn lo_profile(id : String, runtime : String, models : Array[String]) -> station_
   station_drivers::Profile::{ ..station_drivers::Profile::default(id, station_drivers::runtime_kind_from_str(runtime), "/data/homes/" + id), models: models }
 }
 
+test "an allowlist launch uses a concrete approved model and has no implicit fallback" {
+  let id = "openai/gpt-oss-120b"
+  let p = lo_profile("router", "claude", [id])
+  let allowlisted = station_drivers::Profile::{ ..p, allowed_models: Some([id]), model: Some(id) }
+  let normal = lo_row([])
+  let different = lo_row([("model", base_codec::json_str("groq/gpt-oss-120b"))])
+  if session_open_fields(normal, "claude", allowlisted, base_codec::json_null(), "/w/workspace", 1000).model != Some(id) {
+    panic("launch explicitly uses the allowed default")
+  }
+  if session_open_fields(different, "claude", allowlisted, base_codec::json_null(), "/w/workspace", 1000).model is Some(_) {
+    panic("another provider has no permitted model")
+  }
+}
+
 test "a session is opened as root only by a process of uid 0, with its runtime's temporary files beside its own workspace" {
   let row = lo_row([("key", base_codec::json_str("chat:k1")), ("cwd", base_codec::json_str(""))])
   let p = lo_profile("cc", "claude", [])

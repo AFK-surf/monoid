@@ -78,11 +78,14 @@ fn ProfileDoor::quota_answer_current(self : ProfileDoor, id : String, ticket : I
   self.tokens.quota_current(id, ticket) && login_gen == self.tokens.login_generation_of(id)
 }
 
-// A login its allowance's reading finds over is checked again, once (accounts/index.ts `readQuota` :2923-2957: the
-// answer applied first, `codexLogin` saying sign in, then `signedOut && state !== "login"` checks again): only an answer
-// `apply_quota_checked` applied asks it (`applied`, its first answer: a signed-out one applied is always so). One it
-// left as it was (a newer reading or a sign-in passed it by, a restricted block standing) asks nothing, as it changed
-// nothing. `prev_check` is the check kept before the answer was applied. Whether a check was asked.
+// A login its allowance's reading finds over is checked again, once (accounts/index.ts `readQuota` :3214-3237: the
+// answer applied first, then `signedOut && state !== "login"` checks again): only an answer `apply_quota_checked`
+// applied asks it (`applied`, its first answer: a signed-out one applied is always so). One it left as it was (a newer
+// reading or a sign-in passed it by, a restricted block standing) asks nothing, as it changed nothing. A Codex or Agy
+// subscription is never checked again: `apply_quota_checked` already said it signed out (Codex `codexRevoked`, as
+// `codexLogin` does, so no `codex app-server` is started for a revoked login; Agy as Node keeps it, since `agy acp`
+// cannot renew it and answers an empty catalog). `prev_check` is the check kept before the answer was applied. Whether
+// a check was asked.
 fn ProfileDoor::recheck_quota_over(
   self : ProfileDoor,
   db : sql_db::Db,
@@ -97,8 +100,10 @@ fn ProfileDoor::recheck_quota_over(
   let said_login = match prev_check { Some(c) => field(c, "state") == "login"; None => false }
   match profile {
     Some(p) if over && !said_login && !is_borrowed(p) => {
+      let rt = field(p, "runtime")
+      if field(prop(p, "access"), "kind") == "subscription" && (rt == "codex" || rt == "agy") { return false }
       // (the one way a check is asked: profiles_member.pion `submit_check_any`)
-      self.submit_check_any(id, base_codec::json_stringify(p), true, "", prev_check_json_of(db, id), from="profiles_quota_apply:100")
+      self.submit_check_any(id, base_codec::json_stringify(p), true, "", prev_check_json_of(db, id), from="profiles_quota_apply:105")
     }
     _ => false
   }

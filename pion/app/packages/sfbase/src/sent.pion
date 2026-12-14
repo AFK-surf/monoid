@@ -620,6 +620,14 @@ pub fn sent_delay_take(key : String) -> Double {
 }
 
 ///|
+/// What was sent from here as `key`, a chat's first words as it was made, set out `delay` after it was sent: its new
+/// chat's own way's (a side chat's FreshMotion `fly_after`), never the new chat page's (fresh_fly_after).
+pub fn sent_delay_own(key : String, delay : Double) -> Unit {
+  sent_delay_fresh.remove(key)
+  sent_delay_at.set(key, delay)
+}
+
+///|
 /// What was sent from here as a chat's first words as it was made (sent_local with no view), by its row's key, till
 /// that row takes how long after they set out (sent_delay_take: the new chat's, fresh's fly_after).
 // kept across runs: emptied as a run starts and as each row takes it

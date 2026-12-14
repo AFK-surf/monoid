@@ -287,6 +287,16 @@ case "$1" in
 esac
 `, { mode: 0o755 });
   writeFileSync(join(dir, "codex"), `#!/bin/sh
+if [ "$1" = "app-server" ]; then
+  while IFS= read -r line; do
+    id=\${line#*'"id":'}; id=\${id%%,*}
+    case "$line" in
+      *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\\n' "$id" ;;
+      *'"method":"model/list"'*) printf '{"id":%s,"result":{"data":[],"nextCursor":null}}\\n' "$id" ;;
+    esac
+  done
+  exit 0
+fi
 [ "$1 $2" = "login status" ] || exit 9
 [ -n "$CODEX_HOME" ] && [ -f "$CODEX_HOME/status.txt" ] || exit 3
 /bin/cat "$CODEX_HOME/status.txt"
@@ -396,9 +406,13 @@ test("blackbox HTTP: POST /profiles/:id/check asks each key where its provider s
     assert.ok(p.asked.some((a) => a.url === "/zen/go/v1/usage" && a.headers.authorization === "Bearer good"));
     const bad = await s.check("og-bad");
     assert.deepEqual([bad.state, bad.detail], ["failed", "OpenCode Go 拒绝了这个 key（401）"]);
-    // Anthropic: the key as x-api-key.
+    // Quota requests can arrive after a check. Match each probe by path among the new requests.
+    const anthFrom = p.asked.length;
     assert.equal((await s.check("anth-bad")).state, "failed");
-    assert.equal(p.asked.at(-1)!.headers["x-api-key"], "bad");
+    const anth = p.asked.slice(anthFrom).filter((a) => a.url === "/anth/v1/models?limit=100");
+    assert.equal(anth.length, 1);
+    assert.equal(anth[0]!.method, "GET");
+    assert.equal(anth[0]!.headers["x-api-key"], "bad");
     // The person's own address: asked at its list, a refusal a failed key, no list only unchecked.
     assert.equal((await s.check("own-good")).state, "unknown");
     assert.equal((await s.check("own-bad")).state, "failed");
@@ -408,10 +422,13 @@ test("blackbox HTTP: POST /profiles/:id/check asks each key where its provider s
     assert.deepEqual((await s.check("gw")).models, ["anthropic/claude-opus-5.5"]);
 
     // Command Code: tried at its chat completions, its list (answering any key) read only for a key it takes.
+    const ccFrom = p.asked.length;
     const ccBad = await s.check("cc-bad");
     assert.deepEqual([ccBad.state, ccBad.detail], ["failed", "Command Code 拒绝了这个 key（401）"]);
     assert.ok(!p.asked.some((a) => a.url === "/provider/v1/models"), "the list not read for a refused key");
-    const probe = p.asked.at(-1)!;
+    const probes = p.asked.slice(ccFrom).filter((a) => a.url === "/provider/v1/chat/completions");
+    assert.equal(probes.length, 1);
+    const probe = probes[0]!;
     assert.deepEqual([probe.method, probe.url, probe.headers["content-type"], probe.body], ["POST", "/provider/v1/chat/completions", "application/json", {}]);
     const ccGood = await s.check("cc-good");
     assert.deepEqual([ccGood.state, ccGood.models], ["ok", ["claude-opus-5-5", "gpt-6"]]);
@@ -526,8 +543,11 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
     login(renew, { accessToken: "tok", expiresAt: 1 });
     assert.deepEqual(await brief(), ["login", "Claude 登录已过期且无法续期，请重新登录", null]);
     login(renew, { accessToken: "tok", expiresAt: 1, refreshToken: "spent" });
+    const renewFrom = p.asked.length;
     assert.deepEqual(await brief(), ["login", "Claude 登录续期被拒绝（400），请重新登录", null]);
-    assert.equal(p.asked.at(-1)!.url, "/token");
+    const renewals = p.asked.slice(renewFrom).filter((a) => a.url === "/token");
+    assert.equal(renewals.length, 1);
+    assert.equal(renewals[0]!.method, "POST");
     renewal = 503;
     assert.equal((await brief())[0], "ok");
     // The machine's login, the same: its refusal makes it one to sign in again.

@@ -334,6 +334,10 @@ test "station_page: a station too old offers its one-click update only while it 
     ),
   )
   pst_must(cj_true(cj_at(pst_page(updatable, true, block), "safeModeBlock"), "canUpdate"), "up, offered")
+  let ov = updatable.unwrap_or(base_codec::json_null())
+  let held = cj_with(cj_arr(ov, "updates")[0], "overridden", base_codec::json_bool(true))
+  let local = Some(cj_with(ov, "updates", base_codec::json_arr([held])))
+  pst_must(!cj_true(cj_at(pst_page(local, true, block), "safeModeBlock"), "canUpdate"), "no restore from safe mode")
   pst_must(!cj_true(cj_at(pst_page(None, true, block), "safeModeBlock"), "canUpdate"), "no overview read")
   pst_must(
     !cj_true(cj_at(pst_page(Some(pst_parse("{\"updates\":[{\"id\":\"station\",\"updatable\":true}]}")), true, block), "safeModeBlock"), "canUpdate"),
