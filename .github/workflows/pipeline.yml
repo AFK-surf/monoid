@@ -130,11 +130,35 @@ jobs:
           if [ -n "$base" ]; then range="$base..$GITHUB_SHA"; changed=$(git diff --name-only "$base" "$GITHUB_SHA"); else range=all; changed=$(git ls-files); fi
           # Part by part: scripts/plan.sh.
           printf '%s\n' "$changed" | range=$range bash scripts/plan.sh > "$RUNNER_TEMP/plan"
+          # The shells pion-station-main's wait-shell waits on (its NEED_X64, NEED_ARM64, NEED_E2E_NATIVES), off its own
+          # planner and the same range: natives plans them, or a queue run whose PRs ahead changed client/shell and whose
+          # own did not skipped them, and wait-shell failed it on this run's skipped natives (49403900581, 2026-12-14).
+          # One the planner cannot answer wants all three, as pion-station-main falls back to --all.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            ps=pion/station-main/scripts/ci_plan_pion_station_main.py ps_plan=""
+            if [ "$range" = all ]; then
+              ps_plan=$(python3 "$ps" --all) || ps_plan=""
+            elif git diff --no-renames --name-only -z "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/changed.z"; then
+              ps_args=(--nul)
+              if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+                case "$(python3 "$ps" --help 2>&1 || true)" in *--pr*) ps_args+=(--pr) ;; esac
+              fi
+              ps_plan=$(python3 "$ps" "${ps_args[@]}" < "$RUNNER_TEMP/changed.z") || ps_plan=""
+            fi
+            ps_any() { [ -z "$ps_plan" ] || printf '%s\n' "$ps_plan" | grep -qE "^($1)=true$"; }
+            ps_need() { if ps_any "$1"; then echo true; else echo false; fi; }
+            {
+              echo "pion_station_need_x64=$(ps_need 'test_harness|host_unit|host_upkeep|host_portable_x64|host_e2e|host_token|host_engines|host_rows_parity')"
+              echo "pion_station_need_arm64=$(ps_need 'host_portable_arm64')"
+              echo "pion_station_need_e2e=$(ps_need 'host_unit|host_portable_x64|host_e2e|host_token|host_engines|host_rows_parity')"
+            } >> "$RUNNER_TEMP/plan"
+          fi
           cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
           build_number=$(git rev-list --count HEAD)
           case "$build_number" in ''|*[!0-9]*|0*) echo "::error::plan: invalid build_number: '$build_number'"; exit 1 ;; esac
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
-          echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -v '^range=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
+          echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -vE '^(range|pion_station_need_[a-z0-9]+)=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
+          if grep -q '^pion_station_need_' "$RUNNER_TEMP/plan"; then echo "pion-station-main shells: $(grep '^pion_station_need_' "$RUNNER_TEMP/plan" | tr '\n' ' ')"; fi
       - name: Inline lightweight guards (when check-base or check-linux skipped)
         if: github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' && (steps.plan.outputs.check_base == 'false' || steps.plan.outputs.check_linux == 'false')
         env:
@@ -167,6 +191,18 @@ jobs:
           apple() { printf '%s\n' $all | grep -E ':(darwin|ios)-' || true; }
           apple_except() { apple | awk 'BEGIN { for (i = 1; i < ARGC; i++) w[ARGV[i]] = 1; ARGC = 1 } !($0 in w)' "$@" || true; }
           non_apple() { printf '%s\n' $all | grep -vE ':(darwin|ios)-' | grep . || true; }
+          # A list with the shells pion-station-main's wait-shell waits on for this tree (plan's pion_station_need_*),
+          # each once: they are built here, or wait-shell fails the run on natives skipped.
+          with_ps() {
+            local l="$1" flag part
+            for flag in x64:shell-station:linux-x64 arm64:shell-station:linux-arm64 e2e:mesh:linux-x64; do
+              part=${flag#*:}
+              if grep -qE "^pion_station_need_${flag%%:*}=true$" "$RUNNER_TEMP/plan"; then
+                case " $l " in *" $part "*) ;; *) l="$l $part" ;; esac
+              fi
+            done
+            printf '%s' "$l"
+          }
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all=$(node scripts/native.ts missing --linux --mac)
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -187,6 +223,7 @@ jobs:
             if grep -qE '^check_base=true$' "$RUNNER_TEMP/plan"; then
               case " $want " in *" station-pion:linux-x64 "*) ;; *) want="$want station-pion:linux-x64" ;; esac
             fi
+            want=$(with_ps "$want")
             check_want="$want"
             if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then check_want="$check_want $BRANCH_HARNESS"; fi
             if [ -n "${check_want// /}" ]; then
@@ -222,6 +259,7 @@ jobs:
             if grep -qE '^check_base=true$' "$RUNNER_TEMP/plan"; then
               case " $want " in *" station-pion:linux-x64 "*) ;; *) want="$want station-pion:linux-x64" ;; esac
             fi
+            want=$(with_ps "$want")
             if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
             if [ -n "${want// /}" ]; then
               all=$(node scripts/native.ts missing $want)
@@ -275,6 +313,7 @@ jobs:
             if grep -qE '^check_base=true$' "$RUNNER_TEMP/plan"; then
               case " $missing_want " in *" station-pion:linux-x64 "*) ;; *) missing_want="$missing_want station-pion:linux-x64" ;; esac
             fi
+            missing_want=$(with_ps "$missing_want")
             if [ -n "${missing_want// /}" ]; then missing=$(pick $missing_want); else missing=""; fi
             missing_harness=""
             if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS); fi
@@ -1233,12 +1272,15 @@ jobs:
         run: |
           $t = Get-Date
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, (Join-Path $env:USERPROFILE ".cargo"))
-          Add-MpPreference -ExclusionPath $paths
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
@@ -3852,12 +3894,15 @@ jobs:
               }
             }
           }
-          Add-MpPreference -ExclusionPath $paths
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v7
       # Node alone, the image's (or the Actions cache's) as preview.yml's windows job takes it
@@ -4098,12 +4143,15 @@ jobs:
               }
             }
           }
-          Add-MpPreference -ExclusionPath $paths
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v7
       - uses: ./.github/actions/node
