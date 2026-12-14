@@ -1323,24 +1323,63 @@ fi
   assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
 });
 
-test("main-natives-linux.yml push paths cover every watched native input file", () => {
-  const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
-  const pathsBlock = /paths:\n((?:      - .+\n)+)/.exec(yml);
-  assert.ok(pathsBlock, "main-natives-linux.yml has on.push.paths");
-  const patterns = pathsBlock[1]!.trim().split("\n").map((l) => l.replace(/^\s*-\s*"?([^"]+)"?\s*$/, "$1"));
-  const matches = (file: string) => patterns.some((p) => {
-    if (p.endsWith("/**")) return file.startsWith(p.slice(0, -2));
-    return file === p;
+/// Whether a file passes a workflow's `on.push.paths` as GitHub Actions takes them: patterns in order, the last one a
+/// file matches deciding (a `!` one leaving it out); `**` spans directories, `*` stays within one. Only that subset:
+/// a pattern with other filter syntax (`?`, `+`, `[`, `]`, which GitHub reads otherwise) or none at all is refused.
+function actionsPaths(patterns: string[]): (file: string) => boolean {
+  const rules = patterns.map((raw) => {
+    const out = raw.startsWith("!");
+    const glob = out ? raw.slice(1) : raw;
+    if (!glob || /[?+[\]]/.test(glob)) throw new Error(`paths pattern not supported here: ${JSON.stringify(raw)}`);
+    let re = "";
+    for (let i = 0; i < glob.length;) {
+      if (glob.startsWith("**/", i)) { re += "(?:.*/)?"; i += 3; }
+      else if (glob.startsWith("**", i)) { re += ".*"; i += 2; }
+      else if (glob[i] === "*") { re += "[^/]*"; i++; }
+      else { re += glob[i]!.replace(/[.+^${}()|[\]\\/]/g, "\\$&"); i++; }
+    }
+    return { out, re: new RegExp(`^${re}$`) };
   });
-  const watchedParts = [
-    "shell-station", "shell-apple", "shell-apple-station", "shell",
-    "mesh", "launcher", "runner", "rescue", "screen", "screen-linux",
-    "archive-rs", "station-load", "iroh-wasm", "helper",
-  ];
-  const inputs = [...new Set(watchedParts.flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
-  assert.ok(inputs.length > 50, `${inputs.length} input files`);
-  const uncovered = inputs.filter((f) => !matches(f));
+  return (file) => {
+    let hit = false;
+    for (const r of rules) if (r.re.test(file)) hit = !r.out;
+    return hit;
+  };
+}
+
+test("actionsPaths: GitHub's paths semantics", () => {
+  const m = actionsPaths(["a/**", "!a/**/*_test.pion", "!a/**/tests/**", "a/x/keep_test.pion"]);
+  assert.ok(m("a/b/c.pion") && m("a/c.pion") && m("a/x/keep_test.pion"));
+  assert.ok(!m("a/b/c_test.pion") && !m("a/c_test.pion") && !m("a/b/tests/x.ts") && !m("b/c.pion") && !m("ab/c.pion"));
+  assert.ok(!actionsPaths(["a/*"])("a/b/c") && actionsPaths(["a/*"])("a/b"));
+  for (const bad of ["", "!", "a/*.jsx?", "a/b+", "a/[ab]", "!a/]"]) assert.throws(() => actionsPaths([bad]), /not supported/, bad);
+});
+
+// main-natives-linux.yml publishes every `--linux --mac` part on main when pipeline.yml is queued or superseded; a
+// push that changes any of their inputs must start it, or beta-station waits on natives no one builds (a station-main
+// change once left `wait-natives` waiting 12 minutes). Pure test and doc changes, out of every key, must not start it.
+test("main-natives-linux.yml push paths are exactly the published --linux --mac parts' inputs", () => {
+  const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
+  const pathsBlock = /paths:\n((?:      (?:- .+|#.*)\n)+)/.exec(yml);
+  assert.ok(pathsBlock, "main-natives-linux.yml has on.push.paths");
+  const patterns = pathsBlock[1]!.trim().split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^\s*-\s*"?([^"]+)"?\s*$/, "$1"));
+  const matches = actionsPaths(patterns);
+  const watchedParts = [...new Set(missingWanted(["--linux", "--mac"]).map(([part]) => part))];
+  for (const part of ["shell-station", "mesh", "launcher", "runner", "pion-reader", "station-pion", "cli", "pion-harness"]) {
+    assert.ok(watchedParts.includes(part), `${part} is published by main-natives-linux.yml`);
+  }
+  const inputs = new Set(watchedParts.flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)));
+  assert.ok(inputs.size > 2000, `${inputs.size} input files`);
+  const uncovered = [...inputs].filter((f) => !matches(f));
   assert.deepEqual(uncovered, [], `main-natives-linux.yml paths missing: ${uncovered.join(", ")}`);
+  // Besides the parts' inputs, only what makes their keys or builds them on this workflow.
+  const tooling = actionsPaths(["scripts/native.ts", "scripts/mesh-base.ts", ".github/actions/setup-native-linux/**", ".github/workflows/main-natives-linux.yml"]);
+  const listed = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean);
+  const extra = listed.filter((f) => matches(f) && !inputs.has(f) && !tooling(f));
+  assert.deepEqual(extra, [], `main-natives-linux.yml paths start it for files in no key: ${extra.join(", ")}`);
+  assert.ok(matches("pion/station-main/packages/station_drivers/src/drivers.pion"));
+  assert.ok(!matches("pion/station-main/packages/station_drivers/src/claude_key_helper_test.pion"));
+  assert.ok(!matches("pion/station-host/tests/e2e/blackbox-http-accounts-quota.test.ts"));
   // main-natives-linux.yml checks all `--linux --mac` parts so blocked main pipelines never strand cross/Mac/reader keys.
   const mnMissingMatch = /missing="\$\(node scripts\/native\.ts missing ([^"]+)\)"/.exec(yml);
   assert.ok(mnMissingMatch, "main-natives-linux.yml runs node scripts/native.ts missing");
