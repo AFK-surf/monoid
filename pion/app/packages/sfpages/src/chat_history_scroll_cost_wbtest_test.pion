@@ -7,7 +7,7 @@ import "ui"
 
 // What a chat of 50 long Markdown messages costs the frames' thread at 351×805, 120 Hz, as it opens at its end and as
 // it is scrolled up into its history a wheel's step a frame: each frame's nodes made, laid out and measured, bindings
-// run, and the thread's CPU; the bindings held once it stands open.
+// run; the bindings held once it stands open.
 
 ///|
 fn hs_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
@@ -72,13 +72,11 @@ fn hs_chat(n : Int) -> codec::Json {
 }
 
 ///|
-/// What one run saw: the open (frames summed), the bindings held once open, and each scroll frame's counts and CPU.
+/// What one run saw: the open (frames summed), the bindings held once open, and each scroll frame's counts.
 struct HsRun {
   open : (Int, Int, Int, Int)
-  open_ms : Double
   held : Int
   frames : Array[(Int, Int, Int, Int)]
-  frame_ms : Array[Double]
 }
 
 ///|
@@ -87,7 +85,7 @@ fn hs_sum(fs : Array[ui::TreeFrame]) -> (Int, Int, Int, Int) {
 }
 
 ///|
-fn hs_run(w : World, n : Int, steps : Int, dy : Double) -> HsRun {
+fn hs_run(n : Int, steps : Int, dy : Double) -> HsRun {
   sfbase::reset()
   reset()
   sf::set_words(sfbase::fill)
@@ -100,7 +98,6 @@ fn hs_run(w : World, n : Int, steps : Int, dy : Double) -> HsRun {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
   } }
-  let c0 = clock_now_ms(w)
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
@@ -116,58 +113,26 @@ fn hs_run(w : World, n : Int, steps : Int, dy : Double) -> HsRun {
   }, w=351.0, h=805.0, platform=2, loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1")
   t.set_frame_period(1000.0 / 120.0)
   t.run_for(ui::move_most_ms)
-  let open_ms = (clock_now_ms(w) - c0).to_double()
   let wk = collections::opt_unwrap(ui::view_tree()).work()
   let open = (wk.made, wk.laid, wk.measured, wk.bound)
   let held = collections::opt_unwrap(ui::view_tree()).bindings_held()
   let frames : Array[(Int, Int, Int, Int)] = []
-  let frame_ms : Array[Double] = []
-  let a = clock_now_ms(w)
   for _ in 0..<steps {
     t.tree_frames_from_now()
     t.wheel(175.0, 400.0, dy)
     t.frame()
     frames.push(hs_sum(t.tree_frames()))
   }
-  // (the clock counts whole ms: the scroll's frames timed together, a frame's share of them)
-  frame_ms.push((clock_now_ms(w) - a).to_double() / steps.to_double())
-  HsRun::{ open, open_ms, held, frames, frame_ms }
+  HsRun::{ open, held, frames }
 }
 
 ///|
-fn hs_median(xs : Array[Double]) -> Double {
-  let s = collections::arr_map(xs, fn(x) { (x * 1000.0).round().to_int() })
-  s.sort()
-  if s.is_empty() { 0.0 } else { s[s.length() / 2].to_double() / 1000.0 }
-}
-
-///|
-fn hs_most(xs : Array[Double]) -> Double {
-  collections::arr_iter(xs).fold(init=0.0, fn(m, x) { if x > m { x } else { m } })
-}
-
-///|
-test "a chat of 50 long Markdown messages opened and scrolled into its history at 351x805, 120 Hz holds and runs no more bindings than its bars" (w : World) {
-  let runs : Array[HsRun] = []
-  for _ in 0..<5 {
-    runs.push(hs_run(w, 50, 40, -90.0))
-  }
-  let r = runs[runs.length() - 1]
-  let peak = collections::arr_iter(r.frames).fold(init=(0, 0, 0, 0), fn(m, f) { (if f.0 > m.0 { f.0 } else { m.0 }, if f.1 > m.1 { f.1 } else { m.1 }, if f.2 > m.2 { f.2 } else { m.2 }, if f.3 > m.3 { f.3 } else { m.3 }) })
-  let total = collections::arr_iter(r.frames).fold(init=(0, 0, 0, 0), fn(s, f) { (s.0 + f.0, s.1 + f.1, s.2 + f.2, s.3 + f.3) })
-  let all_ms : Array[Double] = []
-  let opens_ms : Array[Double] = []
-  for x in runs {
-    all_ms.push(x.frame_ms[0])
-    opens_ms.push(x.open_ms)
-  }
-  let peaks_ms = [hs_most(all_ms)]
-  io_println(w, "CHATAB open made=\{r.open.0} laid=\{r.open.1} measured=\{r.open.2} bindings=\{r.open.3} held=\{r.held} open_ms_median=\{hs_median(opens_ms)}")
-  io_println(w, "CHATAB scroll peak made=\{peak.0} laid=\{peak.1} measured=\{peak.2} bindings=\{peak.3}; total made=\{total.0} laid=\{total.1} measured=\{total.2} bindings=\{total.3}; scroll_ms_per_frame_median=\{hs_median(all_ms)} scroll_ms_per_frame_max=\{hs_median(peaks_ms)}")
-  io_println(w, "CHATAB frames \{collections::arr_map(r.frames, fn(f) { "\{f.0}/\{f.1}/\{f.2}/\{f.3}" }).join(" ")}")
+test "a chat of 50 long Markdown messages opened and scrolled into its history at 351x805, 120 Hz holds and runs no more bindings than its bars" {
+  let r = hs_run(50, 40, -90.0)
+  let peak = collections::arr_iter(r.frames).fold(init=0, fn(m, f) { if f.3 > m { f.3 } else { m } })
   // (bars that only fall: a paragraph's and a code block's look, ink and marks one binding each, their picking deferred
   // while nothing is picked; 174 held, 200 run opening and 96 at the scroll's peak before)
   if r.held > 150 { panic("bindings held once open: \{r.held}, more than 150") }
   if r.open.3 > 174 { panic("bindings run opening: \{r.open.3}, more than 174") }
-  if peak.3 > 88 { panic("bindings run in the scroll's busiest frame: \{peak.3}, more than 88") }
+  if peak > 88 { panic("bindings run in the scroll's busiest frame: \{peak}, more than 88") }
 }
