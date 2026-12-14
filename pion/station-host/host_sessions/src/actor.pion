@@ -244,6 +244,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       match plugins {
         Some(t) => {
+          // (members' speech-to-text sessions: a fixed pool, each session a thread of it to its end, plugin_stt_door.pion)
+          for _ in 0..<host_plugins::STT_MOST { spawn(s,fn() -> Unit { serve_stt(w,t,vault,stop) }) }
+          let stt_ev = t.stt.events
+          spawn(s,fn() -> Unit { while stt_ev.wake.wait() { wake() } })
           hooks_pool.start(w,s,None)
           let feed = engine.hooks
           feed.arm(fn(key : String) -> Bool { hooks_pool.submit(Job::PluginHook(PluginHookJob::{feed:feed,tools:t,data:data,key:key})) }, home_workspace(w,data).unwrap_or(""))
@@ -545,6 +549,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         tell_terminal_changes(remoting.events,term_ev.drain())
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
         tell_vault_browser_changes(remoting.events,vault)
+        tell_stt_changes(remoting.events,plugins)
         let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain())
         tell_device_notices(w,s,engine,db,owner,dev_ev.drain_notices(),now_tick)
         if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
@@ -1414,6 +1419,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       dev_ev.close()
       match passwords { Some(pw) => pw.events.close(); None => () }
       term_ev.close()
+      match plugins { Some(t) => { t.stt.close(); t.stt.events.close() }; None => () }
       connects_reload.close()
       counter.wake.close(); counter.done.close(); lengths.reader.close()
       auto_timer.stop()

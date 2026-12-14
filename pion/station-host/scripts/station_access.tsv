@@ -611,6 +611,8 @@ spawn	host_sessions/src/actor.pion	run	run_comma_relayed	resident	1
 spawn	host_sessions/src/actor.pion	run	run_trace_export_loop	resident	1
 spawn	host_sessions/src/actor.pion	run	run_usage_cache_fill	resident	1
 spawn	host_sessions/src/actor.pion	run	serve_plugin_connects	resident	1
+spawn	host_sessions/src/actor.pion	run	serve_stt	resident	1
+spawn	host_sessions/src/actor.pion	run	stt_ev.wake.wait,wake	resident	1
 spawn	host_sessions/src/actor.pion	run	task	short	1
 spawn	host_sessions/src/actor.pion	run	term_ev.wait,Some	resident	1
 spawn	host_sessions/src/actor.pion	run	watch.run	resident	1
@@ -681,6 +683,7 @@ spawn	host_sessions/src/plugin_connects.pion	plugin_claimed	plugin_claim_due	sho
 spawn	host_sessions/src/plugin_connects.pion	plugin_connects_apply	run_plugin_connect,plugin_connect_may_run	resource	1
 spawn	host_sessions/src/plugin_connects.pion	run_plugin_connect	host_plugins::read_link	resource	1
 spawn	host_sessions/src/plugin_connects.pion	serve_plugin_connects	host_runtime::cancelled,host_plugins::claims_wait	resident	1
+spawn	host_sessions/src/plugin_stt_door.pion	run_stt_session	host_plugins::read_link_into,inbox.sink	resource	1
 spawn	host_sessions/src/pool.pion	WaitPool::start	host_plugins::CompiledSchedCache::new,inbox.recv_timeout	resident	1
 spawn	host_sessions/src/post_blocks_coord.pion	PostBlockCoordinator::start	c.worker_loop	resident	1
 spawn	host_sessions/src/preset_clones.pion	PresetClones::start	run_preset_clone,active.fetch_add	short	1

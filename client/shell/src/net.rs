@@ -347,6 +347,37 @@ impl reqwest::dns::Resolve for EntryResolver {
     }
 }
 
+/// Most addresses `dns.resolve` answers, and how long it waits by default.
+const RESOLVE_ADDRS_MOST: usize = 32;
+const RESOLVE_WITHIN_MS: u64 = 5000;
+
+/// `dns.resolve`: the addresses `host` resolves to (an IP literal, bracketed or not, to itself without asking), each
+/// once, `RESOLVE_ADDRS_MOST` at most.
+async fn resolve_addrs(a: &Value) -> Result<Vec<String>, String> {
+    let host = a.get("host").and_then(Value::as_str).filter(|h| !h.is_empty() && h.len() <= 253).ok_or("dns.resolve needs a host")?;
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return Ok(vec![ip.to_string()]);
+    }
+    let within = ms_of(a, "timeoutMs").unwrap_or(std::time::Duration::from_millis(RESOLVE_WITHIN_MS));
+    // timer: a deadline on the system resolver, which may never answer
+    let found = tokio::time::timeout(within, tokio::net::lookup_host((bare, 0)))
+        .await
+        .map_err(|_| format!("{bare} did not resolve within {} ms", within.as_millis()))?
+        .map_err(err)?;
+    let mut out: Vec<String> = Vec::new();
+    for addr in found {
+        let ip = addr.ip().to_string();
+        if !out.contains(&ip) && out.len() < RESOLVE_ADDRS_MOST {
+            out.push(ip);
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("no address for {bare}"));
+    }
+    Ok(out)
+}
+
 /// A request's cloud entry (`{"entry": {"host", "port"}}`), where it says one.
 fn entry_of(a: &Value) -> Result<Option<(String, u16)>, String> {
     let Some(e) = a.get("entry").filter(|e| !e.is_null()) else { return Ok(None) };
@@ -1675,6 +1706,10 @@ impl Inner {
                 })
             }
             "ws.open" => self.ws_open(a).await,
+            // A name's addresses (`{host, timeoutMs?}` → `{addrs}`), each once, in the system resolver's order: a
+            // caller that must judge where it connects checks them and then connects to one (`fetch`'s and `ws.open`'s
+            // `entry`), so nothing resolves the name again in between.
+            "dns.resolve" => Ok(Answer::json(json!({ "addrs": resolve_addrs(a).await? }))),
             "ws.next" => {
                 let Handle::Ws { incoming, incoming_bytes, incoming_space, close, .. } = self.handle(id_of(a)?)? else { return Err("not a socket".into()) };
                 if close.is_closed() {
@@ -2031,6 +2066,20 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn dns_resolve_answers_literals_as_they_are_and_names_once_each() {
+        assert_eq!(super::resolve_addrs(&serde_json::json!({ "host": "127.0.0.1" })).await.unwrap(), vec!["127.0.0.1"]);
+        assert_eq!(super::resolve_addrs(&serde_json::json!({ "host": "[::1]" })).await.unwrap(), vec!["::1"]);
+        assert_eq!(super::resolve_addrs(&serde_json::json!({ "host": "2001:db8::5" })).await.unwrap(), vec!["2001:db8::5"]);
+        let local = super::resolve_addrs(&serde_json::json!({ "host": "localhost" })).await.unwrap();
+        assert!(!local.is_empty() && local.iter().all(|ip| ip.parse::<std::net::IpAddr>().unwrap().is_loopback()), "{local:?}");
+        let mut seen = local.clone();
+        seen.dedup();
+        assert_eq!(seen.len(), local.len(), "each address once");
+        assert!(super::resolve_addrs(&serde_json::json!({ "host": "" })).await.is_err());
+        assert!(super::resolve_addrs(&serde_json::json!({})).await.is_err());
+    }
     use super::*;
 
     /// A told connection whose other side is gone before its shutdown (ENOTCONN on macOS) told it; any other failure

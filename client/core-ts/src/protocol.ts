@@ -257,6 +257,8 @@ export const TOPICS = {
   plugins: { workspace: S, station: S, page: ["u32", "skip"] },
   /// One plugin installed on a station, whole (views/plugins.ts).
   plugin: { workspace: S, station: S, id: S },
+  /// A speech-to-text session this device began on a station (`plugin.stt.start`), what it heard so far (views/plugin-stt.ts).
+  sttSession: { workspace: S, station: S, id: S },
   vaultItems: { workspace: S, vault: S },
   driveTransfers: { workspace: S },
   driveBrowse: { owner: S, place: S, view: S, station: S, root: S, path: ["string", "def"], write: ["bool", "skipFalse"], filter: ["string", "skip"] },

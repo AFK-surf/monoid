@@ -31,7 +31,7 @@ const UNMEASURED_TOPICS: Record<string, string> = {
   chatGpus: "active Google Colab GPUs of a chat: the rig runs none", chatWatch: "a watch of running agents: the rig runs none", lockLive: "the lock as it is said live: no database read",
   drivePlace: "a drive's place: read as the drive's topics are", filesTabs: "the files' tabs: the device's own", imageNear: "a picture's neighbours, by token",
   loginSessions: "a login's sessions: the rig has none", machineLogin: "one login: the rig has none", passwords: "a password manager's: the rig has none",
-  plugin: "a plugin's: the rig has none", plugins: "the plugins: the rig has none", preset: "one preset: read as the presets' topic is",
+  plugin: "a plugin's: the rig has none", plugins: "the plugins: the rig has none", sttSession: "a speech-to-text session begun here: held in memory, read of no database", preset: "one preset: read as the presets' topic is",
   previewLoad: "a preview loading: no database read", profileDetail: "an account's page: pion-scale-gate holds it (pc_*)",
   profilePlaces: "an account's places: pion-scale-gate holds it (pc_*)", profilePace: "an account's pace: read by the usage topics",
   releases: "the releases: the changelog's topics read them", rigs: "the rigs: the rig has none", screenCard: "a screen's card: by its screen",

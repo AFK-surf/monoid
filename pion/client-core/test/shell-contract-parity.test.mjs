@@ -440,7 +440,7 @@ test("the shell dispatches every network op either core sends, reading every fie
   const netOps = s.pion.filter((c) => c.file.endsWith("net_ops.pion"));
   assert.ok(netOps.length >= 20, `net_ops.pion's calls found (${netOps.length})`);
   const wsOpen = netOps.find((c) => c.op === "ws.open");
-  assert.deepEqual(wsOpen.fields.map((f) => f.key), ["url", "headers", "protocols", "binary", "duplex", "control", "timeoutMs"]);
+  assert.deepEqual(wsOpen.fields.map((f) => f.key), ["url", "headers", "protocols", "binary", "duplex", "control", "timeoutMs", "entry"]);
   assert.ok(s.ts.some((c) => c.op === "ws.open") && s.ts.some((c) => c.op === "fetch.cancel"), "bridge.ts's calls found");
   assert.deepEqual(contractProblems(s), []);
 });

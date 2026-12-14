@@ -155,8 +155,10 @@ CONTRACT_EXACT = frozenset({
 # (ending "/") or a file. Found by test_ci_plan_pion_ui.py's reading of each job: the files it names, the actions it
 # uses and the Pion packages it builds, with what they depend on.
 MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    # (what the app's UI links itself whatever the core: its words and their JSON, and their workspaces' manifests)
+    # (what the app's UI links itself whatever the core: its words and their JSON, the shell its on-device
+    # speech-to-text provider reaches the network by, and their workspaces' manifests)
     (("pion/client-core/packages/i18n/", "pion/client-core/packages/words/", "pion/base/packages/base_codec/",
+      "pion/base/packages/shell/",
       "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock"),
      ("ui_smoke", "ui_suites")),
     # (the manifests of the plugins' workspaces, which their packages above take their dependencies from)
