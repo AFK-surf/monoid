@@ -2,9 +2,9 @@
 // - a fold of 4,000 rows of one table (rows over a page, written again, deleted, gone by thread and by session, beside
 //   files and transcripts) reads its rows back in one statement, in `(tbl, seq)` order, every live row once, with
 //   records and partial as a fold of those lines gives; an error its reader gives stops what it is handed;
-// - the plans: the rows in order are one scan sorted once (an index on `tbl` alone would order them by `k` and read
-//   each row from the table at random); a chat's rows by `rows_thread`/`rows_session`, its successors' rows by
-//   `rows_thread`, a table's rows from a key by `UNIQUE (tbl, k)`.
+// - the plans: the rows, files and transcripts in order each walk their order index, never a sort (which copies every
+//   line into a temporary B-tree); a chat's rows by `rows_thread`/`rows_session`, its successors' rows by
+//   `rows_thread`, a table's rows from a key by `UNIQUE (tbl, k)`, the messages counted by `rows_message`.
 
 import "base_codec"
 import "builders_core"
@@ -272,7 +272,16 @@ test "w17 builders-replica: a fold reads 4,000 rows of one table in one statemen
       Err(e) => return Err(e.message)
     }
     let ordered = rw17_plan(db, rows_sql, 0)
-    debug_assert(ordered.contains("SCAN rows") && !ordered.contains("INDEX"), "rows in order: " + ordered)
+    debug_assert(ordered.contains("SCAN rows USING INDEX rows_order") && !ordered.contains("TEMP B-TREE"), "rows in order: " + ordered)
+    // Each output walks its order index: no sort copies the lines into a temporary B-tree.
+    for sql in [
+      ("SELECT f.path, f.hash, f.size FROM files f WHERE EXISTS (SELECT 1 FROM attached a LEFT JOIN rows r ON r.tbl = a.tbl AND r.k = a.k WHERE a.path = f.path AND (r.thread IS NULL OR NOT EXISTS (SELECT 1 FROM evicted_threads e WHERE e.thread = r.thread))) ORDER BY f.seq", "SCAN f USING INDEX files_order"),
+      ("SELECT path, hash, size FROM files ORDER BY seq", "SCAN files USING INDEX files_order"),
+      ("SELECT line FROM transcripts ORDER BY seq", "SCAN transcripts USING INDEX transcripts_order"),
+    ] {
+      let plan = rw17_plan(db, sql.0, 0)
+      debug_assert(plan.contains(sql.1) && !plan.contains("TEMP B-TREE"), "`" + sql.0 + "`: " + plan)
+    }
     // chat.pion's reads of a chat.
     for sql in [
       ("SELECT line FROM rows WHERE thread = ?1 AND tbl = ?2 LIMIT 1", 2),

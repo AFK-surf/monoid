@@ -363,10 +363,11 @@ pub fn file_line(path : String, hash : String, size : Double) -> String {
 
 // `rows`, `files` and `transcripts` are rowid tables with their big text last: a key, a thread or a session is read
 // off the table's own page without the line's overflow chain, and a secondary index holds a rowid, not the whole key.
-// Nothing indexes the output order (`tbl, seq` or `seq`): each read of it is one statement sorting once, and a fold's
-// writes keep no order index up to date. A line short enough to sit on its row's page is read by any scan of the table,
-// so `counts` reads the messages from `rows_message`, never the table.
-let FOLD_SCHEMA : String = "CREATE TABLE IF NOT EXISTS rows (tbl INTEGER NOT NULL, k TEXT NOT NULL, seq INTEGER NOT NULL, thread INTEGER, session TEXT, message INTEGER NOT NULL, line TEXT NOT NULL, UNIQUE (tbl, k)); CREATE INDEX IF NOT EXISTS rows_thread ON rows (thread) WHERE thread IS NOT NULL; CREATE INDEX IF NOT EXISTS rows_session ON rows (session) WHERE session IS NOT NULL; CREATE INDEX IF NOT EXISTS rows_message ON rows (message) WHERE message = 1; CREATE TABLE IF NOT EXISTS attached (tbl INTEGER NOT NULL, k TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (tbl, k, path)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS attached_path ON attached (path); CREATE TABLE IF NOT EXISTS evicted_threads (thread INTEGER PRIMARY KEY) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS files (path TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS transcripts (path TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL, line TEXT NOT NULL); CREATE TABLE IF NOT EXISTS tr_dels (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS dels (tk TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS gone (line TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;"
+// Each output is one statement walking its order index (`rows_order`, `files_order`, `transcripts_order`: a few bytes
+// a row), never a sort: a sort copies every line into a temporary B-tree, a fold's size on disk again and its sorter's
+// memory on top of the page cache, which the export's heap bound (1 MiB of cache) does not leave. A line short enough
+// to sit on its row's page is read by any scan of the table, so `counts` reads the messages from `rows_message`.
+let FOLD_SCHEMA : String = "CREATE TABLE IF NOT EXISTS rows (tbl INTEGER NOT NULL, k TEXT NOT NULL, seq INTEGER NOT NULL, thread INTEGER, session TEXT, message INTEGER NOT NULL, line TEXT NOT NULL, UNIQUE (tbl, k)); CREATE INDEX IF NOT EXISTS rows_order ON rows (tbl, seq); CREATE INDEX IF NOT EXISTS rows_thread ON rows (thread) WHERE thread IS NOT NULL; CREATE INDEX IF NOT EXISTS rows_session ON rows (session) WHERE session IS NOT NULL; CREATE INDEX IF NOT EXISTS rows_message ON rows (message) WHERE message = 1; CREATE TABLE IF NOT EXISTS attached (tbl INTEGER NOT NULL, k TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (tbl, k, path)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS attached_path ON attached (path); CREATE TABLE IF NOT EXISTS evicted_threads (thread INTEGER PRIMARY KEY) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS files (path TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS files_order ON files (seq); CREATE TABLE IF NOT EXISTS transcripts (path TEXT UNIQUE NOT NULL, seq INTEGER NOT NULL, line TEXT NOT NULL); CREATE INDEX IF NOT EXISTS transcripts_order ON transcripts (seq); CREATE TABLE IF NOT EXISTS tr_dels (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS dels (tk TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS gone (line TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;"
 
 pub struct Folded {
   db : sql_db::Db
@@ -532,7 +533,7 @@ pub fn Folded::with_open[T](
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  match db.exec("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = -16384; PRAGMA temp_store = FILE;") {
+  match db.exec("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;") {
     Ok(()) => ()
     Err(e) => {
       db.close()

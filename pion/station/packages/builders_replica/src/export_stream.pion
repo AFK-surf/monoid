@@ -649,5 +649,5 @@ fn fold_stream(db : sql_db::Db, sql : String, f : (sql_db::RowCursor) -> Result[
 /// further than `tbl`, so each page read again every row of its table before it (a fold of one big table went
 /// quadratic).
 fn folded_each_row_stream(db : sql_db::Db, f : (String) -> Result[Unit, String]) -> Result[Unit, String] {
-  fold_stream(db, "SELECT line FROM rows ORDER BY +tbl, seq", fn(cur : sql_db::RowCursor) -> Result[Unit, String] { f(cur.str(0)) })
+  fold_stream(db, "SELECT line FROM rows ORDER BY tbl, seq", fn(cur : sql_db::RowCursor) -> Result[Unit, String] { f(cur.str(0)) })
 }
