@@ -132,6 +132,17 @@ fn seen_over_pinned(t : ui::Tester, boxes : Array[(Double, Double, Double, Doubl
 }
 
 ///|
+/// The words drawn faded towards a cut at their top (drawn_fades' glyphs with a soft from the top): where each is 0
+/// and how far below that it is whole.
+fn top_faded_words(t : ui::Tester) -> Array[(Double, Double)] {
+  let out : Array[(Double, Double)] = []
+  for f in t.drawn_fades() {
+    if (f.0 == 1 || f.0 == 7) && f.4 > 0.0 { out.push((f.3, f.4)) }
+  }
+  out
+}
+
+///|
 fn fold_lines(a : Array[String]) -> String {
   let mut out = ""
   for x in a {
@@ -182,6 +193,9 @@ test "profiles_side_node: the collection and 添加 stay where they are as the a
       let seen = seen_over_pinned(t, before, top, foot)
       if !(seen == []) { panic("\{label}: the list's words seen over the pinned rows before scrolling: \{fold_points(seen)}") }
       assert_side_clean(t, label + " before scrolling")
+      // (at rest nothing of the list fades: its first heading is drawn whole)
+      let faded = top_faded_words(t)
+      if !(faded == []) { panic("\{label}: words faded at the top before scrolling: \{fold_points(faded)}") }
       t.wheel(100.0, 300.0, 600.0)
       t.run_for(ui::move_most_ms)
       let (after, _, _) = pinned_band(t, pinned, label)
@@ -190,6 +204,12 @@ test "profiles_side_node: the collection and 添加 stay where they are as the a
       assert_side_clean(t, label + " after scrolling")
       let seen = seen_over_pinned(t, before, top, foot)
       if !(seen == []) { panic("\{label}: the list's words seen over the pinned rows after scrolling: \{fold_points(seen)}") }
+      // (scrolled up, what passes under the pinned rows goes soft over 14 from the list's top, under their foot)
+      let faded = top_faded_words(t)
+      if faded == [] { panic("\{label}: nothing faded at the list's top after scrolling") }
+      for f in faded {
+        if f.0 < foot || (f.1 - 14.0).abs() > 0.5 { panic("\{label}: a top fade from \{f.0} over \{f.1}, the pinned rows ending at \{foot}") }
+      }
     }
   }
 }
