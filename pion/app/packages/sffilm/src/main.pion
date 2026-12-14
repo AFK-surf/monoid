@@ -242,6 +242,7 @@ fn main() -> Unit {
   let dark = arg("MBUI_DARK") == "1"
   let inset = arg("MBUI_FILM_INSET") == "1"
   let allow_incomplete = arg("MBUI_FILM_ALLOW_INCOMPLETE") == "1"
+  let scrolls_held = arg("MBUI_FILM_ALLOW_SCROLL_FAULTS") != "1"
   let corners_held = arg("MBUI_FILM_ALLOW_CORNER_FAULTS") != "1" && arg("MBUI_CORNERS_SHOWN") != "1"
 
   let prepare_path = arg("MBUI_FILM_PREPARE")
@@ -296,6 +297,7 @@ fn main() -> Unit {
       max=max_frames,
       transparent=transparent,
       corners_held=corners_held,
+      scrolls_held=scrolls_held,
     )
     c_exit(if ok { 0 } else { 1 })
   }
@@ -329,6 +331,7 @@ fn main() -> Unit {
     copied=arg("MBUI_FILM_COPIED"),
     allow_incomplete=allow_incomplete,
     corners_held=corners_held,
+    scrolls_held=scrolls_held,
   )
   c_exit(if ok { 0 } else { 1 })
 }
