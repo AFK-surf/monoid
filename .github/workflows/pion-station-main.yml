@@ -508,7 +508,18 @@ jobs:
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
           p_shell="" p_other="" p_bhr="" p_bup="" p_mesh="" p_shards="" p_contracts="" p_up=""
-          trap 'kill ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-} 2>/dev/null || true' EXIT
+          # On the way out, each job still tracked is stopped with what it started (its pipelines' sed, a build's pionc), the
+          # deepest first, by exact PID read from /proc: never by name, never a PID below 2. Nothing is waited for after:
+          # the runner reaps what is left as the step ends.
+          kill_tree() {
+            local p c
+            for p in "$@"; do
+              [ "$p" -gt 1 ] 2>/dev/null || continue
+              for c in $(cat /proc/"$p"/task/*/children 2>/dev/null); do kill_tree "$c"; done
+              kill "$p" 2>/dev/null || true
+            done
+          }
+          trap 'kill_tree ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}' EXIT
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # (PION_TOKEN goes with it: a cli not prebuilt for this tree is built here from Pion, whose pins it fetches.
           # That build is a pionc one: run_lanes counts p_other among the two it lets run at once.)
@@ -1165,8 +1176,8 @@ jobs:
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
           wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           p_pnpm=""
-          # (only the two builds of the client core below are given the git credentials: core-station.test.ts builds it
-          # again with pionc)
+          # (only the stdio driver's build of the client core below is given the git credentials: it fetches the core's
+          # pinned packages and fills pionc's CAS, so core-station.test.ts's own build of the same core_runtime needs none)
           # (rows_parity's comparer held to what it must find, no station started: its tests/e2e/AGENTS.md says whose
           # a red one is)
           source /dev/stdin <<< "$TAP_SUITES"
@@ -1186,7 +1197,7 @@ jobs:
           # (the real client core against this host, from here on beside the checks below: it builds the core itself,
           # `core-station-harness.ts` `buildCore`, with the host's compiler, its runtime and the core's shell)
           load_suite token:core-station
-          env ${git_auth[@]+"${git_auth[@]}"} PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+          PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
             STILLFAIL_IROH_RELAY_DIR="$(node scripts/native.ts path iroh-relay linux-x64)" \
             STILLFAIL_MB_STATION_BIN="$host_bin" \
             STILLFAIL_PION_READER="$reader_bin" \

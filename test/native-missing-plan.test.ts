@@ -1410,6 +1410,21 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       assert.ok(line.includes('env ${git_auth[@]+"${git_auth[@]}"} pionc') || /\[ "\$\{#git_auth\[@\]\}" -eq 0 \] \|\| export "\$\{git_auth\[@\]\}"/.test(scope),
         `${job}: ${line.trim()} is given the git credentials`);
     }
+    // Only Pion builds get the git credentials: no Node suite, whether given them on its line or in an exporting scope.
+    for (const m of body.matchAll(/env \$\{git_auth\[@\]\+"\$\{git_auth\[@\]\}"\} /g)) {
+      let end = m.index!;
+      do end = body.indexOf("\n", end + 1); while (end > 0 && body[end - 1] === "\\");
+      const command = body.slice(m.index!, end);
+      assert.doesNotMatch(command, /(?:^|\s)node /, `${job}: ${command.trim()} gives the git credentials to Node`);
+      assert.match(command, /\bpionc (?:build|run|test|fmt) |build-e2e-stdio\.sh/, `${job}: ${command.trim()} gives them to a Pion build`);
+    }
+    for (const m of body.matchAll(/\[ "\$\{#git_auth\[@\]\}" -eq 0 \] \|\| export "\$\{git_auth\[@\]\}"\n/g)) {
+      const indent = body.slice(body.lastIndexOf("\n", m.index!) + 1, m.index!).length - 2;
+      const close = new RegExp(`\\n {${indent}}[})]`).exec(body.slice(m.index!));
+      assert.ok(close, `${job}: the scope exporting git_auth ends`);
+      const scope = body.slice(m.index!, m.index! + close.index);
+      assert.doesNotMatch(scope, /(?:^|\s)node /m, `${job}: a scope exporting git_auth runs Node`);
+    }
     // Every reader of the natives waits for the subshell first.
     if (job === "station-host-sessions") {
       assert.match(body, /"\$p_other"\)\n\s+p_other=""\n\s+\[ "\$st" -eq 0 \] \|\| \{[^\n]+exit 1; \}\n\s+natives_ready\n\s+natives=ready\n/, `${job}: run_lanes takes the natives as p_other ends`);
@@ -1438,6 +1453,114 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       if (m[1] === "shell-station") continue;
       assert.ok(m.index! > readyAt, `${job}: ${m[0]} is read only once the natives are ready`);
     }
+  }
+});
+
+// station-host-sessions' run_lanes, as the workflow has it, over stub lanes each held until the test lets it end: the
+// three ways its natives and its two builds can end, and each of them failing. Nothing waits on a clock: a stub says it
+// started on a FIFO and ends when released on its own; the natives and the builds are released in the order a case
+// names, everything else as soon as it starts.
+test("pion-station-main station-host-sessions run_lanes holds two compiles at most and starts nothing a failure stopped", { skip: process.platform === "win32" }, (t) => {
+  const version = spawnSync("bash", ["-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: "utf8" }).stdout.trim().split(" ").map(Number);
+  if (!(version[0]! > 5 || (version[0] === 5 && version[1]! >= 1))) {
+    t.skip(`bash ${version.join(".")} has no wait -n -p (5.1)`);
+    return;
+  }
+  const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  const start = mainPion.indexOf("\n  station-host-sessions:\n");
+  const body = mainPion.slice(start, mainPion.indexOf("\n  station-host-portable:\n", start));
+  const lanes = /\n {10}# >>> run_lanes[^\n]*\n((?: {10}.*\n)+?) {10}# <<< run_lanes\n {10}run_lanes\n/.exec(body);
+  assert.ok(lanes, "station-host-sessions defines run_lanes between its marks and runs it");
+  const fn = lanes[1]!.replace(/^ {10}/gm, "");
+  const SLOTS = new Set(["other", "bhr", "bup", "mesh", "contracts"]);
+  const run = (order: string[], fail: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "run-lanes-"));
+    try {
+      const rc = (n: string) => (fail.includes(n) ? 1 : 0);
+      const script = `set -euo pipefail
+D=${JSON.stringify(dir)}
+LOG="$D/log"
+RUNNER_TEMP="$D"
+mkfifo "$D/ev"
+for n in other bhr bup mesh contracts shards suites; do mkfifo "$D/rel-$n"; done
+controller() {
+  local order=(${order.join(" ")}) pending=() rest=() n p progressed
+  exec 3<>"$D/ev"
+  while read -r n <&3; do
+    pending+=("$n")
+    progressed=1
+    while [ "$progressed" = 1 ]; do
+      progressed=0
+      rest=()
+      for p in \${pending[@]+"\${pending[@]}"}; do
+        case " other bhr bup " in
+          *" $p "*)
+            if [ "\${#order[@]}" -gt 0 ] && [ "\${order[0]}" = "$p" ]; then
+              echo go > "$D/rel-$p"; order=("\${order[@]:1}"); progressed=1
+            else
+              rest+=("$p")
+            fi ;;
+          *) echo go > "$D/rel-$p"; progressed=1 ;;
+        esac
+      done
+      pending=(\${rest[@]+"\${rest[@]}"})
+    done
+  done
+}
+controller & ctl=$!
+p_shell="" p_other="" p_bhr="" p_bup="" p_mesh="" p_shards="" p_contracts="" p_up=""
+trap 'kill $ctl \${p_other:-} \${p_bhr:-} \${p_bup:-} \${p_mesh:-} \${p_shards:-} \${p_contracts:-} \${p_up:-} 2>/dev/null || true' EXIT
+at() { :; }
+stub() { echo "start $1" >> "$LOG"; echo "$1" > "$D/ev"; read -r _ < "$D/rel-$1"; echo "end $1" >> "$LOG"; return "$2"; }
+build_hub_rig() { stub bhr ${rc("bhr")}; }
+build_upkeep() { stub bup ${rc("bup")}; }
+mesh_lane() { stub mesh 0; }
+contracts_lane() { stub contracts 0; }
+shards_lane() { stub shards 0; }
+suites_lane() { stub suites 0; }
+natives_ready() { echo natives >> "$LOG"; }
+( stub other ${rc("other")} ) & p_other=$!
+${fn}run_lanes
+echo "rc $rc" >> "$LOG"
+`;
+      const r = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: 60_000, stdio: ["ignore", "ignore", "pipe"] });
+      const events = readFileSync(join(dir, "log"), "utf8").trim().split("\n");
+      return { status: r.status, events };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const cases: [string[], string[], (seen: Set<string>, status: number | null, said: string) => void][] = [
+    [["other", "bhr", "bup"], [], (seen, status, said) => { assert.equal(status, 0); assert.equal(said, "rc 0"); }],
+    [["bhr", "other", "bup"], [], (seen, status, said) => { assert.equal(status, 0); assert.equal(said, "rc 0"); }],
+    [["bhr", "bup", "other"], [], (seen, status, said) => { assert.equal(status, 0); assert.equal(said, "rc 0"); }],
+    [["other", "bhr", "bup"], ["bhr"], (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start shards") && seen.has("start mesh") && seen.has("start suites")); }],
+    [["other", "bhr", "bup"], ["bup"], (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
+    [["other", "bhr", "bup"], ["other"], (seen, status) => { assert.notEqual(status, 0); assert.ok(!seen.has("start shards") && !seen.has("start suites")); }],
+  ];
+  for (const [order, fail, check] of cases) {
+    const name = `${order.join("->")}${fail.length ? `, ${fail.join(" ")} failing` : ""}`;
+    const { status, events } = run(order, fail);
+    const live = new Set<string>();
+    const seen = new Set<string>();
+    let peak = 0;
+    for (const e of events) {
+      const [what, lane] = e.split(" ");
+      if (what === "start") {
+        if (SLOTS.has(lane!)) live.add(lane!);
+        peak = Math.max(peak, live.size);
+        const needs: Record<string, string[]> = { mesh: ["end bhr"], contracts: ["end bup"], shards: ["natives", "end bhr"], suites: ["natives", "end bup"] };
+        for (const need of needs[lane!] ?? []) assert.ok(seen.has(need), `${name}: ${lane} started before ${need} (${events.join(", ")})`);
+      } else if (what === "end") {
+        live.delete(lane!);
+      }
+      seen.add(e);
+    }
+    assert.ok(peak <= 2, `${name}: ${peak} compiles at once (${events.join(", ")})`);
+    if (fail.length === 0) {
+      for (const lane of ["mesh", "contracts", "shards", "suites"]) assert.ok(seen.has(`end ${lane}`), `${name}: ${lane} ran (${events.join(", ")})`);
+    }
+    check(seen, status, events.find((e) => e.startsWith("rc ")) ?? "");
   }
 });
 
