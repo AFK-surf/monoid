@@ -543,3 +543,21 @@ test "telegram pairing: the actor's false on the kept ack is a refusal, another 
   let run2 = TgRun::{ misses: [], pending: None }
   debug_assert(tg_pair_begin(run2, closed, tgp_event(), Some(42L), "7", "1", host_runtime::CancelToken::new(), 100L) is Unsettled && run2.pending.is_none(), "a closed queue keeps nothing: the next read sends it")
 }
+
+test "telegram: a button press passed is taken once by its reader, and the marks are bounded" {
+  telegram_mark_passed("pc", "cb-1")
+  telegram_mark_passed("other", "cb-1")
+  debug_assert(telegram_take_passed("pc", "cb-1"), "marked")
+  debug_assert(!telegram_take_passed("pc", "cb-1"), "taken once")
+  debug_assert(telegram_take_passed("other", "cb-1"), "by connect")
+  debug_assert(!telegram_take_passed("pc", "cb-2"), "never marked")
+  for i in 0..<TG_PASSED_PRESSES_MOST + 20 { telegram_mark_passed("many", "cb-" + i.to_string()) }
+  debug_assert(!telegram_take_passed("many", "cb-0"), "the oldest let go")
+  debug_assert(telegram_take_passed("many", "cb-" + (TG_PASSED_PRESSES_MOST + 19).to_string()), "the newest kept")
+}
+
+test "telegram: a press refused at delivery drops a mark a late actor wrote, so its replay is not skipped" {
+  telegram_mark_passed("late", "cb-7")
+  debug_assert(tg_callback_refused("late", "cb-7") == "telegram inbound delivery not durably accepted", "the same refusal")
+  debug_assert(!telegram_take_passed("late", "cb-7"), "the stale mark is gone")
+}

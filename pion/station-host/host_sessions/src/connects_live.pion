@@ -502,6 +502,8 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      // (a message taken is no longer counted toward being passed: telegram_passed.pion)
+      if is_telegram_inbound(ev) { tg_failing_clear(tg_failing_key(ws.unwrap_or(""), ev)) }
       // (a thread whose messages are taken again is told anew should its chats be refused again: Node's `workspace.ts`
       // clears its mark as the thread recovers)
       away_told_clear(away_key_of(ws.unwrap_or(""), ev.connect_id, ev.channel, ev.thread_ts))
@@ -529,8 +531,9 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       // (a refusal handed back to the caller is acked there, once it is settled: connect_route_refused)
       match refusal {
         Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
-        _ => connect_refused_settled(owner, home, ev, e)
+        _ => if !telegram_pass_settled(w, db, owner, home, ev, e, now) { connect_refused_settled(owner, home, ev, e) }
       }
+      // (a Telegram message's failure is never said here: `say_session_failed` keeps quiet for its surface)
       match w { Some(world) if !e.starts_with(CONNECT_REFUSED) => say_session_failed(world, db, owner, ev, e); _ => () }
       false
     }

@@ -429,7 +429,13 @@ pub fn run_telegram_worker(
         telegram_note_handle(cfg.id, cb.user.id, cb.user.handle)
         handle.people.learn(cfg.id, cb.user.id, cb.user.name)
         if !deliver(tg_event(cfg, "telegram", cb.channel, cb.thread_ts, "cb-" + cb.id, cb.user.id, label, true, "", "")) {
-          return Err("telegram inbound delivery not durably accepted")
+          return Err(tg_callback_refused(cfg.id, "cb-" + cb.id))
+        }
+        // (a press the sessions actor passed after repeated failures was not taken: the person is told nothing of an answer,
+        // the card stays as it was and its button can be pressed again)
+        if telegram_take_passed(cfg.id, "cb-" + cb.id) {
+          telegram_answer_callback(token, cb.id, "")
+          return Ok(())
         }
         telegram_answered(cfg.id, chat_s, msg_s)
         let who = match telegram_known_person(data, cfg.id, cb.user.id) {
@@ -569,4 +575,11 @@ pub fn run_telegram_worker(
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)
   }
+}
+
+// The error of a button press the queue did not take in time. A late actor may still have marked it passed: the mark is
+// dropped, or the press, replayed, would find it and skip its answer.
+fn tg_callback_refused(connect : String, key : String) -> String {
+  let _ = telegram_take_passed(connect, key)
+  "telegram inbound delivery not durably accepted"
 }

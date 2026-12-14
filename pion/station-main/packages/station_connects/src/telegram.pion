@@ -563,6 +563,42 @@ fn tg_contains_ci(text : String, needle : String) -> Bool {
   station_common::str_contains(station_common::ascii_lower(text), needle)
 }
 
+/// A message the sessions actor failed to take is passed (its offset moves on) only after this many failures of one
+/// message that are no system's, and this long after the first (Node's `telegram/surface.ts` `PASS_AFTER_*`).
+pub let TG_PASS_AFTER_FAILURES : Int = 5
+pub let TG_PASS_AFTER_MS : Int64 = 600000L
+/// At most this many messages of one connect are passed in `TG_PASS_RATE_WINDOW_MS`.
+pub let TG_PASS_PER_HOUR : Int = 5
+pub let TG_PASS_RATE_WINDOW_MS : Int64 = 3600000L
+
+/// What a failure of the station itself says (a store busy, full or unreadable, a disk, a handover, a station full or
+/// its circuits open, a stop), which says nothing of the message: never counted toward passing it. Text only, lower
+/// case, as Node's `updateFailureTransient` reads it (`telegram-vectors.json` `updateFailures`).
+pub fn tg_failure_transient(error : String) -> Bool {
+  let marks = [
+    "database is locked", "database table is locked", "sqlite_busy", "sqlite_locked", "sqlite_ioerr", "sqlite_full",
+    "sqlite_readonly", "sqlite_cantopen", "disk i/o error", "database or disk is full", "readonly database",
+    "unable to open database file", "ebusy:", "eagain:", "enospc:", "eio:", "erofs:", "emfile:", "enfile:",
+    "no space left on device", "too many open files", "read-only file system", "resource temporarily unavailable",
+    "i/o error", "handing its chats of this workspace to another station", "no account that may run it has a session free",
+    "every account that may run it has its circuit open", "telegram connect stopped",
+    "could not create connect workspace", "legacy edits preparation failed", "station stopping", "interrupted",
+    "preempted:", "database disk image is malformed", "database is busy", "eacces:", "eperm:",
+    "out of memory", "sqlite_nomem", "enomem", "file is not a database", "sqlite_notadb", "locking protocol", "sqlite_protocol",
+    "database schema is locked",
+    "connect.event refused:", "no profile to run on", "no profile has ",
+  ]
+  for m in marks {
+    if tg_contains_ci(error, m) { return true }
+  }
+  false
+}
+
+/// Whether a message failed `failures` times, the first `now - first_at` ms ago, is due to be passed.
+pub fn tg_pass_due(failures : Int, first_at : Int64, now : Int64) -> Bool {
+  failures >= TG_PASS_AFTER_FAILURES && now - first_at >= TG_PASS_AFTER_MS
+}
+
 /// A failed `getUpdates`: `status` is Telegram's (0: no answer: the network, a deadline).
 pub fn tg_poll_action(status : Int, description : String, retry_after : Option[Int64]) -> TgPollAction {
   if status == 401 || status == 404 {

@@ -36,6 +36,9 @@ import { liveClock, wall, within } from "../ops/fibers.ts";
 import { askOf, decisionTransport, firstDecisionModel } from "./model-tiers.ts";
 import { chooseNew, visibilityOf, type NewChoice } from "./visibility.ts";
 import type { Capability } from "./decision.ts";
+import { NoLink } from "../mesh/bus.ts";
+import { PeerGone } from "../mesh/peer.ts";
+import { passDue, updateFailureTransient } from "./telegram-pass.ts";
 import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
@@ -58,7 +61,7 @@ import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees, STATION_AUTHOR } from "../store/rows.ts";
-import { isNotice, markNotice, sessionKey } from "./chat.ts";
+import { isNotice, markNotice, passedEvents, sessionKey } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
@@ -485,8 +488,15 @@ export class Retiring extends Error {
 /// Deterministic configuration error while opening a session (retrying will not succeed until config changes).
 class PermanentSessionError extends Error {}
 
+/// Errors a Telegram update fails with that are never counted toward passing it (a notice of a refusal Telegram would
+/// not take: the update comes again and tells it again).
+const uncounted = new WeakSet<object>();
+
 /// How many threads whose refusal was told are kept (the Pion station's `AWAY_TOLD_MAX`).
 const REFUSED_TOLD_MOST = 4096;
+/// The most updates of one Telegram connect passed after repeated failures in an hour (the Pion station's `TG_PASS_PER_HOUR`).
+const PASSED_PER_HOUR = 5;
+const HOUR_MS = 3_600_000;
 
 /// What a station retired from `ws` says its chats there are of once the station they went to took them: no workspace
 /// it is in, so they are out of every device's sight here (replica/retire.ts).
@@ -1906,6 +1916,67 @@ export class Hub {
 
   /// Takes one event from a connect's platform. Resolves once it is durably recorded (or deliberately ignored).
   async receive(connectId: string, event: ChatEvent) {
+    if ((event.type === "message" || event.type === "changed") && this.connectKind(connectId) === "telegram") {
+      try {
+        await this.receiveOne(connectId, event);
+      } catch (error) {
+        await this.passOrHold(connectId, event, error);
+        passedEvents.add(event);
+        return;
+      }
+      this.failedUpdates.delete(this.failedKey(connectId, event));
+      return;
+    }
+    return this.receiveOne(connectId, event);
+  }
+
+  private connectKind(connectId: string): string | null {
+    return this.config().connects.find((c) => c.id === connectId)?.kind ?? null;
+  }
+
+  private failedKey = (connectId: string, event: ChatEvent) => {
+    const at = event.type === "message" ? event.message : event.type === "changed" ? event : null;
+    return `${connectId}\0${event.type}\0${at?.channel}\0${at?.threadTs}\0${at?.ts}`;
+  };
+
+  /// A Telegram update the hub could not take is held (the error thrown, so its reader keeps its offset and tries again),
+  /// but one that fails for ever must not hold back the bot's others: after `PASS_AFTER_FAILURES` failures over
+  /// `PASS_AFTER_MS` it is passed, if the error is the message's and not the station's (`updateFailureTransient`),
+  /// the store takes a write, and the connect has not passed `PASSED_PER_HOUR` in the last hour. The thread is told
+  /// (best effort: a notice that does not go does not hold it). The counts are kept in memory, so a restart is the more careful.
+  private async passOrHold(connectId: string, event: ChatEvent, error: unknown): Promise<boolean> {
+    const workspace = connectOf(this.config(), connectId).workspace ?? this.workspaces()[0] ?? "";
+    // (a workspace handed on, or a station stopping, meanwhile: held, never passed)
+    const stationsOwn = uncounted.has(error as object) || this.quieted.has(workspace) || error instanceof Retiring || error instanceof MessageWriteBusy || error instanceof NoLink || error instanceof PeerGone
+      || updateFailureTransient(error) || this.incoming.signal.aborted;
+    if (stationsOwn) throw error;
+    const key = this.failedKey(connectId, event), now = this.now();
+    const seen = this.failedUpdates.get(key) ?? { failures: 0, firstAt: now };
+    seen.failures++;
+    this.failedUpdates.delete(key);
+    this.failedUpdates.set(key, seen);
+    if (this.failedUpdates.size > REFUSED_TOLD_MOST) this.failedUpdates.delete(this.failedUpdates.keys().next().value as string);
+    if (!passDue(seen.failures, now - seen.firstAt)) throw error;
+    const recent = (this.passedUpdates.get(connectId) ?? []).filter((at) => now - at < HOUR_MS);
+    this.passedUpdates.set(connectId, recent);
+    if (recent.length >= PASSED_PER_HOUR) throw error;
+    try {
+      this.store.probeWrite();
+    } catch {
+      throw error;
+    }
+    recent.push(now);
+    this.failedUpdates.delete(key);
+    const message = error instanceof Error ? error.message : String(error);
+    log.warn("hub", "an update that kept failing is passed", { connect: connectId, ts: event.type === "message" ? event.message.ts : (event as { ts: string }).ts, failures: seen.failures, error: message });
+    const at = event.type === "message" ? event.message : (event as { channel: string; threadTs: string });
+    // (not waited for: the reader goes on with the next update, as the Pion station's does)
+    void this.chatOf(connectId)?.post({ channel: at.channel, threadTs: at.threadTs }, markNotice(tr(stationLang(), "station.telegram.passed", { error: message })), [])
+      .catch((e) => log.warn("hub", "notice of a passed update not delivered", { connect: connectId, error: (e as Error).message }));
+    return true;
+  }
+
+  private async receiveOne(connectId: string, event: ChatEvent) {
     if (event.type === "message") return this.accept(connectId, event.message);
     if (event.type === "ownNotice") return this.acceptOwnNotice(connectId, event.message);
     if (event.type === "loginCode") return this.enterCode(connectId, event);
@@ -1920,6 +1991,12 @@ export class Hub {
       return;
     }
     if (event.type !== "changed") return;
+    if (this.connectKind(connectId) === "telegram") {
+      // (an edit is held as a message is, while its workspace is handed to another station or the station stops)
+      this.incoming.signal.throwIfAborted();
+      const connect = connectOf(this.config(), connectId);
+      if (this.quieted.size > 0 && this.quieted.has(connect.workspace ?? this.workspaces()[0] ?? "")) throw new Retiring();
+    }
     const prepare = this.prepareLegacyEdits;
     if (prepare === null) {
       this.store.editMessage(this.surface(connectId), event.channel, event.threadTs, event.ts, event.text);
@@ -2146,6 +2223,7 @@ export class Hub {
         await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []).catch((e) => {
           if (chat.undeliverable?.(e) !== true) {
             this.refusedTold.delete(told);
+            if (typeof e === "object" && e !== null) uncounted.add(e);
             throw e;
           }
           log.warn("hub", "notice of a refused chat cannot be delivered; its update is passed", { session: key, error: (e as Error).message });
@@ -2247,6 +2325,10 @@ export class Hub {
   /// The threads whose refused new chat was told, which the Pion station keeps alike (`AWAY_TOLD_MAX`): a thread is told
   /// once, and again to a message that mentions the bot, until its messages are taken again or the notice did not go.
   private readonly refusedTold = new Set<string>();
+  /// Telegram updates the hub failed to take, by `failedKey`: how often, and since when (`passOrHold`).
+  private readonly failedUpdates = new Map<string, { failures: number; firstAt: number }>();
+  /// When each Telegram connect last passed an update that kept failing (the last hour's).
+  private readonly passedUpdates = new Map<string, number[]>();
 
   /// The quoted messages already brought in, as `thread:message` (the newest; a restart forgets them, and one is brought once more).
   private readonly quotedIn = new Set<string>();

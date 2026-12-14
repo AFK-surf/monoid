@@ -88,3 +88,11 @@
   marked (`connect_route_intents`) by the actor before any job hands it the message; the mark goes only as that
   station takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never
   because a station went quiet.
+- A Telegram message the actor fails to take is acked false and comes again, and its thread is told nothing, except a
+  refusal for good. It is passed (acked true, its thread told once it was skipped) only when the station is not stopping,
+  it failed 5 times of its own, the first 10 minutes ago, no error is the station's own (a store busy, full or unreadable,
+  a handover, a full or open-circuit station, a refused route or account, a stop: `tg_failure_transient`), fewer than 5
+  of the connect's messages were passed in the hour, and a real write to the store goes through (a table made and dropped
+  with no wait: an empty transaction proves nothing). The 64 KiB probe backs `tg_failure_transient` as a second line:
+  free-list or WAL pages can let one write succeed under `ENOSPC`. The notice is best effort, and the counts are memory alone
+  (`telegram_passed.pion`). A button's press passed is marked for its reader, which leaves its card unanswered.

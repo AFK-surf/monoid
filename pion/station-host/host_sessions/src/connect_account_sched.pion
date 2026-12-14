@@ -165,6 +165,9 @@ struct ConnectRefusedJob {
   // A Telegram message's own ack (the worker holds its offset until it is answered): true once the notice went or
   // Telegram can never take it, false where it failed for now or the job was never run (the update comes again).
   ack : Option[Channel[Bool]]
+  // A notice that a message failing again and again was skipped (`telegram_passed.pion`): `error` is its last error, and
+  // the update was acked already, whether or not the notice goes.
+  passed : Bool
   // The thread's mark of a notice told (`away_key_of`), undone with a false ack so the update's next delivery tells it.
   away : String
 }
@@ -184,7 +187,9 @@ fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World) -> Unit {
   let (here, _) = sched_here(self.data)
   let cloud = disk_json(w, self.data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
   let words = host_upkeep::config_lang(w, self.data)
-  let notice = if self.error != "" {
+  let notice = if self.passed {
+    words.tr("station.telegram.passed", [("error", self.error)])
+  } else if self.error != "" {
     "⚠️ " + words.tr("station.slack.sessionFailed", [("error", self.error)])
   } else {
     "⚠️ " + words.tr("station.connect.stationAway", [("station", local_device_station_name(cloud, here))])
@@ -200,7 +205,7 @@ fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World) -> Unit {
     None => {
       let told = post_connect_route_notice_told(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.channel, self.thread_ts, notice, self.groups)
       match told {
-        Err(f) => io_eprintln(w, "connect inbound: a chat refused here could not be told in its Telegram thread" + (if f.never { " (it never will: its update is passed)" } else { "" }) + ": " + f.text)
+        Err(f) => io_eprintln(w, "connect inbound: a " + (if self.passed { "message passed here" } else { "chat refused here" }) + " could not be told in its Telegram thread" + (if f.never { " (it never will: its update is passed)" } else { "" }) + ": " + f.text)
         Ok(_) => ()
       }
       self.told_done(told)
@@ -250,7 +255,7 @@ fn hub_refused_job(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], hom
   if !away_told_should_post(away, prop(message, "addressed") is Bool(true)) { return None }
   Some(ConnectRefusedJob::{
     data: owner.data, home_ws: home.unwrap_or(""), ws, connect_id: hub.connect, kind: field(prop(request, "described"), "kind"),
-    channel, thread_ts, groups: None, hub: Some(hub), error: "", ack: None, away: "",
+    channel, thread_ts, groups: None, hub: Some(hub), error: "", passed: false, ack: None, away: "",
   })
 }
 
@@ -286,7 +291,7 @@ fn connect_refused_told_ack(owner : TurnOwner, home : Option[String], ev : host_
   if !away_told_should_post(away, ev.is_mention) { return said(true) }
   let job = ConnectRefusedJob::{
     data: owner.data, home_ws, ws, connect_id: ev.connect_id, kind: ev.kind,
-    channel: ev.channel, thread_ts: ev.thread_ts, groups: Some(owner.group_bridge), hub: None, error: if acp { ACP_REFUSED } else { "" },
+    channel: ev.channel, thread_ts: ev.thread_ts, groups: Some(owner.group_bridge), hub: None, error: if acp { ACP_REFUSED } else { "" }, passed: false,
     ack, away,
   }
   let given = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }
@@ -358,7 +363,7 @@ fn group_refused_told(owner : TurnOwner, home : Option[String], gl : GroupLocalI
   if !error.starts_with(CONNECT_REFUSED) || !away_told_should_post(away, gl.addressed) { return }
   let job = ConnectRefusedJob::{
     data: owner.data, home_ws, ws, connect_id: gl.connect_id, kind: "group",
-    channel, thread_ts, groups: Some(owner.group_bridge), hub: None, error: "", ack: None, away,
+    channel, thread_ts, groups: Some(owner.group_bridge), hub: None, error: "", passed: false, ack: None, away,
   }
   // (a job the pool could not take undoes its thread's mark, so the thread is told on its next message)
   let given = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }

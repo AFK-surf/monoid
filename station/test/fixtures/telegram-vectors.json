@@ -1136,6 +1136,24 @@
      "label": "Yes",
      "text": "Pick"
     }
+   },
+   {
+    "name": "message without a chat",
+    "update": {
+     "update_id": 30,
+     "message": {
+      "message_id": 50,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice"
+      },
+      "text": "hello"
+     }
+    },
+    "parsed": {
+     "type": "ignore"
+    }
    }
   ]
  },
@@ -1397,5 +1415,227 @@
    ]
   },
   "bytes": "{\"v\":1,\"bots\":{\"ws|123456|mybot\":{\"offset\":731000042}},\"pairings\":[],\"tails\":[{\"connect\":\"mybot\",\"message\":\"987654321:710\",\"how\":\"plain\"},{\"connect\":\"mybot\",\"message\":\"987654321:720\",\"how\":\"fallback-plain\"},{\"connect\":\"mybot\",\"message\":\"-1001234567890:730\",\"how\":\"fallback\"}]}"
+ },
+ "updateFailures": {
+  "afterFailures": 5,
+  "afterMs": 600000,
+  "errors": [
+   {
+    "error": "database is locked",
+    "transient": true
+   },
+   {
+    "error": "Error: SQLITE_BUSY: database is locked",
+    "transient": true
+   },
+   {
+    "error": "SQLITE_LOCKED: database table is locked",
+    "transient": true
+   },
+   {
+    "error": "disk I/O error",
+    "transient": true
+   },
+   {
+    "error": "SQLITE_IOERR_WRITE: disk I/O error",
+    "transient": true
+   },
+   {
+    "error": "database or disk is full",
+    "transient": true
+   },
+   {
+    "error": "SQLITE_FULL: database or disk is full",
+    "transient": true
+   },
+   {
+    "error": "SQLITE_READONLY: attempt to write a readonly database",
+    "transient": true
+   },
+   {
+    "error": "SQLITE_CANTOPEN: unable to open database file",
+    "transient": true
+   },
+   {
+    "error": "EBUSY: resource busy or locked, open '/data/x'",
+    "transient": true
+   },
+   {
+    "error": "EAGAIN: resource temporarily unavailable, write",
+    "transient": true
+   },
+   {
+    "error": "ENOSPC: no space left on device, write",
+    "transient": true
+   },
+   {
+    "error": "EIO: i/o error, write",
+    "transient": true
+   },
+   {
+    "error": "EROFS: read-only file system, open '/data/x'",
+    "transient": true
+   },
+   {
+    "error": "EMFILE: too many open files, open '/data/x'",
+    "transient": true
+   },
+   {
+    "error": "ENFILE: file table overflow",
+    "transient": true
+   },
+   {
+    "error": "this station is handing its chats of this workspace to another station",
+    "transient": true
+   },
+   {
+    "error": "no account that may run it has a session free (2 of its 2 sessions are taken)",
+    "transient": true
+   },
+   {
+    "error": "every account that may run it has its circuit open",
+    "transient": true
+   },
+   {
+    "error": "Telegram connect stopped",
+    "transient": true
+   },
+   {
+    "error": "could not create connect workspace",
+    "transient": true
+   },
+   {
+    "error": "legacy edits preparation failed: x",
+    "transient": true
+   },
+   {
+    "error": "station stopping",
+    "transient": true
+   },
+   {
+    "error": "interrupted",
+    "transient": true
+   },
+   {
+    "error": "preempted: by a newer turn",
+    "transient": true
+   },
+   {
+    "error": "database disk image is malformed",
+    "transient": true
+   },
+   {
+    "error": "out of memory",
+    "transient": true
+   },
+   {
+    "error": "SQLITE_NOMEM",
+    "transient": true
+   },
+   {
+    "error": "ENOMEM: not enough memory",
+    "transient": true
+   },
+   {
+    "error": "file is not a database",
+    "transient": true
+   },
+   {
+    "error": "SQLITE_NOTADB",
+    "transient": true
+   },
+   {
+    "error": "locking protocol",
+    "transient": true
+   },
+   {
+    "error": "SQLITE_PROTOCOL: locking protocol failed",
+    "transient": true
+   },
+   {
+    "error": "database schema is locked",
+    "transient": true
+   },
+   {
+    "error": "SQLITE_BUSY: database is busy",
+    "transient": true
+   },
+   {
+    "error": "EACCES: permission denied, open '/data/x'",
+    "transient": true
+   },
+   {
+    "error": "EPERM: operation not permitted, open '/data/x'",
+    "transient": true
+   },
+   {
+    "error": "connect.event refused: no profile to run on",
+    "transient": true
+   },
+   {
+    "error": "no profile to run on",
+    "transient": true
+   },
+   {
+    "error": "no profile has any model enabled; enable a model on a profile first",
+    "transient": true
+   },
+   {
+    "error": "no profile has gpt-x enabled; enable it on a profile first",
+    "transient": true
+   },
+   {
+    "error": "constraint boom",
+    "transient": false
+   },
+   {
+    "error": "unsafe session room directory",
+    "transient": false
+   },
+   {
+    "error": "NOT NULL constraint failed: entries.text",
+    "transient": false
+   },
+   {
+    "error": "TypeError: Cannot read properties of undefined (reading 'type')",
+    "transient": false
+   },
+   {
+    "error": "",
+    "transient": false
+   }
+  ],
+  "due": [
+   {
+    "failures": 1,
+    "elapsedMs": 0,
+    "due": false
+   },
+   {
+    "failures": 4,
+    "elapsedMs": 600000,
+    "due": false
+   },
+   {
+    "failures": 5,
+    "elapsedMs": 599999,
+    "due": false
+   },
+   {
+    "failures": 5,
+    "elapsedMs": 600000,
+    "due": true
+   },
+   {
+    "failures": 14,
+    "elapsedMs": 7200000,
+    "due": true
+   },
+   {
+    "failures": 4,
+    "elapsedMs": 7200000,
+    "due": false
+   }
+  ]
  }
 }
