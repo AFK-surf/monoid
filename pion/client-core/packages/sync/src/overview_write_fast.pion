@@ -21,13 +21,23 @@ pub struct OverviewFieldText {
   text : String
 }
 
+/// A profile of the overview's `profiles` as last written here: its `id` (where it says one as text), its value (by
+/// reference) and its JSON text.
+pub struct OverviewProfileText {
+  id : Option[String]
+  value : base_codec::Json
+  text : String
+}
+
 /// The overview's text as last written here, field by field, of database `db_id` while this station's `overview`
-/// row's generation (`store::station_overview_row_gen_sync`) stood at `gen`: the row holds them joined as written.
+/// row's generation (`store::station_overview_row_gen_sync`) stood at `gen`: the row holds them joined as written;
+/// and its `profiles`, where it is a list, profile by profile.
 pub struct OverviewJsonKept {
   db_id : Int
   gen : Int64
   fields : Array[OverviewFieldText]
   index : Map[String, Int]
+  profiles : Option[Array[OverviewProfileText]]
 }
 
 /// Whether `a` and `b` are written as the same JSON text (`base_codec::json_stringify`): numbers by their text, an
@@ -74,16 +84,79 @@ fn OverviewJsonKept::field(self : OverviewJsonKept, i : Int, key : String) -> Op
   }
 }
 
+/// `base_codec::json_stringify(Json::Arr(ps))`, byte for byte, of each profile's text as `prev` wrote it where it is
+/// written the same (the same value, or one written as it was: at its place, else by its `id`), else made again; and
+/// the profiles as written. A `profiles-patch` moves one of a station's profiles: the others are kept by reference
+/// (`overview_replay.pion`), so their texts are taken as they were, none made again.
+fn serialize_overview_profiles(ps : Array[base_codec::Json], prev : Option[Array[OverviewProfileText]]) -> (String, Array[OverviewProfileText]) {
+  let olds = prev.unwrap_or([])
+  let by_id : Array[Map[String, OverviewProfileText]] = []
+  let out : Array[OverviewProfileText] = []
+  let mut size = 2
+  for i in 0..<ps.length() {
+    let p = ps[i]
+    let id = match base_codec::json_get(p, "id") {
+      Some(base_codec::Json::Str(x)) => Some(x)
+      _ => None
+    }
+    let mut text : Option[String] = None
+    if i < olds.length() && (physical_equal(olds[i].value, p) || json_text_same(olds[i].value, p)) {
+      text = Some(olds[i].text)
+    } else {
+      match id {
+        Some(x) if olds.length() > 0 => {
+          if by_id.length() == 0 {
+            let m : Map[String, OverviewProfileText] = Map::new()
+            for o in olds {
+              match o.id {
+                Some(oid) => if !m.contains(oid) { m.set(oid, o) }
+                None => ()
+              }
+            }
+            by_id.push(m)
+          }
+          match by_id[0].get(x) {
+            // (the one at its place, read already, not read again)
+            Some(o) => if !(i < olds.length() && physical_equal(o.value, olds[i].value)) && (physical_equal(o.value, p) || json_text_same(o.value, p)) {
+              text = Some(o.text)
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    let t = match text {
+      Some(x) => x
+      None => base_codec::json_stringify(p)
+    }
+    size += t.length() + 1
+    out.push(OverviewProfileText::{ id, value: p, text: t })
+  }
+  let sb = StringBuilder::with_capacity(size)
+  sb.write_byte(91 as Byte) // '['
+  for i in 0..<out.length() {
+    if i > 0 {
+      sb.write_byte(44 as Byte) // ','
+    }
+    sb.write_string(out[i].text)
+  }
+  sb.write_byte(93 as Byte) // ']'
+  (sb.to_string(), out)
+}
+
 /// `base_codec::json_stringify(Json::Obj(fs))`, byte for byte, of each field's text as `prev` wrote it where its value
-/// is written the same (the same value, or one not in `edited` written as it was), else made again; and the fields
+/// is written the same (the same value, or one not in `edited` written as it was), else made again (`profiles`, a
+/// list, of its profiles' texts as `prev` wrote them, `serialize_overview_profiles`); and the fields and the profiles
 /// as written, to be kept once the row is.
 fn serialize_overview_fields(
   fs : Array[(String, base_codec::Json)],
   prev : Option[OverviewJsonKept],
   edited : Option[Map[String, Option[base_codec::Json]]],
-) -> (String, Array[OverviewFieldText], Map[String, Int]) {
+) -> (String, Array[OverviewFieldText], Map[String, Int], Option[Array[OverviewProfileText]]) {
   let out : Array[OverviewFieldText] = []
   let index : Map[String, Int] = Map::new()
+  let mut profiles : Option[Array[OverviewProfileText]] = None
   let mut size = 2
   for i in 0..<fs.length() {
     let (k, v) = fs[i]
@@ -92,10 +165,32 @@ fn serialize_overview_fields(
       None => None
     }
     let field = match was {
-      Some(w) if physical_equal(w.value, v) || (!(match edited { Some(ed) => ed.contains(k); None => false }) && json_text_same(w.value, v)) =>
-      OverviewFieldText::{ key: k, key_text: w.key_text, value: v, text: w.text }
-      Some(w) => OverviewFieldText::{ key: k, key_text: w.key_text, value: v, text: base_codec::json_stringify(v) }
-      None => OverviewFieldText::{ key: k, key_text: base_codec::json_stringify(base_codec::Json::Str(k)), value: v, text: base_codec::json_stringify(v) }
+      Some(w) if physical_equal(w.value, v) || (!(match edited { Some(ed) => ed.contains(k); None => false }) && json_text_same(w.value, v)) => {
+        if k == "profiles" {
+          profiles = match prev { Some(p) => p.profiles; None => None }
+        }
+        OverviewFieldText::{ key: k, key_text: w.key_text, value: v, text: w.text }
+      }
+      _ => {
+        let key_text = match was {
+          Some(w) => w.key_text
+          None => base_codec::json_stringify(base_codec::Json::Str(k))
+        }
+        let text = match v {
+          base_codec::Json::Arr(ps) if k == "profiles" => {
+            let (t, items) = serialize_overview_profiles(ps, match (was, prev) { (Some(_), Some(p)) => p.profiles; _ => None })
+            profiles = Some(items)
+            t
+          }
+          _ => {
+            if k == "profiles" {
+              profiles = None
+            }
+            base_codec::json_stringify(v)
+          }
+        }
+        OverviewFieldText::{ key: k, key_text, value: v, text }
+      }
     }
     size += field.key_text.length() + field.text.length() + 2
     index.set(k, out.length())
@@ -112,7 +207,7 @@ fn serialize_overview_fields(
     sb.write_string(out[i].text)
   }
   sb.write_byte(125 as Byte) // '}'
-  (sb.to_string(), out, index)
+  (sb.to_string(), out, index, profiles)
 }
 
 /// What `next` says unlike `prev` (each key written otherwise, `None` for one taken off), and whether its keys stand
@@ -295,10 +390,17 @@ fn StationEvents::overview_fit_db_prior(self : StationEvents, db : sql::Sql) -> 
 }
 
 /// The overview's text as just written (or found already so) for this station's row as it now stands.
-fn StationEvents::keep_overview_json(self : StationEvents, db : sql::Sql, value : base_codec::Json, fields : Array[OverviewFieldText], index : Map[String, Int]) -> Unit {
+fn StationEvents::keep_overview_json(
+  self : StationEvents,
+  db : sql::Sql,
+  value : base_codec::Json,
+  fields : Array[OverviewFieldText],
+  index : Map[String, Int],
+  profiles : Option[Array[OverviewProfileText]],
+) -> Unit {
   self.rd.kept_json = match value {
     base_codec::Json::Obj(_) if store::row_cache_trusted(db) =>
-    Some(OverviewJsonKept::{ db_id: db.id, gen: store::station_overview_row_gen_sync(db, self.station), fields, index })
+    Some(OverviewJsonKept::{ db_id: db.id, gen: store::station_overview_row_gen_sync(db, self.station), fields, index, profiles })
     _ => None
   }
 }

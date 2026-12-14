@@ -157,10 +157,15 @@ test "pc scale: every station's connects moved are read once a station, never on
   }
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == PSS_STATIONS, "every station marked")
   let from = s.ran.length()
-  core.pc_settle(OPS_WS)
+  // (`PC_SETTLE_STATIONS` a turn, each giving way after)
+  let mut turns = 0
+  while pcs_int(core, "SELECT count(*) FROM pc_dirty") > 0 && turns < PSS_STATIONS {
+    core.pc_settle(OPS_WS)
+    turns += 1
+  }
   let to = s.ran.length()
   let a = pss_asked(s, from, to)
-  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "settled in one turn")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "settled in " + turns.to_string() + " turns")
   pcs_must(a.connects == PSS_STATIONS, "one read of a station's connects: " + pss_said(a))
   pcs_must(pss_count(s, from, to, "INSERT OR REPLACE INTO pc_connect", "") == PSS_STATIONS, "the one connect moved written a station")
   pcs_must(a.raw_one == 0 && a.raw_batch == 0 && a.commits == 0, pss_said(a))

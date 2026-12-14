@@ -19,8 +19,9 @@ import "protocol"
 import "sql"
 import "store"
 
-/// Most stations read again in one turn's transaction.
-let PC_SETTLE_STATIONS : Int = 4
+/// Most stations read again in one turn's transaction: one, so a burst of stations marked at once (a run's start, a
+/// quota refresh across the workspace) gives the app's messages way after each station.
+pub let PC_SETTLE_STATIONS : Int = 1
 
 /// The fields a profile's shapes say (`Profile`, `StationProfile`): what is kept of a profile, whatever else its station
 /// writes of it (a field no page reads kept wide never makes each read of it wider); and of its `serving`, which no
@@ -94,6 +95,10 @@ pub struct PcState {
   rosters : Map[String, PcRoster]
   scheduled : Map[String, PcSoon]
   building : Map[String, String]
+  /// A workspace's stations not read again since all it kept was let go of to be made whole (`pc_forget_ws`): none of
+  /// theirs is kept, so their making reads none of it, as the turn that let it go reads none (`pc_settle`). Let go of
+  /// with what is being made (`building`).
+  unread : Map[String, Map[String, Bool]]
   built : Map[String, Bool]
   moved : Map[String, Array[String]]
   moved_seen : Map[String, Map[String, Bool]]
@@ -147,6 +152,7 @@ pub fn PcState::new() -> PcState {
     rosters: Map::new(),
     scheduled: Map::new(),
     building: Map::new(),
+    unread: Map::new(),
     built: Map::new(),
     moved: Map::new(),
     moved_seen: Map::new(),
@@ -177,6 +183,7 @@ fn PcState::clear(self : PcState) -> Unit {
   self.rosters.clear()
   self.scheduled.clear()
   self.building.clear()
+  self.unread.clear()
   self.built.clear()
   self.moved.clear()
   self.moved_seen.clear()
@@ -605,6 +612,8 @@ fn ClientCore::pc_materialize(
   let now : Map[String, Bool] = Map::new()
   let profiles = store::PcBatch::new()
   let previous = self.pc.profile_sums.get(address)
+  // (the lists of whom its profiles' shares allow as kept, by profile: read at most once, as first needed)
+  let kept_allows : Array[Map[String, Array[String]]] = []
   let ps = present::cj_arr(ov, "profiles")
   for i in 0..<ps.length() {
     let p = ps[i]
@@ -651,19 +660,35 @@ fn ClientCore::pc_materialize(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
-      let allow : Array[String] = []
-      for x in present::cj_arr(share, "allow") {
-        match x {
-          base_codec::Json::Str(id) => allow.push(id)
-          _ => ()
+      let allow = pc_allow_list(share)
+      // Removing a profile also deletes its allow list. Only an existing profile can have old entries: its list as
+      // kept is that of the profile its `sum` was made of (as held, else read once a station), written only where
+      // it moved (most profiles written again moved only their quota or use).
+      let kept_allow = match was.get(pid) {
+        Some(w) => match prior {
+          Some((old, digest)) if digest == w.sum => Some(pc_allow_list(present::cj_at(old, "share")))
+          _ => {
+            if kept_allows.length() == 0 {
+              match pc_allowed_of_station(self.db, address) {
+                sql::SqlResult::Ok(m) => kept_allows.push(m)
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              }
+            }
+            Some(kept_allows[0].get(pid).unwrap_or([]))
+          }
         }
+        None => None
       }
-      // Removing a profile also deletes its allow list. Only an existing profile can have old entries.
-      if was.contains(pid) || allow.length() > 0 {
+      let moved = match kept_allow {
+        Some(xs) => !pc_allow_same(xs, allow)
+        None => allow.length() > 0
+      }
+      if moved {
         match store::pc_put_allow(b, address, pid, allow) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
+        if kept_allows.length() > 0 { kept_allows[0].set(pid, allow) }
       }
       if present::cj_is_obj(share) { t.allowed.set(pc_row_key(address, pid), allow) }
     }
@@ -887,6 +912,8 @@ fn ClientCore::pc_host_station(self : ClientCore, roster : PcRoster, p : base_co
 
 /// Account `key` counted again, in `b`: its members, those that own it, which stands for it (`rank`'s first best) and
 /// its host's member; each member told how many of the account its station has. Gone where it has no member.
+/// `misses`: where given, one whose representative's list `written` does not hold is put there, not written: its list
+/// read after with the others' (`pc_allowed_of_pairs`) and it written then (`pc_account_put`).
 fn ClientCore::pc_account_again(
   self : ClientCore,
   b : sql::Burst,
@@ -898,6 +925,7 @@ fn ClientCore::pc_account_again(
   previous : Option[Array[base_codec::Json]],
   written : Map[String, Array[String]],
   batch : Option[store::PcBatch] = None,
+  misses : Option[Array[PcAccountMade]] = None,
 ) -> sql::SqlResult[Unit] {
   let members = group.members
   let sums = group.sums
@@ -947,48 +975,39 @@ fn ClientCore::pc_account_again(
   let rep_address = present::cj_string(item, "station").unwrap_or(members[0].address)
   let rep_pid = present::account_pid(present::cj_at(item, "profile"))
   // (how many of the workspace's stations its hand-picked list lets use it, with its host: of the whole list kept
-  // apart and every station of the roster, never of the stations its members name alone)
-  let mut seed = present::account_row_seed(stations, list, item)
-  if present::cj_get(seed, "shareStationCount").is_some() {
-    let names = match written.get(pc_row_key(rep_address, rep_pid)) {
-      Some(xs) => xs
+  // apart and every station of the roster, never of the stations its members name alone, `pc_account_put`)
+  let seed = present::account_row_seed(stations, list, item)
+  let made = PcAccountMade::{
+    account: store::PcAccount::{
+      key,
+      members: members.length(),
+      owners,
+      rep_address,
+      rep_pid,
+      host,
+      order: store::PcOrder::{ rank, mid, title16, first: members[0].ord, key },
+      look: present::cj_true(item, "look"),
+      seed: "",
+    },
+    seed,
+    previous,
+  }
+  if present::cj_get(seed, "shareStationCount").is_none() {
+    return pc_account_put(b, ws, roster, made, [], batch)
+  }
+  match written.get(pc_row_key(rep_address, rep_pid)) {
+    Some(xs) => pc_account_put(b, ws, roster, made, xs, batch)
+    // (a making counting many: its list read after, with the others', a batch at a time)
+    None => match misses {
+      Some(ms) => {
+        ms.push(made)
+        sql::SqlResult::Ok(())
+      }
       None => match store::pc_allowed_of(self.db, rep_address, rep_pid) {
-        sql::SqlResult::Ok(x) => x
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(xs) => pc_account_put(b, ws, roster, made, xs, batch)
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       }
     }
-    let allowed : Map[String, Bool] = Map::new()
-    for n in names {
-      allowed.set(n, true)
-    }
-    let host = present::cj_string(seed, "host").unwrap_or("")
-    let mut n = 0
-    for rs in roster.list {
-      if rs.id == host || allowed.get(rs.id).is_some() {
-        n += 1
-      }
-    }
-    seed = present::cj_with(seed, "shareStationCount", base_codec::json_int(n))
-  }
-  let a = store::PcAccount::{
-    key,
-    members: members.length(),
-    owners,
-    rep_address,
-    rep_pid,
-    host,
-    order: store::PcOrder::{ rank, mid, title16, first: members[0].ord, key },
-    look: present::cj_true(item, "look"),
-    seed: base_codec::json_stringify(seed),
-  }
-  // (kept so already, as most are where a member's quota alone moved: not written again)
-  match previous {
-    Some(row) if store::pc_account_matches_row(a, row) => return sql::SqlResult::Ok(())
-    _ => ()
-  }
-  match store::pc_put_account(b, ws, a, batch=batch) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    _ => sql::SqlResult::Ok(())
   }
 }
 
@@ -1182,6 +1201,7 @@ fn ClientCore::pc_sync_losses(self : ClientCore) -> Unit {
   self.pc.forget_parsed_all()
   self.pc.built.clear()
   self.pc.building.clear()
+  self.pc.unread.clear()
   for ws in again {
     self.pc_settle_soon(ws)
   }
@@ -1298,6 +1318,9 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   // (its view kept whole of this roster already: written again only where a making changed what is kept)
   let view_whole = !whole_again && (match view { Some((_, sig)) => sig == roster.sig; None => false })
   let settled : Array[PcSettled] = []
+  // (the stations read again in this turn; one not read since all was let go of has nothing kept to read)
+  let read_now : Array[String] = []
+  let unread = if whole_again { None } else { self.pc.unread.get(ws) }
   // (written in the account's deferred transaction, its own savepoint: one that fails rolls back its own writes alone,
   // and the commit, shared with the account's other kept writes, never waits on the disk in this turn)
   let b = sql::Burst::new(self.db)
@@ -1321,7 +1344,9 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     for a in dirty {
-      match self.pc_materialize(b, ws, roster, a, whole_again, t, settled) {
+      let none_kept = whole_again || (match unread { Some(m) => m.contains(a); None => false })
+      read_now.push(a)
+      match self.pc_materialize(b, ws, roster, a, none_kept, t, settled) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -1405,6 +1430,20 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   if whole_again {
     self.pc.building.set(ws, roster.sig)
     self.pc.built.remove(ws)
+    let m : Map[String, Bool] = Map::new()
+    for x in roster.list {
+      // (of the workspace's range alone, which `pc_forget_ws` let go of)
+      if x.address.starts_with(ws + "/") { m.set(x.address, true) }
+    }
+    self.pc.unread.set(ws, m)
+  }
+  match self.pc.unread.get(ws) {
+    Some(m) => {
+      for a in read_now {
+        m.remove(a)
+      }
+    }
+    None => ()
   }
   // (a making that changed nothing is not counted: the list whole made of what is kept stands, `PwWhole.stamp`)
   if t.changed || write_view {
@@ -1412,6 +1451,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   }
   if !more {
     self.pc.building.remove(ws)
+    self.pc.unread.remove(ws)
     self.pc.built.set(ws, true)
   }
   if write_view {

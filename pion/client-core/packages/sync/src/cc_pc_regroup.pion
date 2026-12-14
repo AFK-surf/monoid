@@ -226,11 +226,30 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     _ => ()
   }
   let account_batch = store::PcBatch::new()
+  // (an account whose representative's list this making did not write: its list read after with the others', a batch
+  // at a time, never one an account)
+  let misses : Array[PcAccountMade] = []
   for k in keys {
     let group = members.get(k).unwrap_or(store::PcMembers::{ members: [], sums: [] })
-    match self.pc_account_again(b, ws, roster, k, t.heads, group, accounts.get(k), t.allowed, batch=Some(account_batch)) {
+    match self.pc_account_again(b, ws, roster, k, t.heads, group, accounts.get(k), t.allowed, batch=Some(account_batch), misses=Some(misses)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
+    }
+  }
+  if misses.length() > 0 {
+    let pairs : Array[(String, String)] = []
+    for m in misses {
+      pairs.push((m.account.rep_address, m.account.rep_pid))
+    }
+    let names = match pc_allowed_of_pairs(self.db, pairs) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(x) => x
+    }
+    for m in misses {
+      match pc_account_put(b, ws, roster, m, names.get(pc_row_key(m.account.rep_address, m.account.rep_pid)).unwrap_or([]), Some(account_batch)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
     }
   }
   match account_batch.flush(b) {
