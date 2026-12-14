@@ -234,6 +234,109 @@ fn part_edited(col : String, edits : Map[String, Option[base_codec::Json]]) -> B
   false
 }
 
+/// A top-level field of an overview as its text was written: its key, its key's JSON text, its value (by reference)
+/// and its value's JSON text (`base_codec::json_stringify` of each, byte for byte).
+pub struct OverviewFieldText {
+  pub key : String
+  pub key_text : String
+  pub value : base_codec::Json
+  pub text : String
+}
+
+/// A profile of an overview's `profiles` as its text was written: its `id` (where it says one as text), its value (by
+/// reference) and its JSON text.
+pub struct OverviewProfileText {
+  pub id : Option[String]
+  pub value : base_codec::Json
+  pub text : String
+}
+
+/// The texts an overview's own text was just made of: each of its fields in order, and its `profiles`' items where
+/// that is a list. The projections that only take fields (or profiles) whole are joined of these, none made again.
+pub struct OverviewTexts {
+  pub fields : Array[OverviewFieldText]
+  pub profiles : Option[Array[OverviewProfileText]]
+}
+
+// The texts, where they are those of `value` (its fields, and its profiles' items, the very values in their order);
+// else none, and every projection is made of `value`.
+fn texts_of(value : base_codec::Json, pre : Option[OverviewTexts]) -> Option[OverviewTexts] {
+  let t = match pre { Some(t) => t; None => return None }
+  let fs = match value { base_codec::Json::Obj(fs) => fs; _ => return None }
+  if t.fields.length() != fs.length() { return None }
+  for i in 0..<fs.length() {
+    let f = t.fields[i]
+    if f.key != fs[i].0 || !physical_equal(f.value, fs[i].1) { return None }
+  }
+  Some(t)
+}
+
+fn texts_profiles(t : OverviewTexts) -> Option[Array[OverviewProfileText]] {
+  let items = match t.profiles { Some(items) => items; None => return None }
+  // (the first `profiles`, as `json_get` reads it)
+  for f in t.fields {
+    if f.key == "profiles" {
+      return match f.value {
+        base_codec::Json::Arr(ps) if ps.length() == items.length() => {
+          for i in 0..<ps.length() {
+            if !physical_equal(ps[i], items[i].value) { return None }
+          }
+          Some(items)
+        }
+        _ => None
+      }
+    }
+  }
+  None
+}
+
+// `json_stringify(project_part(column, value))`, byte for byte, joined of the texts already made where the column
+// takes fields (or profiles) whole; `None` where it is made of `value` (a projection that reshapes what it takes).
+fn part_text(column : String, t : OverviewTexts) -> Option[String] {
+  let picked : Array[(String, String)] = []
+  match column {
+    "profiles" => {
+      let items = match texts_profiles(t) { Some(items) => items; None => return None }
+      for p in items {
+        match p.id {
+          Some(id) => picked.push((base_codec::json_stringify(base_codec::Json::Str(id)), p.text))
+          None => ()
+        }
+      }
+    }
+    "profiled" => {
+      let keys = part_inputs(column)
+      for f in t.fields { if keys.contains(f.key) { picked.push((f.key_text, f.text)) } }
+    }
+    "row" | "chat" | "settings" => {
+      for key in part_inputs(column) {
+        for f in t.fields {
+          if f.key == key {
+            match f.value {
+              base_codec::Json::Null if column == "row" && key != "viewer" && key != "counts" => ()
+              _ => picked.push((f.key_text, f.text))
+            }
+            break
+          }
+        }
+      }
+    }
+    _ => return None
+  }
+  let mut size = 2
+  for x in picked { size += x.0.length() + x.1.length() + 2 }
+  let sb = StringBuilder::with_capacity(size)
+  sb.write_byte(123 as Byte) // '{'
+  for i in 0..<picked.length() {
+    if i > 0 { sb.write_byte(44 as Byte) } // ','
+    sb.write_string(picked[i].0)
+    sb.write_byte(58 as Byte) // ':'
+    sb.write_string(picked[i].1)
+  }
+  sb.write_byte(125 as Byte) // '}'
+  Some(sb.to_string())
+}
+
 // Bind each projection once. The same parameter supplies the new text and both comparisons.
 fn write_parts(
   b : sql::Burst,
@@ -241,6 +344,7 @@ fn write_parts(
   value : base_codec::Json,
   cold : Bool,
   edits : Option[Map[String, Option[base_codec::Json]]],
+  texts : Option[OverviewTexts],
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station)]
   let names = ["address"]
@@ -252,9 +356,14 @@ fn write_parts(
       Some(ed) if !part_edited(col, ed) => continue
       _ => ()
     }
-    args.push(match project_part(col, value) {
-      base_codec::Json::Null => sql::SqlParam::Null
-      v => sql::SqlParam::Text(base_codec::json_stringify(v))
+    let made = match texts { Some(t) => part_text(col, t); None => None }
+    args.push(match made {
+      Some(text) => sql::SqlParam::Text(text)
+      None =>
+      match project_part(col, value) {
+        base_codec::Json::Null => sql::SqlParam::Null
+        v => sql::SqlParam::Text(base_codec::json_stringify(v))
+      }
     })
     let p = "?" + args.length().to_string()
     let rev = col + "_rev"
@@ -286,7 +395,8 @@ fn write_parts(
 }
 
 /// Only this writer changes made. The triggers still project every write by an older core.
-/// Return the station change count even when none of the projections changed.
+/// Return the station change count even when none of the projections changed. `pre`: the texts `json_text` was made
+/// of (`OverviewTexts`), which the projections that take fields or profiles whole are joined of.
 pub fn upsert_overview_with_parts(
   b : sql::Burst,
   station : String,
@@ -296,6 +406,7 @@ pub fn upsert_overview_with_parts(
   edited : Option[Map[String, Option[base_codec::Json]]],
   prev_fields : Option[Array[(String, base_codec::Json)]],
   fallback : String,
+  pre : Option[OverviewTexts] = None,
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
   if !b.db.verified_tables.contains("station_part_made") || !(value is base_codec::Json::Obj(_)) {
@@ -318,7 +429,8 @@ pub fn upsert_overview_with_parts(
   for col in part_fields(false) {
     if !before.contains(col) { edits = None; break }
   }
-  let parts_written = match write_parts(b, station, value, false, edits) {
+  let texts = texts_of(value, pre)
+  let parts_written = match write_parts(b, station, value, false, edits, texts) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(changed) => changed
   }
@@ -340,7 +452,7 @@ pub fn upsert_overview_with_parts(
       _ => ()
     }
   }
-  match write_parts(b, station, value, true, edits) {
+  match write_parts(b, station, value, true, edits, texts) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(n)
   }

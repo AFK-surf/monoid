@@ -12,32 +12,15 @@ import "protocol"
 import "sql"
 import "store"
 
-/// A top-level field of the overview as last written here: its key, its key's JSON text, its value (by reference) and
-/// its value's JSON text.
-pub struct OverviewFieldText {
-  key : String
-  key_text : String
-  value : base_codec::Json
-  text : String
-}
-
-/// A profile of the overview's `profiles` as last written here: its `id` (where it says one as text), its value (by
-/// reference) and its JSON text.
-pub struct OverviewProfileText {
-  id : Option[String]
-  value : base_codec::Json
-  text : String
-}
-
 /// The overview's text as last written here, field by field, of database `db_id` while this station's `overview`
 /// row's generation (`store::station_overview_row_gen_sync`) stood at `gen`: the row holds them joined as written;
 /// and its `profiles`, where it is a list, profile by profile.
 pub struct OverviewJsonKept {
   db_id : Int
   gen : Int64
-  fields : Array[OverviewFieldText]
+  fields : Array[store::OverviewFieldText]
   index : Map[String, Int]
-  profiles : Option[Array[OverviewProfileText]]
+  profiles : Option[Array[store::OverviewProfileText]]
 }
 
 /// Whether `a` and `b` are written as the same JSON text (`base_codec::json_stringify`): numbers by their text, an
@@ -74,7 +57,7 @@ fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
   }
 }
 
-fn OverviewJsonKept::field(self : OverviewJsonKept, i : Int, key : String) -> Option[OverviewFieldText] {
+fn OverviewJsonKept::field(self : OverviewJsonKept, i : Int, key : String) -> Option[store::OverviewFieldText] {
   if i < self.fields.length() && self.fields[i].key == key {
     return Some(self.fields[i])
   }
@@ -88,10 +71,10 @@ fn OverviewJsonKept::field(self : OverviewJsonKept, i : Int, key : String) -> Op
 /// written the same (the same value, or one written as it was: at its place, else by its `id`), else made again; and
 /// the profiles as written. A `profiles-patch` moves one of a station's profiles: the others are kept by reference
 /// (`overview_replay.pion`), so their texts are taken as they were, none made again.
-fn serialize_overview_profiles(ps : Array[base_codec::Json], prev : Option[Array[OverviewProfileText]]) -> (String, Array[OverviewProfileText]) {
+fn serialize_overview_profiles(ps : Array[base_codec::Json], prev : Option[Array[store::OverviewProfileText]]) -> (String, Array[store::OverviewProfileText]) {
   let olds = prev.unwrap_or([])
-  let by_id : Array[Map[String, OverviewProfileText]] = []
-  let out : Array[OverviewProfileText] = []
+  let by_id : Array[Map[String, store::OverviewProfileText]] = []
+  let out : Array[store::OverviewProfileText] = []
   let mut size = 2
   for i in 0..<ps.length() {
     let p = ps[i]
@@ -106,7 +89,7 @@ fn serialize_overview_profiles(ps : Array[base_codec::Json], prev : Option[Array
       match id {
         Some(x) if olds.length() > 0 => {
           if by_id.length() == 0 {
-            let m : Map[String, OverviewProfileText] = Map::new()
+            let m : Map[String, store::OverviewProfileText] = Map::new()
             for o in olds {
               match o.id {
                 Some(oid) => if !m.contains(oid) { m.set(oid, o) }
@@ -131,7 +114,7 @@ fn serialize_overview_profiles(ps : Array[base_codec::Json], prev : Option[Array
       None => base_codec::json_stringify(p)
     }
     size += t.length() + 1
-    out.push(OverviewProfileText::{ id, value: p, text: t })
+    out.push(store::OverviewProfileText::{ id, value: p, text: t })
   }
   let sb = StringBuilder::with_capacity(size)
   sb.write_byte(91 as Byte) // '['
@@ -153,10 +136,10 @@ fn serialize_overview_fields(
   fs : Array[(String, base_codec::Json)],
   prev : Option[OverviewJsonKept],
   edited : Option[Map[String, Option[base_codec::Json]]],
-) -> (String, Array[OverviewFieldText], Map[String, Int], Option[Array[OverviewProfileText]]) {
-  let out : Array[OverviewFieldText] = []
+) -> (String, Array[store::OverviewFieldText], Map[String, Int], Option[Array[store::OverviewProfileText]]) {
+  let out : Array[store::OverviewFieldText] = []
   let index : Map[String, Int] = Map::new()
-  let mut profiles : Option[Array[OverviewProfileText]] = None
+  let mut profiles : Option[Array[store::OverviewProfileText]] = None
   let mut size = 2
   for i in 0..<fs.length() {
     let (k, v) = fs[i]
@@ -169,7 +152,7 @@ fn serialize_overview_fields(
         if k == "profiles" {
           profiles = match prev { Some(p) => p.profiles; None => None }
         }
-        OverviewFieldText::{ key: k, key_text: w.key_text, value: v, text: w.text }
+        store::OverviewFieldText::{ key: k, key_text: w.key_text, value: v, text: w.text }
       }
       _ => {
         let key_text = match was {
@@ -189,7 +172,7 @@ fn serialize_overview_fields(
             base_codec::json_stringify(v)
           }
         }
-        OverviewFieldText::{ key: k, key_text, value: v, text }
+        store::OverviewFieldText::{ key: k, key_text, value: v, text }
       }
     }
     size += field.key_text.length() + field.text.length() + 2
@@ -360,9 +343,14 @@ fn StationEvents::profile_key_before(self : StationEvents, b : sql::Burst, spp_g
     _ => ()
   }
   self.last_profile_key = None
-  match b.all("SELECT key FROM profile_row WHERE address=?", params=[base_codec::json_str(self.station)]) {
-    sql::SqlResult::Ok(rs) => {
-      let key = if rs.length() == 1 { sql::col_text(rs[0], 0) } else { "" }
+  // (its rows read where they stand: one is its key, none or more than one none)
+  let keys : Array[String] = []
+  match b.query_each("SELECT key FROM profile_row WHERE address=?", [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+    keys.push(r.col_text(0))
+    keys.length() < 2
+  }) {
+    sql::SqlResult::Ok(_) => {
+      let key = if keys.length() == 1 { keys[0] } else { "" }
       if trusted { self.last_profile_key = Some((b.db.id, ov_gen, pr_gen, spp_gen, key)) }
       key
     }
@@ -394,9 +382,9 @@ fn StationEvents::keep_overview_json(
   self : StationEvents,
   db : sql::Sql,
   value : base_codec::Json,
-  fields : Array[OverviewFieldText],
+  fields : Array[store::OverviewFieldText],
   index : Map[String, Int],
-  profiles : Option[Array[OverviewProfileText]],
+  profiles : Option[Array[store::OverviewProfileText]],
 ) -> Unit {
   self.rd.kept_json = match value {
     base_codec::Json::Obj(_) if store::row_cache_trusted(db) =>
