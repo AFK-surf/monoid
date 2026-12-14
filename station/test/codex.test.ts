@@ -482,7 +482,29 @@ describe("the Codex driver", { concurrency: true }, () => {
     const p = profile();
     const session = await d.open(options(p, { model: "gpt-x", context: 300_000 }), listen().push);
     const start = stdin(p.dump).find((m) => m.method === "thread/start");
-    assert.equal(start.params.config.model_auto_compact_token_limit, 300_000);
+    // Codex holds the compact limit to 90% of the window, so the window goes with it.
+    assert.equal(start.params.config.model_context_window, 300_000);
+    assert.equal(start.params.config.model_auto_compact_token_limit, 270_000);
+    await session.dispose();
+  });
+
+  test("a session kept to a window past Codex's default widens it and compacts at 90% of it", async () => {
+    const d = driver();
+    const p = profile();
+    const session = await d.open(options(p, { model: "gpt-x", context: 500_000 }), listen().push);
+    const start = stdin(p.dump).find((m) => m.method === "thread/start");
+    assert.equal(start.params.config.model_context_window, 500_000);
+    assert.equal(start.params.config.model_auto_compact_token_limit, 450_000);
+    await session.dispose();
+  });
+
+  test("a session with no cap leaves Codex's own window and compact limit", async () => {
+    const d = driver();
+    const p = profile();
+    const session = await d.open(options(p, { model: "gpt-x" }), listen().push);
+    const start = stdin(p.dump).find((m) => m.method === "thread/start");
+    assert.ok(!("model_context_window" in start.params.config));
+    assert.ok(!("model_auto_compact_token_limit" in start.params.config));
     await session.dispose();
   });
 

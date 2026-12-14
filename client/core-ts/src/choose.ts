@@ -466,7 +466,7 @@ function boundChoice(pm: J, base: J): J {
 /// What a chat that chose no most context runs with on `runtime`, as a model control offers it: its profiles' default
 /// where they keep one (默认 · 400K; just 默认 where they differ), else the model's whole window (完整 · 1M; just 完整
 /// where its window is not known).
-const wholeWindow = (option: J, runtime: string): string => {
+export const wholeWindow = (option: J, runtime: string): string => {
   const d = get(get(option, "contextDefaults"), runtime);
   if (typeof d === "number") return d > 0 ? t("core-logic.choose.context.default_of", { window: format.compactNumber(d) }) : t("core-logic.choose.context.default");
   return typeof get(option, "contextWindow") === "number" ? t("core-logic.choose.context.whole_of", { window: format.compactNumber(option.contextWindow) }) : t("core-logic.choose.context.whole");

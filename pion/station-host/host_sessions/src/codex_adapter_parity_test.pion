@@ -682,7 +682,18 @@ test "parity(codex): build_codex_launch text-only isolation, context window cap,
   let joined = spec.args.join(" ")
   debug_assert(joined.contains("app-server"), "codex launches app-server")
   let thread_cfg = match spec.mcp_config_json { Some(s) => s; None => "" }
-  debug_assert(thread_cfg.contains("\"model_auto_compact_token_limit\":200000"), "context cap propagated to Codex thread config: " + thread_cfg)
+  debug_assert(thread_cfg.contains("\"model_context_window\":200000"), "context cap sets Codex's window: " + thread_cfg)
+  debug_assert(thread_cfg.contains("\"model_auto_compact_token_limit\":180000"), "Codex compacts at 90% of the cap: " + thread_cfg)
+  let wide = match station_drivers::build_codex_launch(station_drivers::OpenOptions::{ ..base_opts, context: Some(500000) }) {
+    Ok(s) => s.mcp_config_json.unwrap_or("")
+    Err(e) => panic("build_codex_launch wide: " + e)
+  }
+  debug_assert(wide.contains("\"model_context_window\":500000") && wide.contains("\"model_auto_compact_token_limit\":450000"), "a cap past Codex's default widens its window: " + wide)
+  let uncapped = match station_drivers::build_codex_launch(station_drivers::OpenOptions::{ ..base_opts, context: None }) {
+    Ok(s) => s.mcp_config_json.unwrap_or("")
+    Err(e) => panic("build_codex_launch uncapped: " + e)
+  }
+  debug_assert(!uncapped.contains("model_context_window") && !uncapped.contains("model_auto_compact_token_limit"), "no cap leaves Codex's own window: " + uncapped)
   debug_assert(thread_cfg.contains("\"sandbox\":\"read-only\""), "textOnly sets read-only sandbox: " + thread_cfg)
   debug_assert(thread_cfg.contains("\"features.shell_tool\":false") && thread_cfg.contains("\"features.plugins\":false") && thread_cfg.contains("\"features.apps\":false"), "textOnly disables shell, plugins, and apps: " + thread_cfg)
   debug_assert(thread_cfg.contains("\"mcp_servers\":{}") && !thread_cfg.contains("\"stillfail\""), "textOnly omits stillfail MCP server: " + thread_cfg)

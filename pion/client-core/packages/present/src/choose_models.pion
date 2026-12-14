@@ -118,32 +118,53 @@ fn sort_model_order(keys : Array[String], lang : String) -> Array[String] {
 
 let CONTEXT_STEPS : Array[Double] = [500000.0, 400000.0, 300000.0, 200000.0]
 
-/// `contextSteps`: how much less context than its whole window a model can run with on `runtime`, the most first.
-fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[String], profiles : Array[base_codec::Json]) -> Array[Double] {
+/// `RUNTIME_DEFAULT_CONTEXT`: the runtimes whose own default window may be less than a model's whole window (Codex), so
+/// a chat that chose none there runs with that default and the whole window is a step of its own.
+let RUNTIME_DEFAULT_CONTEXT : Array[String] = ["codex"]
+
+/// `stepsUnder`: the steps under `window` on `runtime`, the most first; none where its station does not say it takes a
+/// cap or the window is not known.
+fn steps_under(overview : base_codec::Json, runtime : String, window : Option[Double]) -> Option[Array[Double]] {
   let caps = cj_at(overview, "contextCaps")
   if !ch_has(ch_strings(cj_arr(caps, "runtimes")), runtime) {
-    return []
+    return None
+  }
+  let w = match window {
+    Some(x) => x
+    None => return None
   }
   let least = match cj_num(caps, "least") {
     Some(n) => n
     None => 0.0
   }
-  match context_window(overview, ids) {
-    None => []
-    Some(window) => {
-      // `contextSteps`: where its profiles keep chats that chose none to less, the whole window first, a step of its own.
-      let out : Array[Double] = match profiles_context_default(profiles, Some(window)) {
-        Some(_) => [window]
-        None => []
+  let out : Array[Double] = []
+  for i in 0..<CONTEXT_STEPS.length() {
+    let s = CONTEXT_STEPS[i]
+    if s >= least && s < w {
+      out.push(s)
+    }
+  }
+  Some(out)
+}
+
+/// `contextSteps`: how much less context than its whole window a model can run with on `runtime`, the most first.
+fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[String], profiles : Array[base_codec::Json]) -> Array[Double] {
+  let window = context_window(overview, ids)
+  match (steps_under(overview, runtime, window), window) {
+    (Some(steps), Some(w)) => {
+      // `contextSteps`: where its profiles keep chats that chose none to less, or the runtime to its own default, the
+      // whole window first, a step of its own.
+      let whole = profiles_context_default(profiles, Some(w)) is Some(_) || (ch_has(RUNTIME_DEFAULT_CONTEXT, runtime) && steps.length() > 0)
+      if !whole {
+        return steps
       }
-      for i in 0..<CONTEXT_STEPS.length() {
-        let s = CONTEXT_STEPS[i]
-        if s >= least && s < window {
-          out.push(s)
-        }
+      let out : Array[Double] = [w]
+      for i in 0..<steps.length() {
+        out.push(steps[i])
       }
       out
     }
+    _ => []
   }
 }
 
@@ -180,13 +201,23 @@ fn profiles_context_default(profiles : Array[base_codec::Json], window : Option[
   if same { said[0] } else { Some(0.0) }
 }
 
-/// `defaultsOf`: each runtime's `profilesContextDefault` where it says one, as an option's `contextDefaults`.
-fn push_context_defaults(fields : Array[(String, base_codec::Json)], window : Option[Double], by_runtime : Array[(String, Array[base_codec::Json])]) -> Unit {
+/// `defaultsOf`: each runtime's `profilesContextDefault` where it says one, else 0 where the runtime keeps chats to its
+/// own default (`RUNTIME_DEFAULT_CONTEXT`) and the model offers steps, as an option's `contextDefaults`.
+fn push_context_defaults(fields : Array[(String, base_codec::Json)], overview : base_codec::Json, window : Option[Double], by_runtime : Array[(String, Array[base_codec::Json])]) -> Unit {
   let out : Array[(String, base_codec::Json)] = []
   for i in 0..<by_runtime.length() {
+    let r = by_runtime[i].0
     match profiles_context_default(by_runtime[i].1, window) {
-      Some(d) => out.push((by_runtime[i].0, cj_opt_num(Some(d))))
-      None => ()
+      Some(d) => out.push((r, cj_opt_num(Some(d))))
+      None => {
+        let runs_default = ch_has(RUNTIME_DEFAULT_CONTEXT, r) && (match steps_under(overview, r, window) {
+          Some(steps) => steps.length() > 0
+          None => false
+        })
+        if runs_default {
+          out.push((r, cj_opt_num(Some(0.0))))
+        }
+      }
     }
   }
   if out.length() > 0 {
@@ -645,7 +676,7 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
       None => ()
     }
-    push_context_defaults(fields, context_window(overview, spelled), by_runtime)
+    push_context_defaults(fields, overview, context_window(overview, spelled), by_runtime)
     fields.push(("accounts", base_codec::json_obj(accounts)))
     fields.push(("spent", if all_back && g.backs.length() > 0 { spent_view(spent_min, now, lang) } else if all_back { spent_view(CH_FOREVER, now, lang) } else { base_codec::Json::Null }))
     out.push(base_codec::json_obj(fields))
@@ -764,7 +795,7 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
       Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
       None => ()
     }
-    push_context_defaults(fields, context_window(overview, ids), [(runtime, offered)])
+    push_context_defaults(fields, overview, context_window(overview, ids), [(runtime, offered)])
     fields.push(("accounts", base_codec::json_obj([(runtime, base_codec::json_arr(profile_lines(offered, runtime, Some(m), current, now, lang)))])))
     out.push(base_codec::json_obj(fields))
   }

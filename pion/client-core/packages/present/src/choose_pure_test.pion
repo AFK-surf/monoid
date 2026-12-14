@@ -308,6 +308,61 @@ test "a profile's default context offers the whole window and leaves an explicit
   cpt_must(steps.length() > 0 && base_codec::json_stringify(steps[0]) == "1000000" && base_codec::json_stringify(cj_at(opus, "contextDefaults")) == "{\"claude\":0}", "different profiles have no single default")
 }
 
+test "codex runs its own default window for none and offers the whole window as a step" {
+  let parse = fn(src : String) -> base_codec::Json {
+    match base_codec::json_parse(src) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(_) => panic("invalid overview fixture")
+    }
+  }
+  let caps = #|"contextCaps":{"runtimes":["claude","codex"],"least":100000,"windows":{"gpt-6.3-astra":1050000,"gpt-small":200000,"gpt-tiny":128000,"gpt-both":1000000}}
+  let profiles = #|"profiles":[{"id":"cx","runtimes":["codex"],"models":["gpt-6.3-astra","gpt-small","gpt-tiny","gpt-both"]},{"id":"cc","runtimes":["claude"],"models":["gpt-both"]}]
+  let overview = parse("{" + profiles + "," + caps + "}")
+  let models = station_models(overview, 0L, "zh")
+  let named = fn(list : Array[base_codec::Json], id : String) -> base_codec::Json {
+    for model in list {
+      if cpt_s(model, "model") == id { return model }
+    }
+    panic("missing model " + id)
+  }
+  let steps_of = fn(m : base_codec::Json, r : String) -> String { base_codec::json_stringify(cj_at(cj_at(m, "contexts"), r)) }
+  let defaults_of = fn(m : base_codec::Json) -> String {
+    match cj_get(m, "contextDefaults") {
+      Some(d) => base_codec::json_stringify(d)
+      None => "none"
+    }
+  }
+  // no profile default, a long window: the whole window a step of its own, none chosen Codex's own default (默认)
+  let astra = named(models, "gpt-6.3-astra")
+  cpt_must(steps_of(astra, "codex") == "[1050000,500000,400000,300000,200000]" && defaults_of(astra) == "{\"codex\":0}", "codex whole window: " + base_codec::json_stringify(astra))
+  cpt_must(whole_window(Some(astra), "codex", "zh") == "默认", "none chosen reads 默认")
+  let picked = resolve_choice(models, base_codec::json_obj([
+    ("model", base_codec::json_str("gpt-6.3-astra")),
+    ("runtime", base_codec::json_str("codex")),
+    ("context", base_codec::json_int(1050000)),
+  ]), "zh")
+  cpt_must(picked.context == Some(1050000.0), "an explicit whole window is kept")
+  // a window no step is under: none offered, no default said
+  let small = named(models, "gpt-small")
+  cpt_must(steps_of(small, "codex") == "[]" && defaults_of(small) == "none", "200K: " + base_codec::json_stringify(small))
+  let tiny = named(models, "gpt-tiny")
+  cpt_must(steps_of(tiny, "codex") == "[]" && defaults_of(tiny) == "none", "128K: " + base_codec::json_stringify(tiny))
+  // Claude beside it keeps its whole window for none
+  let both = named(models, "gpt-both")
+  cpt_must(steps_of(both, "codex") == "[1000000,500000,400000,300000,200000]" && steps_of(both, "claude") == "[500000,400000,300000,200000]" && defaults_of(both) == "{\"codex\":0}", "codex beside claude: " + base_codec::json_stringify(both))
+  cpt_must(whole_window(Some(both), "claude", "zh") == "完整 · 1M", "claude reads its whole window")
+  // a profile default wins over Codex's own
+  let kept = station_models(parse("{\"profiles\":[{\"id\":\"cx\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6.3-astra\"],\"contextDefault\":400000}]," + caps + "}"), 0L, "zh")[0]
+  cpt_must(steps_of(kept, "codex") == "[1050000,500000,400000,300000,200000]" && defaults_of(kept) == "{\"codex\":400000}", "profile default: " + base_codec::json_stringify(kept))
+  cpt_must(whole_window(Some(kept), "codex", "zh") == "默认 · 400K", "profile default reads 默认 · 400K")
+  // a station from before them: none
+  let before = named(station_models(parse("{" + profiles + "}"), 0L, "zh"), "gpt-6.3-astra")
+  cpt_must(steps_of(before, "codex") == "[]" && defaults_of(before) == "none", "old station: " + base_codec::json_stringify(before))
+  // a session's choices on one runtime say the same
+  let on_codex = named(session_choices(overview, parse("{\"runtime\":\"codex\"}"), 0L, "zh"), "gpt-6.3-astra")
+  cpt_must(steps_of(on_codex, "codex") == "[1050000,500000,400000,300000,200000]" && defaults_of(on_codex) == "{\"codex\":0}", "session choices: " + base_codec::json_stringify(on_codex))
+}
+
 test "sort_model_order matches pairwise compare_model_order and preserves stability on large mixed lists" {
   let raw_models : Array[String] = [
     "gpt-5-mini", "claude-sonnet-4-5", "gemini-3-flash", "claude-opus-4-6",

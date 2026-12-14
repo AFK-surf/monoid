@@ -1386,8 +1386,12 @@ export class CodexDriver implements AgentDriver {
       }
     }
     if (options.effort !== undefined) config.model_reasoning_effort = options.effort;
-    // The most context it runs with: it compacts on its own at it.
-    if (options.context !== undefined) config.model_auto_compact_token_limit = options.context;
+    // The most context it runs with. Codex holds model_auto_compact_token_limit to 90% of the model's context_window
+    // (272K by default, up to its max_context_window such as 872K), so the window is set too, compacting at 90% of it.
+    if (options.context !== undefined) {
+      config.model_context_window = options.context;
+      config.model_auto_compact_token_limit = Math.floor((options.context * 9) / 10);
+    }
     if (skillsOff.length > 0) config["skills.config"] = skillsOff;
     if (!options.textOnly && options.gitIdentity) {
       Object.assign(config, codexGitIdentityConfig(options.gitIdentity));

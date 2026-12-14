@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
-import { Choose, frequentCombos, presetMeta, recordCombo, recordPresetUsage, resolve, usualTextSpan } from "../src/choose.ts";
+import { Choose, frequentCombos, presetMeta, recordCombo, recordPresetUsage, resolve, usualTextSpan, wholeWindow } from "../src/choose.ts";
 import { conform } from "../src/conform.ts";
 import { Data } from "../src/data.ts";
 import { current as currentLang, holdLanguage, setCurrent as setLang } from "../src/i18n.ts";
@@ -399,6 +399,42 @@ test("a_profile_default_most_context_offers_the_whole_window_as_a_step_and_says_
   assert.deepEqual([opus.contexts.claude[0], opus.contextDefaults], [1_000_000, { claude: 0 }]);
 });
 
+
+test("codex_runs_its_own_default_window_for_none_and_offers_the_whole_window_as_a_step", () => {
+  const caps = { runtimes: ["claude", "codex"], least: 100_000, windows: { "gpt-6.3-astra": 1_050_000, "gpt-small": 200_000, "gpt-tiny": 128_000, "gpt-both": 1_000_000 } };
+  const overview = {
+    profiles: [
+      { id: "cx", runtimes: ["codex"], models: ["gpt-6.3-astra", "gpt-small", "gpt-tiny", "gpt-both"] },
+      { id: "cc", runtimes: ["claude"], models: ["gpt-both"] },
+    ],
+    contextCaps: caps,
+  };
+  const list = models(overview, 0);
+  // no profile default, a long window: the whole window a step of its own, none chosen Codex's own default (默认)
+  const astra = list.find((m: J) => m.model === "gpt-6.3-astra");
+  assert.deepEqual([astra.contexts.codex, astra.contextDefaults], [[1_050_000, 500_000, 400_000, 300_000, 200_000], { codex: 0 }]);
+  assert.equal(wholeWindow(astra, "codex"), "默认");
+  assert.equal(resolve(list, { model: "gpt-6.3-astra", runtime: "codex", context: 1_050_000 }).context, 1_050_000);
+  // a window no step is under: none offered, no default said
+  for (const id of ["gpt-small", "gpt-tiny"]) {
+    const small = list.find((m: J) => m.model === id);
+    assert.deepEqual([small.contexts.codex, small.contextDefaults], [[], undefined], id);
+  }
+  // Claude beside it keeps its whole window for none
+  const both = list.find((m: J) => m.model === "gpt-both");
+  assert.deepEqual([both.contexts.codex[0], both.contexts.claude, both.contextDefaults], [1_000_000, [500_000, 400_000, 300_000, 200_000], { codex: 0 }]);
+  assert.equal(wholeWindow(both, "claude"), "完整 · 1M");
+  // a profile default wins over Codex's own
+  const kept = models({ profiles: [{ id: "cx", runtimes: ["codex"], models: ["gpt-6.3-astra"], contextDefault: 400_000 }], contextCaps: caps }, 0)[0];
+  assert.deepEqual([kept.contexts.codex, kept.contextDefaults], [[1_050_000, 500_000, 400_000, 300_000, 200_000], { codex: 400_000 }]);
+  assert.equal(wholeWindow(kept, "codex"), "默认 · 400K");
+  // a station from before them: none
+  const before = models({ profiles: overview.profiles }, 0).find((m: J) => m.model === "gpt-6.3-astra");
+  assert.deepEqual([before.contexts.codex, before.contextDefaults], [[], undefined]);
+  // a station's own runtime list (choices on one runtime) says the same
+  const onCodex = choices(overview, { runtime: "codex" }, 0).find((m: J) => m.model === "gpt-6.3-astra");
+  assert.deepEqual([onCodex.contexts.codex, onCodex.contextDefaults], [[1_050_000, 500_000, 400_000, 300_000, 200_000], { codex: 0 }]);
+});
 
 test("frequent configurations keep Ultrafast distinct from Fast and Standard", () => {
   const option = { model: "gpt-6-astra", name: "GPT-6 Astra", runtimes: ["codex"] };
