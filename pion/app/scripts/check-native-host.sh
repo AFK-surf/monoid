@@ -6,6 +6,7 @@
 #
 # Usage:
 #   sh pion/app/scripts/check-native-host.sh <android|windows> [out_dir]
+#   sh pion/app/scripts/check-native-host.sh shell-stub <out.c>   (the stand-in shell alone, for another job's link)
 #
 # Environment:
 #   PIONC          pionc (as build-stillfail.sh)
@@ -18,17 +19,6 @@ set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
-
-[ "$#" -ge 1 ] || { echo "usage: $0 <android|windows> [out_dir]" >&2; exit 2; }
-PLATFORM="$1"
-OUT_DIR="${2:-$APP_DIR/out/native-$PLATFORM}"
-mkdir -p "$OUT_DIR"
-OUT_DIR="$(CDPATH= cd -- "$OUT_DIR" && pwd)"
-
-PIONC_BIN="${PIONC:-$(command -v pionc)}"
-export PIONC="$PIONC_BIN"
-RT_SRC="${PION_RT_SRC:-$(dirname "$PIONC_BIN")/../share/pion/runtime/pion_rt.c}"
-[ -f "$RT_SRC" ] || { echo "check-native-host.sh: pion_rt.c not found at $RT_SRC (set PION_RT_SRC)" >&2; exit 1; }
 
 # The ABI of the Rust shell (`client/shell/src/ffi.rs`) as the host calls it, answering nothing.
 write_shell_stub() {
@@ -90,6 +80,22 @@ const void *sqlite3_column_blob(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i
 int sqlite3_column_bytes(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
 STUB
 }
+
+[ "$#" -ge 1 ] || { echo "usage: $0 <android|windows> [out_dir] | shell-stub <out.c>" >&2; exit 2; }
+PLATFORM="$1"
+if [ "$PLATFORM" = shell-stub ]; then
+  [ "$#" -eq 2 ] || { echo "usage: $0 shell-stub <out.c>" >&2; exit 2; }
+  write_shell_stub "$2"
+  exit 0
+fi
+OUT_DIR="${2:-$APP_DIR/out/native-$PLATFORM}"
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(CDPATH= cd -- "$OUT_DIR" && pwd)"
+
+PIONC_BIN="${PIONC:-$(command -v pionc)}"
+export PIONC="$PIONC_BIN"
+RT_SRC="${PION_RT_SRC:-$(dirname "$PIONC_BIN")/../share/pion/runtime/pion_rt.c}"
+[ -f "$RT_SRC" ] || { echo "check-native-host.sh: pion_rt.c not found at $RT_SRC (set PION_RT_SRC)" >&2; exit 1; }
 
 # check_syms <nm> <archive> <symbol>...: each symbol is defined (and global) in the archive.
 check_syms() {
