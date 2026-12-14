@@ -139,6 +139,24 @@ fn rr_db(h : Harness) -> RrDb {
       out.sort()
       out
     }
+    // (a part of a transcript let go of a step, `store::transcript_evict_chunk_in`)
+    if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i LIMIT ?" {
+      let rows : Array[base_codec::Json] = []
+      for n in nums() {
+        if rows.length() < sql::col_int(p, 2) {
+          rows.push(base_codec::json_arr([base_codec::json_int(n)]))
+        }
+      }
+      return Some(rows)
+    }
+    if stmt == "DELETE FROM transcript WHERE station = ? AND session = ? AND i <= ?" {
+      for n in nums() {
+        if n <= sql::col_int(p, 2) {
+          d.held.remove(sk + "\n" + n.to_string())
+        }
+      }
+      return Some([base_codec::Json::Null])
+    }
     if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i" {
       let rows : Array[base_codec::Json] = []
       for n in nums() {

@@ -50,7 +50,8 @@ pub struct MaintTask {
 }
 
 /// The room kept a step at a time (`#keepWithin`'s `room.keep`): how far, what is left to let go of, those gone, the
-/// batch asked for and where in it.
+/// batch asked for and where in it, and how many of a transcript's items a step lets go of (halved as a step runs out
+/// of its budget, whole again for the next transcript).
 struct KeepRun {
   epoch : Int64
   mut begun : Bool
@@ -60,6 +61,7 @@ struct KeepRun {
   gone : Map[String, Bool]
   mut logs : Array[(String, String)]
   mut at : Int
+  mut chunk : Int
 }
 
 /// The register of the database mounted (`Maint`): its tasks in order, each one's step size, what is kept of each whole
@@ -256,7 +258,7 @@ fn ClientCore::maint_keep(self : ClientCore, epoch : Int64) -> Unit {
   if !store::transcripts_counted(self.db) {
     self.maint_count_logs()
   }
-  self.maint.keep = Some(KeepRun::{ epoch, begun: false, to: 0L, left: None, most: 50, gone: Map::new(), logs: [], at: 0 })
+  self.maint.keep = Some(KeepRun::{ epoch, begun: false, to: 0L, left: None, most: 50, gone: Map::new(), logs: [], at: 0, chunk: store::TRANSCRIPT_EVICT_CHUNK })
   self.maint_add(maint_task("room.keep", MaintJob::Keep))
 }
 
@@ -917,7 +919,8 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
 
 /// One step of the room's keeping (`room.keep`): first whether it is still past its room (what the transcripts take
 /// counted once), then the transcripts least recently used asked for, `most` at once, those no page shows or reads let go
-/// of one a step; all of them shown or read, more asked for, until none is left to ask for.
+/// of one after another, at most `chunk` of a transcript's items a step; all of them shown or read, more asked for, until
+/// none is left to ask for.
 fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) -> store::MaintStepped {
   let run = match self.maint.keep {
     Some(r) => r
@@ -961,29 +964,41 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
   let (st, key) = run.logs[run.at]
   // (a chat may have opened since the batch was read)
   if self.transcript_read_now(st, key) {
+    run.chunk = store::TRANSCRIPT_EVICT_CHUNK
     run.at += 1
     return store::MaintStepped::More(true)
   }
-  // (its items deleted in a step of its own, under the budget: one out of it is tried again)
-  let bytes = match run.left {
+  // (a part of its items deleted in a step of its own, under the budget: one out of it is tried again with half as many,
+  // so a step always ends and the transcript is let go of however long it is)
+  let bytes_before = match run.left {
     Some(_) => store::transcript_bytes(self.db, st, key)
     None => 0L
   }
-  match store::transcript_evict_step(self.db, b, st, key) {
-    store::MaintStepped::More(_) => ()
+  let still = match store::transcript_evict_chunk_step(self.db, b, st, key, limit=run.chunk) {
+    store::MaintStepped::More(m) => m
+    store::MaintStepped::Out => {
+      run.chunk = if run.chunk > 1 { run.chunk / 2 } else { 1 }
+      return store::MaintStepped::Out
+    }
     other => return other
   }
-  run.at += 1
   let k = tk(st, key)
-  run.gone.set(k, true)
-  run.left = match run.left {
-    Some(n) => Some(n - bytes)
-    None => None
-  }
+  // (marked let go of with its first part: what is held of it in memory goes with it)
   self.transcripts.timelines.remove(k)
   self.transcripts.spans.remove(k)
   self.transcript_room_evicted_loaded()
   self.transcripts.room.evicted.set(k, true)
+  run.left = match run.left {
+    Some(n) => Some(n - (bytes_before - store::transcript_bytes(self.db, st, key)))
+    None => None
+  }
+  if still {
+    return store::MaintStepped::More(true)
+  }
+  // (the size of a transcript's items is its own: the next is let go of a whole part a step again)
+  run.chunk = store::TRANSCRIPT_EVICT_CHUNK
+  run.at += 1
+  run.gone.set(k, true)
   self.transcripts.room.gone.push(k)
   let within = match run.left {
     Some(n) => n <= run.to
