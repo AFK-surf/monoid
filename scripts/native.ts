@@ -245,6 +245,7 @@ const STATION_HOST_INPUTS = [
   ":(exclude,glob)pion/station-host/**/*_test.c",
   ":(exclude,glob)pion/station-host/**/tests/**",
   ":(exclude,glob)pion/station-host/**/integration/**",
+  ":(exclude,glob)pion/station-host/scripts/parity_audit_lib/**",
   ":(exclude,glob)pion/station-host/**/AGENTS.md",
   ":(exclude,glob)pion/station-host/**/CLAUDE.md",
   ":(exclude,glob)pion/station-host/**/README.md",

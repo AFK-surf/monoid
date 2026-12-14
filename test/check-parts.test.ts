@@ -151,6 +151,36 @@ test("a change deleting a listed directory whole still selects the cloud's tests
   }
 });
 
+test("cloud_inputs selects only cloud-consumed i18n files", () => {
+  for (const f of [
+    "client/i18n/brand.ts",
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh/cloud.json",
+    "client/i18n/catalog/zh-TW/common.json",
+    "client/i18n/catalog/ja/cloud.json",
+    "client/i18n/catalog/ko/common.json",
+    "client/i18n/catalog/zh/core-views.json",
+  ]) {
+    assert.equal(selects(f), true, `${f} selects cloud tests`);
+  }
+  for (const f of [
+    "client/i18n/catalog/en/web-pages.json",
+    "client/i18n/catalog/en/web-main.json",
+    "client/i18n/catalog/en/web-login.json",
+    "client/i18n/catalog/en/desktop.json",
+    "client/i18n/catalog/en/android-misc.json",
+    "client/i18n/catalog/en/core-views.json",
+    "client/i18n/catalog/en/station.json",
+    "client/i18n/catalog/en/station.refused.json",
+    "client/i18n/notice-code.ts",
+  ]) {
+    assert.equal(selects(f), false, `${f} does not select cloud tests`);
+  }
+  assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "client/i18n/catalog/en/cloud.json"), true);
+  assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "client/i18n/catalog/zh/core-views.json"), true);
+  assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "client/i18n/catalog/en/web-pages.json"), false);
+});
+
 // Exercise the actual selection, with dependencies and commands recorded instead of launched.
 test("a console input runs the admin tests once in full ts checks, including when the root suite runs", () => {
   const parts = checking.filter((j) => part(j.body.match(partRe)![1]!, "ts"));
