@@ -72,9 +72,9 @@ fn pcs_kept(core : ClientCore) -> String {
   sb.to_string()
 }
 
-/// The turns after: what was asked to be made is made.
+/// The turns after: what was asked to be made is made (a station marked a turn, `PC_SETTLE_STATIONS`, for up to 40).
 fn pcs_turns(rt : effect::Runtime) -> Unit {
-  for _ in 0..<12 {
+  for _ in 0..<(40 / PC_SETTLE_STATIONS + 4) {
     rt.advance(10)
     let _ = rt.run_ready()
   }
@@ -388,7 +388,7 @@ test "stations read again over two turns, the first changing an account and the 
   core.stop()
 }
 
-test "pc_settle short-circuits unchanged 12-key overview slices, misses on key or online changes, and caps each turn to 4 stations" {
+test "pc_settle short-circuits unchanged 12-key overview slices, misses on key or online changes, and caps each turn to PC_SETTLE_STATIONS" {
   let rt = effect::Runtime::new()
   let (core, s) = pcs_open(rt, 10)
   // 1) Writing noisy fields (counts, processes, disk, updates, mesh.peers) with the 12 pc keys unchanged hits slice_skips
@@ -476,7 +476,7 @@ test "pc_settle short-circuits unchanged 12-key overview slices, misses on key o
   pcs_must(core.pc.slice_skips == skips_7, "online flip misses short-circuit")
   pcs_same_as_whole(core, rt, "online flip")
 
-  // 3) When 10 stations are dirty at once, a single pc_settle turn clears at most 4 stations (6 remain dirty),
+  // 3) When 10 stations are dirty at once, a single pc_settle turn clears at most `PC_SETTLE_STATIONS` of them,
   //    and subsequent turns converge cleanly to match a full rebuild.
   match core.db.run("INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview'", params=[]) {
     sql::SqlResult::Err(e) => panic("pc settle touched: mark 10: " + e.message)
@@ -484,10 +484,10 @@ test "pc_settle short-circuits unchanged 12-key overview slices, misses on key o
   }
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 10, "10 stations marked dirty")
   core.pc_settle(OPS_WS)
-  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 6, "single pc_settle turn clears at most 4 stations, left=" + pcs_int(core, "SELECT count(*) FROM pc_dirty").to_string())
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 10 - PC_SETTLE_STATIONS, "single pc_settle turn clears at most PC_SETTLE_STATIONS stations, left=" + pcs_int(core, "SELECT count(*) FROM pc_dirty").to_string())
   pcs_turns(rt)
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "all 10 stations settled across turns")
-  pcs_same_as_whole(core, rt, "10 stations settled in 4-station turns")
+  pcs_same_as_whole(core, rt, "10 stations settled a few a turn")
   core.stop()
 }
 

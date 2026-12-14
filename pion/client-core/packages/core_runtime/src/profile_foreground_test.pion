@@ -472,7 +472,7 @@ fn pf_foreground(n : Int, mode : String) -> Unit {
     let at = s.ran.length()
     let _ = pion_core_runtime_on_wake()
     let cleared = pf_count(s, at, clears)
-    pf_must(cleared <= 4, what + ": one making a wake at most: " + cleared.to_string() + " stations")
+    pf_must(cleared <= sync::PC_SETTLE_STATIONS, what + ": one making a wake at most: " + cleared.to_string() + " stations")
     if cleared > 0 {
       makings += 1
       idle_wakes = 0
@@ -487,7 +487,7 @@ fn pf_foreground(n : Int, mode : String) -> Unit {
     pf_must(pf_count(s, sent, pf_kept_write) == 0, what + ": the message between makings made none of it")
     pf_send("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
   }
-  pf_must(makings == (moved + 3) / 4, what + ": " + makings.to_string() + " makings")
+  pf_must(makings == (moved + sync::PC_SETTLE_STATIONS - 1) / sync::PC_SETTLE_STATIONS, what + ": " + makings.to_string() + " makings")
   // none waiting: the rest
   pion_rt_test_set_queued(0L, 0L)
   pf_quiet(f, what)
