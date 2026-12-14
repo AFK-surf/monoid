@@ -143,6 +143,17 @@ fn rail_label(src : sfbase::Source, place : String) -> String {
       None => place
     }
   }
+  // (a custom pinned board: its title)
+  match sfbase::custom_board_id(place) {
+    Some(id) => {
+      let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
+      return match sfbase::custom_board_find(src, ws, id) {
+        Some(b) => b.title
+        Option::None => place
+      }
+    }
+    Option::None => ()
+  }
   match collections::arr_search_by(settings::items(rail_view(src), "places"), fn(p) { settings::text(Some(p), "id") == place }) {
     Some(i) => settings::text(Some(settings::items(rail_view(src), "places")[i]), "label")
     None => place
@@ -150,9 +161,9 @@ fn rail_label(src : sfbase::Source, place : String) -> String {
 }
 
 ///|
-/// Whether the place has no sidebar: its page is the pane's whole (连接, 用量, 密钥: an iPhone Duo's tab of it).
+/// Whether the place has no sidebar: its page is the pane's whole (连接, 用量, 密钥, and custom pinned boards).
 pub fn place_bare(place : String) -> Bool {
-  place == "connects" || place == "usage" || place == "vault"
+  place == "connects" || place == "usage" || place == "vault" || place.starts_with("custom:")
 }
 
 ///|
@@ -586,7 +597,23 @@ fn rail_icon(place : String) -> String {
     "connects" => "plug"
     "usage" => "chart"
     p if p.starts_with("plugin:") => "boxes"
+    p if p.starts_with("custom:") => "view-columns"
     _ => "server"
+  }
+}
+
+///|
+/// A place's icon in the rail, reading a custom board's chosen icon from `src`.
+fn rail_icon_of(src : sfbase::Source, place : String) -> String {
+  match sfbase::custom_board_id(place) {
+    Some(id) => {
+      let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
+      match sfbase::custom_board_find(src, ws, id) {
+        Some(b) if b.icon != "" => b.icon
+        _ => "view-columns"
+      }
+    }
+    Option::None => rail_icon(place)
   }
 }
 

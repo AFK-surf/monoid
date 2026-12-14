@@ -4,7 +4,7 @@ import * as brand from "./brand.ts";
 import * as fonts from "./fonts.ts";
 import { conform } from "./conform.ts";
 import { experimentalItemsOf, experimentalOf, featuresOf, isExperimentalFeature } from "./features.ts";
-import { railView } from "./rail.ts";
+import { railView, type CustomBoard } from "./rail.ts";
 import type { Data } from "./data.ts";
 import { CoreError } from "./error.ts";
 import { LANGS, current, fromLocale, follows, isLang, setCurrent, t, tr, type Lang } from "./i18n.ts";
@@ -14,8 +14,9 @@ import { ofAddress } from "./workspace.ts";
 import { equal, isObject } from "./util.ts";
 import { isBuildStale, ownBuiltAt, setOwnBuild, setOwnBuiltAt, STALE_BUILD_MS } from "./station/oldest.ts";
 
-const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "noticeWindow", "noticeWindowOnTop", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "swipeArchive", "dht", "meshDscp", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit", "screenBrowserDesktop", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "workspacePinned", "workspaceWindows", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "monoidMixedDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "moveTo", "saveTo", "webPartitions", "experimental", "reports"];
-const MAPS = ["listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "keys", "lastChat", "chatTabs", "dropFiles", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "resume", "lockNotice", "rails", "barsBy", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "moveTo", "saveTo", "webPartitions", "experimental"];
+const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "noticeWindow", "noticeWindowOnTop", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "swipeArchive", "dht", "meshDscp", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit", "screenBrowserDesktop", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "workspacePinned", "workspaceWindows", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "monoidMixedDismissed", "rail", "rails", "customBoards", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "moveTo", "saveTo", "webPartitions", "experimental", "reports"];
+const MAPS = ["listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "keys", "lastChat", "chatTabs", "dropFiles", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "resume", "lockNotice", "rails", "customBoards", "barsBy", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "moveTo", "saveTo", "webPartitions", "experimental"];
+const CUSTOM_BOARDS_MAX = 24;
 const TABS_KEPT = 200;
 /// At most this many jobs kept as looked at in one workspace's bell.
 const JOBS_SEEN_KEPT = 200;
@@ -29,6 +30,45 @@ const UTF8 = new TextEncoder();
 const BOARD_DRAFTS_KEPT = 200;
 const BOARD_GROUPS = ["state", "station", "person", "project"];
 const LIST_GROUPS = ["project"];
+
+/// Validated custom boards pinned to the wide screen's rail for one workspace.
+function customBoardsOf(v: unknown): CustomBoard[] | null {
+  if (!Array.isArray(v) || v.length > CUSTOM_BOARDS_MAX) return null;
+  const out: CustomBoard[] = [];
+  const seen = new Set<string>();
+  for (const item of v) {
+    if (!isObject(item)) return null;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const title = typeof item.title === "string" ? item.title.trim() : "";
+    const iconRaw = typeof item.icon === "string" ? item.icon.trim() : "";
+    const kind = item.kind;
+    const station = typeof item.station === "string" ? item.station.trim() : "";
+    if (!id || id.length > 64 || /\s/.test(id) || seen.has(id)) return null;
+    if (!title || title.length > 120) return null;
+    if (iconRaw.length > 40) return null;
+    if (kind !== "service" && kind !== "file") return null;
+    if (!station || station.length > 128) return null;
+    const icon = iconRaw || "view-columns";
+    if (kind === "service") {
+      const job = typeof item.job === "string" ? item.job.trim() : "";
+      const jobName = typeof item.jobName === "string" ? item.jobName.trim() : "";
+      if ((!job && !jobName) || job.length > 128 || jobName.length > 128) return null;
+      const b: CustomBoard = { id, title, icon, kind, station };
+      if (job) b.job = job;
+      if (jobName) b.jobName = jobName;
+      out.push(b);
+    } else {
+      const path = typeof item.path === "string" ? item.path.trim() : "";
+      const root = typeof item.root === "string" ? item.root.trim() : "";
+      if (!path || path.length > 512 || root.length > 256) return null;
+      const b: CustomBoard = { id, title, icon, kind, station, path };
+      if (root) b.root = root;
+      out.push(b);
+    }
+    seen.add(id);
+  }
+  return out;
+}
 /// Validated serialized `groupCollapsed` entry per workspace: JSON `{"d":bool,"x":string[]}`.
 /// Returns `""` when equivalent to default (all expanded, no exceptions), or `null` when malformed.
 function groupCollapsedOf(v: unknown): string | null {
@@ -435,6 +475,15 @@ export function set(data: Data, patch: unknown, fill: boolean, now: number): voi
             continue;
           }
           entry = drafts;
+        }
+        if (field === "customBoards") {
+          const boards = customBoardsOf(entry);
+          if (boards === null) throw CoreError.invalid(t("core-misc.params.invalid", { error: `customBoards.${key}` }));
+          if (boards.length === 0) {
+            delete map[key];
+            continue;
+          }
+          entry = boards;
         }
         // A workspace's bottom bars, kept as they read (as `bars`).
         if (field === "barsBy") entry = barsOf(entry);

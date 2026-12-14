@@ -263,6 +263,42 @@ fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
     }, loc="src/sfpages/service_node.pion@stillfail")
     |> ignore
     mark_key_node(row, p, site, tips)
+    if !fixed {
+      row.show(at_once=true, fn() { row.window_w() >= 900.0 }, fn(pin_box) {
+        sf::bar_key_node(pin_box, fn() { "pin" }, fn() { sf::t("web-main.rail.custom.pin") }, fn() {
+          match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+            Some(w) => {
+              let mut title = ""
+              for j in sfbase::custom_board_service_jobs(src, station) {
+                if settings::text(Some(j), "id") == p.job {
+                  title = settings::text(Some(j), "name")
+                  break
+                }
+              }
+              if title == "" {
+                title = p.job
+              }
+              let prefill = sfbase::CustomBoard::{
+                id: "",
+                title: title,
+                icon: "plug",
+                kind: "service",
+                station: station,
+                job: p.job,
+                job_name: title,
+                root: "",
+                path: "",
+              }
+              open_custom_board_dialog(src, w.id, Some(prefill), custom_board_rail_items(src, w.id), on_saved=fn(b) {
+                sfbase::go_place(sfbase::custom_board_place(b.id), kept=true) |> ignore
+              })
+            }
+            Option::None => ()
+          }
+        }, tips=tips, loc="src/sfpages/service_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/service_node.pion@stillfail")
+    }
     // what left it, in its ⋯ at its end (there only while something did)
     let left = fn(slot : signals::Ref[Option[view::View]]) {
       match slot.v {

@@ -307,6 +307,24 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         }
       }, loc="src/sfdesk/page_pane.pion@stillfail")
     })
+    // (a custom pinned board: its full-width page, keyed per workspace so workspace-local ids never collide)
+    sfbase::Page::Place(name) if name.starts_with("custom:") =>
+    match sfbase::custom_board_id(name) {
+      Some(cid) => {
+        let ws = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+          Some(w) => w.id
+          Option::None => ""
+        }
+        made("place/custom/" + ws + "/" + cid, fn(a, _core, here, _stint, frame, _width) {
+          let ws_now = fn() -> String {
+            let h = (here()).workspace
+            if h != "" { h } else { ws }
+          }
+          sfpages::custom_board_page_node(a, src, ws_now, cid, fn() { (frame()).top }, tips, fn() { rail_items(src, ws_now()) })
+        })
+      }
+      Option::None => Option::None
+    }
     sfbase::Page::Place(name) =>
     match settings::route_of(name) {
       // (those whose old view is gone: every frame makes them once, as a page or a place)

@@ -63,3 +63,65 @@ test("the_prefs_topic_says_the_rail_as_each_workspace_keeps_it", async () => {
   assert.deepEqual(v(values, 1).railView.all.items, ["usage"]);
   core.close();
 });
+
+test("custom_boards_are_kept_per_workspace_and_ordered_in_rail_view", async () => {
+  // railOf accepts valid custom:<id> entries and drops unknown ones.
+  const kept = railOf(["chats", "custom:daily", "custom:gone", "files", "custom:daily"], ["custom:daily"]);
+  assert.deepEqual(kept.items, ["chats", "custom:daily", "files"]);
+  assert.equal(kept.changed, true);
+  // None kept: custom boards append after default places.
+  assert.deepEqual(railOf(undefined, ["custom:daily"]).items, [...RAIL_DEFAULT, "custom:daily"]);
+
+  // railView synthesizes by[ws] when a workspace has customBoards but no rails[ws] yet.
+  const view = railView({
+    rail: ["chats", "files"],
+    customBoards: {
+      w1: [{ id: "daily", title: "10:00 Board", icon: "calendar", kind: "file", station: "win", path: "daily.html" }],
+    },
+  });
+  assert.deepEqual(view.by.w1.items, ["chats", "files", "custom:daily"]);
+
+  // Full prefs.set roundtrip + validation.
+  const { host, core } = await started();
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "prefs" });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+
+  call(core, ui, 2, "prefs.set", {
+    customBoards: {
+      w1: [
+        { id: "daily", title: "每天 10:00 看板", icon: "calendar", kind: "file", station: "devbox2", root: "workspace", path: "board/today.html" },
+        { id: "grafana", title: "监控面板", icon: "", kind: "service", station: "nas", job: "j_1", jobName: "grafana" },
+      ],
+    },
+    rails: { w1: ["chats", "custom:daily", "files", "custom:grafana", "custom:stale"] },
+  });
+  await host.settle();
+  apply(host, values);
+  const p = v(values, 1);
+  assert.deepEqual(p.customBoards.w1, [
+    { id: "daily", title: "每天 10:00 看板", icon: "calendar", kind: "file", station: "devbox2", root: "workspace", path: "board/today.html" },
+    { id: "grafana", title: "监控面板", icon: "view-columns", kind: "service", station: "nas", job: "j_1", jobName: "grafana" },
+  ]);
+  assert.deepEqual(p.railView.by.w1.items, ["chats", "custom:daily", "files", "custom:grafana"]);
+
+  // Removing a board automatically drops its stale custom:<id> from railView.
+  call(core, ui, 3, "prefs.set", { customBoards: { w1: [] } });
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).customBoards?.w1, undefined);
+  assert.deepEqual(v(values, 1).railView.by.w1.items, ["chats", "files"]);
+
+  // Invalid customBoards entries are rejected (including exceeding the 24-board cap).
+  call(core, ui, 4, "prefs.set", { customBoards: { w1: [{ id: "bad", title: "Missing path", icon: "globe", kind: "file", station: "s1" }] } });
+  call(core, ui, 5, "prefs.set", { customBoards: { w1: [{ id: "bad", title: "Missing job", icon: "globe", kind: "service", station: "s1" }] } });
+  call(core, ui, 6, "prefs.set", { customBoards: { w1: [{ id: "has space", title: "Bad id", icon: "globe", kind: "file", station: "s1", path: "a.md" }] } });
+  const tooMany = Array.from({ length: 25 }, (_, i) => ({ id: `b${i + 1}`, title: `B${i + 1}`, icon: "globe", kind: "file", station: "s1", path: "a.md" }));
+  call(core, ui, 7, "prefs.set", { customBoards: { w1: tooMany } });
+  await host.settle();
+  const errs = host.takeEmitted().map(([, m]) => m as Record<string, unknown>).filter((m) => "error" in m).map((m) => m.id);
+  assert.deepEqual(errs, [4, 5, 6, 7]);
+  core.close();
+});

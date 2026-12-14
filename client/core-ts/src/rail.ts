@@ -23,14 +23,49 @@ const RAIL_KINDS: [string, string[]][] = [
   ["attention", ["attention"]],
 ];
 
+export const CUSTOM_BOARD_PREFIX = "custom:";
+
+export type CustomBoard = {
+  id: string;
+  title: string;
+  icon: string;
+  kind: "service" | "file";
+  station: string;
+  job?: string;
+  jobName?: string;
+  root?: string;
+  path?: string;
+};
+
 export type RailOf = { items: string[]; hidden: string[]; changed: boolean };
 export type RailPlace = { id: string; label: string; kind: string; list?: string };
 export type RailView = { places: RailPlace[]; groups: { kind: string; label: string; places: string[] }[]; default: string[]; all: RailOf; by: Record<string, RailOf> };
 
-/// A rail as kept (`rail`, or a workspace's in `rails`): the places this build knows, each once, in their order; none
-/// kept, the default. With it the places left out (in the settings' order) and whether it is other than the default.
-export function railOf(kept: unknown): RailOf {
-  const items = Array.isArray(kept) ? [...new Set(kept.filter((k): k is string => typeof k === "string" && RAIL_PLACES.includes(k)))] : [...RAIL_DEFAULT];
+function customIdsOf(boards: unknown): string[] {
+  if (!Array.isArray(boards)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of boards) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const id = (item as Record<string, unknown>).id;
+    if (typeof id !== "string" || !id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(CUSTOM_BOARD_PREFIX + id);
+  }
+  return out;
+}
+
+/// A rail as kept (`rail`, or a workspace's in `rails`): the places this build knows (plus valid `custom:<id>` boards
+/// for this workspace), each once, in their order; none kept, the default followed by any custom boards. With it the
+/// built-in places left out (in the settings' order) and whether it is other than the default.
+export function railOf(kept: unknown, customIds?: readonly string[]): RailOf {
+  const allowed = customIds && customIds.length > 0 ? new Set(customIds) : null;
+  let items: string[];
+  if (Array.isArray(kept)) {
+    items = [...new Set(kept.filter((k): k is string => typeof k === "string" && (RAIL_PLACES.includes(k) || (allowed !== null && allowed.has(k)))))];
+  } else {
+    items = customIds && customIds.length > 0 ? [...RAIL_DEFAULT, ...customIds] : [...RAIL_DEFAULT];
+  }
   return { items, hidden: RAIL_PLACES.filter((p) => !items.includes(p)), changed: items.join() !== RAIL_DEFAULT.join() };
 }
 
@@ -42,13 +77,24 @@ function place(id: string, lang: Lang): RailPlace {
   return list !== undefined ? { id, label, kind, list } : { id, label, kind };
 }
 
-/// The rail as a client draws it, from the prefs kept (`rail`, `rails`): every place, its words and kind; the kinds the
-/// panel groups them by; the default; the rail of a workspace with none of its own and each one's own. Said in `lang`
-/// (the core's own language unless told).
-export function railView(prefs: { rail?: unknown; rails?: unknown }, lang: Lang = current()): RailView {
-  const rails = prefs.rails;
+/// The rail as a client draws it, from the prefs kept (`rail`, `rails`, `customBoards`): every place, its words and
+/// kind; the kinds the panel groups them by; the default; the rail of a workspace with none of its own and each one's
+/// own. Said in `lang` (the core's own language unless told).
+export function railView(prefs: { rail?: unknown; rails?: unknown; customBoards?: unknown }, lang: Lang = current()): RailView {
+  const rails = prefs.rails !== null && typeof prefs.rails === "object" && !Array.isArray(prefs.rails) ? (prefs.rails as Record<string, unknown>) : null;
+  const boards = prefs.customBoards !== null && typeof prefs.customBoards === "object" && !Array.isArray(prefs.customBoards) ? (prefs.customBoards as Record<string, unknown>) : null;
   const by: Record<string, RailOf> = {};
-  if (rails !== null && typeof rails === "object" && !Array.isArray(rails)) for (const [ws, r] of Object.entries(rails)) by[ws] = railOf(r);
+  const workspaces = new Set<string>([...(rails ? Object.keys(rails) : []), ...(boards ? Object.keys(boards) : [])]);
+  for (const ws of workspaces) {
+    const customIds = customIdsOf(boards?.[ws]);
+    if (rails && ws in rails) {
+      by[ws] = railOf(rails[ws], customIds);
+    } else if (customIds.length > 0) {
+      const base = railOf(prefs.rail);
+      const items = [...base.items, ...customIds.filter((id) => !base.items.includes(id))];
+      by[ws] = { items, hidden: RAIL_PLACES.filter((p) => !items.includes(p)), changed: items.join() !== RAIL_DEFAULT.join() };
+    }
+  }
   return {
     places: RAIL_PLACES.map((id) => place(id, lang)),
     groups: RAIL_KINDS.map(([kind, places]) => ({ kind, label: tr(lang, `web-main.rail.kind.${kind}`), places: [...places] })),

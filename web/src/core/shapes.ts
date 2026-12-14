@@ -2026,6 +2026,31 @@ export interface TypographyPrefs {
 	codeLigatures: boolean;
 }
 
+/** What backs a custom pinned board: a station web service (`service`) or a station static file (`file`). */
+export type CustomBoardKind = "service" | "file";
+
+/** A user-pinned custom board shown as a full-width page from the wide screen's rail. */
+export interface CustomBoard {
+	/** Short stable identifier within the workspace (rail place is `custom:<id>`). */
+	id: string;
+	/** Display name shown in the rail tooltip and board header. */
+	title: string;
+	/** Built-in icon name shown in the rail (defaults to `view-columns`). */
+	icon: string;
+	/** Whether this board renders a station web service or a static file. */
+	kind: CustomBoardKind;
+	/** Station address (or name) hosting the service or file. */
+	station: string;
+	/** For `service`: last known job id; matched first when still running. */
+	job?: string;
+	/** For `service`: fallback job name matched on the same station after restarts. */
+	jobName?: string;
+	/** For `file`: optional drive root name (empty: default root). */
+	root?: string;
+	/** For `file`: path within the drive root (`.html`, `.md`, or `.mbui`). */
+	path?: string;
+}
+
 /**
  * A phone's bottom bars (web/src/mobile/Bar.tsx, the Android app's ui/Bar.kt): several bars of up to four places,
  * one of them in view; with more than one, a swipe up on the bar shows the others.
@@ -2143,8 +2168,8 @@ export interface RailGroup {
 
 /** One workspace's rail. */
 export interface RailOf {
-	/** What the rail shows, in its order: as kept, those this build does not know left out; none kept, `default`. */
-	items: RailPlaceId[];
+	/** What the rail shows, in its order: built-in `RailPlaceId`s and pinned `custom:<id>` boards; none kept, `default` plus custom boards. */
+	items: string[];
 	/** The places left out of it, in the settings' order. */
 	hidden: RailPlaceId[];
 	/** It is other than `default` (恢复默认 offered). */
@@ -2504,6 +2529,8 @@ export interface PrefsView {
 	 * as devices kept it before).
 	 */
 	rails?: Record<string, string[]>;
+	/** Custom boards pinned to the wide screen's rail, per workspace (station web services or static files). */
+	customBoards?: Record<string, CustomBoard[]>;
 	/** A phone's bottom bars (always whole: the core fills in what is not kept). */
 	bars?: BarPrefs;
 	/**

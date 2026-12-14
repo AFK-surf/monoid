@@ -812,6 +812,10 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }
       }, rail_icon_size, k.ink, fn() { t().p.red }, loc="src/sfdesk/rail_node.pion@stillfail")
       |> ignore
+    } else if place.starts_with("custom:") {
+      k.sq.pick(at_once=true, fn() { rail_icon_of(src, place) }, fn(slot, ic) {
+        sf::icon_node(slot, ic, rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/rail_node.pion@stillfail")
     } else {
       sf::icon_node(k.sq, rail_icon(place), rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     }

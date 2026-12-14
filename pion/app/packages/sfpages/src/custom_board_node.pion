@@ -1,0 +1,471 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// Custom boards pinned to the wide screen's rail (`custom:<id>`):
+// - `open_custom_board_dialog`: create or edit a board (Station Web Service or Station Static File .html/.md/.mbui).
+// - `custom_board_page_node`: full-width (`place_bare`) board view reusing `service_view_node`, `drive_reader_node`,
+//   and `viz_mbui_node`.
+
+///|
+/// Max bytes read for a static `.html` or `.mbui` board file (4 MiB).
+let custom_board_file_limit : Int = 4194304
+
+///|
+/// Read the current workspace `ws`'s rail items from `prefs.railView` (used by quick-pin entry points in `sfpages`).
+pub fn custom_board_rail_items(src : sfbase::Source, ws : String) -> Array[String] {
+  let rv = settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "railView")
+  let own = settings::field(settings::field(rv, "by"), ws)
+  let rail = match own {
+    Some(codec::Json::Object(_)) => own
+    _ => settings::field(rv, "all")
+  }
+  collections::arr_filter_map(settings::items(rail, "items"), fn(x) {
+    match x {
+      codec::Json::String(s) => Some(s)
+      _ => Option::None
+    }
+  })
+}
+
+///|
+/// Resolve a station's display name in workspace `ws`, falling back to `addr`.
+fn custom_board_station_name(src : sfbase::Source, ws : String, addr : String) -> String {
+  let list = sfbase::stations_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value)
+  for st in list {
+    if st.address == addr && st.name != "" {
+      return st.name
+    }
+  }
+  addr
+}
+
+///|
+/// Open the modal dialog to add or edit a custom board pinned to workspace `ws`'s rail.
+pub fn open_custom_board_dialog(src : sfbase::Source, ws : String, existing : Option[sfbase::CustomBoard], rail_items_now : Array[String], on_saved? : (sfbase::CustomBoard) -> Unit) -> Unit {
+  let is_edit = match existing { Some(b) => b.id != "", Option::None => false }
+  let stations_list = fn() -> Array[sfbase::Station] {
+    sfbase::stations_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value)
+  }
+  let initial_station = match existing {
+    Some(b) if b.station != "" => b.station
+    _ =>
+    match collections::arr_get(signals::untracked(stations_list), 0) {
+      Some(st) => st.address
+      Option::None => ""
+    }
+  }
+  let kind : signals::Signal[String] = signals::signal(match existing { Some(b) if b.kind == "file" => "file", _ => "service" })
+  let icon : signals::Signal[String] = signals::signal(match existing { Some(b) if b.icon != "" => b.icon, _ => "view-columns" })
+  let station : signals::Signal[String] = signals::signal(initial_station)
+  let selected_job : signals::Signal[String] = signals::signal(match existing { Some(b) => b.job, Option::None => "" })
+  let selected_job_name : signals::Signal[String] = signals::signal(match existing { Some(b) => b.job_name, Option::None => "" })
+  let err_msg : signals::Signal[String] = signals::signal("")
+
+  let f_title = ui::Field::new()
+  let f_job_name = ui::Field::new()
+  let f_root = ui::Field::new()
+  let f_path = ui::Field::new()
+  match existing {
+    Some(b) => {
+      f_title.set(b.title)
+      f_job_name.set(b.job_name)
+      f_root.set(b.root)
+      f_path.set(b.path)
+    }
+    Option::None => ()
+  }
+
+  let dialog_title = if is_edit { sf::t("web-main.rail.custom.edit") } else { sf::t("web-main.rail.custom.add") }
+  open_dialog_nodes(dialog_title, fn(v, _) {
+    // Board name
+    sf::field_node(v, fn() { sf::t("web-main.rail.custom.title") }, fn(f) {
+      sf::input_node(f, f_title, placeholder=sf::t("web-main.rail.custom.titlePlaceholder"), label=sf::t("web-main.rail.custom.title")) |> ignore
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+
+    // Icon picker
+    sf::field_node(v, fn() { sf::t("web-main.rail.custom.icon") }, fn(f) {
+      f.box(fn(row) {
+        row
+        .row(.Is(true), loc="src/sfpages/custom_board_node.pion@stillfail")
+        .wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfpages/custom_board_node.pion@stillfail")
+        .gap(.Is(ui::Space::S1.px()), loc="src/sfpages/custom_board_node.pion@stillfail")
+        |> ignore
+        for ic in sfbase::custom_board_icons() {
+          let name = ic
+          sf::action_box_node(row, fn() { name }, fn(_) { icon.set(name) }, fn(btn) {
+            btn
+            .width(.Is(Some(32.0)), loc="src/sfpages/custom_board_node.pion@stillfail")
+            .height(.Is(Some(32.0)), loc="src/sfpages/custom_board_node.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/custom_board_node.pion@stillfail")
+            .lies_along(.Is(.Middle), loc="src/sfpages/custom_board_node.pion@stillfail")
+            .radius(.By(fn() { ui::tree_theme().corner(ui::Radius::Md) }), loc="src/sfpages/custom_board_node.pion@stillfail")
+            .ground(.By(fn() { if icon.get() == name { sf::theme().p.selected } else { 0L } }), loc="src/sfpages/custom_board_node.pion@stillfail")
+            |> ignore
+            sf::icon_node(btn, name, 18.0, .By(fn() { if icon.get() == name { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/custom_board_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/custom_board_node.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfpages/custom_board_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+
+    // Board kind (service vs file)
+    sf::field_node(v, fn() { sf::t("web-main.rail.custom.kind") }, fn(f) {
+      f.box(fn(line) {
+        line.row(.Is(true), loc="src/sfpages/custom_board_node.pion@stillfail") |> ignore
+        line.box(fn(slot) {
+          sf::segmented_node(slot, fn() {
+            [sf::t("web-main.rail.custom.kindService"), sf::t("web-main.rail.custom.kindFile")]
+          }, fn() {
+            if kind.get() == "file" { 1 } else { 0 }
+          }, fn(i) {
+            kind.set(if i == 1 { "file" } else { "service" })
+            err_msg.set("")
+          }, said=sf::t("web-main.rail.custom.kind"), loc="src/sfpages/custom_board_node.pion@stillfail")
+        }, loc="src/sfpages/custom_board_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/custom_board_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+
+    // Station chooser
+    sf::field_node(v, fn() { sf::t("web-main.rail.custom.station") }, fn(f) {
+      let choices = fn() -> Array[sfbase::StationChoice] {
+        collections::arr_map(stations_list(), fn(s) {
+          sfbase::StationChoice::{ station: s.address, name: s.name, emoji: s.emoji, icon: s.icon }
+        })
+      }
+      sfbase::station_choice_node(f, choices, fn() { station.get() }, fn(addr) {
+        station.set(addr)
+        selected_job.set("")
+        selected_job_name.set("")
+        err_msg.set("")
+      }, title=sf::t("web-main.rail.custom.station"), label=fn(n) { n }, loc="src/sfpages/custom_board_node.pion@stillfail")
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+
+    // Kind-specific fields
+    v.pick(at_once=true, fn() { kind.get() == "service" }, fn(p, is_service) {
+      p.gap(.Is(ui::Space::S3.px()), loc="src/sfpages/custom_board_node.pion@stillfail") |> ignore
+      if is_service {
+        // Running web services on the chosen station
+        let jobs = fn() { sfbase::custom_board_service_jobs(src, station.get()) }
+        sf::field_node(p, fn() { sf::t("web-main.rail.custom.service") }, fn(f) {
+          f.show(at_once=true, fn() { jobs().is_empty() }, fn(n) {
+            sf::panel_note_node(n, fn() { sf::t("web-main.rail.custom.noServices") }, loc="src/sfpages/custom_board_node.pion@stillfail")
+          }, loc="src/sfpages/custom_board_node.pion@stillfail")
+          f.box(fn(list) {
+            list.gap(.Is(ui::Space::S1.px()), loc="src/sfpages/custom_board_node.pion@stillfail") |> ignore
+            list.each(jobs, fn(j) { settings::text(Some(j), "id") }, fn(row, j) {
+              let jv = j.untracked()
+              let jid = settings::text(Some(jv), "id")
+              let jname = settings::text(Some(jv), "name")
+              let jport = settings::number(Some(jv), "port").to_int()
+              let label = (if jname != "" { jname } else { jid }) + " :" + jport.to_string()
+              sf::panel_row_node(row, fn() { label }, fn() {
+                selected_job.set(jid)
+                selected_job_name.set(jname)
+                if jname != "" {
+                  f_job_name.set(jname)
+                }
+                if utf16::trim(f_title.text(), chars=" \t\r\n") == "" {
+                  f_title.set(if jname != "" { jname } else { label })
+                }
+                err_msg.set("")
+              }, icon=fn() { if selected_job.get() == jid { "check" } else { "plug" } }, loc="src/sfpages/custom_board_node.pion@stillfail")
+            }, loc="src/sfpages/custom_board_node.pion@stillfail")
+          }, loc="src/sfpages/custom_board_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/custom_board_node.pion@stillfail")
+
+        sf::field_node(p, fn() { sf::t("web-main.rail.custom.serviceJobName") }, fn(f) {
+          sf::input_node(f, f_job_name, placeholder="grafana / daily-board", label=sf::t("web-main.rail.custom.serviceJobName")) |> ignore
+        }, loc="src/sfpages/custom_board_node.pion@stillfail")
+      } else {
+        sf::field_node(p, fn() { sf::t("web-main.rail.custom.root") }, fn(f) {
+          sf::input_node(f, f_root, placeholder="", label=sf::t("web-main.rail.custom.root")) |> ignore
+        }, loc="src/sfpages/custom_board_node.pion@stillfail")
+
+        sf::field_node(p, fn() { sf::t("web-main.rail.custom.path") }, fn(f) {
+          sf::input_node(f, f_path, placeholder=sf::t("web-main.rail.custom.pathPlaceholder"), label=sf::t("web-main.rail.custom.path")) |> ignore
+        }, loc="src/sfpages/custom_board_node.pion@stillfail")
+      }
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+
+    v.show(at_once=true, fn() { err_msg.get() != "" }, fn(e) {
+      sf::words_node(e, fn() { err_msg.get() }, fn() { ui::text_style(size=.Meta, leading=.L6, color=.Danger, w=ui::Len::Full) }, loc="src/sfpages/custom_board_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+  }, fn(v, shut) {
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/custom_board_node.pion@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("web-main.rail.custom.save") }, fn() {
+      let title = utf16::trim(f_title.text(), chars=" \t\r\n")
+      let st = utf16::trim(station.untracked(), chars=" \t\r\n")
+      let k = kind.untracked()
+      if title == "" {
+        err_msg.set(sf::t("web-main.rail.custom.title"))
+        return
+      }
+      if st == "" {
+        err_msg.set(sf::t("web-main.rail.custom.station"))
+        return
+      }
+      let raw_job_id = utf16::trim(selected_job.untracked(), chars=" \t\r\n")
+      let job_name = utf16::trim(f_job_name.text(), chars=" \t\r\n")
+      let job_id = if raw_job_id != "" && job_name != utf16::trim(selected_job_name.untracked(), chars=" \t\r\n") {
+        ""
+      } else {
+        raw_job_id
+      }
+      let root = utf16::trim(f_root.text(), chars=" \t\r\n")
+      let path = utf16::trim(f_path.text(), chars=" \t\r\n")
+      if k == "service" && job_id == "" && job_name == "" {
+        err_msg.set(sf::t("web-main.rail.custom.serviceJobName"))
+        return
+      }
+      if k == "file" {
+        if path == "" || !sfbase::custom_board_is_supported_file(path) {
+          err_msg.set(sf::t("web-main.rail.custom.unsupportedExt"))
+          return
+        }
+      }
+      let id = match existing {
+        Some(b) if b.id != "" => b.id
+        _ => sfbase::custom_board_make_id(src, ws)
+      }
+      let board = sfbase::CustomBoard::{
+        id: id,
+        title: title,
+        icon: icon.untracked(),
+        kind: k,
+        station: st,
+        job: if k == "service" { job_id } else { "" },
+        job_name: if k == "service" { job_name } else { "" },
+        root: if k == "file" { root } else { "" },
+        path: if k == "file" { path } else { "" },
+      }
+      if !sfbase::custom_board_upsert(src, ws, board, rail_items_now) {
+        err_msg.set(sf::t("web-main.rail.custom.limit", args=[("max", sfbase::custom_boards_max.to_string())]))
+        return
+      }
+      shut()
+      match on_saved {
+        Some(f) => f(board)
+        Option::None => ()
+      }
+    }, tone=.Primary, loc="src/sfpages/custom_board_node.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// Full-width (`place_bare`) custom board page in `v` for `custom:<id>` in workspace `ws()`.
+pub fn custom_board_page_node(v : view::View, src : sfbase::Source, ws : () -> String, id : String, top : () -> Double, tips : sf::TipLayer, rail_items_now : () -> Array[String]) -> Unit {
+  v
+  .grow(.Is(1.0), loc="src/sfpages/custom_board_node.pion@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sfpages/custom_board_node.pion@stillfail")
+  .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/custom_board_node.pion@stillfail")
+  |> ignore
+
+  let board = fn() { sfbase::custom_board_find(src, ws(), id) }
+  let reload_ver : signals::Signal[Int] = signals::signal(0)
+
+  // Compact top bar with board title, station badge, refresh (for files), edit, and unpin.
+  v.box(fn(bar) {
+    bar
+    .row(.Is(true), loc="src/sfpages/custom_board_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/custom_board_node.pion@stillfail")
+    .height(.By(fn() { Some(sf::wide_bar_h + top()) }), loc="src/sfpages/custom_board_node.pion@stillfail")
+    .padding(.By(fn() { (ui::Space::S4.px(), top(), ui::Space::S3.px(), 0.0) }), loc="src/sfpages/custom_board_node.pion@stillfail")
+    .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/custom_board_node.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/custom_board_node.pion@stillfail")
+    .moves_window(.By(ui::window_inset_now))
+    |> ignore
+    bar.box(fn(lead) {
+      lead
+      .row(.Is(true), loc="src/sfpages/custom_board_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/custom_board_node.pion@stillfail")
+      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/custom_board_node.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfpages/custom_board_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/custom_board_node.pion@stillfail")
+      |> ignore
+      sf::words_node(lead, fn() {
+        match board() {
+          Some(b) => b.title
+          Option::None => sf::t("web-main.rail.custom.section")
+        }
+      }, fn() { ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false) }, loc="src/sfpages/custom_board_node.pion@stillfail")
+      |> ignore
+      sf::words_node(lead, fn() {
+        match board() {
+          Some(b) => custom_board_station_name(src, ws(), b.station)
+          Option::None => ""
+        }
+      }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/sfpages/custom_board_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+    |> ignore
+
+    bar.show(at_once=true, fn() {
+      match board() {
+        Some(b) => b.kind == "file"
+        Option::None => false
+      }
+    }, fn(rb) {
+      sf::bar_key_node(rb, fn() { "refresh" }, fn() { sf::t("web-main.rail.custom.refresh") }, fn() {
+        reload_ver.set(reload_ver.untracked() + 1)
+      }, tips=tips, loc="src/sfpages/custom_board_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+
+    bar.show(at_once=true, fn() { board() is Some(_) }, fn(eb) {
+      sf::bar_key_node(eb, fn() { "edit" }, fn() { sf::t("web-main.rail.custom.edit") }, fn() {
+        match signals::untracked(board) {
+          Some(b) => open_custom_board_dialog(src, signals::untracked(ws), Some(b), signals::untracked(rail_items_now))
+          Option::None => ()
+        }
+      }, tips=tips, loc="src/sfpages/custom_board_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+
+    bar.show(at_once=true, fn() { board() is Some(_) }, fn(ub) {
+      sf::bar_key_node(ub, fn() { "minus" }, fn() { sf::t("web-main.rail.custom.unpin") }, fn() {
+        sfbase::custom_board_remove(src, signals::untracked(ws), id, signals::untracked(rail_items_now))
+        sfbase::go_place("chats", kept=true) |> ignore
+      }, tips=tips, loc="src/sfpages/custom_board_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/custom_board_node.pion@stillfail")
+  }, loc="src/sfpages/custom_board_node.pion@stillfail")
+  |> ignore
+
+  // Board body keyed by board definition + manual reload counter.
+  let body_key = fn() -> String {
+    match board() {
+      Option::None => "missing"
+      Some(b) => b.kind + "\n" + b.station + "\n" + b.job + "\n" + b.job_name + "\n" + b.root + "\n" + b.path + "\n" + reload_ver.get().to_string()
+    }
+  }
+  v.pick(at_once=true, body_key, fn(body, _) {
+    body.grow(.Is(1.0), loc="src/sfpages/custom_board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/custom_board_node.pion@stillfail") |> ignore
+    match signals::untracked(board) {
+      Option::None => service_note_node(body, fn() { sf::t("web-main.rail.custom.notFound") })
+      Some(b) if b.kind == "service" => custom_board_service_node(body, src, b, tips)
+      Some(b) => custom_board_file_node(body, src, b, reload_ver, tips)
+    }
+  }, loc="src/sfpages/custom_board_node.pion@stillfail")
+}
+
+///|
+/// Render a `service` custom board: resolves `board.job` or falls back to `board.job_name` on `board.station`.
+fn custom_board_service_node(parent : view::View, src : sfbase::Source, board : sfbase::CustomBoard, tips : sf::TipLayer) -> Unit {
+  let resolved_id = fn() -> String {
+    match sfbase::custom_board_resolve_service(src, board) {
+      Some(j) => settings::text(Some(j), "id")
+      Option::None => ""
+    }
+  }
+  parent.pick(at_once=true, resolved_id, fn(b, jid) {
+    b.grow(.Is(1.0), loc="src/sfpages/custom_board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/custom_board_node.pion@stillfail") |> ignore
+    if jid == "" {
+      let display = if board.job_name != "" { board.job_name } else { board.title }
+      service_note_node(b, fn() { sf::t("web-main.rail.custom.serviceOffline", args=[("name", display)]) })
+    } else {
+      service_view_node(b, src, board.station, jid, fn() {
+        let j = sfbase::custom_board_resolve_service(src, board)
+        ServiceNow::{
+          port: settings::number(j, "port").to_int(),
+          name: board.title,
+          restarting: settings::text(j, "state") == "exited",
+          restarts: settings::number(j, "restarts").to_int(),
+          session: settings::text(j, "session"),
+        }
+      }, fn() { b.window_w() }, tips=tips, loc="src/sfpages/custom_board_node.pion@stillfail")
+    }
+  }, loc="src/sfpages/custom_board_node.pion@stillfail")
+}
+
+///|
+/// Render a `file` custom board (`.html`, `.md`, or `.mbui`) read from `board.station` via `drive.read`.
+fn custom_board_file_node(parent : view::View, src : sfbase::Source, board : sfbase::CustomBoard, reload_ver : signals::Signal[Int], tips : sf::TipLayer) -> Unit {
+  let ext = sfbase::custom_board_ext(board.path)
+  if ext == "md" {
+    let at = sfbase::DriveAt::{
+      station: board.station,
+      root: if board.root == "" { Option::None } else { Some(board.root) },
+      path: board.path,
+    }
+    sfbase::drive_reader_node(parent, src, at, fn() { sfbase::go_place("chats", kept=true) |> ignore })
+    return
+  }
+  if ext != "html" && ext != "mbui" {
+    service_note_node(parent, fn() { sf::t("web-main.rail.custom.unsupportedExt") })
+    return
+  }
+  let loaded : signals::Signal[Option[Result[Bytes, String]]] = signals::signal(Option::None)
+  let ver = reload_ver.untracked()
+  sfbase::drive_read_all(src, board.station, board.root, board.path, custom_board_file_limit, "", listed=Option::None, fn(res) {
+    match res {
+      Ok(bytes) => loaded.set(Some(Ok(bytes)))
+      Err(err) => {
+        let msg = settings::text(Some(err), "message")
+        loaded.set(Some(Err(if msg != "" { msg } else { board.path })))
+      }
+    }
+  })
+  parent.pick(at_once=true, fn() {
+    match loaded.get() {
+      Option::None => 0
+      Some(Err(_)) => 1
+      Some(Ok(_)) => 2
+    }
+  }, fn(b, what) {
+    b.grow(.Is(1.0), loc="src/sfpages/custom_board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/custom_board_node.pion@stillfail") |> ignore
+    match what {
+      0 => service_wait_node(b, fn() { sf::t("common.opening") })
+      1 => service_note_node(b, fn() {
+        match loaded.get() {
+          Some(Err(msg)) => msg
+          _ => board.path
+        }
+      }, again=fn() { reload_ver.set(reload_ver.untracked() + 1) })
+      _ =>
+      match signals::untracked(fn() { loaded.get() }) {
+        Some(Ok(bytes)) if ext == "html" => {
+          let html = utf16::decode_utf8_lossy(bytes)
+          let job = "custom-file:" + board.id + ":" + ver.to_string()
+          let f = sfbase::FilePage::{ html: html, state: Option::None, station: board.station, key: "", path: board.path }
+          sfbase::service_files.set(sfbase::service_key(board.station, job), f)
+          service_view_node(b, src, board.station, job, fn() {
+            ServiceNow::{ port: 0, name: board.title, restarting: false, restarts: 0, session: "" }
+          }, fn() { b.window_w() }, file=Some(f), tips=tips, loc="src/sfpages/custom_board_node.pion@stillfail")
+        }
+        Some(Ok(bytes)) =>
+        match sfbase::viz_mbui_parse_bytes(board.title, bytes) {
+          Some(widget) => {
+            let place = "custom-board:" + board.station + ":" + board.id + ":" + ver.to_string()
+            let state_sig : signals::Signal[codec::Json] = signals::signal(codec::Json::Null)
+            b.box(fn(pad) {
+              pad
+              .grow(.Is(1.0), loc="src/sfpages/custom_board_node.pion@stillfail")
+              .padding(.Is((ui::Space::S4.px(), ui::Space::S3.px(), ui::Space::S4.px(), ui::Space::S4.px())), loc="src/sfpages/custom_board_node.pion@stillfail")
+              |> ignore
+              sfbase::viz_mbui_node(pad, place, widget, fn() { state_sig.get() }, sfbase::VizHears::{
+                keep: Some(fn(st) { state_sig.set(st) }),
+                failed: Option::None,
+                follow_up: Option::None,
+              })
+            }, loc="src/sfpages/custom_board_node.pion@stillfail")
+            |> ignore
+          }
+          Option::None => service_note_node(b, fn() { sf::t("web-main.rail.custom.unsupportedExt") })
+        }
+        _ => ()
+      }
+    }
+  }, loc="src/sfpages/custom_board_node.pion@stillfail")
+}

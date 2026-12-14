@@ -2,6 +2,7 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "utf16"
 import "view"
@@ -199,12 +200,37 @@ fn rail_menu_items(src : sfbase::Source, w : sfbase::Workspace, place : String, 
     }
     items.push((Option::None, Option::None))
   }
-  // (a plugin's applet stands as long as its plugin may run: the rail's 移除 is not for it)
-  if place != "" && !place.starts_with("plugin:") && kept.contains(place) && rail_own(kept).length() > 1 {
-    item(sf::menu_item_of(sf::t("web-main.rail.remove", args=[("name", rail_label(src, place))]), fn() {
-      rail_keep(src, w.id, collections::arr_filter(kept, fn(i) { i != place }))
-    }, icon="minus"))
+  // (a custom pinned board right clicked: edit or unpin)
+  match sfbase::custom_board_id(place) {
+    Some(cid) =>
+    match sfbase::custom_board_find(src, w.id, cid) {
+      Some(board) => {
+        item(sf::menu_item_of(sf::t("web-main.rail.custom.edit"), fn() {
+          sfpages::open_custom_board_dialog(src, w.id, Some(board), rail_items(src, w.id))
+        }, icon="edit"))
+        item(sf::menu_item_of(sf::t("web-main.rail.custom.unpin"), fn() {
+          sfbase::custom_board_remove(src, w.id, cid, rail_items(src, w.id))
+          if lit_place() == place {
+            sfbase::go_place("chats", kept=true) |> ignore
+          }
+        }, icon="minus"))
+        items.push((Option::None, Option::None))
+      }
+      Option::None => ()
+    }
+    Option::None =>
+    // (a plugin's applet stands as long as its plugin may run: the rail's 移除 is not for it)
+    if place != "" && !place.starts_with("plugin:") && kept.contains(place) && rail_own(kept).length() > 1 {
+      item(sf::menu_item_of(sf::t("web-main.rail.remove", args=[("name", rail_label(src, place))]), fn() {
+        rail_keep(src, w.id, collections::arr_filter(kept, fn(i) { i != place }))
+      }, icon="minus"))
+    }
   }
+  item(sf::menu_item_of(sf::t("web-main.rail.custom.add"), fn() {
+    sfpages::open_custom_board_dialog(src, w.id, Option::None, rail_items(src, w.id), on_saved=fn(b) {
+      sfbase::go_place(sfbase::custom_board_place(b.id), kept=true) |> ignore
+    })
+  }, icon="plus"))
   item(sf::menu_item_of(sf::t("web-main.rail.customize"), fn() {
     replaced.set(true)
     wide.editing.set(true)
@@ -270,6 +296,19 @@ fn rail_adder_node(v : view::View, src : sfbase::Source) -> Unit {
       }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
       body.show(at_once=true, fn() { kinds().is_empty() }, fn(n) {
         sf::panel_note_node(n, fn() { sf::t("web-main.rail.allIn") }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+      }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+      sf::panel_group_node(body, fn() { sf::t("web-main.rail.custom.section") }, fn(rows) {
+        sf::panel_row_node(rows, fn() { sf::t("web-main.rail.custom.add") }, fn() {
+          match signals::untracked(workspace) {
+            Some(w) => {
+              wide.editing.set(false)
+              sfpages::open_custom_board_dialog(src, w.id, Option::None, rail_items(src, w.id), on_saved=fn(b) {
+                sfbase::go_place(sfbase::custom_board_place(b.id), kept=true) |> ignore
+              })
+            }
+            Option::None => ()
+          }
+        }, icon=fn() { "plus" }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
       }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
     }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
     |> ignore

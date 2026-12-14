@@ -1,0 +1,257 @@
+import "codec"
+import "collections"
+import "settings"
+import "utf16"
+
+// Custom boards pinned to the wide screen's rail (`prefs.customBoards`, by workspace): each board shows either a
+// station web service (job port, matching `job` first and falling back to `jobName` after restarts) or a static file
+// on a station (`.html`, `.md`, or `.mbui`), referenced in `prefs.rails` as `custom:<id>`.
+
+///|
+pub struct CustomBoard {
+  pub id : String
+  pub title : String
+  pub icon : String
+  pub kind : String
+  pub station : String
+  pub job : String
+  pub job_name : String
+  pub root : String
+  pub path : String
+}
+
+///|
+/// The prefix identifying a custom board place in the rail.
+pub let custom_board_prefix : String = "custom:"
+
+///|
+/// The board id of a rail place (`custom:<id>`), or None for built-in / plugin places.
+pub fn custom_board_id(place : String) -> Option[String] {
+  guard place.starts_with(custom_board_prefix) else { return Option::None }
+  let id = utf16::exact_view(place, start=custom_board_prefix.length())
+  if id == "" { Option::None } else { Some(id) }
+}
+
+///|
+/// The rail place id for a custom board id.
+pub fn custom_board_place(id : String) -> String {
+  custom_board_prefix + id
+}
+
+///|
+/// Built-in icons offered when pinning or editing a custom board.
+pub fn custom_board_icons() -> Array[String] {
+  ["view-columns", "chart", "monitor", "file", "terminal", "star", "pin", "boxes", "watch", "plug"]
+}
+
+///|
+/// Normalized file extension for a static board file: "html", "md", "mbui", or "" if unsupported.
+pub fn custom_board_ext(path : String) -> String {
+  let low = utf16::to_lower(utf16::trim(path, chars=" \t\r\n"))
+  if low.ends_with(".html") || low.ends_with(".htm") {
+    "html"
+  } else if low.ends_with(".md") || low.ends_with(".markdown") {
+    "md"
+  } else if low.ends_with(".mbui") {
+    "mbui"
+  } else {
+    ""
+  }
+}
+
+///|
+/// Whether `path` has a supported static board extension (`.html`, `.md`, `.mbui`).
+pub fn custom_board_is_supported_file(path : String) -> Bool {
+  custom_board_ext(path) != ""
+}
+
+///|
+/// Decode one `CustomBoard` JSON object.
+fn custom_board_decode(j : codec::Json) -> Option[CustomBoard] {
+  let id = settings::text(Some(j), "id")
+  let title = settings::text(Some(j), "title")
+  let kind = settings::text(Some(j), "kind")
+  let station = settings::text(Some(j), "station")
+  if id == "" || title == "" || station == "" || (kind != "service" && kind != "file") {
+    return Option::None
+  }
+  let icon_raw = settings::text(Some(j), "icon")
+  let icon = if icon_raw == "" { "view-columns" } else { icon_raw }
+  Some(CustomBoard::{
+    id: id,
+    title: title,
+    icon: icon,
+    kind: kind,
+    station: station,
+    job: settings::text(Some(j), "job"),
+    job_name: settings::text(Some(j), "jobName"),
+    root: settings::text(Some(j), "root"),
+    path: settings::text(Some(j), "path"),
+  })
+}
+
+///|
+/// Encode one `CustomBoard` as JSON for `prefs.set`.
+fn custom_board_encode(b : CustomBoard) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = [
+    ("id", codec::Json::String(b.id)),
+    ("title", codec::Json::String(b.title)),
+    ("icon", codec::Json::String(if b.icon == "" { "view-columns" } else { b.icon })),
+    ("kind", codec::Json::String(b.kind)),
+    ("station", codec::Json::String(b.station)),
+  ]
+  if b.kind == "service" {
+    if b.job != "" {
+      pairs.push(("job", codec::Json::String(b.job)))
+    }
+    if b.job_name != "" {
+      pairs.push(("jobName", codec::Json::String(b.job_name)))
+    }
+  } else {
+    if b.root != "" {
+      pairs.push(("root", codec::Json::String(b.root)))
+    }
+    pairs.push(("path", codec::Json::String(b.path)))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+/// Custom boards kept for workspace `ws` on this device (`prefs.customBoards[ws]`).
+pub fn custom_boards_of(src : Source, ws : String) -> Array[CustomBoard] {
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  let list = settings::items(settings::field(prefs, "customBoards"), ws)
+  collections::arr_filter_map(list, custom_board_decode)
+}
+
+///|
+/// Find custom board `id` in workspace `ws`.
+pub fn custom_board_find(src : Source, ws : String, id : String) -> Option[CustomBoard] {
+  for b in custom_boards_of(src, ws) {
+    if b.id == id {
+      return Some(b)
+    }
+  }
+  Option::None
+}
+
+///|
+/// Generate a short unique custom board id within workspace `ws`.
+pub fn custom_board_make_id(src : Source, ws : String) -> String {
+  let existing = custom_boards_of(src, ws)
+  let mut n = existing.length() + 1
+  while true {
+    let candidate = "b" + n.to_string()
+    let mut used = false
+    for b in existing {
+      if b.id == candidate {
+        used = true
+        break
+      }
+    }
+    if !used {
+      return candidate
+    }
+    n += 1
+  }
+  "b1"
+}
+
+///|
+/// Filter rail items to the core's own persisted list (excluding transient `plugin:` and experimental `board`).
+fn custom_board_rail_core(items : Array[String]) -> Array[String] {
+  collections::arr_filter(items, fn(p) { !p.starts_with("plugin:") && p != "board" })
+}
+
+///|
+/// Maximum custom boards pinned per workspace (matches `CUSTOM_BOARDS_MAX` in `client/core-ts/src/rail.ts`).
+pub let custom_boards_max : Int = 24
+
+///|
+/// Save (insert or update) a custom board in workspace `ws` and ensure `custom:<id>` is pinned in `prefs.rails[ws]`.
+/// Returns `false` without writing if inserting a new board would exceed `custom_boards_max`.
+pub fn custom_board_upsert(src : Source, ws : String, board : CustomBoard, rail_items_now : Array[String]) -> Bool {
+  let cur = custom_boards_of(src, ws)
+  let next : Array[CustomBoard] = []
+  let mut replaced = false
+  for b in cur {
+    if b.id == board.id {
+      next.push(board)
+      replaced = true
+    } else {
+      next.push(b)
+    }
+  }
+  if !replaced {
+    if cur.length() >= custom_boards_max {
+      return false
+    }
+    next.push(board)
+  }
+  let encoded = codec::Json::Array(collections::arr_map(next, custom_board_encode))
+  let place = custom_board_place(board.id)
+  let rail = custom_board_rail_core(rail_items_now)
+  if !rail.contains(place) {
+    rail.push(place)
+  }
+  let rail_json = codec::Json::Array(collections::arr_map(rail, fn(p) { codec::Json::String(p) }))
+  let patch = collections::ordered_map_from_array([
+    ("customBoards", codec::Json::Object(collections::ordered_map_from_array([(ws, encoded)]))),
+    ("rails", codec::Json::Object(collections::ordered_map_from_array([(ws, rail_json)]))),
+  ])
+  (src.call)("prefs.set", codec::Json::Object(patch), answer_unread)
+  true
+}
+
+///|
+/// Remove custom board `id` from workspace `ws` and unpin `custom:<id>` from `prefs.rails[ws]`.
+pub fn custom_board_remove(src : Source, ws : String, id : String, rail_items_now : Array[String]) -> Unit {
+  let next = collections::arr_filter(custom_boards_of(src, ws), fn(b) { b.id != id })
+  let encoded = codec::Json::Array(collections::arr_map(next, custom_board_encode))
+  let place = custom_board_place(id)
+  let rail = collections::arr_filter(custom_board_rail_core(rail_items_now), fn(p) { p != place })
+  let rail_json = codec::Json::Array(collections::arr_map(rail, fn(p) { codec::Json::String(p) }))
+  let patch = collections::ordered_map_from_array([
+    ("customBoards", codec::Json::Object(collections::ordered_map_from_array([(ws, encoded)]))),
+    ("rails", codec::Json::Object(collections::ordered_map_from_array([(ws, rail_json)]))),
+  ])
+  (src.call)("prefs.set", codec::Json::Object(patch), answer_unread)
+}
+
+///|
+/// Running web-service jobs (`port > 0`) currently open on `station`.
+pub fn custom_board_service_jobs(src : Source, station : String) -> Array[codec::Json] {
+  if station == "" {
+    return []
+  }
+  let v = src.topic("jobs", collections::ordered_map_from_array([("station", codec::Json::String(station))])).get().value
+  let raw = match v {
+    Some(codec::Json::Array(arr)) => arr
+    _ => settings::items(v, "jobs")
+  }
+  collections::arr_filter(raw, fn(j) {
+    settings::number(Some(j), "port").to_int() > 0 && settings::flag(Some(j), "open")
+  })
+}
+
+///|
+/// Resolve a service custom board to its currently running job JSON: matches `board.job` first, then falls back to
+/// the newest running web service with `name == board.job_name` on `board.station`.
+pub fn custom_board_resolve_service(src : Source, board : CustomBoard) -> Option[codec::Json] {
+  let open = custom_board_service_jobs(src, board.station)
+  if board.job != "" {
+    for j in open {
+      if settings::text(Some(j), "id") == board.job {
+        return Some(j)
+      }
+    }
+  }
+  if board.job_name != "" {
+    for j in open {
+      if settings::text(Some(j), "name") == board.job_name {
+        return Some(j)
+      }
+    }
+  }
+  Option::None
+}
