@@ -40,9 +40,9 @@
 //    reads it of what is kept, whole (`pw_profiles_whole`) or a window (`pw_profiles_window`), before it makes it as
 //    before: so no gate holds a read only its tests make while the app reads it otherwise.
 //
-// 7. Every operation a UI can name (`client/core-ts/src/ops.ts` `PARAMS`) and every call either core answers by name
-//    (this core's `DISPATCHERS` and every function they hand the name to; `client/core-ts/src/core/calls.ts`
-//    `parseCall` and the parsers it hands it to) is classed once in `write-classes.json` by how it is
+// 7. Every operation a UI can name (`shared/ops.ts` `PARAMS`) and every call this core answers by name (its
+//    `DISPATCHERS` and every function they hand the name to, and the names a function handed what is after a prefix
+//    takes, `NAME_READ_OTHERWISE`'s `rest`) is classed once in `scripts/write-classes.json` by how it is
 //    shown: `put` (shown at once over its station's overview or agents' memory, `cc_puts.pion`), `watermark` (a read
 //    mark shown at once), `outbox` (a message kept and sent behind), `overlay` (a chat's row, or a workspace's name,
 //    changed at once over what was said), `carried` (a record kept here and carried to the stations, or the operation
@@ -58,7 +58,7 @@
 //    name it answers is left out. Rule 7 reads the calls by how they are written: it holds the forms it lists, and
 //    nothing of a way of answering by name it does not know.
 // 8. The runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
-//    TypeScript core's (`format.ts` `RUNTIMES`), in its order.
+//    clients' shapes' (`shared/shapes/common.ts` `RuntimeKind`), in its order.
 //
 // 9. The `doing` topic has one way in and out (`packages/sync/src/cc_call_doing.pion`): no production `.pion` file under
 //    `packages/` but `doing.pion` (the tracker) and `cc_call_doing.pion` calls `doing.start(` or `doing.fail(`, so no
@@ -71,14 +71,14 @@
 //    (`call_doing_asked`). A write added to `write-classes.json` fails until its policy is decided there.
 //
 // 11. No production source writes a table whose rows are counted in `log_bytes` (store's transcript_room.pion
-//    `log_cursor_tables`, read from there and held to schema.ts `LOG_CURSOR_TABLES`) with `INSERT OR IGNORE` or
+//    `log_cursor_tables`, read from there and held to the tables store's sources make a `log_bytes_<table>_was`
+//    trigger on: `log_tables` and each such trigger written out) with `INSERT OR IGNORE` or
 //    `ON CONFLICT … DO NOTHING`: each has a BEFORE INSERT trigger (`log_bytes_<table>_was`) taking the row it replaces
 //    off the count, and an insert ignored as its key is there still runs it while the AFTER INSERT trigger that adds
 //    the new row back never does, so the count falls by the kept row's length for good. Keep a row that is there with
 //    `INSERT … SELECT … WHERE NOT EXISTS (…)` (no row inserted, no trigger run). Such an insert into a table named by a
 //    value carries `uncounted:` and why on its line or the one before. Every table with a BEFORE INSERT trigger is in
-//    that list (sync's cc_maint_test.pion, client/core-ts/test/maintenance.test.ts, on real SQLite), and
-//    `client/core-ts/scripts/counted-writes.ts` holds the TypeScript core to the same.
+//    that list (sync's cc_maint_test.pion, on real SQLite).
 //
 // 12. A person's lock and a moved workspace's state are verified through the core's one strict cache of signatures
 //    checked (`ClientCore::verified_person_crypto`, `vault_core::person_lock_crypto(cache=…)`): no production source
@@ -799,7 +799,7 @@ const OTHERWISE_FORMS = {
 const NAME_READ_OTHERWISE = {
   handle_call: { forms: ["prefix"], why: "guards on `client.` and `composer.` before its arms, answering nothing by the prefix itself" },
   is_picker_call: { forms: ["prefix"], why: "classes a `chat.tabs.*` name for `call_picker`, which names each it answers in `call_chat_tabs`'s arms" },
-  call_picker: { forms: ["rest"], why: "hands what is after `chat.tabs.` to `call_chat_tabs`, whose arms name each `chat.tabs.*` (classed whole from the TypeScript core's `TABS_CALLS`)" },
+  call_picker: { forms: ["rest"], rest: { prefix: "chat.tabs.", to: "call_chat_tabs" }, why: "hands what is after `chat.tabs.` to `call_chat_tabs`, whose list of the actions it takes names each `chat.tabs.*` (`pionRestNames`)" },
   call_choose: { forms: ["prefix"], why: "reads which params a `pick.*` call needs, answering nothing by the prefix itself" },
   call_lock: { forms: ["prefix"], why: "guards `lockPrompt.*` before handing the name on to `call_lock_prompt`, which names each" },
   is_device_prefs_write_call: { forms: ["prefix"], why: "classes a `composer.*` or `chat.tabs.*` call as a write of the device's, answering nothing by it" },
@@ -958,64 +958,55 @@ function pionCallNames(fns, seeds = DISPATCHERS, skip = NOT_DISPATCHERS, otherwi
   return names;
 }
 
-/// The body of TypeScript function `name` in `text` ("" if none).
-function tsFunction(text, name) {
-  const at = text.search(new RegExp(`function ${name}\\s*\\(`));
-  if (at < 0) return "";
-  const open = at + text.slice(at).search(/\)\s*(?::[^{]*)?\{\s*\n/);
-  const brace = text.indexOf("{", open);
-  let depth = 0;
-  for (let k = brace; k < text.length; k++) {
-    if (text[k] === "{") depth++;
-    else if (text[k] === "}" && --depth === 0) return text.slice(brace, k + 1);
-  }
-  return text.slice(brace);
-}
-
-/// Rule 7's TypeScript names: what `client/core-ts/src/core/calls.ts` `parseCall` (`callsText`) takes by name: its
-/// `case`s and `name ===`s, its flows' prefixes with their actions, its `<prefix>` + `*_CALLS` tables, the imported
-/// `CALLS` lists it takes whole, and the dotted names the parsers it hands `name` to take (`readModule(<import path>)`).
-function tsCallNames(callsText, readModule) {
+/// Rule 7's names a function handed what is after a prefix takes (`NAME_READ_OTHERWISE`'s `rest`: `{ prefix, to }`):
+/// the handing function slices the prefix off (`.slice(<its length>`) and hands it to `to`, which refuses all but a list
+/// it holds its first `String` parameter to (`if ![…].contains(<it>)`); each `prefix` + an item of that list, with
+/// where. A handing or list not found so is said (`unread`), never passed over.
+function pionRestNames(fns, otherwise = NAME_READ_OTHERWISE) {
   const names = new Map();
-  const add = (n, where) => { if (CALL_NAME.test(n) && !names.has(n)) names.set(n, where); };
-  const scan = (body, where, dotted) => {
-    for (const m of body.matchAll(/case\s+"([^"]+)"\s*:/g)) if (!dotted || m[1].includes(".")) add(m[1], where);
-    for (const m of body.matchAll(/(?<![.\w])name\s*===\s*"([^"]+)"/g)) if (!dotted || m[1].includes(".")) add(m[1], where);
-  };
-  const body = tsFunction(callsText, "parseCall");
-  scan(body, "calls.ts parseCall", false);
-  for (const m of body.matchAll(/\[\s*"([^"]+\.)",\s*\[([^\]]*)\]/g)) for (const a of m[2].matchAll(/"([^"]+)"/g)) add(m[1] + a[1], "calls.ts flows");
-  for (const m of body.matchAll(/name\.startsWith\("([^"]+)"\)\s*&&\s*(\w+)\.includes/g)) {
-    const t = new RegExp(`const ${m[2]}\\s*=\\s*\\[([^\\]]*)\\]`).exec(callsText);
-    if (t) for (const a of t[1].matchAll(/"([^"]+)"/g)) add(m[1] + a[1], `calls.ts ${m[2]}`);
-  }
-  for (const m of body.matchAll(/\b(\w+)\.includes\(name\)/g)) {
-    const imp = new RegExp(`import \\{[^}]*\\bCALLS as ${m[1]}\\b[^}]*\\} from "([^"]+)"`).exec(callsText);
-    const t = imp && /export const CALLS\s*=\s*\[([^\]]*)\]/.exec(readModule(imp[1]) ?? "");
-    if (t) for (const a of t[1].matchAll(/"([^"]+)"/g)) add(a[1], imp[1]);
-  }
-  for (const m of body.matchAll(/\b(parse[A-Z]\w*)\(name\b/g)) {
-    const imp = new RegExp(`import \\{[^}]*\\b${m[1]}\\b[^}]*\\} from "([^"]+)"`).exec(callsText);
-    if (imp) scan(tsFunction(readModule(imp[1]) ?? "", m[1]), `${imp[1]} ${m[1]}`, true);
+  names.unread = [];
+  for (const [from, entry] of Object.entries(otherwise)) {
+    if (entry.rest === undefined) continue;
+    const { prefix, to } = entry.rest;
+    const handing = (fns.get(from) ?? []).some((d) => new RegExp(`\\b${to}\\(\\s*\\w+\\.slice\\(\\s*${prefix.length}\\s*,`).test(d.of().code));
+    if (!handing) {
+      names.unread.push(`${from} (its \`rest\` hands no \`${to}(<name>.slice(${prefix.length}, …)\`)`);
+      continue;
+    }
+    let found = false;
+    for (const d of fns.get(to) ?? []) {
+      const v = d.names.find((n) => n !== "");
+      if (!v) continue;
+      const m = new RegExp(`if\\s+!\\s*\\[([^\\]]*)\\]\\.contains\\(\\s*${v}\\s*\\)`).exec(d.of().code);
+      if (m === null) continue;
+      found = true;
+      for (const a of d.of().body.slice(m.index, m.index + m[0].length).matchAll(/"([^"]+)"/g)) {
+        const n = prefix + a[1];
+        if (CALL_NAME.test(n) && !names.has(n)) names.set(n, `${d.rel} ${to}`);
+      }
+    }
+    if (!found) names.unread.push(`${to} (handed what is after \`${prefix}\` by ${from}, holds it to no \`if ![…].contains(…)\` list)`);
   }
   return names;
 }
 
 // Rule 8: the runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
-// TypeScript core's (`format.ts` `RUNTIMES`), in its order: one left out lists no account of it and none of its models.
+// clients' shapes' (`shared/shapes/common.ts` `RuntimeKind`), in its order: one left out lists no account of it and none
+// of its models.
 function runtimesOf(text, name) {
   const m = new RegExp(`${name}\\s*(?::[^=]*)?=\\s*\\[([^\\]]*)\\]`).exec(text);
   return m === null ? null : [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
 }
-function checkRuntimes(tsText, pionText) {
-  const ts = runtimesOf(tsText, "export const RUNTIMES");
+function checkRuntimes(shapesText, pionText) {
+  const m = /\bRuntimeKind:\s*words\(\s*\[([^\]]*)\]/.exec(shapesText);
+  const kinds = m === null ? null : [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
   const pion = runtimesOf(pionText, "let PP_RUNTIMES");
-  if (ts === null || pion === null) return ["rule 8: format.ts `RUNTIMES` or present_profile.pion `PP_RUNTIMES` not found"];
-  return ts.join() === pion.join() ? [] : [`rule 8: present_profile.pion PP_RUNTIMES [${pion.join(", ")}] is not format.ts RUNTIMES [${ts.join(", ")}]`];
+  if (kinds === null || pion === null) return ["rule 8: shared/shapes/common.ts `RuntimeKind` or present_profile.pion `PP_RUNTIMES` not found"];
+  return kinds.join() === pion.join() ? [] : [`rule 8: present_profile.pion PP_RUNTIMES [${pion.join(", ")}] is not shared/shapes/common.ts RuntimeKind [${kinds.join(", ")}]`];
 }
 
-// Rule 11: the tables counted in `log_bytes` (store's transcript_room.pion `log_cursor_tables`, which are schema.ts
-// `LOG_CURSOR_TABLES`'), and the writes into one that skip a row whose key is there (its BEFORE INSERT trigger run, its
+// Rule 11: the tables counted in `log_bytes` (store's transcript_room.pion `log_cursor_tables`, which are those store's
+// sources make a BEFORE INSERT `log_bytes_<table>_was` trigger on: `triggeredTablesOf`), and the writes into one that skip a row whose key is there (its BEFORE INSERT trigger run, its
 // AFTER INSERT one not). An insert that skips into a table it names by a value (`"INSERT OR IGNORE INTO " + t`) is
 // refused too unless `uncounted:` on its line or the one before says why none of those tables is counted. Lines that
 // are comments are not read.
@@ -1023,9 +1014,22 @@ function countedTablesOf(pionText) {
   const m = /fn log_cursor_tables\(\)[^{]*\{\s*\[([^\]]*)\]/.exec(pionText.replace(/\/\/.*$/gm, ""));
   return m === null ? null : [...m[1].matchAll(/\(\s*"([^"]+)"/g)].map((x) => x[1]);
 }
-function tsLogTablesOf(tsText) {
-  const m = /export const LOG_CURSOR_TABLES\b[^=]*=\s*\[([\s\S]*?)\];/.exec(tsText.replace(/\/\/.*$/gm, ""));
-  return m === null ? null : [...m[1].matchAll(/\[\s*"([^"]+)"/g)].map((x) => x[1]);
+/// The tables store's sources (`texts`) make a counting BEFORE INSERT trigger on: each of `log_tables()`' pairs (whose
+/// triggers `log_triggers` makes) and each `CREATE TRIGGER log_bytes_<table>_was BEFORE INSERT ON <table>` written out;
+/// null where `log_tables` is not found.
+function triggeredTablesOf(texts) {
+  let listed = null;
+  const out = new Set();
+  for (const raw of texts) {
+    const text = raw.replace(/\/\/.*$/gm, "");
+    const m = /fn log_tables\(\)[^{]*\{\s*\[([^\]]*)\]/.exec(text);
+    if (m !== null) {
+      listed = [...m[1].matchAll(/\(\s*"([^"]+)"/g)].map((x) => x[1]);
+      for (const t of listed) out.add(t);
+    }
+    for (const t of text.matchAll(/CREATE TRIGGER (?:IF NOT EXISTS )?log_bytes_(\w+)_was BEFORE INSERT ON (\w+)\b/g)) if (t[1] === t[2]) out.add(t[2]);
+  }
+  return listed === null ? null : [...out];
 }
 const NAMED_BY_VALUE = /(?:["'`]\s*\+|\$\{)/.source;
 function countedSkips(text, tables) {
@@ -1050,9 +1054,10 @@ function countedSkips(text, tables) {
   }
   return found.sort((a, b) => a - b);
 }
-function checkCountedWrites(files, read, pionTables, tsTables) {
-  if (pionTables === null || tsTables === null) return ["rule 11: transcript_room.pion `log_cursor_tables` or schema.ts `LOG_CURSOR_TABLES` not found"];
-  if (pionTables.join() !== tsTables.join()) return [`rule 11: transcript_room.pion log_cursor_tables [${pionTables.join(", ")}] is not schema.ts LOG_CURSOR_TABLES [${tsTables.join(", ")}]`];
+function checkCountedWrites(files, read, pionTables, triggered) {
+  if (pionTables === null || triggered === null) return ["rule 11: transcript_room.pion `log_cursor_tables` or `log_tables` not found"];
+  const sorted = (a) => [...a].sort().join(", ");
+  if (sorted(pionTables) !== sorted(triggered) || new Set(pionTables).size !== pionTables.length) return [`rule 11: transcript_room.pion log_cursor_tables [${pionTables.join(", ")}] is not the tables store makes a log_bytes_<table>_was trigger on [${sorted(triggered)}]`];
   const errors = [];
   for (const rel of files) {
     for (const line of countedSkips(read(rel), pionTables)) {
@@ -1115,7 +1120,7 @@ function checkPersonCrypto(files, read) {
   return errors;
 }
 
-/// Rule 7's names: `ops.ts`' `PARAMS` keys, and every name either core answers (`pionCallNames`, `tsCallNames`).
+/// Rule 7's names: `shared/ops.ts`' `PARAMS` keys, and every name this core answers (`pionCallNames`, `pionRestNames`).
 function operationNames(opsText, ...answered) {
   const names = new Set();
   const a = opsText.indexOf("export const PARAMS");
@@ -1415,8 +1420,12 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     "packages/a/src/pick.pion": 'fn is_pick(name : String) -> Bool {\n  name == "p.one" || name.starts_with("p.")\n}\n\nfn ClientCore::call_pick(self : ClientCore, id : Int, name : String) -> Unit {\n  match name {\n    "p.two" => ()\n    _ => ()\n  }\n}\n\nfn is_kind(op : String) -> Bool {\n  op == "k.dead"\n}\n',
   };
   assert([...pion(calls).keys()].sort().join() === "a.set,b.do,b.go,p.one,p.two", "rule 7 reads the dispatchers' arms and what they hand the name to, never a comment, a function not reached or one only classing it");
-  const ts = tsCallNames('import { parseAsk } from "../asks.ts";\nimport { CALLS as BROWSE } from "../browse.ts";\nexport const X_CALLS = ["state", "lock"];\nexport function parseCall(name: string, params: unknown): Call {\n  const flows = [["f.form.", ["open", "save"], "k", "t"]];\n  if (name === "t.one") return 1;\n  if (name.startsWith("x.") && X_CALLS.includes(name.slice(2))) return 2;\n  if (BROWSE.includes(name)) return 3;\n  const ask = parseAsk(name, params);\n  switch (name) {\n    case "t.two":\n      return 4;\n  }\n}\n', (imp) => ({ "../asks.ts": 'export function parseAsk(name: string, p: unknown): Ask | null {\n  switch (name) {\n    case "ask.dev": return 1;\n    case "bare": return 2;\n  }\n}\n', "../browse.ts": 'export const CALLS = ["drive.browse"];\n' })[imp]);
-  assert([...ts.keys()].sort().join() === "ask.dev,drive.browse,f.form.open,f.form.save,t.one,t.two,x.lock,x.state", "rule 7 reads parseCall's names, flows, tables, lists and its parsers' dotted names: " + [...ts.keys()].sort().join());
+  const restFns = { "packages/a/src/pick.pion": 'fn ClientCore::call_pick(self : ClientCore, id : Int, name : String) -> Unit {\n  match name {\n    "p.two" => ()\n    _ => self.call_tab(name.slice(4, name.length()), id)\n  }\n}\n\nfn ClientCore::call_tab(self : ClientCore, action : String, id : Int) -> Unit {\n  if !["open", "close"].contains(action) {\n    return\n  }\n}\n' };
+  const rest = (files, entry) => pionRestNames(pionFunctions(Object.keys(files), (rel) => files[rel]), { call_pick: { forms: ["rest"], rest: entry, why: "x" } });
+  assert([...rest(restFns, { prefix: "t.x.", to: "call_tab" }).keys()].sort().join() === "t.x.close,t.x.open", "rule 7 reads the actions a function handed what is after a prefix takes: " + [...rest(restFns, { prefix: "t.x.", to: "call_tab" }).keys()].join());
+  assert(rest(restFns, { prefix: "t.xy.", to: "call_tab" }).unread.length === 1, "rule 7: a prefix the handing does not slice off is said");
+  assert(rest({ "packages/a/src/pick.pion": restFns["packages/a/src/pick.pion"].replace("if ![", "if [") }, { prefix: "t.x.", to: "call_tab" }).unread.length === 1, "rule 7: a function handed the rest that holds it to no list is said");
+  assert(rest(restFns, { prefix: "t.x.", to: "call_none" }).unread.length === 1, "rule 7: a rest handed to another function is said");
   assert(pion(calls).unread.length === 0, "rule 7: every function handed the name reads it: " + pion(calls).unread.join());
   const aliased = { "packages/a/src/calls.pion": 'fn ClientCore::handle_call(self : ClientCore, id : Int, call_name : String) -> Unit {\n  let name = call_name\n  match name {\n    "al.one" => 1\n    _ => ()\n  }\n}\n' };
   assert([...pion(aliased).keys()].join() === "al.one" && pion(aliased).unread.length === 0, "rule 7 reads a name let again under another (`let name = call_name`, then `match name`): " + [...pion(aliased).keys()].join());
@@ -1446,7 +1455,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWriteClasses(good, names, new Set(), 0).length === 1, "a put PUT_OPS leaves out fails");
   assert(checkWriteClasses({ ...good, put: [], todo: [], read: ["a.get", "a.set"] }, names, new Set(["a.set"]), 0).length === 1, "PUT_OPS naming one not a put fails");
   assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
-  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 8: the same runtimes pass");
+  const kinds = '  RuntimeKind: words(["a","b"], { doc: "x", open: true }),';
+  assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 8: the same runtimes pass");
+  assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["b", "a"]').length === 1, "rule 8: another order fails");
   {
     const files = ["packages/sync/src/doing.pion", "packages/sync/src/cc_call_doing.pion", "packages/sync/src/cc_x.pion"];
     const src = {
@@ -1479,8 +1490,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkCallDoing(classes, good.replace("Some(CallDoingPolicy::Silent)", "Some(CallDoingPolicy::Quiet)")).length === 4, "rule 10: no such policy fails, and leaves its writes undecided");
     assert(checkCallDoing(classes, "fn other() {}").length === 1, "rule 10: no table fails");
   }
-  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
-  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let X = 1').length === 1, "rule 8: no list fails");
+  assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
+  assert(checkRuntimes(kinds, 'let X = 1').length === 1, "rule 8: no list fails");
+  assert(checkRuntimes("export const X = 1;", 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: no RuntimeKind fails");
   const LT = ["entry", "transcript", "md_kept"];
   assert(countedSkips('  "INSERT OR IGNORE INTO entry(station,thread,n,json) VALUES (?,?,?,?)"', LT).join() === "1", "rule 11: an ignored insert into entry found");
   assert(countedSkips('x\n"insert or ignore into transcript (station, session, i, json)"', LT).join() === "2", "rule 11: any case found");
@@ -1500,11 +1512,15 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(countedSkips("copy(`INSERT OR IGNORE INTO ` + t + `(a)`)", LT).join() === "1", "rule 11: a table named by a value in backquotes found");
   assert(countedSkips('copy(a) // was INSERT OR IGNORE INTO entry', LT).length === 0, "rule 11: a comment ending a line passes");
   assert(countedTablesOf('pub fn log_cursor_tables() -> Array[(String, String, String)] {\n  // note: x\n  [("entry", "thread", "n")]\n}').join() === "entry", "rule 11: a comment in store's list not read");
-  assert(tsLogTablesOf('export const LOG_CURSOR_TABLES = [\n  // note: x\n  ["entry", "thread", "n"],\n];').join() === "entry", "rule 11: a comment in schema.ts' list not read");
   assert(countedTablesOf('pub fn log_cursor_tables() -> Array[(String, String, String)] {\n  [("entry", "thread", "n"), ("transcript", "session", "i"), ("md_kept", "of", "key")]\n}').join() === "entry,transcript,md_kept", "rule 11: store's list read");
-  assert(tsLogTablesOf('export const LOG_CURSOR_TABLES: readonly (readonly [string, string, string])[] = [\n  ["entry", "thread", "n"],\n  ["transcript", "session", "i"],\n  ["md_kept", "of", "key"],\n];').join() === "entry,transcript,md_kept", "rule 11: schema.ts' list read");
   assert(checkCountedWrites([], () => "", ["entry"], ["entry", "transcript"]).length === 1, "rule 11: lists that differ fail");
+  assert(checkCountedWrites([], () => "", ["transcript", "entry"], ["entry", "transcript"]).length === 0, "rule 11: the same tables in another order pass");
+  assert(checkCountedWrites([], () => "", ["entry", "entry"], ["entry"]).length === 1, "rule 11: a table counted twice fails");
   assert(checkCountedWrites([], () => "", null, ["entry"]).length === 1, "rule 11: no list fails");
+  assert(checkCountedWrites([], () => "", ["entry"], null).length === 1, "rule 11: no log_tables fails");
+  const storeSrc = ['fn log_tables() -> Array[(String, String)] {\n  // ("x", "k")\n  [("entry", "thread"), ("transcript", "session")]\n}', '"CREATE TRIGGER log_bytes_md_kept_was BEFORE INSERT ON md_kept\\n BEGIN"', '"CREATE TRIGGER log_bytes_a_put AFTER INSERT ON a"'];
+  assert(triggeredTablesOf(storeSrc).sort().join() === "entry,md_kept,transcript", "rule 11: the tables with a counting BEFORE INSERT trigger read: " + triggeredTablesOf(storeSrc).join());
+  assert(triggeredTablesOf(storeSrc.slice(1)) === null, "rule 11: no log_tables read as none");
   assert(uncachedPersonCrypto("let c = native_person_crypto()").length === 1, "rule 12: an uncached person crypto found");
   assert(uncachedPersonCrypto("pub fn native_person_crypto() -> lock::Crypto {").length === 0, "rule 12: its definition passes");
   assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Some(v))").length === 0, "rule 12: a cached one passes");
@@ -1555,31 +1571,31 @@ if (process.argv.includes("--self-test")) {
     const f = path.join(appRoot, p, "pion.toml");
     return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
   }));
-  const coreTs = (rel) => path.resolve(root, "..", "..", "client", "core-ts", "src", rel);
-  const readTs = (rel) => (fs.existsSync(coreTs(rel)) ? fs.readFileSync(coreTs(rel), "utf8") : null);
-  // (rules 7 and 11 read TypeScript core sources: a file not here would leave names unclassed or tables unchecked, so stop)
-  const needTs = (rel, rule = 7) => {
-    const text = readTs(rel);
-    if (text === null) {
-      console.error(`check-structure: rule ${rule} reads client/core-ts/src/${rel} and it is not here (check it out)`);
+  const repo = (rel) => path.resolve(root, "..", "..", rel);
+  // (rules 7, 8 and 11 read files beside this core's: one not here would leave names unclassed or lists unchecked, so stop)
+  const need = (rel, rule) => {
+    if (!fs.existsSync(repo(rel))) {
+      console.error(`check-structure: rule ${rule} reads ${rel} and it is not here (check it out)`);
       process.exit(1);
     }
-    return text;
+    return fs.readFileSync(repo(rel), "utf8");
   };
-  const pionNames = pionCallNames(pionFunctions(files, read));
-  const names = operationNames(needTs("ops.ts"), pionNames, tsCallNames(needTs("core/calls.ts"), (imp) => needTs(path.join("core", imp))));
-  const classes = JSON.parse(needTs("write-classes.json"));
+  const fns = pionFunctions(files, read);
+  const pionNames = pionCallNames(fns);
+  const restNames = pionRestNames(fns);
+  const names = operationNames(need("shared/ops.ts", 7), pionNames, restNames);
+  const classes = JSON.parse(read("scripts/write-classes.json"));
   const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
   const errors = [
     ...writes,
-    ...pionNames.unread.map((w) => `write-classes.json: ${w} is handed the name a call is answered by and reads it in no way rule 7 follows (a \`match\`, an \`==\`, a \`let\` of it as it is, or a call handing it on): read it so, or say in NAME_READ_OTHERWISE why no name it answers is left out`),
+    ...[...pionNames.unread, ...restNames.unread].map((w) => `write-classes.json: ${w} is handed the name a call is answered by and reads it in no way rule 7 follows (a \`match\`, an \`==\`, a \`let\` of it as it is, or a call handing it on): read it so, or say in NAME_READ_OTHERWISE why no name it answers is left out`),
     ...Object.keys(NAME_READ_OTHERWISE).filter((f) => !pionNames.reached.has(f)).map((f) => `check-structure.mjs: NAME_READ_OTHERWISE's \`${f}\` is handed no call's name: take it out`),
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
     ...checkPersonCrypto(files, read),
-    ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
+    ...checkRuntimes(need("shared/shapes/common.ts", 8), read("packages/present/src/present_profile.pion")),
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
-    ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), tsLogTablesOf(needTs("db/schema.ts", 11))),
+    ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), triggeredTablesOf(files.filter((f) => f.startsWith("packages/store/src/")).map(read))),
     ...checkStationRowWriters(files, read),
   ];
   if (errors.length > 0) {

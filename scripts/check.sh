@@ -364,12 +364,15 @@ if part ts; then
     step "tests: admin" after root after core node --test --test-concurrency=1 test/admin-*.test.ts
   fi
 
-  # The clients' types and the UIs' operation bindings are made from the core's (client/core-ts/src/shapes/schema.ts,
-  # src/ops.ts): checked in, and never other than what those make.
-  if touches '^client/core-ts/(src/shapes/|src/ops\.ts$|scripts/(shapes|operations)\.ts$)|^shared/shapes/|^web/src/core/(shapes|operations)\.ts$'; then
-    prep core deps client/core-ts
-    step "clients' types" after core node client/core-ts/scripts/shapes.ts --check
-    step "operation bindings" after core node client/core-ts/scripts/operations.ts --check
+  # The clients' types and the UIs' operation bindings are made from the shared contracts (shared/shapes/schema.ts,
+  # shared/ops.ts): checked in, and never other than what those make.
+  if touches '^client/core-ts/(src/shapes/|src/ops\.ts$|scripts/(shapes|operations)\.ts$)|^shared/(shapes/|ops\.ts$)|^scripts/(shapes|operations)\.ts$|^web/src/core/(shapes|operations)\.ts$'; then
+    step "clients' types" node scripts/shapes.ts --check
+    step "operation bindings" node scripts/operations.ts --check
+  fi
+  # The share card's looks' files as both cores fetch them, each its size and hash (scripts/share-looks.ts).
+  if touches '^web/public/share-looks/|^scripts/share-looks\.ts$|^client/core-ts/src/share-looks\.ts$|^pion/client-core/packages/present/src/fonts_files\.pion$'; then
+    step "the share card's looks' files" sh -c 'node scripts/share-looks.ts --self-test && node scripts/share-looks.ts --check'
   fi
   # still.fail's colours (web/ui/src/palette.ts), every ink on its grounds held to its contrast floor (scripts/tokens.ts).
   if touches '^web/ui/src/palette\.ts$|^scripts/tokens\.ts$'; then
@@ -537,7 +540,7 @@ if part ts; then
     step "the app's variants and carried files with no MoonBit" node --test test/app-nomoon-fallbacks.test.ts
   fi
   # The UIs never make a request of a station or still.fail cloud themselves: they name what they want done
-  # (client/core-ts/src/ops.ts), and the core, which knows what it changes, brings every topic that shows it up to date.
+  # (shared/ops.ts), and the core, which knows what it changes, brings every topic that shows it up to date.
   if touches '^(web/src|web/ui|pion/app/packages|pion/ui/packages)/'; then
     step "no requests from the UIs" sh -c '! git grep -nE "(station|cloud)\.request\(" -- web/src web/ui pion/app/packages pion/ui/packages'
   fi

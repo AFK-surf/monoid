@@ -2,7 +2,7 @@
 // viewer's workspace alone), asked (`GET /overview`) and told on a stream coming back (`GET /events?since=`): a member
 // of the home workspace and one of the workspace the station joined each see their own connects, chats counted, mesh
 // name and the stations a shared profile names, none of the other's; and what each is told goes through the real
-// core's `Overview` shape (present.ts `decorate`, conform.ts) with nothing dropped, a disabled Feishu connect that names
+// cores' `Overview` shape (core-shown.ts, conform.ts) with nothing dropped, a disabled Feishu connect that names
 // no way among it. Under scripts/native.ts run (mesh runner), as whole-move-workspaces.test.ts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { conformTy } from "../../../../shared/conform.ts";
-import * as present from "../../../../client/core-ts/src/present.ts";
+import { asCoreShows } from "./core-shown.ts";
 import { adminCall, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, http, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -58,10 +58,10 @@ async function logAt(conn: Connection): Promise<string> {
   }
 }
 
-/// An overview as the core makes it its value: decorated and put through its shape; what it dropped of the connects.
+/// An overview as a core shows it (`core-shown.ts`: what the core makes of it defaulted), put through its shape; what
+/// it dropped of the connects.
 function throughCore(o: any): { shaped: any; dropped: number } {
-  const c = { now: Date.now(), offsetMin: 0 };
-  const r: any = conformTy("Overview", present.decorate({ topic: "overview", station: "w/s" }, structuredClone(o), c));
+  const r: any = conformTy("Overview", asCoreShows("Overview", structuredClone(o)));
   assert.ok("ok" in r, `the core refuses the overview: ${r.error}`);
   return { shaped: r.ok, dropped: o.connects.length - r.ok.connects.length };
 }

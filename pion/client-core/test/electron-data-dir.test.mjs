@@ -1,7 +1,8 @@
 // still.fail's desktop app's (Electron's) data directory taken whole by the Pion core, macOS alone: a userData made as
 // that app and its TypeScript core leave it (`sealed/` with the lock's signing seed and the vault's box key sealed by
-// Electron's safeStorage, `core/accounts`, `core/databases/account-<sub>.db` made by `client/core-ts`'s own
-// `schema.ts` `migrate` with a draft, a workspace's pref and the account's documents in it), opened by the native
+// Electron's safeStorage, `core/accounts`, `core/databases/account-<sub>.db` made as `client/core-ts`'s own
+// `schema.ts` `migrate` makes it (`fixtures/ts-core-made.json` `migrated`) with a draft, a workspace's pref and the account's
+// documents in it), opened by the native
 // `core_runtime` (`packages/core_runtime/native/core_runtime_electron_e2e.m`: `core_secure_apple.m` as an app links it,
 // the Keychain in memory, the Safe Storage password given) on the real Rust shell:
 //   1. `core_secure_apple.m` opens `sealed/lock-signer` (`user: false`) as the core reads this device's keys at start
@@ -27,8 +28,8 @@ import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { tsMade } from "./ts-core-made.mjs";
 
-import { migrate } from "../../../client/core-ts/src/db/schema.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const pioncBin = process.env.PIONC || path.join(os.homedir(), ".pion/bin/pionc");
@@ -244,7 +245,7 @@ test("electron data directory: sealed keys opened and kept, the TypeScript core'
     );
     const dbFile = path.join(dataDir, "databases", `${dbName(SUB)}.db`);
     const ts = nodeSql(dbFile);
-    migrate(ts);
+    tsMade(ts, "migrated");
     ts.run("INSERT INTO draft (station, chat, json) VALUES (?, ?, ?)", [`${WS}/st1`, "s-1", JSON.stringify({ text: "written by the desktop app" })]);
     ts.run("INSERT INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", [WS, "place:st1/7", JSON.stringify({ at: 3 })]);
     ts.run("INSERT INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)", ["login_sessions", JSON.stringify({ sessions: [] }), 1]);

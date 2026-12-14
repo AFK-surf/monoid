@@ -26,9 +26,9 @@
 - No package calls `debug_assert`, which `pionc test --release` leaves out whole (`pion/client-core/scripts/check-structure.mjs` refuses it here too): tests check with a `panic` of the file's own (`<package>_must`), and `pion-ui.yml` runs them as `--release` builds alone.
 
 - While the web's TypeScript reference uses `client/core-ts/src/rules-frozen.js`, keep all rule results identical.
-  `pion/rules/test/paired.mjs` freezes rule semantics against `client/core-ts/src/rules-frozen.js` until Phase 2B deletes `client/core-ts/`.
-  Compare every export and every fork world with that client as well as the independent TypeScript models.
-  Keep the frozen JS comparison in tests only. Run the parity and handle GC suites together.
+  `pion/rules/test/parity.test.mjs` calls every export of the Wasm and holds each fork world to the independent
+  TypeScript models (`station/test/`), counting each export's calls so none goes unchecked. Run the parity and
+  handle GC suites together.
 - Unlike `rules-frozen.js`, the Wasm runtime refuses any entry, body or record nested past 128 levels with
   `nesting too deep`, so hostile input cannot exhaust the Wasm stack. Count from the value itself, never the
   transport arrays around it, so every export accepts the same entries; Wasm's own 160 is only a stack guard.

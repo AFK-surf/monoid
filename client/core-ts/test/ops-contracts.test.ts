@@ -3,7 +3,7 @@
 // the core ignores, would be a bug either way.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PARAMS, hubOperation, request } from "../src/ops.ts";
+import { PARAMS, READS, hubOperation, request } from "../src/ops.ts";
 import { current, setCurrent } from "../src/i18n.ts";
 
 const CLOUD = ["workspace", "invitation", "loginSession", "account"];
@@ -158,4 +158,20 @@ test("a_chat_deleted_with_cascade_is_asked_of_its_own_station_with_that_stations
   assert.deepEqual([op?.target, op?.method, op?.path, op?.body], [{ station: "w/s" }, "POST", "/sessions/delete", { root: "k", subchats: ["a", "b"] }]);
   const plain = request("session.delete", { station: "w/s", key: "k" });
   assert.deepEqual([plain?.method, plain?.path, plain?.body], ["DELETE", "/sessions/k", null]);
+});
+
+test("the_shared_reads_are_what_request_makes_a_read", () => {
+  // shared/ops.ts `READS` is what the UIs' bindings take as untracked (scripts/operations.ts): held to `request` here.
+  const reads: string[] = [];
+  for (const [name, contract] of Object.entries(PARAMS)) {
+    const where = CLOUD.includes(name.slice(0, name.indexOf("."))) ? { account: "a" } : { station: "w/s" };
+    const params: Record<string, unknown> = { ...where };
+    for (const w of contract.split(/\s+/).filter(Boolean)) {
+      const [f, type] = w.split(":") as [string, string];
+      params[f.replace(/\?$/, "")] = SAMPLE[type];
+    }
+    const req = request(name, params);
+    if (req?.method === "GET" || (name === "session.deletePreview" && req?.effect.kind === "none")) reads.push(name);
+  }
+  assert.deepEqual([...READS], reads.sort());
 });

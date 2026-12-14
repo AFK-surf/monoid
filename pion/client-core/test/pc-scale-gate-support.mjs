@@ -1,5 +1,5 @@
 // What `pc-scale-gate.test.mjs` reads and counts, and how: the real-size workspace grown along each of its ways, a
-// database of it made by the TypeScript core, this core on it, each read counted whole. Each size of each way is
+// database of it as the TypeScript core made it, this core on it, each read counted whole. Each size of each way is
 // measured in a worker thread of its own (`measureIn`), so its database's statements (`node:sqlite`, asked by its
 // `parity_cli` over its pipe) are answered beside the others' and the tests', never one after another on the test's
 // thread.
@@ -14,7 +14,7 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { brotliDecompressSync } from "node:zlib";
 
 import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
-import { migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { tsMade } from "./ts-core-made.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 export const fx = JSON.parse(brotliDecompressSync(fs.readFileSync(path.join(repoRoot, "pion/client-core/test/fixtures/pc-scale.json.br"))).toString("utf8"));
@@ -109,12 +109,12 @@ export function totalsOf(raw) {
   return { count, bytes };
 }
 
-/// A database the TypeScript core made, its overviews written as it writes them.
+/// A database as the TypeScript core made it (`fixtures/ts-core-made.json` `migrated`), its overviews written as it writes them.
 export function dbOf(dir, stations, name) {
   const file = path.join(dir, `${name}.sqlite`);
   fs.rmSync(file, { force: true });
   const db = nodeSql(file);
-  migrate(db);
+  tsMade(db, "migrated");
   for (const s of stations) db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", [`${WS}/${s.id}`, JSON.stringify(s.overview)]);
   return { db, file };
 }

@@ -1,7 +1,7 @@
 // The `doing` topic's one way in and one way out for every call, 1:1 with `client/core-ts/src/core.ts` `#call` (one
 // `doing.start` as a call begins, settled as it is answered: ended, or failed and kept `FAILED_SHOWN_MS`) and
 // `core/calls.ts` `counts` (which calls a person does and waits on). What a call is shown as is decided here alone,
-// off `client/core-ts/src/write-classes.json` (`scripts/check-structure.mjs` rule 10 holds the two together):
+// off `pion/client-core/scripts/write-classes.json` (`scripts/check-structure.mjs` rule 10 holds the two together):
 //
 // - `TrackInFlight`: under way from the press till its answer (`begin_call_doing` in `handle_call`, `finish_call` on
 //   every way a call is answered: at once, `reply_later`, the vault's answer, the runtime's `emit_reply`).
