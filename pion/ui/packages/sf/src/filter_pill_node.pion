@@ -54,6 +54,7 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
         Option::None => ()
       }
       words_node(btn, words, fn() { filter_pill_words }, loc="src/controls/filter_pill_node.pion@ui")
+      .words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
       .ink(.By(fn() {
         let p = theme().p
         let k = picked_w.shown(pill)
@@ -215,6 +216,7 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
         count_chip_words
       }
     }, loc="src/controls/filter_pill_node.pion@ui")
+    w.words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui") |> ignore
     if look is ChipLook::Fill {
       w.ink(.By(fn() {
         let p = theme().p
@@ -245,7 +247,7 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
       Some(f) =>
       chip.show(at_once=true, fn() { f() != "" }, fn(n) {
         n.shrink(view::Live::Is(0.0), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-        words_node(n, f, fn() { count_chip_count }, loc="src/controls/filter_pill_node.pion@ui") |> ignore
+        words_node(n, f, fn() { count_chip_count }, loc="src/controls/filter_pill_node.pion@ui").words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui") |> ignore
       }, loc="src/controls/filter_pill_node.pion@ui")
       Option::None => ()
     }
@@ -315,6 +317,7 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
       hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.hovered() || b.pressed() || b.focus_shown() }))
       motion::press_feel(chip, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
       words_node(pill, label, fn() { if on() { toggle_chip_words_on } else { count_chip_words } }, loc="src/controls/filter_pill_node.pion@ui")
+      .words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
       .ink(.By(fn() {
         let p = theme().p
         if comma_look() {
