@@ -5,12 +5,10 @@ import { sfb1Seal, sfb1Open } from "./crypto.ts";
 import { BATCH, type FileMeta, type Head, genMade } from "./format.ts";
 import { importLegacyFile, liveExists, liveInventory, MissingLocalFile, sendLiveFile, verifyLegacyReuse } from "./live-files.ts";
 import { LiveView, collectLiveRefs, liveKey, liveObjectsOf, type LiveHead } from "./live-roots.ts";
-import { behind, type Known, type Levelled, type Own } from "./places.ts";
+import { CHUNK_SOURCE_BATCH, behind, type Known, type Levelled, type Own } from "./places.ts";
 import { S3HttpError, type S3Client } from "./s3.ts";
 
-// Transcript chunks are asked for this many at a time (4 MiB each), well under the exporter's 64 MiB chunk cache,
-// so a first upload of every chunk never makes them all again on disk at once.
-export const CHUNK_SOURCE_BATCH = 8;
+export { CHUNK_SOURCE_BATCH };
 
 // The remaining heads keep their logs. Only this generation can repair a missing batch.
 async function publishLogs(view: LiveView, own: Own, current: LiveHead | undefined,

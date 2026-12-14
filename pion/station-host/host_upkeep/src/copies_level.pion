@@ -568,18 +568,34 @@ fn level_place_with(
   let mut wanted = 0
   for h in own.files.keys() { wanted += 1; if !k.files.contains(h) { lacking_chat.push(h) } }
   for h in own_tf.keys() { if own.files.contains(h) { continue }; wanted += 1; if !k.files.contains(h) { lacking_tr.push(h) } }
-  let asked : Array[String] = []
-  for h in lacking_chat { asked.push(h) }
-  for h in lacking_tr { asked.push(h) }
-  let found = if asked.length() == 0 { Map::new() } else { match sources(asked) { Ok(m) => m; Err(e) => return Err(fail(e)) } }
-  let mut sendable_tr = 0
-  for h in lacking_tr { if found.contains(h) { sendable_tr += 1 } }
+  // (transcript chunks come from the export's bounded chunk cache, which keeps those asked for until the next ask: asked
+  // for `CHUNK_SOURCE_BATCH` at a time, as live_publish.pion, never all at once, places.ts `level`)
+  let local_chat : Array[String] = []
+  let shared_chat : Array[String] = []
+  // (an attachment a transcript also names comes from the chunk cache too, kept or not: asked for as the chunks)
+  for h in lacking_chat { if all_tf.contains(h) { shared_chat.push(h) } else { local_chat.push(h) } }
+  let slice = fn(all : Array[String], from : Int) -> Array[String] {
+    let out : Array[String] = []
+    for j in from..<(if from + CHUNK_SOURCE_BATCH < all.length() { from + CHUNK_SOURCE_BATCH } else { all.length() }) { out.push(all[j]) }
+    out
+  }
   let mut missing = 0
-  let send = fn(hash : String, transcript : Bool) -> Result[Unit, Failed] {
-    let path = match found.get(hash) { Some(p) => p; None => { missing += 1; return Ok(()) } }
+  // (`transcript`: one this place is to hold as a transcript, never skipped when gone; `chunk`: one the chunk cache may
+  // have evicted since it was named, asked for again once)
+  let send = fn(hash : String, transcript : Bool, chunk : Bool, source : Option[String]) -> Result[Unit, Failed] {
+    let path = match source { Some(p) => p; None => { missing += 1; return Ok(()) } }
     // (a file changed since the export named it, or one that cannot be read, is not sent: missing; a transcript's chunk
-    // gone meanwhile was folded into a newer head, which is gone on with, places.ts `isSkippableSendFileError`)
-    let bytes = match read_verified_own(path, hash, PLACE_MOST) {
+    // the cache evicted since is asked for again, made again; one still gone was folded into a newer head, which is gone
+    // on with, places.ts `isSkippableSendFileError`)
+    let read = fn(p : String) -> Result[Option[Bytes], String] { read_verified_own(p, hash, PLACE_MOST) }
+    let first = match read(path) {
+      Ok(None) if chunk => match sources([hash]) {
+        Ok(m) => match m.get(hash) { Some(again) => read(again); None => Ok(None) }
+        Err(e) => return Err(fail(e))
+      }
+      other => other
+    }
+    let bytes = match first {
       Ok(Some(b)) => b
       Ok(None) if transcript => return Err(fail("ENOENT: " + path))
       Ok(None) => { missing += 1; return Ok(()) }
@@ -593,15 +609,36 @@ fn level_place_with(
     progress(k, uploaded)
     Ok(())
   }
-  for h in lacking_chat { send(h, own_tf.contains(h))? }
-  // (the chats as far as they go now, before the transcripts still to send: a head naming only those held, partial)
-  if sendable_tr > 0 && k.to != own.to {
-    put_head_known(ask, ws, wire_head(own, tf, Some(k.files)), k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd)?
-    k.to = own.to
-    k.made = -1L
-    k.kept = Map::new()
+  if local_chat.length() > 0 {
+    let found = match sources(local_chat) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+    for h in local_chat { send(h, false, false, found.get(h))? }
   }
-  for h in lacking_tr { send(h, true)? }
+  let mut i = 0
+  while i < shared_chat.length() {
+    let batch = slice(shared_chat, i)
+    let found = match sources(batch) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+    for h in batch { send(h, own_tf.contains(h), true, found.get(h))? }
+    i += CHUNK_SOURCE_BATCH
+  }
+  // (the chats as far as they go now, before the first transcript there is to send: a head naming only those held,
+  // partial; none to send, none put)
+  let mut partial_sent = false
+  i = 0
+  while i < lacking_tr.length() {
+    let batch = slice(lacking_tr, i)
+    let found = match sources(batch) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+    let mut any = false
+    for h in batch { if found.contains(h) { any = true } }
+    if !partial_sent && any && k.to != own.to {
+      partial_sent = true
+      put_head_known(ask, ws, wire_head(own, tf, Some(k.files)), k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd)?
+      k.to = own.to
+      k.made = -1L
+      k.kept = Map::new()
+    }
+    for h in batch { send(h, true, true, found.get(h))? }
+    i += CHUNK_SOURCE_BATCH
+  }
   let mut preserve = false
   let self_unverified = k.unverified_gens.contains(own.gen)
   match initial {
