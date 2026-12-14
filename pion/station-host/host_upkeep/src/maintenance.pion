@@ -173,7 +173,10 @@ fn patch_upkeep_state_with(
   }
 }
 
-fn upkeep_disk_fs() -> station_ops::OpsFs {
+// `durable` false: the file is written without fsync (`station_sys::write_file_mode`) before write_private renames it
+// into place, as Node writes what the next write replaces anyway (ops/health.ts `writeHealth`): on a filesystem whose
+// fsync waits for a whole commit (btrfs `wait_for_commit`) a heartbeat's file must not wait on it.
+fn upkeep_disk_fs(durable : Bool = true) -> station_ops::OpsFs {
   station_ops::OpsFs::{
     read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
       match station_sys::read_file_strict(p) {
@@ -184,7 +187,8 @@ fn upkeep_disk_fs() -> station_ops::OpsFs {
       }
     },
     write_bytes: fn(p : String, b : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
-      if station_sys::write_file_atomic(p, b, mode) { Ok(()) } else { Err(station_ops::FsErr::Other("write failed")) }
+      let ok = if durable { station_sys::write_file_atomic(p, b, mode) } else { station_sys::write_file_mode(p, b, mode=mode, append=false) }
+      if ok { Ok(()) } else { Err(station_ops::FsErr::Other("write failed")) }
     },
     stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
     lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
@@ -219,8 +223,9 @@ fn upkeep_disk_fs() -> station_ops::OpsFs {
   }
 }
 
-pub fn write_private_retrying(w : World, path : String, raw : String, pid : Int, seq : Int) -> Result[Unit, String] {
-  match station_ops::write_private(upkeep_disk_fs(), path, raw.to_bytes(), pid, seq, wait=fn(ms : Int) -> Unit { sleep_ms(w, ms) }) {
+/// `durable` false for a file the next write replaces (`health.json`): no fsync before the rename (`upkeep_disk_fs`).
+pub fn write_private_retrying(w : World, path : String, raw : String, pid : Int, seq : Int, durable : Bool = true) -> Result[Unit, String] {
+  match station_ops::write_private(upkeep_disk_fs(durable=durable), path, raw.to_bytes(), pid, seq, wait=fn(ms : Int) -> Unit { sleep_ms(w, ms) }) {
     Ok(_) => Ok(())
     Err(e) => Err(station_ops::fs_err_msg(e))
   }

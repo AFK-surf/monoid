@@ -41,10 +41,11 @@ fn Updates::arm_until(self : Updates, w : World) -> Unit {
   }
 }
 
-/// A sample of the governor that says the station's memory is past what a watched build may take: it trimmed or
-/// evicted for pressure or the soft limit, asked a handover, or the station alone is over `min(soft, 1.5 GiB)`.
+/// A sample of the governor that says the station's own memory is past what a watched build may take: it asked a
+/// handover, or the station alone is over `min(soft, 1.5 GiB)`. A trim or eviction alone is not: the machine's
+/// pressure from other processes asks those of a station well within its own bounds.
 fn soak_breaker_tripped(verdict : host_upkeep::SelfMemVerdict, host_rss : Int64, total_bytes : Int64) -> Bool {
-  if verdict.trimmed is Some(_) || verdict.evicted_warm is Some(_) || verdict.handover is Some(_) { return true }
+  if verdict.handover is Some(_) { return true }
   let soft = host_upkeep::soft_limit_of(total_bytes)
   let cap = 1536L * host_upkeep::SELF_MEM_MIB
   host_rss > (if soft < cap { soft } else { cap })
