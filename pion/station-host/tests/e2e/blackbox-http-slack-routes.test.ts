@@ -872,8 +872,11 @@ test("blackbox HTTP: Slack apps through Slack's stand-in: made and installed by 
       assert.equal(w.links.install, "https://app.slack.com/app-settings/T2/A0NEW/install-on-team");
       assert.ok(!JSON.stringify(waiting).includes("S1"), "its secret stays on the station");
       assert.equal(s.saved().slackApps[0].appId, "A0NEW");
+      assert.deepEqual(await s.ask("POST", "/slack/verify", { appToken: "xapp-1-new", botToken: "", install: w.state }), [200, { identity: null, errors: ["app 尚未安装：请先在 Slack 中安装"] }]);
+      assert.deepEqual(await s.ask("POST", "/slack/verify", { appToken: "nope", botToken: "", install: w.state }), [200, { identity: null, errors: ["app 尚未安装：请先在 Slack 中安装", "App-Level Token 应以 xapp- 开头"] }]);
       assert.equal((await s.ask("POST", "/slack/installs", { code: "c", state: "w1/x~other" }))[0], 400, "only an install this station began");
       assert.deepEqual(await s.ask("POST", "/slack/installs", { code: "the-code", state: w.state }), [200, { team: "Acme" }]);
+      assert.equal((await s.ask("POST", "/slack/verify", { appToken: "xapp-1-new", botToken: "", install: w.state }))[1].errors.length, 0, "verifies once installed");
       const exchanged = s.fake.calls("oauth.v2.access")[0]!.params;
       assert.deepEqual([exchanged.code, exchanged.client_secret, exchanged.redirect_uri], ["the-code", "S1", `${s.p.origin}/slack/installed`]);
       const ov = await s.overview();
