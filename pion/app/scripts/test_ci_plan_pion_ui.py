@@ -19,8 +19,6 @@ from ci_plan_pion_ui import (
     PLAN_STEP,
     REALSIZE_FULLSTACK_STEPS,
     REALSIZE_UI_STEPS,
-    SFAPP_SMOKE_RULES_SCHED_STEPS,
-    SFAPP_SMOKE_UI_STEPS,
     checkouts,
     choose_baseline,
     group_evidence,
@@ -117,7 +115,7 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(res, {k: False for k in ALL_KEYS})
 
     def test_sched_runs_client_core_test_alone(self) -> None:
-        # (pion-app-sfapp-smoke tests the scheduler, in its steps client_core_test turns on: not its UI steps)
+        # (pion-rules-sched tests the scheduler, a job client_core_test turns on: not pion-app-sfapp-smoke's UI suites)
         for p in (
             "pion/sched/packages/sched_core/src/decide.pion",
             "pion/sched/vectors/conformance.json",
@@ -595,7 +593,7 @@ class PlanPionUiTest(unittest.TestCase):
         )
         routed = {
             "plan", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
-            "pion-app-sfapp-smoke", "pion-app-ui-motion", "pion-app-pages-motion",
+            "pion-app-sfapp-smoke", "pion-rules-sched", "pion-app-ui-motion", "pion-app-pages-motion",
             "pion-app-replay-motion", "pion-app-realsize", "pion-app-replay-flows",
             "pion-client-core-contract",
         }
@@ -980,14 +978,14 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual(group_evidence(_api_jobs()), {k: None for k in ALL_KEYS})
 
     def test_evidence_needs_every_job_matrix_entry_and_gated_step(self) -> None:
-        ev = group_evidence(_api_jobs(lambda n: "failure" if n == "pion-app-ui-motion (2/3)" else "success"))
+        ev = group_evidence(_api_jobs(lambda n: "failure" if n == "pion-app-ui-motion (2/2)" else "success"))
         self.assertIsNotNone(ev["ui_suites"])
         self.assertIsNone(ev["host"])
         for c in ("cancelled", "skipped", "timed_out", None):
             ev = group_evidence(_api_jobs(lambda n: c if n == "pion-app-host-windows-arm64" else "success"))
             self.assertIsNotNone(ev["host_win"], c)
         # (a matrix entry missing, two jobs of one name, a job of no steps or no status)
-        self.assertIsNotNone(group_evidence([a for a in _api_jobs() if a["name"] != "pion-app-ui-motion (3/3)"])["ui_suites"])
+        self.assertIsNotNone(group_evidence([a for a in _api_jobs() if a["name"] != "pion-app-ui-motion (2/2)"])["ui_suites"])
         api = _api_jobs()
         api.append(dict(next(a for a in api if a["name"] == "pion-client-core-test")))
         self.assertIsNotNone(group_evidence(api)["client_core_test"])
@@ -1011,22 +1009,18 @@ class MainPlanTest(unittest.TestCase):
             self.assertIsNotNone(ev[bad])
             self.assertIsNone(ev[good])
 
-    def test_sfapp_smoke_run_for_one_group_is_no_evidence_for_the_other(self) -> None:
-        # (pion-app-sfapp-smoke runs pion/rules and pion/sched for client_core_test: their step failing or skipped is no
-        # client_core_test passed, whatever its UI steps did; its UI steps skipped are no ui_smoke passed)
-        for skipped, bad, good in ((SFAPP_SMOKE_UI_STEPS, "ui_smoke", "client_core_test"), (SFAPP_SMOKE_RULES_SCHED_STEPS, "client_core_test", "ui_smoke")):
-            api = _api_jobs()
-            for st in next(a for a in api if a["name"] == "pion-app-sfapp-smoke")["steps"]:
-                if st["name"] in skipped:
-                    st["conclusion"] = "skipped"
-            ev = group_evidence(api)
-            self.assertIsNotNone(ev[bad])
-            self.assertIsNone(ev[good])
-        api = _api_jobs()
-        for st in next(a for a in api if a["name"] == "pion-app-sfapp-smoke")["steps"]:
-            if st["name"] == "Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)":
-                st["conclusion"] = "failure"
-        self.assertIsNotNone(group_evidence(api)["client_core_test"])
+    def test_sfapp_smoke_and_rules_sched_are_each_their_own_groups_evidence(self) -> None:
+        # (pion-app-sfapp-smoke runs for ui_smoke alone, pion-rules-sched beside pion-client-core-test for
+        # client_core_test alone: one of them failing or skipped is no pass of its own group, and says nothing of the other)
+        for name, bad, good in (("pion-app-sfapp-smoke", "ui_smoke", "client_core_test"),
+                                ("pion-rules-sched", "client_core_test", "ui_smoke"),
+                                ("pion-client-core-test", "client_core_test", "ui_smoke")):
+            for c in ("failure", "skipped", "cancelled"):
+                ev = group_evidence(_api_jobs(lambda n: c if n == name else "success"))
+                self.assertIsNotNone(ev[bad], (name, c))
+                self.assertIsNone(ev[good], (name, c))
+        self.assertEqual(GROUP_RUNS["ui_smoke"], {"pion-app-sfapp-smoke": ()})
+        self.assertEqual(GROUP_RUNS["client_core_test"], {"pion-client-core-test": (), "pion-rules-sched": ()})
 
     def test_plan_main(self) -> None:
         ok = {k: None for k in ALL_KEYS}
@@ -1139,7 +1133,7 @@ class MainPlanTest(unittest.TestCase):
         # Without evidence from the preceding push, a skip alone proves nothing.
         ok = {k: None for k in ALL_KEYS}
         out1, _ = plan_main(["client/core-ts/src/present.ts"], self.sparse, ok)
-        # (a job two groups share ran for the planned one, the other's steps skipped: pion-app-sfapp-smoke's UI steps)
+        # (a job two groups share ran for the planned one, the other's steps skipped: pion-app-realsize's full-stack steps)
         api = _history_jobs(*[g for g in ALL_KEYS if not out1[g]])
         out2, _ = plan_main([], self.sparse, group_evidence(api))
         self.assertEqual({k for k, v in out2.items() if v}, {k for k, v in out1.items() if not v})
@@ -1732,17 +1726,17 @@ class MainPushTest(unittest.TestCase):
     def test_missing_or_mixed_matrix_evidence_is_local_to_the_group(self) -> None:
         a, b = self.pair()
         jobs = {40: _history_jobs(), 50: _history_jobs("ui_suites", "host")}
-        for rid, name in [(40, "pion-app-ui-motion (2/3)"), (50, "pion-app-ui-motion")]:
+        for rid, name in [(40, "pion-app-ui-motion (2/2)"), (50, "pion-app-ui-motion")]:
             row = next(j for j in jobs[rid] if j["name"] == name)
             rest = [j for j in jobs[rid] if j is not row]
             for bad in ([], [row, row], [dict(row, steps=None)], [dict(row, steps=[{}])],
                         [dict(row, steps=[{"conclusion": "failure"}])], [dict(row, conclusion="cancelled")],
-                        [dict(row, status="queued")], [dict(row, name="pion-app-ui-motion (4/3)")]):
+                        [dict(row, status="queued")], [dict(row, name="pion-app-ui-motion (3/2)")]):
                 got, logs = self.run_main([b, a], {**jobs, rid: rest + bad})
                 self.assertIn("ui_suites", got, logs)
                 if bad and bad[0].get("status") == "completed" and bad[0]["conclusion"] != "cancelled":
                     self.assertNotIn("host", got, logs)
-        for rid, other, name in [(50, 40, "pion-app-ui-motion (1/3)"), (40, 50, "pion-app-ui-motion")]:
+        for rid, other, name in [(50, 40, "pion-app-ui-motion (1/2)"), (40, 50, "pion-app-ui-motion")]:
             mixed = jobs[rid] + [j for j in jobs[other] if j["name"] == name]
             got, logs = self.run_main([b, a], {**jobs, rid: mixed})
             self.assertEqual(got, {"ui_suites"}, logs)
