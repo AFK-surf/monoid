@@ -100,7 +100,17 @@ fn StationEvents::is_chats_listed(self : StationEvents) -> Bool {
   }
 }
 
-fn StationEvents::reconstruct_marks_json_from_db(self : StationEvents, viewer_email : String) -> Option[base_codec::Json] {
+/// A `GET /marks` read may say the tag held (`If-None-Match`) only where its `304` can be answered from what is kept:
+/// the viewer's row of the station (`SHARED_META_VIEWER`) is this viewer's, with its aliases. One read of that row,
+/// none of `shared_mark`, as `reconstruct_marks_json_from_db(viewer_email).is_some()` says it.
+fn StationEvents::has_marks_baseline_in_db(self : StationEvents, viewer_email : String) -> Bool {
+  match self.db.all(SHARED_META_VIEWER, params=[base_codec::json_str(self.station)]) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0 && sql::col_text(rows[0], 0) == viewer_email && shared_object_from_sql(rows[0], 1) is base_codec::Json::Arr(_)
+    _ => false
+  }
+}
+
+fn StationEvents::reconstruct_marks_json_from_db(self : StationEvents, viewer_email : String, lossless : Array[Bool] = []) -> Option[base_codec::Json] {
   // (its viewer and what it knows, in one read of the station's row: `chats.ts` reads them together)
   let rows = match self.db.all(SHARED_META_VIEWER, params=[base_codec::json_str(self.station)]) {
     sql::SqlResult::Ok(rs) => rs
@@ -113,50 +123,65 @@ fn StationEvents::reconstruct_marks_json_from_db(self : StationEvents, viewer_em
   if !(selves_j is base_codec::Json::Arr(_)) {
     return None
   }
-  let (hidden_known, muted_known) = (sql::col_int(rows[0], 2) == 1, sql::col_int(rows[0], 3) == 1)
+  let marks : Array[(String, String, String)] = []
+  match self.db.all("SELECT kind, k, v FROM shared_mark WHERE station = ?", params=[base_codec::json_str(self.station)]) {
+    sql::SqlResult::Ok(mrows) => {
+      for mr in mrows { marks.push((sql::col_text(mr, 0), sql::col_text(mr, 1), sql::col_text(mr, 2))) }
+    }
+    _ => return None
+  }
+  Some(marks_json_of(viewer_email, selves_j, sql::col_int(rows[0], 2) == 1, sql::col_int(rows[0], 3) == 1, marks, lossless))
+}
+
+/// The viewer's marks as `GET /chats?marks=1&own=1` says them, of the rows `shared_mark` keeps (`kind`, `k`, `v`) in
+/// its key's order. `lossless[0]`, where given, is put false where a row is one `whole_marks` of the answer would not
+/// write back as it stands (so a replay of it is not the same as what is kept).
+fn marks_json_of(
+  viewer_email : String,
+  selves_j : base_codec::Json,
+  hidden_known : Bool,
+  muted_known : Bool,
+  marks : Array[(String, String, String)],
+  lossless : Array[Bool],
+) -> base_codec::Json {
   let reads : Array[(String, base_codec::Json)] = []
   let pins : Array[(String, base_codec::Json)] = []
   let kept : Array[base_codec::Json] = []
   let hidden : Array[base_codec::Json] = []
   let muted : Array[base_codec::Json] = []
   let dismissed : Array[base_codec::Json] = []
-  match self.db.all("SELECT kind, k, v FROM shared_mark WHERE station = ?", params=[base_codec::json_str(self.station)]) {
-    sql::SqlResult::Ok(mrows) => {
-      for mr in mrows {
-        let kind = sql::col_text(mr, 0)
-        let k = sql::col_text(mr, 1)
-        let v = sql::col_text(mr, 2)
-        if kind == "read" {
-          match base_codec::parse_int64_str(v) {
-            Some(n) => reads.push((k, base_codec::json_int64(n)))
-            None => ()
-          }
-        } else if kind == "pin" {
-          match base_codec::parse_int64_str(v) {
-            Some(n) => pins.push((k, base_codec::json_int64(n)))
-            None => ()
-          }
-        } else if kind == "kept" {
-          match base_codec::parse_int64_str(k) {
-            Some(n) => kept.push(base_codec::json_int64(n))
-            None => ()
-          }
-        } else if kind == "hidden" {
-          match base_codec::parse_int64_str(k) {
-            Some(n) => hidden.push(base_codec::json_int64(n))
-            None => ()
-          }
-        } else if kind == "muted" {
-          match base_codec::parse_int64_str(k) {
-            Some(n) => muted.push(base_codec::json_int64(n))
-            None => ()
-          }
-        } else if kind == "dismissed" {
-          dismissed.push(base_codec::json_str(k))
+  let lose = fn() -> Unit { if lossless.length() > 0 { lossless[0] = false } }
+  for mark in marks {
+    let (kind, k, v) = mark
+    if kind == "read" || kind == "pin" {
+      match base_codec::parse_int64_str(v) {
+        Some(n) => {
+          if n.to_string() != v { lose() }
+          (if kind == "read" { reads } else { pins }).push((k, base_codec::json_int64(n)))
         }
+        None => lose()
       }
+    } else if kind == "kept" || kind == "hidden" || kind == "muted" {
+      match base_codec::parse_int64_str(k) {
+        Some(n) => {
+          // (`whole_marks` keys a flag by the thread as a 32-bit number)
+          if v != "1" || n.to_string() != k || n < 0L || n > 2147483647L { lose() }
+          if kind == "kept" { kept.push(base_codec::json_int64(n)) } else if kind == "hidden" {
+            if !hidden_known { lose() }
+            hidden.push(base_codec::json_int64(n))
+          } else {
+            if !muted_known { lose() }
+            muted.push(base_codec::json_int64(n))
+          }
+        }
+        None => lose()
+      }
+    } else if kind == "dismissed" {
+      if v != "1" || k.length() == 0 { lose() }
+      dismissed.push(base_codec::json_str(k))
+    } else {
+      lose()
     }
-    _ => return None
   }
   let out : Array[(String, base_codec::Json)] = [
     ("me", base_codec::json_str(viewer_email)),
@@ -168,13 +193,94 @@ fn StationEvents::reconstruct_marks_json_from_db(self : StationEvents, viewer_em
   ]
   if hidden_known { out.push(("hidden", base_codec::json_arr(hidden))) }
   if muted_known { out.push(("muted", base_codec::json_arr(muted))) }
-  Some(base_codec::json_obj(out))
+  base_codec::json_obj(out)
+}
+
+/// The whole marks a `GET /marks` answer last wrote with its tag: what a `304` of that tag replays, with no read of
+/// `shared_mark`, while neither it nor `shared_meta` was written since (their generations as it was written).
+struct MarksKept {
+  payload : base_codec::Json
+  viewer : SharedViewer
+  tag : (String, String)
+  marks_gen : Int64
+  meta_gen : Int64
+  mut json : Option[base_codec::Json]
+}
+
+fn StationEvents::keep_whole_marks(self : StationEvents, payload : base_codec::Json, viewer : SharedViewer, tag : Option[(String, String)]) -> Unit {
+  self.woke.marks_kept = match tag {
+    Some(t) => Some(MarksKept::{ payload, viewer, tag: t, marks_gen: self.db.table_generation("shared_mark"), meta_gen: self.db.table_generation("shared_meta"), json: None })
+    None => None
+  }
+}
+
+/// What a `304` of the held marks `tag` replays (`reconstruct_marks_json_from_db` of what is kept), and the
+/// `shared_mark` generation it is exactly what is kept at, where it is (`apply_marks_to_db`'s `kept_gen`): the
+/// marks this run last wrote with that tag, made in memory where nothing wrote either table since, else read once.
+fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag : (String, String)) -> Option[(base_codec::Json, Option[Int64])] {
+  let marks_gen = self.db.table_generation("shared_mark")
+  match self.woke.marks_kept {
+    Some(kept) if self.shared_viewer.is_some() && kept.viewer.me == viewer_email && kept.tag.0 == tag.0 && kept.tag.1 == tag.1 &&
+    kept.marks_gen == marks_gen && kept.meta_gen == self.db.table_generation("shared_meta") =>
+    match kept.json {
+      Some(j) => return Some((j, Some(marks_gen)))
+      None => match kept_marks_rows(kept.payload) {
+        Some(rows) => {
+          let selves : Array[base_codec::Json] = []
+          for alias in kept.viewer.selves { selves.push(base_codec::json_str(alias)) }
+          let lossless = [true]
+          let j = marks_json_of(viewer_email, base_codec::json_arr(selves), kept.viewer.hidden_known, kept.viewer.muted_known, rows, lossless)
+          // (one that says what it keeps otherwise than it reads back is read as it is kept, as before)
+          if lossless[0] {
+            kept.json = Some(j)
+            return Some((j, Some(marks_gen)))
+          }
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  let lossless = [true]
+  match self.reconstruct_marks_json_from_db(viewer_email, lossless~) {
+    Some(j) => Some((j, if lossless[0] { Some(marks_gen) } else { None }))
+    None => None
+  }
+}
+
+/// The rows `whole_marks` of an answer wrote, in `shared_mark`'s key order (`kind`, then `k`), or None where a key's
+/// order in SQLite's bytes might not be its order here (outside the Basic Multilingual Plane's first part).
+fn kept_marks_rows(payload : base_codec::Json) -> Option[Array[(String, String, String)]] {
+  let wanted = whole_marks(payload)
+  let keys : Array[String] = []
+  for key in wanted.keys() {
+    for i in 0..<key.length() {
+      if key.code_unit_at(i) >= 55296 { return None }
+    }
+    match wanted.get(key) {
+      Some(mark) => keys.push(mark.kind + "\u{0}" + mark.key)
+      None => ()
+    }
+  }
+  keys.sort()
+  let rows : Array[(String, String, String)] = []
+  for key in keys {
+    let sep = key.index_of("\u{0}")
+    let kind = key.slice(0, sep)
+    let k = key.slice(sep + 1, key.length())
+    match wanted.get(kind + ":" + k) {
+      Some(mark) => rows.push((kind, k, mark.value.unwrap_or("")))
+      None => return None
+    }
+  }
+  Some(rows)
 }
 
 fn StationEvents::clear_shared_reconciliation(self : StationEvents) -> Unit {
   self.cancel_marks_retry()
   self.shared_epoch += 1L
   self.shared_viewer = None
+  self.woke.marks_kept = None
   self.marks_pending = false
   self.shared_list_read = false
   self.shared_refetch = false
@@ -504,10 +610,11 @@ fn scoped_shared_mark_keys(rows : Array[base_codec::Json]) -> Array[base_codec::
       Some(thread) => {
         let id = thread.to_string()
         for kind in ["read", "kept", "hidden", "muted"] { add(kind, id) }
+        // (an ask with no `seq` is looked up as `seq` 0, as `project_shared_marks` reads it)
         for field in ["card", "need", "decision"] {
-          match j_opt_int64(shared_field(row, field), "seq") {
-            Some(seq) => add("dismissed", id + ":" + seq.to_string())
-            None => ()
+          match shared_field(row, field) {
+            base_codec::Json::Obj(fields) => add("dismissed", id + ":" + j_int64(base_codec::json_obj(fields), "seq").to_string())
+            _ => ()
           }
         }
       }
@@ -520,32 +627,117 @@ fn scoped_shared_mark_keys(rows : Array[base_codec::Json]) -> Array[base_codec::
   keys
 }
 
+/// At most this many shared rows a burst makes read their marks by key (`shared_mark_points_sql`); a burst of more
+/// reads the station's marks whole once.
+pub let SHARED_MARKS_SCOPED_MAX : Int = 64
+
+/// The viewer's marks a burst's shared rows are made with, read once and read again only after `shared_mark` was
+/// written. Of a burst of at most `SHARED_MARKS_SCOPED_MAX` shared rows (`for_rows`), only the keys those rows look up
+/// are read, each row's own read too where it was not among them; of more, or where the rows are not known
+/// (`new`), the station's marks whole.
 struct HeldMarksCache {
   mut marks : Option[Map[String, String]]
   mut gen : Int64
+  // (Some: the keys the burst's rows look up, read by key; None: the station's marks read whole)
+  wanted : Option[Array[base_codec::Json]]
+  // (the keys read since `gen`, `kind:k`)
+  read : Map[String, Bool]
 }
 
 fn HeldMarksCache::new() -> HeldMarksCache {
-  HeldMarksCache::{ marks: None, gen: -1L }
+  HeldMarksCache::{ marks: None, gen: -1L, wanted: None, read: Map::new() }
 }
 
+fn HeldMarksCache::for_rows(rows : Array[base_codec::Json]) -> HeldMarksCache {
+  let shared : Array[base_codec::Json] = []
+  for row in rows { if is_shared_chat_row(row) { shared.push(row) } }
+  let wanted = if shared.length() <= SHARED_MARKS_SCOPED_MAX { Some(scoped_shared_mark_keys(shared)) } else { None }
+  HeldMarksCache::{ marks: None, gen: -1L, wanted, read: Map::new() }
+}
+
+/// The shared rows a burst of a station's events tells (`chat-shared`).
+fn HeldMarksCache::for_told(told : Array[Option[ParsedSseEvent]]) -> HeldMarksCache {
+  let rows : Array[base_codec::Json] = []
+  for item in told {
+    match item {
+      Some(e) if e.ev.name == "chat-shared" => match e.payload { Some(p) => rows.push(p); None => () }
+      _ => ()
+    }
+  }
+  HeldMarksCache::for_rows(rows)
+}
+
+fn mark_pair_key(pair : base_codec::Json) -> String {
+  match pair {
+    base_codec::Json::Arr(parts) if parts.length() == 2 => match (parts[0], parts[1]) {
+      (base_codec::Json::Str(kind), base_codec::Json::Str(k)) => kind + ":" + k
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+/// The marks `row` is made with (None for a row not shared, which reads none).
 fn HeldMarksCache::get(
   self : HeldMarksCache,
   b : sql::Burst,
   station : String,
+  row : base_codec::Json,
 ) -> sql::SqlResult[Option[Map[String, String]]] {
-  let cur = b.db.table_generation("shared_mark")
-  if self.marks.is_some() && self.gen == cur {
-    return sql::SqlResult::Ok(self.marks)
+  if !is_shared_chat_row(row) {
+    return sql::SqlResult::Ok(None)
   }
-  match shared_marks_in_burst(b, station) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(m) => {
-      self.marks = Some(m)
-      self.gen = b.db.table_generation("shared_mark")
-      sql::SqlResult::Ok(self.marks)
+  let cur = b.db.table_generation("shared_mark")
+  if self.gen != cur {
+    self.marks = None
+    self.read.clear()
+  }
+  let keys = match self.wanted {
+    None => {
+      if self.marks.is_some() { return sql::SqlResult::Ok(self.marks) }
+      None
+    }
+    Some(all) => {
+      let missing : Array[base_codec::Json] = []
+      let want = fn(pairs : Array[base_codec::Json]) -> Unit {
+        for pair in pairs {
+          let key = mark_pair_key(pair)
+          if self.read.get(key).is_none() {
+            self.read.set(key, true)
+            missing.push(pair)
+          }
+        }
+      }
+      if self.marks.is_none() { want(all) }
+      want(scoped_shared_mark_keys([row]))
+      if self.marks.is_some() && missing.length() == 0 { return sql::SqlResult::Ok(self.marks) }
+      Some(missing)
     }
   }
+  let found = match keys {
+    Some(pairs) if pairs.length() == 0 => Map::new()
+    _ => match shared_marks_in_burst(b, station, keys~) {
+      sql::SqlResult::Err(e) => {
+        self.marks = None
+        self.read.clear()
+        return sql::SqlResult::Err(e)
+      }
+      sql::SqlResult::Ok(m) => m
+    }
+  }
+  match self.marks {
+    Some(held) => {
+      for key in found.keys() {
+        match found.get(key) {
+          Some(v) => held.set(key, v)
+          None => ()
+        }
+      }
+    }
+    None => self.marks = Some(found)
+  }
+  self.gen = b.db.table_generation("shared_mark")
+  sql::SqlResult::Ok(self.marks)
 }
 
 fn shared_marks_in_burst(
@@ -827,11 +1019,11 @@ fn StationEvents::apply_retold_shared_rows(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(k) => k
   }
-  let held_marks = HeldMarksCache::new()
+  let held_marks = HeldMarksCache::for_rows(rows)
   for id in self.shared_events.keys() {
     match self.shared_events.get(id) {
       Some(Some(row)) => {
-        let marks = match held_marks.get(b, self.station) {
+        let marks = match held_marks.get(b, self.station, row) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(m) => m
         }

@@ -6804,6 +6804,8 @@ test "scoped mark reconciliation reads the same two records with 10 or 1000 unre
   sim_station_must(sim.shared_sidecars.get("st1:0:row-key").is_some(), "shared row sidecar exists")
   sim_station_must(sim.chats.get("st1:0:row-key").is_some(), "shared row exists")
   sim_station_must(!core.events.shared_refetch, "whole marks keep the same identity")
+  // (the listing's one row read its own marks by key too: only the scoped refreshes' reads are counted here)
+  sim.mark_point_rows.clear()
   for n in [10, 1000] {
     for i in 0..<n { sim.shared_marks.set("st1:read:" + (i + 3).to_string(), "1") }
     let from = sim.ran.length()

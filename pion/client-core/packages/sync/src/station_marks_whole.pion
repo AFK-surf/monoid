@@ -46,7 +46,12 @@ fn StationEvents::apply_whole_marks_in_burst(
   payload : base_codec::Json,
   affected : Array[String],
   seen : Map[String, Bool],
+  kept_gen : Option[Int64] = None,
 ) -> sql::SqlResult[MarkTargets] {
+  // (an answer that is what is kept, `shared_mark` unwritten since it was read so: nothing to write or make again)
+  if kept_gen is Some(g) && g == burst.db.table_generation("shared_mark") {
+    return sql::SqlResult::Ok(MarkTargets::{ sessions: [], threads: [] })
+  }
   let wanted = whole_marks(payload)
   let previous = match shared_marks_in_burst(burst, self.station) {
     sql::SqlResult::Ok(marks) => marks

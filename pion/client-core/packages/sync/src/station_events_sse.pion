@@ -727,7 +727,7 @@ fn StationEvents::apply_one_sse_event(
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
     let marks = if is_shared_chat_row(payload) {
       match held_marks {
-        Some(cache) => match cache.get(b, self.station) {
+        Some(cache) => match cache.get(b, self.station, payload) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(m) => m
         }
