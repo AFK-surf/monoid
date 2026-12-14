@@ -1151,7 +1151,7 @@ test("a new database has the current columns and usage defaults before upgrades"
   t.after(() => db.close());
   db.exec(SCHEMA);
   db.exec(`SELECT ws FROM archive_policy;
-           SELECT told_notes, ws, came_from, began_on, cloud_evicted_at FROM sessions;
+           SELECT told_notes, ws, came_from, began_on, cloud_evicted_at, read_back FROM sessions;
            SELECT cloud_evicted_at FROM threads;
            SELECT profile, person, thread FROM turns;
            SELECT counter_cutoff, counter_anchor, speed FROM usage_files;
@@ -2642,4 +2642,33 @@ test("unreadCount and messageCount use covering index entries_said and skip lett
   for (let i = 0; i < 120; i++) say(store, thread.id, `10.${i}`, "agent", "a", `bulk ${i}`);
   assert.equal(store.unreadCount("me@x", thread.id), 100, "unreadCount caps at 100");
   assert.equal(store.messageCount(thread.id), 123, "messageCount remains uncapped");
+});
+
+test("a context rotated to go on afresh keeps read_back on its row until its next conversation, a clear none", () => {
+  const store = memory();
+  session(store, "a");
+  store.setRuntimeSessionId("a", "r1");
+  assert.equal(store.getSession("a")!.readBack, undefined, "a conversation: nothing to read back");
+  store.setRuntimeSessionId("a", null, true);
+  assert.equal(store.getSession("a")!.readBack, true, "rotated afresh: kept for the process after");
+  store.setRuntimeSessionId("a", "r2");
+  assert.equal(store.getSession("a")!.readBack, undefined, "the next conversation lets it go");
+  store.setRuntimeSessionId("a", null, true);
+  store.setRuntimeSessionId("a", null);
+  assert.equal(store.getSession("a")!.readBack, undefined, "a clear reads nothing back");
+});
+
+test("a database from before read_back gains it on open", () => {
+  const path = join(tempdir(), "before-read-back.db");
+  const db = new DatabaseSync(path);
+  db.exec(SCHEMA.replace(", cloud_evicted_at INTEGER, read_back INTEGER);", ", cloud_evicted_at INTEGER);"));
+  db.exec("PRAGMA user_version = 13");
+  assert.ok(!(db.prepare("SELECT name FROM pragma_table_info('sessions')").all() as { name: string }[]).some((r) => r.name === "read_back"));
+  db.close();
+  const store = Store.open(path, null);
+  store.close();
+  const again = new DatabaseSync(path);
+  const cols = (again.prepare("SELECT name FROM pragma_table_info('sessions')").all() as { name: string }[]).map((r) => r.name);
+  again.close();
+  assert.equal(cols.at(-1), "read_back", cols.join(","));
 });

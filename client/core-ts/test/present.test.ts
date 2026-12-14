@@ -441,6 +441,26 @@ test("a_sessions_context_is_cleared_by_hand_while_a_turn_that_said_it_waits_has_
   assert.deepEqual(can({ process: "warm", runtimeSessionId: "r1", contextActions: both, lastTurn: { ...waits, outcome: "completed", endedAt: 5 } }), [true, true]);
 });
 
+test("a_sessions_context_goes_on_afresh_whenever_it_has_one_where_its_station_offers_it_never_on_one_from_before", () => {
+  const can = (s: J) => { const v = p.session(s, 0); return [v.canCompact, v.canClear, v.canAfresh]; };
+  const all = ["compact", "clear", "afresh"];
+  const waits = { declared: "waiting", outcome: null, endedAt: null, waitSeconds: 600 };
+  // A turn at work: neither compacted nor cleared, but gone on afresh (the station takes it up again in the new context).
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: all, lastTurn: { declared: null, endedAt: null } }), [false, false, true]);
+  assert.deepEqual(can({ process: "running", runtimeSessionId: "r1", contextActions: ["clear", "afresh"] }), [false, false, true]);
+  // Between turns and while a turn that said it waits goes on, as ever.
+  assert.deepEqual(can({ process: "warm", runtimeSessionId: "r1", contextActions: all }), [true, true, true]);
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: all, lastTurn: waits }), [false, true, true]);
+  // No context yet: nothing to go on from.
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: null, contextActions: all }), [false, false, false]);
+  // A station from before offers no `afresh` (its afresh ended waits and jobs): only the red clear, never the afresh.
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: ["compact", "clear"] }), [false, false, false]);
+  assert.deepEqual(can({ process: "warm", runtimeSessionId: "r1", contextActions: ["compact", "clear"] }), [true, true, false]);
+  assert.deepEqual(can({ process: "running", running: true, runtimeSessionId: "r1", contextActions: ["clear"], lastTurn: waits }), [false, true, false]);
+  assert.deepEqual(can({ process: "cold", runtimeSessionId: "r1", contextActions: ["clear"], lastTurn: { declared: "waiting", outcome: "completed", endedAt: 5 } }), [false, true, false]);
+  assert.deepEqual(can({ process: "warm", runtimeSessionId: "r1" }), [false, false, false]);
+});
+
 test("an_account_its_provider_refuses_says_so_whatever_its_check_found", () => {
   let q: J = { check: { state: "ok" }, quota: { state: "blocked", windows: [] } };
   q = p.profile(q);

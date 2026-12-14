@@ -2386,6 +2386,49 @@ pub fn ActorsGen::start_turn_k(
   fresh : Bool,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  // (an afresh whose context could not be rotated as its turn ended: rotated first, its jobs and wait kept; while it
+  // cannot be, nothing starts in the old context, what waits to be handed left waiting)
+  if !a.afresh_pending {
+    self.start_turn_now_k(a, kind, text, by, delivery, passive, notices_taken, fresh, k)
+    return
+  }
+  self.clear_now_k(a, true, "station.notice.afresh", "as its afresh was not done yet", true, keep_waiting=true, fn(
+    ex : effect::Exit[Option[(String, base_codec::Json)]],
+  ) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Succeeded(None) => self.start_turn_now_k(a, kind, text, by, delivery, passive, notices_taken, fresh, k)
+      // (nothing left to rotate: it has no conversation of its own now)
+      effect::Exit::Succeeded(Some((_, code))) if sessions_core::text_of(code, "key") == "station.context.empty" => {
+        a.afresh_pending = false
+        self.start_turn_now_k(a, kind, text, by, delivery, passive, notices_taken, fresh, k)
+      }
+      effect::Exit::Succeeded(Some((r, _))) => {
+        self.log(a, "warn", "its afresh is still not done: nothing started in its old context", [("why", sessions_core::jstr(r))])
+        k(effect::Exit::Succeeded(()))
+      }
+      effect::Exit::Failed(e) => {
+        self.log(a, "warn", "its afresh is still not done: nothing started in its old context", [
+          ("why", sessions_core::jstr(sessions_core::error_message(e))),
+        ])
+        k(effect::Exit::Succeeded(()))
+      }
+    }
+  })
+}
+
+fn ActorsGen::start_turn_now_k(
+  self : ActorsGen,
+  a : Actor,
+  kind : String,
+  text : String,
+  by : base_codec::Json,
+  delivery : Option[Delivery],
+  passive : Bool,
+  notices_taken : Int,
+  fresh : Bool,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
   let own_slot = !a.starting_turn
   if own_slot {
     a.starting_turn = true
@@ -2475,6 +2518,7 @@ pub fn ActorsGen::start_turn_k(
                     a.turn = None
                     a.clear_after = None
                     a.switch_after = None
+                    a.afresh_after = None
                     if a.phase == "closed" {
                       finish(effect::Exit::Interrupted)
                       return
@@ -3520,6 +3564,7 @@ pub fn ActorsGen::begin_turn_k(
   // A lost turn end must not pass a stop or switch to the next turn.
   a.stop_requested = false
   a.switch_after = None
+  a.afresh_after = None
   self.cancel_tools_retry(a)
   self.cancel_mid_wait(a)
   if kind == "input" {
@@ -3898,6 +3943,45 @@ fn ActorsGen::resume_cap_k(
 }
 
 pub fn ActorsGen::fire_wait_k(
+  self : ActorsGen,
+  a : Actor,
+  wait : Int,
+  seconds : Double,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  // (an afresh whose context could not be rotated: rotated before its wait is gone on with; while it cannot be, its
+  // wait asked again after a while, never let go nor gone on with in the old context: host_sessions `waiting_timers`)
+  let same_wait = match a.waiting {
+    Some(w) => w == wait
+    None => false
+  }
+  if !a.afresh_pending || !same_wait {
+    self.fire_wait_now_k(a, wait, seconds, k)
+    return
+  }
+  self.clear_now_k(a, true, "station.notice.afresh", "as its afresh was not done yet", true, keep_waiting=true, fn(
+    ex : effect::Exit[Option[(String, base_codec::Json)]],
+  ) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Succeeded(None) => self.fire_wait_now_k(a, wait, seconds, k)
+      effect::Exit::Succeeded(Some((_, code))) if sessions_core::text_of(code, "key") == "station.context.empty" => {
+        a.afresh_pending = false
+        self.fire_wait_now_k(a, wait, seconds, k)
+      }
+      _ => {
+        self.log(a, "warn", "its afresh is still not done: its wait asked again after a while", [])
+        self.wait_ms(a, seconds, AFRESH_PENDING_RETRY_MS)
+        k(effect::Exit::Succeeded(()))
+      }
+    }
+  })
+}
+
+/// How long a wait over holds off while its afresh still cannot be done (host_sessions `AFRESH_PENDING_RETRY_MS`).
+let AFRESH_PENDING_RETRY_MS : Double = 60000.0
+
+fn ActorsGen::fire_wait_now_k(
   self : ActorsGen,
   a : Actor,
   wait : Int,
@@ -5005,6 +5089,22 @@ fn ActorsGen::on_turn_ended_body_k(
 ) -> Unit {
   self.idle_now(a)
   let turn = a.turn
+  // (a turn a person's afresh stopped: one that said a state ends as it said (waiting, done or needing a person), its
+  // wait kept, never stopped; a failure as it was stopped is its old context's, let go of with it, the work going on
+  // in the new one: `actor_run_afresh.pion`; host_sessions `actor_handle_ended_with` alike)
+  // (what was left of its wait, however it ended: kept for the wait that goes on, `on_turn_ended_finalize_k`)
+  a.afresh_wait_ms = match (a.afresh_after, turn) {
+    (Some(id), Some(t)) if id == t.id && a.stop_requested && opt_str_is(kind_of(t.declared), "waiting") && is_some(a.mid_waiting) => {
+      Some(max0(a.mid_waiting_until - self.gen.counters.now))
+    }
+    _ => None
+  }
+  let init_kind = match (a.afresh_after, turn) {
+    (Some(id), Some(t)) if (init_kind == "aborted" || init_kind == "failed") && id == t.id && a.stop_requested => {
+      if is_some(t.declared) { "completed" } else { "aborted" }
+    }
+    _ => init_kind
+  }
   a.turn = None
   self.cancel_mid_wait(a)
   let turn_undeclared = match turn {
@@ -6388,28 +6488,39 @@ fn ActorsGen::on_turn_ended_notices_k(
     }
     _ => false
   }
+  // (a person's afresh stopped it: never said stopped, its context rotated as it ends, `actor_run_afresh.pion`)
+  let afresh_end = afresh_end_of(a.afresh_after, recorded, stop_requested, kind, match turn { Some(t) => t.declared; None => None })
+  let going_on = switching || afresh_end == "continue"
+  // (gone on with only once its context was rotated: never in the old one)
+  let mut rotated = false
   let after_outcome_notice = fn(ex_on : effect::Exit[Unit]) -> Unit {
     match ex_on {
       effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
       effect::Exit::Succeeded(_) => {
         a.switch_after = None
+        a.afresh_after = None
         let finished = fn(ex_f : effect::Exit[Unit]) -> Unit {
           match ex_f {
             effect::Exit::Succeeded(_) if switching && !is_some(a.turn) && !self.closed(a) => {
               self.switched_go_on_k(a, finish)
             }
+            effect::Exit::Succeeded(_) if afresh_end == "continue" && rotated && !is_some(a.turn) && !self.closed(a) => {
+              self.afresh_go_on_k(a, finish)
+            }
             _ => finish(ex_f)
           }
         }
-        let go_on = fn() -> Unit {
+        // (`hold_next`: an afresh whose context could not be rotated ends as any such end does, but starts nothing in its
+        // old context: what waits to be handed stays, the rotation tried again as the next turn starts, `afresh_pending`)
+        let go_on_with = fn(hold_next : Bool) -> Unit {
           self.on_turn_ended_finalize_k(
             a,
             turn,
             kind,
             message,
             stop_requested,
-            switching,
+            going_on,
             kept_wait,
             warm,
             retry,
@@ -6418,8 +6529,10 @@ fn ActorsGen::on_turn_ended_notices_k(
             lost_bool,
             unheard_tools,
             finished,
+            hold_next~,
           )
         }
+        let go_on = fn() -> Unit { go_on_with(false) }
         // (a clear asked while this turn waited, done now it ended stopped and was said so, before anything starts the
         // next turn in its old context: `called_k` `clear`)
         let clear = match (a.clear_after, recorded) {
@@ -6428,6 +6541,34 @@ fn ActorsGen::on_turn_ended_notices_k(
         }
         a.clear_after = None
         match clear {
+          None if afresh_end != "" => {
+            // (rotated now, before anything starts the next turn in its old context: its jobs and wait kept)
+            self.clear_now_k(a, true, afresh_notice_of(afresh_end), "by hand", true, keep_waiting=true, fn(
+              ex_c : effect::Exit[Option[(String, base_codec::Json)]],
+            ) -> Unit {
+              match ex_c {
+                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => {
+                  self.log(a, "warn", "could not rotate its context after its turn stopped", [
+                    ("why", sessions_core::jstr(sessions_core::error_message(e))),
+                  ])
+                  a.afresh_pending = true
+                  self.mirror(a)
+                  go_on_with(true)
+                }
+                effect::Exit::Succeeded(Some((r, _))) => {
+                  self.log(a, "warn", "could not rotate its context after its turn stopped", [("why", sessions_core::jstr(r))])
+                  a.afresh_pending = true
+                  self.mirror(a)
+                  go_on_with(true)
+                }
+                effect::Exit::Succeeded(None) => {
+                  rotated = true
+                  go_on()
+                }
+              }
+            })
+          }
           Some(c) => {
             self.clear_by_hand_k(a, c.say, c.read_back, fn(_ : String) -> Unit { }, fn(ex_c : effect::Exit[Unit]) -> Unit {
               match ex_c {
@@ -6959,8 +7100,9 @@ fn ActorsGen::on_turn_ended_notices_k(
     }
     if kind == "aborted" {
       a.nudges = 0
-      // (a switch keeps its jobs and the notices it was yet to be told: the work goes on, on the new run)
-      if stop_requested && switching {
+      // (a switch keeps its jobs and the notices it was yet to be told: the work goes on, on the new run; so does an
+      // afresh, in the new conversation)
+      if stop_requested && (switching || afresh_end != "") {
         after_outcome_notice(effect::Exit::Succeeded(()))
         return
       }
@@ -7240,6 +7382,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
   lost_bool : Bool,
   unheard_tools : Bool,
   finish : (effect::Exit[Unit]) -> Unit,
+  hold_next~ : Bool = false,
 ) -> Unit {
   let after_stands_and_settled = fn(ex_ss : effect::Exit[Unit]) -> Unit {
     match ex_ss {
@@ -7284,7 +7427,11 @@ fn ActorsGen::on_turn_ended_finalize_k(
                   self.cool_k(a, warm, finish)
                   return
                 }
-                self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                // (held: nothing of what waits to be handed is started in its old context)
+                let pending_k = fn(pk : (effect::Exit[Bool]) -> Unit) -> Unit {
+                  if hold_next { pk(effect::Exit::Succeeded(false)) } else { self.has_pending_k(a, pk) }
+                }
+                pending_k(fn(ex_hp : effect::Exit[Bool]) -> Unit {
                   match ex_hp {
                     effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                     effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
@@ -7298,7 +7445,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
                       })
                     }
                     effect::Exit::Succeeded(false) => {
-                      if a.notices.length() > 0 {
+                      if a.notices.length() > 0 && !hold_next {
                         self.give_notices_k(a, fn(ex_gn : effect::Exit[Unit]) -> Unit {
                           match ex_gn {
                             effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -7319,7 +7466,13 @@ fn ActorsGen::on_turn_ended_finalize_k(
                             Some(ev) => num_or(sessions_core::num_of(sessions_core::jget(ev, "seconds")), 0.0)
                             None => 0.0
                           }
-                          self.wait_ms(a, secs, secs * 1000.0)
+                          // (a wait a person's afresh kept goes on from what was left of it)
+                          let ms = match a.afresh_wait_ms {
+                            Some(left) => left
+                            None => secs * 1000.0
+                          }
+                          a.afresh_wait_ms = None
+                          self.wait_ms(a, secs, ms)
                           self.deps_k(a, "idle", [sessions_core::jstr(a.key)], fn(
                             ex_id : effect::Exit[base_codec::Json],
                           ) -> Unit {
@@ -7398,7 +7551,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
                                   finish(effect::Exit::Succeeded(()))
                                 }
                               }
-                              if kind == "completed" && !switching {
+                              if kind == "completed" && !switching && !hold_next {
                                 self.held_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
                                   match ex_h {
                                     effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -7482,7 +7635,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
                   }
                 })
               }
-              if kind == "completed" && !opt_str_is(kind_of(ends), "waiting") {
+              if kind == "completed" && !opt_str_is(kind_of(ends), "waiting") && !hold_next {
                 self.compacting_to_cap_k(a, fn(ex_cc : effect::Exit[Bool]) -> Unit {
                   match ex_cc {
                     effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -7511,7 +7664,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
             None
           } else if kind == "failed" {
             Some("failed")
-          } else if kind == "aborted" && stop_requested {
+          } else if kind == "aborted" && stop_requested && !switching {
             Some("stopped")
           } else {
             None
@@ -7522,7 +7675,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
             None
           } else if kind == "failed" {
             Some("failed")
-          } else if kind == "aborted" && stop_requested {
+          } else if kind == "aborted" && stop_requested && !switching {
             Some("stopped")
           } else {
             None

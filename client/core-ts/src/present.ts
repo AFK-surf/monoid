@@ -1166,6 +1166,10 @@ export function session(s: J, now: number): J {
     efforts: format.efforts(runtime),
     canCompact: between && actions.includes("compact"),
     canClear: (between || waitingOpen) && actions.includes("clear"),
+    // Going on afresh keeps the work (its jobs, its wait, a turn under way taken up again in the new context), so a
+    // station that offers it does so whenever there is a context. One from before offers none: its afresh was a clear
+    // that ended the wait and its jobs, which only the red clear may say.
+    canAfresh: actions.includes("afresh") && strOf("runtimeSessionId") !== null,
     ...(cm.total > 0 ? { compactions: cm.total } : {}),
     ...(cm.level !== null && cm.badge !== null ? { compactionLevel: cm.level, compactionBadge: cm.badge } : {}),
   };

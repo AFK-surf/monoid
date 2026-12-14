@@ -1290,6 +1290,10 @@ test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `view
     { key: "s-start", runtime: "claude", process: "cold", pending: 2, startFailed: true, title: "", firstText: "<@U12AB> hello   world\nnext" },
     // one that needs a person, between turns with a context
     { key: "s-block", runtime: "grok", process: "cold", pending: 0, runtimeSessionId: "r2", contextActions: ["compact"], lastTurn: { kind: "input", ending: "need_help", need: "approve the deploy", startedAt: 1, endedAt: 2, outcome: "done", about: { thread: 7, seq: 1, ts: "t1" } } },
+    // a Claude agent at work on a station that offers going on afresh: neither compacted nor cleared, but gone on afresh
+    { key: "s-afresh", runtime: "claude", process: "running", running: true, pending: 0, runtimeSessionId: "r5", contextActions: ["compact", "clear", "afresh"], lastTurn: { kind: "input", startedAt: 5, endedAt: null, outcome: null } },
+    // the same with no context yet
+    { key: "s-afresh-none", runtime: "claude", process: "running", running: true, pending: 0, contextActions: ["compact", "clear", "afresh"], lastTurn: { kind: "input", startedAt: 5, endedAt: null, outcome: null } },
     // a Codex agent on an Ultrafast model with no account kept: no mark known
     { key: "s-ultra", runtime: "codex", model: "gpt-6-astra", process: "cold", pending: 0, speed: "ultrafast" },
   ];
@@ -1348,7 +1352,12 @@ test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `view
     const open2 = chat.agents.find((a) => a.session.key === "s-agy-open2").session;
     assert.equal(open2.canClear, true, "a turn with no end said is open too");
     const busy = chat.agents.find((a) => a.session.key === "s-claude").session;
-    assert.deepEqual([busy.canCompact, busy.canClear], [false, false], "a turn at work cannot");
+    assert.deepEqual([busy.canCompact, busy.canClear, busy.canAfresh], [false, false, false], "a turn at work cannot, on a station from before");
+    assert.equal(open.canAfresh, false, "a station from before offers no afresh, only the red clear");
+    const afresh = chat.agents.find((a) => a.session.key === "s-afresh").session;
+    assert.deepEqual([afresh.canCompact, afresh.canClear, afresh.canAfresh], [false, false, true], "a turn at work goes on afresh where its station offers it");
+    const none = chat.agents.find((a) => a.session.key === "s-afresh-none").session;
+    assert.equal(none.canAfresh, false, "nothing to go on afresh from without a context");
   }
 });
 

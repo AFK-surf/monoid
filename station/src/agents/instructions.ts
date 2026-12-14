@@ -353,6 +353,8 @@ export const GO_ON_AFTER_UNANSWERED = `Your last turns ended without a state (or
 
 export const GO_ON_AFTER_SWITCH = `A person changed the runtime, model or effort you run on while your last turn was under way, so the station stopped that turn and you now run on the new one. Check where you were (the transcript, files and any operations already started), then continue the work; do not repeat completed actions. Do not announce the switch itself. Post only if people need to know.`;
 
+export const GO_ON_AFTER_AFRESH = `A person rotated your context to a fresh conversation while your last turn was under way, so the station stopped that turn and started a new conversation for you. Read back what you need from your earlier work and chat history, check files and any operations already started, then continue the work; do not repeat completed actions. Do not announce the context switch itself. Post only if people need to know.`;
+
 export const GO_ON_AFTER_REFILL = `Your last turn was cut off: the account it ran on hit its usage limit, and no other account could take over. Its allowance should have refilled by now. Check where you were, then continue the work. Post only if people need to know.`;
 
 export const TOOLS_LOST = `Your last turn could not reach the station's tools (chat_post, chat_state and the rest failed or were not connected), so nothing you said reached anyone. The station restarted your process; the tools work again. Check where you were, then post what people still need to see (your answer, results, questions) and end the turn with a state as usual.`;

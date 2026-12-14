@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   cwd TEXT,
   original_runtime TEXT,
   conv TEXT
-, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER);
+, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER, read_back INTEGER);
 CREATE TABLE IF NOT EXISTS session_compactions (
   session TEXT PRIMARY KEY,
   times TEXT NOT NULL
@@ -1769,6 +1769,13 @@ export function addListState(db: DatabaseSync): void {
     db.exec("ROLLBACK");
     throw e;
   }
+}
+
+/// `sessions.read_back`: a session whose context a person rotated to go on afresh (`clear` with `readBack`), told to read
+/// back its earlier work as its next conversation starts; kept so a restart or a handover between engines keeps it.
+/// 1 only while it has no runtime session (`runtime_session_id` NULL): any written clears it.
+export function addReadBack(db: DatabaseSync): void {
+  if (!has(db, "sessions", "read_back")) db.exec("ALTER TABLE sessions ADD COLUMN read_back INTEGER");
 }
 
 /// The columns a station in several workspaces came with: which workspace a session's chat

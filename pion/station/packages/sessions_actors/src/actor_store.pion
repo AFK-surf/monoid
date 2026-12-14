@@ -404,9 +404,15 @@ pub fn ActorsGen::local_store_with_db(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
+    // (`readBack`, a third argument: none now as it goes on afresh, kept on its row so a restart or a handover reads its
+    // work back too; any id written lets that go: store.ts `setRuntimeSessionId`)
+    let read_back = match arg_at(args, 1) {
+      base_codec::Json::Null => sessions_core::truthy(arg_at(args, 2))
+      _ => false
+    }
     match (sdb.run)(
-      "UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2",
-      [arg_at(args, 1), arg_at(args, 0)],
+      "UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1, read_back = CASE WHEN ?1 IS NULL AND ?3 = 1 THEN 1 END WHERE key = ?2",
+      [arg_at(args, 1), arg_at(args, 0), sessions_core::jint(if read_back { 1 } else { 0 })],
     ) {
       Ok(_) => ()
       Err(e) => return Err(e)

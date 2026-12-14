@@ -87,20 +87,20 @@ test "a clear asked while a turn waits stops that turn and clears its context on
   let stop_tok = host_runtime::CancelToken::new()
   owner.active.set(key, waiting_run("t-wait", stop_tok))
   let mut stops = 0
-  let asked = clear_session_at(db, owner, key, true, 200L, "busy", "empty", "cleared", fn() -> Result[Unit, (Int, String)] {
+  let asked = clear_session_at(db, owner, key, false, 200L, "busy", "empty", "cleared", fn() -> Result[Unit, (Int, String)] {
     stops += 1
     stop_session_at(db, owner, key, jobs, 200L, fn() -> Result[Unit, (Int, String)] { Ok(()) })
   })
   debug_assert(asked.is_ok(), "the clear is taken at once, never busy: " + (match asked { Err((c, e)) => c.to_string() + " " + e; Ok(_) => "" }))
   debug_assert(stops == 1 && host_runtime::cancelled(stop_tok), "the waiting turn is stopped as by the person's stop")
   debug_assert(owner.stopping.get(key) == Some("t-wait"), "its end is a stop")
-  debug_assert(match owner.clearing.get(key) { Some((t, rb)) => t == "t-wait" && rb; None => false }, "the clear is kept for that turn")
+  debug_assert(match owner.clearing.get(key) { Some((t, rb)) => t == "t-wait" && !rb; None => false }, "the clear is kept for that turn")
   debug_assert(runtime_id_of(db, key) == "rs-1", "nothing cleared while the turn runs")
   // (the turn ends: actor_handle_ended_with lets go of its slot, then the stopped turn's settling clears)
   let _ = owner.active.remove(key)
   debug_assert(clear_after_stopped_at(db, owner, key, "t-wait", "cleared", 300L) is Ok(true), "cleared as the turn ended")
   debug_assert(runtime_id_of(db, key) == "", "the runtime conversation let go")
-  debug_assert(owner.read_back.contains(key), "readBack kept")
+  debug_assert(!owner.read_back.contains(key), "a clear reads nothing back")
   debug_assert(!owner.clearing.contains(key), "nothing kept to clear again")
   debug_assert(clear_after_stopped_at(db, owner, key, "t-wait", "cleared", 400L) is Ok(false), "a second end clears nothing")
   engine.close()

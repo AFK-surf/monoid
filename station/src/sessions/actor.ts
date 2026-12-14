@@ -122,7 +122,8 @@ export type SessionStore = {
   endCutOff?(key: string): number;
   setRunning(key: string, running: boolean): void;
   setSessionContextBefore(key: string, before: number | null): void;
-  setRuntimeSessionId(key: string, id: string | null): void;
+  /// `readBack`: none now as it goes on afresh, kept on its row (`read_back`) so a restart or a handover reads it back too.
+  setRuntimeSessionId(key: string, id: string | null, readBack?: boolean): void;
   /// Its runtime session compacted its context once more (optional: a store from before counts none).
   noteCompacted?(key: string): void;
   /// The runtime sessions it ran in, the first first (optional: none known without it).
@@ -350,6 +351,11 @@ export type Snapshot = {
   stopRequested: boolean;
   /// Resume on the new settings after this turn ends.
   switchAfter?: string;
+  /// A person's afresh stopped this turn: its context rotated as it ends, its work kept (sessions_actors
+  /// `afresh_after`).
+  afreshAfter?: string;
+  /// An afresh owed: its context could not be rotated as its turn ended, done before anything starts in it.
+  afreshPending?: boolean;
   /// Pion hands over the runner id without a Node driver snapshot.
   codexRunner?: string;
   /// The switching turn was prompted but still lacks the id needed for turn/interrupt.
@@ -393,6 +399,54 @@ export type Actor = MbActor;
 /// The station's own words (not the agent's) go to the thread people spoke in last, and are recorded there; one about
 /// a profile (`profile`, its id) is linked to that profile's page, one about a runtime not installed (`runtime`)
 /// offers to install it; one that its run changed keeps how (`change`).
+/// A turn a person's afresh was stopping (`afreshAfter`), handed over with no process to take up, or taken over idle:
+/// settled here as its end would have been (sessions_actors `actor_run_afresh.pion`, host_sessions
+/// `afresh_at_handover`). One that said a state ends as it said (completed, its wait kept) and is rotated, its opener
+/// told of a done or a need as any such end tells it (never as stopped); one that said none is rotated and left under
+/// way, the next recovery taking it up in the new conversation, which reads its work back. Its jobs and wait are never
+/// touched. What it said (null: none), whether it is left under way, whether it was rotated, and whether the afresh is
+/// owed to the next station (its rotation failed: `afreshPending`).
+export async function afreshSettle(deps: SessionDeps, key: string, turn: string): Promise<{ declared: string | null; underWay: boolean; rotated: boolean; owed: boolean }> {
+  const store = deps.store;
+  const latest = store.latestTurn?.(key) ?? null;
+  const open = latest !== null && latest.id === turn && latest.summary?.endedAt == null;
+  // (settled once, for that very turn still under way: one ended or another's is let be, nothing said or rotated)
+  if (!open) return { declared: null, underWay: false, rotated: false, owed: false };
+  const declared: string | null = typeof latest!.summary?.declared === "string" ? latest!.summary.declared : null;
+  if (declared !== null) {
+    store.endTurn(turn, "completed", null, declared, declared === "waiting" ? (latest!.summary?.waitSeconds ?? null) : null);
+    store.setRunning(key, false);
+    // (ended here alone, once: a done or a need told as such an end tells it)
+    // (as the store keeps a state: `final` for done, `block` for a need; the words agents say too)
+    const ended = declared === "final" || declared === "all_done" ? "all_done" : declared === "block" || declared === "need_help" || declared === "need_human" ? "need_human" : null;
+    if (ended !== null) {
+      try { deps.settled?.(key, ended, typeof latest!.summary?.need === "string" ? latest!.summary.need : null); }
+      catch (error) { log.warn("session", "the opener of its chat was not told", { session: key, error: (error as Error).message }); }
+    }
+  }
+  // (a rotation that fails is said and gone without, never thrown out of a handover: the turn is not left under way in
+  // its old context, the afresh owed to the next station, `afreshPending`)
+  try {
+    const left = store.getSession(key)?.runtimeSessionId ?? null;
+    if (left !== null) {
+      deps.ranIn?.(key, left, null);
+      store.setRuntimeSessionId(key, null, true);
+    }
+  } catch (error) {
+    log.warn("session", "its context could not be rotated for its afresh; owed to the next station", { session: key, error: (error as Error).message });
+    if (declared === null) {
+      try {
+        store.endTurn(turn, "aborted", "other: stopped", null, null);
+        store.setRunning(key, false);
+      } catch (e) { log.warn("session", "its turn could not be ended for its afresh", { session: key, error: (e as Error).message }); }
+    }
+    return { declared, underWay: false, rotated: false, owed: true };
+  }
+  const said = code(declared === null ? "station.notice.afreshContinuing" : declared === "waiting" ? "station.notice.afreshWaiting" : "station.notice.afresh", {});
+  await postNotice(deps, key, render(said), null, null, undefined, undefined, said);
+  return { declared, underWay: declared === null, rotated: true, owed: false };
+}
+
 export async function postNotice(deps: SessionDeps, key: string, text: string, profile: string | null = null, runtime: RuntimeKind | null = null, recorded?: (where: [number, number, string]) => void, change?: RunChange, notice?: NoticeCode | null): Promise<boolean> {
   const store = deps.store;
   const latest = store.latestThread(key);
@@ -617,7 +671,9 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
       }
     } else {
       agent = await open(base);
-      if (wasCleared) told.afresh = deps.cleared?.(key, how.readBack) ?? (how.readBack ? afreshNote(key, []) : cleared(key, []));
+      // (to read its work back as the actor says, or as its row kept it over a restart or a handover between engines)
+      const readBack = how.readBack || row.readBack === true;
+      if (wasCleared) told.afresh = deps.cleared?.(key, readBack) ?? (readBack ? afreshNote(key, []) : cleared(key, []));
       told.readBackTold = true;
     }
     // (given up while its subagents were carried: ended, the session's row left as it was)

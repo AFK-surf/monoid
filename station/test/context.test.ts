@@ -8,7 +8,9 @@ import { usageNow as usageNowRun } from "../src/read/usage.ts";
 import { goesAfresh } from "../src/sessions/afresh.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { configure } from "../src/sessions/lifecycle.ts";
-import { Rig, message, reply, settle } from "./hub-fakes.ts";
+import { FakeDriver, Rig, message, reply, settle } from "./hub-fakes.ts";
+import { GO_ON_AFTER_AFRESH } from "../src/agents/instructions.ts";
+import { afreshSettle } from "../src/sessions/actor.ts";
 
 const untimed = (text: string) => text.replace(/^\[Delivered at [^\n]+\]\n/, "");
 
@@ -242,7 +244,7 @@ test("cleared to go on afresh, its next runtime session reads back its work and 
   await r.close();
 });
 
-test("cleared to go on afresh, its usage no longer says the context before nor its cache over: not offered again as its process warms", async () => {
+test("cleared to go on afresh, its usage no longer says the context before nor its cache over, and its process is not warmed ahead of the turn that reads its work back", async () => {
   const r = new Rig();
   const { key } = await done(r);
   r.store.db.prepare("UPDATE runtime_sessions SET at = 0 WHERE session_key = ?").run(key);
@@ -258,11 +260,13 @@ test("cleared to go on afresh, its usage no longer says the context before nor i
   assert.equal(await r.hub.clear(key, true), null);
   await settle();
   assert.deepEqual(context(), [undefined, true, undefined], "cleared");
-  // Its process started ahead of the next message (the chat open): a new conversation, nothing of it said yet.
+  // Asked to start its process ahead of the next message (the chat open): left for the turn that reads its work back,
+  // which a conversation opened now would not be told.
   await r.hub.warm(key);
   await settle();
-  assert.notEqual(r.session(key).runtimeSessionId, null);
-  assert.deepEqual(context(), [undefined, true, undefined], "warmed");
+  assert.equal(r.session(key).runtimeSessionId, null, "not warmed");
+  assert.equal(r.store.getSession(key)!.readBack, true, "still to read its work back");
+  assert.deepEqual(context(), [undefined, true, undefined], "not warmed");
   await r.close();
 });
 
@@ -537,5 +541,151 @@ test("afreshAfterCompactions starts afresh with readBack once compactions reach 
   await r.accept(reply(m, "9999.4", "<@UBOT> next", { addressed: true }));
   await settle();
   assert.equal(r.claude.last(), fresh, "does not retrigger once compactions reset");
+  await r.close();
+});
+
+test("gone on afresh while a turn runs: stopped quietly, never said stopped, its jobs kept, the work taken up in a new conversation that reads it back", async () => {
+  const r = new Rig();
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const old = r.claude.last();
+  assert.ok(old.busyNow);
+  assert.equal(await r.hub.clear(key, true), null, "taken while it runs, never busy");
+  await settle();
+  assert.equal(old.aborts, 1, "the turn is stopped at once");
+  assert.notEqual(r.session(key).runtimeSessionId, null, "nothing rotated while it runs");
+  old.end({ kind: "aborted" });
+  await settle();
+  const thread = r.store.latestThread(key)!.thread.id;
+  const said = r.store.entriesAfter(thread, 0).filter((e) => e.authorKind === "station").map((e) => e.text);
+  assert.ok(!said.includes("已停止当前任务"), said.join(" | "));
+  assert.ok(said.includes("已换新上下文，当前任务在新上下文中先读回需要的内容再接着做"), said.join(" | "));
+  const next = r.claude.last();
+  assert.notEqual(next, old);
+  assert.ok(next.busyNow, "a turn runs again");
+  assert.equal(next.options.resume, undefined, "in a new conversation");
+  const prompt = untimed(next.prompts.at(-1)!);
+  assert.ok(prompt.startsWith("This is a new conversation"), prompt);
+  assert.ok(prompt.endsWith(GO_ON_AFTER_AFRESH), prompt);
+  await r.close();
+});
+
+test("gone on afresh, its row keeps read_back so a process after a restart reads its work back too", async () => {
+  const r = new Rig();
+  const { m, key } = await done(r);
+  assert.equal(await r.hub.clear(key, true), null);
+  await settle();
+  assert.equal(r.store.getSession(key)!.readBack, true, "kept on its row");
+  // (the next station on the same store, nothing handed over: what the one before kept in memory is gone)
+  await r.hub.shutdown();
+  const claude = new FakeDriver("claude");
+  r.hub = r.newHub({ chats: (id) => (id === "cl" ? r.chat : undefined), drivers: [claude, new FakeDriver("codex")], internal: false });
+  await r.hub.takeUp();
+  r.hub.recover();
+  await settle();
+  await r.accept(reply(m, "9999.3", "<@UBOT> go on", { addressed: true }));
+  await settle();
+  assert.ok(untimed(claude.last().prompts[0]!).startsWith("This is a new conversation"), claude.last().prompts[0]);
+  assert.equal(r.store.getSession(key)!.readBack, undefined, "let go with the next conversation");
+  await r.close();
+});
+
+test("gone on afresh by a person while it waits on its watch: its watch, its wait and its jobs go on, only its process ends", async () => {
+  const r = new Rig();
+  r.hub.setJobs({
+    stop: async (id) => {
+      r.store.jobEnded(id, "stopped", null);
+      return r.store.getJob(id)!;
+    },
+  });
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const session = r.claude.last();
+  r.store.insertJob({
+    id: "job_p", sessionKey: key, name: "盯 CI", command: "sleep 600", cwd: "/", port: null, token: "tp", state: "running",
+    pgid: null, exitCode: null, startedAt: Date.now(), endedAt: null, restarts: 0, log: "/dev/null", watch: true,
+  });
+  await r.call(key, "chat_state", { kind: "waiting", seconds: 600, for: "盯 CI", watch: true });
+  session.complete();
+  await settle();
+  assert.equal(await r.hub.clear(key, true), null);
+  await settle();
+  assert.ok(session.disposed, "its process ended");
+  assert.equal(r.session(key).runtimeSessionId, null, "rotated");
+  assert.equal(r.store.getJob("job_p")!.state, "running", "its watch goes on");
+  const last = r.store.latestTurn(key)!;
+  assert.equal(last.summary.declared, "waiting", "its wait kept on record");
+  assert.ok(r.chat.lastText()!.startsWith("已换新上下文，等待与后台任务照旧保留"), r.chat.lastText()!);
+  // What the watch says next goes on in the new conversation, reading its work back.
+  r.hub.notify(key, "CI failed on PR #1");
+  await settle();
+  const fresh = r.claude.last();
+  assert.notEqual(fresh, session);
+  assert.equal(fresh.options.resume, undefined);
+  assert.ok(untimed(fresh.prompts[0]!).startsWith("This is a new conversation"), fresh.prompts[0]);
+  await r.close();
+});
+
+test("an afresh handed over with no process to take up is settled as its turn's end: a done or a need told once, a wait kept, none said stopped", async () => {
+  for (const [state, told] of [["all_done", "all_done"], ["need_help", "need_human"], ["waiting", null]] as const) {
+    const r = new Rig();
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const turn = r.store.latestTurn(key)!.id;
+    r.store.declareTurn(turn, state, state === "waiting" ? 600 : null);
+    const kept = r.store.latestTurn(key)!.summary.declared;
+    const settledCalls: [string, string][] = [];
+    const deps = { store: r.store, chat: () => r.chat, ranIn: (k: string, id: string, p: string | null) => r.store.ranIn(k, id, p), settled: (k: string, s: string) => settledCalls.push([k, s]) } as any;
+    const { declared, underWay } = await afreshSettle(deps, key, turn);
+    assert.equal(declared, kept);
+    assert.equal(underWay, false);
+    const last = r.store.latestTurn(key)!;
+    assert.equal(last.summary.outcome, "completed", state);
+    assert.equal(last.summary.declared, kept);
+    if (state === "waiting") assert.equal(last.summary.waitSeconds, 600);
+    assert.deepEqual(settledCalls, told === null ? [] : [[key, told]], state);
+    assert.equal(r.store.getSession(key)!.runtimeSessionId, null, "rotated");
+    assert.equal(r.store.getSession(key)!.readBack, true);
+    assert.ok(!r.chat.lastText()!.includes("已停止"), r.chat.lastText()!);
+    // (settled again, as a stale callback: the turn already ended, nothing told, said or rotated twice)
+    const said = r.chat.lastText();
+    r.store.setRuntimeSessionId(key, "rs-new");
+    assert.deepEqual(await afreshSettle(deps, key, turn), { declared: null, underWay: false, rotated: false, owed: false });
+    assert.deepEqual(settledCalls, told === null ? [] : [[key, told]], state + " once");
+    assert.equal(r.store.getSession(key)!.runtimeSessionId, "rs-new", "the new conversation untouched");
+    assert.equal(r.chat.lastText(), said, "nothing said");
+    await r.close();
+  }
+});
+
+test("an afresh handed over whose context cannot be rotated is owed to the next station, its turn not left under way in the old context", async () => {
+  const r = new Rig();
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const turn = r.store.latestTurn(key)!.id;
+  const left = r.store.getSession(key)!.runtimeSessionId;
+  const store = new Proxy(r.store, {
+    get(target, prop, receiver) {
+      if (prop === "setRuntimeSessionId") return () => { throw new Error("injected"); };
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+  const deps = { store, chat: () => r.chat, ranIn: () => {}, settled: () => {} } as any;
+  const before = r.chat.lastText();
+  assert.deepEqual(await afreshSettle(deps, key, turn), { declared: null, underWay: false, rotated: false, owed: true }, "never thrown out of the handover");
+  const last = r.store.latestTurn(key)!;
+  assert.equal(last.summary.outcome, "aborted", "not left under way to be taken up in the old context");
+  assert.equal(r.session(key).running, false);
+  assert.equal(r.store.getSession(key)!.runtimeSessionId, left, "its old context as it was, the afresh owed");
+  assert.equal(r.chat.lastText(), before, "nothing said");
   await r.close();
 });

@@ -149,6 +149,7 @@ pub fn fix_context_actions(chat : codec::Json) -> codec::Json {
             }
             session.set("canCompact", codec::Json::True)
             session.set("canClear", codec::Json::True)
+            session.set("canAfresh", codec::Json::True)
             ao.set("session", codec::Json::Object(session))
             codec::Json::Object(ao)
           }

@@ -161,6 +161,16 @@ pub struct Actor {
   /// The turn a person's change of its run stopped (`changed` with `now`): taken up again on the new run as it ends
   /// stopped (`on_turn_ended_notices_k`).
   pub mut switch_after : Option[String]
+  /// The turn a person's afresh stopped (`clear` with `readBack` while it ran): its context rotated as it ends, kept
+  /// on the new conversation: its work taken up again there (GO_ON_AFTER_AFRESH) unless it said a state first
+  /// (`on_turn_ended_notices_k`). Never a stop: its jobs, its wait and what waits to be handed stay.
+  pub mut afresh_after : Option[String]
+  /// What was left of the wait of a turn that said it waits as a person's afresh stopped it (ms): its wait goes on
+  /// from there, not anew (`on_turn_ended_finalize_k`).
+  pub mut afresh_wait_ms : Option[Double]
+  /// A person's afresh whose context could not be rotated as its turn ended: rotated before its next turn starts, which
+  /// starts nothing in its old context while it cannot be (`start_turn_k`); let go by a rotation or a person's stop.
+  pub mut afresh_pending : Bool
   pub mut turn_epoch : Int
   pub mut warm : Bool
   pub mut deferred_end : Option[DeferredEnd]
@@ -747,6 +757,9 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         turn: None,
         clear_after: None,
         switch_after: None,
+        afresh_after: None,
+        afresh_wait_ms: None,
+        afresh_pending: false,
         turn_epoch: 0,
         warm: false,
         deferred_end: None,
@@ -902,7 +915,7 @@ pub fn ActorsGen::mirror(self : ActorsGen, a : Actor) -> Unit {
     )
   }
   let start_failed = a.failed_handed != "" && !a.paused_cap
-  let state = base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("queued", sessions_core::jint(a.queued)),
     ("seen", sessions_core::jint(a.seen)),
     ("turn", turn_json),
@@ -921,7 +934,12 @@ pub fn ActorsGen::mirror(self : ActorsGen, a : Actor) -> Unit {
     ("identity", a.running_identity),
     ("runtime", sessions_core::jstr(a.runtime)),
     ("closed", sessions_core::jbool(a.phase == "closed")),
-  ])
+  ]
+  // (an afresh owed is state the next station must have: mb-actor.ts `holdsState`)
+  if a.afresh_pending {
+    fields.push(("afreshPending", sessions_core::jbool(true)))
+  }
+  let state = base_codec::json_obj(fields)
   let said = base_codec::json_stringify(builders_core::normalize_json(state))
   if said == a.mirrored {
     return
@@ -1217,6 +1235,7 @@ pub fn ActorsGen::close(self : ActorsGen, a : Actor) -> Unit {
   a.turn = None
   a.clear_after = None
   a.switch_after = None
+  a.afresh_after = None
   a.turn_epoch = a.turn_epoch + 1
   a.warm = false
   a.deferred_end = None

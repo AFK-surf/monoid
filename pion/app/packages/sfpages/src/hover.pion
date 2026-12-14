@@ -86,7 +86,8 @@ pub fn confirm_afresh_context(src : sfbase::Source, r : sfbase::ChatRef, key : S
 
 ///|
 /// What can be done to agent `key`'s context on `station` (useContextActions; `s` its session as its chat's view has
-/// it), a menu beside `from`: 压缩上下文 at once, 换新上下文 (readBack=true) and 清空上下文 (in red) asked first; neither while one is under way.
+/// it), a menu beside `from`: 压缩上下文 at once, 换新上下文 (readBack=true, `canAfresh`: its work goes on, so a turn at work
+/// too) and 清空上下文 (in red, `canClear`) asked first; neither while one is under way.
 pub fn open_context_actions(src : sfbase::Source, r : sfbase::ChatRef, key : String, s : Option[codec::Json], from : sf::Beside) -> Unit {
   guard !sfbase::chat_moving_refused(src, r) else { return }
   let station = r.station
@@ -99,10 +100,12 @@ pub fn open_context_actions(src : sfbase::Source, r : sfbase::ChatRef, key : Str
   if settings::flag(s, "canCompact") {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.compact"), fn() { run(sf::t("web-pages.chat.compact"), "session.compact", params) }, icon="shrink", disabled=busy),))
   }
-  if settings::flag(s, "canClear") {
+  if settings::flag(s, "canAfresh") {
     items.push(Some(sf::menu_item_of(sf::t("web-main.chat.afresh"), fn() {
       confirm_afresh_context(src, r, key)
     }, icon="refresh", danger=false, disabled=busy),))
+  }
+  if settings::flag(s, "canClear") {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.clear"), fn() {
       // asked as the web asks it
       sf::confirm(sf::t("web-pages.chat.clearConfirm"), sf::t("web-pages.chat.clearBody"), sf::t("web-pages.chat.clear"), danger=true, fn() { run(sf::t("web-pages.chat.clear"), "session.clear", params) })

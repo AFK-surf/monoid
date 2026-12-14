@@ -19,7 +19,7 @@ import * as instructions from "../agents/instructions.ts";
 import { handedOf, type MessageRow, type PendingMessage, type RunChange } from "../store/rows.ts";
 import { runChangeWords } from "./run-change.ts";
 import {
-  SPENT_BEFORE, cannotStartWords, cannotStartWordsCoded, codexStillOldCoded, codexTooOld, compactFailed, compactFailedCoded, compactFailedNotice,
+  SPENT_BEFORE, afreshSettle, cannotStartWords, cannotStartWordsCoded, codexStillOldCoded, codexTooOld, compactFailed, compactFailedCoded, compactFailedNotice,
   compactFailedNoticeCoded, failureNotice, failureNoticeCoded, formatDelivery, OpenAborted, handedWithChoices, lastStationSaid, limitShownNotice,
   limitShownNoticeCoded, openAgent, personRef, postNotice, promptFor, quoted, retuneAgent, shownLimitOf, t, timed,
   type DeclaredState, type SessionDeps, type Snapshot,
@@ -51,6 +51,8 @@ type Mirror = {
   identity: { model: string | null; effort: string | null; runtime: RuntimeKind } | null;
   runtime: RuntimeKind;
   closed: boolean;
+  /// An afresh owed: its context could not be rotated as its turn ended (said only when so).
+  afreshPending?: boolean;
 };
 
 /// What the program asks of the station that is no session's, and tells it, under a key of its own (`shell`).
@@ -737,7 +739,7 @@ export class MbActor {
   }
 
   holdsState(): boolean {
-    return this.#mirror.codexUpdate || this.#mirror.notices > 0 || this.#mirror.waiting || this.#mirror.refill || this.#mirror.toolsRetry || this.#mirror.warm || this.#mirror.deferredEnd;
+    return this.#mirror.codexUpdate || this.#mirror.notices > 0 || this.#mirror.waiting || this.#mirror.refill || this.#mirror.toolsRetry || this.#mirror.warm || this.#mirror.deferredEnd || this.#mirror.afreshPending === true;
   }
 
   unreadIn(thread: number, before: number): PendingMessage[] {
@@ -859,7 +861,7 @@ export class MbActor {
     }
     // Hand over a switching session until its interrupted turn ends. With no thread, recover
     // on the new settings. Only the actor sees the internal switching flag.
-    const { switching, ...rest } = snap as Snapshot & { switching?: boolean };
+    const { switching, afreshing, ...rest } = snap as Snapshot & { switching?: boolean; afreshing?: boolean };
     const agent = held?.snapshot() ?? null;
     const agentRuntime = runtimeKind((agent as { runtime?: unknown } | null)?.runtime);
     held?.detach();
@@ -870,6 +872,18 @@ export class MbActor {
     if (switching && rest.turn) {
       if (agent === null) return { ...handed, turn: null, stopRequested: false };
       return { ...handed, stopRequested: false, switchAfter: rest.turn.id };
+    }
+    // (a person's afresh, as a switch: with no process taken over, settled now as its end would be, `afreshSettle`:
+    // one that said no state is taken up again by the next station's recovery in a new conversation)
+    if (afreshing && rest.turn) {
+      if (agent === null) {
+        const settled = await afreshSettle(this.#deps, this.key, rest.turn.id);
+        // (a wait it said goes on from what was left of it on the next station, not anew; an afresh not done owed there)
+        const left = settled.declared === "waiting" && typeof rest.midWaitingMs === "number" ? { waitingMs: rest.midWaitingMs, waitingSeconds: rest.midWaitingSeconds ?? 0, midWaitingMs: null } : {};
+        const owed = settled.owed ? { afreshPending: true } : {};
+        return { ...handed, ...left, ...owed, turn: null, stopRequested: false };
+      }
+      return { ...handed, stopRequested: false, afreshAfter: rest.turn.id };
     }
     return handed;
   }
@@ -1387,7 +1401,7 @@ export class MbActor {
   #words(name: string, args: Json[]): Json | Promise<Json> {
     switch (name) {
       case "GO_ON_AFTER_AUTH": case "GO_ON_AFTER_CODEX_UPDATE": case "GO_ON_AFTER_FAILED": case "GO_ON_AFTER_CONTINUE": case "GO_ON_AFTER_OVERLOADED": case "GO_ON_AFTER_NETWORK":
-      case "GO_ON_AFTER_UNANSWERED": case "GO_ON_AFTER_REFILL": case "GO_ON_AFTER_SPENT": case "GO_ON_AFTER_STALL": case "GO_ON_AFTER_SWITCH": case "NUDGE": case "RESUME_AFTER_RESTART":
+      case "GO_ON_AFTER_UNANSWERED": case "GO_ON_AFTER_REFILL": case "GO_ON_AFTER_SPENT": case "GO_ON_AFTER_STALL": case "GO_ON_AFTER_SWITCH": case "GO_ON_AFTER_AFRESH": case "NUDGE": case "RESUME_AFTER_RESTART":
       case "TOOLS_LOST": case "BACKGROUND_STOPPED_WAITING":
         return (instructions as Json)[name];
       case "nameUntitled": return instructions.nameUntitled(args[0]);
