@@ -320,7 +320,14 @@ pub fn ClientCore::chat_tally_refresh(
         covered.push(name)
       }
     }
-    for name in self.router.lazy_chat_read_names(covered) {
+    let names = self.router.lazy_chat_read_names(covered)
+    // (a topic its jobs' chats were found kept for read no statement the router saw read `chat`: made again by name)
+    for name in JOB_CHAT_TOPICS {
+      if self.job_chats_memo.served_topics.contains(name) && !covered.contains(name) && !names.contains(name) {
+        names.push(name)
+      }
+    }
+    for name in names {
       covered.push(name)
       let only : (protocol::Topic) -> Bool = if (name == "fleet" || name == "agentRates") && !t.all_dirty && t.scopes.length() > 0 {
         let scopes = t.scopes

@@ -901,7 +901,7 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       if ev.revisions.stale(id, cut) { return Some(self.history_superseded(st, read)) }
       let before = self.db.write_generation()
       let before_entry_gen = self.db.table_generation("entry")
-      let res = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Array[base_codec::Json]] {
+      let res = self.history_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Array[base_codec::Json]] {
         match ev.apply_thread_entries_in_burst(b, id, body, quiet=true) {
           sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
           sql::SqlResult::Ok((_, entries, _)) => {
@@ -934,8 +934,7 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       let tkey = tk(st, key)
       if status >= 200 && status < 300 {
         self.transcripts.detail_refused.remove(tkey)
-        let changed = store::session_detail_put(self.db, st, key, body)
-        let threads_changed = self.session_detail_threads_put(st, body, cut=cut)
+        let (changed, threads_changed) = self.session_detail_keep(st, key, body, cut=cut)
         if changed { self.session_jobs_told(st, key) }
         let anchor = views::conversation_of_session(self.db, st, key)
         if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
