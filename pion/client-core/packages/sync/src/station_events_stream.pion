@@ -968,9 +968,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       // 2xx response headers mean the stream open succeeded (`requests.ts:473`): end open span immediately!
       opened_box[0] = true
-      if opened_at[0] < 0L {
-        opened_at[0] = rt.now()
-      }
+      if opened_at[0] < 0L { opened_at[0] = rt.now() }
+      // (the link it opened on, as its head came: one held from before it was asked is the link it replaced)
+      if !hub_watched[0] { stream_link_uid_box[0] = self.opened_stream_link_uid(adopt) }
       stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       match opening {
         Some((_, t)) => {
