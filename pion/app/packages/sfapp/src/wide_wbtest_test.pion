@@ -186,9 +186,9 @@ test "wide: a row's menu offers what its page's \"…\" does besides (分享给�
   t.right_click(x, y)
   // (in its 分享, with the rest of what shares it)
   open_share(t)
-  if !(t.query(.MenuItem, label="分享给其他 workspace") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:174: " + t.drawn_text()) }
+  if !(t.query(.MenuItem, label="共享给其他工作区") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:174: " + t.drawn_text()) }
   if !(t.query(.MenuItem, label="在 Slack 中打开") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:175: " + t.drawn_text()) }
-  t.click(.MenuItem, label="分享图片")
+  t.click(.MenuItem, label="生成长图")
   let asked = named(calls, "chat.publishPreview")
   if !(asked.length() == 1) { panic("assert_eq failed at wide_wbtest.mbt:178") }
   if !(settings::text(Some(asked[0].params), "station") == "ws1/st2") { panic("assert_eq failed at wide_wbtest.mbt:179") }
@@ -197,9 +197,9 @@ test "wide: a row's menu offers what its page's \"…\" does besides (分享给�
   let (x, y) = collections::opt_unwrap(t.find("给设置页加一个深色模式开关"))
   t.right_click(x, y)
   open_share(t)
-  if !(t.query(.MenuItem, label="复制会话链接") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:185: expected true") }
-  if !(t.query(.MenuItem, label="分享图片") is Option::None) { panic("assertion failed at wide_wbtest.mbt:186: expected true") }
-  if !(t.query(.MenuItem, label="分享给其他 workspace") is Option::None) { panic("assertion failed at wide_wbtest.mbt:187: expected true") }
+  if !(t.query(.MenuItem, label="复制链接") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:185: expected true") }
+  if !(t.query(.MenuItem, label="生成长图") is Option::None) { panic("assertion failed at wide_wbtest.mbt:186: expected true") }
+  if !(t.query(.MenuItem, label="共享给其他工作区") is Option::None) { panic("assertion failed at wide_wbtest.mbt:187: expected true") }
 }
 
 ///|
@@ -272,7 +272,7 @@ test "wide: ⌘K over a chat offers what its keys and bar do (归档, 执行历�
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
-  for words in ["执行历史", "发送文件", "接力到频道"] {
+  for words in ["执行历史", "发送文件", "在频道中继续"] {
     t.clear()
     t.type_text(words)
     t.frame()

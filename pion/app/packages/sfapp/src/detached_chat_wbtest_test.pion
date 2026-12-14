@@ -124,7 +124,7 @@ fn detached_picture(pick : Bool) -> Unit {
     t.in_window(wid, fn() { open_share(t) })
     pair.settle()
   }
-  t.in_window(wid, fn() { t.tap_text(if pick { "多选" } else { "分享图片" }) })
+  t.in_window(wid, fn() { t.tap_text(if pick { "多选" } else { "生成长图" }) })
   pair.settle()
   if !pick {
     if replies.length() != 1 { panic("missing picture request") }
