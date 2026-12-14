@@ -267,6 +267,8 @@ fn select_profile_with_config(
   // (a new chat's admission: the sessions given messages here but not yet started, by profile
   // (connect_account_sched.pion `connect_pending_starts`), counted with those under way)
   pending_active~ : Option[Map[String, Int]] = None,
+  // (the profiles' last checks a caller read for this one judgment, reused across its picks; none: read here)
+  snap~ : Option[ProfileStatusSnapshot] = None,
 ) -> Result[station_drivers::Profile, String] {
   if runtime == "acp" && listed.length() != 1 { return Err("Choose one ACP profile by ID or unique name") }
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
@@ -278,7 +280,7 @@ fn select_profile_with_config(
     Arr(v) => v
     _ => [base_codec::json_obj([("id", base_codec::json_str("default")), ("runtime", base_codec::json_str(runtime)), ("home", base_codec::json_str("profiles/default"))])]
   }
-  let snap = ProfileStatusSnapshot::load(db)
+  let snap = ProfileStatusSnapshot::given_or_load(snap, db)
   let candidates : Array[station_drivers::Profile] = []
   let active : Map[String, Int] = Map::new()
   let caps : Map[String, Int] = Map::new()
@@ -514,8 +516,11 @@ fn select_profile_across_with_config(
   strict : Bool,
   only_paid~ : Bool = false,
   moving~ : Bool = false,
+  snap~ : Option[ProfileStatusSnapshot] = None,
 ) -> Result[(String, station_drivers::Profile), String] {
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, moving~) {
+  // (one read of the profiles' checks for the pick on its own runtime and on every other it tries)
+  let snap = Some(ProfileStatusSnapshot::given_or_load(snap, db))
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, moving~, snap~) {
     Ok(p) => return Ok((runtime, p))
     Err(same_err) => {
       if runtime == "acp" || listed.length() > 0 || model.is_none() { return Err(same_err) }
@@ -530,7 +535,7 @@ fn select_profile_across_with_config(
         for other_rt in rts {
           if other_rt == "" || other_rt == "acp" || has_name(seen_rt, other_rt) { continue }
           seen_rt.push(other_rt)
-          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, moving~) {
+          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, moving~, snap~) {
             Ok(p) => return Ok((other_rt, p))
             Err(_) => ()
           }
@@ -553,16 +558,18 @@ fn select_profile_across(
   strict : Bool,
   only_paid~ : Bool = false,
   moving~ : Bool = false,
+  snap~ : Option[ProfileStatusSnapshot] = None,
 ) -> Result[(String, station_drivers::Profile), String] {
   let cfg = disk_json(w, owner.data + "/config.json")?
   let home = home_workspace(w, owner.data)
   let now_ms = owner.wall_ms(w)
-  select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, moving~)
+  select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, moving~, snap~)
 }
 
 // `among`: the session's runtime's profiles of its workspace (`workspace_runtime_candidates`): its own no longer
 // running its model while one of them does (`pool.ts` `fitsModel`, accounts.ts `runOn`'s `keeps`), it goes.
-fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, now_ms : Int64, rt : String, prof_id : String, model : Option[String], among~ : Array[station_drivers::Profile] = []) -> Bool {
+// `snap`: the profiles' checks the caller read for this turn; none: this profile's row alone is read, once.
+fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, now_ms : Int64, rt : String, prof_id : String, model : Option[String], among~ : Array[station_drivers::Profile] = [], snap~ : Option[ProfileStatusSnapshot] = None) -> Bool {
   let prof_raw = match parse_profile_config(cfg, owner.data, prof_id, rt) {
     Ok(p) => p
     Err(_) => return true
@@ -570,13 +577,14 @@ fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner
   if owner.failover.tools.is_tools_out(prof_id, rt, now_ms) { return true }
   let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof_raw.model }
   let is_agy = rt == "agy" || (match profile_entry_of(cfg, prof_id) { Some(e) => entry_runs_agy(e); None => false })
-  let health = candidate_health_at(db, prof_id, Some(owner), now_ms, account_key=resolve_account_key(db, prof_raw), agy=is_agy, model=eff_model)
+  let snap = match snap { Some(s) => s; None => ProfileStatusSnapshot::load_one(db, prof_id) }
+  let health = snap.health_at(prof_id, Some(owner), now_ms, account_key=snap.resolve_account_key(prof_raw), agy=is_agy, model=eff_model)
   if health.spent { return true }
   match health.check {
     Some(check) if check.state == "login" || check.state == "failed" => return true
     _ => ()
   }
-  let prof = live_catalog(db, prof_raw)
+  let prof = snap.live_catalog(prof_raw)
   if agy_all_live_models_disabled(prof, rt, health.check) || live_check_omits_model(prof, rt, health.check, model) { return true }
   if among.length() > 0 && !fits_model(among, prof, rt, model) { return true }
   let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
@@ -601,7 +609,9 @@ fn maybe_failover_before_turn_with_config(
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
-  let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home)
+  // (one read of the profiles' checks for every judgment of this turn's account below: nothing here writes them)
+  let snap = Some(ProfileStatusSnapshot::load(db))
+  let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home, snap~)
   let mut in_among = false
   for p in among {
     if p.id == prof_id {
@@ -611,19 +621,19 @@ fn maybe_failover_before_turn_with_config(
   }
   if pinned && in_among { return (rt, prof_id) }
   if !pinned && !owner.failover.cap_queue.is_queued(key) {
-    match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws) {
+    match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws, snap~) {
       Some(back_id) => return (rt, back_id)
       None => ()
     }
   }
-  if in_among && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~) {
+  if in_among && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~, snap~) {
     return (rt, prof_id)
   }
-  let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home)
+  let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~)
   let only_paid = owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt)
   let next_res = match w_opt {
-    Some(w) => select_profile_across(w, db, owner, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, moving=true)
-    None => select_profile_across_with_config(None, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, moving=true)
+    Some(w) => select_profile_across(w, db, owner, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, moving=true, snap~)
+    None => select_profile_across_with_config(None, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, moving=true, snap~)
   }
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
@@ -838,8 +848,9 @@ fn spend_profile_commit(
         Some((updated, afresh_note)) => {
           let to_label = profile_label_in_cfg(cfg, next.id)
           post_account_switch_notice(w, db, owner.data, key, from_label, to_label, now_ms)
-          let next_acc = resolve_account_key(db, next)
-          let next_health = candidate_health_at(db, next.id, Some(owner), now_ms, account_key=next_acc)
+          let next_status = ProfileStatusSnapshot::load_one(db, next.id)
+          let next_acc = next_status.resolve_account_key(next)
+          let next_health = next_status.health_at(next.id, Some(owner), now_ms, account_key=next_acc)
           let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, model), now_ms + 1L, account_key=next_acc)
           return (Switched(from_label, to_label, runtime, next.id), Some((updated, afresh_note)))
         }
@@ -1024,8 +1035,9 @@ fn on_quota_updated_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, pr
   account_summary_due()
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let label = profile_label_in_cfg(cfg, profile_id)
-  let acc_key = resolve_account_key_by_id(w, db, cfg, owner.data, profile_id, "")
-  let health = candidate_health_at(db, profile_id, Some(owner), now_ms, account_key=acc_key)
+  let status = ProfileStatusSnapshot::load_one(db, profile_id)
+  let acc_key = resolve_account_key_by_id(w, db, cfg, owner.data, profile_id, "", snapshot=Some(status))
+  let health = status.health_at(profile_id, Some(owner), now_ms, account_key=acc_key)
   for key in owner.active.keys() {
     if owner.active[key].profile == profile_id {
       let model = match db.first("SELECT model FROM sessions WHERE key=?", [base_codec::json_str(key)]) { Ok(Some(r)) => optional(text_column(r, "model")); _ => None }

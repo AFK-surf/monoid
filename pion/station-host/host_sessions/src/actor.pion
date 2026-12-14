@@ -1627,7 +1627,8 @@ fn actor_handle_ended_with(
         None => match entry { Some(e) => optional(field(e, "model")); None => None }
       }
       let agy = runtime == "agy" || (match entry { Some(e) => entry_runs_agy(e); None => false })
-      (circuit_account(w_opt, db, owner, run.profile, runtime), started, spent_scope(agy, candidate_health_at(db, run.profile, None, now_ms).quota, ran))
+      let status = ProfileStatusSnapshot::load_one(db, run.profile)
+      (circuit_account(w_opt, db, owner, run.profile, runtime, snapshot=Some(status)), started, spent_scope(agy, status.health_at(run.profile, None, now_ms).quota, ran))
     } else {
       ("", 0L, "")
     }
