@@ -575,6 +575,7 @@ pub fn kinds_card_node(parent : view::View, rows : (view::View) -> Unit, loc~ : 
     .padding(.Is((card_pad, notify_kinds_y, card_pad, notify_kinds_foot)), loc="src/controls/notify_node.pion@ui")
     |> ignore
     settings_card_shell_node(k)
+    settings_rows_rule_node(k, card_pad)
     rows(k)
   }, loc="src/controls/notify_node.pion@ui")
   |> ignore
