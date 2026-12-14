@@ -92,6 +92,8 @@ fn plugin_grant_words(key : String) -> String {
     "connect" => sf::t("web-pages.plugins.ws.perm.connect")
     "connect.identity_claim" => sf::t("web-pages.plugins.ws.perm.connectClaim")
     "ui.view" => sf::t("web-pages.plugins.ws.perm.uiView")
+    "ui.service" => sf::t("web-pages.plugins.ws.perm.uiService")
+    "ui.file" => sf::t("web-pages.plugins.ws.perm.uiFile")
     _ => sf::t("web-pages.plugins.ws.perm.other", args=[("key", key)])
   }
 }
@@ -564,7 +566,9 @@ pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settin
     sf::page_card_node(b, fn(k) {
       // (10 in from its edges: its corner the buttons' in it and that, the corner rule's)
       sf::style_node(k, fn() { ui::style(px=.S2_5, py=.S2_5) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
-      sfbase::plugin_view_node(k, src, ws, id, view, of=station)
+      sfbase::plugin_view_node(k, src, ws, id, view, of=station, embed=fn(eb, emb) {
+        plugin_embed_node(eb, src, ws(), emb)
+      })
     }, loc="src/sfpages/plugin_workspace.pion@stillfail")
   })
 }

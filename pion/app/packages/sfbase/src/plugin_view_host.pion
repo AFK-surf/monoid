@@ -71,6 +71,15 @@ pub enum PluginViewState {
 }
 
 ///|
+/// Host-mediated embed requested by a `main_page` plugin view via `Effect::UiEmbed`.
+#derive(Eq)
+pub enum PluginViewEmbed {
+  None
+  Service(String, String)
+  File(String, String, String)
+}
+
+///|
 pub struct PluginView {
   pub key : String
   pub plugin : String
@@ -95,6 +104,8 @@ pub struct PluginView {
   /// What it draws: a widget's store of its own (no mini-program in it), its presses told to `plugin_view_event`.
   store : VizMbuiStore
   pub state : signals::Signal[PluginViewState]
+  /// The host-mediated embed requested by a `main_page` view (`None` for pure `.mbui` views or `sidebar_applet`).
+  pub embed : signals::Signal[PluginViewEmbed]
   /// The view's title as its manifest says it.
   pub title : signals::Signal[String]
   /// What it asked for that was refused (`ui_draft`, `kv_put`, …), the latest 16.
@@ -165,6 +176,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     fuel_left: 0L,
     store,
     state: signals::signal(PluginViewState::Loading),
+    embed: signals::signal(PluginViewEmbed::None),
     title: signals::signal(""),
     refused: [],
     logs: [],
@@ -236,6 +248,7 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   v.sha = ""
   v.asked = ""
   v.api_refused = ""
+  v.embed.set(PluginViewEmbed::None)
   v.state.set(PluginViewState::Stopped(why))
 }
 
@@ -348,6 +361,19 @@ fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
   let caps : Array[proto::Json] = []
   for c in plugin_view_capabilities() {
     caps.push(proto::js(c))
+  }
+  if v.slot == "main_page" {
+    match v.manifest {
+      Some(m) => {
+        if m.capabilities.ui_services.length() > 0 {
+          caps.push(proto::js("ui.service"))
+        }
+        if m.capabilities.ui_files.length() > 0 {
+          caps.push(proto::js("ui.file"))
+        }
+      }
+      Option::None => ()
+    }
   }
   fields.push(("capabilities", proto::Json::Arr(caps)))
   fields
@@ -654,6 +680,7 @@ fn pv_state_proto(v : PluginView) -> proto::Json {
 /// What a press sets, held till all of it was taken (pv_shown).
 struct PvStage {
   mut root : Option[codec::Json]
+  mut embed : Option[PluginViewEmbed]
   patch : collections::OrderedMap[String, codec::Json]
 }
 
@@ -666,7 +693,7 @@ fn pv_run(v : PluginView, op : Int, fields : Array[(String, proto::Json)]) -> Re
     _ => return Err("not loaded")
   }
   v.fuel_left = plugin_view_fuel_most
-  let stage = PvStage::{ root: Option::None, patch: collections::ordered_map_new() }
+  let stage = PvStage::{ root: Option::None, embed: Option::None, patch: collections::ordered_map_new() }
   fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
   match pv_steps(v, m, bytes, stage, op, proto::json_text(proto::obj(fields))) {
     Ok(_) => {
@@ -699,7 +726,7 @@ fn pv_steps(v : PluginView, m : proto::Manifest, bytes : Bytes, stage : PvStage,
         if state.length() > 0 && steps >= m.limits.max_async_steps {
           return Err("more than " + m.limits.max_async_steps.to_string() + " steps")
         }
-        let results = pv_take(v, stage, effects)?
+        let results = pv_take(v, m, stage, effects)?
         if state.length() == 0 {
           return Ok(())
         }
@@ -716,7 +743,7 @@ fn pv_steps(v : PluginView, m : proto::Manifest, bytes : Bytes, stage : PvStage,
 /// What a step's `effects` set, staged in `stage`, and the results its continuation is handed: a view's own effects
 /// alone (`effect_allowed_in(Ui, …)`), its station half answered `unsupported`, a follow-up draft refused. Err: one of
 /// them is none a view may have, or malformed, or the state would be over plugin_view_state_most (the stage is dropped).
-fn pv_take(v : PluginView, stage : PvStage, effects : Array[proto::Effect]) -> Result[Array[proto::AsyncResult], String] {
+fn pv_take(v : PluginView, m : proto::Manifest, stage : PvStage, effects : Array[proto::Effect]) -> Result[Array[proto::AsyncResult], String] {
   let results : Array[proto::AsyncResult] = []
   for e in effects {
     if !proto::effect_allowed_in(proto::OpClass::Ui, e) {
@@ -738,6 +765,24 @@ fn pv_take(v : PluginView, stage : PvStage, effects : Array[proto::Effect]) -> R
         results.push(proto::AsyncResult::Failed(id, "unsupported", "a view in the app asks its station nothing"))
       }
       proto::Effect::UiDraftFollowup(_) => pv_keep(v.refused, "ui_draft")
+      proto::Effect::UiEmbed(ek, station, target, root) =>
+      if v.slot != "main_page" {
+        pv_keep(v.refused, "ui_embed: main_page only")
+        return Err("ui_embed: main_page only")
+      } else {
+        match proto::check_effect(m, proto::OpClass::Ui, e) {
+          Ok(_) =>
+          if ek == "service" {
+            stage.embed = Some(PluginViewEmbed::Service(station, target))
+          } else if ek == "file" {
+            stage.embed = Some(PluginViewEmbed::File(station, root, target))
+          }
+          Err(pe) => {
+            pv_keep(v.refused, "ui_embed: " + pe.message)
+            return Err("ui_embed: " + pe.message)
+          }
+        }
+      }
       _ => ()
     }
   }
@@ -776,6 +821,16 @@ fn pv_shown(v : PluginView, stage : PvStage) -> Unit {
       v.store.tree_ver.set(v.store.tree_ver.untracked() + 1)
     }
     _ => ()
+  }
+  match stage.embed {
+    Some(emb) =>
+    if v.embed.untracked() != emb {
+      v.embed.set(emb)
+    }
+    Option::None =>
+    if stage.root is Some(_) && !(v.embed.untracked() is PluginViewEmbed::None) {
+      v.embed.set(PluginViewEmbed::None)
+    }
   }
 }
 

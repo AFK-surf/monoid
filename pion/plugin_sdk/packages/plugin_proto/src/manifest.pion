@@ -54,6 +54,8 @@ pub let VIEW_SLOTS : Array[String] = ["message_card", "sidebar_applet", "main_pa
 pub let VIEW_ICONS : Array[String] = [
   "boxes", "chart", "watch", "terminal", "folder", "file", "monitor", "server", "plug", "quota", "star", "bell", "list",
 ]
+/// File extensions a `main_page` view may ask the host to render via `capabilities.uiFiles`.
+pub let UI_FILE_EXTS : Array[String] = [".html", ".htm", ".md", ".markdown", ".mbui"]
 pub let HOOK_EVENTS : Array[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
@@ -173,6 +175,17 @@ pub struct SecretDecl {
   pub inject : Option[InjectSpec]
 }
 
+pub struct UiServiceTarget {
+  pub station : String
+  pub job_name : String
+}
+
+pub struct UiFileTarget {
+  pub station : String
+  pub root : String
+  pub path : String
+}
+
 pub struct Capabilities {
   pub http : NetCap
   pub ws : NetCap
@@ -181,6 +194,8 @@ pub struct Capabilities {
   pub workspace_read : Array[String]
   pub sched_signal_prefix : Option[String]
   pub identity_claim : Bool
+  pub ui_services : Array[UiServiceTarget]
+  pub ui_files : Array[UiFileTarget]
 }
 
 pub struct Limits {
@@ -1009,6 +1024,35 @@ fn parse_net(v : V, j : Json, key : String, scheme : String) -> NetCap {
   }
 }
 
+/// Whether `root` is a valid station drive root name for `capabilities.uiFiles` (1..64 printable bytes, no path separators or `..`).
+pub fn is_valid_ui_root(root : String) -> Bool {
+  root.length() > 0 && is_printable_text(root, 64) && root.index_of("/") < 0 && root.index_of("\\") < 0 && root != "." &&
+  root != ".."
+}
+
+/// Whether `path` is a safe relative POSIX file path with an allowlisted board extension (`UI_FILE_EXTS`).
+pub fn is_valid_ui_file_path(path : String) -> Bool {
+  if path.length() == 0 || !is_printable_text(path, 256) {
+    return false
+  }
+  if path.starts_with("/") || path.ends_with("/") || path.index_of("\\") >= 0 {
+    return false
+  }
+  let segs = path.split("/")
+  for seg in segs {
+    if seg.length() == 0 || seg == "." || seg == ".." {
+      return false
+    }
+  }
+  let low = ascii_lower(path)
+  for ext in UI_FILE_EXTS {
+    if low.ends_with(ext) && low.length() > ext.length() {
+      return true
+    }
+  }
+  false
+}
+
 fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
   let none = Capabilities::{
     http: NetCap::{ outbound: [], allow_private_ip: false },
@@ -1018,13 +1062,20 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     workspace_read: [],
     sched_signal_prefix: None,
     identity_claim: false,
+    ui_services: [],
+    ui_files: [],
   }
   let c = match j {
     None => return none
     Some(c) => c
   }
   let path = "capabilities"
-  if !check_keys(v, c, path, ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim"]) {
+  if !check_keys(
+    v,
+    c,
+    path,
+    ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim", "uiServices", "uiFiles"],
+  ) {
     return none
   }
   let http = parse_net(v, c, "http", "https")
@@ -1147,7 +1198,73 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     None => ()
   }
   let identity_claim = opt_bool(v, c, "identityClaim", path)
-  Capabilities::{ http, ws, kv, secrets, workspace_read, sched_signal_prefix, identity_claim }
+  let ui_services : Array[UiServiceTarget] = []
+  match jget(c, "uiServices") {
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "capabilities.uiServices", 8)
+      let seen : Map[String, Bool] = Map([])
+      for i, x in xs {
+        let p = "capabilities.uiServices[" + i.to_string() + "]"
+        if !check_keys(v, x, p, ["station", "jobName"]) {
+          continue
+        }
+        let station = req_str(v, x, "station", p)
+        let job_name = req_str(v, x, "jobName", p)
+        if station.length() > 0 && !is_printable_text(station, 128) {
+          v.add(p + ".station", "invalid", "1..128 bytes of printable text")
+        }
+        if job_name.length() > 0 && !is_printable_text(job_name, 128) {
+          v.add(p + ".jobName", "invalid", "1..128 bytes of printable text")
+        }
+        let k = station + "\u{0}" + job_name
+        if station.length() > 0 && job_name.length() > 0 {
+          if seen.get(k).is_some() {
+            v.add(p, "duplicate", "duplicate uiService target `" + station + "/" + job_name + "`")
+          }
+          seen.set(k, true)
+        }
+        ui_services.push(UiServiceTarget::{ station, job_name })
+      }
+    }
+    Some(_) => v.add("capabilities.uiServices", "type", "must be an array")
+    None => ()
+  }
+  let ui_files : Array[UiFileTarget] = []
+  match jget(c, "uiFiles") {
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "capabilities.uiFiles", 8)
+      let seen : Map[String, Bool] = Map([])
+      for i, x in xs {
+        let p = "capabilities.uiFiles[" + i.to_string() + "]"
+        if !check_keys(v, x, p, ["station", "root", "path"]) {
+          continue
+        }
+        let station = req_str(v, x, "station", p)
+        let root = req_str(v, x, "root", p)
+        let fpath = req_str(v, x, "path", p)
+        if station.length() > 0 && !is_printable_text(station, 128) {
+          v.add(p + ".station", "invalid", "1..128 bytes of printable text")
+        }
+        if root.length() > 0 && !is_valid_ui_root(root) {
+          v.add(p + ".root", "invalid", "must be a plain drive root name (1..64 printable bytes, no path separators)")
+        }
+        if fpath.length() > 0 && !is_valid_ui_file_path(fpath) {
+          v.add(p + ".path", "invalid", "must be a relative POSIX path ending in .html, .htm, .md, .markdown, or .mbui")
+        }
+        let k = station + "\u{0}" + root + "\u{0}" + fpath
+        if station.length() > 0 && root.length() > 0 && fpath.length() > 0 {
+          if seen.get(k).is_some() {
+            v.add(p, "duplicate", "duplicate uiFile target `" + station + "/" + root + "/" + fpath + "`")
+          }
+          seen.set(k, true)
+        }
+        ui_files.push(UiFileTarget::{ station, root, path: fpath })
+      }
+    }
+    Some(_) => v.add("capabilities.uiFiles", "type", "must be an array")
+    None => ()
+  }
+  Capabilities::{ http, ws, kv, secrets, workspace_read, sched_signal_prefix, identity_claim, ui_services, ui_files }
 }
 
 fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
@@ -1286,6 +1403,19 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   contributes.connect.is_none() &&
   contributes.tools.length() == 0 {
     v.add("capabilities.schedSignal", "unused", "schedule signals are written from hooks, tools, connects or providers")
+  }
+  if (capabilities.ui_services.length() > 0 || capabilities.ui_files.length() > 0) && unknown_points.length() == 0 {
+    let mut has_main_page = false
+    for vw in contributes.views {
+      if vw.slot == "main_page" {
+        has_main_page = true
+        break
+      }
+    }
+    if !has_main_page {
+      let p = if capabilities.ui_services.length() > 0 { "capabilities.uiServices" } else { "capabilities.uiFiles" }
+      v.add(p, "unused", "host-mediated service/file embeds require a `main_page` view")
+    }
   }
   if v.issues.length() > 0 {
     return Err(v.issues)

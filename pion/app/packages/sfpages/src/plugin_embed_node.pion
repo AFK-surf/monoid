@@ -1,0 +1,169 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// Host-mediated embeds for `views.main_page` plugin views (`Effect::UiEmbed`, validated against granted
+// `capabilities.uiServices` / `capabilities.uiFiles` in `sfbase::plugin_view_host`). Shared by desktop
+// (`sfdesk::plugin_main_node`) and mobile (`sfpages::plugin_view_page_node`).
+
+///|
+/// Resolve a manifest station target (station id or display name, case-insensitive) to a workspace station id.
+fn plugin_resolve_station(src : sfbase::Source, ws : String, target : String) -> String {
+  let want = utf16::to_lower(target)
+  match sfbase::station_rows(src, ws).value {
+    Some(codec::Json::Array(rows)) => {
+      for r in rows {
+        let id = settings::text(Some(r), "id")
+        if id == target {
+          return id
+        }
+      }
+      for r in rows {
+        if utf16::to_lower(settings::text(Some(r), "name")) == want {
+          return settings::text(Some(r), "id")
+        }
+      }
+      target
+    }
+    _ => target
+  }
+}
+
+///|
+/// Find a running web service job on `station_id` (or `station_target`) matching `job_name` from `longJobs`.
+fn plugin_find_service_job(v : Option[codec::Json], station_id : String, station_target : String, job_name : String) -> Option[codec::Json] {
+  for field in ["groups", "otherGroups"] {
+    for g in settings::items(v, field) {
+      for j in settings::items(Some(g), "jobs") {
+        let st = settings::text(Some(j), "station")
+        let nm = settings::text(Some(j), "name")
+        let port = settings::number(Some(j), "port").to_int()
+        if (st == station_id || st == station_target) && nm == job_name && port > 0 {
+          return Some(j)
+        }
+      }
+    }
+  }
+  Option::None
+}
+
+///|
+/// Host-mediated web service embed for a `main_page` plugin view (`Effect::UiEmbed("service", ...)`).
+fn plugin_embed_service_node(parent : view::View, src : sfbase::Source, ws : String, station_target : String, job_name : String) -> Unit {
+  let asked = collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("every", codec::Json::True)])
+  let found_job = fn() {
+    let snap = src.topic("longJobs", asked).get().snapshot()
+    let st_id = plugin_resolve_station(src, ws, station_target)
+    (snap.value is Some(_), st_id, plugin_find_service_job(snap.value, st_id, station_target, job_name))
+  }
+  parent.switch_by(fn() {
+    let (loaded, st_id, job) = found_job()
+    let jid = match job { Some(j) => settings::text(Some(j), "id"), Option::None => "" }
+    (loaded, st_id, jid)
+  }, fn(b, now) {
+    let (loaded, st_id, jid) = now
+    b.grow(.Is(1.0), loc="src/sfpages/plugin_embed_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+    if !loaded {
+      sf::read_words_node(b, fn() { sfbase::svc("common.reading") }, fn() { sf::caption }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+      return
+    }
+    if jid == "" {
+      sf::read_words_node(b, fn() { sfbase::svc("android-chat.preview.stopped", args=[("name", job_name)]) }, fn() { sf::caption }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+      return
+    }
+    service_view_node(b, src, st_id, jid, fn() {
+      let (_, _, j) = found_job()
+      ServiceNow::{
+        port: settings::number(j, "port").to_int(),
+        name: job_name,
+        restarting: settings::flag(j, "restarting"),
+        restarts: settings::number(j, "restarts").to_int(),
+        session: settings::text(j, "session"),
+      }
+    }, fn() { b.window_w() }, loc="src/sfpages/plugin_embed_node.pion@stillfail")
+  }, loc="src/sfpages/plugin_embed_node.pion@stillfail")
+}
+
+///|
+/// Host-mediated static file embed for a `main_page` plugin view (`Effect::UiEmbed("file", ...)`).
+/// Supports `.html`/`.htm` (sandboxed `FilePage`), `.md`/`.markdown` (`sf::markdown_node`), and `.mbui` (`viz_render_node`).
+fn plugin_embed_file_node(parent : view::View, src : sfbase::Source, ws : String, station_target : String, root : String, path : String) -> Unit {
+  let seq : signals::Signal[Int] = signals::signal(0)
+  let loaded : signals::Signal[Option[Result[String, String]]] = signals::signal(Option::None)
+  let low = utf16::to_lower(path)
+  parent.box(fn(col) {
+    col.grow(.Is(1.0), loc="src/sfpages/plugin_embed_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+    col.box(fn(bar) {
+      sf::style_node(bar, fn() { ui::style(row=true, gap=.S2, align=.ACenter, pb=.S2) }, loc="src/sfpages/plugin_embed_node.pion@stillfail")
+      sf::words_node(bar, fn() { station_target + " · " + path }, fn() { ui::text_style(size=.Meta, color=.Subtle, leading=.L4_75, wrap=false) }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("common.retry") }, fn() { seq.set(seq.untracked() + 1) }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/plugin_embed_node.pion@stillfail")
+    |> ignore
+    col.reacts(fn() { (plugin_resolve_station(src, ws, station_target), seq.get()) }, fn(pair) {
+      let (st_id, cur) = pair
+      loaded.set(Option::None)
+      let p = collections::ordered_map_from_array([
+        ("station", codec::Json::String(st_id)),
+        ("root", codec::Json::String(root)),
+        ("path", codec::Json::String(path)),
+        ("offset", codec::Json::Number(0.0, Option::None)),
+        ("length", codec::Json::Number(1048576.0, Option::None)),
+      ])
+      (src.read_bytes)("drive.read", codec::Json::Object(p), fn(r) {
+        if seq.untracked() != cur {
+          return
+        }
+        match r {
+          Ok((_, bytes)) => loaded.set(Some(Ok(bytes.to_string())))
+          Err(e) => loaded.set(Some(Err(settings::text(Some(e), "message"))))
+        }
+      })
+    })
+    col.pick(fn() { (seq.get(), loaded.get()) }, fn(body, state) {
+      body.grow(.Is(1.0), loc="src/sfpages/plugin_embed_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+      let (cur, res) = state
+      match res {
+        Option::None => sf::read_words_node(body, fn() { sfbase::svc("common.reading") }, fn() { sf::caption }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+        Some(Err(e)) => sf::read_words_node(body, fn() { e }, fn() { sf::body.then(sf::bad) }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+        Some(Ok(text)) =>
+        if low.ends_with(".html") || low.ends_with(".htm") {
+          let st_id = plugin_resolve_station(src, ws, station_target)
+          let f = sfbase::FilePage::{ html: text, state: Option::None, station: st_id, key: "plugin-file:" + root + ":" + cur.to_string(), path: path }
+          let job = "file:plugin:" + root + ":" + path + ":" + cur.to_string()
+          service_view_node(body, src, st_id, job, fn() {
+            ServiceNow::{ port: 0, name: path, restarting: false, restarts: 0, session: "" }
+          }, fn() { body.window_w() }, file=Some(f), loc="src/sfpages/plugin_embed_node.pion@stillfail")
+        } else if low.ends_with(".md") || low.ends_with(".markdown") {
+          body.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+            sf::markdown_node(sc, fn() { text }, size=fn() { 13.0 }, ink=fn() { sf::theme().p.text }, document=true, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+          }) |> ignore
+        } else if low.ends_with(".mbui") {
+          match sfbase::viz_mbui_parse(path, text) {
+            Some(widget) =>
+            body.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+              sfbase::viz_mbui_node(sc, "viewer/plugin-file/" + ws + "/" + station_target + "/" + root + "/" + path + "/" + cur.to_string(), widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+            }) |> ignore
+            Option::None => sf::read_words_node(body, fn() { "invalid .mbui" }, fn() { sf::body.then(sf::bad) }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+          }
+        }
+      }
+    }, loc="src/sfpages/plugin_embed_node.pion@stillfail")
+  }, loc="src/sfpages/plugin_embed_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Render a validated `PluginViewEmbed` emitted by a `main_page` plugin view.
+pub fn plugin_embed_node(parent : view::View, src : sfbase::Source, ws : String, emb : sfbase::PluginViewEmbed) -> Unit {
+  match emb {
+    sfbase::PluginViewEmbed::Service(station, job_name) => plugin_embed_service_node(parent, src, ws, station, job_name)
+    sfbase::PluginViewEmbed::File(station, root, path) => plugin_embed_file_node(parent, src, ws, station, root, path)
+    sfbase::PluginViewEmbed::None => ()
+  }
+}

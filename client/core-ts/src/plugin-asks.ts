@@ -143,7 +143,9 @@ const HOOK_EVENTS = ["chat.created", "chat.state_changed", "turn.started", "turn
 const PROVIDER_KINDS = ["credentials", "signal"];
 /// A manifest's keys, its capabilities' and what `workspaceRead` names, as this core knows them (`manifest.pion`).
 const MANIFEST_KEYS = ["schema", "id", "version", "name", "summary", "abi", "wasm", "contributes", "capabilities", "limits", "apiVersions"];
-const CAPABILITY_KEYS = ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim"];
+const CAPABILITY_KEYS = ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim", "uiServices", "uiFiles"];
+const UI_SERVICE_KEYS = ["station", "jobName"];
+const UI_FILE_KEYS = ["station", "root", "path"];
 const WORKSPACE_READ = ["projects", "chats.meta", "members.public", "stations.meta"];
 /// The ABI every plugin of schema 1 speaks (`manifest.pion` `ABI_V1`).
 const ABI_V1 = "monoid-plugin-v1";
@@ -168,6 +170,8 @@ function knowsCapabilities(caps: Record<string, unknown>): boolean {
   if (caps.secrets !== undefined && (!Array.isArray(caps.secrets) || !caps.secrets.every((s) => keysIn(s, SECRET_KEYS) && isObj(s) && (s.mode === undefined || s.mode === "inject" || s.mode === "raw") && keysIn(s.inject, INJECT_KEYS)))) return false;
   if (!keysIn(caps.schedSignal, ["taintPrefix"]) || (isObj(caps.schedSignal) && typeof caps.schedSignal.taintPrefix !== "string")) return false;
   if (caps.identityClaim !== undefined && typeof caps.identityClaim !== "boolean") return false;
+  if (caps.uiServices !== undefined && (!Array.isArray(caps.uiServices) || !caps.uiServices.every((s) => isObj(s) && keysIn(s, UI_SERVICE_KEYS) && typeof s.station === "string" && s.station.length > 0 && typeof s.jobName === "string" && s.jobName.length > 0))) return false;
+  if (caps.uiFiles !== undefined && (!Array.isArray(caps.uiFiles) || !caps.uiFiles.every((f) => isObj(f) && keysIn(f, UI_FILE_KEYS) && typeof f.station === "string" && f.station.length > 0 && typeof f.root === "string" && f.root.length > 0 && typeof f.path === "string" && f.path.length > 0))) return false;
   return caps.workspaceRead === undefined || (Array.isArray(caps.workspaceRead) && caps.workspaceRead.every((w) => typeof w === "string" && WORKSPACE_READ.includes(w)));
 }
 
