@@ -63,7 +63,7 @@ test "the grounds untinted: in no hue whatever the theme, as light as the orange
     set_dark(Some(dark))
     set_accent("")
     let plain = grounds(theme().p)
-    let own = grounds(if dark { dark_palette } else { light_palette })
+    let own = grounds(if dark { lit_grounds(dark_palette, true) } else { light_palette })
     for i, c in plain {
       if !(grey(c)) { panic("assertion failed at custom_tone_wbtest.mbt:64: \{dark} \{i}: a grey") }
       // (as light as the orange's own: what is read on it reads as it did)

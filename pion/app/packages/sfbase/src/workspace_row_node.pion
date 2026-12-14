@@ -76,7 +76,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
       sf::pressed_box_node(r, press, corner, .Button, label, selected=fn() { Some(checked()) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (under a finger that opened the list and slid onto it: lit as a pointer's press lights it, to its corners)
       r.show(lit, at_once=true, fn(k) {
-        k.over(.Is(true), loc="src/sfbase/workspace_row_node.pion@stillfail").radius(corner, loc="src/sfbase/workspace_row_node.pion@stillfail").ground(.By(fn() { motion::pointer_veil(motion::ripple_ink) }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+        k.over(.Is(true), loc="src/sfbase/workspace_row_node.pion@stillfail").radius(corner, loc="src/sfbase/workspace_row_node.pion@stillfail").ground(.By(fn() { motion::pointer_veil(sf::press_ink()) }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
       }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (its mark, or an icon in the same square a mark stands in: the rows' words on one line, a workspace's or an
       // action's)

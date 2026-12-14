@@ -130,8 +130,17 @@ pub fn presses_held_node(v : view::View, press : () -> Unit, held_ms : Double, h
   |> ignore
 }
 
+///|
+/// The ink a press lays over a ground where none is asked for: a light theme's black at Material's pressed alpha
+/// (@motion.ripple_ink), a dark theme's the words' ink at press_share_dark (black shows nothing over a dark ground),
+/// followed as the theme changes.
+pub fn press_ink() -> Int64 {
+  let th = theme()
+  if th.dark { alpha(th.p.text, press_share_dark) } else { motion::ripple_ink }
+}
+
 fn rippled_look(v : view::View, corner : view::Live[Double], press : () -> Unit, ink? : () -> Int64, pointer? : Bool, loc~ : String = "") -> Unit {
-  let ink = match ink { Some(x) => x, None => fn() { motion::ripple_ink } }
+  let ink = match ink { Some(x) => x, None => fn() { press_ink() } }
   let pointer = match pointer { Some(x) => x, None => false }
 
   // (a pointer's press lights its ground: press_ripple's)
