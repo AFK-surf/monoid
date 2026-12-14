@@ -48,14 +48,6 @@ pub fn local_parts(ms : Int64, utc_offset_min : Int) -> (Int, Int, Int, Int, Int
   (y, m, d, weekday, in_day / 60, in_day % 60)
 }
 
-fn pad2(n : Int) -> String {
-  if n < 10 {
-    "0" + n.to_string()
-  } else {
-    n.to_string()
-  }
-}
-
 pub fn format_month_day(month : Int, day : Int, lang : String) -> String {
   let key = match month {
     1 => "core-logic.format.date.1"
@@ -102,20 +94,49 @@ pub fn format_day_label(ms : Int64, now_ms : Int64, utc_offset_min : Int, lang :
   format_month_day(month, day, lang)
 }
 
+/// Writes `n` (0..99) in ASCII digits: two, or (`pad` false) as few as it takes.
+fn fv_write_digits(sb : StringBuilder, n : Int, pad : Bool) -> Unit {
+  if pad || n >= 10 {
+    sb.write_byte((48 + n / 10) as Byte)
+  }
+  sb.write_byte((48 + n % 10) as Byte)
+}
+
+/// `HH:MM` of an hour and minute, each of two digits, one string made.
+fn fv_clock_of(h : Int, m : Int) -> String {
+  let sb = StringBuilder::with_capacity(5)
+  fv_write_digits(sb, h, true)
+  sb.write_byte(58 as Byte)
+  fv_write_digits(sb, m, true)
+  sb.to_string()
+}
+
 pub fn format_clock(ms : Int64, utc_offset_min : Int) -> String {
   let (_, _, _, _, h, m) = local_parts(ms, utc_offset_min)
-  pad2(h) + ":" + pad2(m)
+  fv_clock_of(h, m)
 }
 
 pub fn format_date_clock(ms : Int64, utc_offset_min : Int, lang : String) -> String {
   let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
-  i18n::tr(lang, "core-logic.format.date_time", args=[("date", format_month_day(month, day, lang)), ("time", pad2(h) + ":" + pad2(m))])
+  i18n::tr(lang, "core-logic.format.date_time", args=[("date", format_month_day(month, day, lang)), ("time", fv_clock_of(h, m))])
 }
 
+/// `M/D HH:MM:SS`, the month and its day of as few digits as they take, one string made (each part is of one or two
+/// digits: a month, a day of it, an hour, a minute, a second).
 pub fn format_absolute_time(ms : Int64, utc_offset_min : Int) -> String {
   let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
   let s = rem_euclid(floor_div(ms, 1000.to_int64()), 60.to_int64()).to_int()
-  month.to_string() + "/" + day.to_string() + " " + pad2(h) + ":" + pad2(m) + ":" + pad2(s)
+  let sb = StringBuilder::with_capacity(14)
+  fv_write_digits(sb, month, false)
+  sb.write_byte(47 as Byte)
+  fv_write_digits(sb, day, false)
+  sb.write_byte(32 as Byte)
+  fv_write_digits(sb, h, true)
+  sb.write_byte(58 as Byte)
+  fv_write_digits(sb, m, true)
+  sb.write_byte(58 as Byte)
+  fv_write_digits(sb, s, true)
+  sb.to_string()
 }
 
 fn round_half_away(v : Double) -> Int64 {
@@ -140,8 +161,8 @@ pub fn format_relative_time(ms : Int64, now_ms : Int64, utc_offset_min : Int, la
   if hours < 24.to_int64() {
     return i18n::tr(lang, "core-logic.format.ago.hours", args=[("n", hours.to_string())])
   }
-  let (_, month, day, _, _, _) = local_parts(ms, utc_offset_min)
-  let time_s = format_clock(ms, utc_offset_min)
+  let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
+  let time_s = fv_clock_of(h, m)
   if local_day(now_ms, utc_offset_min) - local_day(ms, utc_offset_min) == 1.to_int64() {
     return i18n::tr(lang, "core-logic.format.ago.yesterday", args=[("time", time_s)])
   }
