@@ -49,8 +49,14 @@ struct WsIndex {
   mut building : Bool
   mut again : Bool
   mut again_usage : Bool
+  mut again_retry_usage : Bool
   mut has_unread : Bool
-  mut unread_needs_usage : Bool
+  // What a build of every station's usage left unread, for the retries to read again (stats.ts `#unreadUsageAll`,
+  // `#unreadUsage`): every station (it failed or said no list), else these stations alone, each its usage from
+  // `comma_build_from` and all its chats. Kept apart from `moved`, so a second's build is not held up by a station not
+  // answering. `building_unread_usage`: those the build under way retries.
+  mut unread_usage_all : Bool
+  mut unread_usage : Map[String, Bool]
   mut attempts : Int
   // When each is due (0: not)
   mut chats_at : Int64
@@ -65,6 +71,7 @@ struct WsIndex {
   mut spent : Map[String, Bool]
   mut building_moved : Option[Map[String, ChatsMoved]]
   mut building_spent : Array[String]
+  mut building_unread_usage : Array[String]
 }
 
 // What moved of one station's chats (stats.ts `Moved`): those chats (by their id's text) and the chats of those
@@ -165,6 +172,7 @@ struct IndexBuild {
   usage : Bool
   moved : String
   spent : String
+  usage_full : Bool
   gate : Option[(Channel[Bool], Channel[Bool])]
 }
 
@@ -424,6 +432,13 @@ fn spent_list(spent : String) -> Array[String] {
 
 fn spent_has(spent : String, at : String) -> Bool { spent_list(spent).contains(at) }
 
+// Where a build of what moved reads the usage of the stations `spent` names from (stats.ts `build`'s `usageFrom`):
+// their last two days (a station's spending), or every day of `from` with `usage_full` (a retry of stations a build of
+// every station's usage left unread).
+fn comma_spent_usage_from(now : Int64, from : Int64, spent : String, usage_full : Bool) -> Int64 {
+  if !usage_full && spent_list(spent).length() > 0 { comma_recent_usage_from(now) } else { from }
+}
+
 fn ids_json(ids : Array[String]) -> String {
   let out : Array[base_codec::Json] = []
   for at in ids { out.push(base_codec::json_str(at)) }
@@ -479,10 +494,11 @@ fn comma_apply_rows(
 // answers, read with bounded-2 parallelism while preserving roster order; (stations unread, Stats rows changed, Task rows changed).
 // `moved` (`moved_json`'s; "": every station whole): only those stations, each by what moved of it (stats.ts `#read`
 // with `moved`), its Task rows taken away as `comma_moved_drop` says. `spent` (a JSON array): the stations whose usage
-// is read too (stats.ts `usageOf`), alone of them unless `moved` names them or is "".
-fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, moved : String = "", spent : String = "[]", unread_ids : Array[String] = [], pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None) -> Result[(Int, Int, Int), String] {
+// is read too (stats.ts `usageOf`), alone of them unless `moved` names them or is "": its last two days, or every day
+// with `usage_full` (a retry of stations a build of every station's usage left unread).
+fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, moved : String = "", spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None) -> Result[(Int, Int, Int), String] {
   if moved != "" {
-    return comma_build_moved(w, data, plane, ws, now, stopping, busy_ms, moved, spent=spent, unread_ids=unread_ids, pool=pool)
+    return comma_build_moved(w, data, plane, ws, now, stopping, busy_ms, moved, spent=spent, unread_ids=unread_ids, usage_full=usage_full, pool=pool)
   }
   match build_gate { Some((entered, release)) => { let _ = entered.send(true); let _ = release.recv() }; None => () }
   let cloud = cloud_of(data)
@@ -493,7 +509,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let still_valid = fn() -> Bool { comma_build_scope_still_valid_ver(data, initial_home, initial_ver, stopping) }
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(is_home))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
-  let usage_from = if !usage && spent_list(spent).length() > 0 { comma_recent_usage_from(now) } else { from }
+  let usage_from = if usage { from } else { comma_spent_usage_from(now, from, spent, usage_full) }
   let rdb = ix(sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000))?
   let mine = comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
     let fs = match args { Obj(f) => f; _ => [] }
@@ -556,8 +572,9 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
 
 // A chats-only build of what moved (`moved`: `moved_json`'s): this station when it says "", each other station of the
 // roster it names; a station read by key gives its chats that moved and those gone, one read whole (said `whole`, or
-// from before keys) all of them. Each station `spent` names gives its usage too, or alone when `moved` does not name it.
-fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, now : Int64, stopping : AtomicInt, busy_ms : Int, moved : String, spent : String = "[]", unread_ids : Array[String] = [], pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None) -> Result[(Int, Int, Int), String] {
+// from before keys) all of them. Each station `spent` names gives its usage too (every day with `usage_full`, else its
+// last two), or alone when `moved` does not name it.
+fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, now : Int64, stopping : AtomicInt, busy_ms : Int, moved : String, spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None) -> Result[(Int, Int, Int), String] {
   let by = match base_codec::json_parse(moved) { Ok(Obj(fs)) => fs; _ => return Err("what moved is not known") }
   // (each station read, with what of its chats: none but its spending's when only `spent` names it)
   let named : Array[String] = []
@@ -571,7 +588,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   let still_valid = fn() -> Bool { comma_build_scope_still_valid_ver(data, initial_home, initial_ver, stopping) }
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(initial_home == ws))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
-  let usage_from = if spent_list(spent).length() > 0 { comma_recent_usage_from(now) } else { from }
+  let usage_from = comma_spent_usage_from(now, from, spent, usage_full)
   let keys_of = fn(m : base_codec::Json) -> Option[base_codec::Json] { if prop(m, "whole") is Bool(true) { None } else { Some(m) } }
   let stations : Array[StationRows] = []
   let gone : Array[(String, Option[Array[base_codec::Json]])] = []
@@ -643,28 +660,46 @@ fn IndexKeeper::open(self : IndexKeeper, ws : String) -> Result[WsIndex, String]
   match self.all.get(ws) { Some(x) => return Ok(x); None => () }
   comma_indexes_dir(self.data)
   let db = ix(sql_db::Db::create(comma_index_path(self.data, ws), wait_ms=self.busy_ms))?
-  let x = WsIndex::{ db: db, stats: RevIndex::open(db, "stats_index")?, tasks: RevIndex::open(db, "task_index")?, stats_syncs: Map::new(), task_syncs: Map::new(), started: false, building: false, again: false, again_usage: false, has_unread: false, unread_needs_usage: false, attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [] }
+  let x = WsIndex::{ db: db, stats: RevIndex::open(db, "stats_index")?, tasks: RevIndex::open(db, "task_index")?, stats_syncs: Map::new(), task_syncs: Map::new(), started: false, building: false, again: false, again_usage: false, again_retry_usage: false, has_unread: false, unread_usage_all: false, unread_usage: Map::new(), attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [], building_unread_usage: [] }
   self.all.set(ws, x)
   Ok(x)
 }
 
+// Whether a build of every station's usage left some unread, still to be read again (stats.ts `#hasUnreadUsage`).
+fn keeper_has_unread_usage(x : WsIndex) -> Bool { x.unread_usage_all || x.unread_usage.length() > 0 }
+
 // What a build takes of what moved (`IndexKeeper::build`, stats.ts `build`): None, nothing to read; else what it reads
 // by key (`moved_json`'s, "" every station's chats) and whose usage it reads beside (a JSON array; none with `usage`,
-// which reads every station's). Only a full usage build or a global unknown reads every station's chats.
-fn keeper_take(x : WsIndex, usage : Bool) -> Option[(String, Array[String])] {
+// which reads every station's). Only a full usage build or a global unknown reads every station's chats. With
+// `retry_usage`, the stations a build of every station's usage left unread too, each whole with its usage
+// (`building_unread_usage`); a build with `usage` takes them as read by it.
+fn keeper_take(x : WsIndex, usage : Bool, retry_usage~ : Bool = false) -> Option[(String, Array[String])] {
   let taken = x.moved
   let all = x.moved_all
   let spent : Array[String] = []
   if !usage { for at in x.spent.keys() { spent.push(at) } }
+  let retried : Array[String] = []
+  if !usage && retry_usage { for at in x.unread_usage.keys() { retried.push(at) } }
+  if usage || retry_usage {
+    x.unread_usage_all = false
+    x.unread_usage = Map::new()
+  }
   x.moved = Map::new()
   x.moved_all = false
   x.spent = Map::new()
   // (a station said to have moved nothing, keys none of them, is not read for its chats; none left, nothing is built)
   let kept = moved_said(taken)
+  for at in retried {
+    let m = ChatsMoved::new()
+    m.take_whole()
+    kept.set(at, m)
+    if !spent.contains(at) { spent.push(at) }
+  }
   if !usage && !all && kept.length() == 0 && spent.length() == 0 { return None }
   let by_key = !usage && !all
   x.building_moved = if by_key { Some(kept) } else { None }
   x.building_spent = spent
+  x.building_unread_usage = retried
   Some((if by_key { moved_json(kept) } else { "" }, spent))
 }
 
@@ -682,20 +717,35 @@ fn keeper_unread_ids(x : WsIndex, unread : Int, ids : String) -> Option[Array[St
   Some(seen.keys())
 }
 
-fn keeper_keep_unread(x : WsIndex, ids : Option[Array[String]]) -> Unit {
+// What the build under way took and did not read (`ids`; None: all of it), kept again (stats.ts `build`'s `then` and
+// `catch`): after a build of every station's usage, for its retries alone (every station when it failed); a station a
+// retry of them took, for the retries again; else for the next build of what moved, but one the retries read whole
+// anyway, which is not.
+fn keeper_keep_unread(x : WsIndex, ids : Option[Array[String]], usage : Bool) -> Unit {
   let retry = fn(at : String) -> Bool { match ids { Some(u) => u.contains(at); None => true } }
+  let retried = x.building_unread_usage
+  let theirs = fn(at : String) -> Bool { retried.contains(at) || (ids is Some(_) && x.unread_usage.contains(at)) }
+  if usage {
+    match ids {
+      None => x.unread_usage_all = true
+      Some(u) => { for at in u { x.unread_usage.set(at, true) } }
+    }
+    return
+  }
+  for at in retried { if retry(at) { x.unread_usage.set(at, true) } }
   match x.building_moved {
     Some(m) => {
       for at in m.keys() {
-        if !retry(at) { continue }
+        if !retry(at) || theirs(at) { continue }
         match x.moved.get(at) { Some(newer) => newer.merge(m[at]); None => x.moved.set(at, m[at]) }
       }
     }
     None => match ids {
       None => x.moved_all = true
       Some(u) => {
-        // As in stats.ts, retry a known missing peer whole. A full usage retry still reads every station.
+        // As in stats.ts, retry a known missing peer whole.
         for at in u {
+          if theirs(at) { continue }
           let m = ChatsMoved::new()
           m.take_whole()
           x.moved.set(at, m)
@@ -703,36 +753,52 @@ fn keeper_keep_unread(x : WsIndex, ids : Option[Array[String]]) -> Unit {
       }
     }
   }
-  for at in x.building_spent { if retry(at) { x.spent.set(at, true) } }
+  for at in x.building_spent { if retry(at) && !theirs(at) { x.spent.set(at, true) } }
 }
 
 // A build, after the one under way when there is one (`build`); `usage`: false for one of what moved (chats, and the
-// usage of the stations whose spending changed).
-fn IndexKeeper::build(self : IndexKeeper, ws : String, x : WsIndex, usage : Bool) -> Unit {
-  if x.building { x.again = true; if usage { x.again_usage = true }; return }
-  let (moved, spent) = match keeper_take(x, usage) { Some(t) => t; None => return }
+// usage of the stations whose spending changed); `retry_usage` (not `usage`): with the stations a build of every
+// station's usage left unread, each its usage of every day and all its chats.
+fn IndexKeeper::build(self : IndexKeeper, ws : String, x : WsIndex, usage : Bool, retry_usage~ : Bool = false) -> Unit {
+  if x.building {
+    x.again = true
+    if usage { x.again_usage = true }
+    if retry_usage { x.again_retry_usage = true }
+    return
+  }
+  // (a retry of some stations' usage after one of every station's failed whole is that whole build again)
+  let usage = usage || (retry_usage && x.unread_usage_all)
+  let stop_retry = usage || retry_usage || !keeper_has_unread_usage(x)
+  let (moved, spent) = match keeper_take(x, usage, retry_usage=retry_usage) { Some(t) => t; None => return }
   let spent_json = ids_json(spent)
-  if usage || !x.unread_needs_usage { x.retry_at = 0L }
+  if stop_retry { x.retry_at = 0L }
   x.building = true
   let gate_once = match self.build_gate {
     Some(g) => if self.build_gated.load() == 0 { Some(g) } else { None }
     None => None
   }
-  let result = self.builds.submit(IndexBuild::{ws, usage, moved, spent: spent_json, gate: gate_once})
+  let usage_full = x.building_unread_usage.length() > 0
+  let result = self.builds.submit(IndexBuild::{ws, usage, moved, spent: spent_json, usage_full, gate: gate_once})
   match result {
     Accepted => if gate_once.is_some() { self.build_gated.store(1) }
     _ => keeper_defer(x, usage, clock_now_ms(self.w))
   }
 }
 
+// A build of what the last left unread (stats.ts `#buildUnread`): every station when a build of all their usage
+// failed, else the stations it did not read, else what moved.
+fn IndexKeeper::build_unread(self : IndexKeeper, ws : String, x : WsIndex) -> Unit {
+  if x.unread_usage_all { self.build(ws, x, true) } else if x.unread_usage.length() > 0 { self.build(ws, x, false, retry_usage=true) } else { self.build(ws, x, false) }
+}
+
 // Local saturation did not try a remote station. Return the exact scope to
 // the keeper and use its existing timer without spending a peer retry.
 fn keeper_defer(x : WsIndex, usage : Bool, now : Int64) -> Unit {
-  keeper_keep_unread(x, None)
+  keeper_keep_unread(x, None, usage)
   x.building_moved = None
   x.building_spent = []
+  x.building_unread_usage = []
   x.building = false
-  if usage { x.unread_needs_usage = true }
   if x.retry_at == 0L { x.retry_at = now + UNREAD_RETRY_MS }
 }
 
@@ -742,7 +808,7 @@ fn index_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let ws = b.ws
   let usage = b.usage
   let ids : Array[String] = []
-  let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, pool=pool) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
+  let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, usage_full=b.usage_full, pool=pool) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
   let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Built(ws, usage, unread, sc, tc, ids_json(ids)))
 }
 
@@ -766,7 +832,7 @@ fn keeper_retry_delay(x : WsIndex) -> Option[Int64] {
 fn keeper_spent_here(x : WsIndex) -> Unit {
   x.usage_at = 0L
   x.chats_at = 0L
-  if !x.unread_needs_usage { x.attempts = 0 }
+  if !keeper_has_unread_usage(x) { x.attempts = 0 }
   x.spent.set("", true)
 }
 
@@ -774,18 +840,14 @@ fn IndexKeeper::built(self : IndexKeeper, ws : String, usage : Bool, unread : In
   let x = match self.all.get(ws) { Some(x) => x; None => return }
   x.building = false
   if sc > 0 || tc > 0 { let _ = self.bridge.index_ver.fetch_add(1) }
-  if unread != 0 { keeper_keep_unread(x, keeper_unread_ids(x, unread, ids)) }
+  if unread != 0 { keeper_keep_unread(x, keeper_unread_ids(x, unread, ids), usage) }
   x.building_moved = None
   x.building_spent = []
+  x.building_unread_usage = []
   if unread != 0 {
     x.has_unread = true
-    if usage { x.unread_needs_usage = true }
     self.retry_unread(x, now)
-  } else if usage {
-    x.has_unread = false
-    x.unread_needs_usage = false
-    x.attempts = 0
-  } else if !x.unread_needs_usage {
+  } else if !keeper_has_unread_usage(x) {
     x.has_unread = false
     x.attempts = 0
   } else if x.retry_at == 0L {
@@ -793,9 +855,11 @@ fn IndexKeeper::built(self : IndexKeeper, ws : String, usage : Bool, unread : In
   }
   if x.again {
     let u = x.again_usage
+    let r = x.again_retry_usage
     x.again = false
     x.again_usage = false
-    self.build(ws, x, u)
+    x.again_retry_usage = false
+    self.build(ws, x, u, retry_usage=r)
   }
 }
 
@@ -813,9 +877,9 @@ fn IndexKeeper::due(self : IndexKeeper, now : Int64) -> Int64 {
   for ws in self.all.keys() {
     let x = self.all[ws]
     if x.usage_at > 0L && now >= x.usage_at { keeper_spent_here(x); self.build(ws, x, false) }
-    if x.chats_at > 0L && now >= x.chats_at { x.chats_at = 0L; if !x.unread_needs_usage { x.attempts = 0 }; self.build(ws, x, false) }
+    if x.chats_at > 0L && now >= x.chats_at { x.chats_at = 0L; if !keeper_has_unread_usage(x) { x.attempts = 0 }; self.build(ws, x, false) }
     if x.hourly_at > 0L && now >= x.hourly_at { x.chats_at = 0L; x.usage_at = 0L; x.attempts = 0; x.hourly_at = now + EVERY_MS; self.build(ws, x, true) } // timer: fallback periodic sync
-    if x.retry_at > 0L && now >= x.retry_at { x.retry_at = 0L; self.build(ws, x, x.unread_needs_usage) }
+    if x.retry_at > 0L && now >= x.retry_at { x.retry_at = 0L; self.build_unread(ws, x) }
     soon(x.usage_at)
     soon(x.chats_at)
     soon(x.hourly_at)
@@ -907,7 +971,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
       match self.open(ws) {
         Ok(x) => {
           if !x.started { x.started = true; x.hourly_at = now + EVERY_MS; self.build(ws, x, true) } // timer: fallback periodic sync
-          else if x.has_unread { x.attempts = 0; x.retry_at = 0L; self.build(ws, x, x.unread_needs_usage) }
+          else if x.has_unread { x.attempts = 0; x.retry_at = 0L; self.build_unread(ws, x) }
           if cancelled.load() != 0 { return }
           if method == "stats.index" {
             match IndexSync::try_new(x.stats) {
