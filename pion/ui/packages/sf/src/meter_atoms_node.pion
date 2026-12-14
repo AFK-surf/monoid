@@ -54,8 +54,9 @@ fn chip_tone_slot(t : Theme, level : String) -> Option[Int64] {
 /// true, configures `parent` itself as the chip box instead of allocating a nested wrapper box (for keyed `each` slots
 /// that already own a dedicated `View`).
 
-pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> String, mark : () -> String, words : () -> String, small? : Bool, label_muted? : Bool, refill? : () -> Bool, said? : () -> String, tips? : TipLayer, tips_within? : Bool, squeezes? : Bool, in_place? : Bool, loc~ : String = "") -> view::View {
+pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> String, mark : () -> String, words : () -> String, small? : Bool, toned? : Bool, label_muted? : Bool, refill? : () -> Bool, said? : () -> String, tips? : TipLayer, tips_within? : Bool, squeezes? : Bool, in_place? : Bool, loc~ : String = "") -> view::View {
   let small = match small { Some(v) => v, None => false }
+  let toned = match toned { Some(v) => v, None => false }
   let label_muted = match label_muted { Some(v) => v, None => false }
   let tips_within = match tips_within { Some(v) => v, None => false }
   let squeezes = match squeezes { Some(v) => v, None => false }
@@ -117,7 +118,9 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
     // (its fill a plain rectangle cut along the chip's corners, its end square where it stops)
     b.clips(.Is(true), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
     // (a toned chip's ground the faint of its tone, its fill the tone's own)
-    b.ground(.By(fn() { if is_refill() { 0L } else { chip_tone_slot(theme(), level()).unwrap_or(0L) } }), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+    if toned {
+      b.ground(.By(fn() { if is_refill() { 0L } else { chip_tone_slot(theme(), level()).unwrap_or(0L) } }), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+    }
     b.box(fn(x) {
       x
       .over_at(.Is((Some(0.0), Some(0.0), Option::None, Some(0.0))), loc="src/controls/meter_atoms_node.pion@ui")
