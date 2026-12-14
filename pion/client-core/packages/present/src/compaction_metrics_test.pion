@@ -119,8 +119,8 @@ test "agent_card and session_shown project compaction metrics and handoff attent
     panic("expected zh compactionText")
   }
   let att_amber = br_arr(br_get(card_amber, "attention"))
-  if att_amber.length() != 1 || br_str(att_amber[0], "level") != Some("amber") {
-    panic("expected 1 amber attention handoff item")
+  if att_amber.length() != 1 || br_str(att_amber[0], "level") != Some("amber") || br_str(att_amber[0], "kind") != Some("compaction") {
+    panic("expected 1 amber compaction attention handoff item")
   }
 
   // Red (12 compactions, 5 recent) in en
@@ -134,8 +134,8 @@ test "agent_card and session_shown project compaction metrics and handoff attent
     panic("expected en compactionText")
   }
   let att_red = br_arr(br_get(card_red, "attention"))
-  if att_red.length() != 1 || br_str(att_red[0], "level") != Some("red") {
-    panic("expected 1 red attention handoff item")
+  if att_red.length() != 1 || br_str(att_red[0], "level") != Some("red") || br_str(att_red[0], "kind") != Some("compaction") {
+    panic("expected 1 red compaction attention handoff item")
   }
 
   // session_shown exposes compactionLevel + compactionBadge only when tense

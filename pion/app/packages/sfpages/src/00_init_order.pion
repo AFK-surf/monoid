@@ -4411,13 +4411,13 @@ let agent_card_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 let agent_card_now : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
 
 // origin: hover.mbt:213:1:41:41
-let agent_card_action : ui::TextStyle = agent_card_line.then(sf::link)
+let agent_card_action : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=ui::Len::Full).then(sf::link)
 
 // origin: hover.mbt:217:1:38:38
-let agent_card_red : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, wrap=false)
+let agent_card_red : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w=ui::Len::Full)
 
 // origin: hover.mbt:221:1:40:40
-let agent_card_amber : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk, wrap=false)
+let agent_card_amber : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk, w=ui::Len::Full)
 
 // origin: hover.mbt:227:1:40:40
 fn agent_card_tiles_row() -> ui::Style {
@@ -4450,10 +4450,6 @@ let agent_card_figure_amber : ui::TextStyle = ui::text_style(size=.Title, weight
 
 // origin: hover.mbt:257:1:44:44
 let agent_card_tile_name : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false)
-
-let agent_card_compaction_amber : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.WarnInk, wrap=false)
-
-let agent_card_compaction_red : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Danger, wrap=false)
 
 let compaction_pill_amber : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.WarnInk, wrap=false)
 

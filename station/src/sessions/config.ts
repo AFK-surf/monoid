@@ -204,6 +204,8 @@ export type HubConfig = {
   /// rather than left for a person, once: one cut off again on that way is left for them (hub.ts `recover`,
   /// routes/context.ts). Off unless set.
   resumeAfterCrash: boolean;
+  /// Automatically start afresh on the next idle turn once compactions reach this count; 0 disables it (routes/context.ts).
+  afreshAfterCompactions: number;
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -542,6 +544,7 @@ export function hubConfig(
     afreshAbove: afreshThreshold(raw?.afreshAbove),
     agyColdAfterHour: raw?.agyColdAfterHour === true,
     resumeAfterCrash: raw?.resumeAfterCrash === true,
+    afreshAfterCompactions: typeof raw?.afreshAfterCompactions === "number" && Number.isInteger(raw.afreshAfterCompactions) && raw.afreshAfterCompactions >= 0 && raw.afreshAfterCompactions <= 2147483647 ? raw.afreshAfterCompactions : 0,
   };
 }
 

@@ -1532,6 +1532,8 @@ export interface StationContext {
 	 * nothing of it); off (the default, and absent on an older station), it is never taken to be over (`context.setAfresh`).
 	 */
 	agyColdAfterHour?: boolean;
+	/** Automatically start afresh (clear context with readBack) on the next idle turn once compactions reach this count; 0 or absent disables it (context.setAfresh). */
+	afreshAfterCompactions?: number;
 }
 
 /** What a station sends still.fail to find its problems by (`Overview.diagnostics`). */

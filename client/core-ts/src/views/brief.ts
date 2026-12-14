@@ -278,6 +278,7 @@ export function card(agent: J, live: J, stations: ReadonlyMap<string, string> | 
         ? t("core-views.agent.compactionHandoffRecent", { n: shownCount, recent: cm.recent })
         : t("core-views.agent.compactionHandoff", { n: shownCount }),
       level: cm.level,
+      kind: "compaction",
     });
   }
   // What is wrong, but a quota running out: its account's windows say that.

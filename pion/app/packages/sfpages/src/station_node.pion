@@ -1963,6 +1963,28 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
           sf::switch_row_node(p, fn() { sf::t("web-pages.stations.context.afresh") }, on, fn(now) { set("afreshWhenCold", now) }, note=note, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion@stillfail")
         }
       }, loc="src/sfpages/station_node.pion:afresh-pick@stillfail")
+      let after_compactions = fn() { settings::number(context(), "afreshAfterCompactions").to_int() }
+      let set_compactions = fn(n : Int) {
+        settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("afreshAfterCompactions", codec::Json::Number(n.to_double(), Option::None))]))
+      }
+      let compactions_val = fn() {
+        let n = after_compactions()
+        if n <= 0 { sf::t("web-pages.stations.context.afreshCompactionsOff") } else { sf::t("web-pages.stations.context.afreshCompactionsCount", args=[("n", n.to_string())]) }
+      }
+      g.show(fn() { settings::field(context(), "afreshAfterCompactions") is Some(_) }, fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.stations.context.afreshCompactions") }, fn() {
+          guard manager && !signals::untracked(busy) else { return }
+          let cur = signals::untracked(after_compactions)
+          let items : Array[Option[sf::MenuItem]] = []
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.context.afreshCompactionsOff"), fn() { set_compactions(0) }, chosen=cur <= 0)))
+          for n in [3, 5, 8, 10] {
+            items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.context.afreshCompactionsCount", args=[("n", n.to_string())]), fn() { set_compactions(n) }, chosen=cur == n)))
+          }
+          items.push(Option::None)
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.context.afreshCompactionsCustom"), fn() { station_compactions_custom(core, address, cur) })))
+          sf::menu(items, from=.Node(row))
+        }, value=compactions_val, note=fn() { sf::t("web-pages.stations.context.afreshCompactionsNote") }, goes=manager, busy=busy, loc="src/sfpages/station_node.pion:afresh-compactions@stillfail")
+      }, loc="src/sfpages/station_node.pion:afresh-compactions-box@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   })
 }

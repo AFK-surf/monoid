@@ -262,7 +262,7 @@ export type SessionDeps = {
   cleared?(key: string, readBack: boolean): string;
   /// Whether its next message or notice is to start it afresh, at `now` (sessions/afresh.ts `goesAfresh`): its chat or
   /// station set to, and its large context's prompt cache over.
-  coldAfresh?(key: string, now: number): boolean;
+  coldAfresh?(key: string, now: number): boolean | "compactions";
   /// What a session whose runtime session could not be resumed is told with its next prompt (sessions/afresh.ts
   /// `toldResumeLost`), found off the station's thread.
   resumeLost?(key: string): string | Promise<string>;

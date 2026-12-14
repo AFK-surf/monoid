@@ -700,6 +700,7 @@ fn br_card(agent : base_codec::Json, live : base_codec::Json, latest : Array[bas
       attention.push(base_codec::json_obj([
         ("text", base_codec::json_str(handoff_text)),
         ("level", base_codec::json_str(lvl)),
+        ("kind", base_codec::json_str("compaction")),
       ]))
     }
     None => ()

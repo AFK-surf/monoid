@@ -1901,13 +1901,12 @@ fn menu_end_node(into : view::View, row : view::View, e : MenuEnd, loc~ : String
 // moved to 00_init_order.pion: menu_end_icon
 
 ///|
-/// A heading among a menu's items: its words (`label()`) as far in as its rows' words
-/// (`past()`: past the columns before them where there are: a check's or an icon's, a mark's), small and muted, 6 over and
-/// 4 under it.
+/// A heading among a menu's items: its words (`label()`) aligned with the menu rows' leading edge
+/// (`text_in + reach`), small and muted, 6 over and 4 under it.
 
-fn menu_heading_node(b : view::View, label : () -> String, past : () -> Double, reach : Double, loc~ : String = "") -> Unit {
+fn menu_heading_node(b : view::View, label : () -> String, _past : () -> Double, reach : Double, loc~ : String = "") -> Unit {
   b.box(made_for=loc, fn(h) {
-    h.padding(.By(fn() { (text_in + past() + reach, 6.0, 10.0 + reach, 4.0) }), loc="src/controls/menu_node.pion@ui") |> ignore
+    h.padding(.Is((text_in + reach, 6.0, 10.0 + reach, 4.0)), loc="src/controls/menu_node.pion@ui") |> ignore
     h.box(fn(w) {
       // (a part of it in the accent: title_accent.mbt)
       if title_marked(signals::untracked(label)) {
