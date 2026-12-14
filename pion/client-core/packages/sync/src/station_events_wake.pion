@@ -146,6 +146,19 @@ struct StreamWoke {
   mut recorder_line : Option[(String) -> Unit]
   mut cloud_down_getter : Option[() -> Bool]
   mut sse_json_parses : Int
+  mut parts : Option[StreamParts]
+}
+
+/// What a stream's chunk took on the core's thread, said to its host as it is read (`sse_fed`), its events parsed and
+/// put together (`sse_parsed`) and written (`sse_applied`): the host's clock (µs) and where each part is noted
+/// (`core_runtime`'s `sse:feed`, `sse:parse`, `sse:apply` steps). None: no clock read, nothing said.
+pub struct StreamParts {
+  now : () -> Int64
+  note : (String, Int64, Int64) -> Unit
+}
+
+pub fn StreamParts::new(now : () -> Int64, note : (String, Int64, Int64) -> Unit) -> StreamParts {
+  StreamParts::{ now, note }
 }
 
 /// The streams opened of every station's, each numbered by it (`link.ts` `streamsOpened`): a station's stream made
@@ -153,7 +166,7 @@ struct StreamWoke {
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), reads_asked: Map::new(), shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0 }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), reads_asked: Map::new(), shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -237,6 +250,46 @@ fn StationEvents::prepare_sse_chunk_parsed(self : StationEvents, raw_evs : Array
   }
   flush_seg()
   evs
+}
+
+/// A stream's chunk read (`Sse::feed`), timed as `sse:feed` where a host listens (`StreamParts`).
+fn StationEvents::sse_fed(self : StationEvents, parser : wire::Sse, chunk : Bytes) -> wire::FeedResult {
+  match self.woke.parts {
+    None => parser.feed(chunk)
+    Some(p) => {
+      let from = (p.now)()
+      let fed = parser.feed(chunk)
+      (p.note)("feed", from, (p.now)())
+      fed
+    }
+  }
+}
+
+/// `prepare_sse_chunk_parsed`, timed as `sse:parse` where a host listens.
+fn StationEvents::sse_parsed(self : StationEvents, raw_evs : Array[wire::Event]) -> Array[ParsedSseEvent] {
+  match self.woke.parts {
+    None => self.prepare_sse_chunk_parsed(raw_evs)
+    Some(p) => {
+      let from = (p.now)()
+      let evs = self.prepare_sse_chunk_parsed(raw_evs)
+      (p.note)("parse", from, (p.now)())
+      evs
+    }
+  }
+}
+
+/// A chunk's events written as they came (`process_sse_chunk_with_cap_parsed`), timed as `sse:apply` where a host
+/// listens.
+fn StationEvents::sse_applied(self : StationEvents, evs : Array[ParsedSseEvent], stream_cap : Option[WorkspaceCapability], expected_uid : Int) -> Result[Bool, String] {
+  match self.woke.parts {
+    None => self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true)
+    Some(p) => {
+      let from = (p.now)()
+      let applied = self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true)
+      (p.note)("apply", from, (p.now)())
+      applied
+    }
+  }
 }
 
 /// Wire-level compatibility wrapper over `prepare_sse_chunk_parsed` for tests inspecting `Array[wire::Event]`.

@@ -47,6 +47,7 @@ test "B6c-2e bytes arriving within each idle interval keep a slow JSON read aliv
   let core = ops_core(rt, SimAccountDb::new(rt), station)
   let seen : Array[String] = []
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       seen.push(method + " " + path)

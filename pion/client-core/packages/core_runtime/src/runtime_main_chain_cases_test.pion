@@ -155,6 +155,7 @@ test "main chain case: a write the Hub resets is made on the station's mesh link
     },
   }
   let mesh_streams = sync::StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, _on_head, _on_piece, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("no read on the mesh here"))) },
     duplex_k: None,

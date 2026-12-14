@@ -465,6 +465,7 @@ fn cgl_read_now(pieces : Array[Int], cap : ReadCap) -> (String, Int) {
   let out : Array[String] = []
   let got = [0]
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, on_head, on_piece, k) -> Unit {
       on_head(200, [])
@@ -508,6 +509,7 @@ test "chat gap: a read past what it may hold ends too_long however its last piec
   let cut = [0]
   let got3 = [0]
   let streams = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, on_head, on_piece, k) -> Unit {
       on_head(200, [])

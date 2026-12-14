@@ -58,6 +58,7 @@ test "history_batch puts a chunk's lines in as one burst at once, with one histo
   let batch_chunks : Array[(Bytes) -> Unit] = []
   let batch_done : Array[(effect::Exit[Unit]) -> Unit] = []
   core.attach_station_transport(DL_ST, tr, workspace=OPS_WS, streams=Some(StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       m : String,
@@ -149,6 +150,7 @@ test "history_batch cut mid-stream keeps each chunk put in as it came and asks t
   let batch_chunks : Array[(Bytes) -> Unit] = []
   let bodies : Array[String] = []
   core.attach_station_transport(DL_ST, tr, workspace=OPS_WS, streams=Some(StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       m : String,

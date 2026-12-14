@@ -1112,7 +1112,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         // (what it was wanted for meanwhile asked now)
         self.reconcile_wants(rt)
       }
-      match parser.feed(chunk) {
+      match self.sse_fed(parser, chunk) {
         wire::FeedResult::Ok(raw_evs) => {
           if !established[0] {
             for ev in raw_evs {
@@ -1138,7 +1138,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           }
           // (what a stream taken over tells again of what the one before told, not told twice: let go of by its own
           // `id:` before anything makes events of a chunk one or says their ids again, `prepare_sse_chunk`)
-          let evs = self.prepare_sse_chunk_parsed(self.handoff_skip(raw_evs))
+          let evs = self.sse_parsed(self.handoff_skip(raw_evs))
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
           let abort_stream = fn() -> Unit {
             let link_swapped = !hub_watched[0] && stream_link_uid_box[0] != 0 && self.current_serving_link_uid() != stream_link_uid_box[0]
@@ -1160,7 +1160,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           }
           let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
           if !burst_draining[0] && evs.length() <= limit && self.woke.is_page_waiting.is_none() {
-            match self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true) {
+            match self.sse_applied(evs, stream_cap, expected_uid) {
               Ok(true) => ()
               Ok(false) | Err(_) => abort_stream()
             }
