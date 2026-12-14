@@ -2,7 +2,7 @@
 // it) under the real runner: turns, failures and how they are told apart, abort, steer, a turn of its own, the process
 // exiting, background_tools, what it is started with, and a session taken up by a next driver (with a snapshot, and
 // after a crash) with its turn's end told once and no live event twice.
-import { servedAt } from "../src/agents/profiles.ts";
+import { keyHelperCommand, servedAt } from "../src/agents/profiles.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -556,10 +556,18 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await until(ended(1));
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
     const at = started.argv.indexOf("--settings");
-    assert.equal(JSON.parse(started.argv[at + 1]).apiKeyHelper, `cat '${join(data, "kimi'\\''s home", "kimi-code.token")}'`);
+    assert.equal(JSON.parse(started.argv[at + 1]).apiKeyHelper, keyHelperCommand(join(data, "kimi's home", "kimi-code.token")));
     assert.equal(started.env.ANTHROPIC_BASE_URL, "https://api.kimi.com/coding");
     assert.deepEqual([started.env.ANTHROPIC_AUTH_TOKEN, started.env.ANTHROPIC_API_KEY, started.env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS], [undefined, undefined, "60000"]);
     await session.dispose();
+  });
+
+  test("a Kimi sign-in's key helper reads its file with the shell Claude Code runs it in", () => {
+    assert.equal(keyHelperCommand("/home/kimi it's/token", "linux"), "cat '/home/kimi it'\\''s/token'");
+    assert.equal(keyHelperCommand("/home/kimi/token", "macos"), "cat '/home/kimi/token'");
+    assert.equal(keyHelperCommand("C:\\Users\\kimi\\kimi-code.token", "windows"), 'cmd /c type "C:\\Users\\kimi\\kimi-code.token"');
+    // As cmd_quote on the Pion station does: a quote in the file is dropped, so both stations stay 1:1.
+    assert.equal(keyHelperCommand('C:\\a"b\\token', "windows"), 'cmd /c type "C:\\ab\\token"');
   });
 
   test("a failed result is told apart by what claude said; is_error decides, not subtype", async () => {
