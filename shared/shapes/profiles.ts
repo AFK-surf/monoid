@@ -741,6 +741,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["liked", vec("String"), { default: true, doc: "The models (their `model`) starred (`pick.like`), the first starred first, every one of them, one of\n`combos` or not: past `combos`, before the rest." }],
     ["makers", vec("ModelMaker"), { default: true, doc: "The makers of its options, in the order their models come, none known last: what the list of\nthem all is grouped by." }],
     ["safeModeBlock", opt("SafeModeBlock"), { doc: "Present when this station is unprotected in a safe-mode workspace, so accounts and models shared from protected stations cannot reach it. Absent otherwise." }],
+    ["partial", opt("bool"), { skipNone: true, doc: "A Hub connect's (`<workspace>/hub`): the model picked runs on its runtime on some of the stations it routes to alone." }],
   ], { doc: "A model control (the `pick` topic): what runs it now (`value`), what is picked in its panel so far (`draft`,\nuntil `pick.save`), and what they say. An account kept to that does not run the model picked gives way to the\nstation's pick, said so (`dropped`, `force`)." }),
   ContextLevel: struct([
     ["id", "String", { doc: "Its tokens in digits; \"\" the model's whole window." }],

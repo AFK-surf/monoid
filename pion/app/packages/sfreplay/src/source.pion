@@ -440,7 +440,7 @@ fn stations_made(name : String, params : collections::OrderedMap[String, codec::
 fn connects_made(name : String, params : collections::OrderedMap[String, codec::Json], connects : core::Sub) -> sfbase::Topic {
   let p = Some(codec::Json::Object(params))
   made_once(name, params, connects, Option::None, fn(all, _) {
-    settings::connect_said(all, settings::text(p, "station"), settings::text(p, "id"), name == "connectCandidates")
+    settings::connect_said(all, settings::text(p, "station"), settings::text(p, "id"), name == "connectCandidates", runtime=settings::text(p, "runtime"))
   })
 }
 

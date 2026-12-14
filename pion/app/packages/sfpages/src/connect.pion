@@ -96,8 +96,8 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
         if station == "hub" {
           sf::page_node(p, back, fn() { ["hub"] }, fn(b, _) {
             hub_connect_node(b, src, core, here, item, on_back)
-          }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, head=fn(h) {
-            hub_connect_head(h, core, cv, stint)
+          }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) { hub_menu_node(a, src, core, here, item, on_back) }, head=fn(h) {
+            hub_connect_head(h, src, core, here, item, stint, on_back)
           })
           return
         }
@@ -106,12 +106,8 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
           if settings::flag(cv(), "hubTransferPending") {
             return ["hub"]
           }
-          let keys = cd_keys(cv())
-          let kind = settings::text(cv(), "kind")
-          if settings::flag(item(), "hubCanManage") && (kind == "slack" || kind == "feishu") {
-            return collections::arr_concat(["hub"], keys)
-          }
-          keys
+          // (where it is run: a row of how it runs, 托管位置, moved into the Hub from there: cd_run_node)
+          cd_keys(cv())
         }, fn(b, key) {
           if key == "hub" { station_hub_move_node(b, core, here, station, item, on_back) }
           else { cd_block(b, src, core, here, station, item, key, tips, page_w) }
@@ -494,6 +490,15 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
             sf::link_row_node(p, fn() { sf::t("web-pages.connect.startsOn") }, fn() { }, note=fn() { cd_starts_on_label(core, here(), cv(), station) }, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
           }
         }, loc="src/sfpages/connect.pion@stillfail")
+      }, loc="src/sfpages/connect.pion@stillfail")
+      // where it is run (托管位置): this station; an administrator's Slack or Feishu one, moved into Monoid Hub from it
+      g.show(fn() {
+        let kind = settings::text(cv(), "kind")
+        settings::flag(item(), "hubCanManage") && (kind == "slack" || kind == "feishu")
+      }, fn(h) {
+        sf::link_row_node(h, fn() { sf::t("web-pages.connect.hub.hosting") }, fn() {
+          hub_move_in_dialog(core, signals::untracked(here), station, id)
+        }, value=fn() { settings::text(item(), "stationName") }, note=fn() { sf::t("web-pages.connect.hub.hostingStation") }, loc="src/sfpages/connect.pion@stillfail")
       }, loc="src/sfpages/connect.pion@stillfail")
       // the one they all go into: its chat, another chosen
       g.show(fn() { settings::text(cv(), "mode") == "single-session" }, fn(s) {
@@ -1255,6 +1260,23 @@ fn mode_choices_node(parent : view::View, words : () -> Option[codec::Json], now
 pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[codec::Json]) -> Unit {
   let cv = settings::field(item, "connect")
   let id = settings::text(cv, "id")
+  mode_change_dialog(item, fn(mode, mention, threads, shut) {
+    let input = [("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]
+    if settings::text(cv, "kind") == "feishu" {
+      input.push(("feishu", settings::obj([("threads", (if threads { codec::Json::True } else { codec::Json::False }))])))
+    }
+    cd_put(core, station, id, settings::obj(input), done=sf::t("web-pages.connect.modeChanged"))
+    shut()
+  })
+}
+
+///|
+/// The dialog of how a connect's conversations become sessions (ModeDialog), of its page `item` (its ModeWords and
+/// ModeChanges): the ways to choose from, what switching does under them, its button the core's words, `save` told the
+/// way chosen and what closes it (a station's connect, cd_mode_dialog; the Hub's, hub_mode_dialog).
+fn mode_change_dialog(item : Option[codec::Json], save : (String, Bool, Bool, () -> Unit) -> Unit, busy? : () -> Bool) -> Unit {
+  let busy = match busy { Some(b) => b; Option::None => fn() { false } }
+  let cv = settings::field(item, "connect")
   let next : signals::Signal[(String, Bool, Bool)] = signals::signal((settings::text(cv, "mode"), settings::flag(cv, "requireMention"), settings::flag(settings::field(cv, "feishu"), "threads")))
   let change = fn() -> Option[codec::Json] {
     let (mode, mention, threads) = next.get()
@@ -1293,13 +1315,8 @@ pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[cod
     sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.pion@stillfail") |> ignore
     sf::button_node(v, fn() { settings::text(change(), "action") }, fn() {
       let (mode, mention, threads) = next.get()
-      let input = [("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]
-      if settings::text(cv, "kind") == "feishu" {
-        input.push(("feishu", settings::obj([("threads", (if threads { codec::Json::True } else { codec::Json::False }))])))
-      }
-      cd_put(core, station, id, settings::obj(input), done=sf::t("web-pages.connect.modeChanged"))
-      shut()
-    }, tone=.Primary, disabled=fn() { !settings::flag(change(), "changed") }, loc="src/sfpages/connect.pion@stillfail")
+      save(mode, mention, threads, shut)
+    }, tone=.Primary, busy=busy, disabled=fn() { !settings::flag(change(), "changed") }, loc="src/sfpages/connect.pion@stillfail")
     |> ignore
   })
 }

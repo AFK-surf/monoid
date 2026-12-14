@@ -31,6 +31,12 @@ pub fn runtime_label(rt : String) -> String {
 }
 
 ///|
+/// Every runtime, in the order they are offered (`format.ts` `RUNTIMES`).
+pub fn runtime_kinds() -> Array[String] {
+  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
+}
+
+///|
 /// A runtime's short label in capsules and compact pills (RUNTIME_SHORT).
 pub fn runtime_short(rt : String) -> String {
   match rt {

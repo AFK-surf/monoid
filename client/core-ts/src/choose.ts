@@ -105,8 +105,19 @@ const contextOf = (v: J): number | null => {
   return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : null;
 };
 
-/// What a pick's save does: done here, or a request to the station.
-export type Saved = { done: J } | { op: ops.Request; notice?: string };
+/// What a pick's save does: done here, a request to the station, or a write of a connect the Hub runs.
+export type Saved = { done: J } | { op: ops.Request; notice?: string } | { hub: ops.HubConnectOperation; notice?: string };
+
+/// The workspace of a Hub connect's model control (`<workspace>/hub`: the workspace's own, so its account, its
+/// authorization and its stars are the workspace's), null where `station` is a station's address.
+export const hubWorkspaceOf = (station: string): string | null =>
+  station.length > 4 && station.endsWith("/hub") && station.indexOf("/") === station.length - 4 ? station.slice(0, -4) : null;
+
+/// A new Hub connect's route as its control names it (`connect-new:<route>#<draft>`: one draft a wizard): its route.
+const hubRouteOf = (form: string): string => {
+  const at = form.indexOf("#");
+  return at >= 0 ? form.slice(0, at) : form;
+};
 
 /// (`connect:<id>`: what a connect runs on; `connect-worker:<id>`: what a Comma connect's Workers run on, theirs or else
 /// the connect's; `connect-tier:<id>:<tier>` and `connect-worker-tier:<id>:<tier>`: a tier of their automatic run,
@@ -796,6 +807,9 @@ export type ChooseEnv = {
   starsChanged?: (scope: string) => void;
   /// Safe mode in a workspace (`views/lock.ts` `stationsGuard`); none where not given.
   guard?: (scope: string) => StationSafeGuard | null;
+  /// A Hub connect's model options, binding and revision (views.ts `hubPickPool`): none while not known, null where it
+  /// may not be set.
+  hubPickPool?: (scope: string, id: string, route?: string) => { options: J[]; bind: J; revision: number } | null | undefined;
 };
 
 export class Choose implements Owner {
@@ -820,6 +834,14 @@ export class Choose implements Owner {
   /// What `#hand` held before the last save asked of the station, put back if that fails (`unsaved`).
   readonly #handWas = new Map<string, Record<string, J> | null>();
   readonly #saving = new Map<string, number>();
+  /// A Hub connect's control (`<ws>/hub`, `connect:<id>`): the revision of the connect what it shows was read at (as
+  /// its panel opened, or first shown), a save of it refused once the connect moved past it; the revision a save of its
+  /// own was sent at, till the Hub answers it; and the revision the Hub answered it made, till the list is read at it
+  /// (taken as what it shows then) or past it (what it shows stays at its own: another's write after it is never
+  /// taken unseen).
+  readonly #hubRev = new Map<string, number>();
+  readonly #hubSent = new Map<string, number>();
+  readonly #hubSaved = new Map<string, number>();
   /// The pending chat in each workspace. Its key and any explicit mode last until that chat is accepted.
   readonly #next = new Map<string, { key: string; tui?: boolean }>();
   /// Most recently used station id per workspace in automatic assignment mode, used to break ties so consecutive chats spread.
@@ -1953,6 +1975,8 @@ export class Choose implements Owner {
   /// What a control runs on now: its options, its value, the account it is on, whether its runtime is fixed, whether it
   /// names its account only when asked to, and how many accounts could run it (a chat's: its runtime's with its model).
   #now(station: string, o: Of): [J[], J, J, boolean, boolean, number] | undefined {
+    const hubWs = hubWorkspaceOf(station);
+    if (hubWs !== null) return this.#hubNow(station, hubWs, o);
     const overview = () => this.#modelOverview(station);
     const now = this.#env.now();
     switch (o.kind) {
@@ -2026,6 +2050,40 @@ export class Choose implements Owner {
     }
   }
 
+  /// A Hub connect's control `key` read with the connect at `revision`: what it shows taken at that revision where
+  /// nothing of its own is on its way; its own write answered, taken at the revision it made once the list is read at it
+  /// or past it.
+  #hubReadAt(key: string, revision: number): void {
+    const saved = this.#hubSaved.get(key);
+    if (saved !== undefined) {
+      if (revision < saved) return;
+      this.#hubSaved.delete(key);
+      this.#hubRev.set(key, saved);
+      return;
+    }
+    if (!this.#hubRev.has(key) && !this.#hubSent.has(key)) this.#hubRev.set(key, revision);
+  }
+
+  /// `#now` of a Hub connect's model control (`<workspace>/hub`): a new one's of its route (`connect-new:<route>`),
+  /// as picked so far; a connect's (`connect:<id>`), as it is bound (its accounts none of the control's). Its runtime
+  /// may always change.
+  #hubNow(station: string, ws: string, o: Of): [J[], J, J, boolean, boolean, number] | undefined {
+    if (o.kind !== "connectNew" && (o.kind !== "connect" || o.worker || o.tier !== undefined)) throw CoreError.invalid(t("core-logic.choose.error.no_such", { of: o.kind }));
+    const pool = this.#env.hubPickPool?.(ws, o.kind === "connect" ? o.id : "", o.kind === "connectNew" ? hubRouteOf(o.form) : undefined);
+    if (pool === undefined) return undefined;
+    if (pool === null) throw new CoreError("http_404", t("core-logic.choose.error.no_connect"), 404);
+    if (o.kind === "connectNew") {
+      const r = resolve(pool.options, this.#adding.get(`${station}\u0001${o.form}`) ?? {}, false);
+      return [pool.options, { ...picked(r), profile: null }, null, false, false, 0];
+    }
+    const key = topicKey({ topic: "pick", station, of: `connect:${o.id}` });
+    this.#hubReadAt(key, pool.revision);
+    const bind = pool.bind;
+    const value: J = { model: text(get(bind, "model")), runtime: get(bind, "runtime") ?? null, effort: text(get(bind, "effort")), profile: null };
+    normalizeTieredValue(pool.options, value);
+    return [pool.options, value, null, false, false, 0];
+  }
+
   /// What a station's own options are, said where their accounts are, and the models the workspace's other stations
   /// could lend it after them (of `runtime` alone where it cannot change).
   #withWorkspace(station: string, own: J[], runtime: string | null): J[] {
@@ -2089,12 +2147,14 @@ export class Choose implements Owner {
     const valueModelStr = typeof value.model === "string" && value.model !== "" ? value.model : null;
     // Build full borrowable options only when the user opened "other stations", a borrowable model is
     // drafted/active/lent, or a preset has no local options to fall back on; otherwise a lazy O(1)-exit check suffices.
-    const needBorrowable =
+    // (a Hub connect's: its stations' models alone, none lent)
+    const isHub = hubWorkspaceOf(station) !== null;
+    const needBorrowable = !isHub && (
       otherStations ||
       (draftModelRaw === null && isPreset && presetFallbackModel === null && hereOptions.length === 0) ||
       (checkM !== null && optionOf(hereOptions, checkM) === undefined) ||
       (checkLeadM !== null && checkLeadM !== checkM && optionOf(hereOptions, checkLeadM) === undefined) ||
-      (valueModelStr !== null && optionOf(hereOptions, valueModelStr) === undefined);
+      (valueModelStr !== null && optionOf(hereOptions, valueModelStr) === undefined));
     const borrowOvOf = this.#borrowOverviewFor(station, overview);
     let options: J[];
     let hasOtherStations: boolean;
@@ -2104,7 +2164,7 @@ export class Choose implements Owner {
       hasOtherStations = borrowed.length > 0;
     } else {
       options = hereOptions;
-      hasOtherStations = hasBorrowable(stations, station, own, fixedRt, borrowOvOf);
+      hasOtherStations = !isHub && hasBorrowable(stations, station, own, fixedRt, borrowOvOf);
     }
     const rawM = draftModelRaw ?? (isPreset ? (presetFallbackModel ?? text(get(options[0], "model"))) : null);
     const rawFusion = rawM !== null ? model.splitDevinFusion(rawM) : null;
@@ -2650,13 +2710,15 @@ export class Choose implements Owner {
     let saveText = changed ? t("core-logic.choose.save", { model: modelName ?? t("core-logic.format.default_model"), effort: effortText, account: chosenText }) : t("core-logic.choose.save.unchanged");
     if (changed && tui) saveText += " · TUI";
     if (changed && fastAvailable) saveText = `${saveText} · ${speedText(fast, speed)}`;
-    const safeModeBlock = this.#safeModeBlock(station);
+    const safeModeBlock = hubWorkspaceOf(station) !== null ? null : this.#safeModeBlock(station);
     return {
       ok: {
         fastAvailable,
         ...(claudeModeAvailable ? { claudeModeAvailable: true, ...(deviceTui ? { defaultTui: true } : {}) } : {}),
         ...(ultrafastAvailable ? { ultrafastAvailable: true } : {}),
         ...(safeModeBlock !== null ? { safeModeBlock } : {}),
+        // (a Hub connect's: the model picked run on its runtime by some of the stations it routes to alone)
+        ...(hubWorkspaceOf(station) !== null && option !== undefined && (get(option.stationsOn, onName) ?? 0) < (option.targets ?? 0) ? { partial: true } : {}),
         effortDefault: (() => {
           const level = effortDefault(overview, onName, option !== undefined ? (option.model ?? null) : null, allowedIds);
           return level !== null && efforts.some((x) => x === level) ? level : null;
@@ -2840,7 +2902,9 @@ export class Choose implements Owner {
     if (get(params, "model") !== undefined || get(params, "clear") === true) this.#lent.delete(key);
     if (get(params, "clear") === true && o.kind === "connectNew") this.#adding.delete(`${station}\u0001${o.form}`);
     if (get(params, "clear") === true && o.kind === "board") this.#env.data.forgetRecord(TABLE, this.#boardKey(station, o.id));
+    // (a Hub connect's panel opened: what it shows read at the connect's revision now)
     if (get(params, "open") === true || get(params, "clear") === true) {
+      this.#hubRev.delete(key);
       this.#drafts.delete(key);
       this.#otherStations.delete(key);
       this.#hand.delete(key);
@@ -3064,6 +3128,38 @@ export class Choose implements Owner {
         break;
       }
       case "connect": {
+        const hubWs = hubWorkspaceOf(station);
+        if (hubWs !== null) {
+          // (the Hub merges a connect's config a level deep: its binding whole, its own accounts kept on its own
+          // runtime alone)
+          const pool = this.#env.hubPickPool?.(hubWs, o.id);
+          if (pool === undefined || pool === null) throw new CoreError("http_404", t("core-logic.choose.error.no_connect"), 404);
+          // (shown as it was read at a revision the connect moved past since: refused, never written over what changed;
+          // shown again as it is)
+          const seen = this.#hubRev.get(key) ?? this.#hubSaved.get(key) ?? this.#hubSent.get(key) ?? pool.revision;
+          if (seen !== pool.revision) {
+            this.#drafts.delete(key);
+            this.#hubRev.delete(key);
+            this.#changed();
+            throw new CoreError("hub_connector_changed", t("core-logic.hubConnect.changed"), 409);
+          }
+          const own = pool.bind;
+          const bind: J = { runtime: next.runtime };
+          if (next.runtime === get(own, "runtime")) {
+            const profile = text(get(own, "profile"));
+            if (profile !== null) bind.profile = profile;
+            const profiles = arr(get(own, "profiles")).filter((x) => typeof x === "string" && x !== "");
+            if (profiles.length > 0) bind.profiles = profiles;
+          }
+          if (textOf("model") !== "") bind.model = next.model;
+          if (textOf("effort") !== "") bind.effort = next.effort;
+          saved = { hub: { workspace: hubWs, action: "upsert", id: o.id, revision: pool.revision, config: { bind } } };
+          // (its own write: what it shows next read once the connect is read past it)
+          this.#hubRev.delete(key);
+          this.#hubSaved.delete(key);
+          this.#hubSent.set(key, pool.revision);
+          break;
+        }
         const bind: J = { model: next.model, effort: textOf("effort"), profile: next.profile };
         if (Array.isArray(next.profiles) && next.profiles.length > 1) bind.profiles = next.profiles;
         // (Workers' own run always names its runtime: none may be kept yet; picked back to the connect's own, they
@@ -3107,6 +3203,7 @@ export class Choose implements Owner {
   /// A pick asked of the station that failed: the panel back to what it runs on.
   unsaved(station: string, oName: string): void {
     const key = topicKey({ topic: "pick", station, of: oName });
+    this.#hubSent.delete(key);
     if ((this.#saving.get(key) ?? 0) > 1) return;
     this.#drafts.delete(key);
     // (what was set by hand as it was before what failed)
@@ -3119,8 +3216,16 @@ export class Choose implements Owner {
     this.#changed();
   }
 
-  settled(station: string, oName: string): void {
+  /// `savedRev`: the revision a Hub connect's write made, as the Hub answered it.
+  settled(station: string, oName: string, savedRev?: number): void {
     const key = topicKey({ topic: "pick", station, of: oName });
+    if (savedRev !== undefined && this.#hubSent.delete(key)) {
+      this.#hubSaved.set(key, savedRev);
+      const ws = hubWorkspaceOf(station);
+      const id = oName.startsWith("connect:") ? oName.slice(8) : "";
+      const pool = ws !== null && id !== "" ? this.#env.hubPickPool?.(ws, id) : undefined;
+      if (pool !== undefined && pool !== null) this.#hubReadAt(key, pool.revision);
+    }
     const n = (this.#saving.get(key) ?? 0) - 1;
     if (n > 0) this.#saving.set(key, n);
     else this.#saving.delete(key);

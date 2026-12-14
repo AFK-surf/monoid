@@ -325,7 +325,13 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["efforts", vec("String")],
     ["partial", opt("bool"), { skipNone: true, doc: "Only some online routing targets offer this model." }],
   ]),
+  HubRuntime: struct([
+    ["id", "RuntimeKind"],
+    ["name", "String", { said: true }],
+    ["partial", opt("bool"), { skipNone: true, doc: "Only some online routing targets offer this runtime." }],
+  ]),
   HubModelCandidates: struct([
+    ["hubRuntimes", opt(vec("HubRuntime")), { skipNone: true, doc: "The runtimes the routed stations run, while a Hub administrator chooses one (a new connect too)." }],
     ["hubModels", opt(vec("HubModel")), { skipNone: true, doc: "Only while a Hub administrator chooses a model for this binding." }],
   ]),
   ConnectCandidates: struct([

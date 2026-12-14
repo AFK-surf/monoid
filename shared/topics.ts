@@ -95,7 +95,10 @@ export const TOPICS = {
   // single-session one's page what its choice of a session lists, `connectCandidates`, while it can open that choice.
   connects: { scope: S, mine: ["bool", "def"] },
   connect: { scope: S, station: S, id: S },
-  connectCandidates: { scope: S, station: S, id: S },
+  // A Hub connect's (`station` "hub") also says the runtime it is chosen for (`runtime`) and where it routes
+  // (`stations`: "auto", the workspace's allowlist, or bare station ids comma-separated; none, the connect's own), so
+  // a new one (`id` "") is offered what its route runs.
+  connectCandidates: { scope: S, station: S, id: S, runtime: ["string", "skip"], stations: ["string", "skip"] },
   chat: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], compact: ["bool", "skipFalse"] },
   history: { station: S, key: S },
   agentCard: { station: S, key: S },

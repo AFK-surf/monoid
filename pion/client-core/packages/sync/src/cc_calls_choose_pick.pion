@@ -53,7 +53,9 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
       _ => ()
     }
   }
+  // (a Hub connect's panel opened: what it shows read at the connect's revision now)
   if present::cj_true(params, "open") || clear {
+    self.choose.hub_rev.remove(key)
     self.choose.drafts.remove(key)
     self.choose.other_stations.remove(key)
     self.choose.hand.remove(key)
@@ -437,6 +439,48 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       let input = base_codec::json_obj([(if worker { "workerBind" } else { "bind" }, base_codec::json_obj([("auto", run)]))])
       ChooseSaved::Op("connect.put", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(cid)), ("input", input)]), None)
     }
+    present::ChooseOf::Connect(cid, _) if choose_hub_workspace(station) != "" => {
+      // (the Hub merges a connect's config a level deep: its binding whole, its own accounts kept on its own runtime
+      // alone)
+      let ws = choose_hub_workspace(station)
+      let (own, revision) = match self.hub_pick_pool(ws, cid, None) {
+        Some(Some(pool)) => (pool.bind, pool.revision)
+        _ => return Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-logic.choose.error.no_connect") })
+      }
+      // (shown as it was read at a revision the connect moved past since: refused, never written over what changed;
+      // shown again as it is)
+      let seen = match self.choose.hub_rev.get(key) {
+        Some(r) => r
+        None => match self.choose.hub_saved.get(key) { Some(r) => r; None => match self.choose.hub_sent.get(key) { Some(r) => r; None => revision } }
+      }
+      if seen != revision {
+        self.choose.drafts.remove(key)
+        self.choose.hub_rev.remove(key)
+        self.choose_changed()
+        return Err(protocol::CoreError::{ code: "hub_connector_changed", message: i18n::tr(lang, "core-logic.hubConnect.changed") })
+      }
+      let bind : Array[(String, base_codec::Json)] = [("runtime", present::cj_at(next, "runtime"))]
+      if present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(own, "runtime")) {
+        match present::cj_text(own, "profile") {
+          Some(p) => bind.push(("profile", base_codec::json_str(p)))
+          None => ()
+        }
+        let profiles : Array[String] = []
+        for x in present::ch_strings(present::cj_arr(own, "profiles")) { if x != "" { profiles.push(x) } }
+        if profiles.length() > 0 { bind.push(("profiles", present::ch_str_arr(profiles))) }
+      }
+      let said = fn(f : String) { match cj_string(next, f) { Some(x) => x != ""; None => false } }
+      if said("model") { bind.push(("model", present::cj_at(next, "model"))) }
+      if said("effort") { bind.push(("effort", present::cj_at(next, "effort"))) }
+      // (its own write: what it shows next read once the connect is read past it)
+      self.choose.hub_rev.remove(key)
+      self.choose.hub_saved.remove(key)
+      self.choose.hub_sent.set(key, revision)
+      ChooseSaved::Op("connect.hubUpsert", base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)), ("id", base_codec::json_str(cid)), ("revision", base_codec::json_int64(revision)),
+        ("config", base_codec::json_obj([("bind", base_codec::json_obj(bind))])),
+      ]), None)
+    }
     present::ChooseOf::Connect(cid, worker) => {
       let bind : Array[(String, base_codec::Json)] = [("model", present::cj_at(next, "model")), ("effort", text_of("effort")), ("profile", present::cj_at(next, "profile"))]
       match present::cj_get(next, "profiles") {
@@ -485,6 +529,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
 /// `unsaved`: a pick asked of the station that failed: the panel back to what it runs on.
 fn ClientCore::choose_unsaved(self : ClientCore, station : String, of_name : String) -> Unit {
   let key = choose_pick_key(station, of_name)
+  self.choose.hub_sent.remove(key)
   if (match self.choose.saving.get(key) { Some(n) => n; None => 0 }) > 1 {
     return
   }
@@ -504,8 +549,24 @@ fn ClientCore::choose_unsaved(self : ClientCore, station : String, of_name : Str
 }
 
 /// `settled`: a pick asked of the station answered, one way or the other.
-fn ClientCore::choose_settled(self : ClientCore, station : String, of_name : String) -> Unit {
+/// `saved_rev`: the revision a Hub connect's write made, as the Hub answered it.
+fn ClientCore::choose_settled(self : ClientCore, station : String, of_name : String, saved_rev? : Int64) -> Unit {
   let key = choose_pick_key(station, of_name)
+  match saved_rev {
+    Some(rev) if self.choose.hub_sent.get(key).is_some() => {
+      self.choose.hub_sent.remove(key)
+      self.choose.hub_saved.set(key, rev)
+      let ws = choose_hub_workspace(station)
+      let cid = if of_name.starts_with("connect:") { of_name.slice(8, of_name.length()) } else { "" }
+      if ws != "" && cid != "" {
+        match self.hub_pick_pool(ws, cid, None) {
+          Some(Some(pool)) => self.choose_hub_read_at(key, pool.revision)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
   let n = (match self.choose.saving.get(key) { Some(x) => x; None => 0 }) - 1
   if n > 0 {
     self.choose.saving.set(key, n)
@@ -1018,13 +1079,33 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         }
         Ok(ChooseSaved::Op(name, op_params, notice)) => {
           let epoch = self.account_epoch
-          self.choose_perform_k(name, op_params, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          // (a connect the Hub runs: its binding written through the Hub, as `connect.hubUpsert`)
+          let send = fn(k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+            if name == "connect.hubUpsert" {
+              match self.call_hub_connect(id, name, op_params, then=k) {
+                Some(protocol::CoreEvent::Err(_, e)) => k(Err(e))
+                Some(_) => k(Err(invalid_params(name)))
+                None => ()
+              }
+            } else {
+              self.choose_perform_k(name, op_params, k)
+            }
+          }
+          send(fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
             if self.account_epoch == epoch {
               match res {
                 Err(_) => self.choose_unsaved(station, of_name)
                 Ok(_) => ()
               }
-              self.choose_settled(station, of_name)
+              // (the revision the Hub's write made, as it answered it: what the panel reads at next)
+              let saved_rev : Option[Int64] = match res {
+                Ok(made) if name == "connect.hubUpsert" => {
+                  let r = j_int64(made, "revision")
+                  Some(if r > 0L { r } else { j_int64(op_params, "revision") + 1L })
+                }
+                _ => None
+              }
+              self.choose_settled(station, of_name, saved_rev?=saved_rev)
             }
             match res {
               Ok(_) => {

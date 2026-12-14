@@ -68,7 +68,8 @@ fn hub_connect_fault(lang : String, code : String) -> HubConnectFault {
   HubConnectFault::{ error: protocol::CoreError::{ code: code, message: message }, refused: false }
 }
 
-fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+/// `then`: told its answer in place of answering call `id` (a model control's save, which answers it itself).
+fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, params : base_codec::Json, then? : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Option[protocol::CoreEvent] {
   let oauth_ws = hub_slack_workspace(name, params)
   let ws = if oauth_ws != "" { oauth_ws } else { j_str(params, "workspace") }
   let lang = self.lang
@@ -146,10 +147,18 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
       Some(p) if may() => self.hub_connector_changed(ws, p.connectors_available(ws))
       _ => ()
     }
-    match r {
-      Ok(value) if may() => self.reply_later(protocol::CoreEvent::Ok(id, value, None))
-      Err(e) if may() => self.reply_later(protocol::CoreEvent::Err(id, e.error))
-      _ => self.reply_later(protocol::CoreEvent::Err(id, unavailable))
+    let answer : Result[base_codec::Json, protocol::CoreError] = match r {
+      Ok(value) if may() => Ok(value)
+      Err(e) if may() => Err(e.error)
+      _ => Err(unavailable)
+    }
+    match then {
+      Some(f) => f(answer)
+      None =>
+      match answer {
+        Ok(value) => self.reply_later(protocol::CoreEvent::Ok(id, value, None))
+        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+      }
     }
   }
   let admin = fn(kind : String, action : String, body : base_codec::Json, connect_id : String) -> Unit {
@@ -196,7 +205,15 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
         if !matched { return Some(protocol::CoreEvent::Err(id, hub_connect_fault(lang, "hub_connector_changed").error)) }
       }
       let fields = [("connectId", base_codec::json_str(connect_id)), ("expectedRev", base_codec::json_int64(revision)), ("config", config)]
-      (io.hub)("connect.upsert", fields, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit { report(hub_result_map(r, fn(_) { base_codec::json_obj([("id", base_codec::json_str(connect_id))]) })) })
+      (io.hub)("connect.upsert", fields, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit { report(hub_result_map(r, fn(reply) {
+        // (the revision it made, where the Hub says it)
+        let made = j_int64(reply, "revision")
+        if made > 0L {
+          base_codec::json_obj([("id", base_codec::json_str(connect_id)), ("revision", base_codec::json_int64(made))])
+        } else {
+          base_codec::json_obj([("id", base_codec::json_str(connect_id))])
+        }
+      })) })
     }
     "connect.hubDelete" if hub_connect_id(cid) && revision > 0L =>
     hub_delete(io, cid, revision, fn(r) { report(hub_result_map(r, fn(_) { base_codec::Json::Null })) })
