@@ -1,6 +1,7 @@
 import type { SqlRow, SqlValue } from "../host.ts";
 
-// SQLite statements shared with store/chat_tag.pion and chat_filter.pion through gen-maint.mjs.
+// SQLite statements shared with store/chat_tag.pion and chat_filter.pion: gen-maint.mjs writes them of its copy,
+// pion/client-core/scripts/maint-sql.mjs, held to these by test/maintenance.test.ts.
 // Keep the bucket key and the contribution of one chat identical for inserts, updates and the rebuild.
 export const CHAT_COUNTS_REMAKE = "chat_counts_rebuild";
 export const countsTable = `CREATE TABLE IF NOT EXISTS chat_counts (
