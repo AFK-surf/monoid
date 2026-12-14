@@ -328,3 +328,106 @@ test "beside the system's bars the workspace's button in their glass is the work
   if !(t.query(.Button, label="个人") is Some(_)) { panic("assertion failed at side_foot_wbtest.mbt:249: expected true") }
   if !(t.query(.Button, label="星火工作室") is Option::None) { panic("assertion failed at side_foot_wbtest.mbt:250: expected true") }
 }
+
+///|
+/// What is left up long as the core's `longJobs` says it: the service `long_job` under the viewer's own (`mine`) or
+/// under the others' alone.
+fn foot_long(mine : Bool) -> codec::Json {
+  let group = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("services")), ("head", codec::Json::String("开了很久的网页服务 · 1")), ("jobs", codec::Json::Array([sffixture::long_job()]))]))])
+  let none = codec::Json::Array([])
+  codec::Json::Object(collections::ordered_map_from_array([("groups", if mine { group } else { none }), ("lit", if mine { codec::Json::True } else { codec::Json::False }), ("ids", codec::Json::Array([])), ("otherGroups", if mine { none } else { group }), ("otherCount", codec::Json::Number(if mine { 0.0 } else { 1.0 }, Option::None)), ("otherText", codec::Json::String(if mine { "" } else { "其他运行中 · 1" }))]))
+}
+
+///|
+/// The wide frame with no bell in its rail (home-foot), what is left up long `long`, 收件箱 on where `inbox`, and the
+/// stations' trouble (Maple 离线) on the sidebar's foot where `trouble`.
+fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("home-foot")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    if name == "longJobs" {
+      return sfbase::Topic::{ ..got, value: Some(long) }
+    }
+    if name == "prefs" {
+      let m : collections::OrderedMap[String, codec::Json] = match got.value {
+        Some(codec::Json::Object(o)) => o.copy()
+        _ => collections::ordered_map_new()
+      }
+      m.set("features", codec::Json::Object(collections::ordered_map_from_array([("inbox", if inbox { codec::Json::True } else { codec::Json::False })])))
+      return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
+    }
+    if name == "chats" && !trouble {
+      match got.value {
+        Some(codec::Json::Object(o)) => {
+          let m = o.copy()
+          m.remove("trouble")
+          return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
+        }
+        _ => ()
+      }
+    }
+    got
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_foot_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// The 运行中 panel open over the foot's chip: the chip's rect and the panel's ground (280 wide).
+fn foot_jobs_opened(t : ui::Tester) -> ((Double, Double, Double, Double), ui::Laid) {
+  let chip = match t.query(.Button, label="长时间运行的服务和任务") {
+    Some(s) => s.rect
+    _ => panic("abort: no 运行中 chip on the sidebar's foot: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  t.tap(chip.0 + chip.2 / 2.0, chip.1 + chip.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.jobs_open.get()) { panic("the chip pressed: its panel not said open") }
+  match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && (b.bg != 0L || b.glass) && (b.w - 280.0).abs() < 0.5 && b.y + b.h <= chip.1 }) {
+    Some(p) => (chip, p)
+    _ => panic("abort: no 280-wide panel over the chip")
+  }
+}
+
+///|
+test "wide, 收件箱 on: the others' left up long alone put no 运行中 on the sidebar's foot (another member's simulator is not every member's chip)" {
+  let t = foot_jobs_tester(foot_long(false), true, false)
+  if !(t.find("运行中 1") is Option::None) { panic("运行中 shown for the others' alone: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.query(.Button, label="长时间运行的服务和任务") is Option::None) { panic("the 运行中 chip on the foot for the others' alone") }
+}
+
+///|
+test "wide, 收件箱 on, no trouble: 运行中 1 opens its panel from the chip's start, over the sidebar, clear of the rail and its settings" {
+  let t = foot_jobs_tester(foot_long(true), true, false)
+  if !(t.find("运行中 1") is Some(_)) { panic("no 运行中 1: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  let (chip, pop) = foot_jobs_opened(t)
+  if !(pop.x >= chip.0 - 1.0 && (pop.x - chip.0).abs() <= 1.0) { panic("the panel's left at \{dmath::format_double_shortest(pop.x)}, the chip's at \{dmath::format_double_shortest(chip.0)}") }
+  if !(pop.x >= sfdesk::rail_w) { panic("the panel over the rail: its left at \{dmath::format_double_shortest(pop.x)}") }
+  if !(t.find("Willow · 整理发布清单") is Some(_)) { panic("the viewer's own service not in the panel") }
+  if !(t.corner_faults() == []) { panic("corner faults with the 运行中 panel open") }
+}
+
+///|
+test "wide, 收件箱 on, with the stations' trouble: the chip at the foot's end opens its panel from its end, inside the sidebar" {
+  let t = foot_jobs_tester(foot_long(true), true, true)
+  if !(t.find("Maple 离线") is Some(_)) { panic("no trouble on the foot: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  let (chip, pop) = foot_jobs_opened(t)
+  let side = match side_panel(t) {
+    Some(p) => p
+    _ => panic("abort: no sidebar's panel")
+  }
+  let pop_end = pop.x + pop.w
+  let chip_end = chip.0 + chip.2
+  if !((pop_end - chip_end).abs() <= 1.0) { panic("the panel's end at \{dmath::format_double_shortest(pop_end)}, the chip's at \{dmath::format_double_shortest(chip_end)}") }
+  if !(pop_end <= side.x + side.w + 0.5) { panic("the panel's end at \{dmath::format_double_shortest(pop_end)} past the sidebar's at \{dmath::format_double_shortest(side.x + side.w)}") }
+}
+
+///|
+test "wide, 收件箱 off, no bell: with the others' alone 运行中 1 opens straight on their rows, no 其他运行中 to press first" {
+  let t = foot_jobs_tester(foot_long(false), false, true)
+  if !(t.find("运行中 1") is Some(_)) { panic("no 运行中 1: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  foot_jobs_opened(t) |> ignore
+  if !(t.find("Willow · 整理发布清单") is Some(_)) { panic("the others' service not shown at once: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("其他运行中 · 1") is Option::None) { panic("a fold of the others' alone still asks a second press") }
+}
