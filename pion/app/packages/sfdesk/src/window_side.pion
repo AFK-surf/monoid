@@ -20,6 +20,7 @@ import "view"
 /// Each chat window's panel: the chat it is beside (sfpages' chat_key) and its tabs, in order, and the one in front, by
 /// the window's id (0: a run of its own that is the chat's window, sfapp's lone_tree).
 // kept across runs: each entry let go as its window's chat is (window_side_node)
+// monoid-process-global: keyed by each chat window's id itself, each entry its own window's
 let window_sides : collections::OrderedMap[Int, (String, signals::Signal[(Array[String], String)])] = collections::ordered_map_new()
 
 ///|
