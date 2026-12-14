@@ -199,6 +199,8 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
+    # (dynamically invoked by station/src/updates/release.ts when applying deltas from a checkout)
+    (("scripts/delta.ts",), ("client_core_contract",)),
     # The Windows host and client-core tests prune their Git caches before each save.
     (("pion/app/scripts/prune_pion_git_cache.py",), ("host_win", "client_core_test")),
     # (only pion-client-core-contract calls ./.github/actions/setup, which reads root package.json and pnpm-lock.yaml)
@@ -629,14 +631,119 @@ _MAIN_IGNORED_GITHUB_FILES = frozenset({
     ".github/test_setup_mac_upkeep.sh",
     ".github/test_stable_plan.py",
 })
+# Existing root `scripts/*` files visible in cone-mode sparse checkouts that no pion-ui.yml downstream group reads
+# (`scripts/git-history.sh` is only read by `plan`, which runs unconditionally; `scripts/native.ts`,
+# `scripts/with-timeout.sh`, and `scripts/delta.ts` are mapped explicitly above; any new/unknown `scripts/*` fails open).
+_MAIN_IGNORED_SCRIPT_FILES = frozenset({
+    "scripts/acquire-pipeline-natives.sh",
+    "scripts/acquire-shell-station.sh",
+    "scripts/agents-paths.ts",
+    "scripts/beta-deadline-test.sh",
+    "scripts/changelog-put.sh",
+    "scripts/changelog.ts",
+    "scripts/check.sh",
+    "scripts/ci-needs.py",
+    "scripts/ci-time.ts",
+    "scripts/ci-timeouts.py",
+    "scripts/core-bundle.sh",
+    "scripts/core-slice.sh",
+    "scripts/core-station.ts",
+    "scripts/core-words.allow",
+    "scripts/crash-symbols.ts",
+    "scripts/delta-fast.c",
+    "scripts/download-artifact-test.sh",
+    "scripts/download-artifact.sh",
+    "scripts/e2e-local.sh",
+    "scripts/features-check.ts",
+    "scripts/fonts.py",
+    "scripts/front-generation.json",
+    "scripts/front-generation.ts",
+    "scripts/gate-rerun-check.hung.json",
+    "scripts/gate-rerun-check.mjs",
+    "scripts/gate-rerun-check.natives.json",
+    "scripts/gate-rerun-check.pion-cas.json",
+    "scripts/gate-rerun-check.test.mjs",
+    "scripts/gen-pion-i18n.d.mts",
+    "scripts/gen-pion-i18n.mjs",
+    "scripts/gen-usage-cache-pion.ts",
+    "scripts/git-history.sh",
+    "scripts/github-ci-wait-test.sh",
+    "scripts/i18n-words.ts",
+    "scripts/installers.ts",
+    "scripts/l4es-image-put.ts",
+    "scripts/l4es-image.sh",
+    "scripts/mac-feeds.sh",
+    "scripts/mesh-base.ts",
+    "scripts/move-cloud.ts",
+    "scripts/mq-cancel-stale.py",
+    "scripts/native-download-test.mjs",
+    "scripts/native-handoff.mjs",
+    "scripts/node-dist.sh",
+    "scripts/node-here.sh",
+    "scripts/operations.ts",
+    "scripts/option-digits.py",
+    "scripts/pion-base-sse.ts",
+    "scripts/pion-base-words.ts",
+    "scripts/pion-core-words.allow",
+    "scripts/pion-station-e2e-gate.mjs",
+    "scripts/pion-station-hygiene.mjs",
+    "scripts/pion-station-words.allow",
+    "scripts/plan-covers.ts",
+    "scripts/plan.sh",
+    "scripts/pq-identity-guard.ts",
+    "scripts/pq-release-guard.ts",
+    "scripts/pq-tls-guard.ts",
+    "scripts/pq-vault-guard.ts",
+    "scripts/promote-web.py",
+    "scripts/release-deltas.ts",
+    "scripts/release-drop.ts",
+    "scripts/release-included.test.ts",
+    "scripts/release-included.ts",
+    "scripts/release-prune.ts",
+    "scripts/release-put.sh",
+    "scripts/release-sign.ts",
+    "scripts/release-told.sh",
+    "scripts/release.sh",
+    "scripts/scale-gate.ts",
+    "scripts/set-slack-tokens.py",
+    "scripts/shapes.ts",
+    "scripts/share-looks.ts",
+    "scripts/share-stripped-tests.mjs",
+    "scripts/shared-words.allow",
+    "scripts/side.sh",
+    "scripts/sqlite-table-lock.py",
+    "scripts/stable-published.ts",
+    "scripts/station-bundle.sh",
+    "scripts/station-host-macos-cleanup.sh",
+    "scripts/station-pion-sync.ts",
+    "scripts/station-slice.sh",
+    "scripts/station-words.allow",
+    "scripts/station-words.ts",
+    "scripts/test-mq-cancel-stale.py",
+    "scripts/testflight-distribute-test.sh",
+    "scripts/testflight-distribute.sh",
+    "scripts/testflight-products-test.sh",
+    "scripts/testflight-products.sh",
+    "scripts/testflight-tests-test.sh",
+    "scripts/testflight-tests.sh",
+    "scripts/tokens.ts",
+    "scripts/tui-release.ts",
+    "scripts/undone.sh",
+    "scripts/undone_test.sh",
+    "scripts/wait-shell.sh",
+    "scripts/web-words.allow",
+    "scripts/win-feeds.sh",
+    "scripts/with-timeout-test.sh",
+})
 
 
 def _is_main_ignored(path: str) -> bool:
-    """Paths visible in cone-mode sparse checkouts (because every job checks out `.github`) that no pion-ui.yml job reads."""
+    """Paths visible in cone-mode sparse checkouts (because jobs check out `.github` or `scripts`) that no pion-ui.yml job reads."""
     return (
         bool(_MAIN_IGNORED_DOC_RE.search(path))
         or bool(_MAIN_IGNORED_WORKFLOW_RE.match(path))
         or path in _MAIN_IGNORED_GITHUB_FILES
+        or path in _MAIN_IGNORED_SCRIPT_FILES
     )
 
 
@@ -725,6 +832,25 @@ MAX_SKIP_REUSE_DEPTH = 5
 MG_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
+
+# Inputs whose changes rotate main-scoped git/toolchain/CAS caches written by these groups.
+# Because `merge_group` runs never save `main`-scoped caches, `push: main` must still execute
+# these groups to seed `main` caches instead of skipping them via `merge_group` tree reuse.
+MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
+    "ui_check": frozenset({
+        "pion/ui/pion.lock",
+        "pion/app/pion.lock",
+        "pion/app/TOOLCHAIN",
+        "pion/app/TOOLCHAIN_SEED",
+    }),
+    "host_win": frozenset({
+        "pion/ui/pion.lock",
+        "pion/app/pion.lock",
+        "pion/app/TOOLCHAIN",
+        "pion/app/TOOLCHAIN_SEED",
+    }),
+}
+_ALL_CACHE_SEED_PATHS = tuple(sorted({p for ps in MAIN_CACHE_SEED_INPUTS.values() for p in ps}))
 
 SCHEDULE_WARM_GROUPS = (
     "ui_check",
@@ -975,6 +1101,30 @@ def _first_parent_ancestors(limit: int) -> list[tuple[str, str]]:
     return out[1:limit + 1]
 
 
+def _cache_seed_dirty(paths: list[str]) -> dict[str, str]:
+    dirty: dict[str, str] = {}
+    for p in paths:
+        if not p:
+            continue
+        for g, seed_paths in MAIN_CACHE_SEED_INPUTS.items():
+            if g not in dirty and p in seed_paths:
+                dirty[g] = p
+    return dirty
+
+
+def _recent_cache_seed_paths(limit: int = ANCESTOR_MG_DEPTH) -> list[str] | None:
+    """Changed cache-seed paths across the last `limit` first-parent commits, or None if history is unreadable."""
+    ancestors = _first_parent_ancestors(limit)
+    if not ancestors:
+        return None
+    oldest = ancestors[-1][0]
+    try:
+        raw = _git("diff", "--no-renames", "--name-only", "-z", oldest, "HEAD", "--", *_ALL_CACHE_SEED_PATHS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
+
+
 def main_push(workflow_path: str, log) -> dict[str, bool]:
     """Plans this push to main (the environment GitHub gives a job, git at HEAD with main's history), else all."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
@@ -1005,13 +1155,16 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
     find_mg_for_tree, mg_passed_for_tree = _make_mg_matcher(api, repo, token, mg_cands, jobs_of, deadline, log)
     mg_run, mg_jobs, mg_ev = find_mg_for_tree(head_tree)
     mg_passed: set[str] = set()
+    recent_seed: list[str] | None = None
     if mg_run is not None:
         log(f"merge_group tree match: run {mg_run['id']} (#{mg_run['run_number']}) at tree {head_tree[:12]}")
         mg_passed = {g for g in ALL_KEYS if mg_ev.get(g) is None and _exact_runs(g, mg_jobs)}
         if mg_passed == set(ALL_KEYS):
-            for k in ALL_KEYS:
-                log(f"{k}: skip (passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]})")
-            return {k: False for k in ALL_KEYS}
+            recent_seed = _recent_cache_seed_paths()
+            if recent_seed == []:
+                for k in ALL_KEYS:
+                    log(f"{k}: skip (passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]})")
+                return {k: False for k in ALL_KEYS}
 
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&event=push"
                   f"&exclude_pull_requests=true&per_page=20", token, deadline)
@@ -1024,6 +1177,7 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
     why: dict[str, str] = {k: "no earlier run of main given its jobs" for k in ALL_KEYS}
     valid_base = False
     base_sha = ""
+    cache_seed_dirty: dict[str, str] = {}
     if base is not None:
         sha = str(base.get("head_sha") or "")
         base_sha = sha
@@ -1042,6 +1196,7 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
         if valid_base:
             paths = _changes(sha, "HEAD")
             log(f"{len(paths)} files changed since the baseline")
+            cache_seed_dirty = _cache_seed_dirty(paths)
             if base.get("run_attempt") != 1:
                 evidence = {k: f"baseline run attempt {base.get('run_attempt')!r}" for k in ALL_KEYS}
             else:
@@ -1062,13 +1217,26 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
                     log(f"cannot verify earlier runs ({e}), using the baseline alone")
     else:
         log("no earlier run of main given its jobs: fallback to all for groups without merge_group evidence")
+    if not valid_base:
+        if recent_seed is None:
+            recent_seed = _recent_cache_seed_paths()
+        if recent_seed:
+            cache_seed_dirty = _cache_seed_dirty(recent_seed)
 
     head_disqualified: set[str] = set()
     if mg_run is not None:
         for k in ALL_KEYS:
             if k in mg_passed:
-                out[k] = False
-                why[k] = f"passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]}"
+                if k in cache_seed_dirty:
+                    out[k] = True
+                    why[k] = (
+                        f"refresh main cache after {ascii(cache_seed_dirty[k])} changed; "
+                        f"merge_group does not save main caches"
+                    )
+                    head_disqualified.add(k)
+                else:
+                    out[k] = False
+                    why[k] = f"passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]}"
             elif not _planned_skip(k, mg_jobs):
                 out[k] = True
                 why[k] = f"merge_group run {mg_run['id']} at same tree did not pass or cleanly skip: {mg_ev.get(k)}"
@@ -1094,6 +1262,13 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
             anc_changed = anc_changed_cache[anc_sha]
             for k, passed_rid in anc_passed.items():
                 if k not in anc_changed:
+                    if k in cache_seed_dirty:
+                        why[k] = (
+                            f"refresh main cache after {ascii(cache_seed_dirty[k])} changed; "
+                            f"merge_group does not save main caches"
+                        )
+                        remaining.discard(k)
+                        continue
                     out[k] = False
                     why[k] = (
                         f"passed in merge_group run {passed_rid} at ancestor {anc_sha[:8]} "

@@ -1153,7 +1153,7 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual(out, {k: True for k in ALL_KEYS})
         # (scripts/ is whole in the web, Linux host and contract jobs' checkouts, its files beside with-timeout.sh in the
         # core's and beside native.ts in pion-ui-check's; neither Windows host job checks it out)
-        out, _ = plan_main(["scripts/release.sh"], self.sparse, ok)
+        out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "ui_suites", "host", "client_core_test", "client_core_contract"})
         out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
@@ -1201,6 +1201,37 @@ class MainPlanTest(unittest.TestCase):
         )
         # Unknown new .github/* files must continue to fail open.
         self.assertEqual(plan_main([".github/foo.sh"], self.sparse, ok)[0], {k: True for k in ALL_KEYS})
+
+    def test_plan_main_ignores_unreferenced_root_scripts_and_maps_delta(self) -> None:
+        import ci_plan_pion_ui as m
+        ok = {k: None for k in ALL_KEYS}
+        for p in (
+            "scripts/front-generation.json",
+            "scripts/plan.sh",
+            "scripts/release.sh",
+            "scripts/check.sh",
+            "scripts/mq-cancel-stale.py",
+            "scripts/git-history.sh",
+        ):
+            self.assertIn(p, m._MAIN_IGNORED_SCRIPT_FILES)
+            out, _ = plan_main([p], self.sparse, ok)
+            self.assertEqual(out, {k: False for k in ALL_KEYS}, msg=p)
+
+        # scripts/delta.ts is invoked dynamically by station/src/updates/release.ts.
+        self.assertEqual(
+            {k for k, v in plan_main(["scripts/delta.ts"], self.sparse, ok)[0].items() if v},
+            {"client_core_contract"},
+        )
+        # Active scripts and ALL_TRIGGER_EXACT must never overlap with _MAIN_IGNORED_SCRIPT_FILES.
+        main_input_exact = {x for inputs, _ in MAIN_INPUTS for x in inputs if not x.endswith("/")}
+        self.assertEqual(m._MAIN_IGNORED_SCRIPT_FILES & main_input_exact, set())
+        self.assertEqual(m._MAIN_IGNORED_SCRIPT_FILES & m.ALL_TRIGGER_EXACT, set())
+        # Unknown new scripts/* files must continue to fail open on jobs that check out scripts/.
+        out, _ = plan_main(["scripts/brand-new-helper.sh"], self.sparse, ok)
+        self.assertEqual(
+            {k for k, v in out.items() if v},
+            {"ui_check", "ui_suites", "host", "client_core_test", "client_core_contract"},
+        )
 
     def test_choose_baseline_passes_over_only_runs_cancelled_before_any_job_began(self) -> None:
         def run(i, n, **kw):
@@ -1684,6 +1715,85 @@ class MainPushTest(unittest.TestCase):
             mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head3_tree},
         )
         self.assertEqual(got, set(ALL_KEYS), logs)
+
+    def test_main_cache_seed_inputs_bypass_merge_group_skip(self) -> None:
+        # 1. pion/app/pion.lock changed since baseline + full-green same-tree merge_group:
+        #    ui_check and host_win must run to refresh main-scoped caches; the other 7 groups still skip.
+        base_sha = self.git("rev-parse", "HEAD")
+        lock_sha = self.commit("pion/app/pion.lock")
+        lock_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "a" * 40
+        mg_run = self.base(mg_sha, id=91, run_number=91, event="merge_group", head_branch="gh-readonly-queue/main/pr-lock")
+        got, logs = self.run_main(
+            [self.base(base_sha, id=50, run_number=50)],
+            jobs={50: _history_jobs(), 91: _history_jobs()},
+            mg_runs=[mg_run],
+            mg_trees={mg_sha: lock_tree},
+        )
+        self.assertEqual(got, {"ui_check", "host_win"}, logs)
+        joined = "\n".join(logs)
+        self.assertIn(
+            "ui_check: run (refresh main cache after 'pion/app/pion.lock' changed; merge_group does not save main caches)",
+            joined,
+        )
+        self.assertIn(
+            "host_win: run (refresh main cache after 'pion/app/pion.lock' changed; merge_group does not save main caches)",
+            joined,
+        )
+
+        # 2. Partial merge_group (some groups skipped, ui_check + host_win passed) with TOOLCHAIN change:
+        #    ui_check and host_win still run to refresh main-scoped caches; non-seed passed groups still skip.
+        base2_sha = lock_sha
+        self.commit("pion/app/TOOLCHAIN")
+        tc_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_tc_sha = "b" * 40
+        mg_tc = self.base(mg_tc_sha, id=92, run_number=92, event="merge_group", head_branch="gh-readonly-queue/main/pr-tc")
+        got, logs = self.run_main(
+            [self.base(base2_sha, id=51, run_number=51)],
+            jobs={51: _history_jobs(), 92: _history_jobs("ui_suites")},
+            mg_runs=[mg_tc],
+            mg_trees={mg_tc_sha: tc_tree},
+        )
+        self.assertEqual(got, {"ui_check", "host_win", "ui_suites"}, logs)
+        self.assertIn(
+            "host_win: run (refresh main cache after 'pion/app/TOOLCHAIN' changed; merge_group does not save main caches)",
+            "\n".join(logs),
+        )
+
+        # 3. Multi-commit wave: commit A changes pion/app/pion.lock (its push: main cancelled before any job began),
+        #    commit B touches docs/only.md (ancestor MG at commit A passed all groups, MG at B skipped all):
+        #    baseline..HEAD includes commit A's lockfile change, so ui_check + host_win still run while others skip!
+        base3_sha = self.git("rev-parse", "HEAD")
+        commit_a = self.commit("pion/app/pion.lock")
+        tree_a = self.git("rev-parse", f"{commit_a}^{{tree}}")
+        commit_b = self.commit("docs/only.md")
+        tree_b = self.git("rev-parse", f"{commit_b}^{{tree}}")
+        mg_a_sha, mg_b_sha = "1" * 40, "2" * 40
+        mg_a = self.base(mg_a_sha, id=93, run_number=93, event="merge_group", head_branch="gh-readonly-queue/main/pr-a")
+        mg_b = self.base(mg_b_sha, id=94, run_number=94, event="merge_group", head_branch="gh-readonly-queue/main/pr-b")
+        cancelled_a = self.base(commit_a, id=53, run_number=53, conclusion="cancelled")
+        got, logs = self.run_main(
+            [cancelled_a, self.base(base3_sha, id=52, run_number=52)],
+            jobs={52: _history_jobs(), 53: [], 93: _history_jobs(), 94: _history_jobs(*ALL_KEYS)},
+            mg_runs=[mg_b, mg_a],
+            mg_trees={mg_a_sha: tree_a, mg_b_sha: tree_b},
+        )
+        self.assertEqual(got, {"ui_check", "host_win"}, logs)
+        self.assertIn("refresh main cache after 'pion/app/pion.lock' changed", "\n".join(logs))
+
+        # 4. Next push after commit B ran ui_check + host_win on main: baseline..HEAD has no seed input change ->
+        #    normal merge_group skip resumes for all 9 groups!
+        self.commit("docs/after-seed.md")
+        tree_c = self.git("rev-parse", "HEAD^{tree}")
+        mg_c_sha = "3" * 40
+        mg_c = self.base(mg_c_sha, id=95, run_number=95, event="merge_group", head_branch="gh-readonly-queue/main/pr-c")
+        got, logs = self.run_main(
+            [self.base(commit_b, id=54, run_number=54)],
+            jobs={54: _history_jobs(), 95: _history_jobs()},
+            mg_runs=[mg_c],
+            mg_trees={mg_c_sha: tree_c},
+        )
+        self.assertEqual(got, set(), logs)
 
     def test_schedule_lazy_skip_and_warm(self) -> None:
         import ci_plan_pion_ui as m
