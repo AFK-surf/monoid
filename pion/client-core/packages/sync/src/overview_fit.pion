@@ -297,6 +297,8 @@ pub struct OverviewCache {
   /// The account's `/v1/me` record as one evaluation reads it (`me_doc`): parsed once.
   mut me_doc : Option[Option[base_codec::Json]]
   profiled_shown : Map[String, OverviewProfiledShown]
+  /// Each station's overview decorated whole, as last made (`overview_full_shown.pion`).
+  full_shown : Map[String, OverviewFullShown]
   // The last station table versions for which every changed lender was removed.
   mut borrow_accounted : String
   borrow_overviews : Map[String, base_codec::Json]
@@ -355,6 +357,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     stations_answers: Map::new(),
     me_doc: None,
     profiled_shown: Map::new(),
+    full_shown: Map::new(),
     borrow_accounted: "",
     borrow_overviews: Map::new(),
     model_overviews: Map::new(),
@@ -394,6 +397,7 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.kept.clear()
   self.kept_text = 0
   self.profiled_shown.clear()
+  self.full_shown.clear()
   self.reset_borrow("")
   self.new_chat_reads.clear()
   self.row_epoch += 1L
@@ -431,6 +435,7 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_
   self.agent.remove(station)
   self.connects.remove(station)
   self.profiled_shown.remove(station)
+  self.full_shown.remove(station)
   self.drop_borrow(station)
   self.station_rows.chat_parts.remove(station)
   // (its row made again only when a row-visible part moved: `cc_station_rows_memo.pion`)
@@ -449,6 +454,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.agent.keys() { if owns(st) { self.agent.remove(st) } }
   for st in self.connects.keys() { if owns(st) { self.connects.remove(st) } }
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
+  for st in self.full_shown.keys() { if owns(st) { self.full_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
   for st in self.model_overviews.keys() { if owns(st) { self.model_overviews.remove(st) } }
   for st in self.profiled_overviews.keys() { if owns(st) { self.profiled_overviews.remove(st) } }

@@ -237,12 +237,16 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         silent: fn(unreadable : Bool) -> Bool { self.host_silent(address, online, host_none, unreadable, now) },
       }
       // (its overview's words of the moment it was first decorated in this minute, while it is the same: `views.ts`
-      // `#stationShownOf`'s `full`, through `present.ts` `made`)
-      let overview_clock = match input.overview {
-        Some(o) => Some(self.made_clock_json("overview", address, o))
-        None => None
+      // `#stationShownOf`'s `full`, through `present.ts` `made`; decorated once for the page and its parts while it and
+      // that moment hold: `overview_full_shown.pion`)
+      let (overview_clock, decorated) = match input.overview {
+        Some(o) => {
+          let oc = self.made_clock_json("overview", address, o)
+          (Some(oc), Some(self.full_overview_shown(address, o, oc)))
+        }
+        None => (None, None)
       }
-      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, self.station_clock(), overview_clock~), None))
+      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, self.station_clock(), overview_clock~, decorated~), None))
     }
   }
 }
@@ -262,6 +266,7 @@ fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : pr
   }
   match self.station_overview_read(st) {
     Some(ov) => {
+      // (of now, not of the moment the page's was made: decorated apart, never over what the page and its parts keep)
       self.overview_cache.overviews_decorated += 1
       Some(protocol::CoreEvent::Value(id, present::overview_shown(ov, self.station_clock(), st), None))
     }
@@ -303,9 +308,6 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
           Some(false) => None
           None => self.station_overview_read(s.address)
         }
-        if fit.is_none() && overview.is_some() {
-          self.overview_cache.overviews_decorated += 1
-        }
         // (decorated as its page's overview is, of the part `#stationShownOf` makes it of: its settings, its profiled
         // slice or the whole, each of the moment it was first decorated in this minute while it is the same)
         let (kind, fields) = if is_settings {
@@ -319,7 +321,17 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
           Some(o) => self.made_clock_json(kind, s.address, overview_made_of_json(o, fields))
           None => self.station_clock()
         }
-        Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, c, settings_only=fit == Some(true)), None))
+        let value = match overview {
+          // (the whole, of the page's moment, decorated once for the page and its parts: `overview_full_shown.pion`)
+          Some(o) if !is_settings && !is_profiled => self.full_overview_part(s.address, o, part, c)
+          _ => {
+            if fit.is_none() && overview.is_some() {
+              self.overview_cache.overviews_decorated += 1
+            }
+            present::station_part(overview, s.address, part, c, settings_only=fit == Some(true))
+          }
+        }
+        Some(protocol::CoreEvent::Value(id, value, None))
       })
     }
   }
