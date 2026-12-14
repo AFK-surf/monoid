@@ -599,7 +599,7 @@ test "a row held long, its 分享: the next level in the menu's sheet, one sheet
     if !(sheet_tops(t).length() == 1) { panic("assert_eq failed at home_wbtest.mbt:578") }
     if !(row_lifted(t, ry)) { panic("assertion failed at home_wbtest.mbt:579: expected true") }
   }
-  if !(t.find("复制会话链接") is Some(_) && board_words_at(t, "标题") is Option::None) { panic("assertion failed at home_wbtest.mbt:581: expected true") }
+  if !(t.find("复制链接") is Some(_) && board_words_at(t, "标题") is Option::None) { panic("assertion failed at home_wbtest.mbt:581: expected true") }
   if !(sheet_tops(t)[0] > top0[0] + 20.0) { panic("assertion failed at home_wbtest.mbt:582: \{repr_array(collections::arr_map(sheet_tops(t), fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(top0, fn(x) { dmath::format_double_shortest(x) }))}") }
   let added = collections::arr_filter(t.audit(), fn(f) { !held.contains(f) })
   if !(added == []) { panic("assert_eq failed at home_wbtest.mbt:584") }
@@ -609,7 +609,7 @@ test "a row held long, its 分享: the next level in the menu's sheet, one sheet
     if !(sheet_tops(t).length() == 1) { panic("assert_eq failed at home_wbtest.mbt:588") }
     if !(row_lifted(t, ry)) { panic("assertion failed at home_wbtest.mbt:589: expected true") }
   }
-  if !(board_words_at(t, "标题") is Some(_) && t.find("复制会话链接") is Option::None) { panic("assertion failed at home_wbtest.mbt:591: expected true") }
+  if !(board_words_at(t, "标题") is Some(_) && t.find("复制链接") is Option::None) { panic("assertion failed at home_wbtest.mbt:591: expected true") }
   if !((sheet_tops(t)[0] - top0[0]).abs() < 0.5) { panic("assertion failed at home_wbtest.mbt:592: \{repr_array(collections::arr_map(sheet_tops(t), fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(top0, fn(x) { dmath::format_double_shortest(x) }))}") }
   t.back()
   t.run_for(ui::move_most_ms * 2.0)
@@ -686,7 +686,7 @@ test "a row's menu: 复制会话链接 copies its link, 固定 pins it (chat.pin
   let t = wide_tester(calls, w=390.0, h=844.0, platform=2)
   hold_row(t, "夜里的构建又失败了")
   open_share(t)
-  t.tap_text("复制会话链接")
+  t.tap_text("复制链接")
   if !(t.clipboard().starts_with("[夜里的构建又失败了](")) { panic("assertion failed at home_wbtest.mbt:670: expected true") }
   hold_row(t, "夜里的构建又失败了")
   match t.find("固定") {
