@@ -319,7 +319,7 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
   match r {
     .Fonts => .Appearance
     .SecurityOpen => .Security
-    .VaultItems | .VaultItem(_, _) => settings::Route::Vault
+    .VaultItems | .VaultItem(_, _) | .VaultGrants => settings::Route::Vault
     .AdbShare(_) => .AdbShare("")
     .Plugin(_) | .WorkspacePluginView(_, _) => .Plugins
     .Station(_) | .StationMove(_) | .StationsOverview | .Hub | .Scheduling => .Stations
@@ -508,7 +508,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       }
     }
     "vault" =>
-    [("all", sf::t("web-pages.vault.all"), .VaultItems, "全部密钥 密钥列表 查看 添加密钥 Slack all secrets items"), ("timeout", sf::t("android-settings.vault.lasts.title"), settings::Route::Vault, "授权时限 默认最长授权 有效期 自动锁 approval timeout duration")]
+    [("all", sf::t("web-pages.vault.all"), .VaultItems, "全部密钥 密钥列表 查看 添加密钥 Slack all secrets items"), ("grants", sf::t("web-pages.vault.grants.title"), .VaultGrants, "当前授权 生效中 撤回 调整期限 授权管理 active grants revoke duration"), ("timeout", sf::t("android-settings.vault.lasts.title"), settings::Route::Vault, "授权时限 默认最长授权 有效期 自动锁 approval timeout duration")]
     "stations" => {
       // (the workspace's stations by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []

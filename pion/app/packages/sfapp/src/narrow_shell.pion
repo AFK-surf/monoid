@@ -731,6 +731,8 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("workspace", fn(p, core, here, frame, stint, _acts) { sfpages::workspace_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
     .Setting(.VaultItems) =>
     made("vault-items", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=frame) })
+    .Setting(.VaultGrants) =>
+    made("vault-grants", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_grants_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.KeptFiles) => made("kept", fn(p, core, _here, frame, _stint, _acts) { settings::kept_node(p, core, on_back=core.pop, frame=frame) })
     // (by its station and thread: another chat's another page)
     // (by its station and thread: another chat's another page)

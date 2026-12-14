@@ -30,7 +30,7 @@ import { checkLock } from "../src/vault/lock-check.ts";
 import { OAUTH_WAIT_MS, SLACK, handedTo, stateOf as oauthState } from "../src/vault/oauth.ts";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { checkWith, forgetVerifiedHere, keepVerified } from "../src/vault/verified.ts";
-import { BOX_KEY, BOX_PUB, UNLOCK_MS, askAnswers, levelVaults, pairBoxCerts, readStation, spread, tookOut, vaultAsks, vaultCome, vaultsView, waitingAs, waitingChecks } from "../src/views/vault.ts";
+import { BOX_KEY, BOX_PUB, UNLOCK_MS, askAnswers, forgetAccount, forgetWorkspace, levelVaults, pairBoxCerts, readStation, spread, tookOut, vaultAsks, vaultCome, vaultsView, waitingAs, waitingChecks } from "../src/views/vault.ts";
 import { handOver, inForceOf, leftIn, pairs, pendingHeld, read as readLock, roster, signerKnown, signerOf } from "../src/views/lock.ts";
 import { type Duplex, dialer, personalBegin, personalProve, serveTrusted } from "../src/views/pair.ts";
 import { PERSONAL_KEY } from "../src/personal-lock.ts";
@@ -213,6 +213,11 @@ function fakeStation() {
   // (`down`: the station answers nothing of the vault, as one offline or its machine asleep)
   const down = { on: false };
   const plainLasts: { lasts?: string; at?: number } = {};
+  // The grants held there (GET /vault/grants) and the changes of them asked (POST vault/grants/*, vault/plain/grants/*).
+  const held: any[] = [];
+  const grantChanges: { path: string; body: any }[] = [];
+  // (run as a read of the grants is answered: what changes while it is on its way)
+  const grantsRead: { f?: () => void } = {};
   const reply = (req: HttpRequest): unknown => {
     const path = req.url.replace("https://stillfail.test/admin/api", "");
     if (!path.startsWith("/vault/")) return undefined;
@@ -222,6 +227,21 @@ function fakeStation() {
     const key = `${req.method} ${route}`;
     const shown = ({ fields: _, ...rest }: any) => rest;
     switch (key) {
+      case "GET /vault/grants":
+        grantsRead.f?.();
+        return { grants: held };
+      case "POST /vault/grants/revoke":
+      case "POST /vault/grants/amend":
+      case "POST /vault/plain/grants/revoke":
+      case "POST /vault/plain/grants/amend": {
+        grantChanges.push({ path: route!, body });
+        if (route!.endsWith("/revoke")) {
+          const gone = held.filter((g) => g.id === body.request && (body.kind === "pool") === (g.isPool === true));
+          for (const g of gone) held.splice(held.indexOf(g), 1);
+          return { ok: true, revoked: gone.map((g) => g.id) };
+        }
+        return { ok: true };
+      }
       case "GET /vault/plain":
         return { items: [...plain.values()].map(shown), locked: plainLock.on, ...(plainLasts.lasts ? { lasts: plainLasts.lasts, lastsAt: plainLasts.at } : {}) };
       case "PUT /vault/plain/lasts":
@@ -352,7 +372,7 @@ function fakeStation() {
     }
     return status(404, { error: `no route ${key}` });
   };
-  return { vaults, items, boxes, asks, requests, grants, denials, keepers, locked, plain, plainGrants, plainLasts, uses, plainLock, saves, described, removed, plainSaves, readsOff, down, reply };
+  return { vaults, items, boxes, asks, requests, grants, denials, keepers, locked, plain, plainGrants, plainLasts, uses, plainLock, saves, described, removed, plainSaves, readsOff, down, held, grantChanges, grantsRead, reply };
 }
 
 /// A core on an app's host (keys kept, secure storage), reaching `ws/st` (the fake station); its lock put in place.
@@ -6907,5 +6927,124 @@ test("a second grant after the request's box changes refuses with `vault_conflic
   await fails(r.ask("vault.approve", { request: "r_box", scope: "once" }), "vault_conflict");
   assert.equal(grantPosts, 1, "no second grant sent with stale plaintext after box change");
   assert.equal(r.st.grants.length, 0);
+  r.core.close();
+});
+
+/// A grant as a station lists it (station/src/vault/secrets.ts GrantView): fictional values.
+const grantRow = (o: Record<string, unknown> = {}) => ({
+  id: "r_01", ws: "ws", vault: "v_1", vaultName: "Personal", vaultScope: "personal", item: "i_1", itemName: "API Token (demo)", itemKind: "token",
+  session: "s_1", chatTitle: "Deploy the demo", mode: "proxy", hosts: ["api.example.com"], scope: "hour", timeout: { kind: "fixed", seconds: 3600 },
+  grantedAt: 1000, expiresAt: 1000 + 3600, uses: 2, isPool: false, signerSub: "s1", signerDevice: "d1", maxLasts: "chat", needsTimeout: true, canRevoke: true, canAmend: true, ...o,
+});
+
+test("vaultGrants: every station's grants by item, the ends each may be given within its item's lasts, never a secret asked", async () => {
+  const r = await rig(false, true);
+  r.putLock();
+  await r.ask("vault.setup", {});
+  const now = Math.floor(r.host.nowMs() / 1000);
+  r.st.held.push(
+    grantRow({ id: "r_a", expiresAt: now + 600, grantedAt: now - 10 }),
+    grantRow({ id: "r_pool", isPool: true, scope: "chat", timeout: { kind: "idle", seconds: 3600 }, expiresAt: now + 3600, mineEnd: now + 30 * 86400, chatTitle: null }),
+    grantRow({ id: "r_b", item: "i_2", itemName: "Hourly (demo)", maxLasts: "hour", session: "s_2", expiresAt: now + 900, canAmend: true }),
+    grantRow({ id: "r_c", session: "s_1", item: "i_2", itemName: "Hourly (demo)", maxLasts: "hour", expiresAt: now + 1200, scope: "once", canAmend: false }),
+  );
+  r.st2.down.on = true;
+  const grants = await r.watch(40, { topic: "vaultGrants", workspace: "ws" });
+  await r.host.time.pass(500);
+  const v = grants();
+  assert.equal(v.count, 4);
+  assert.deepEqual(v.offlineStations, [{ id: "st2", name: "mini" }], "a station not read is offline, never taken as holding none");
+  assert.match(v.offlineText, /mini/);
+  assert.deepEqual(v.items.map((x: any) => [x.itemName, x.grants.map((g: any) => g.id)]), [["API Token (demo)", ["r_pool", "r_a"]], ["Hourly (demo)", ["r_b", "r_c"]]], "by item, the shared one first, then the soonest to end");
+  const [token, hourly] = v.items;
+  assert.equal(token.grants[0].title, t("core-views.vault.grants.pool"));
+  assert.deepEqual(token.grants[0].amendOptions.map((o: any) => [o.id, o.scope, o.timeout.kind]), [["m15", "chat", "idle"], ["h1", "chat", "idle"], ["d1", "chat", "idle"], ["chat", "chat", "idle"]], "the shared one: for the chat, its rule kept");
+  assert.deepEqual(hourly.grants[0].amendOptions.map((o: any) => o.id), ["m15", "h1"], "never longer than its item gives");
+  assert.deepEqual(hourly.grants[1].amendOptions, [], "one use: never changed");
+  assert.equal(token.grants[1].sessionCount, 2, "its chat holds two the viewer may take back");
+  assert.equal(v.canSign, true);
+  assert.ok(!JSON.stringify(v).includes("ghp_"), "no secret");
+  // An item's page: its grants alone.
+  const one = await r.watch(41, { topic: "vaultGrants", workspace: "ws", vault: "v_1", item: "i_2" });
+  assert.deepEqual(one().items.map((x: any) => x.key), ["v_1/i_2"]);
+  r.core.close();
+});
+
+test("vault.revokeGrant and vault.amendGrant: signed by this device for that station; the plain library's unsigned; a station away refused at once", async () => {
+  const r = await rig(false, true);
+  r.putLock();
+  await r.ask("vault.setup", {});
+  const until = Math.floor(r.host.nowMs() / 1000) + 3600;
+  r.st.held.push(grantRow({ id: "r_a", expiresAt: until }), grantRow({ id: "r_p", vaultScope: "plain", expiresAt: until }));
+  const grants = await r.watch(42, { topic: "vaultGrants", workspace: "ws" });
+  await r.host.time.pass(300);
+  assert.equal(grants().count, 2);
+  await r.ask("vault.amendGrant", { station: "st", request: "r_a", kind: "grant", scope: "hour", timeout: { kind: "fixed", seconds: 900 } });
+  const amend = r.st.grantChanges.at(-1)!;
+  assert.equal(amend.path, "/vault/grants/amend");
+  assert.deepEqual([amend.body.station, amend.body.request, amend.body.kind, amend.body.scope, amend.body.exp - amend.body.at, amend.body.timeout], ["st", "r_a", "grant", "hour", 900, { kind: "fixed", seconds: 900 }]);
+  assert.ok(signedOk(amend.body, TAG.grantAmend), "signed by this device");
+  await r.ask("vault.revokeGrant", { station: "st", request: "r_a", kind: "grant" });
+  const revoke = r.st.grantChanges.at(-1)!;
+  assert.equal(revoke.path, "/vault/grants/revoke");
+  assert.ok(signedOk(revoke.body, TAG.grantRevoke));
+  await r.ask("vault.revokeGrant", { station: "st", request: "r_p", kind: "grant", plain: true });
+  assert.deepEqual(r.st.grantChanges.at(-1), { path: "/vault/plain/grants/revoke", body: { request: "r_p", kind: "grant" } }, "the plain library's: no signature");
+  await r.host.time.pass(300);
+  assert.equal(grants().count, 0, "read again after");
+  r.st2.down.on = true;
+  await r.host.time.pass(300);
+  await fails(r.ask("vault.revokeGrant", { station: "nowhere", request: "r_x", kind: "grant" }), "vault_station_offline");
+  await fails(r.ask("vault.revokeGrant", { station: "st", request: "r_x", kind: "everything" }), "invalid_params");
+  r.core.close();
+});
+
+test("vault.revokeGrant on the web: no key to sign with, refused saying where it can be done", async () => {
+  const r = await rig(true);
+  r.st.held.push(grantRow({ id: "r_a" }));
+  await fails(r.ask("vault.revokeGrant", { station: "st", request: "r_a", kind: "grant" }), "vault_unavailable");
+  assert.deepEqual(r.st.grantChanges, [], "nothing sent");
+  r.core.close();
+});
+
+test("vaultGrants: a read answered after the vault generation moved on is dropped; the account or workspace let go of takes what was read", async () => {
+  const r = await rig(false, true);
+  r.putLock();
+  await r.ask("vault.setup", {});
+  const until = Math.floor(r.host.nowMs() / 1000) + 3600;
+  r.st.held.push(grantRow({ id: "r_a", expiresAt: until }));
+  // (the boundary passes while the read is on its way: what it brings is never shown)
+  r.st.grantsRead.f = () => { r.st.grantsRead.f = undefined; r.core.inner.store.authGen.bumpAllVaults(); };
+  const late = await r.watch(43, { topic: "vaultGrants", workspace: "ws" });
+  await r.host.time.pass(300);
+  assert.ok(!late().items.some((x: any) => x.grants.some((g: any) => g.id === "r_a")), "the late answer dropped");
+  // Read again under the generation now (a page of its own, read as it is shown): shown; another workspace let go of
+  // keeps it; this one, or the account, let go of: gone.
+  const again = await r.watch(44, { topic: "vaultGrants", workspace: "ws", vault: "v_1", item: "i_1" });
+  await r.host.time.pass(300);
+  assert.deepEqual(again().items.map((x: any) => x.grants.map((g: any) => g.id)), [["r_a"]]);
+  forgetWorkspace(r.core.inner, "ws-other");
+  await r.host.time.pass(300);
+  assert.equal(again().items.length, 1, "another workspace's going keeps this one's");
+  forgetAccount(r.core.inner);
+  await r.host.time.pass(300);
+  assert.equal(again().items.length, 0, "the account let go of");
+  r.core.close();
+});
+
+test("vaultGrants: a chat-long grant with no timeout marks the chat's end as its own; two changes in one second are signed a second apart", async () => {
+  const r = await rig(false, true);
+  r.putLock();
+  await r.ask("vault.setup", {});
+  const until = Math.floor(r.host.nowMs() / 1000) + 3600;
+  r.st.held.push(grantRow({ id: "r_a", scope: "chat", timeout: undefined, needsTimeout: false, expiresAt: until }), grantRow({ id: "r_b", expiresAt: until }));
+  const grants = await r.watch(46, { topic: "vaultGrants", workspace: "ws" });
+  await r.host.time.pass(300);
+  const a = grants().items[0].grants.find((g: any) => g.id === "r_a");
+  assert.deepEqual(a.amendOptions.filter((o: any) => o.current === true).map((o: any) => o.id), ["chat"]);
+  await r.ask("vault.amendGrant", { station: "st", request: "r_b", kind: "grant", scope: "hour", timeout: { kind: "fixed", seconds: 900 } });
+  await r.ask("vault.revokeGrant", { station: "st", request: "r_b", kind: "grant" });
+  const [amend, revoke] = r.st.grantChanges.slice(-2);
+  assert.equal(revoke.body.at, amend.body.at + 1, "the revocation signed after the change");
   r.core.close();
 });

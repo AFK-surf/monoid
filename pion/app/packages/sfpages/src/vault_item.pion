@@ -268,7 +268,7 @@ fn vault_item_keys(rv : Option[codec::Json], plain : Bool, bitwarden? : Bool) ->
   if settings::text(rv, "about") != "" {
     out.push("about")
   }
-  let tail = if bitwarden { ["content", "use", "bitwarden", "uses"] } else { ["content", "use", "uses"] }
+  let tail = if bitwarden { ["content", "use", "bitwarden", "grants", "uses"] } else { ["content", "use", "grants", "uses"] }
   collections::arr_concat(out, tail)
 }
 
@@ -380,6 +380,36 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
     })
     // when agents used it
     // when agents used it
+    // the grants held of it now (当前授权's rows: 调整期限 and 撤回 at once), none in its bones
+    "grants" => {
+      let vid = settings::text(signals::untracked(vv), "id")
+      let iid = settings::text(signals::untracked(rv), "id")
+      if vid != "" && iid != "" {
+        let g = vault_grants_of(core, ws, vault=vid, item=iid)
+        let rows = fn() {
+          match collections::arr_get(settings::items(g(), "items"), 0) {
+            Some(x) => settings::items(Some(x), "grants")
+            None => []
+          }
+        }
+        // (as 当前授权 says them: stations offline in a line; this device unable to sign a change of what it may change)
+        let offline = fn() { settings::items(g(), "offlineStations").length() > 0 }
+        let needs_app = fn() {
+          !settings::flag(g(), "canSign") && collections::arr_iter(rows()).any(fn(r) { !settings::flag(Some(r), "plain") && settings::flag(Some(r), "canRevoke") })
+        }
+        sf::section_node(b, fn() { sf::t("web-pages.vault.grants.title") }, fn(s) {
+          s.show(offline, fn(o) { vault_grants_offline_node(o, g) }, loc="src/sfpages/vault_item.pion@stillfail")
+          s.show(needs_app, fn(o) { sf::page_note_node(o, fn() { sf::t("web-pages.vault.grants.needsApp") }, loc="src/sfpages/vault_item.pion@stillfail") }, loc="src/sfpages/vault_item.pion@stillfail")
+          s.pick(fn() { rows().is_empty() }, fn(p, none) {
+            if none {
+              sf::narrow_card_node(p, fn(k) { sf::words_node(k, fn() { settings::text(g(), "countText") }, fn() { sf::card_muted }, loc="src/sfpages/vault_item.pion@stillfail") |> ignore }, loc="src/sfpages/vault_item.pion@stillfail")
+            } else {
+              vault_grant_rows_node(p, core, ws, rows, fn() { settings::flag(g(), "canSign") })
+            }
+          }, loc="src/sfpages/vault_item.pion@stillfail")
+        }, loc="src/sfpages/vault_item.pion@stillfail")
+      }
+    }
     "uses" =>
     section("web-pages.vault.uses.title", fn(k) {
       k.pick(fn() {

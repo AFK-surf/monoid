@@ -487,6 +487,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   } else if topic.name == "workspaceWays" {
     // (the workspace's settings page shown: the person's Git commit identity carried, `routing.ts` `start`'s `firstShow`)
     self.gi_first_show(topic_text(topic, "workspace"))
+  } else if topic.name == "vaultGrants" {
+    // (shown: every station's grants read again, what was read showing meanwhile, `vault-grants.ts` `start`)
+    let w = topic_text(topic, "workspace")
+    self.vault_grants_shown(if w.length() > 0 { w } else { self.workspace })
   } else if topic.name == "vaults" || topic.name == "vaultItems" || topic.name == "vaultUses" {
     // (shown: the workspace's stations read again, what is held showing meanwhile, `vault.ts` `owner().start`)
     let w = topic_text(topic, "workspace")
@@ -776,6 +780,10 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
       }
       read_personal()
     })
+  }
+  // (the grants read here before read again as the stream comes back: `vault-grants.ts` `install`'s `read`, `resumed`)
+  if self.vault_grants_watched(ws) {
+    self.vault_grants_read(st)
   }
   self.passwords_station_opened(st, resumed=resumed)
   self.ws_settings_opened(st)

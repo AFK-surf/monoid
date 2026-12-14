@@ -65,6 +65,7 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     let record = if lapses { mine_lapsed(record) } else { record }
     if !browser_resume {
       self.store_held_grant(entries, key, record, next, uses + 1)
+      if record.once { self.grants_changed(caller.workspace) }
     } else if lapses {
       self.store_held_grant(entries, key, record, until, uses)
     }
@@ -216,6 +217,16 @@ fn end_session_in_db(db : sql_db::Db, session : String, forgotten : Array[String
 
 pub fn VaultDoor::end_session(self : VaultDoor, session : String) -> Unit {
   let _ = self.actor.end_session(session)
+}
+
+// As `end_session`: the workspaces whose grants here it ended (each told `vault-grants-changed`).
+pub fn VaultDoor::end_session_workspaces(self : VaultDoor, session : String) -> Array[String] {
+  let out : Array[String] = []
+  for key in self.actor.end_session(session) {
+    let (ws, _) = split_held_key(key)
+    if ws != "" && !out.contains(ws) { out.push(ws) }
+  }
+  out
 }
 
 // Member denial applies to pending use, save, describe, remove, browse, or cross requests

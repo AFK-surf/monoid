@@ -149,7 +149,43 @@ fn VaultDoor::route_with(
       None => ()
     }
   }
+  // (a workspace's grants here changed: told with nothing in it, as vault-requests.ts `vault-grants-changed`)
+  let grants_told = fn() -> Unit {
+    match told {
+      Some(f) => f(VaultTold::{ name: "vault-grants-changed", data: base_codec::json_obj([]), to: base_codec::json_obj([("workspace", text(m.workspace))]), key: "vault-grants-changed\x00" + m.workspace })
+      None => ()
+    }
+  }
   match (method, rest) {
+    ("GET", "/grants") => {
+      let v = GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }
+      return (200, self.actor.grants_page(db, m.workspace, v, now_ms / 1000L))
+    }
+    ("POST", "/grants/revoke") | ("POST", "/plain/grants/revoke") => {
+      let res = if rest == "/grants/revoke" {
+        self.actor.revoke_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }, body, now_ms / 1000L)
+      } else {
+        self.actor.revoke_grant_plain(db, m.workspace, m.email, body, now_ms / 1000L)
+      }
+      return match res {
+        Ok(ids) => {
+          grants_told()
+          (200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("revoked", strings(ids))])))
+        }
+        Err(e) => e.said()
+      }
+    }
+    ("POST", "/grants/amend") | ("POST", "/plain/grants/amend") => {
+      let res = if rest == "/grants/amend" {
+        self.actor.amend_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }, body, now_ms / 1000L)
+      } else {
+        self.actor.amend_grant_plain(db, m.workspace, m.email, body, now_ms / 1000L)
+      }
+      return match res {
+        None => { grants_told(); (200, "{\"ok\":true}") }
+        Some(e) => e.said()
+      }
+    }
     ("GET", "/requests") => return self.requests_at(db, m, now_ms, lock_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn)
     ("GET", "/cross-uses") => return cross_uses(db, m.workspace, m.email)
     ("GET", "/uses") => {
@@ -214,7 +250,7 @@ fn VaultDoor::route_with(
       }
       let res = decide_plain(db, m.workspace, home, m.email, rid, d, now_ms / 1000L, plain_fn)
       return match res {
-        Ok(_) => (200, "{\"ok\":true}")
+        Ok(_) => { grants_told(); (200, "{\"ok\":true}") }
         Err(e) => said_grant(e)
       }
     }
@@ -239,7 +275,7 @@ fn VaultDoor::route_with(
         self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=lock_email, now=now_ms / 1000L, personal_only=lock_state.genesis == "")
       }
       return match done {
-        Ok(_) => (200, "{\"ok\":true}")
+        Ok(_) => { if rest == "/grants" { grants_told() }; (200, "{\"ok\":true}") }
         Err(e) => said_grant(e, personal=rest == "/grants" && lock_state.genesis == "")
       }
     }

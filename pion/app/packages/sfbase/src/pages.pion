@@ -1289,6 +1289,7 @@ fn setting_kind(r : settings::Route) -> String {
     .NewProfile(_) => "NewProfile"
     .ProfileAccount(_) => "ProfileAccount"
     .VaultItems => "VaultItems"
+    .VaultGrants => "VaultGrants"
     .VaultItem(_, _) => "VaultItem"
     .AutoDecisions => "AutoDecisions"
     .AutoCompletion => "AutoCompletion"
@@ -1604,6 +1605,7 @@ fn setting_way(r : settings::Route) -> Array[settings::Route] {
     .Scheduling => [.Stations]
     .MemoryDoc(a, _, _) => [.Memories, .Memory(a)]
     .AutoCompletion => [.AutoDecisions]
+    .VaultGrants => [.Vault]
     .AutoPolicy(_) => [.AutoDecisions, .AutoCompletion]
     .ProfilesOverview | .ProfilesManage("") => [.Profiles("")]
     .ProfilesManage(a) => [.Stations, .Station(a), .Profiles(a)]
@@ -1951,6 +1953,7 @@ pub fn back_label(p : Page) -> String {
     .Setting(settings::Route::Security) => sf::t("web-pages.security.title")
     .Setting(settings::Route::Vault) => sf::t("web-pages.vault.title")
     .Setting(settings::Route::VaultItems) => sf::t("web-pages.vault.all")
+    .Setting(settings::Route::VaultGrants) => sf::t("web-pages.vault.grants.title")
     .Setting(settings::Route::KeptFiles) => sf::t("android-settings.files.title")
     .Setting(settings::Route::Connects(_)) | Page::Place("connects") => sf::t("android-settings.connects.title")
     // (the stations' and the profiles' lists, as their old pages said them to what they led to: an account on several

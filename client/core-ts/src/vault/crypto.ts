@@ -356,6 +356,8 @@ export const TAG = {
   grant: "stillfail-vault-grant/1",
   deny: "stillfail-vault-deny/1",
   browse: "stillfail-vault-browse/1",
+  grantRevoke: "stillfail-vault-grant-revoke/1",
+  grantAmend: "stillfail-vault-grant-amend/1",
 } as const;
 
 export const keyContext = (ws: string, vault: string, epoch: number) => `stillfail-vault-key/1\0${ws}\0${vault}\0${epoch}`;
