@@ -5400,6 +5400,16 @@ fn quote_card_row() -> ui::Style {
   css_kept("w=Full")
 }
 
+/// The viewer's quote's row in Comma's look: across the column, its tile at its end.
+fn quote_card_row_end() -> ui::Style {
+  css_kept("w=Full align=AEnd")
+}
+
+/// Anyone else's quote's row in Comma's look: across the column, its tile at its start, as wide as it needs.
+fn quote_card_row_start() -> ui::Style {
+  css_kept("w=Full align=AStart")
+}
+
 // origin: message_row_node.mbt:98:1:34:34
 let msg_part_leave_ms : Double = sf::leave_ms
 
