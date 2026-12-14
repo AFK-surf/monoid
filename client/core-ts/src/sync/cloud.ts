@@ -1454,6 +1454,11 @@ export class CloudSync {
     return pointer(this.#meOf(sub), "/console") === true;
   }
 
+  /// Whether an account is a console's (its origin takes no push registration or presence).
+  isConsole(sub: string): boolean {
+    return this.#isConsole(sub);
+  }
+
   #me(sub: string): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const core = this.#core;

@@ -46,7 +46,26 @@ export type NoticesEnv = {
   stationNameOf?: (station: string) => string | null;
   load?: (workspace: string) => J[];
   save?: (workspace: string, items: J[]) => void;
+  /// A chat read or archived (on any device, as its station says): its notifications to be taken off (`base` tag).
+  withdraw?: (tag: string) => void;
 };
+
+/// The kinds that ask something of the person: their notification keeps a slot of its own (`chatTag`).
+export const URGENT_KINDS: ReadonlySet<string> = new Set(["wait", "block", "failed", "approve"]);
+
+/// A chat's notification tag for a notice of `kind` (cloud/src/noticeText.ts `chatTag`, pion/client-core's
+/// notices_heard.pion `chat_tag`): `base` (`<workspace>/<station>/<session>`) for a done or a message, `base#urgent`
+/// for what asks something, so a later message never replaces a wait or a failure shown.
+export function chatTag(base: string, kind: string): string {
+  return URGENT_KINDS.has(kind) ? `${base}#urgent` : base;
+}
+
+/// Whether a row's change takes its notifications off: read (no longer unread) or archived since.
+function withdrawn(before: J | undefined, after: J | undefined): boolean {
+  if (before === undefined || after === undefined) return false;
+  if (get(before, "unread") === true && get(after, "unread") !== true) return true;
+  return get(before, "archived") !== true && get(after, "archived") === true;
+}
 
 export class Notices {
   readonly #env: NoticesEnv;
@@ -128,6 +147,7 @@ export class Notices {
         seenHere.delete(change.id);
         continue;
       }
+      if (!first && withdrawn(change.before, row) && typeof get(row, "id") === "string") this.#env.withdraw?.(`${station}/${row.id}`);
       const old = seenHere.get(change.id) ?? (change.before !== undefined ? seen(change.before) : undefined);
       const next = seen(row);
       if (next.state === "run") next.pending = old !== undefined && (old.pending || next.seq > old.seq);
@@ -160,7 +180,7 @@ export class Notices {
       seq: seq !== null && seq > 0 ? seq : null,
       title: title(row),
       body,
-      tag: `${workspace}/${id}/${session}`,
+      tag: chatTag(`${workspace}/${id}/${session}`, kind),
       url: `/o/${workspace}/${id}/${encode(session)}${seq !== null && seq > 0 ? `?message=${seq}` : ""}`,
       at: Math.trunc(this.#env.now()),
     };

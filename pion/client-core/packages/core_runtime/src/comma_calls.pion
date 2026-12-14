@@ -24,7 +24,8 @@ fn comma_op_path(method : String, path : String) -> Option[String] {
 
 fn comma_cloud_op_k(sess : RuntimeSession, comma : CommaProvider, sub : String, method : String, path : String, body : Option[base_codec::Json], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, after_write : Bool, may_send : () -> Bool) -> Unit {
   let bare = path.split("?")[0]
-  if bare == "/v1/push" { k(Ok(base_codec::json_obj([]))); return }
+  // (Comma keeps no push registration nor presence: both answered as taken, nothing sent)
+  if bare == "/v1/push" || bare == "/v1/presence" { k(Ok(base_codec::json_obj([]))); return }
   let target = match comma_op_path(method, bare) {
     Some(p) => p
     None => { k(Err(comma_unsupported(sess_lang(sess), method + " " + bare))); return }

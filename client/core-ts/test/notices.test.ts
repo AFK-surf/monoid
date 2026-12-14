@@ -57,6 +57,7 @@ class Looked {
 function setup() {
   const host = new FakeHost();
   const rows = new Map<string, J[]>();
+  const withdrawn: string[] = [];
   const notices = new Looked(
     new Notices({
       workspaces: new Workspaces(host, new Runner(host.time.clock)),
@@ -64,10 +65,11 @@ function setup() {
       slackUsers: () => [],
       emailOf: () => "me@x.y",
       now: () => host.nowMs(),
+      withdraw: (tag) => void withdrawn.push(tag),
     }),
     rows,
   );
-  return { rows, notices };
+  return { rows, notices, withdrawn };
 }
 
 const kinds = (n: Looked) => n.value(null).items.map((i: J) => i.kind);
@@ -339,4 +341,26 @@ test("bodies_are_one_short_line", () => {
   const long = body("message", "x", "字".repeat(300));
   assert.equal(Array.from(long).length, BODY);
   assert.ok(long.endsWith("…"));
+});
+
+test("a wait or a failure keeps a slot of its own, a done or a message the chat's; a read or an archive takes them off", () => {
+  const { rows, notices, withdrawn } = setup();
+  const stations = ["ws/st"];
+  rows.set("ws/st", [row("run", 3, true, agent)]);
+  notices.look(stations);
+  rows.set("ws/st", [row("block", 4, true, agent)]);
+  notices.look(stations);
+  rows.set("ws/st", [row("run", 5, true, agent)]);
+  notices.look(stations);
+  rows.set("ws/st", [row(null, 6, true, agent)]);
+  notices.look(stations);
+  const items = notices.value(null).items.map((i: J) => [i.kind, i.tag]);
+  assert.deepEqual(items, [["block", "ws/st/ds:C1:1.2#urgent"], ["done", "ws/st/ds:C1:1.2"]]);
+  assert.deepEqual(withdrawn, []);
+  rows.set("ws/st", [row(null, 6, false, agent)]);
+  notices.look(stations);
+  assert.deepEqual(withdrawn, ["ws/st/ds:C1:1.2"], "read: taken off by its base tag");
+  rows.set("ws/st", [{ ...row(null, 6, false, agent), archived: true }]);
+  notices.look(stations);
+  assert.deepEqual(withdrawn, ["ws/st/ds:C1:1.2", "ws/st/ds:C1:1.2"], "archived");
 });

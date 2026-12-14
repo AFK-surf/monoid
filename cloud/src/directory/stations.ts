@@ -545,14 +545,14 @@ export class DirectoryStations {
     if (emails.length > 0) this.#db.lowerEmails();
     for (const email of new Set(emails.map((e) => e.toLowerCase()))) {
       devices[email] = this.#db.rows(
-        `SELECT p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
+        `SELECT ${PUSH_COLUMNS} FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
          WHERE u.email_lower = ? ORDER BY p.id LIMIT ?`,
         workspace, email, LIMITS.pushPerUser,
       ).map(registration);
     }
     const managers = includeManagers
       ? this.#db.rows(
-          `SELECT p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
+          `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
            WHERE m.role IN ('owner', 'admin') ORDER BY p.id LIMIT ?`,
           workspace, 200,
         ).map(registration)
@@ -566,14 +566,16 @@ export function pushRegistration(r: Record<string, unknown>): PushRegistration {
   const lang = langOf(r.lang as string | null);
   const shows = typeof r.shows === "string" ? showsOf(JSON.parse(r.shows) as Record<string, unknown>) : null;
   const id = r.id as string;
-  if (r.kind === "web") return { id, lang, shows, kind: "web", endpoint: r.endpoint as string, p256dh: r.p256dh as string, auth: r.auth as string };
+  // (whose it is and the sign-in that registered it: the account a push asks whether its person is at another device, push.ts `quieted`)
+  const who = { ...(typeof r.sub === "string" ? { sub: r.sub } : {}), ...(typeof r.sid === "string" ? { sid: r.sid } : {}) };
+  if (r.kind === "web") return { id, lang, shows, ...who, kind: "web", endpoint: r.endpoint as string, p256dh: r.p256dh as string, auth: r.auth as string };
   const app = typeof r.app === "string" ? { app: r.app } : {};
-  if (r.kind === "apns") return { id, lang, shows, kind: "apns", token: r.token as string, sandbox: r.sandbox === 1, ...app };
-  return { id, lang, shows, kind: "fcm", token: r.token as string, ...app };
+  if (r.kind === "apns") return { id, lang, shows, ...who, kind: "apns", token: r.token as string, sandbox: r.sandbox === 1, ...app };
+  return { id, lang, shows, ...who, kind: "fcm", token: r.token as string, ...app };
 }
 
 /** The columns of `push` a registration is made of (`pushRegistration`), as `p`. */
-export const PUSH_COLUMNS = "p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app";
+export const PUSH_COLUMNS = "p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app, p.sub, p.sid";
 
 function provisionView(r: Row): ProvisionKeyView {
   return {

@@ -1,5 +1,6 @@
 package dev.mbui;
 
+import android.app.NotificationManager;
 import android.content.Context;
 import android.os.SystemClock;
 
@@ -78,6 +79,8 @@ final class Push {
     private static final long SHOWN_MS = 5_000;
     /** How long a new token is given to be registered (PushService.onNewToken). */
     private static final long REGISTER_MS = 30_000;
+    /** The id invar's Notices shows every notification with, beside its tag (Notices.ID). */
+    private static final int NOTICE_ID = 1;
     /** When a push last woke the core while the app was off screen (elapsedRealtime; 0 none). */
     private static long woke;
 
@@ -193,6 +196,12 @@ final class Push {
         @Override
         public void onMessageReceived(RemoteMessage message) {
             Map<String, String> data = message.getData();
+            // A chat read on another device (cloud/src/push.ts `dismiss`): both of its notifications taken off, the
+            // core not woken; nothing shown.
+            if ("dismiss".equals(data.get("type"))) {
+                dismiss(this, data.get("tag"), data.get("urgentTag"));
+                return;
+            }
             String tag = data.get("tag"), url = data.get("url");
             if (!"notice".equals(data.get("type")) || tag == null || url == null) return;
             long lease = CoreHost.acquireAlone(cloud(this), beta(this));
@@ -213,6 +222,18 @@ final class Push {
             } finally {
                 if (core) CoreHost.releaseAlone(lease);
             }
+        }
+
+        /**
+         * Takes a chat's notifications off by their tags (its done and messages', its waits' and failures' `#urgent`),
+         * as invar's Notices shows them: `notify(tag, 1, …)`.
+         */
+        static void dismiss(Context c, String tag, String urgentTag) {
+            NotificationManager m = c.getSystemService(NotificationManager.class);
+            if (m == null) return;
+            if (tag != null && !tag.isEmpty()) m.cancel(tag, NOTICE_ID);
+            if (urgentTag != null && !urgentTag.isEmpty()) m.cancel(urgentTag, NOTICE_ID);
+            Host.log("push: dismissed " + tag);
         }
 
         /**

@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "dmath"
 import "sf"
+import "ui"
 import "utf16"
 import "zip"
 
@@ -26,6 +27,10 @@ struct SettingsFixture {
   mut logs : Bool
   mut accept_auto_chats : Bool
   mut cc_follows : Bool
+  /// 临时免打扰 as the made-up core keeps it (`notify.set {dndUntil}`; 0: none), and whether a push waits while at a
+  /// desktop (`suppressWhenActive`).
+  mut rest_until : Double
+  mut quiet_when_active : Bool
   mut elevation : Option[codec::Json]
   mut screen_service : Option[codec::Json]
   mut copies : Option[codec::Json]
@@ -470,6 +475,8 @@ fn fixture_reset() -> Unit {
   fx.logs = true
   fx.accept_auto_chats = false
   fx.cc_follows = false
+  fx.rest_until = 0.0
+  fx.quiet_when_active = true
   fx.elevation = Option::None
   fx.screen_service = Option::None
   fx.copies = Option::None
@@ -1716,7 +1723,7 @@ pub fn fixture_page(mode : String) -> String {
     "home"
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     // (the notifications' page; the system having refused them: its banner's way to allow them)
-    "settings-notify" | "settings-notify-denied" => "notifications"
+    "settings-notify" | "settings-notify-denied" | "settings-notify-rest" => "notifications"
     "settings-station" | "settings-station-pages" | "settings-station-many-profiles" | "settings-station-own3" | "settings-station-unprotected" | "settings-station-unprotected-blocked" => "station:ws1/st1"
     "settings-stations-unprotected" => "stations"
     "settings-station-offline" => "station:ws1/st2"
@@ -3892,6 +3899,9 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       // notifications off (slice 10's settings-notify-off)
       let on = !mode.starts_with("settings-notify-off")
       Some(obj([("on", (if on { codec::Json::True } else { codec::Json::False })), ("asked", codec::Json::True), ("push", codec::Json::False), ("show", codec::Json::Array([])), ("kinds", obj([("wait", codec::Json::True), ("failed", codec::Json::True), ("done", str("away")), ("message", codec::Json::False), ("billed", codec::Json::False)])), ("preview", codec::Json::True), ("permission", str(if mode.starts_with("settings-notify-denied") { "denied" } else { "granted" })), // (the account's two workspaces, 个人 turned off)
+        // (resting an hour from now: slice 3's settings-notify-rest; else as `notify.set` said it)
+        ("dndUntil", codec::Json::Number(if mode.starts_with("settings-notify-rest") { (ui::wall_ms() / 60000.0).floor() * 60000.0 + 3600000.0 } else { fx.rest_until }, Option::None)),
+        ("suppressWhenActive", (if fx.quiet_when_active { codec::Json::True } else { codec::Json::False })),
         ("muted", codec::Json::Array([str("ws2")])), ("workspaces", codec::Json::Array([obj([("id", str("ws1")), ("name", str("星火工作室")), ("on", codec::Json::True)]), obj([("id", str("ws2")), ("name", str("个人")), ("on", codec::Json::False)])]))]),)
     }
     "stationMove" => Some(fx_move_view(params))
@@ -3976,6 +3986,20 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     fx.own_after = "adopting"
     fx_changed()
     return Some(Ok(codec::Json::Null))
+  }
+  // (临时免打扰 and 多端策略 kept as the core keeps them: `notify` says them back)
+  if name == "notify.set" && (base_codec_has(params, "dndUntil") || base_codec_has(params, "suppressWhenActive")) {
+    match field(p, "dndUntil") {
+      Some(codec::Json::Number(n, _)) => fx.rest_until = if n > 0.0 { n } else { 0.0 }
+      _ => ()
+    }
+    match field(p, "suppressWhenActive") {
+      Some(codec::Json::True) => fx.quiet_when_active = true
+      Some(codec::Json::False) => fx.quiet_when_active = false
+      _ => ()
+    }
+    fx_changed()
+    return Some(Ok(obj([])))
   }
   if name == "lock.restartOwn" || name == "lock.forgetOwn" {
     fx.own_after = if name == "lock.restartOwn" { "rebound" } else { "asked" }
@@ -5866,4 +5890,10 @@ fn fx_newest_series(which : String) -> Array[(String, Array[(String, String)])] 
       ("Haiku", [("claude-haiku-5-5", "Haiku 5.5"), ("claude-haiku-4-5-20251001", "Haiku 4.5")]),
     ]
   }
+}
+
+///|
+/// Whether a made-up call's params name `key`.
+fn base_codec_has(params : codec::Json, key : String) -> Bool {
+  field(Some(params), key) is Some(_)
 }

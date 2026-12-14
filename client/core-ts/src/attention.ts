@@ -2,7 +2,7 @@
 // `notify` topics, a chat's value as its UIs attend to it, the attention calls, push registration. The chat rows that
 // change are looked at as the data says them (rule 2: pushed, never polled): what changed is noticed, and what a page
 // is to show now goes out.
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { Attend } from "./attend.ts";
 import type { Inner } from "./core.ts";
 import { handlers } from "./core/execute.ts";
@@ -10,6 +10,7 @@ import type { Call } from "./core/calls.ts";
 import type { Owner } from "./core/routing.ts";
 import { t } from "./i18n.ts";
 import { localId } from "./ids.ts";
+import { Presence } from "./presence.ts";
 import { Notices, type Changed } from "./notices.ts";
 import * as prefs from "./prefs.ts";
 import type { Topic } from "./protocol.ts";
@@ -29,10 +30,15 @@ export class Attention implements Owner {
   readonly #core: Inner;
   readonly attend: Attend;
   readonly notices: Notices;
+  /// This app's word to the cloud that its person is here (desktop and web alone).
+  readonly #presence: Presence;
+  /// The wake at a rest's end (临时免打扰's `dndUntil`), for `notify` to say it is over; one at a time.
+  #restFiber: Fiber.Fiber<void, never> | null = null;
 
   constructor(core: Inner, attend: Attend) {
     this.#core = core;
     this.attend = attend;
+    this.#presence = new Presence(core, attend);
     this.notices = new Notices({
       workspaces: core.workspaces,
       members: (workspace) => arr(get(core.data.shared({ topic: "workspace", workspace }), "members")),
@@ -58,6 +64,7 @@ export class Attention implements Owner {
       save: (workspace, items) => {
         if (core.workspaces.of(workspace).owner !== null) core.data.put("noticesHistory", workspace, items);
       },
+      withdraw: (tag) => attend.withdrew(tag),
     });
     // Rows changed (an event, a read): what changed is looked at, as a write says it.
     core.data.onChats((station, rows, first) => this.look(station, rows, first));
@@ -152,8 +159,28 @@ export class Attention implements Owner {
     });
   }
 
+  /// A rest's end woken at (its deadline), `notify` made again then; the one before let go. None while not resting.
+  #armRest(): void {
+    const core = this.#core;
+    if (this.#restFiber !== null) {
+      core.runner.interrupt(this.#restFiber);
+      this.#restFiber = null;
+    }
+    const until = this.attend.restUntil();
+    const left = until - core.host.nowMs();
+    if (until <= 0 || left <= 0) return;
+    const attend = this.attend;
+    // timer: deadline to refresh notify topic when temporary DND expires
+    this.#restFiber = core.runner.fork(Effect.andThen(Effect.sleep(left), () => Effect.sync(() => {
+      this.#restFiber = null;
+      attend.restEnded();
+    })));
+  }
+
   install(): void {
     const core = this.#core;
+    // (a rest kept from before: its end woken at too)
+    this.#armRest();
     const attend = this.attend;
     const store = core.store;
     const self = this;
@@ -169,7 +196,12 @@ export class Attention implements Owner {
         core.data.shrinkMemory();
       }
     };
-    attend.onFocus = () => core.stations.focusMoved();
+    attend.onFocus = () => {
+      core.stations.focusMoved();
+      self.#presence.moved();
+    };
+    // A chat put aside in 待处理, here or on another device: its notifications taken off (the app's `withdraw`).
+    core.inboxState.aside = (tag) => attend.withdrew(tag);
     core.stations.also.push({
       read: () => Effect.void,
       event: (station, name, data) => {
@@ -229,10 +261,13 @@ export class Attention implements Owner {
           });
         case "set":
           return Effect.gen(function* () {
-            yield* attend.set(c.on, c.asked, c.kinds, c.preview, c.workspaces);
+            yield* attend.set(c.on, c.asked, c.kinds, c.preview, c.workspaces, c.dndUntil, c.suppressWhenActive);
+            if (c.dndUntil !== null) self.#armRest();
+            // (whether this device says its person is here changed: said, or taken back, at once)
+            if (c.suppressWhenActive !== null) self.#presence.moved();
             if (c.on === false && handlers.pushUnregister) yield* handlers.pushUnregister(core, { kind: "pushUnregister" }, progress, at, ctx);
             // what it shows changed: its registration given again (pushes made so), not waited on
-            else if ((c.kinds !== null || c.preview !== null || c.workspaces !== null) && attend.on()) core.runner.fork(Effect.ignore(core.cloudSync.pushRegistered(), { log: "Unhandled", message: "push registration sent" }));
+            else if ((c.kinds !== null || c.preview !== null || c.workspaces !== null || c.dndUntil !== null || c.suppressWhenActive !== null) && attend.on()) core.runner.fork(Effect.ignore(core.cloudSync.pushRegistered(), { log: "Unhandled", message: "push registration sent" }));
             return self.#notify();
           });
         case "permission":

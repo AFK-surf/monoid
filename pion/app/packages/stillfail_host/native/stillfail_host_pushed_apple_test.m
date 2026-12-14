@@ -167,6 +167,21 @@ int main(void) {
     __block BOOL brought = YES;
     mb_core_pushed(@"ws", @"st", @"s1", @"7", 5000, ^(BOOL b) { finished++, brought = b; });
     CHECK(finished == 1 && !brought && core_starts == 0, "no files: not brought, no core (%d %d %d)", finished, brought, core_starts);
+
+    // a dismissal (a chat read on another device): its four ids taken off at once, files closed or not, no core
+    reset();
+    finished = 0;
+    brought = NO;
+    mb_core_pushed(@"ws", @"st", @"chat:c-1/x y", @"dismiss", 5000, ^(BOOL b) { finished++, brought = b; });
+    run_until(^BOOL { return finished > 0; });
+    CHECK(finished == 1 && brought && core_starts == 0, "dismissed: finished YES once, no core (%d %d %d)", finished, brought, core_starts);
+    NSArray<NSString *> *ids = stillfail_push_dismissed_last;
+    CHECK(stillfail_push_dismissed_count == 1 && ids.count == 4, "four ids taken off once");
+    // (apns.ts `collapseId` of "ws/st/chat:c-1/x y" and of its `#urgent`, as cloud/test/push.test.ts hashes them)
+    CHECK([ids[0] isEqualToString:stillfail_push_collapse_id(@"ws/st/chat:c-1/x y")] && ids[0].length == 48, "the chat's collapse id");
+    CHECK([ids[1] isEqualToString:stillfail_push_collapse_id(@"ws/st/chat:c-1/x y#urgent")], "the urgent slot's collapse id");
+    CHECK([ids[2] isEqualToString:@"ws/st/chat:c-1/x y"] && [ids[3] isEqualToString:@"ws/st/chat:c-1/x y#urgent"], "both raw tags");
+    CHECK([stillfail_push_collapse_id(@"abc") isEqualToString:@"ba7816bf8f01cfea414140de5dae2223b00361a396177a9c"], "SHA-256 of abc, 24 bytes in hex");
     FILE *f = fopen(kept, "w");
     fputs("[]", f);
     fclose(f);

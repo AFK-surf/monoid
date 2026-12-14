@@ -393,6 +393,23 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     });
   }
   if (path === "/v1/push/key" && method === "GET") return pushKey(env);
+  // A desktop or web app in front or not (account.ts `presence`): straight to its account's object, never the
+  // Directory, on a minute's budget of its own (an app says it each minute while in front), so pushes to the person's
+  // phones wait while they are here (push.ts `quieted`).
+  if (path === "/v1/presence" && method === "POST") {
+    const token = bearerToken(request);
+    const claims = token ? await verifyToken(env, token, "access") : null;
+    if (!claims) return denied();
+    let input: Record<string, unknown>;
+    try {
+      input = await readJson(request);
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
+    const status = await onceMore(() => env.ACCOUNTS.getByName(claims.sub).presence(claims, input));
+    if (status === 204) return new Response(null, { status });
+    return status === 401 ? denied() : status === 429 ? limited(minuteLeft()) : reply({ error: "invalid_request" }, 400);
+  }
   // This device's push subscription or token, registered with the signed-in account's session, or taken off it.
   if (path === "/v1/push" && (method === "POST" || method === "DELETE")) {
     const claims = await account(bearerToken(request), env, request);

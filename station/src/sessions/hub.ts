@@ -781,6 +781,9 @@ export class Hub {
   /// In-flight `runChanged` notice per session so an overage-credits notice always orders after `已切换账号`.
   #pendingMoveNotice = new Map<string, Promise<void>>();
   onBilledFallback: ((info: BilledFallback) => void) | null = null;
+  /// A chat a person saw on one device (archived, dismissed or snoozed in 待处理): its notifications taken off their
+  /// other devices (cloud/notify.ts `seen`); none until the notifier is made.
+  chatSeen: ((of: { thread: number } | { session: string }, email: string) => void) | null = null;
   readonly deps: SessionDeps;
 
   constructor(options: HubOptions) {

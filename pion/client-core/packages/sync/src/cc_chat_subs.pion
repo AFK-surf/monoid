@@ -38,6 +38,9 @@ pub fn ClientCore::hydrate_device_notify(self : ClientCore, doc : base_codec::Js
 }
 
 fn ClientCore::read_notify_settings(self : ClientCore, j : base_codec::Json) -> Unit {
+  if self.notify_rest_read(j) {
+    self.notify_rest_arm()
+  }
   match base_codec::json_get(j, "on") {
     Some(base_codec::Json::Bool(b)) => {
       self.notify_on = b

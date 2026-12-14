@@ -1,0 +1,74 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// 待处理's head's 临时免打扰 (inbox on alone): a bell struck through while notifications come; while they rest, a
+// capsule of the struck bell and until when (09:00, 明 09:00; read out whole: 暂停至 明天 09:00). Pressed, a menu: 立即恢复 while resting, 暂停 1 小时, 暂停 3 小时, 暂停至明早
+// 9:00, then 通知设置… (the core's `notify` `dndUntil`, sfbase's notify_rest.pion).
+
+///|
+/// The capsule's words: one line, the size of the head's other words, as tall as its keys.
+let att_rest_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false, tabular=true)
+
+///|
+/// Until when this device rests, as the core says (0: it does not).
+fn attention_rest_until(src : sfbase::Source) -> Double {
+  sfbase::rest_until_of(src.topic("notify", collections::ordered_map_new()).get().value, sfbase::src_clock())
+}
+
+///|
+/// The rest menu's items: 立即恢复 while resting, the three ways to rest, 通知设置….
+fn attention_rest_items(src : sfbase::Source) -> Array[Option[sf::MenuItem]] {
+  let set = fn(until : Double) {
+    sfbase::rest_set(src.call, until, fn(r) {
+      match r {
+        Ok(_) => ()
+        Err(e) => sfbase::toast_later(sf::t("web-pages.notifications.kindsFailed", args=[("error", settings::error_text(e))]))
+      }
+    })
+  }
+  let out : Array[Option[sf::MenuItem]] = []
+  if attention_rest_until(src) > 0.0 {
+    out.push(Some(sf::menu_item_of(sf::t("web-main.attention.rest.resume"), icon="bell", fn() { set(0.0) })))
+    out.push(None)
+  }
+  for p in sfbase::rest_presets(sfbase::src_clock()) {
+    let (which, until) = p
+    let key = match which { 0 => "web-main.attention.rest.hour1"; 1 => "web-main.attention.rest.hour3"; _ => "web-main.attention.rest.morning" }
+    out.push(Some(sf::menu_item_of(sf::t(key), icon="bell-off", fn() { set(until) })))
+  }
+  out.push(None)
+  out.push(Some(sf::menu_item_of(sf::t("web-main.attention.rest.settings"), icon="settings", fn() { open_settings_at(settings::Route::Notifications) })))
+  out
+}
+
+///|
+/// The rest key in `parent` (待处理's head, its keys `size` across): a bell struck through, else while resting a capsule
+/// of until when; pressed, its menu (attention_rest_items) beside it.
+fn attention_rest_key_node(parent : view::View, src : sfbase::Source, tips? : sf::TipLayer, size~ : Double = 28.0, icon_size~ : Double = 15.0) -> Unit {
+  parent.show(at_once=true, fn() { sfbase::inbox_on(src) && !src.read_only }, fn(slot) {
+    let open = signals::signal(false, same=fn(a, b) { a == b })
+    let at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    slot.pick(at_once=true, fn() { attention_rest_until(src) > 0.0 }, fn(k, resting) {
+      let press = fn() { open.set(!open.untracked()) }
+      at.v = Some(if resting {
+        // (short in the bar, a struck bell and its time: 15:13, 明 09:00; read out and its tip whole, 暂停至 明天 09:00)
+        let words = fn() { sfbase::rest_time_short(attention_rest_until(src), sfbase::src_clock()) }
+        let label = fn() { sf::t("web-main.attention.rest.until", args=[("time", sfbase::rest_time_words(attention_rest_until(src), sfbase::src_clock()))]) }
+        sf::capsule_words_button_node(k, words, label, press, fn() { att_rest_words }, room=6.0, tips?=tips, quiet=true, side=size, icon="bell-off", icon_size=icon_size, loc="src/sfdesk/attention_rest.pion@stillfail")
+      } else {
+        sf::icon_button_node(k, "bell-off", fn() { sf::t("web-main.attention.rest") }, press, tips?=tips, size=size, icon_size=icon_size, loc="src/sfdesk/attention_rest.pion@stillfail")
+      })
+    }, loc="src/sfdesk/attention_rest.pion@stillfail")
+    let holder = slot.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention_rest.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_rest.pion@stillfail").lives_with(slot)
+    sf::menu_node(holder, fn() { open.get() }, fn(fallback) { at.v.unwrap_or(fallback) }, fn() { attention_rest_items(src) }, "", .End, 6.0, false, false, fn(item) {
+      (item.select)()
+      open.set(false)
+    }, fn() { open.set(false) })
+  }, loc="src/sfdesk/attention_rest.pion@stillfail")
+}
