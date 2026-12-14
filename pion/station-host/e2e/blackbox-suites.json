@@ -29,7 +29,9 @@
           "a Claude login kept but no longer renewable is one to sign in again; one not renewed for now is tried as it is",
           "a Claude subscription check fails when renewal fails and the old token is rejected, and retries renewal once on 401",
           "Claude subscription check refreshes plan from live /api/oauth/profile over stale local credentials and falls back on error",
-          "Claude subscription check forwards claudeVersion User-Agent to token refresh, /v1/models, and /api/oauth/profile"
+          "Claude subscription check forwards claudeVersion User-Agent to token refresh, /v1/models, and /api/oauth/profile",
+          "Claude auth status receives privacy env defaults without overwriting explicit values",
+          "ensureClaudeGroveDisabled disables true/null via PATCH 202, skips false, and fails open on errors"
         ],
         "blackbox HTTP: POST /automatic-decisions/refresh probes each profile's decision models with its own credentials, small ones first, real logprobs alone": [
           "decision discovery uses the profile's credentials and requires real logprobs",
@@ -46,6 +48,16 @@
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/accounts_check_parity_test.pion::parity(accounts-check): discover_decision_capability_core, resolved_decision_model_fs, and priority ordering"
+          ]
+        },
+        {
+          "assertion": "claudeClientOs maps macos->darwin, linux->linux, win32->win32 and grove_enabled=null / 403 / malformed JSON helper matrix",
+          "why": "Cross-OS client header mapping and in-process helper matrix are unit-tested directly against claude_grove_disable_with while the real binary black-box case covers GET true -> PATCH 202, GET false, and 500 fail-open",
+          "node_tests": [
+            "ensureClaudeGroveDisabled disables true/null via PATCH 202, skips false, and fails open on errors"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/claude_privacy_test.pion::parity(claude-privacy): claude_grove_disable_with disables true/null via PATCH 202, skips false, and fails open"
           ]
         }
       ]

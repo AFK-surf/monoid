@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { link, mkdir, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { applyClaudePrivacyEnv } from "./claude-privacy-env.ts";
 import { REPO_RULES_COMMAND, hookCommand, hookNode } from "./repo-rules.ts";
 import { SLACK_SPOKEN, SPEAKS, SPEAKS_WRITING } from "../tools/mcp.ts";
 import { RenewRefused } from "../accounts/console.ts";
@@ -47,6 +48,7 @@ const TUI_NODE = hookNode(TUI_BRIDGE);
 const tuiRunner = (info: RunnerInfo) => /(?:^|[\\/])claude-tui\.mjs$/.test(info.args[0] ?? "");
 
 const MCP_TOKEN_VAR = "STILLFAIL_MCP_TOKEN";
+
 /// Inherited variables that would let a session authenticate as something other than its profile.
 const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"];
 
@@ -493,6 +495,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     // Claude Code nudges a model that has gone a few turns without writing to the user to say what it is doing. Here
     // ordinary output reaches nobody, so the nudge turned into status posts in the chat; the instructions say when to post.
     env.CLAUDE_CODE_SILENT_TURN_REMINDER ??= "0";
+    applyClaudePrivacyEnv(env);
 
     // Renewed while it runs, it is never started again for its token; one read from a file again after a 401 is not
     // stopped at the first.

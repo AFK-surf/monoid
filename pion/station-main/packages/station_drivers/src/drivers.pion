@@ -34,6 +34,29 @@ pub fn claude_scrubbed() -> Array[String] {
   ]
 }
 
+// Default privacy and telemetry-suppression variables for Claude Code invocations
+// (`station/src/agents/claude.ts` `CLAUDE_PRIVACY_ENV`). Applied without overwriting explicit values.
+pub fn claude_privacy_env() -> Array[(String, String)] {
+  [
+    ("DISABLE_ERROR_REPORTING", "1"),
+    ("BUN_ENABLE_CRASH_REPORTING", "0"),
+    ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "1"),
+    ("DISABLE_BUG_COMMAND", "1"),
+    ("DISABLE_FEEDBACK_COMMAND", "1"),
+    ("CLAUDE_CODE_DISABLE_VITALS_EMITTER", "1"),
+    ("DISABLE_TELEMETRY", "1"),
+    ("DO_NOT_TRACK", "1"),
+  ]
+}
+
+pub fn apply_claude_privacy_env(env : Array[(String, String)]) -> Array[(String, String)] {
+  let mut out = env
+  for kv in claude_privacy_env() {
+    out = env_set_default(out, kv.0, kv.1)
+  }
+  out
+}
+
 pub fn claude_disallowed_tools() -> Array[String] {
   ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "RemoteTrigger"]
 }
@@ -364,6 +387,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   env = env_set_default(env, "CLAUDE_CODE_CERT_STORE", "bundled")
   env = env_set_default(env, "CLAUDE_CODE_SILENT_TURN_REMINDER", "0")
+  env = apply_claude_privacy_env(env)
   if disable_artifacts {
     env = env_set(env, "CLAUDE_CODE_DISABLE_ARTIFACT", "1")
   }
