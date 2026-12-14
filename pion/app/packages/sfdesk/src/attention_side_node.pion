@@ -433,7 +433,7 @@ fn attention_filter_node(head : view::View, src : sfbase::Source, w : sfbase::Wo
       .row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
       .gap(.Is(12.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
       .lines_up(.Is(Some(.End)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      .says(.Is(Some(view::said(.TabList, label=sf::t("web-main.attention.entry")))), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .says(.By(fn() { Some(view::said(.TabList, label=sf::t("web-main.attention.entry"))) }), loc="src/sfdesk/attention_side_node.pion@stillfail")
       |> ignore
       for spec in tab_specs {
         let (tab_key, name_fn, num_fn) = spec

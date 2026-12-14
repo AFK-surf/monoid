@@ -1,6 +1,7 @@
 // Phase 2 inbox projection: applies cross-device `inboxState` (dismissed + snoozed) and, when `features.inbox` is ON,
-// projects all 6 system-level pending item classes (`lock_pair`/`lock_pending`, `vault_ask`, `invite`, `profile`/`billed`,
-// `connect`, `station_trouble`) into `WorkspaceMark` without reading `station_part_profiles` or full overviews.
+// projects the system items answered in place (`lock_pair`/`lock_pending`, `vault_ask`: each opens its sheet over the
+// inbox) into `WorkspaceMark`. Nothing that would lead away from the inbox (an account to sign in again, a connect, a
+// station down, an invitation, a billed fallback) is an item: those stay on their own pages and the chat list's foot.
 import { type InboxState } from "../inbox-state.ts";
 import { arr as arrU, get as getU, isObject } from "../util.ts";
 import { badgeOf, Counts } from "./marks.ts";
@@ -10,8 +11,6 @@ type J = any;
 const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
-
-const REAUTH_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /// Normalizes unix timestamps that may arrive in seconds (`< 1e12`) or milliseconds to milliseconds.
 function toMs(v: unknown, fallback: number): number {
@@ -79,14 +78,11 @@ export type SystemInboxInputs = {
   now: number;
   isPrimaryWorkspace?: boolean;
   joinedWorkspaces?: ReadonlySet<string>;
-  stations: { id?: string; address: string; name: string; online?: boolean; downSince?: number; troubleReason?: string }[];
-  alertsOf: (address: string) => unknown;
   lockPrompts?: J;
-  invitations?: J[];
-  billedNotices?: J[];
 };
 
-/// Collects the 6 system-level pending item classes for `workspace` (only called when `features.inbox` is ON).
+/// Collects the system items answered in place for `workspace` (only called when `features.inbox` is ON): device
+/// pairing, pending approvals and vault key asks, each opening its sheet over the inbox.
 export function collectSystemInboxItems(inp: SystemInboxInputs): J[] {
   const out: J[] = [];
   const ws = inp.workspace;
@@ -159,130 +155,6 @@ export function collectSystemInboxItems(inp: SystemInboxInputs): J[] {
         at: toMs(ask.at, now),
       });
     }
-  }
-
-  // 3. Workspace invitations (account-level: attached only to primary workspace unless targeting an already-joined ws).
-  for (const inv of inp.invitations ?? []) {
-    if (!isObject(inv)) continue;
-    const id = str(inv.id) ?? str(inv.token) ?? "";
-    if (id === "") continue;
-    const invWs = str(inv.workspace);
-    if (invWs !== null && invWs === ws) {
-      // matches this workspace directly
-    } else if ((invWs === null || joined === undefined || !joined.has(invWs)) && isPrimary) {
-      // unjoined target workspace -> attach once to primary workspace
-    } else {
-      continue;
-    }
-    out.push({
-      kind: "wait",
-      source: "invite",
-      workspace: ws,
-      station: "",
-      stationName: "",
-      title: str(inv.name) ?? str(inv.workspaceName) ?? invWs ?? "Workspace invitation",
-      what: str(inv.inviter) ?? str(inv.inviterName) ?? str(inv.inviterEmail) ?? str(inv.invitedBy) ?? str(inv.email) ?? "",
-      dismissKey: `invite:${id}`,
-      target: { route: "invite", id },
-      at: toMs(inv.created_at ?? inv.createdAt, now),
-    });
-  }
-
-  // 4, 5, 6. Per-station alerts (profiles, connects, station trouble) from `station_part.alerts` (0 profile table reads).
-  for (const s of inp.stations) {
-    const rawAlerts = inp.alertsOf(s.address);
-    if (isObject(rawAlerts)) {
-      for (const p of arr(rawAlerts.profiles)) {
-        if (!isObject(p)) continue;
-        const pid = str(p.id);
-        if (pid === null) continue;
-        const pState = str(p.state);
-        const reauthAt = typeof p.reauthAt === "number" && Number.isFinite(p.reauthAt) ? p.reauthAt : 0;
-        // When the station last checked it (`check.checkedAt`): never now, which would show "just now" on every read.
-        const checkedAt = toMs(p.at, 0);
-        const pname = str(p.name) ?? pid;
-        if (pState === "login") {
-          out.push({
-            kind: "alert",
-            source: "profile",
-            workspace: ws,
-            station: s.address,
-            stationName: s.name,
-            title: pname,
-            what: str(p.runtime) ?? "login",
-            dismissKey: `profile:${s.address}:${pid}@${checkedAt}`,
-            target: { route: "profile", station: s.address, id: pid },
-            at: checkedAt,
-          });
-        } else if (reauthAt > 0 && reauthAt <= now + REAUTH_WINDOW_MS) {
-          out.push({
-            kind: "wait",
-            source: "profile",
-            workspace: ws,
-            station: s.address,
-            stationName: s.name,
-            title: pname,
-            what: str(p.runtime) ?? "reauth",
-            dismissKey: `profile:${s.address}:${pid}@reauth:${Math.trunc(reauthAt)}`,
-            target: { route: "profile", station: s.address, id: pid },
-            at: checkedAt,
-          });
-        }
-      }
-      for (const c of arr(rawAlerts.connects)) {
-        if (!isObject(c)) continue;
-        const cid = str(c.id);
-        if (cid === null) continue;
-        const err = str(c.error) ?? str(c.state) ?? "error";
-        out.push({
-          kind: "alert",
-          source: "connect",
-          workspace: ws,
-          station: s.address,
-          stationName: s.name,
-          title: str(c.name) ?? str(c.kind) ?? cid,
-          what: err,
-          dismissKey: `connect:${s.address}:${cid}@${shortErrHash(err)}`,
-          target: { route: "connect", station: s.address, id: cid },
-          at: toMs(c.since ?? c.at, 0),
-        });
-      }
-    }
-    if (!s.online && s.troubleReason) {
-      const since = typeof s.downSince === "number" && s.downSince > 0 ? Math.trunc(s.downSince) : 0;
-      out.push({
-        kind: "alert",
-        source: "station_trouble",
-        workspace: ws,
-        station: s.address,
-        stationName: s.name,
-        title: s.name,
-        what: s.troubleReason,
-        dismissKey: `trouble:${s.address}@${since}`,
-        target: { route: "station", station: s.address },
-        at: since,
-      });
-    }
-  }
-
-  // 4b. Recent billed-fallback notices for this workspace.
-  for (const b of inp.billedNotices ?? []) {
-    if (!isObject(b) || str(b.kind) !== "billed" || str(b.workspace) !== ws) continue;
-    const st = str(b.station) ?? "";
-    const tag = str(b.tag) ?? st;
-    const at = typeof b.at === "number" ? Math.trunc(b.at) : now;
-    out.push({
-      kind: "wait",
-      source: "billed",
-      workspace: ws,
-      station: st,
-      stationName: str(b.stationName) ?? str(b.title) ?? "",
-      title: str(b.title) ?? "",
-      what: str(b.body) ?? "",
-      dismissKey: `billed:${tag}@${at}`,
-      target: { route: "profile", station: st },
-      at,
-    });
   }
 
   return out;

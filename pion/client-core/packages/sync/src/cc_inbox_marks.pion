@@ -1,15 +1,13 @@
 // Phase 2 inbox projection in Pion client-core, 1:1 with `client/core-ts/src/views/inbox-marks.ts`:
 // applies cross-device `inboxState` (dismissed + snoozed) and, when `features.inbox` is ON,
-// projects all 6 system-level pending item classes (`lock_pair`/`lock_pending`, `vault_ask`, `invite`,
-// `profile`/`billed`, `connect`, `station_trouble`) into `WorkspaceMarksView`.
+// projects the system items answered in place (`lock_pair`/`lock_pending`, `vault_ask`: each opens its sheet over the
+// inbox) into `WorkspaceMarksView`. Nothing that would lead away from the inbox (an account to sign in again, a
+// connect, a station down, an invitation, a billed fallback) is an item: those stay on their own pages.
 
 import "base_codec"
 import "i18n"
 import "present"
 import "sql"
-import "store"
-
-let INBOX_REAUTH_WINDOW_MS : Int64 = 86400000L
 
 fn im_str(j : base_codec::Json, k : String) -> String {
   cj_string(j, k).unwrap_or("")
@@ -263,7 +261,8 @@ fn inbox_mk_system_item(
   ])
 }
 
-/// Collects all 6 system-level pending item classes for `ws` (0 profile table reads).
+/// Collects the system items answered in place for `ws`: device pairing, pending approvals and vault key asks (no
+/// station, account or notice read).
 fn ClientCore::inbox_system_items(
   self : ClientCore,
   ws : String,
@@ -366,182 +365,6 @@ fn ClientCore::inbox_system_items(
       "vault_ask:" + ws + ":" + vault + ":" + device + ":" + raw_at.to_string(),
       "security", "", vault + ":" + device, at_ms,
     ))
-  }
-  // 3. Workspace invitations from account `me` doc (account-level: attached once to primary workspace unless matching joined ws).
-  match store::get_account_doc(self.db, "me") {
-    sql::SqlResult::Ok(Some(raw_me)) => {
-      let me_doc = store::station_part_parsed(raw_me)
-      for inv in present::cj_arr(me_doc, "invitations") {
-        let inv_ws = im_str(inv, "workspace")
-        if inv_ws.length() > 0 && inv_ws == ws {
-          ()
-        } else if (inv_ws.length() == 0 || !joined.contains(inv_ws)) && is_primary {
-          ()
-        } else {
-          continue
-        }
-        let iid = {
-          let a = im_str(inv, "id")
-          if a.length() > 0 { a } else { im_str(inv, "token") }
-        }
-        if iid.length() == 0 { continue }
-        let title = {
-          let a = im_str(inv, "name")
-          if a.length() > 0 { a } else {
-            let b = im_str(inv, "workspaceName")
-            if b.length() > 0 { b } else if inv_ws.length() > 0 { inv_ws } else { "Workspace invitation" }
-          }
-        }
-        let what = {
-          let a = im_str(inv, "inviter")
-          if a.length() > 0 { a } else {
-            let b = im_str(inv, "inviterName")
-            if b.length() > 0 { b } else {
-              let c = im_str(inv, "inviterEmail")
-              if c.length() > 0 { c } else {
-                let d = im_str(inv, "invitedBy")
-                if d.length() > 0 { d } else { im_str(inv, "email") }
-              }
-            }
-          }
-        }
-        let at = {
-          let a = inbox_to_ms(inv, "created_at", 0L)
-          if a > 0L { a } else { inbox_to_ms(inv, "createdAt", now) }
-        }
-        out.push(inbox_mk_system_item(
-          "wait", "invite", ws, "", "", title, what,
-          "invite:" + iid,
-          "invite", "", iid, at,
-        ))
-      }
-    }
-    _ => ()
-  }
-  // 4, 5, 6. Per-station alerts (`profile`, `connect`) + `station_trouble` (from real `wdoc` online + `station_links`).
-  match self.choose_workspace(ws) {
-    Some(wdoc) => {
-      let stations = present::cj_arr(wdoc, "stations")
-      let ws_alerts = if stations.length() > 0 { self.workspace_station_alerts(ws) } else { Map::new() }
-      for s in stations {
-        let sid = im_str(s, "id")
-        if sid.length() == 0 { continue }
-        let sname = {
-          let n = im_str(s, "name")
-          if n.length() > 0 { n } else { sid }
-        }
-        let addr = ws + "/" + sid
-        let online = match base_codec::json_get(s, "online") { Some(base_codec::Json::Bool(b)) => b; _ => true }
-        let link_opt = self.station_links.get(addr)
-        let link_trouble = match link_opt {
-          Some(lk) => lk.state == "offline" || lk.state == "error"
-          None => false
-        }
-        if !online || link_trouble {
-          let since = match link_opt {
-            Some(lk) => match lk.down_at {
-              Some(d) if d > 0L => d
-              _ => match base_codec::json_get(s, "downSince") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
-            }
-            None => match base_codec::json_get(s, "downSince") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
-          }
-          let reason = match link_opt {
-            Some(lk) => match lk.message {
-              Some(m) if m.length() > 0 => m
-              _ => match lk.cause {
-                Some(c) if c.length() > 0 => c
-                _ => {
-                  let a = im_str(s, "troubleReason")
-                  if a.length() > 0 { a } else { i18n::tr(self.lang, "core-views.station.offline", args=[("name", sname)]) }
-                }
-              }
-            }
-            None => {
-              let a = im_str(s, "troubleReason")
-              if a.length() > 0 { a } else { i18n::tr(self.lang, "core-views.station.offline", args=[("name", sname)]) }
-            }
-          }
-          out.push(inbox_mk_system_item(
-            "alert", "station_trouble", ws, addr, sname, sname, reason,
-            "trouble:" + addr + "@" + since.to_string(),
-            "station", addr, "", since,
-          ))
-        }
-        match ws_alerts.get(addr) {
-          Some(alerts) => {
-            for p in present::cj_arr(alerts, "profiles") {
-              let pid = im_str(p, "id")
-              if pid.length() == 0 { continue }
-              let pname = {
-                let n = im_str(p, "name")
-                if n.length() > 0 { n } else { pid }
-              }
-              let pstate = im_str(p, "state")
-              let runtime = im_str(p, "runtime")
-              // When the station last checked it (`check.checkedAt`): never now, which would show "just now" on every read.
-              let checked_at = inbox_to_ms(p, "at", 0L)
-              let reauth_at = match base_codec::json_get(p, "reauthAt") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
-              let at_ts = checked_at
-              if pstate == "login" {
-                out.push(inbox_mk_system_item(
-                  "alert", "profile", ws, addr, sname, pname,
-                  if runtime.length() > 0 { runtime } else { "login" },
-                  "profile:" + addr + ":" + pid + "@" + checked_at.to_string(),
-                  "profile", addr, pid, at_ts,
-                ))
-              } else if reauth_at > 0L && reauth_at <= now + INBOX_REAUTH_WINDOW_MS {
-                out.push(inbox_mk_system_item(
-                  "wait", "profile", ws, addr, sname, pname,
-                  if runtime.length() > 0 { runtime } else { "reauth" },
-                  "profile:" + addr + ":" + pid + "@reauth:" + reauth_at.to_string(),
-                  "profile", addr, pid, at_ts,
-                ))
-              }
-            }
-            for c in present::cj_arr(alerts, "connects") {
-              let cid = im_str(c, "id")
-              if cid.length() == 0 { continue }
-              let cname = {
-                let n = im_str(c, "name")
-                if n.length() > 0 { n } else {
-                  let k = im_str(c, "kind")
-                  if k.length() > 0 { k } else { cid }
-                }
-              }
-              let err = {
-                let e = im_str(c, "error")
-                if e.length() > 0 { e } else {
-                  let st = im_str(c, "state")
-                  if st.length() > 0 { st } else { "error" }
-                }
-              }
-              out.push(inbox_mk_system_item(
-                "alert", "connect", ws, addr, sname, cname, err,
-                "connect:" + addr + ":" + cid + "@" + inbox_short_err_hash(err),
-                "connect", addr, cid, inbox_to_ms(c, "since", inbox_to_ms(c, "at", 0L)),
-              ))
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    None => ()
-  }
-  // Recent billed-fallback notices for this workspace (hydrate first so restart never misses billed items).
-  self.notices_hydrate_ws(ws)
-  for n in self.notices.heard.value(Some(ws), fn(_w : String) -> Bool { true }) {
-    if n.kind == "billed" {
-      let sn = match n.station_name {
-        Some(s) if s.length() > 0 => s
-        _ => n.title
-      }
-      out.push(inbox_mk_system_item(
-        "wait", "billed", ws, n.station, sn, n.title, n.body,
-        "billed:" + n.tag + "@" + n.at.to_string(),
-        "profile", n.station, "", n.at,
-      ))
-    }
   }
   out
 }

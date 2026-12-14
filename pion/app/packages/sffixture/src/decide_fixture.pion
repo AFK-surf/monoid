@@ -785,9 +785,9 @@ pub fn fix_triage_marks() -> codec::Json {
 }
 
 ///|
-/// Phase 2 triage fixture (`triage-phase2`): fictional chat items + all 6 system pending item classes
-/// (`lock_pair`, `vault_ask`, `invite`, `profile`, `connect`, `station_trouble`, plus `billed`), plus pre-snoozed items
-/// (`已延后 · N`), dynamically filtered by live fixture `dismissed` and `snoozed` maps.
+/// Phase 2 triage fixture (`triage-phase2`): fictional chat items (one with a long title, for a row's hover) and the
+/// system items the core lists, each answered in place (`lock_pair`, `lock_pending`, `vault_ask`), plus a pre-snoozed
+/// item (`已延后 N`), dynamically filtered by live fixture `dismissed` and `snoozed` maps.
 pub fn fix_triage_phase2_marks(
   dismissed : collections::OrderedMap[String, Bool],
   snoozed : collections::OrderedMap[String, Double],
@@ -828,18 +828,16 @@ pub fn fix_triage_phase2_marks(
     codec::Json::Object(m)
   }
   let raw_ws1 : Array[codec::Json] = [
-    sys("alert", "profile", "ws1", "ws1/st1", "Willow", "Claude Pro · 主账号", "登录状态已过期，请重新登录", "profile:ws1/st1:p1@1", "profile", "p1", 1.0),
-    sys("alert", "connect", "ws1", "ws1/st1", "Willow", "Slack · #eng-alerts", "OAuth token revoked (invalid_auth)", "connect:ws1/st1:c1@a1b2c3d4", "connect", "c1", 4.0),
-    sys("alert", "station_trouble", "ws1", "ws1/st2", "Maple", "Maple", "离线超过 15 分钟，无法连接", "trouble:ws1/st2@1", "station", "", 16.0),
     sys("wait", "lock_pair", "ws1", "", "", "新设备配对", "Code 482-910", "lock_pair:ws1:pair-1", "security", "pair-1", 3.0),
-    sys("wait", "vault_ask", "ws1", "ws1/st1", "Willow", "保险库密钥请求", "Mac Studio · lin@example.com", "vault_ask:ws1:ask-1", "security", "ask-1", 7.0),
-    sys("wait", "invite", "ws1", "", "", "加入「前端架构」工作空间", "kai@example.com 邀请", "invite:inv-1", "invite", "inv-1", 12.0),
+    sys("wait", "lock_pending", "ws1", "", "", "lin 的 iPad 等你批准", "lin@example.com", "lock_pending:ws1:pa-1", "security", "pa-1", 5.0),
+    sys("wait", "vault_ask", "ws1", "", "", "保险库密钥请求", "Mac Studio", "vault_ask:ws1:ask-1", "security", "ask-1", 7.0),
     chat("wait", "ws1", "ws1/st1", "Willow", "整理发布清单", "要不要把旧的截图也一起换掉？", 7.0, "s-c1", 8.0, "chat:ws1/st1/s-c1", 2.0),
+    chat("wait", "ws1", "ws1/st1", "Willow", "very.long.agent.workflow.review.session.title@example.com（测试）", "要你确认：先跑全量回归再合并吗？", 13.0, "s-c5", 4.0, "chat:ws1/st1/s-c5", 6.0),
     chat("done", "ws1", "ws1/st1", "Willow", "给设置页加一个深色模式开关", "做完了：开关和三处颜色都改好了", 11.0, "s-c4", 30.0, "chat:ws1/st1/s-c4", 65.0),
   ]
   // Pre-snoozed item unless explicitly unsnoozed (`until <= 0`).
-  let default_snooze_dk = "billed:ws1/st1@1"
-  let default_snooze_item = sys("wait", "billed", "ws1", "ws1/st1", "Willow", "Codex 额度已切换按量计费", "本月免费额度已用完", default_snooze_dk, "profile", "", 22.0)
+  let default_snooze_dk = "lock_pending:ws1:pa-2"
+  let default_snooze_item = sys("wait", "lock_pending", "ws1", "", "", "旧手机等你批准", "lin@example.com", default_snooze_dk, "security", "pa-2", 22.0)
   let ws1_items : Array[codec::Json] = []
   let ws1_snoozed : Array[codec::Json] = []
   let mut a1 = 0
@@ -916,7 +914,8 @@ pub fn fix_triage_phase2_marks(
 }
 
 ///|
-/// Fictional recent notification history for the Phase 2 `记录` (4th) tab.
+/// Fictional recent notification history for the Phase 2 `记录` (4th) tab: chats' notices and a station's own (an account,
+/// a connect, a billed fallback), which lead to settings pages and so are not listed there.
 pub fn fix_triage_phase2_notices() -> codec::Json {
   let n = fn(x : Double) { codec::Json::Number(x, Option::None) }
   let mk = fn(kind : String, ws : String, station : String, station_name : String, title : String, body : String, session : String, seq : Double, mins : Double, route : String) -> codec::Json {

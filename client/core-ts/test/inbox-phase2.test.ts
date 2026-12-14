@@ -1,13 +1,13 @@
 // Client Core Phase 2 tests: inbox.dismiss, inbox.snooze (deadline + early wakeSeq),
-// 6 system pending item classes, and 50-item persistent notices ring buffer.
+// the system items answered in place (pairing, approvals, vault key asks), and 50-item persistent notices ring buffer.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyInboxState, inboxStateOf, mergeInboxState } from "../src/inbox-state.ts";
-import { applyInboxPhase2Mark, collectSystemInboxItems, shortErrHash } from "../src/views/inbox-marks.ts";
+import { applyInboxPhase2Mark, collectSystemInboxItems } from "../src/views/inbox-marks.ts";
 import { KEEP, Notices } from "../src/notices.ts";
 import { Workspaces } from "../src/workspace.ts";
 
-test("applyInboxPhase2Mark: dismiss, snooze, early wakeSeq, and 6 system item classes", () => {
+test("applyInboxPhase2Mark: dismiss, snooze, early wakeSeq, and the system items answered in place", () => {
   const now = 10_000;
   const baseMark = {
     alert: 1,
@@ -25,33 +25,28 @@ test("applyInboxPhase2Mark: dismiss, snooze, early wakeSeq, and 6 system item cl
   const unchanged = applyInboxPhase2Mark(baseMark, emptyInboxState(), [], {}, now, false);
   assert.equal(unchanged, baseMark);
 
-  // 2. Collect all 6 system item classes using real LockPromptsView / VaultKeyAsk / me.invitations shapes
+  // 2. Collect the system items answered in place, using real LockPromptsView / VaultKeyAsk shapes. What would lead
+  // away from the inbox (a station's accounts, connects or trouble, invitations, billed notices) is never one, even
+  // where a caller still hands it over.
   const joinedWorkspaces = new Set(["w1", "w2"]);
   const sys = collectSystemInboxItems({
     workspace: "w1",
     now,
     isPrimaryWorkspace: true,
     joinedWorkspaces,
-    stations: [{ id: "st1", address: "w1/st1", name: "Willow", online: false, downSince: 5000, troubleReason: "Offline" }],
-    alertsOf: () => ({
-      connects: [{ id: "c1", name: "Slack", kind: "slack", state: "error", error: "token_revoked" }],
-      profiles: [
-        { id: "p1", name: "Work", runtime: "claude", state: "login", at: 6000 },
-        { id: "p2", name: "Ultra", runtime: "agy", state: "ok", at: 6500, reauthAt: now + 3600_000 },
-      ],
-    }),
     lockPrompts: {
       pairing: [{ device: "dev-1", deviceText: "MacBook Pro", code: "123456", workspaces: [{ id: "w1", name: "Home" }], created_at: 1700000009 }],
       pendingApprovals: [{ id: "pa1", device: "dev-2", deviceText: "iPad Air", email: "lin@example.com", workspaces: [{ id: "w1", name: "Home" }], created_at: 1700000008 }],
       asks: [{ workspace: "w1", vault: "v1", vaultName: "Team Vault", device: "dev-3", deviceText: "Mac Studio", ownerName: "Kai", at: 1700000007 }],
     },
-    invitations: [{ id: "inv1", workspace: "w-new", name: "Design", inviter: "kai@example.com", created_at: 1700000006 }],
-    billedNotices: [{ kind: "billed", workspace: "w1", station: "w1/st1", stationName: "Willow", title: "Willow", body: "Switched to pay-as-you-go", tag: "w1/st1/billed:claude", at: 9100 }],
+    ...({
+      stations: [{ id: "st1", address: "w1/st1", name: "Willow", online: false, downSince: 5000, troubleReason: "Offline" }],
+      alertsOf: () => ({ connects: [{ id: "c1", name: "Slack", state: "error", error: "token_revoked" }], profiles: [{ id: "p1", name: "Work", runtime: "claude", state: "login", at: 6000 }] }),
+      invitations: [{ id: "inv1", workspace: "w-new", name: "Design", inviter: "kai@example.com", created_at: 1700000006 }],
+      billedNotices: [{ kind: "billed", workspace: "w1", station: "w1/st1", title: "Willow", body: "Switched", tag: "t", at: 9100 }],
+    } as object),
   });
-  const sources = new Set(sys.map((x) => x.source));
-  for (const expected of ["lock_pair", "lock_pending", "vault_ask", "invite", "profile", "connect", "billed", "station_trouble"]) {
-    assert.ok(sources.has(expected), `missing system source: ${expected}`);
-  }
+  assert.deepEqual(sys.map((x) => x.source).sort(), ["lock_pair", "lock_pending", "vault_ask"]);
   const askItem = sys.find((x) => x.source === "vault_ask");
   assert.equal(askItem.dismissKey, "vault_ask:w1:v1:dev-3:1700000007");
   assert.equal(askItem.at, 1700000007000, "unix seconds normalized to ms");
@@ -62,21 +57,18 @@ test("applyInboxPhase2Mark: dismiss, snooze, early wakeSeq, and 6 system item cl
     now,
     isPrimaryWorkspace: false,
     joinedWorkspaces,
-    stations: [],
-    alertsOf: () => null,
     lockPrompts: {
       pairing: [{ device: "dev-1", deviceText: "MacBook Pro", code: "123456", workspaces: [{ id: "w1", name: "Home" }], created_at: 1700000009 }],
       asks: [{ workspace: "w1", vault: "v1", vaultName: "Team Vault", device: "dev-3", at: 1700000007 }],
     },
-    invitations: [{ id: "inv1", workspace: "w-new", name: "Design", inviter: "kai@example.com", created_at: 1700000006 }],
   });
-  assert.equal(sysSecondary.length, 0, "secondary workspace must not duplicate account-level invites/prompts");
+  assert.equal(sysSecondary.length, 0, "secondary workspace must not duplicate prompts of another workspace");
 
-  // 3. Dismiss failure + snooze wait item (with wakeSeq = 5 -> hidden while seq == 5)
-  const connectKey = `connect:w1/st1:c1@${shortErrHash("token_revoked")}`;
+  // 3. Dismiss failure + a pairing, snooze wait item (with wakeSeq = 5 -> hidden while seq == 5)
+  const pairKey = "lock_pair:w1:dev-1";
   const state = inboxStateOf({
     v: 1,
-    dismissed: { "fail:w1/st1/s1@100": { at: 9500 }, [connectKey]: { at: 9600 } },
+    dismissed: { "fail:w1/st1/s1@100": { at: 9500 }, [pairKey]: { at: 9600 } },
     snoozed: { "chat:w1/st1/s2": { until: now + 3600_000, at: 9500, wakeSeq: 5 } },
   });
   const filtered = applyInboxPhase2Mark(baseMark, state, sys, {}, now, false);
@@ -84,7 +76,8 @@ test("applyInboxPhase2Mark: dismiss, snooze, early wakeSeq, and 6 system item cl
   assert.equal(filtered.snoozedItems.length, 1);
   assert.equal(filtered.snoozedItems[0].session, "s2");
   assert.equal(filtered.items.some((x: any) => x.session === "s1"), false, "dismissed failure hidden");
-  assert.equal(filtered.items.some((x: any) => x.dismissKey === connectKey), false, "dismissed connect hidden");
+  assert.equal(filtered.items.some((x: any) => x.dismissKey === pairKey), false, "dismissed pairing hidden");
+  assert.equal(filtered.items.some((x: any) => x.source === "lock_pending"), true, "an approval waiting is listed");
   assert.equal(filtered.items.some((x: any) => x.session === "s2"), false, "snoozed wait hidden");
 
   // 4. Early wake when chat receives a newer card (seq = 6 > wakeSeq = 5)
@@ -119,7 +112,7 @@ test("applyInboxPhase2Mark: dismiss, snooze, early wakeSeq, and 6 system item cl
   assert.equal(summaryFiltered.tone, "done");
 
   // 7. P1-2: badge respects prefs.badgeKinds (done: false excludes unread/done system items from badge)
-  const doneOnlySys = [{ kind: "done", source: "invite", workspace: "w1", dismissKey: "d1", at: now }];
+  const doneOnlySys = [{ kind: "done", source: "lock_pair", workspace: "w1", dismissKey: "d1", at: now }];
   const badgeRes = applyInboxPhase2Mark(
     { alert: 0, unread: 1, badge: 0, items: [] },
     emptyInboxState(),
