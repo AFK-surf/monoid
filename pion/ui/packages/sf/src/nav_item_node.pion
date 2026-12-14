@@ -61,8 +61,8 @@ fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone
   v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/nav_item_node.pion@ui") })
   v
   .focus_ring_theme(loc="src/controls/nav_item_node.pion@ui")
-  // (Comma's settings card: rounded-2xl, a surface's half-point line)
-  .radius(.Is(comma_card_corner), loc="src/controls/nav_item_node.pion@ui")
+  // (Comma's sidebar item: rounded-xl, a surface's half-point line)
+  .radius(.Is(comma_float_corner), loc="src/controls/nav_item_node.pion@ui")
   .ground(.By(fn() {
     let t = theme()
     let h = hover.shown(v)
@@ -121,7 +121,16 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
             l.item
           }
         }
-        item.then(list_row_in(at))
+        // (in Comma's look a sidebar's item, card or not, rounds as Comma's sidebar items do: rounded-xl)
+        let side_item = match at {
+          Side | ListAt::Tape => comma_look_set.untracked()
+          _ => false
+        }
+        if side_item {
+          item.then(list_row_in(at)).then(ui::style(radius=.Exact(comma_float_corner)))
+        } else {
+          item.then(list_row_in(at))
+        }
       }, loc="src/controls/nav_item_node.pion@ui")
       match card_tone {
         Some(ct) if comma_card => comma_card_ground_node(r, on, ct)
