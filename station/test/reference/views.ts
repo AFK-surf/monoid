@@ -798,7 +798,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       people: people_,
     };
     row.ws = (all.get(key) ?? all.get(agents[0].key))?.ws ?? null;
-    if (!archived && t.thread.home === key && all.has(key)) row.ownsSession = true;
+    if (!archived && t.thread.home === key && all.has(key) && t.sessions.length === 1 && t.sessions[0].session === key) row.ownsSession = true;
     const project = t.thread.project !== undefined ? t.thread.project : from?.thread.project;
     if (project !== undefined) row.project = project;
     const tags = t.thread.tags !== undefined && t.thread.tags.length > 0 ? t.thread.tags : from?.thread.tags;
@@ -966,7 +966,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     row.named = named;
     row.mineOf = mineOf.filter((p) => p !== null);
     if (archived) row.archived = archivedOf(x);
-    else row.ownsSession = true;
+    else if (ms.length === 1 && ms[0] === anchor) row.ownsSession = true;
     external.push(row);
   }
   external.sort((a, b) => b.lastActiveAt - a.lastActiveAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

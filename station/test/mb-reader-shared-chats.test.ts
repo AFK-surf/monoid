@@ -359,3 +359,45 @@ test("personal Comma tasks belong to the connect owner's mine list, while CFT ta
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("only a live chat that owns exactly one session offers permanent deletion", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-deletion-"));
+  writeFileSync(join(data, "config.json"), "{}");
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const program = readersOf(data, binary);
+  const reference = readersOf(data, null);
+  try {
+    for (const key of ["single", "first", "second", "borrowed", "old", "solo", "group", "member"]) {
+      store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 2, ws: "w", createdBy: "p@x" });
+    }
+    const chat = (key: string, members: string[], home: string | null) => {
+      const id = store.openThread("ember", "CHAT", key, key, null).id;
+      for (const member of members) store.joinThread(id, member, "ember");
+      store.db.prepare("UPDATE threads SET home = ? WHERE id = ?").run(home, id);
+      return id;
+    };
+    const single = chat("single", ["single"], "single");
+    const multi = chat("multi", ["first", "second"], "first");
+    const borrowed = chat("foreign", ["borrowed"], null);
+    const archived = chat("old", ["old"], "old");
+    store.db.prepare("UPDATE sessions SET archived_at = 3, archived_by = 'manual' WHERE key = 'old'").run();
+    store.db.prepare("UPDATE threads SET hidden_at = 3 WHERE id = ?").run(archived);
+    store.db.prepare("UPDATE sessions SET conv = 'group' WHERE key = 'member'").run();
+    for (const r of [program, reference]) {
+      const { rows } = JSON.parse(await r.read("sharedOf", { sessions: null, threads: null }, "en"));
+      const row = (thread: number) => rows.find((x: any) => x.thread === thread);
+      assert.equal(row(single).ownsSession, true);
+      assert.equal(row(multi).ownsSession, undefined);
+      assert.equal(row(borrowed).ownsSession, undefined);
+      assert.equal(rows.find((x: any) => x.session === "solo").ownsSession, true);
+      assert.equal(rows.find((x: any) => x.session === "group").ownsSession, undefined);
+      const old = JSON.parse(await r.read("chats", { viewer: { email: "p@x", workspace: "w", home: true }, archived: true }, "en"));
+      assert.equal(old.find((x: any) => x.thread === archived).ownsSession, undefined);
+    }
+  } finally {
+    program.close();
+    reference.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
