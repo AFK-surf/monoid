@@ -828,7 +828,7 @@ fn anchored_popover_shell_by(p : view::View, anchor_id : view::NodeId, look : ()
     .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="src/controls/popover_shell_node.pion@ui")
     |> ignore
     Some(pm) =>
-    glass::liquid_popover_surface_decorate(p, radius=r, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (1.0, panel_edge()) }, alpha=fn() { look().alpha }, scale=fn() { look().sx }, scale_about=.FromBeside, max_shift=pop_max_shift, morph=fn() {
+    glass::liquid_popover_surface_decorate(p, radius=r, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (if comma_look_set.untracked() { comma_surface_edge_w } else { 1.0 }, panel_edge()) }, alpha=fn() { look().alpha }, scale=fn() { look().sx }, scale_about=.FromBeside, max_shift=pop_max_shift, morph=fn() {
       if pm.superseded.get() {
         return Some((0.0, true, 1.0, 1.0, glass::LiquidMorphFrame::{
           mx: 0.0,
@@ -856,7 +856,7 @@ fn anchored_popover_shell_by(p : view::View, anchor_id : view::NodeId, look : ()
     }, layer=pm.pill_layer, break_gap=32.0, close_break_gap=24.0)
     |> ignore
     _ =>
-    glass::liquid_popover_surface_decorate(p, radius=r, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (1.0, panel_edge()) }, alpha=fn() { look().alpha }, scale=fn() { look().sx }, scale_about=.FromBeside, max_shift=pop_max_shift)
+    glass::liquid_popover_surface_decorate(p, radius=r, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (if comma_look_set.untracked() { comma_surface_edge_w } else { 1.0 }, panel_edge()) }, alpha=fn() { look().alpha }, scale=fn() { look().sx }, scale_about=.FromBeside, max_shift=pop_max_shift)
     |> ignore
   }
   if concentric_inset >= 0.0 {

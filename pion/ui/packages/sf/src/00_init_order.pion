@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "codec"
 import "collections"
 import "glass"
@@ -20,22 +21,22 @@ let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b
 
 /// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
 /// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
-pub let comma_menu_row_corner : Double = 6.0
-pub let comma_control_corner : Double = 8.0
-pub let comma_float_corner : Double = 12.0
-pub let comma_card_corner : Double = 16.0
-pub let comma_composer_corner : Double = 20.0
+pub let comma_menu_row_corner : Double = comma_tokens::radius_sm
+pub let comma_control_corner : Double = comma_tokens::radius_md
+pub let comma_float_corner : Double = comma_tokens::radius_xl
+pub let comma_card_corner : Double = comma_tokens::radius_2xl
+pub let comma_composer_corner : Double = comma_tokens::radius_3xl
 
 /// The Comma look's corner of a group of controls round them (a segmented control's track: radius-lg, 10 pt), what it
 /// holds concentric with it.
-pub let comma_group_corner : Double = 10.0
+pub let comma_group_corner : Double = comma_tokens::radius_lg
 
 /// The Comma look's lines by what they are round (theme.css's border widths): a surface's or what parts it (a card, a
 /// menu, a dialog, a tooltip, the line between rows: border-width-0-5) half a point; a control's outline (a field's
 /// ring-1, a button, a tag, a group of keys) a point.
-pub let comma_surface_edge_w : Double = 0.5
+pub let comma_surface_edge_w : Double = comma_tokens::border_width_0_5
 
-pub let comma_control_edge_w : Double = 1.0
+pub let comma_control_edge_w : Double = comma_tokens::border_width_default
 
 /// The Comma look's window bar (WindowBar): 42 high, its icon keys 28 (size-7).
 pub let comma_bar_h : Double = 42.0
@@ -6049,6 +6050,7 @@ fn tabs_list_line() -> ui::Style {
 
 // origin: tabs_node.mbt:642:1:34:34
 fn tabs_list_pill() -> ui::Style {
+  if comma_look_set.untracked() { return ui::css("row p=S0_5 bg=A(Fg,O5)").then(ui::style(radius=.Exact(comma_group_corner))) }
   css_kept(330, "row p=S1 radius=Full bg=A(Fg,O5)")
 }
 
@@ -8203,7 +8205,7 @@ let dialog_corner_ladder : Array[Double] = [dialog_r, dialog_card_corner, dialog
 let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
 
 // Comma's own corner ladder (decreasing run appended to theme_corner_ladder: card 16 -> float 12 -> control 8 -> row 6).
-let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
+let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_composer_corner, comma_group_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
 
 // origin: tokens.mbt:2752:5:36:36
 // origin-probes: mbt_div_probe=2753:42,2753:79,2754:61

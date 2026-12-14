@@ -1037,7 +1037,12 @@ pub fn list_row_flush(v : view::View) -> Bool {
 /// A corner of a row of a list's own making (`own`, as round as it is elsewhere): none where it is on a card drawn as
 /// Comma's (list_row_flush), the card's corners cutting it.
 pub fn list_row_corner_own(row : view::View, own : Double) -> Double {
-  if list_row_flush(row) { 0.0 } else { own }
+  if list_row_flush(row) { return 0.0 }
+  if comma_look_set.untracked() && on_card_node(row) {
+    if in_pane_node(row) { return look_concentric(card_corner, corner_inset) }
+    return look_concentric(list_card_corner, list_pad)
+  }
+  own
 }
 
 ///|

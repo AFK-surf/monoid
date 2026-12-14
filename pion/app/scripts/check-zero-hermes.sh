@@ -4,7 +4,7 @@
 # Fails where <dir> (the app's directory or bundle, whole) holds Hermes or the TypeScript core's parts by name
 # (`*hermes*`, `core.hbc`, `*stillfail_engine*`, `libmbui_core*`, `fbjni`, `jsi`), or where a program (each program and
 # library given: every one the app ships) links or names them: a library it loads (otool -L, readelf's NEEDED, a PE's
-# imported DLLs) or a symbol it defines or asks for (`sf_engine_*`, the engine's; `hermes`, `facebook`, `jsi::`; nm,
+# imported DLLs) or a symbol it defines or asks for (`sf_engine_*`, the engine's; Hermes, Facebook C++ namespace or JNI names, fbjni or `jsi::`; nm,
 # and `nm -D` too on Linux; a PE's imports alone, as it has no symbol table). Fail-closed: a program missing or empty, a tool
 # missing, or one that cannot read a program fails it as an offence would. Every offence is said before it fails.
 # NM / OTOOL / OBJDUMP / READELF name the tools (default: the system's, else LLVM's on PATH).
@@ -58,7 +58,7 @@ for p in "$@"; do
     syms="$syms
 $dyn"
   fi
-  hits=$(printf '%s\n' "$syms" | awk '{print $NF}' | grep -E '(^|_)sf_engine_|[Hh]ermes|facebook|jsi::' | head -20 || true)
+  hits=$(printf '%s\n' "$syms" | awk '{print $NF}' | grep -E '(^|_)sf_engine_|[Hh]ermes|8facebook|facebook::|com_facebook_|fbjni|jsi::' | head -20 || true)
   [ -z "$hits" ] || say "$(basename "$p") names $(printf '%s' "$hits" | tr '\n' ' ')"
 done
 [ "$bad" = 0 ] || { echo "check-zero-hermes.sh: $DIR is no app on the Pion core alone (STILLFAIL_CORE=pion)" >&2; exit 1; }

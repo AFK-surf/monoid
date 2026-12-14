@@ -45,7 +45,7 @@ fn window_keys_line_for(width : Double, whole : Bool, line : Option[() -> KeysLi
 fn window_keys_at_line(kl : KeysLine, roots : paint::CornerRoots) -> (Double, Double) {
   match kl {
     KeysLine::Bar => (bar_keys_top() - window_keys_pill_pad + window_keys_bar_extra(), window_keys_side(roots=roots))
-    KeysLine::Tape => (window_in + tape_line - window_keys_pill_pad, window_keys_side_tape(roots=roots))
+    KeysLine::Tape => (window_in + tape_line_now() - window_keys_pill_pad, window_keys_side_tape(roots=roots))
     .Band => ((window_keys_band - window_keys_pill_h()) / 2.0, window_keys_side(roots=roots))
   }
 }
