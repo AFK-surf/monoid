@@ -118,6 +118,10 @@ export type Person = { name: string; email: string; picture?: string; bot?: bool
 /// A platform's event; it must finish keeping it before it resolves: the platform is acknowledged only after.
 export type Handler = (event: ChatEvent) => Promise<void>;
 
+/// The events a handler gave up after they failed over and over (Telegram: the hub passes them, `passOrHold`). They resolve
+/// as taken, but a button press so passed must not show its card as answered.
+export const passedEvents = new WeakSet<object>();
+
 export interface ChatSurface {
   /// The bot's own user id, once started.
   botUserId(): string;

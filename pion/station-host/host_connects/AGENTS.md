@@ -16,7 +16,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Telegram's bot token is in the URL path of every call, so no log line, error or status text carries a URL or the token
   (`telegram_api.pion` scrubs it). Calls go only to `api.telegram.org` (`STILLFAIL_TELEGRAM_API_URL` moves it for tests, and only to a loopback address: `127.0.0.1`, `localhost` or `[::1]`, no userinfo; any other value is ignored).
   A 409 (another reader, or a webhook) or a 401 is a fatal auth stop with no retry (`AuthFailed`), and an offset is kept
-  only after its update was durably taken, in the file Node's station writes byte for byte (`telegram_state.pion`). A card a button answered and one that ended another way share one answered set (`telegram_answered.pion`), so neither changes or accepts the other's.
+  only after its update was durably taken, or passed by the sessions actor after repeated failures (`host_sessions`), in the file Node's station writes byte for byte (`telegram_state.pion`). The reader never counts failures or skips an update itself. A card a button answered and one that ended another way share one answered set (`telegram_answered.pion`), so neither changes or accepts the other's.
 - A Slack envelope or a Feishu frame of a message is answered only on the sessions actor's word that it is kept
   (`inbound_taken`), within `INBOUND_TAKEN_MS` shared with asking its author's name; a channel the actor answers on
   has room for every word it says of one event, so the actor never waits on a reader that gave up.
