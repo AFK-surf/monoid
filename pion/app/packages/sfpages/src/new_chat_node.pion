@@ -265,7 +265,15 @@ fn new_on_node(v : view::View, page : view::View, src : sfbase::Source, w : sfba
     }
   }
   let station = fn() { if held() { None } else { settings::field(view(), "station") } }
-  let on : NewOn = NewOn::{ page: page, src: src, w: w, frame: frame, tips: tips, view: view, held: held, error: error, station: station, going: going }
+  // (the cursor back in its composer as a choice is picked: sf::focus_after_pick's target, once its change is done; not
+  // as the page leaves, nor where its composer takes nothing)
+  let focus_composer = fn() {
+    guard page.alive() && !signals::untracked(going) && !signals::untracked(fn() { new_locked(held, error, view, fn() { new_address_of(held, view, station, w) }) }) else { return }
+    signals::untracked(fn() { sfbase::writing(src, new_frame_draft(frame, w)) }).field.focus()
+  }
+  let on : NewOn = NewOn::{ page: page, src: src, w: w, frame: frame, tips: tips, view: view, held: held, error: error, station: station, going: going, focus_composer: focus_composer, controls: collections::ordered_map_new(), refocus: signals::ref_new(Option::None), refocus_n: signals::ref_new(0) }
+  // (let go with the page: no control of another page's made to take what this one's had)
+  v.owns(fn() { on.refocus.v = Option::None }) |> ignore
   new_on_tree(v, on)
 }
 
@@ -480,19 +488,129 @@ struct NewOn {
   error : () -> String
   station : () -> Option[codec::Json]
   going : () -> Bool
+  // (the cursor put in its composer: what a choice picked in a panel gives back the focus to, sf::focus_after_pick's)
+  focus_composer : () -> Unit
+  // (its choices' controls as they are now, by kind ("preset", "station", "model"): made again as the station or what
+  // can be picked on it changes, new_choosers_node)
+  controls : collections::OrderedMap[String, view::View]
+  // (the kind of control that had the focus as it was let go, made again (and whether the focus showed): the one made
+  // in its place takes it, NewOn::keeps_focus; `refocus_n` counts them, what is not taken by the end of the frame
+  // drawn after let go)
+  refocus : signals::Ref[Option[(String, Bool)]]
+  refocus_n : signals::Ref[Int]
+}
+
+///|
+/// Whether its composer takes nothing now (new_composer_place's `locked`): while its stations are read, where there is
+/// none to start on or they could not be read; else where nothing can run it.
+fn NewOn::locked(self : NewOn) -> Bool {
+  new_locked(self.held, self.error, self.view, fn() { self.address() })
+}
+
+///|
+/// NewOn::locked of what it reads.
+fn new_locked(held : () -> Bool, error : () -> String, view : () -> Option[codec::Json], address : () -> String) -> Bool {
+  if held() {
+    address() == "" || error() != ""
+  } else {
+    let v = view()
+    !settings::flag(v, "waiting") && (settings::text(v, "runtime") == "" || settings::field(v, "model") is Option::None)
+  }
+}
+
+///|
+/// What goes on as a choice is picked in the panel its control `b` (of `kind`) opened (on_commit's of the pickers):
+/// the composer's focus where sf::focus_after_pick says, by whether the keys pressed `b` (`by_key`, read at the press);
+/// else the focus left on the control, given to the one made in its place where the pick made it again with the
+/// panel still open (the panel gives the focus back to `b` alone, gone by then).
+fn NewOn::commit_with(self : NewOn, kind : String, b : view::View, by_key : Bool) -> () -> Unit {
+  fn() {
+    sf::focus_after_pick(by_key, self.focus_composer, stays=fn(shows) {
+      guard !b.alive() && !signals::untracked(self.going) else { return }
+      match collections::ordered_map_get_mapkey(self.controls, kind) {
+        Some(now) if now.alive() => now.ask_focus(visible=shows) |> ignore
+        _ => ()
+      }
+    })
+  }
+}
+
+///|
+/// NewOn::commit_with, whether the keys pressed `b` read now, at the press.
+fn NewOn::commit_of(self : NewOn, kind : String, b : view::View) -> () -> Unit {
+  self.commit_with(kind, b, b.focus_shown())
+}
+
+///|
+/// Control `b` of `kind` made (one of its choices'): known as that kind's now, let go as it is; made again while it had
+/// the focus (another station picked, answered late), the one made in its place takes it, shown as it was, once what
+/// made it is done. Nothing of a page's bones.
+fn NewOn::keeps_focus(self : NewOn, kind : String, b : view::View) -> Unit {
+  guard !b.in_bones() else { return }
+  self.controls.set(kind, b)
+  let id = b.id()
+  // (whether it has the focus, and shows it, as it was last told: what it was as it is let go)
+  let had : signals::Ref[(Bool, Bool)] = signals::ref_new((false, false))
+  b.reacts(fn() { (b.focused(), b.focus_shown()) }, fn(st) {
+    if b.alive() {
+      had.v = st
+    }
+  })
+  b.owns(fn() {
+    match collections::ordered_map_get_mapkey(self.controls, kind) {
+      Some(c) if c.id() == id => self.controls.remove(kind)
+      _ => ()
+    }
+    if had.v.0 && !signals::untracked(self.going) {
+      self.refocus.v = Some((kind, had.v.1))
+      self.refocus_n.v += 1
+      let n = self.refocus_n.v
+      // (only for one made in its place by what let it go, by the end of the frame that draws it: none made by then
+      // (its bones meanwhile, nothing to run on), let go, never taken by one made later)
+      ui::after_drawn_frame(fn() {
+        if self.refocus_n.v == n {
+          self.refocus.v = Option::None
+        }
+      })
+    }
+  })
+  |> ignore
+  match (self.refocus.v, ui::window_of_view(b)) {
+    (Some((k, shows)), Some(wid)) if k == kind => {
+      self.refocus.v = Option::None
+      // (in its own window: what is presented there, its focus)
+      signals::after_flush(fn() {
+        guard wid == 0 || ui::window_tree_of(wid) is Some(_) else { return }
+        ui::as_window(wid, fn() {
+          ui::after_frame(fn() {
+            if b.alive() && !signals::untracked(self.going) && !signals::untracked(sf::presenting) {
+              b.ask_focus(visible=shows) |> ignore
+            }
+          })
+        })
+      })
+    }
+    _ => ()
+  }
 }
 
 ///|
 /// The station a new chat is on (new_address's): the one picked; while its stations are read, the one it last started
 /// on (the core's `kept`) ("" none).
 fn NewOn::address(self : NewOn) -> String {
-  if (self.held)() {
-    match settings::text((self.view)(), "kept") {
+  new_address_of(self.held, self.view, self.station, self.w)
+}
+
+///|
+/// NewOn::address of what it reads.
+fn new_address_of(held : () -> Bool, view : () -> Option[codec::Json], station : () -> Option[codec::Json], w : sfbase::Workspace) -> String {
+  if held() {
+    match settings::text(view(), "kept") {
       "" => ""
-      kept => self.w.id + "/" + kept
+      kept => w.id + "/" + kept
     }
   } else {
-    settings::text((self.station)(), "station")
+    settings::text(station(), "station")
   }
 }
 
@@ -554,9 +672,13 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       model_triple_node(r, on.src, address, "new", face=fn() { settings::field((on.view)(), "pick") }, small=true, floating=floating, ask_open=ask_open, bound=fn() { settings::flag((on.view)(), "presetModel") }, on_bound=fn(from) {
         if !(on.going)() {
           let v = signals::untracked(on.view)
-          preset_fixed_menu(on.src, on.w, address, on.view, sf::t("web-main.preset.fixedModel", args=[("name", sf::title_accented(settings::text(v, "presetName")))]), from)
+          let commit = match from {
+            sf::Beside::Node(b) => on.commit_of("model", b)
+            sf::Beside::At(_, _, _, _) => fn() { }
+          }
+          preset_fixed_menu(on.src, on.w, address, on.view, sf::t("web-main.preset.fixedModel", args=[("name", sf::title_accented(settings::text(v, "presetName")))]), from, on_commit=commit)
         }
-      })
+      }, on_commit=fn(b, by_key) { on.commit_with("model", b, by_key)() }, made=fn(b) { on.keeps_focus("model", b) })
     }
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
 }
@@ -596,7 +718,7 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
   let fixed = fn() { settings::flag(view(), "presetStations") && settings::items(view(), "stations").length() <= 1 }
   let open = fn(b : view::View) {
     let v = signals::untracked(view)
-    open_station_picker(on.src, on.w, v, from=.Node(b))
+    open_station_picker(on.src, on.w, v, from=.Node(b), on_commit=on.commit_of("station", b))
   }
   let auto_on = fn() { settings::flag(view(), "autoStation") }
   let label = fn() {
@@ -612,12 +734,13 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
       ()
     } else if signals::untracked(fixed) {
       let v = signals::untracked(view)
-      preset_fixed_menu(on.src, on.w, settings::text(settings::field(v, "station"), "station"), view, sf::t("web-main.preset.fixedStation", args=[("name", sf::title_accented(settings::text(v, "presetName")))]), .Node(b))
+      preset_fixed_menu(on.src, on.w, settings::text(settings::field(v, "station"), "station"), view, sf::t("web-main.preset.fixedStation", args=[("name", sf::title_accented(settings::text(v, "presetName")))]), .Node(b), on_commit=on.commit_of("station", b))
     } else {
       open(b)
     }
   }, fn(b) {
     made.v = Some(b)
+    on.keeps_focus("station", b)
     sf::tip_node(on.tips, b, label, repeats=true) |> ignore
     // (its mark as a small label's, as in its pick: never a bare chevron; 自动分配's sparks)
     b.pick(fn() { auto_on() }, fn(m, auto) {
@@ -665,13 +788,14 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
   let label = fn() { if name() == "" { sf::t("web-main.preset.label") } else { name() } }
   let marks = fn() { settings::items(v(), "presetMarks") }
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-  let open = fn(b : view::View) { preset_menu_open(on.src, on.w, address, v, .Node(b)) }
+  let open = fn(b : view::View) { preset_menu_open(on.src, on.w, address, v, .Node(b), on_commit=on.commit_of("preset", b)) }
   new_capsule_node(parent, label, floating, fn() { name() != "" && marks().length() > 0 }, fn(b) {
     if !(on.going)() {
       open(b)
     }
   }, fn(b) {
     made.v = Some(b)
+    on.keeps_focus("preset", b)
     // (picked: its folders' marks, as they are shown where they are picked; none: a quiet mark of what it adds)
     b.pick(fn() { if name() == "" { 0 } else if marks().length() > 0 { 2 } else { 1 } }, fn(m, k) {
       match k {
@@ -737,7 +861,7 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
             if ask == "preset" {
               open(b)
             } else {
-              preset_others_open(on.src, w, signals::untracked(v), .Node(b))
+              preset_others_open(on.src, w, signals::untracked(v), .Node(b), on_commit=on.commit_of("preset", b))
             }
             _ => ()
           }
@@ -804,14 +928,7 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
           new_choosers_node(r, on, false)
         }, loc="src/sfpages/new_chat_node.pion@stillfail")
       }),
-      locked: fn() {
-        if (on.held)() {
-          address == "" || (on.error)() != ""
-        } else {
-          let v = (on.view)()
-          !settings::flag(v, "waiting") && (settings::text(v, "runtime") == "" || settings::field(v, "model") is Option::None)
-        }
-      },
+      locked: fn() { on.locked() },
       send: fn(d) { new_send_node(on, address, name(), d) },
       starting: fn() { new_frame_fresh(on.frame).starting.get() },
       // (narrow, its choices over it: over_choices)
@@ -1096,6 +1213,10 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
           error: fn() { "" },
           station: station,
           going: fn() { false },
+          focus_composer: fn() { },
+          controls: collections::ordered_map_new(),
+          refocus: signals::ref_new(Option::None),
+          refocus_n: signals::ref_new(0),
         }
         new_station_control_node(s, on, station, view, false)
       }

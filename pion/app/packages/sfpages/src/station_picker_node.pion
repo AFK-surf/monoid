@@ -232,17 +232,34 @@ fn StationPickList::searching(self : StationPickList) -> Bool {
 }
 
 ///|
-/// Open the station picker for a new chat (`new_station_control_node` and `new_auto_empty_node`).
-pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json], from~ : sf::Anchor) -> Unit {
+/// Open the station picker for a new chat (`new_station_control_node` and `new_auto_empty_node`). `on_commit`: what goes
+/// on as a station (or 自动分配) is picked in it and it closes (a new chat's composer taking the focus back:
+/// sf::focus_after_pick), never as it closes unpicked. Many stations stand in the window's middle, the focus still given
+/// back to what opened it where the keys or a screen reader pressed it (`opener`).
+pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json], from~ : sf::Anchor, on_commit? : () -> Unit) -> Unit {
+  let on_commit = match on_commit { Some(f) => f, None => fn() { } }
+  // (every close of the pickers' is a pick's)
+  let picked = fn(close : () -> Unit) {
+    fn() {
+      close()
+      on_commit()
+    }
+  }
   let stations = settings::items(v, "stations")
   if stations.length() < station_table_from {
     let side : view::Side = match from {
       sf::Anchor::Node(b) => choice_side(.Node(b))
       _ => .Bottom
     }
-    sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) { station_few_picker_node(n, src, w, v, close) }, from=from, side=side, w=420.0)
+    sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) { station_few_picker_node(n, src, w, v, picked(close)) }, from=from, side=side, w=420.0)
   } else {
-    sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) { station_many_picker_node(n, src, w, v, close) }, from=.Unanchored, w=740.0, wide=true, hugs_centred=true)
+    // (the focus back to what opened it where the keys or a screen reader pressed it, else to what had it as it opened)
+    let keys = (match from {
+      sf::Anchor::Node(b) => b.focus_shown()
+      _ => false
+    }) ||
+    ui::screen_reader_on()
+    sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) { station_many_picker_node(n, src, w, v, picked(close)) }, from=.Unanchored, opener?=if keys { Some(from) } else { Option::None }, w=740.0, wide=true, hugs_centred=true)
   }
 }
 
