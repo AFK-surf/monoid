@@ -2,6 +2,7 @@
 
 import "host_upkeep"
 import "os"
+import "sql_db"
 import "station_common"
 import "station_sys"
 
@@ -145,6 +146,9 @@ test "heap_request_at writes all 7 allocator fields in pion-heap.json" {
     1700000000000L,
     fn() -> (Int64, Int) { (4194304L, 17) },
     sample_allocator=fn() -> os::AllocatorStats { expected },
+    sample_sqlite=fn() -> SqliteMemory {
+      SqliteMemory::{ used: 33554432L, highwater: 41943040L, conns: 28L, conns_most: 30L, stmts: 900L, stmts_most: 1200L }
+    },
   )
   debug_assert(ok, "heap_request_at handled request")
   let snap_path = dir + "/heap-1700000012345.pion-heap.json"
@@ -168,7 +172,34 @@ test "heap_request_at writes all 7 allocator fields in pion-heap.json" {
   debug_assert(station_common::json_int64_field(alloc_obj, "medCachedBytes") == Some(65536L), "medCachedBytes")
   debug_assert(station_common::json_int64_field(alloc_obj, "tlsThreadCount") == Some(5L), "tlsThreadCount")
   debug_assert(station_common::json_int64_field(alloc_obj, "trimEpoch") == Some(7L), "trimEpoch")
+  let sq = match base_codec::json_get(body, "sqlite") {
+    Some(v) => v
+    None => panic("missing sqlite object")
+  }
+  debug_assert(station_common::json_int64_field(sq, "usedBytes") == Some(33554432L), "sqlite usedBytes")
+  debug_assert(station_common::json_int64_field(sq, "highwaterBytes") == Some(41943040L), "sqlite highwaterBytes")
+  debug_assert(station_common::json_int64_field(sq, "connections") == Some(28L), "sqlite connections")
+  debug_assert(station_common::json_int64_field(sq, "connectionsMost") == Some(30L), "sqlite connectionsMost")
+  debug_assert(station_common::json_int64_field(sq, "statements") == Some(900L), "sqlite statements")
+  debug_assert(station_common::json_int64_field(sq, "statementsMost") == Some(1200L), "sqlite statementsMost")
   let _ = station_sys::unlink(dir + "/heap.answer")
   let _ = station_sys::unlink(snap_path)
   let _ = station_sys::rmdir(dir)
+}
+
+test "sqlite_memory_now reads SQLite's own allocator and handle tables" {
+  let db = match sql_db::Db::attach(":memory:") { Ok(d) => d; Err(e) => panic("open: " + e.message) }
+  let _ = db.exec("CREATE TABLE t(x)")
+  let _ = db.exec("INSERT INTO t WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 2000) SELECT randomblob(512) FROM c")
+  let _ = db.all("SELECT count(*) FROM t", [])
+  let sq = sqlite_memory_now()
+  debug_assert(sq.used > 0L && sq.highwater >= sq.used, "used " + sq.used.to_string() + ", most " + sq.highwater.to_string())
+  debug_assert(sq.conns >= 1L && sq.conns_most >= sq.conns && sq.stmts_most >= sq.stmts, "the tables' use")
+  // Its clean pages let go on its own thread: SQLite holds less after, never more.
+  db.release_memory()
+  debug_assert(sqlite_memory_now().used <= sq.used, "released")
+  db.close()
+  db.release_memory()
+  let zero = zero_sqlite_memory()
+  debug_assert(zero.used == 0L && zero.conns == 0L, "none sampled: zeros")
 }

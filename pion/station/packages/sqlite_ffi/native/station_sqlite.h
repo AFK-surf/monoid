@@ -72,6 +72,13 @@ void stq_set_meter_off(int32_t off);
 int32_t stq_meter_off(void);
 // The connection's page cache misses so far (`SQLITE_DBSTATUS_CACHE_MISS`).
 int64_t stq_cache_misses(int64_t db);
+// The bytes SQLite's allocator holds now and the most it has held (`reset` != 0 sets the most to now), the whole
+// process's: safe from any thread, no handle and no lock of the table's.
+int64_t stq_memory_used(void);
+int64_t stq_memory_highwater(int32_t reset);
+// Frees what the connection's page caches keep but need not (`sqlite3_db_release_memory`: clean, unpinned pages), on
+// the thread holding it as every call on it; 0 once done, STQ_SQLITE_MISUSE for a handle closed or never opened.
+int32_t stq_db_release_memory(int64_t db);
 // The meter, a table a connection (station_sqlite.c says how it is kept): a fingerprint's entry, a statement counted
 // to it, the process's sums (JSON, `take` zeroes them), and one connection's last statements by fingerprint.
 int32_t stq_meter_entry(int64_t db, int64_t hash, const uint8_t *text, int32_t len);

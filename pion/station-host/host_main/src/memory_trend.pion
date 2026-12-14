@@ -1,5 +1,6 @@
 import "base_codec"
 import "os"
+import "sqlite_ffi"
 import "station_sys"
 
 // The station's own memory over time, across its hand-overs and updates: one line a self-memory sample (30 s,
@@ -8,12 +9,12 @@ import "station_sys"
 // `memory.trend`: per process a least-squares slope after its warm-up, per release what each stage of uptime holds.
 
 let TREND_FILE : String = "memory-trend.jsonl"
-// 24 h at 30 s, or 768 KiB: past either, the newest 12 h are kept (at most 640 KiB of them, so a cut always leaves
+// 24 h at 30 s, or 1 MiB: past either, the newest 12 h are kept (at most 832 KiB of them, so a cut always leaves
 // room before the next).
 let TREND_MOST_LINES : Int = 2880
-let TREND_MOST_BYTES : Int64 = 786432L
+let TREND_MOST_BYTES : Int64 = 1048576L
 let TREND_KEEP_LINES : Int = 1440
-let TREND_KEEP_BYTES : Int64 = 655360L
+let TREND_KEEP_BYTES : Int64 = 851968L
 let TREND_WARMUP_MS : Int64 = 900000L
 let TREND_MIB : Double = 1048576.0
 let TREND_HOUR_MS : Double = 3600000.0
@@ -44,6 +45,26 @@ fn parse_proc_status_memory(text : String) -> (Int64, Int64, Int) {
   (vm_data, rss_anon, threads)
 }
 
+/// What SQLite holds in this process (sqlite_ffi): its allocator's bytes now and the most, and the handle tables'
+/// connections and statements now and the most at once. Read from any thread, no connection's.
+struct SqliteMemory {
+  used : Int64
+  highwater : Int64
+  conns : Int64
+  conns_most : Int64
+  stmts : Int64
+  stmts_most : Int64
+}
+
+fn sqlite_memory_now() -> SqliteMemory {
+  let (conns, conns_most, stmts, stmts_most) = sqlite_ffi::table_use()
+  SqliteMemory::{ used: sqlite_ffi::memory_used(), highwater: sqlite_ffi::memory_highwater(), conns, conns_most, stmts, stmts_most }
+}
+
+fn zero_sqlite_memory() -> SqliteMemory {
+  SqliteMemory::{ used: 0L, highwater: 0L, conns: 0L, conns_most: 0L, stmts: 0L, stmts_most: 0L }
+}
+
 /// One sample as its line holds it.
 struct TrendSample {
   ts_ms : Int64
@@ -58,6 +79,10 @@ struct TrendSample {
   open_fds : Int
   alloc : os::AllocatorStats
   pressure : String
+  // SQLite's part of the heap (`SqliteMemory`): its allocator's bytes now and the most, and its connections open.
+  sqlite_used : Int64
+  sqlite_highwater : Int64
+  sqlite_conns : Int64
 }
 
 fn trend_line(s : TrendSample) -> String {
@@ -72,6 +97,7 @@ fn trend_line(s : TrendSample) -> String {
     ("slabSharedPartialPages", i(s.alloc.slab_shared_partial_pages)), ("slabSharedRemoteLists", i(s.alloc.slab_shared_remote_lists)),
     ("medCachedBytes", i(s.alloc.med_cached_bytes)), ("tlsThreadCount", i(s.alloc.tls_thread_count)),
     ("trimEpoch", i(s.alloc.trim_epoch)), ("pressure", base_codec::json_str(s.pressure)),
+    ("sqliteBytes", i(s.sqlite_used)), ("sqliteHighwaterBytes", i(s.sqlite_highwater)), ("sqliteConns", i(s.sqlite_conns)),
   ]))
 }
 

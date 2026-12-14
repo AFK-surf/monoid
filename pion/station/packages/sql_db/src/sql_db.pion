@@ -761,6 +761,23 @@ pub fn table_use() -> (Int64, Int64, Int64, Int64) {
   sqlite_ffi::table_use()
 }
 
+/// `sqlite_ffi::memory_used`: the bytes SQLite's allocator holds now, the whole process's.
+pub fn memory_used() -> Int64 {
+  sqlite_ffi::memory_used()
+}
+
+/// `sqlite_ffi::memory_highwater`: the most it has held, set to now when `reset`.
+pub fn memory_highwater(reset~ : Bool = false) -> Int64 {
+  sqlite_ffi::memory_highwater(reset=reset)
+}
+
+/// Lets go of the clean pages this connection's caches keep (`sqlite_ffi::Db::release_memory`), on its thread while
+/// it is idle: what it reads next comes from the OS's cache again. Nothing for a connection closed; never throws.
+pub fn Db::release_memory(self : Db) -> Unit {
+  if self.closed { return }
+  let _ = self.raw.release_memory()
+}
+
 /// What `has_column` kept let go (a backup replacing the schema whole, or the connection closing).
 fn Db::forget_cols(self : Db) -> Unit {
   self.cols.clear()
