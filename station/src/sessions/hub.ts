@@ -38,7 +38,7 @@ import { chooseNew, visibilityOf, type NewChoice } from "./visibility.ts";
 import type { Capability } from "./decision.ts";
 import { NoLink } from "../mesh/bus.ts";
 import { PeerGone } from "../mesh/peer.ts";
-import { passDue, updateFailureTransient } from "../telegram/surface.ts";
+import { passDue, updateFailureTransient } from "./telegram-pass.ts";
 import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
