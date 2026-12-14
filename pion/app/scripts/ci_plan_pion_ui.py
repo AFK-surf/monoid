@@ -167,7 +167,9 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
     # (the full-stack journeys: run by the sharded runner, over the UI's workspace)
     (("pion/app/scripts/ci_run_sharded_tests.py", "pion/ui/pion.toml", "pion/ui/pion.lock"), ("fullstack",)),
-    (("pion/station/pion.toml", "pion/station/pion.lock"), ("client_core_test", "client_core_contract", "fullstack")),
+    # (the workspace `sqlite_ffi` takes its dependencies from: every host links it through `sql_native`)
+    (("pion/station/pion.toml", "pion/station/pion.lock"),
+     ("ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
     (("pion/station-main/pion.toml", "pion/station-main/pion.lock"), ("fullstack",)),
     # (the Node of every job that builds the app or runs the cores' node tests, and scripts/native.ts, which
     # link-stillfail.sh fetches libghostty-vt with and the web build ghostty-vt.wasm)
@@ -282,7 +284,11 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             if p == "pion/client-core/test/shell-contract-parity.test.mjs":
                 out["ui_check"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
-            # (linked by parity_cli/sqlite_shell in client_core_test/client_core_contract and by pion/fullstack, not the app or hosts)
+            # (linked by every app host through `sql_native` (the core's SQLite in the process), by parity_cli and
+            # sqlite_shell in client_core_test/client_core_contract, and by pion/fullstack)
+            out["ui_check"] = True
+            out["host"] = True
+            out["host_win"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
         elif p.startswith(CLIENT_CORE_PREFIXES):

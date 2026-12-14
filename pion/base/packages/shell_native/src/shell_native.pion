@@ -163,23 +163,68 @@ fn native_pump(ms : Int64) -> Option[Bytes] {
   Some(raw)
 }
 
-/// Start the native Rust `stillfail-shell` on `data_dir` (stopping one already started) and return a `shell::Shell` wired to it.
+/// Start the native Rust `stillfail-shell` on `data_dir` (stopping one already started) and return a `shell::Shell` wired
+/// to it. Where a host's own SQLite driver is beside it already (`register_stop_hook`), the shell keeps its databases
+/// in `data_dir` for that driver to answer (`shell::Shell::direct_sql_dir`) as long as it runs; one opened before a
+/// driver came asks the Rust shell for every statement as long as it runs, so no database is ever held by both.
 pub fn open(rt : effect::Runtime, data_dir : String) -> Result[shell::Shell, String] {
   if bsh_start(data_dir.as_cstr()) == 0 {
     return Err("bsh_start failed for data_dir: " + data_dir)
   }
-  Ok(shell::Shell::with_hooks(rt, 0.to_int64(), native_calls, native_asks, random_bytes, native_pump, asks_bin=Some(native_asks_bin)))
+  let direct = if STOP_HOOK.length() > 0 { Some(data_dir) } else { None }
+  Ok(shell::Shell::with_hooks(rt, 0.to_int64(), native_calls, native_asks, random_bytes, native_pump, asks_bin=Some(native_asks_bin), direct_sql_dir=direct))
 }
 
+// (what a host's own driver is told beside the shell: the waiting word last set, and what it does as the shell stops.
+// Plain functions, never a closure holding a shell, so nothing here keeps one alive.)
+let WAITING_HOOK : Array[(Ptr) -> Unit] = []
+let WAITING_WORD : Array[Ptr] = []
+let STOP_HOOK : Array[() -> Unit] = []
+
 /// Where the host counts what waits for this thread (an aligned 64-bit word, read atomically, alive as long as any
-/// shell): a statement run under a budget that gives way (`yield`) is interrupted while it is above 0.
+/// shell): a statement run under a budget that gives way (`yield`) is interrupted while it is above 0. Told the shell
+/// and the hook `register_waiting_hook` gave.
 pub fn set_waiting(word : Ptr) -> Unit {
   bsh_set_waiting(word)
+  WAITING_WORD.clear()
+  WAITING_WORD.push(word)
+  for f in WAITING_HOOK {
+    f(word)
+  }
+}
+
+/// What a host's own SQLite driver is told of the waiting word (`set_waiting`), the word already set told at once;
+/// `None` lets go of it.
+pub fn register_waiting_hook(f : Option[(Ptr) -> Unit]) -> Unit {
+  WAITING_HOOK.clear()
+  match f {
+    Some(hook) => {
+      WAITING_HOOK.push(hook)
+      for w in WAITING_WORD {
+        hook(w)
+      }
+    }
+    None => ()
+  }
+}
+
+/// What a host's own SQLite driver does as the shell stops (`stop`): its connections closed as the shell's are. A
+/// shell opened from now keeps its databases for that driver (`open`); `None` lets go of it.
+pub fn register_stop_hook(f : Option[() -> Unit]) -> Unit {
+  STOP_HOOK.clear()
+  match f {
+    Some(hook) => STOP_HOOK.push(hook)
+    None => ()
+  }
 }
 
 /// Stop the native shell started by `open` (or detach a shared one): queued and late answers of it are
-/// dropped, so a later `open` in the same process never sees them.
+/// dropped, so a later `open` in the same process never sees them; the databases a host's own driver opened beside it
+/// closed as well (`register_stop_hook`).
 pub fn stop() -> Unit {
+  for f in STOP_HOOK {
+    f()
+  }
   bsh_stop()
 }
 

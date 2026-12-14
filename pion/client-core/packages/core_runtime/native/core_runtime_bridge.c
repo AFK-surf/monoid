@@ -725,8 +725,12 @@ int32_t pion_core_utc_offset_min(int64_t ms) {
 // it `pion_<prefix>init_consts` (`qbe.pion` `qbe_pkg_prefix_for`): `pkg_<name>_` for a name of letters and digits
 // only, else `pkg_0L<len>_<escaped>_` with each `_` of the name escaped `_u` (`core_runtime` -> `0L13_core_uruntime`),
 // so `pion_pkg_core_runtime_init_consts` is no symbol of it; a link that fails on this name means that naming changed.
+// A library whose root package is another, naming `core_runtime` (`core-perf-bench.mjs`'s, beside `sql_native`), names
+// its own root's with `-DPION_CORE_RUNTIME_INIT_CONSTS=...`.
 #ifndef PION_CORE_IN_PION_APP
+#ifndef PION_CORE_RUNTIME_INIT_CONSTS
 #define PION_CORE_RUNTIME_INIT_CONSTS pion_pkg_0L13_core_uruntime_init_consts
+#endif
 extern void PION_CORE_RUNTIME_INIT_CONSTS(void);
 #endif
 extern int32_t pion_core_runtime_start(

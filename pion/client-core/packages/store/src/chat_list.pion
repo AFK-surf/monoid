@@ -291,32 +291,52 @@ pub fn query_chat_window(db : sql::Sql, q : ChatWindowQuery, unread_only : Bool 
     return sql::SqlResult::Ok([])
   }
   let params = [
-    base_codec::json_str(in_order(q.stations)),
-    base_codec::json_int(if q.mine { 1 } else { 0 }),
-    base_codec::json_int(q.hidden),
-    base_codec::json_int(if q.watching { 1 } else { 0 }),
-    base_codec::json_str(keyed_apart(q.apart_threads)),
-    base_codec::json_str(keyed_apart(q.apart_sessions)),
-    base_codec::json_int(q.limit),
+    sql::SqlParam::Text(in_order(q.stations)),
+    sql::SqlParam::Int(if q.mine { 1 } else { 0 }),
+    sql::SqlParam::Int(q.hidden),
+    sql::SqlParam::Int(if q.watching { 1 } else { 0 }),
+    sql::SqlParam::Text(keyed_apart(q.apart_threads)),
+    sql::SqlParam::Text(keyed_apart(q.apart_sessions)),
+    sql::SqlParam::Int(q.limit),
   ]
   let stmt = if unread_only { sql_chat_unread_window() } else { sql_chat_window() }
-  match db.all(stmt, params=params) {
+  let out : Array[ChatWindowRow] = []
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    out.push(ChatWindowRow::{
+      station: r.col_text(0),
+      archived: r.col_int(1),
+      id: r.col_text(2),
+      pinned_at: r.col_opt_int64(3),
+      last_active: r.col_int64(4),
+      ord: r.col_double(5),
+    })
+    true
+  }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[ChatWindowRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(ChatWindowRow::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          pinned_at: sql::col_opt_int64(r, 3),
-          last_active: sql::col_int64(r, 4),
-          ord: sql::col_double(r, 5),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// A chat record of `(station, archived, id, json, unread)` as the row stands.
+fn chat_record_of(r : sql::SqlRow) -> ChatRecord {
+  ChatRecord::{
+    station: r.col_text(0),
+    archived: r.col_int(1),
+    id: r.col_text(2),
+    json: r.col_text(3),
+    unread: match r.col_opt_int64(4) { Some(n) => Some(n.to_int()); None => None },
+  }
+}
+
+/// The first chat record `stmt` reads, none where it reads none.
+fn first_chat_record(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Option[ChatRecord]] {
+  let found : Array[ChatRecord] = []
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    found.push(chat_record_of(r))
+    false
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(if found.length() > 0 { Some(found[0]) } else { None })
   }
 }
 
@@ -327,90 +347,22 @@ pub fn get_chat_by_key(
   archived : Int,
   id : String,
 ) -> sql::SqlResult[Option[ChatRecord]] {
-  match db.all(sql_chat_by_key(), params=[
-    base_codec::json_str(station),
-    base_codec::json_int(archived),
-    base_codec::json_str(id),
-  ]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  first_chat_record(db, sql_chat_by_key(), [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)])
 }
 
 /// Fetch one listed chat by `(station, thread)` via `chat_thread`.
 pub fn get_chat_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ChatRecord]] {
-  match db.all(sql_chat_by_thread(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  first_chat_record(db, sql_chat_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 
 /// Fetch one chat (active preferred, then archived) by `(station, thread)` via `chat_thread`.
 pub fn get_chat_by_thread_any(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ChatRecord]] {
-  match db.all(sql_chat_by_thread_any(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  first_chat_record(db, sql_chat_by_thread_any(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 
 /// Fetch one listed chat by `(station, session)` via `chat_session`.
 pub fn get_chat_by_session(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[ChatRecord]] {
-  match db.all(sql_chat_by_session(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  first_chat_record(db, sql_chat_by_session(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)])
 }
 
 /// Fetch one chat by `(station, client_key)` via `chat_client` partial index (`chat-reads.ts` `client`, active preferred).

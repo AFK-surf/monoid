@@ -1,0 +1,34 @@
+[package]
+name = "sql_native"
+version = "0.1.0"
+
+[dependencies]
+base_codec = { workspace = true }
+shell = { workspace = true }
+shell_native = { workspace = true }
+sql = { workspace = true }
+sqlite_ffi = { workspace = true }
+wire = { workspace = true }
+
+# Every app linking it takes these with it, over the `sqlite3_*` its `libstillfail_shell` carries: no app links the
+# system's SQLite, only this package's own tests.
+[link.macos]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+
+[link.ios]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+
+[link.linux]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+
+[link.windows]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+
+[link.android]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+
+[link.test.linux]
+libs = ["pthread", "sqlite3"]
+
+[link.test.macos]
+libs = ["pthread", "sqlite3"]

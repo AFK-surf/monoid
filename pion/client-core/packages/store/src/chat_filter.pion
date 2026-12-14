@@ -1269,18 +1269,16 @@ pub fn query_chat_window_payloads(db : sql::Sql, keys : Array[ChatWindowRow]) ->
   for key in keys {
     params.push(base_codec::json_arr([base_codec::json_str(key.station), base_codec::json_int(key.archived), base_codec::json_str(key.id)]))
   }
-  match db.all(sql_chat_window_payloads(), params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(params)))]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[(String, String, String, Option[Int])] = []
-      for row in rows {
-        let unread = match sql::col_opt_int64(row, 3) {
-          Some(n) => Some(n.to_int())
-          None => None
-        }
-        out.push((sql::col_text(row, 0), sql::col_text(row, 1), sql::col_text(row, 2), unread))
-      }
-      sql::SqlResult::Ok(out)
+  let out : Array[(String, String, String, Option[Int])] = []
+  match db.query_each(sql_chat_window_payloads(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(params)))], fn(row : sql::SqlRow) -> Bool {
+    let unread = match row.col_opt_int64(3) {
+      Some(n) => Some(n.to_int())
+      None => None
     }
+    out.push((row.col_text(0), row.col_text(1), row.col_text(2), unread))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }

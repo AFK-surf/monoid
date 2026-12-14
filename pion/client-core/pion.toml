@@ -14,6 +14,7 @@ members = [
   "packages/parity_cli",
   "packages/alloc_gate",
   "packages/sqlite_shell",
+  "packages/sql_native",
 ]
 
 [workspace.dependencies]
@@ -40,6 +41,8 @@ mesh = { path = "../base/packages/mesh" }
 prop = { path = "../base/packages/prop" }
 sqlite_ffi = { path = "../station/packages/sqlite_ffi" }
 sqlite_shell = { path = "packages/sqlite_shell" }
+sql_native = { path = "packages/sql_native" }
+shell_native = { path = "../base/packages/shell_native" }
 form = { path = "../rules/packages/form" }
 fork = { path = "../rules/packages/fork" }
 history = { path = "../rules/packages/history" }
