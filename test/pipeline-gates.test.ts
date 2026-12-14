@@ -762,7 +762,14 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   const hcBuilt = upkeep.search(/pionc build pion\/station-host\/host_connects\/tests /);
   assert.ok(hcBuilt >= 0 && upkeep.search(connectsUnit) > hcBuilt, "host_connects unit tests run after the host_connects tests built");
   assert.match(sessions, /archive-rs:linux-x64/);
-  assert.match(sessions, /echo "ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)" >> "\$GITHUB_ENV"/);
+  // (ARCHIVE_RS, with the runner and the cli, is exported once the natives' own inbox is ensured, before hub_rig's
+  // shards or the Node suites start)
+  const archiveAt = sessions.search(/\n\s+ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)\n/);
+  const exportedAt = sessions.search(/export STILLFAIL_RUNNER STILLFAIL_CLI ARCHIVE_RS\n/);
+  assert.ok(archiveAt >= 0 && exportedAt > archiveAt, "station-host-sessions exports ARCHIVE_RS from native.ts");
+  for (const lane of [/shards_lane 9>&- & p_shards=\$!/, /suites_lane 9>&- & p_up=\$!/]) {
+    assert.ok(sessions.search(lane) > exportedAt, `${lane} starts after the natives' variables are exported`);
+  }
   // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.
   for (const m of sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/\S+\.mjs/g)) {
     const before = sessions.slice(Math.max(0, m.index! - 200), m.index!);
