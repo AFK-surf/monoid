@@ -152,10 +152,15 @@ export function recordUsage(db: DatabaseSync, path: string, file: UsageFile, run
   return added;
 }
 
-/// The turns running, then those ended since `?` (usageActiveSessions).
-export const ACTIVE_SESSIONS = "SELECT session_key FROM turns WHERE ended_at IS NULL UNION ALL SELECT session_key FROM turns WHERE ended_at >= ?";
+/// The turns running, then those ended since `?1` (usageActiveSessions). A turn never ended counts only while its
+/// session runs or it began since `?1`: one a stopped or archived session left open (a crash, an old station) would
+/// otherwise bring its session, and every transcript of its runtimes in every profile's home, into every read.
+export const ACTIVE_SESSIONS = `SELECT t.session_key FROM turns t JOIN sessions s ON s.key = t.session_key
+  WHERE t.ended_at IS NULL AND (s.running = 1 OR t.started_at >= ?1)
+  UNION ALL SELECT session_key FROM turns WHERE ended_at >= ?1`;
 
-/// usage_active_sessions: sessions whose transcripts may have grown since `since`: a turn running, or ended since then.
+/// usage_active_sessions: sessions whose transcripts may have grown since `since`: a turn running (its session running,
+/// or the turn begun since then), or ended since then.
 export function usageActiveSessions(db: DatabaseSync, since: number): string[] {
   // Each half by the index on when turns ended, the sessions made distinct here: asked as one OR, or as a UNION or a
   // DISTINCT, the station's SQLite (node's, 3.53; not the sqlite3 command's) answers it in order of session by reading

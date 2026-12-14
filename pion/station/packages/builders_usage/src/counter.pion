@@ -14,6 +14,11 @@ let SKEW_MS : Double = 5000.0
 
 let MARGIN_MS : Double = 60000.0
 
+/// The turns running, then those ended since `?1` (store/usage.ts `ACTIVE_SESSIONS`, word for word). A turn never ended
+/// counts only while its session runs or it began since `?1`: one a stopped or archived session left open would bring
+/// its session, and every transcript of its runtimes in every profile's home, into every read.
+pub let ACTIVE_SESSIONS_SQL : String = "SELECT t.session_key FROM turns t JOIN sessions s ON s.key = t.session_key\n  WHERE t.ended_at IS NULL AND (s.running = 1 OR t.started_at >= ?1)\n  UNION ALL SELECT session_key FROM turns WHERE ended_at >= ?1"
+
 let WRITE_BATCH : Int = 64
 
 fn pos_inf() -> Double {
@@ -53,7 +58,10 @@ pub struct Counter {
   client : builders_core::ShellClient
   db : sql_db::Db
   sep : String
-  finder : locate::Finder
+  // A finder for one pass at a time, keeping what directories hold for that pass alone (`Counter::read`).
+  mut finder : locate::Finder
+  // How many times the last pass's finder asked the shell (`Finder::asked`): what a test bounds.
+  mut finder_asked : Int
   schema : Schema
   mut files : Option[Map[String, Counted]]
   codex_paths : Map[String, Map[String, String]]
@@ -76,6 +84,7 @@ pub fn Counter::new(client : builders_core::ShellClient, db : sql_db::Db, sep : 
     db: db,
     sep: sep,
     finder: locate::Finder::new(client, sep),
+    finder_asked: 0,
     schema: Schema::new(),
     files: None,
     codex_paths: Map::new(),
@@ -771,7 +780,8 @@ fn Counter::read_file(
     }
     _ => ()
   }
-  if archived && !replaced && sized == before.offset {
+  // Nothing new since it was read (put away or not): not opened again.
+  if mar.is_none() && !replaced && sized == before.offset {
     return Ok(0)
   }
   let first_new_at = if session.created_at >= since { min_d(since, session.created_at - SKEW_MS) } else { since }
@@ -913,6 +923,11 @@ fn Counter::read_file(
   }
 }
 
+/// How many times the last whole pass's finder asked the shell about the filesystem.
+pub fn Counter::last_finder_asked(self : Counter) -> Int {
+  self.finder_asked
+}
+
 pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_codec::Json, String] {
   let started = match builders_core::json_get_last(ask, "started") {
     Some(base_codec::Json::Num(s, _)) => s
@@ -956,6 +971,9 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
     Some(h) => h
     None => base_codec::json_null()
   }
+  // What directories hold is read once a pass (each profile's home asked once, not once a transcript), never kept
+  // into the next, which must see files made since.
+  self.finder = locate::Finder::new(self.client, self.sep, cache_dirs=true)
   self.finder.use_hints(hints_in)
   self.time_from = match builders_core::json_get_last(ask, "timeFrom") {
     Some(base_codec::Json::Num(t, _)) => Some(t)
@@ -981,7 +999,7 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
       let base = if last != 0.0 { last } else { through }
       let from = max_d(since, base - MARGIN_MS)
       let rows = match self.db.all(
-        "SELECT session_key FROM turns WHERE ended_at IS NULL UNION ALL SELECT session_key FROM turns WHERE ended_at >= ?",
+        ACTIVE_SESSIONS_SQL,
         [base_codec::json_num(from)],
       ) {
         Ok(rs) => rs
@@ -1094,7 +1112,15 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
 
   let claude_roots : Array[String] = []
   let real_roots : Map[String, Bool] = Map::new()
-  let cways = self.ways(data, homes, "claude")
+  // Claude Code's directories are looked for only when a session of its is read.
+  let mut any_claude = false
+  for s in sessions {
+    if s.runtime == "claude" {
+      any_claude = true
+      break
+    }
+  }
+  let cways = if any_claude { self.ways(data, homes, "claude") } else { [] }
   for i in 0..<cways.length() {
     let r = cways[i]
     if !is_dir(self.client, r) {
@@ -1158,6 +1184,9 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
     }
   }
 
+  let hints_out = self.finder.hints()
+  self.finder_asked = self.finder.asked()
+  self.finder = locate::Finder::new(self.client, self.sep)
   let counted_json : Array[base_codec::Json] = []
   for i in 0..<self.counted.length() {
     counted_json.push(base_codec::json_str(self.counted[i]))
@@ -1168,7 +1197,7 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
       ("added", base_codec::json_num(added.to_double())),
       ("sessions", base_codec::json_arr(counted_json)),
       ("from", from_json),
-      ("hints", self.finder.hints()),
+      ("hints", hints_out),
     ]),
   )
 }
