@@ -183,8 +183,8 @@ fn cloud_home_ws(w : World, data : String) -> Option[String] {
   }
 }
 
-/// store.ts `cloudEvict`'s changes: its chats `quiet`, said as they were, so devices are not told to read them again
-/// (`chat-changed`), which brought them straight back from the archive.
+/// store.ts `cloudEvict`'s (and `cloudChatBack`'s, `cloudTranscriptsBack`'s) changes: its chats `quiet`, said as they
+/// were, so devices are not told to read them again (`chat-changed`), which brought them straight back from the archive.
 pub fn cloud_evicted_changes_json(threads : Array[Int64], sessions : Array[String]) -> String {
   let rows : Array[base_codec::Json] = []
   for tid in threads { rows.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(tid)), ("quiet", base_codec::json_bool(true))])) }
@@ -381,7 +381,8 @@ pub fn run_cloud_back(
       Some(now) => {
         match sql_db::Db::attach(data + "/stillfail.db", 5000) {
           Ok(db) => {
-            match archive.upkeep(db, now) {
+            // (round after round while each moves something, this thread's asks answered between them)
+            match archive.drain(db, now, fn() -> Unit { let _ = drain_cloud_asks(w, stop, data, origin, archive) }) {
               Ok(_) => ()
               Err(e) => io_eprintln(w, "WARN: cloud-archive upkeep failed: " + e)
             }
@@ -447,8 +448,10 @@ fn cloud_back_answer(w : World, stop : host_runtime::CancelToken, data : String,
     let now = clock_now_ms(w)
     let targets = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).s3
     let send = fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) }
-    for a in chats { cloud_bring_back(data, origin, db, targets, send, now, a, true, ask.whole,replay_key=ask.replay_key,deleted_set=ask.deleted_set)? }
-    for a in others { cloud_bring_back(data, origin, db, targets, send, now, a, ask.whole, true,replay_key=ask.replay_key,deleted_set=ask.deleted_set)? }
+    // (what comes back told its copies, as what was let go: the archive's `on_evicted`)
+    let on_back = match archive { Some(arch) => arch.cfg.on_evicted; None => fn(_ : Array[Int64], _ : Array[String]) -> Unit {} }
+    for a in chats { cloud_bring_back(data, origin, db, targets, send, now, a, true, ask.whole,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back)? }
+    for a in others { cloud_bring_back(data, origin, db, targets, send, now, a, ask.whole, true,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back)? }
     Ok(())
   }()
   db.close()
@@ -570,6 +573,7 @@ pub fn cloud_bring_back(
   range_bytes~ : Int = CLOUD_RANGE_BYTES,
   replay_key~ : String = "",
   deleted_set~ : Array[String] = [],
+  on_back~ : (Array[Int64], Array[String]) -> Unit = fn(_ : Array[Int64], _ : Array[String]) -> Unit {},
 ) -> Result[Unit, String] {
   let members = conversation_members(db, anchor)
   let keys : Array[base_codec::Json] = []
@@ -659,6 +663,8 @@ pub fn cloud_bring_back(
       restored?
       src.check_read()?
       match station_store::cloud_chat_back(db, evicted_threads) { Ok(_) => (); Err(e) => return Err(e.message) }
+      // (its copies told at once, before its files are read: a chat back whose files then fail is told all the same)
+      on_back(evicted_threads, [])
     }
     if files && evicted_sessions.length() > 0 {
       let real_data = match station_sys::realpath(data) { Some(r) => r; None => return Err("the station's data directory is not there") }
@@ -685,6 +691,7 @@ pub fn cloud_bring_back(
       }
       src.check_read()?
       match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
+      on_back([], evicted_sessions)
     }
     // (wholly back once nothing of it is away any more, its chat and history read back apart)
     let threads_left = match station_store::cloud_evicted_threads(db, all_threads) { Ok(t) => t.length(); Err(e) => return Err(e.message) }

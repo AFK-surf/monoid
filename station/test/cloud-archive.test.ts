@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { AGY_REMADE, AGY_SCRATCH } from "../src/agents/agy-kept.ts";
+import { AGY_REMADE, AGY_SCRATCH, agyCli } from "../src/agents/agy-kept.ts";
 import { agyConversations } from "../src/agents/agy.ts";
 import { readBackupConfig } from "../src/replica/backup-config.ts";
 import { Catalog } from "../src/replica/catalog.ts";
@@ -35,6 +35,7 @@ import { CLOUD_CHAT_PENDING, CLOUD_TRANSCRIPTS_PENDING } from "../src/read/store
 import { archiveCatalog, archivedObject, published } from "./cloud-archive-catalog.ts";
 import { Bucket, ORIGIN, SUCCESSOR, targetConfig } from "./cloud-archive-fakes.ts";
 import { Rig, message, reply, settle, testClock } from "./hub-fakes.ts";
+import type { StoreChange } from "../src/store/rows.ts";
 
 
 type Opts = { s3?: boolean; includeTranscripts?: boolean; days?: number; prefix?: string };
@@ -1534,4 +1535,202 @@ test("a mixed receipt verifies a v1 upload by content and requires a write proof
   const get = catalog.get.bind(catalog);
   catalog.get = async k => k.startsWith("p:") ? "1" : get(k);
   await assert.rejects(verify(), /object proof/);
+});
+
+test("letting a conversation's chat go and bringing it back tell the store's listeners quietly: no device reads it again", async () => {
+  const { r, cloud } = rig();
+  const { key, thread } = await archivedSession(r);
+  const archivedAt = r.session(key).archivedAt!;
+  assert.equal((await cloud.upkeep(archivedAt + 2 * DAY_MS)).sealed, 1);
+  const heard: StoreChange[] = [];
+  const off = r.store.subscribe((c) => heard.push(c));
+  try {
+    assert.equal((await cloud.upkeep(archivedAt + 16 * DAY_MS)).evicted, 1);
+    const gone = heard.filter((c) => c.type === "thread" || c.type === "session");
+    assert.ok(gone.some((c) => c.type === "thread" && c.id === thread), "the copies still hear its chat went");
+    assert.ok(gone.some((c) => c.type === "session" && c.key === key), "and its transcripts");
+    assert.deepEqual(gone.filter((c) => c.type === "thread" && c.quiet !== true), [], "no device is told its chat changed: one would read it back at once");
+    heard.length = 0;
+    await cloud.chats([thread]);
+    await cloud.transcripts([key]);
+    const back = heard.filter((c) => c.type === "thread" || c.type === "session");
+    assert.ok(back.some((c) => c.type === "thread" && c.id === thread) && back.some((c) => c.type === "session" && c.key === key));
+    assert.deepEqual(back.filter((c) => c.type === "thread" && c.quiet !== true), [], "brought back: its rows say what they said before");
+  } finally { off(); }
+  await r.close();
+});
+
+/// `bytes` that do not compress (a hash chain), the same each run.
+function incompressible(bytes: number): Buffer {
+  const out = Buffer.alloc(bytes);
+  let h = createHash("sha256").update("seed").digest();
+  for (let at = 0; at < bytes; at += h.length) {
+    h.copy(out, at);
+    h = createHash("sha256").update(h).digest();
+  }
+  return out;
+}
+
+test("one round seals every conversation it looked at, a batch committed once it reaches 8 MiB and the next begun, never leaving the rest for a pass of the cursor", async () => {
+  const { r, bucket, cloud, cloudOf } = rig();
+  // (one sealed first: the fence there, each commit after is one write of it)
+  const first = await archivedSession(r, "1699999998.000100");
+  assert.equal((await cloud.upkeep(r.session(first.key).archivedAt! + 2 * DAY_MS)).sealed, 1);
+  const sessions = [await archivedSession(r, "1700000000.000100"), await archivedSession(r, "1700000002.000100"), await archivedSession(r, "1700000004.000100")];
+  for (const x of sessions) {
+    // (a subagent's transcript beside its own, 5 MiB: two of them past a batch's 8 MiB)
+    const sub = join(dirname(x.transcript), r.session(x.key).runtimeSessionId!, "subagents");
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(sub, "agent-a.jsonl"), incompressible(5 << 20));
+  }
+  const clientFor = bucket.client.bind(bucket);
+  let commits = 0;
+  bucket.client = (target) => {
+    const client = clientFor(target);
+    return { ...client, putConditional: (k: string, body: Buffer, etag: string | null) => {
+      if (k.endsWith("/fence.enc")) commits++;
+      return client.putConditional(k, body, etag);
+    } };
+  };
+  const later = Math.max(...sessions.map((x) => r.session(x.key).archivedAt!)) + 2 * DAY_MS;
+  assert.equal((await cloudOf().upkeep(later)).sealed, 3, "all sealed in the round, a batch past 8 MiB committed and the next begun");
+  assert.equal(sessions.filter((x) => receipts(r, x.key).length === 1).length, 3);
+  assert.ok(commits >= 2, `two commits at least, the first once it reached 8 MiB: ${commits}`);
+  await r.close();
+});
+
+test("a round that let go all it may leaves the next due conversation for the next round, not passed over", async () => {
+  const { r, cloudOf, at } = rig();
+  const sessions = [await archivedSession(r, "1700000000.000100"), await archivedSession(r, "1700000002.000100"), await archivedSession(r, "1700000004.000100")];
+  const later = Math.max(...sessions.map((x) => r.session(x.key).archivedAt!)) + 16 * DAY_MS;
+  at(later);
+  assert.deepEqual(await cloudOf().upkeep(later - 14 * DAY_MS), { sealed: 3, evicted: 0 });
+  const cloud = cloudOf({ most: { check: 2, evict: 1, evictEveryMs: 0 } });
+  for (let round = 1; round <= 3; round++) {
+    assert.equal((await cloud.upkeep(later)).evicted, 1, `round ${round}`);
+    assert.deepEqual(sessions.map((x) => evictedAt(r, x.thread) !== null), sessions.map((_, i) => i < round), `in order, round ${round}`);
+  }
+  await r.close();
+});
+
+test("a station started again goes past conversations whose archive is done and seals the next in its first round", async () => {
+  const { r, cloud, cloudOf, at } = rig();
+  const done = [await archivedSession(r, "1700000000.000100"), await archivedSession(r, "1700000002.000100")];
+  const sealedOnly = await archivedSession(r, "1700000003.000100");
+  const later = Math.max(...[...done, sealedOnly].map((x) => r.session(x.key).archivedAt!)) + 16 * DAY_MS;
+  at(later);
+  assert.deepEqual(await cloud.upkeep(later), { sealed: 3, evicted: 3 });
+  // (its chat read back: sealed, on the disk again for its day of reading)
+  await cloud.chats([sealedOnly.thread]);
+  await cloud.transcripts([sealedOnly.key]);
+  const next = await archivedSession(r, "1700000004.000100");
+  // A new process: no cursor, one conversation a round to look at.
+  const restarted = cloudOf({ most: { check: 1 } });
+  // (it is as old as the rest: sealed, then let go in the same round)
+  assert.deepEqual(await restarted.upkeep(later), { sealed: 1, evicted: 1 }, "the conversation to seal, not one done already");
+  assert.equal(receipts(r, next.key).length, 1);
+  assert.ok(evictedAt(r, next.thread) !== null);
+  assert.equal(evictedAt(r, sealedOnly.thread), null, "the one read back stays its day");
+  await r.close();
+});
+
+test("its kick goes on round after round while each moves something, and stops at the first that moves nothing", async () => {
+  const { r, bucket, cloudOf } = rig();
+  const sessions = [await archivedSession(r, "1700000000.000100"), await archivedSession(r, "1700000002.000100"), await archivedSession(r, "1700000004.000100")];
+  const cloud = cloudOf({ most: { seal: 1 } });
+  const upkeep = cloud.upkeep.bind(cloud);
+  let rounds = 0;
+  cloud.upkeep = (now) => (rounds++, upkeep(now));
+  const later = Math.max(...sessions.map((x) => r.session(x.key).archivedAt!)) + 2 * DAY_MS;
+  cloud.kick(later);
+  await cloud.whenIdle();
+  assert.equal(sessions.filter((x) => receipts(r, x.key).length === 1).length, 3, "all sealed by one kick");
+  assert.equal(rounds, 4, "three that sealed, one that found nothing");
+  // Nothing left, or nothing that can go: one round, then it waits for the next kick.
+  rounds = 0;
+  cloud.kick(later);
+  await cloud.whenIdle();
+  assert.equal(rounds, 1);
+  const more = await archivedSession(r, "1700000006.000100");
+  bucket.failPuts = true;
+  rounds = 0;
+  cloud.kick(r.session(more.key).archivedAt! + 2 * DAY_MS);
+  await cloud.whenIdle();
+  assert.equal(rounds, 1, "a target that refuses: no round after round");
+  assert.equal(receipts(r, more.key).length, 0);
+  await r.close();
+});
+
+test("an Antigravity conversation kept in the home of a profile removed since is sealed, let go and brought back", async () => {
+  const { r, cloud, at } = rig();
+  const { key } = await archivedSession(r);
+  const id = "bbbbbbbb-0000-4000-8000-000000000009";
+  r.store.db.prepare("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?, ?, 'gone', 0, 'agy')").run(key, id);
+  const home = join(r.config.dataDir, "homes", "gone");
+  const cli = agyCli(home);
+  mkdirSync(join(cli, "conversations"), { recursive: true });
+  mkdirSync(join(cli, "brain", id), { recursive: true });
+  writeFileSync(join(cli, "conversations", `${id}.db`), "the conversation");
+  writeFileSync(join(cli, "brain", id, "plan.md"), "its plan");
+  const archivedAt = r.session(key).archivedAt!;
+  at(archivedAt + 16 * DAY_MS);
+  assert.deepEqual(await cloud.upkeep(archivedAt + 16 * DAY_MS), { sealed: 1, evicted: 1 });
+  assert.ok(!existsSync(join(cli, "conversations", `${id}.db`)), "its conversation left the disk with the rest");
+  assert.ok(!existsSync(join(cli, "brain", id, "plan.md")));
+  await cloud.transcripts([key]);
+  assert.equal(readFileSync(join(cli, "conversations", `${id}.db`), "utf8"), "the conversation");
+  assert.equal(readFileSync(join(cli, "brain", id, "plan.md"), "utf8"), "its plan");
+  await r.close();
+});
+
+test("a conversation let go whose receipts are nowhere takes no place of one to seal", async () => {
+  const { r, cloudOf } = rig();
+  // (away, its archive not found: ahead of the rest)
+  r.store.db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, cloud_evicted_at) VALUES ('aaa-gone', 'cl', 'thread', 'claude', 'cc', '/nowhere', 'tok-gone', 1, 1, 1, 1)").run();
+  r.store.db.prepare("INSERT INTO threads (id, surface, channel, thread_ts, created_at, cloud_evicted_at) VALUES (900, 'slack', 'C9', 't-gone', 1, 1)").run();
+  r.store.db.prepare("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (900, 'aaa-gone', 'cl', 1)").run();
+  const real = await archivedSession(r);
+  const cloud = cloudOf({ most: { seal: 1 } });
+  assert.equal((await cloud.upkeep(r.session(real.key).archivedAt! + 2 * DAY_MS)).sealed, 1, "the one that can be sealed, sealed");
+  assert.equal(receipts(r, real.key).length, 1);
+  await r.close();
+});
+
+test("an Antigravity conversation's files reached through a link in a home are neither sealed nor let go: what the link leads to stays", async () => {
+  const { r, cloud, at } = rig();
+  const { key } = await archivedSession(r);
+  const id = "bbbbbbbb-0000-4000-8000-00000000000a";
+  r.store.db.prepare("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?, ?, 'gone', 0, 'agy')").run(key, id);
+  // (somewhere else of the station's, no home: what a link in a removed profile's home leads to)
+  const elsewhere = join(r.config.dataDir, "elsewhere");
+  mkdirSync(join(elsewhere, "conversations"), { recursive: true });
+  mkdirSync(join(elsewhere, "brain", id), { recursive: true });
+  writeFileSync(join(elsewhere, "conversations", `${id}.db`), "not its own");
+  writeFileSync(join(elsewhere, "brain", id, "plan.md"), "not its own either");
+  const cli = agyCli(join(r.config.dataDir, "homes", "gone"));
+  mkdirSync(cli, { recursive: true });
+  symlinkSync(join(elsewhere, "conversations"), join(cli, "conversations"));
+  symlinkSync(join(elsewhere, "brain"), join(cli, "brain"));
+  const archivedAt = r.session(key).archivedAt!;
+  at(archivedAt + 16 * DAY_MS);
+  assert.deepEqual(await cloud.upkeep(archivedAt + 16 * DAY_MS), { sealed: 1, evicted: 1 });
+  assert.equal(readFileSync(join(elsewhere, "conversations", `${id}.db`), "utf8"), "not its own");
+  assert.equal(readFileSync(join(elsewhere, "brain", id, "plan.md"), "utf8"), "not its own either");
+  await r.close();
+});
+
+test("while no round may let any go, those due are passed over and the next to seal is sealed", async () => {
+  const { r, cloudOf, at } = rig();
+  const x = await archivedSession(r, "1700000000.000100");
+  const a = await archivedSession(r, "1700000002.000100");
+  const later = Math.max(r.session(x.key).archivedAt!, r.session(a.key).archivedAt!) + 16 * DAY_MS;
+  assert.deepEqual(await cloudOf().upkeep(later - 14 * DAY_MS), { sealed: 2, evicted: 0 });
+  const b = await archivedSession(r, "1700000004.000100");
+  at(later);
+  const cloud = cloudOf({ most: { check: 1 } });
+  assert.deepEqual(await cloud.upkeep(later), { sealed: 0, evicted: 1 }, "x let go: none may go for a while");
+  assert.deepEqual(await cloud.upkeep(later + 60_000), { sealed: 1, evicted: 0 }, "a due, passed over uncounted; b sealed");
+  assert.equal(receipts(r, b.key).length, 1);
+  assert.equal(evictedAt(r, a.thread), null);
+  await r.close();
 });
