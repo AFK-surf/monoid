@@ -47,6 +47,8 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["tone", opt("String"), { doc: "Its mark, the most urgent first: alert (an agent failed), wait (a card or need waits for the viewer to decide,\nnot dismissed by them), busy (at work, or waiting on someone else's decision), done (something unread). Absent for none." }],
   ["xshare", opt("RowShare"), { doc: "The other workspaces it is shared with. Absent when none, and from stations before sharing." }],
   ["mayShare", opt("bool"), { doc: "Its menu's 分享给其他 workspace, as its page's (`ChatView.xshare.may`): the viewer is in another workspace and\nstarted it or is an owner or admin of its own. Absent otherwise." }],
+  ["deletable", opt("bool"), { doc: "The station says this chat owns its session and the viewer can write." }],
+  ["hasOpened", opt("bool"), { doc: "Preview sub-chats before deleting this chat." }],
   ["mayMove", opt("bool"), { doc: "Its menu's 迁移到其他 station: the viewer is one of the workspace's owners and admins (the station's\n`POST /move` takes theirs alone). Absent otherwise." }],
   ["mayPublish", opt("bool"), { doc: "Its menu's 分享图片, as its page's (`ChatView.publish.may`): a chat, the viewer not a read-only member. Absent otherwise." }],
   ["slackUrl", opt("String"), { doc: "A Slack thread's link in Slack, as its page's (`ChatView.slackUrl`), while its connect is signed in. Absent otherwise." }],
