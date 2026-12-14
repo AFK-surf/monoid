@@ -6,7 +6,7 @@ import "sqlite_shell"
 import "sql"
 import "store"
 
-let TLC_LAST_SQL : String = "SELECT k.value, COALESCE(t.last, 0) FROM json_each"
+let TLC_LAST_SQL : String = "SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json"
 
 fn tlc_seed(core : ClientCore, n : Int) -> Unit {
   let params = [base_codec::json_str(DL_ST), base_codec::json_int(n)]
@@ -108,7 +108,7 @@ test "thread lasts: every write of thread, a rollback and a read-only handle rea
   // A position read under an older generation is never held.
   let old = core.db.table_generation("thread")
   let _ = pcb_ok(core.db.run("UPDATE thread SET last = 3 WHERE station = ? AND id = 3", params=st))
-  core.thread_last_put(DL_ST, 3, old, 1)
+  core.thread_last_put(DL_ST, 3, old, 1, false)
   hrb_must(core.thread_last_cached(DL_ST, 3).is_none(), "an older generation's position is not held")
   // The station let go of, and the account.
   hrb_must(tlc_last(core, 4) == 4 && core.thread_last_cached(DL_ST, 4) == Some(4), "warm 4")

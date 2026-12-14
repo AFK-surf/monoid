@@ -176,7 +176,7 @@ fn rh_db(h : Harness) -> RhDb {
       }
       return Some(ints(d.first))
     }
-    let last_only = stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each")
+    let last_only = stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json")
     if last_only || stmt == store::sql_history_entries_batch() {
       let station = param_text(p, 1)
       let rows : Array[base_codec::Json] = []

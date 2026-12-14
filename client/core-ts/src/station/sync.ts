@@ -1125,10 +1125,16 @@ export class StationsSync {
     this.onChange(address, "link");
   }
 
-  /// Whether a thread's summary goes further than what is held of it.
+  /// Whether a thread's summary goes further than what is held of it, but one let go to the cloud archive, which is not
+  /// brought back in the background (Pion `history_thread_behind`).
   #behind(address: string, id: number): boolean {
     const data = this.#core.data;
-    return data.threadLast(address, id) > (data.logEnds("entry", address, String(id))?.max ?? 0);
+    return data.threadLast(address, id) > (data.logEnds("entry", address, String(id))?.max ?? 0) && !data.threadCloudEvicted(address, id);
+  }
+
+  /// Whether a page shows a thread (Pion `has_open_chat_sub_for_thread`): one let go to the cloud archive is read then.
+  #threadShown(address: string, id: number): boolean {
+    return this.#core.store.inUse({ topic: "thread", station: address, thread: id });
   }
 
   /// A thread caught up on that has its latest now (or will not have it while catching up: `gone`), let go of.
@@ -3919,6 +3925,8 @@ export class StationsSync {
     let yielded = false;
     const window = { used: false };
     for (const sum of sums) {
+      // (its chat let go to the cloud archive: left there, read only as it is opened; Pion `history_entries_read_summary`)
+      if (sum.cloudEvicted) continue;
       const read = yielded ? this.#entriesNext(address, sum.id, window, probes)
         : sum.count < 0 ? this.#longRead(address, sum, probes, window) : this.#channelRead(entriesOf(address, sum.id), sum.last);
       if (read) reads.push(read);
@@ -3987,9 +3995,13 @@ export class StationsSync {
     if (!probes) return null;
     const data = this.#core.data;
     const kept = data.logSpanKept("entry", address, String(id));
-    if (kept === null || (kept !== undefined && (kept.max <= COUNTED_MOST && kept.min >= 0 || kept.count === kept.max - kept.min + 1))) return this.#channelRead(entriesOf(address, id));
+    // (its chat let go to the cloud archive since its last page was asked: left there, as Pion `history_entries_read`
+    // says of a span held)
+    if (kept === null || (kept !== undefined && (kept.max <= COUNTED_MOST && kept.min >= 0 || kept.count === kept.max - kept.min + 1))) {
+      return data.threadCloudEvicted(address, id) ? null : this.#channelRead(entriesOf(address, id));
+    }
     const [sum] = data.entriesFillBatch(address, [id]);
-    if (sum === undefined) return null;
+    if (sum === undefined || sum.cloudEvicted) return null;
     if (sum.count >= 0) {
       data.primeLogSpan("entry", address, String(id), sum.count > 0 ? { min: sum.min, max: sum.max, count: sum.count } : null);
       return this.#channelRead(entriesOf(address, id), sum.last);
@@ -5421,6 +5433,9 @@ export class StationsSync {
   putThread(address: string, view: unknown): void {
     this.#core.data.putThread(address, view);
     const id = u64(get(view, "id"));
+    // Its chat let go to the station's cloud archive (`cloudEvicted`) and not shown: nothing of it read in the background,
+    // which would bring it back; read as it is opened, and as any summary without the mark comes.
+    if (id !== null && get(view, "cloudEvicted") === true && !this.#threadShown(address, id)) return;
     const last = u64(get(view, "last"));
     if (id !== null && last !== null) this.channels.goesTo(entriesOf(address, id), last);
     // One the sync brings first that none of is held (said in, it became one of the latest): its latest page now, not
@@ -5620,6 +5635,10 @@ export class StationsSync {
           revisions.apply(db, address, id, log, null, goal);
           return;
         }
+        // Its chat let go to the cloud archive and not shown: asking for its corrections would bring it back. They wait
+        // as they are (nothing held let go of, nothing asked again) for it to be opened or said back on the disk (Pion
+        // `revision_due`).
+        if (!this.#threadShown(address, id) && db.threadCloudEvicted(address, id)) return;
         const topic = { topic: "thread", station: address, thread: id };
         const gen = this.#core.store.readGen(topic);
         const revision = db.rewriteOf(table, address, key);

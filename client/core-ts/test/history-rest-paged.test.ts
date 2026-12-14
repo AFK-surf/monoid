@@ -12,7 +12,7 @@ import { base, entries, started, stationHost, threadView } from "./station-fixtu
 import { call } from "./helpers.ts";
 import { AccountDb } from "../src/db/account.ts";
 import { ENTRY_COVERAGE } from "../src/db/logs.ts";
-import { ENTRIES_FILL_BATCH } from "../src/db/sessions-threads.ts";
+import { CLOUD_EVICTED, ENTRIES_FILL_BATCH, THREAD_CLOUD_EVICTED } from "../src/db/sessions-threads.ts";
 import { ensureChatColumns, ensureLetters, ensureLogNumbers, migrate } from "../src/db/schema.ts";
 import type { Sql, SqlRow, SqlValue } from "../src/host.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
@@ -92,8 +92,8 @@ test("a 5,000-entry thread is summed without counting it and its hole found a 51
   });
   try {
     const [long, small] = t.db.entriesFillBatch(ST, [1, 2]);
-    assert.deepEqual(long, { id: 1, last: 5000, count: -1, min: 1, max: 5000 }, "a long thread never counted");
-    assert.deepEqual(small, { id: 2, last: 300, count: 300, min: 1, max: 300 }, "a small one counted");
+    assert.deepEqual(long, { id: 1, last: 5000, count: -1, min: 1, max: 5000, cloudEvicted: false }, "a long thread never counted");
+    assert.deepEqual(small, { id: 2, last: 300, count: 300, min: 1, max: 300, cloudEvicted: false }, "a small one counted");
     const plan = t.sql.all(`EXPLAIN QUERY PLAN ${ENTRIES_FILL_BATCH}`, ["[1,2]", ST]).map((r) => String(r[3]));
     assert.ok(plan.every((d) => !d.includes("TEMP B-TREE") && (d.startsWith("SEARCH ") || d.startsWith("CORRELATED") || d === "MATERIALIZE s" || d === "SCAN s" || d === "SCAN k VIRTUAL TABLE INDEX 1:")), JSON.stringify(plan));
     assert.equal(plan.filter((d) => d.startsWith("CORRELATED SCALAR SUBQUERY")).length, 3, JSON.stringify(plan));
@@ -286,7 +286,7 @@ test("a thread holding none or one number is summed without counting it, every o
     const want = [
       [1, 100, 0, 0, 0], [2, 200, 1, 0, 0], [3, 300, 1, 1, 1], [4, 400, 1, 512, 512], [5, 500, -1, -1, -1], [6, 600, -1, 600, 600],
       [7, 700, 10, 1, 10], [8, 800, -1, 1, 600], [9, 900, 513, 0, 512], [10, 1000, 6, 3, 9], [11, 1100, -1, -2, 4], [99, 0, 0, 0, 0],
-    ].map(([id, last, count, min, max]) => ({ id, last, count, min, max }));
+    ].map(([id, last, count, min, max]) => ({ id, last, count, min, max, cloudEvicted: false }));
     assert.deepEqual(got, want);
     for (const g of got) {
       if (g.count < 0) continue;
@@ -295,9 +295,16 @@ test("a thread holding none or one number is summed without counting it, every o
     }
     // (Pion's `sql_history_entries_batch`, byte for byte)
     const pion = readFileSync(new URL("../../../pion/client-core/packages/store/src/history_reads.pion", import.meta.url), "utf8");
-    const body = /pub fn sql_history_entries_batch\(\) -> String \{\n  let lo = "([^"]*)"\n  let hi = "([^"]*)"\n  "([^"]*)" \+ lo \+ "([^"]*)" \+ hi \+ "([^"]*)"\n\}/.exec(pion);
+    const body = /pub fn sql_history_entries_batch\(\) -> String \{\n  let lo = "([^"]*)"\n  let hi = "([^"]*)"\n  "([^"]*)" \+ lo \+ "([^"]*)" \+ hi \+ "([^"]*)" \+ HISTORY_CLOUD_EVICTED \+ "([^"]*)"\n\}/.exec(pion);
     assert.ok(body, "Pion's statement found");
-    assert.equal(body[3] + body[1] + body[4] + body[2] + body[5], ENTRIES_FILL_BATCH);
+    const evicted = /pub let HISTORY_CLOUD_EVICTED : String = "((?:[^"\\]|\\.)*)"\n/.exec(pion);
+    assert.ok(evicted, "Pion's mark found");
+    const mark = evicted[1].replace(/\\(.)/g, "$1");
+    assert.equal(mark, CLOUD_EVICTED);
+    assert.equal(body[3] + body[1] + body[4] + body[2] + body[5] + mark + body[6], ENTRIES_FILL_BATCH);
+    const one = /pub fn sql_thread_cloud_evicted\(\) -> String \{\n  "([^"]*)" \+ HISTORY_CLOUD_EVICTED \+ "([^"]*)"\n\}/.exec(pion);
+    assert.ok(one, "Pion's key look found");
+    assert.equal(one[1] + mark + one[2], THREAD_CLOUD_EVICTED);
   } finally {
     t.close();
   }

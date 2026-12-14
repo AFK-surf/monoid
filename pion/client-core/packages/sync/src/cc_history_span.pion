@@ -98,10 +98,12 @@ fn entry_span_drop_stations(spans : Map[String, Option[(Int, Int, Int)]], statio
   }
 }
 
-/// One station's `thread.last` positions as last read, under the `thread` generation they were last brought up to.
+/// One station's `thread.last` positions as last read, each with whether its chat is let go to the cloud archive
+/// (`store::HISTORY_CLOUD_EVICTED`, of its `json`: a row written lets go of both), under the `thread` generation they were
+/// last brought up to.
 struct ThreadLasts {
   mut gen : Int64
-  lasts : Map[Int, Int]
+  lasts : Map[Int, (Int, Bool)]
 }
 
 /// A station's positions brought up to the table's generation. Where every write since is accounted for on its thread
@@ -161,6 +163,14 @@ fn HistoryState::thread_last_drop_stations(self : HistoryState, stations : Array
 
 /// A thread's `thread.last` as held under the table's current generation.
 fn ClientCore::thread_last_cached(self : ClientCore, st : String, id : Int) -> Option[Int] {
+  match self.thread_position_cached(st, id) {
+    Some(p) => Some(p.0)
+    None => None
+  }
+}
+
+/// A thread's `thread.last` and whether it is let go to the cloud archive, as held under the table's current generation.
+fn ClientCore::thread_position_cached(self : ClientCore, st : String, id : Int) -> Option[(Int, Bool)] {
   match self.thread_lasts_of(st) {
     Some(t) => t.lasts.get(id)
     None => None
@@ -168,7 +178,7 @@ fn ClientCore::thread_last_cached(self : ClientCore, st : String, id : Int) -> O
 }
 
 /// Hold a position read under `thread_gen`, only while that generation is still the table's.
-fn ClientCore::thread_last_put(self : ClientCore, st : String, id : Int, thread_gen : Int64, last : Int) -> Unit {
+fn ClientCore::thread_last_put(self : ClientCore, st : String, id : Int, thread_gen : Int64, last : Int, evicted : Bool) -> Unit {
   let t = match self.thread_lasts_of(st) { Some(t) => t; None => return }
   if thread_gen != t.gen { return }
   let h = self.history
@@ -182,19 +192,28 @@ fn ClientCore::thread_last_put(self : ClientCore, st : String, id : Int, thread_
     }
     h.thread_last_held += 1
   }
-  t.lasts.set(id, last)
+  t.lasts.set(id, (last, evicted))
 }
 
 /// `store::history_thread_last_read` of what is held where it is, read and held otherwise (a failed read says None).
 fn ClientCore::thread_last_read(self : ClientCore, st : String, id : Int) -> Option[Int] {
-  match self.thread_last_cached(st, id) {
-    Some(last) => return Some(last)
+  match self.thread_position_read(st, id) {
+    Some(p) => Some(p.0)
+    None => None
+  }
+}
+
+/// `store::history_thread_position_read` (its `thread.last` and whether it is let go to the cloud archive) of what is
+/// held where it is, read and held otherwise (a failed read says None): a hot read and a cold one say the same.
+fn ClientCore::thread_position_read(self : ClientCore, st : String, id : Int) -> Option[(Int, Bool)] {
+  match self.thread_position_cached(st, id) {
+    Some(p) => return Some(p)
     None => ()
   }
   let gen = self.db.table_generation("thread")
-  let read = store::history_thread_last_read(self.db, st, id)
+  let read = store::history_thread_position_read(self.db, st, id)
   match read {
-    Some(last) if self.db.table_generation("thread") == gen => self.thread_last_put(st, id, gen, last)
+    Some(p) if self.db.table_generation("thread") == gen => self.thread_last_put(st, id, gen, p.0, p.1)
     _ => ()
   }
   read
@@ -222,15 +241,16 @@ fn ClientCore::thread_last_raise(self : ClientCore, st : String, id : Int, n : I
   }
   let held = t.lasts.get(id)
   match held {
-    Some(cur) if cur > 0 && cur >= n => return
+    Some((cur, _)) if cur > 0 && cur >= n => return
     _ => ()
   }
   let before = t.gen
   raise()
   let after = self.db.table_generation("thread")
   if after != before + 1L || !store::thread_covered(self.db, st, before) { return }
+  // (a raise writes `last` alone: whether it is let go to the cloud archive, of its `json`, stands)
   match held {
-    Some(cur) if cur > 0 => t.lasts.set(id, if n > cur { n } else { cur })
+    Some((cur, evicted)) if cur > 0 => t.lasts.set(id, (if n > cur { n } else { cur }, evicted))
     Some(_) => {
       t.lasts.remove(id)
       self.history.thread_last_held -= 1
