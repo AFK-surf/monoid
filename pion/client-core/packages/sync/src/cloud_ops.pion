@@ -454,8 +454,10 @@ pub fn cloud_op_rereads(
   let id = if in_ws { decode_segment(p[2]) } else { "" }
   let made = method == "POST" && at == "/v1/workspaces"
   let joined = at.starts_with("/v1/invitations/") && at.ends_with("/accept")
+  let declined = method == "POST" && at.starts_with("/v1/invitations/") && at.ends_with("/decline")
   let reaches = made ||
   joined ||
+  declined ||
   at == "/v1/me" ||
   at.starts_with("/v1/me/") ||
   (method == "DELETE" && in_ws && (p.length() == 3 || (p.length() == 5 && p[3] == "members" && decode_segment(p[4]) == sub)))

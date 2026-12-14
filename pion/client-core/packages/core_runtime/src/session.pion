@@ -116,7 +116,6 @@ struct RuntimeSession {
   mut device_conn_seq : Int64
   mut live_sync_enabled : Bool
   mut desired_live_sync : Bool
-  mut reconcile_requeue_pending : Bool
   mut accounts_dir_sync_needed : Bool
   mut startup_sync_pending : Bool
   /// A read again of `device/choice` that could not be read at start is on its way (`try_hydrate_device_choice`).
@@ -635,7 +634,6 @@ fn new_runtime_session(
     device_conn_seq: device_conn_seq,
     live_sync_enabled: false,
     desired_live_sync: false,
-    reconcile_requeue_pending: false,
     accounts_dir_sync_needed: false,
     startup_sync_pending: startup_sync_pending,
     choice_hydrating: false,

@@ -37,6 +37,7 @@ pub fn ClientCore::commit_cloud_me(
   tombstone : Bool = false,
   previous_workspaces : Option[Array[String]] = None,
   patch_workspace : Option[String] = None,
+  effective_me_out : Option[Array[base_codec::Json]] = None,
 ) -> Result[Bool, String] {
   if me.sub.length() == 0 {
     return Err("account_sub_mismatch: empty /v1/me sub")
@@ -135,11 +136,23 @@ pub fn ClientCore::commit_cloud_me(
   }
 
   // Classify removed workspaces (`to_drop`) and rejoined workspaces (`rejoin_pending` + `rejoined`).
+  // Terminal tombstones (`403 not_beta`, `prior_account_login`) drop ALL workspaces unconditionally.
+  // Normal full `/v1/me` drops respect BOTH `ws_commit_seq` and `ws_write_seq` (`applies(wid)`), so an
+  // in-flight `/v1/me` without `W` never destructively purges a workspace that was just re-added via
+  // a `WorkspacesChanged(entry)` patch; instead we set `skipped_removal` and trigger one follow-up
+  // `/v1/me` reconcile (with `req_seq' > ws_write_seq && > ws_commit_seq`) to converge cleanly.
   let to_drop : Array[(String, Array[String])] = []
+  let mut skipped_removal = false
   for i in 0..<existing_ws.length() {
     let wid = existing_ws[i]
-    if raw_me_ws_ids.get(wid).is_none() && applies(wid) {
+    if tombstone {
       to_drop.push((wid, self.collect_stations_to_purge(wid)))
+    } else if raw_me_ws_ids.get(wid).is_none() {
+      if applies(wid) {
+        to_drop.push((wid, self.collect_stations_to_purge(wid)))
+      } else if patch_workspace.is_none() {
+        skipped_removal = true
+      }
     }
   }
   let rejoin_pending : Array[(String, Array[String])] = []
@@ -172,6 +185,10 @@ pub fn ClientCore::commit_cloud_me(
   }
   let effective_me_json = if patch_workspace.is_some() { me.raw } else {
     build_merged_effective_me_json(self.db, me, self.membership, req_seq)
+  }
+  match effective_me_out {
+    Some(out) => out.push(effective_me_json)
+    None => ()
   }
   let raw_json = base_codec::json_stringify(effective_me_json)
   let eff_now = if now_ms > 0L { now_ms } else { self.rt.now() }
@@ -500,7 +517,21 @@ pub fn ClientCore::commit_cloud_me(
     }
     None => ()
   }
+  self.membership.cloud_me_error = None
+  if skipped_removal {
+    match self.on_me_reconcile_needed {
+      Some(cb) => cb()
+      None => ()
+    }
+  }
   Ok(true)
+}
+
+/// Register a callback invoked when a full `/v1/me` commit had to skip removing a workspace due to a
+/// newer per-workspace sequence fence (or was preempted by a local replay), so the runtime schedules
+/// one authoritative follow-up `/v1/me` reconcile to converge membership.
+pub fn ClientCore::set_on_me_reconcile_needed(self : ClientCore, cb : () -> Unit) -> Unit {
+  self.on_me_reconcile_needed = Some(cb)
 }
 
 /// Single non-reentrant atomic Cloud `/v1/workspaces/<id>` commit point:
@@ -583,6 +614,14 @@ pub fn ClientCore::commit_cloud_workspace(
   }
   if self.membership.is_revoked(ws.id) {
     self.membership.leave_commit_guard()
+    if full_read {
+      // Cloud returned 200 for a workspace locally marked revoked: trigger one `/v1/me` reconcile
+      // so membership converges if this account was re-added while revoked.
+      match self.on_me_reconcile_needed {
+        Some(cb) => cb()
+        None => ()
+      }
+    }
     return Ok(false)
   }
 

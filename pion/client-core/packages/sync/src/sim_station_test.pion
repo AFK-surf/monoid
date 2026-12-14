@@ -5154,7 +5154,7 @@ test "E2E 12: ClientCore wired to packages/views projects chats, chat, workspace
 
   // 1. workspaces / workspace / stations / accounts / lock / vaults all go through packages/views (stripping secrets, 0 个人锁 leakage)
   match core.handle_wire("{\"id\":101,\"subscribe\":{\"topic\":\"workspaces\"},\"keyed\":true}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"workspaces\"") && txt.contains("Views WS") && txt.contains("\"stationsCount\":1"), "workspaces view")
+    Some((txt, _)) => sim_station_must(txt.contains("\"workspaces\"") && txt.contains("Views WS") && txt.contains("\"stations\":1"), "workspaces view")
     None => sim_station_must(false, "expected workspaces")
   }
   match core.handle_wire("{\"id\":102,\"subscribe\":{\"topic\":\"workspace\",\"workspace\":\"ws-views\"},\"keyed\":true}") {

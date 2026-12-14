@@ -24,6 +24,12 @@ pub fn ClientCore::cloud_list_patch(self : ClientCore, sub : String, event : bas
   if !self.membership.cloud_me_loaded || ws.length() == 0 || self.membership.effective_sub() != sub || self.membership.is_session_invalidated() {
     return None
   }
+  let sid = self.account_sessions.get(sub).unwrap_or("")
+  if self.has_unpersisted_pending_me(sub) || (sid.length() > 0 && self.pending_account_me(sub, sid).is_some()) {
+    // Unpersisted deferred `/v1/me` exists in memory/device-choice: never patch over stale SQLite
+    // `account_doc("me")`; fall back to a full `/v1/me` reconcile instead.
+    return None
+  }
   let me = match store::get_account_doc(self.db, "me") {
     sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(value) => value

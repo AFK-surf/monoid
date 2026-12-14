@@ -346,6 +346,8 @@ test "multi-account sign-in beside the others: the first runs on, the second rea
   answer_me(h, [IT_WS1])
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":51,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  h.own_docs.set(encode_account_db_name("u-b"), Map::new())
+  h.own_workspaces.set(encode_account_db_name("u-b"), Map::new())
   ac_complete(h, sess, 52, "st-b", ac_token_b())
   ac_stage_b(h)
   let b = ac_slot_b(sess)

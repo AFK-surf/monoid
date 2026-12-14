@@ -140,9 +140,10 @@ fn accept_invitation(src : sfbase::Source, account : Option[codec::Json], id : S
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  landing.accepting.set(id)
+  let sub = settings::text(account, "sub")
+  landing.accepting.set(sub + ":" + id)
   landing.accept_error.set("")
-  (src.call)("invitation.accept", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(settings::text(account, "sub"))), ("id", codec::Json::String(id))])), fn(r) {
+  (src.call)("invitation.accept", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(sub)), ("id", codec::Json::String(id))])), fn(r) {
     landing.accepting.set("")
     match r {
       Ok(v) => {
