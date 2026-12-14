@@ -87,3 +87,41 @@ test "query_in_chunks_typed sends and reads what query_in_chunks does, a row at 
   }
   if unwrap_sql(query_in_chunks_typed(db, [], make, fn(r : SqlRow) -> Option[String] { Some(r.col_text(0)) })).length() != 0 { panic("none") }
 }
+
+test "a burst's rows read a row at a time take no write lock, read as its all reads and fail as it fails" {
+  let stand = Stand::new()
+  stand.rows = fn(_sql : String, _p : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    [base_codec::json_arr([base_codec::json_str("a")]), base_codec::json_arr([base_codec::json_str("b")]), base_codec::json_arr([base_codec::json_str("c")])]
+  }
+  stand.fails = fn(q : String) -> Bool { q == "SELECT bad" }
+  let db = unwrap_sql(Sql::open(stand.shell, "burst_rows"))
+  let burst = Burst::new(db)
+  let seen : Array[String] = []
+  let out = burst.in_tx(fn(b : Burst) -> SqlResult[Int] {
+    match b.query_each("SELECT k", [SqlParam::Text("p")], fn(r : SqlRow) -> Bool { seen.push(r.col_text(0)); seen.length() < 2 }) {
+      SqlResult::Err(e) => return SqlResult::Err(e)
+      SqlResult::Ok(_) => ()
+    }
+    if b.is_open() { panic("a read began the burst") }
+    match b.run_typed("INSERT y", params=[SqlParam::Text("u")]) {
+      SqlResult::Err(e) => return SqlResult::Err(e)
+      SqlResult::Ok(_) => ()
+    }
+    match b.query_each("SELECT k", [], fn(r : SqlRow) -> Bool { seen.push(r.col_text(0)); true }) {
+      SqlResult::Err(e) => SqlResult::Err(e)
+      SqlResult::Ok(_) => SqlResult::Ok(seen.length())
+    }
+  })
+  if unwrap_sql(out) != 5 || seen.join(",") != "a,b,a,b,c" { panic(seen.join(",")) }
+  if !sql_strs_eq(stand.statements(), ["SELECT k", "BEGIN IMMEDIATE", "INSERT y", "SELECT k", "COMMIT"]) { panic(stand.statements().join(",")) }
+  let failed = burst.in_tx(fn(b : Burst) -> SqlResult[Unit] {
+    match b.run_typed("INSERT z") {
+      SqlResult::Err(e) => return SqlResult::Err(e)
+      SqlResult::Ok(_) => ()
+    }
+    b.query_each("SELECT bad", [], fn(_r : SqlRow) -> Bool { true })
+  })
+  match failed { SqlResult::Ok(_) => panic("a failed read was taken"); SqlResult::Err(_) => () }
+  let tail = stand.statements()
+  if tail[tail.length() - 1] != "ROLLBACK" || burst.is_open() { panic("a failed read in a burst rolls it back: " + tail.join(",")) }
+}

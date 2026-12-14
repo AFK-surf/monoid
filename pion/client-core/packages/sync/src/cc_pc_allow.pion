@@ -100,7 +100,7 @@ fn pc_allowed_of_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sql::S
 struct PcAccountMade {
   account : store::PcAccount
   seed : base_codec::Json
-  previous : Option[Array[base_codec::Json]]
+  previous : Option[store::PcAccountKept]
 }
 
 /// Account `made` written, in `b`, its share's stations counted of `names` (its representative's list) where its seed

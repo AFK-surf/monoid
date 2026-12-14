@@ -492,19 +492,6 @@ pub fn search_chats(
   rows_typed(db, sql_search_chats(), [sql::SqlParam::Text(in_order(stations)), sql::SqlParam::Text(query), sql::SqlParam::Int(limit)], search_chat_hit_of)
 }
 
-fn search_chat_hits(rows : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[SearchChatHit]] {
-  match rows {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[SearchChatHit] = []
-      for r in rows {
-        out.push(search_chat_hit_of(sql::SqlRow::of_json(r)))
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
-}
-
 fn search_chat_hit_of(r : sql::SqlRow) -> SearchChatHit {
   let th = match r.col_opt_int64(3) {
     Some(v) => Some(v.to_int())

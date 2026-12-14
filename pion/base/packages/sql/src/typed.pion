@@ -300,6 +300,12 @@ pub fn Burst::run_typed(self : Burst, sql : String, params : Array[SqlParam] = [
   }
 }
 
+/// `Burst::all` read a row at a time (`Sql::query_each`): a read takes no write lock, and inside a burst begun it reads
+/// what the burst wrote.
+pub fn Burst::query_each(self : Burst, sql : String, params : Array[SqlParam], on_row : (SqlRow) -> Bool) -> SqlResult[Unit] {
+  self.db.query_each(sql, params, on_row)
+}
+
 /// `query_in_chunks` with typed parameters, each row handed to `decode` where it stands (`query_each`).
 pub fn query_in_chunks_typed[T](
   db : Sql,

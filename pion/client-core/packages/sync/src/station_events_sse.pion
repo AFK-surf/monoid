@@ -51,17 +51,18 @@ fn StationEvents::apply_sse_thread(
     let mut same_on_disk = false
     let mut held = false
     if existing_last < 0 || n <= existing_last {
-      match b.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", params=[
-        base_codec::json_str(self.station),
-        base_codec::json_int(id),
-        base_codec::json_int(n),
-        base_codec::json_int(n),
-      ]) {
+      match store::row_typed(b.db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", [
+        sql::SqlParam::Text(self.station),
+        sql::SqlParam::Int(id),
+        sql::SqlParam::Int(n),
+        sql::SqlParam::Int(n),
+      ], fn(r : sql::SqlRow) -> Bool { r.col_text(1) == raw }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => if rows.length() > 0 {
+        sql::SqlResult::Ok(Some(same)) => {
           held = true
-          same_on_disk = sql::col_text(rows[0], 1) == raw
+          same_on_disk = same
         }
+        sql::SqlResult::Ok(None) => ()
       }
     }
     if same_on_disk {
@@ -176,24 +177,23 @@ fn StationEvents::apply_sse_pin(
 ) -> sql::SqlResult[Int] {
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let at_val = j_opt_u64(payload, "at")
-  match b.all(CHAT_OF_ID_OR_SESSION, params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(sess),
-  ]) {
+  // (read whole before any is written: what is read is the rows as they were)
+  match store::rows_typed(b.db, CHAT_OF_ID_OR_SESSION, [sql::SqlParam::Text(self.station), sql::SqlParam::Text(sess)], fn(r : sql::SqlRow) -> (Int, String, String) {
+    (r.col_int(0), r.col_text(1), r.col_text(2))
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for ri in 0..<rows.length() {
-        let arch = sql::col_int(rows[ri], 0)
-        let cid = sql::col_text(rows[ri], 1)
-        match base_codec::json_parse(sql::col_text(rows[ri], 2)) {
+        let (arch, cid, json) = rows[ri]
+        match base_codec::json_parse(json) {
           base_codec::JsonParseResult::Ok(cj) => {
             let updated = j_set_field(cj, "pinned", opt_i64_json(at_val))
-            match b.run(store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), params=[
-              base_codec::json_str(base_codec::json_stringify(updated)),
-              opt_i64_json(at_val),
-              base_codec::json_str(self.station),
-              base_codec::json_int(arch),
-              base_codec::json_str(cid),
+            match b.run_typed(store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), params=[
+              sql::SqlParam::Text(base_codec::json_stringify(updated)),
+              match at_val { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
+              sql::SqlParam::Text(self.station),
+              sql::SqlParam::Int(arch),
+              sql::SqlParam::Text(cid),
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => {
@@ -218,14 +218,11 @@ fn StationEvents::apply_sse_session_pending(
 ) -> sql::SqlResult[Int] {
   let key = match j_opt_str(payload, "key") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let pending = match j_opt_u64(payload, "pending") { Some(v) => v; None => return sql::SqlResult::Ok(0) }
-  match b.all("SELECT summary FROM session WHERE station = ? AND key = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
-  ]) {
+  match store::row_typed(b.db, "SELECT summary FROM session WHERE station = ? AND key = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        match base_codec::json_parse(sql::col_text(rows[0], 0)) {
+    sql::SqlResult::Ok(found) => {
+      if found is Some(summary) {
+        match base_codec::json_parse(summary) {
           base_codec::JsonParseResult::Ok(held) => {
             let prev_pending = j_opt_u64(held, "pending")
             let same_pending = match prev_pending {
@@ -272,21 +269,18 @@ fn StationEvents::apply_sse_session_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM session WHERE station = ? AND key = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
+  match b.run_typed("DELETE FROM session WHERE station = ? AND key = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Text(key),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.all("SELECT thread FROM thread_member WHERE station = ? AND session = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
-  ]) {
+  match store::rows_typed(b.db, "SELECT thread FROM thread_member WHERE station = ? AND session = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(trows) => {
       for ti in 0..<trows.length() {
-        let tid = sql::col_int(trows[ti], 0)
+        let tid = trows[ti]
         match read_thread_view_in_burst(b, self.station, tid) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(Some((listed, tview))) => {
@@ -314,9 +308,9 @@ fn StationEvents::apply_sse_session_removed(
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                 sql::SqlResult::Ok(_) => ()
               }
-              match b.run("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
-                base_codec::json_str(self.station),
-                base_codec::json_int(tid),
+              match b.run_typed("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
+                sql::SqlParam::Text(self.station),
+                sql::SqlParam::Int(tid),
               ]) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                 sql::SqlResult::Ok(_) => ()
@@ -334,16 +328,16 @@ fn StationEvents::apply_sse_session_removed(
       }
     }
   }
-  match b.run("DELETE FROM thread_member WHERE station = ? AND session = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
+  match b.run_typed("DELETE FROM thread_member WHERE station = ? AND session = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Text(key),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM transcript WHERE station = ? AND session = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
+  match b.run_typed("DELETE FROM transcript WHERE station = ? AND session = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Text(key),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
@@ -352,15 +346,12 @@ fn StationEvents::apply_sse_session_removed(
   let sidecar_seen : Map[String, Bool] = Map::new()
   // (its chats' keys, read once: what is told gone and deleted is these, each by the key)
   let gone : Array[(Int, String)] = []
-  match b.all(CHAT_KEYS_OF_ID_OR_SESSION, params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
-  ]) {
+  match store::rows_typed(b.db, CHAT_KEYS_OF_ID_OR_SESSION, [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(crows) => {
       for ci in 0..<crows.length() {
-        let cid = sql::col_text(crows[ci], 1)
-        gone.push((sql::col_int(crows[ci], 0), cid))
+        let cid = crows[ci].1
+        gone.push(crows[ci])
         if cid.length() > 0 && sidecar_seen.get(cid).is_none() {
           sidecar_seen.set(cid, true)
           sidecar_ids.push(cid)
@@ -372,9 +363,9 @@ fn StationEvents::apply_sse_session_removed(
     sidecar_ids.push(key)
   }
   for ci in 0..<sidecar_ids.length() {
-    match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
-      base_codec::json_str(self.station),
-      base_codec::json_str(sidecar_ids[ci]),
+    match b.run_typed("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
+      sql::SqlParam::Text(self.station),
+      sql::SqlParam::Text(sidecar_ids[ci]),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -389,10 +380,10 @@ fn StationEvents::apply_sse_session_removed(
     }
   }
   for g in gone {
-    match b.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[
-      base_codec::json_str(self.station),
-      base_codec::json_int(g.0),
-      base_codec::json_str(g.1),
+    match b.run_typed("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[
+      sql::SqlParam::Text(self.station),
+      sql::SqlParam::Int(g.0),
+      sql::SqlParam::Text(g.1),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       // (each statement written to `chat` counted, as `take_rows_told` holds them to the table's own count)
@@ -436,33 +427,30 @@ fn StationEvents::apply_sse_thread_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_int(id),
+  match b.run_typed("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Int(id),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM entry WHERE station = ? AND thread = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_int(id),
+  match b.run_typed("DELETE FROM entry WHERE station = ? AND thread = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Int(id),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_int(id),
-  ]) {
+  match store::rows_typed(b.db, "SELECT id FROM chat WHERE station = ? AND thread = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Int(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(crows) => {
       for ci in 0..<crows.length() {
-        let cid = sql::col_text(crows[ci], 0)
+        let cid = crows[ci]
         changed_chats.push(cid)
         if cid.length() > 0 {
-          match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
-            base_codec::json_str(self.station),
-            base_codec::json_str(cid),
+          match b.run_typed("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
+            sql::SqlParam::Text(self.station),
+            sql::SqlParam::Text(cid),
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
@@ -475,9 +463,9 @@ fn StationEvents::apply_sse_thread_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM chat WHERE station = ? AND thread = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_int(id),
+  match b.run_typed("DELETE FROM chat WHERE station = ? AND thread = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Int(id),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
@@ -507,12 +495,11 @@ fn StationEvents::apply_sse_job(
   }
   let st = j_str(payload, "state")
   let open = st == "running" || (st == "exited" && !j_is_null_or_absent(payload, "port"))
-  let existing = match b.all("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(jid),
-  ]) {
+  let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> (Double, String, Option[String], Int) {
+    (r.col_double(0), r.col_text(1), r.col_opt_text(2), r.col_int(3))
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
+    sql::SqlResult::Ok(found) => found
   }
   // One over that was never held here is written only while its card is shown (`putJob`'s `keepClosed`, `jobShown`):
   // of hundreds of stations' short jobs in the background, none of which any page shows, each was a row and a write.
@@ -521,25 +508,25 @@ fn StationEvents::apply_sse_job(
     return sql::SqlResult::Ok(0)
   }
   let now_open = if open { 1 } else { 0 }
-  let ord = match existing { Some(r) => sql::col_double(r, 0); None => 0.0 }
-  let chat = match existing { Some(r) => sql::col_opt_text(r, 2); None => None }
+  let ord = match existing { Some(r) => r.0; None => 0.0 }
+  let chat = match existing { Some(r) => r.2; None => None }
   let raw = base_codec::json_stringify(payload)
   let unchanged = match existing {
-    Some(r) => sql::col_text(r, 1) == raw && sql::col_int(r, 3) == now_open
+    Some(r) => r.1 == raw && r.3 == now_open
     None => false
   }
   if !unchanged {
     if !open {
       self.closed_jobs.wrote(1)
     }
-    match b.run(sql_job_upsert(), params=[
-      base_codec::json_str(self.station),
-      base_codec::json_str(jid),
-      base_codec::json_str(sess),
-      base_codec::json_int(now_open),
-      base_codec::json_num(ord),
-      opt_str_json(chat),
-      base_codec::json_str(raw),
+    match b.run_typed(sql_job_upsert(), params=[
+      sql::SqlParam::Text(self.station),
+      sql::SqlParam::Text(jid),
+      sql::SqlParam::Text(sess),
+      sql::SqlParam::Int(now_open),
+      sql::SqlParam::Double(ord),
+      match chat { Some(c) => sql::SqlParam::Text(c); None => sql::SqlParam::Null },
+      sql::SqlParam::Text(raw),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -652,16 +639,18 @@ fn StationEvents::apply_one_sse_event(
     let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
     // Synchronously mark matching `card`/`decision`/`need` (`seq == n`) dismissed in `chat.json`
     // and recompute `chat.asks` in the same transaction (1:1 `decisions.ts:339-345` `withLetGo`).
-    let chat_rows = match b.all(
+    let chat_rows = match store::rows_typed(
+      b.db,
       "SELECT id, json FROM chat WHERE station = ? AND archived = 0 AND thread = ?",
-      params=[base_codec::json_str(self.station), base_codec::json_int(th)],
+      [sql::SqlParam::Text(self.station), sql::SqlParam::Int(th)],
+      fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) },
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => rs
     }
     for ci in 0..<chat_rows.length() {
-      let cid = sql::col_text(chat_rows[ci], 0)
-      match base_codec::json_parse(sql::col_text(chat_rows[ci], 1)) {
+      let (cid, chat_json) = chat_rows[ci]
+      match base_codec::json_parse(chat_json) {
         base_codec::JsonParseResult::Ok(cj) => {
           let mut updated = cj
           let ask_keys = ["card", "decision", "need"]
@@ -682,15 +671,14 @@ fn StationEvents::apply_one_sse_event(
             }
           }
           let new_asks = if views::is_led_subchat(updated) { 0 } else if views::undecided_of_row(updated).length() > 0 { 1 } else { 0 }
-          match b.run(
+          match b.run_typed(
             store::sql_chat_json_put(", asks = ?2", "station = ?3 AND archived = 0 AND id = ?4"),
             params=[
-              base_codec::json_str(base_codec::json_stringify(updated)),
-              base_codec::json_int(new_asks),
-              base_codec::json_str(self.station),
-              base_codec::json_str(cid),
-            ],
-          ) {
+              sql::SqlParam::Text(base_codec::json_stringify(updated)),
+              sql::SqlParam::Int(new_asks),
+              sql::SqlParam::Text(self.station),
+              sql::SqlParam::Text(cid),
+          ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => {
               self.note_untracked_chat_write(1L)
@@ -820,9 +808,9 @@ fn StationEvents::apply_one_sse_event(
       }
       _ => ()
     }
-    match b.run("DELETE FROM job WHERE station = ? AND id = ?", params=[
-      base_codec::json_str(self.station),
-      base_codec::json_str(jid),
+    match b.run_typed("DELETE FROM job WHERE station = ? AND id = ?", params=[
+      sql::SqlParam::Text(self.station),
+      sql::SqlParam::Text(jid),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
@@ -917,8 +905,8 @@ fn StationEvents::write_overview(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    match b.all("SELECT 1 FROM pc_dirty WHERE address = ? LIMIT 1", params=[base_codec::json_str(self.station)]) {
-      sql::SqlResult::Ok(rows) => rows.length() == 0
+    match store::row_typed(b.db, "SELECT 1 FROM pc_dirty WHERE address = ? LIMIT 1", [sql::SqlParam::Text(self.station)], fn(_r : sql::SqlRow) -> Bool { true }) {
+      sql::SqlResult::Ok(found) => found.is_none()
       _ => false
     }
   } else { false }
@@ -1236,11 +1224,11 @@ fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst) -> 
   }
   self.rd.kept = None
   self.rd.pc_reloaded = true
-  match b.all(store::sql_station_doc_one(), params=[base_codec::json_str(self.station), base_codec::json_str("overview")]) {
+  match store::row_typed(b.db, store::sql_station_doc_one(), [sql::SqlParam::Text(self.station), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> String { r.col_text(2) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match base_codec::json_parse(sql::col_text(rows[0], 2)) {
+    sql::SqlResult::Ok(found) =>
+    if found is Some(json) {
+      match base_codec::json_parse(json) {
         base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
           self.rd.kept = Some((self.db.id, gen, fs))
           sql::SqlResult::Ok(Some(fs))
