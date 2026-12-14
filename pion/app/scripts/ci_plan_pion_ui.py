@@ -250,6 +250,10 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         elif p in (
             "pion/app/scripts/prune_pion_git_cache.py",
             "pion/app/scripts/test_prune_pion_git_cache.py",
+            # (pion-ui-check's shell syntax gate and its tests, and the upgrade preflight that gate holds to bash 3.2)
+            "pion/app/scripts/check-shell-syntax.py",
+            "pion/app/scripts/test_check_shell_syntax.py",
+            "pion/app/scripts/ci-upgrade-preflight.sh",
         ):
             out["ui_check"] = True
         elif p in (
