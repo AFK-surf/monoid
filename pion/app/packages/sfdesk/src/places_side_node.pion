@@ -582,7 +582,13 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       place_pinned_node(pin, list_at, pinned_lines, profiles_line_heads, make_line)
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
     |> ignore
-    place_list_node(q, list_at, lines, profiles_line_shape, profiles_line_heads, est=signals::untracked(fn() { sf::theme().chat_list.row_h + 24.0 }), foot_extra=fn() { side_foot_inset(at().bar) }, make_line)
+    // (and the list in a block of its own under them, taking the rest: what scrolls is its own box, never one that holds
+    // the pinned block too, or it starts over them)
+    q.box(fn(list) {
+      list.grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+      place_list_node(list, list_at, lines, profiles_line_shape, profiles_line_heads, est=signals::untracked(fn() { sf::theme().chat_list.row_h + 24.0 }), foot_extra=fn() { side_foot_inset(at().bar) }, make_line)
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    |> ignore
   })
 }
 
