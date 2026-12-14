@@ -1477,7 +1477,7 @@ jobs:
       host_e2e: ${{ steps.plan.outputs.host_e2e }}
       host_token: ${{ steps.plan.outputs.host_token }}
       host_engines: ${{ steps.plan.outputs.host_engines }}
-      host_rows_parity: ${{ steps.plan.outputs.host_rows_parity }}
+      host_rows_parity: ${{ steps.plan.outputs.host_rows_parity || steps.plan.outputs.host_unit }}
       launcher_guards: ${{ steps.plan.outputs.launcher_guards }}
       portable_targets: ${{ steps.plan.outputs.portable_targets }}
     steps:
@@ -1628,7 +1628,10 @@ jobs:
           fi
           plan_args=(--nul)
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            plan_args+=(--pr)
+            help_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --help 2>&1 || true)"
+            case "$help_out" in
+              *--pr*) plan_args+=(--pr) ;;
+            esac
           fi
           plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py "${plan_args[@]}" < "$changed_file")"
           emit_plan "$plan_out" "" "$changed_file"
