@@ -341,3 +341,42 @@ pub fn changing_for_chat_row(db : sql::Sql, station : String) -> sql::SqlResult[
   }
   result
 }
+
+/// `changing_for_chat_row` of each of `stations` at once: those kept as having none read of nothing, the rest in one
+/// statement, each station's rows in `id` order as one station's are read; a station whose read found none is kept so.
+pub fn changing_for_chat_rows(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Map[String, Array[ChangingRow]]] {
+  let out : Map[String, Array[ChangingRow]] = Map::new()
+  let trusted = !db.is_closed() && row_cache_trusted(db)
+  let asked : Array[String] = []
+  for st in stations {
+    if out.get(st).is_some() || asked.contains(st) { continue }
+    if trusted && row_cache_get_opt_str(db, CACHE_CHANGING_EMPTY, "changing", st) is Some(None) {
+      out.set(st, [])
+    } else {
+      asked.push(st)
+    }
+  }
+  if asked.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let gen = db.table_generation("changing")
+  let rows = match list_changing_for_stations(db, asked) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  for st in asked { out.set(st, []) }
+  for r in rows {
+    match out.get(r.station) {
+      Some(xs) => xs.push(r)
+      None => ()
+    }
+  }
+  if trusted && !db.is_closed() {
+    for st in asked {
+      if out.get(st).unwrap_or([]).length() == 0 {
+        row_cache_put_opt_str_read(db, CACHE_CHANGING_EMPTY, "changing", gen, st, None)
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}

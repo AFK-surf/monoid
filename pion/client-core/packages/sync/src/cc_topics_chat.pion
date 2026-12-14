@@ -969,6 +969,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
   let active : Map[String, Int64] = Map::new()
+  let ctx = self.search_whole_ctx()
   match views::project_chat_search(
     self.db,
     ws_scope,
@@ -981,8 +982,9 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
     terms=Some(words),
     exclude=exclude,
     opened=opened,
-    show_chat=Some(self.search_chat_output(active)),
+    show_chat=Some(self.search_chat_output(active, ctx)),
     cached_chats=Some(cached_hits),
+    prepare_chats=Some(self.search_chat_prepare(ctx)),
   ) {
     sql::SqlResult::Ok(j) => {
       let items : Array[base_codec::Json] = []
@@ -1005,7 +1007,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
       let mut found = base_codec::json_arr([])
       let mut said = base_codec::json_arr([])
       if messages > 0 {
-        let local = self.with_local_search_messages(j, topic, ws_scope, briefs, words, messages, only_station=station)
+        let local = self.with_local_search_messages(j, topic, ws_scope, briefs, words, messages, ctx, only_station=station)
         found = present::cj_at(local, "messages")
         said = present::cj_at(j, "words")
       }

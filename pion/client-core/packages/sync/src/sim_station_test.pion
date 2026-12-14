@@ -2379,6 +2379,40 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         }
       }
     }
+  } else if stmt == store::sql_chat_unreads() || stmt == store::sql_drafts_by_keys() {
+    // (each chat asked by its key, `[station, archived, id]` or `[station, chat]`, found as `chat`'s or `draft`'s primary
+    // key finds it, said by its place among those asked)
+    let unreads = stmt == store::sql_chat_unreads()
+    match base_codec::json_parse(p_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => {
+        for at in 0..<ks.length() {
+          let parts = match ks[at] { base_codec::Json::Arr(xs) => xs; _ => continue }
+          let texts : Array[String] = []
+          for x in parts {
+            match x {
+              base_codec::Json::Str(t) => texts.push(t)
+              base_codec::Json::Num(n, _) => texts.push(n.to_int().to_string())
+              _ => ()
+            }
+          }
+          if unreads && texts.length() == 3 {
+            let key = texts[0] + ":" + texts[1] + ":" + texts[2]
+            let unset = match self.chat_columns.get(key) { Some(cols) => cols.unread_null; None => false }
+            match self.chats.get(key) {
+              // (as `WHERE c.unread IS NOT NULL`: a chat whose mark is not set is not said)
+              Some(c) if !unset => rows.push(base_codec::json_arr([base_codec::json_int(at), base_codec::json_int(c.unread)]))
+              _ => ()
+            }
+          } else if !unreads && texts.length() == 2 {
+            match self.drafts.get(texts[0] + ":" + texts[1]) {
+              Some(j) => rows.push(base_codec::json_arr([base_codec::json_int(at), if j.length() > 2 { base_codec::json_null() } else { base_codec::json_str(j) }]))
+              None => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
   } else if stmt == store::sql_draft_by_station() || stmt == store::sql_draft_by_stations() {
     let stations = if stmt == store::sql_draft_by_stations() { sim_json_strs(p_str(p, 0)) } else { [p_str(p, 0)] }
     for st in stations {

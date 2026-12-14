@@ -160,16 +160,21 @@ pub fn project_chat_row_of_record(
   archive_hint : Option[String] = None,
   fails_gone : Array[String] = [],
   places : Option[Array[(String, Option[String])]] = None,
+  changing : Option[(Map[String, ChatChangeOverlay], Map[Int, ChatChangeOverlay])] = None,
+  has_draft : Option[Bool] = None,
 ) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   if j_bool(raw, "archived") {
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
-  // Load and apply local `changing` overlays (rename / pin / archive) just like `project_chats`.
-  let changing_rows = match store::changing_for_chat_row(db, cur_st) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(cs) => cs
+  // Load and apply local `changing` overlays (rename / pin / archive) just like `project_chats` (`changing`: those of
+  // `cur_st` as read already, `collect_changing_overlays`).
+  let (cid_map, cth_map) = match changing {
+    Some(pair) => pair
+    None => match store::changing_for_chat_row(db, cur_st) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(cs) => collect_changing_overlays(cs)
+    }
   }
-  let (cid_map, cth_map) = collect_changing_overlays(changing_rows)
   let mut overlay = empty_change_overlay()
   match cid_map.get(rec_id) {
     Some(ov) => { overlay = merge_overlays(overlay, ov) }
@@ -212,9 +217,13 @@ pub fn project_chat_row_of_record(
       break
     }
   }
-  let has_draft = match store::get_draft(db, cur_st, cur_sess) {
-    sql::SqlResult::Ok(Some(d)) => d.json.length() > 2
-    _ => false
+  // (`has_draft`: whether `cur_sess`' draft has words, as read already)
+  let has_draft = match has_draft {
+    Some(b) => b
+    None => match store::get_draft(db, cur_st, cur_sess) {
+      sql::SqlResult::Ok(Some(d)) => d.json.length() > 2
+      _ => false
+    }
   }
   let db_pinned = j_opt_int64(raw, "pinned")
   let db_last = match j_opt_int64(raw, "lastActive") { Some(v) => v; None => now_ms }

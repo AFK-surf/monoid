@@ -299,6 +299,15 @@ test "chat_find_recent keeps nothing while rows are left, and search and chatSea
     cfn_put(core, if i % 2 == 0 { CFN_A } else { CFN_B }, 600 + i, 900000 + i, None)
   }
   let _ = core.db.exec("COMMIT")
+  // (search's and chatSearch's way: none made in the app's turn, nothing written; made a step at a time after)
+  let from = s.ran.length()
+  cfn_must(cfn_recent(core, briefs, "", 8, false, []).is_none(), "rows left: none, nothing made")
+  for k in from..<s.ran.length() {
+    let q = s.ran[k]
+    cfn_must(!(q.starts_with("INSERT") || q.starts_with("DELETE") || q.starts_with("UPDATE") || q.starts_with("SAVEPOINT")), "nothing written while rows are left: " + q)
+  }
+  cfn_must(core.maint_has("chat.find"), "the rows left are made a step at a time")
+  cfn_must(!core.station_searches.find_owed, "the fallback's answer, whole, is not said again")
   for picker in [true, false] {
     let op = if picker { opened } else { [] }
     cfn_must(cfn_recent(core, briefs, "", 8, picker, op).is_none(), "rows left: none, the caller reads the fallback")

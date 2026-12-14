@@ -231,6 +231,7 @@ fn ClientCore::merge_search(
   words : Array[String],
   limit : Int,
   active : Map[String, Int64],
+  ctx : SearchWholeCtx,
 ) -> base_codec::Json {
   let kind = search_kind(topic)
   let chat_limit = if kind == Some("chat") { limit } else if kind.is_none() { 8 } else { 0 }
@@ -256,7 +257,6 @@ fn ClientCore::merge_search(
   let failing : Array[base_codec::Json] = []
   let lang = self.lang
   let clock = self.station_clock()
-  let hint = self.current_archive_hint()
   for brief in briefs {
     if !views::station_on(brief) || !self.station_read_open(brief.address) || self.station_transport_of(brief.address).is_none() {
       continue
@@ -352,7 +352,7 @@ fn ClientCore::merge_search(
           let (chat, said_agents) = match store::search_chat_thread(self.db, brief.address, thread.to_int()) {
             Some(row) => {
               let doc = views::with_search_thread(search_decode(row.json), thread.to_int())
-              match self.search_listed_whole(briefs, brief.address, 0, row.id, doc, row.pinned_at, row.last_active, row.unread, hint) {
+              match self.search_listed_whole(ctx, briefs, brief.address, 0, row.id, doc, row.pinned_at, row.last_active, row.unread) {
                 Some(whole) => (present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true), doc)
                 None => {
                   let shown = views::search_message_chat(
@@ -591,7 +591,14 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
     None
   }
   let active : Map[String, Int64] = Map::new()
-  match views::project_search(self.db, ws, briefs, q, kind=kind, limit=local_limit, include_workspace_doc=scope_ok, include_messages=false, lang=self.lang, terms=Some(words), cached_chats=cached_chats, show_chat=Some(self.search_chat_output(active))) {
+  // (what the rows shown read of their stations and beside their records: read once for this answer, chats, messages'
+  // chats and the station's hits alike)
+  let ctx = self.search_whole_ctx()
+  match views::project_search(
+    self.db, ws, briefs, q, kind=kind, limit=local_limit, include_workspace_doc=scope_ok, include_messages=false,
+    lang=self.lang, terms=Some(words), cached_chats=cached_chats, show_chat=Some(self.search_chat_output(active, ctx)),
+    prepare_chats=Some(self.search_chat_prepare(ctx)),
+  ) {
     sql::SqlResult::Ok(j) => {
       let out = if words.length() == 0 {
         base_codec::json_obj([
@@ -602,11 +609,11 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
         ])
       } else {
         let local = if search_wants(kind, "message") {
-          self.with_local_search_messages(j, topic, ws, briefs, words, local_limit)
+          self.with_local_search_messages(j, topic, ws, briefs, words, local_limit, ctx)
         } else {
           j
         }
-        self.merge_search(local, briefs, topic, words, limit, active)
+        self.merge_search(local, briefs, topic, words, limit, active, ctx)
       }
       Some(protocol::CoreEvent::Value(id, self.search_out(id, out, active), None))
     }

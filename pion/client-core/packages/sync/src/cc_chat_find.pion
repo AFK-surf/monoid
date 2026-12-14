@@ -1108,11 +1108,18 @@ fn ClientCore::chat_find_recent(
   if !self.chat_find_kept() {
     return None
   }
-  self.chat_find_settle()
-  let left = self.chat_find_left()
-  if fallback_if_incomplete && left {
-    return None
+  if fallback_if_incomplete {
+    // (rows left: none made here, in the app's turn, for a list the fallback reads whole in a fraction of what making
+    // them writes; they are made a step at a time after, and the fallback's answer, whole, is not said again)
+    self.station_searches.find_checked = -1L
+    if self.chat_find_left() {
+      self.maint_chat_find()
+      return None
+    }
+  } else {
+    self.chat_find_settle()
   }
+  let left = self.chat_find_left()
   if limit <= 0 || briefs.length() == 0 {
     return Some(sql::SqlResult::Ok([]))
   }
