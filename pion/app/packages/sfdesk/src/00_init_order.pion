@@ -1746,9 +1746,6 @@ let rail_transfers_key : signals::Ref[Option[view::View]] = signals::ref_new(Opt
 // origin: rail_node.mbt:783:1:63:82
 let transfers_from : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
 
-// origin: rail_node.mbt:950:1:35:54
-let rail_add : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-
 // origin: rail_node.mbt:960:1:35:35
 fn rail_invite_dot() -> ui::Style {
   style_kept("rail_invite_dot", fn() { ui::style(w=.S2, h=.S2, radius=.Full, bg=sf::mark_blue) })
