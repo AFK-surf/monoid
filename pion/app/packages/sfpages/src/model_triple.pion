@@ -2206,21 +2206,24 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       let serial = if contents.serial > 0 { contents.serial } else { sf::last_presented() }
       sf::panel_nodes(sf::t("web-main.model.account"), fn(n, close) { triple_accounts_node(n, src, station, of, contents, close) }, from=from, w=triple_accounts_w, gone=revert_none, focus=false, match_panel=serial)
     }
-    let who = triple_chip_node(row, sf::t("web-main.model.account"), fn() {
-      match settings::text(v(), "who") {
-        "" => sf::t("web-main.model.selectAll")
-        w => w
+    // (a Hub connect's runs on the stations it routes to, each on its own accounts: none to choose here)
+    if !station.ends_with("/hub") {
+      let who = triple_chip_node(row, sf::t("web-main.model.account"), fn() {
+        match settings::text(v(), "who") {
+          "" => sf::t("web-main.model.selectAll")
+          w => w
+        }
+      }, fn(c) { accounts(.Node(c)) }, look=fn() {
+        match settings::text(v(), "whoLevel") {
+          "amber" => triple_who_amber
+          "red" => triple_who_red
+          _ => triple_who_name
+        }
+      })
+      // (asked from elsewhere: opened as it is seen)
+      if triple.accounts_asked {
+        who.at_moment(who.cause_at(), fn() { accounts(.Node(who)) }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }
-    }, fn(c) { accounts(.Node(c)) }, look=fn() {
-      match settings::text(v(), "whoLevel") {
-        "amber" => triple_who_amber
-        "red" => triple_who_red
-        _ => triple_who_name
-      }
-    })
-    // (asked from elsewhere: opened as it is seen)
-    if triple.accounts_asked {
-      who.at_moment(who.cause_at(), fn() { accounts(.Node(who)) }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     }
     // what it runs on where its model runs on more than one, beside who runs it (2026-11-02 用户「运行时不应该放那个
     // 位置吧」): its name and the one picked; pressed, the runtimes in a pick

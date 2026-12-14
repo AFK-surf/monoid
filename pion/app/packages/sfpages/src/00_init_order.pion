@@ -86,7 +86,6 @@ let pf_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, 
 let pf_muted : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, w=ui::Len::Full)
 /// How long after the Hub answers a Feishu scan that is not done it is asked again (hub_connect_create's).
 let hub_scan_poll_ms : Double = 3000.0
-let hub_step_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, leading=.L5, w=ui::Len::Full, wrap=true)
 let ap_submit_wrong : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, w=ui::Len::Full, wrap=true)
 
 // origin: accounts.mbt:3850:1:30:30
@@ -2347,7 +2346,7 @@ fn entry_plain() -> ui::Style {
 
 // origin: drive_row_node.mbt:649:1:33:33
 fn entry_capsule() -> ui::Style {
-  css_kept("radius=Full")
+  if sf::comma_look_now() { ui::style(radius=.Exact(sf::comma_control_corner)) } else { css_kept("radius=Full") }
 }
 
 // origin: drive_row_node.mbt:653:1:30:30
@@ -3108,7 +3107,7 @@ fn find_note_box() -> ui::Style {
 
 // origin: find.mbt:414:1:36:36
 fn find_field_style() -> ui::Style {
-  style_kept("find_field_style", fn() { ui::style(row=true, w=.Fixed(find_field_w), min_w=.Fixed(find_field_least), h=.S8, px=sf::capsule_end_room(find_field_h, find_button_w), gap=.S0_5, align=.ACenter, radius=ui::Radius::Full, border=.B1, border_color=.Line, bg=.Raised) })
+  style_kept("find_field_style", fn() { ui::style(row=true, w=.Fixed(find_field_w), min_w=.Fixed(find_field_least), h=.S8, px=sf::capsule_end_room(find_field_h, find_button_w), gap=.S0_5, align=.ACenter, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { ui::Radius::Full }, border=.B1, border_color=.Line, bg=.Raised) })
 }
 
 // origin: find.mbt:430:1:33:33

@@ -3973,7 +3973,7 @@ export class Views implements Owner {
       case "connect":
         return this.#connectOf(view.scope as string, view.station as string, view.id as string, "page");
       case "connectCandidates":
-        return this.#connectOf(view.scope as string, view.station as string, view.id as string, "candidates");
+        return this.#connectOf(view.scope as string, view.station as string, view.id as string, "candidates", view.runtime as string | undefined, view.stations as string | undefined);
       case "chat": {
         work.chats++;
         const station = view.station as string;
@@ -7554,30 +7554,129 @@ export class Views implements Owner {
     return kept !== undefined ? kept : this.#core.store.select({ topic: "overview", station }, connectsPartOf);
   }
 
-  /// Read only the eligible stations' account slices, while the model dialog is open. The Hub can send the
-  /// same model to several stations, so offer only efforts shared by its providers.
-  #hubModels(scope: string, stations: StationInfo[], row: J): J[] {
-    const runtime = str(get(row.bind, "runtime"));
-    if (!runtime) return [];
-    const profiles = arr(get(row.bind, "profiles")).filter((id) => typeof id === "string" && id !== "");
-    const single = str(get(row.bind, "profile"));
-    const allowed = profiles.length ? profiles : single ? [single] : [];
+  /// What a Hub connect may be bound to while an administrator chooses (a new one too, `id` ""): the runtimes the
+  /// online full stations of its route run (`stations`: "auto" the workspace's allowlist, else bare station ids
+  /// comma-separated; none: the connect's own route, a new one's the allowlist), in RUNTIMES' order, and the models of
+  /// the runtime chosen (`runtime`; none: the connect's own, a new one's first). Only the routed stations' account
+  /// slices are read, never sent; the connect's own accounts restrict its own runtime alone.
+  #hubCandidates(scope: string, stations: StationInfo[], id: string, row: J, runtime?: string, route?: string): J {
+    const made = id !== "";
+    const bind = made ? get(row, "bind") : undefined;
+    const { offered, targets } = this.#hubOffered(scope, stations, id, row, route);
+    const counts = new Map<string, number>();
+    for (const options of offered) {
+      const runs = new Set<string>();
+      for (const option of options) for (const r of arr(option.runtimes)) if (typeof r === "string") runs.add(r);
+      for (const r of runs) counts.set(r, (counts.get(r) ?? 0) + 1);
+    }
+    const hubRuntimes = format.RUNTIMES.filter((r) => counts.has(r))
+      .map((r) => counts.get(r)! < targets ? { id: r, name: format.runtimeLabel(r), partial: true } : { id: r, name: format.runtimeLabel(r) });
+    const own = str(get(bind, "runtime")) ?? "";
+    const chosen = runtime || (made ? own : hubRuntimes[0]?.id ?? "");
+    const same = made && chosen === own;
+    return { hubRuntimes, hubModels: chosen ? this.#hubModels(offered, targets, chosen, same ? bind : undefined) : [] };
+  }
+
+  /// The model options of each online full station a Hub connect routes to (`route`: "auto" the workspace's allowlist,
+  /// else bare station ids comma-separated; none: the connect's own, a new one's the allowlist), none where its accounts
+  /// are not read, and how many stations it routes to.
+  #hubOffered(scope: string, stations: StationInfo[], id: string, row: J, route?: string): { offered: (readonly J[])[]; targets: number } {
+    const made = id !== "";
+    const auto = route !== undefined ? route === "auto" : made ? get(row, "autoStation") === true : true;
+    const allowlist = route !== undefined && route !== "auto"
+      ? route.split(",").map((s) => s.trim()).filter((s) => s !== "")
+      : made ? arr(get(row, "allowlist")).filter((s): s is string => typeof s === "string") : [];
     const ws = this.ok({ topic: "workspace", workspace: scope });
     const hosts = directory.directoryStations(stations, get(ws, "stations"));
-    const keyOf = (id: string) => runtime === "acp" ? id : modelKey(id);
-    const bound = str(get(row.bind, "model"));
-    const options = new Map<string, { id: string; name: string; efforts: string[]; count: number }>();
-    let targets = 0;
     const now = this.#clock().now;
+    // (each routed station's model options, none where its accounts are not read)
+    const offered: (readonly J[])[] = [];
+    let targets = 0;
     for (const [i, s] of stations.entries()) {
       if (!s.online || !hosts[i]!.full) continue;
       const parts = this.#stationShownOf(s.address);
-      if (row.autoStation === true ? !parts.acceptAutoChats.get() : !arr(row.allowlist).includes(s.id)) continue;
+      if (auto ? !parts.acceptAutoChats.get() : !allowlist.includes(s.id)) continue;
       targets++;
       if (parts.unreadable.get()) continue;
       const overview = this.#core.data.overviewProfiled(s.address);
       if (overview === undefined) continue;
-      for (const option of stationModels(servingIn(overview, scope, s.joined), now)) {
+      offered.push(stationModels(servingIn(overview, scope, s.joined), now));
+    }
+    return { offered, targets };
+  }
+
+  /// A Hub connect's model control's options (choose.ts `pick` of `hub:<scope>`): its route's models, a new one's
+  /// (`id` "", `route` as asked) or its own's, each model with every runtime a routed station runs it on (`RUNTIMES`'
+  /// order) and the efforts all those stations share on each, how many stations run it on each (`stationsOn`) of how
+  /// many it routes to (`targets`), never an account (the connect's own restrict its own runtime alone); its binding
+  /// (`bind`) and revision where it is made. None while its stations are not known; null where the viewer may not set
+  /// it, or no such connect is there.
+  hubPickPool(scope: string, id: string, route?: string): { options: J[]; bind: J; revision: number } | null | undefined {
+    const stations = this.#stationsOr(scope);
+    if (stations === undefined || !Array.isArray(stations)) return undefined;
+    const hub = this.#core.hubConnectorsOf?.(scope);
+    if (hub?.hubConnectorsAvailable !== true || hub.hubCanManage !== true) return null;
+    const row = id !== "" ? hub.rows.find((r) => r.connectId === id) : undefined;
+    if (id !== "" && (row === undefined || !(typeof row.revision === "number" && row.revision > 0))) return null;
+    const { offered, targets } = this.#hubOffered(scope, stations, id, row as J, route);
+    const bind = id !== "" ? get(row, "bind") : null;
+    const own = str(get(bind, "runtime")) ?? "";
+    const profiles = arr(get(bind, "profiles")).filter((p) => typeof p === "string" && p !== "");
+    const single = str(get(bind, "profile"));
+    const allowed = profiles.length ? profiles : single ? [single] : [];
+    const bound = str(get(bind, "model"));
+    const merged = new Map<string, J>();
+    for (const stationOptions of offered) {
+      // (a station counted once a model and runtime, however many of its options say it)
+      const seen = new Set<string>();
+      for (const option of stationOptions) {
+        const mid = str(option.model);
+        if (!mid) continue;
+        for (const rt of arr(option.runtimes)) {
+          if (typeof rt !== "string") continue;
+          // (an ACP model by its own id: two agents' `foo` are two models; the others by their key, as `#hubModels`)
+          const key = rt === "acp" ? `acp\u0001${mid}` : modelKey(mid);
+          if (seen.has(`${key}\u0001${rt}`)) continue;
+          seen.add(`${key}\u0001${rt}`);
+          let entry = merged.get(key);
+          let efforts = arr(get(option.efforts, rt));
+          if (rt === own && allowed.length) {
+            const accounts = arr(get(option.accounts, rt)).filter((a) => allowed.includes(a.id));
+            if (!accounts.length) continue;
+            efforts = subsetEfforts(accounts, rt);
+          }
+          if (entry === undefined) {
+            // (never an account nor how much context: neither is the Hub's to keep)
+            entry = { ...option, model: rt !== "acp" && own !== "acp" && bound && modelKey(bound) === key ? bound : mid, runtimes: [], efforts: {}, accounts: {}, contexts: {}, stationsOn: {}, targets };
+            merged.set(key, entry);
+          }
+          const was = entry.efforts[rt];
+          entry.efforts[rt] = was === undefined ? [...efforts] : was.filter((e: J) => efforts.includes(e));
+          entry.stationsOn[rt] = (entry.stationsOn[rt] ?? 0) + 1;
+        }
+      }
+    }
+    const options: J[] = [];
+    for (const entry of merged.values()) {
+      entry.runtimes = format.RUNTIMES.filter((r) => entry.stationsOn[r] !== undefined);
+      if (entry.runtimes.length > 0) options.push(entry);
+    }
+    return { options, bind, revision: typeof row?.revision === "number" ? row.revision : 0 };
+  }
+
+  /// The models runtime `runtime` runs on the routed stations' options (`offered`, of `targets` stations), each with
+  /// the efforts all its stations share, `partial` where only some offer it. The Hub can send the same model to several
+  /// stations, so offer only efforts shared by its providers; `bind` (the connect's own on this runtime) restricts them
+  /// to its accounts and keeps its model's spelling.
+  #hubModels(offered: (readonly J[])[], targets: number, runtime: string, bind: J): J[] {
+    const profiles = arr(get(bind, "profiles")).filter((id) => typeof id === "string" && id !== "");
+    const single = str(get(bind, "profile"));
+    const allowed = profiles.length ? profiles : single ? [single] : [];
+    const keyOf = (id: string) => runtime === "acp" ? id : modelKey(id);
+    const bound = str(get(bind, "model"));
+    const options = new Map<string, { id: string; name: string; efforts: string[]; count: number }>();
+    for (const stationOptions of offered) {
+      for (const option of stationOptions) {
         const id = str(option.model);
         if (!id || !arr(option.runtimes).includes(runtime)) continue;
         const accounts = arr(get(option.accounts, runtime)).filter((a) => allowed.includes(a.id));
@@ -7600,7 +7699,7 @@ export class Views implements Owner {
   /// One connect of a scope's station, by its id: its page (`page`, ConnectView) or the sessions its choice of one lists
   /// (`candidates`, ConnectCandidates). None while its station's overview is not read, why where it could not be; null
   /// where the scope has no such station up, or it no such connect.
-  #connectOf(scope: string, station: string, id: string, kind: "page" | "candidates"): Value | undefined {
+  #connectOf(scope: string, station: string, id: string, kind: "page" | "candidates", runtime?: string, route?: string): Value | undefined {
     const stations = this.#stationsOr(scope);
     if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
     const hub = this.#core.hubConnectorsOf?.(scope);
@@ -7608,16 +7707,18 @@ export class Views implements Owner {
     if (station === "hub") {
       const row = hub?.rows.find((r) => r.connectId === id);
       if (kind === "candidates") {
-        const canPick = hubFlags.hubCanManage && row && str(get(row.bind, "runtime"));
-        return { ok: canPick ? { hubModels: this.#hubModels(scope, stations, row) } : {} };
+        const canPick = hubFlags.hubCanManage === true && (id === "" || row !== undefined);
+        return { ok: canPick ? this.#hubCandidates(scope, stations, id, row as J, runtime, route) : {} };
       }
       if (row === undefined) return { ok: null };
+      // (its runtime may change: the Hub's `connect.upsert` takes a new one for its new conversations)
+      const shown = hubConnectShown(row);
       return { ok: {
         station, stationName: "Monoid Hub", hubHosted: true, ...hubFlags,
         leaseHeld: row.leaseHeld, revision: row.revision, fingerprint: row.fingerprint,
         allowlist: row.allowlist, autoStation: row.autoStation,
-        connect: hubConnectShown(row),
-        sessions: [], bound: null, running: 0, changes: [], runtimeChanges: false,
+        connect: shown,
+        sessions: [], bound: null, running: 0, changes: present.modeChanges(shown, 0), runtimeChanges: true,
       } };
     }
     const s = stations.find((x) => x.address === station);

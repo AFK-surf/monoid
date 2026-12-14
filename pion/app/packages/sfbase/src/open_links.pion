@@ -243,9 +243,10 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
     let open_new = prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") == "on"
     if open_new && workspace_explicit_owner_of(t.workspace) is Some(_) {
       if chat_window_front_at(r, at) { return true }
-      // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window.
+      // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window. Tapped outside
+      // the app, the system may bring the app forward first: the window goes to the display under the pointer.
       let made = signals::ref_new(false)
-      ui::as_window(current_shell(), fn() { made.v = chat_window_open(src, r, notice=true) })
+      ui::as_window(current_shell(), fn() { made.v = chat_window_open(src, r, notice=true, at_cursor=true) })
       if made.v {
         if chat_window_front_at(r, at) { return true }
         // Give the reader back before the regular route opens it in its workspace.

@@ -1,0 +1,180 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+/// A copy of `manifest.json` with a zero hash: tests drive the handlers natively.
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.stt.grok",
+#|  "version": "0.1.0",
+#|  "name": "xAI Grok",
+#|  "summary": "Turns speech into text as it is spoken with xAI's real-time Grok speech-to-text.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "provider.stt": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
+#|  "capabilities": {
+#|    "ws": { "outbound": ["wss://api.x.ai/v1/stt"], "allowPrivateIp": false },
+#|    "secrets": [
+#|      {
+#|        "key": "api_key",
+#|        "label": "xAI API Key",
+#|        "mode": "inject",
+#|        "inject": { "hosts": ["api.x.ai"], "header": "Authorization", "prefix": "Bearer " }
+#|      }
+#|    ]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+let KEY : String = "xai-Grok8Zt4Nq1Vb"
+
+let URL : String = "wss://api.x.ai/v1/stt?model=grok-voice-transcribe-2.0&encoding=pcm&sample_rate=16000&interim_results=true"
+
+fn fresh() -> harness::Harness {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  ck(hh.set_secret("api_key", KEY).is_ok(), "key stored")
+  hh
+}
+
+fn opened(id : String, locale : String) -> harness::Harness {
+  let hh = fresh()
+  let o = hh.stt_start(id, "pcm_s16le", locale, [])
+  ck(o.is_done() && o.steps == 1, "dialled: " + o.error_code())
+  hh
+}
+
+fn conn1(hh : harness::Harness) -> harness::WsConn {
+  match hh.conn(1L) {
+    Some(c) => c
+    None => panic("connection 1")
+  }
+}
+
+test "provider_stt_grok: dials with the bearer key and the session's parameters, streams audio as binary messages" {
+  let hh = opened("stt-1", "zh-CN")
+  let c = conn1(hh)
+  ck(c.url == URL + "&language=zh-CN", "the listen URL: " + c.url)
+  ck(c.handshake.length() == 1 && c.handshake[0].name == "Authorization" && c.handshake[0].value == "Bearer " + KEY, "key in the handshake")
+  let a = "\u{0}\u{1}\"\\\n" + "\u{7f}"
+  let _ = hh.stt_audio(a, 20L)
+  let _ = hh.stt_audio("bc", 20L)
+  ck(conn1(hh).binary == [a, "bc"] && conn1(hh).sent.length() == 0, "binary frames, bytes kept")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean: " + hh.violations.length().to_string())
+}
+
+test "provider_stt_grok: partials then finals in every spelling, done repeats nothing already final and closes" {
+  let hh = opened("stt-2", "")
+  ck(conn1(hh).url == URL, "no language")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.created\"}", false)
+  let _ = hh.stt_frame(1L, "{\"type\":\"speech_started\"}", false)
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.partial\",\"text\":\"你\",\"is_final\":false}", false)
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.partial\",\"text\":\"你好，\",\"is_final\":true}", true)
+  let _ = hh.stt_frame(1L, "{\"type\":\"Results\",\"channel\":{\"alternatives\":[{\"transcript\":\"世\"}]},\"is_final\":false}", false)
+  ck(hh.transcripts.length() == 3 && hh.transcripts[1].final_ && hh.transcripts[2].segment == 1L, "segments: " + hh.transcripts.length().to_string())
+  ck(hh.stt_end("commit", "").is_done(), "committed")
+  ck(conn1(hh).sent == [AUDIO_DONE] && hh.pending_timers() == 1 && hh.open_conns() == [1L], "asked to flush, still open")
+  let _ = hh.stt_audio("late", 20L)
+  ck(conn1(hh).binary.length() == 0, "no audio after the flush")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript\",\"transcript\":\"世界。\",\"is_final\":true}", false)
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.done\",\"text\":\"世界。\"}", false)
+  ck(hh.open_conns().length() == 0, "closed once done")
+  ck(hh.transcripts.length() == 4, "the last words said once")
+  ck(hh.final_text() == "你好，世界。", "what was said: " + hh.final_text())
+  ck(hh.violations.length() == 0, "clean")
+}
+
+test "provider_stt_grok: done says the last words where no final did, transcript.final is final" {
+  let hh = opened("stt-3", "en")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.final\",\"text\":\"Hello.\"}", false)
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.partial\",\"text\":\"Wor\"}", false)
+  let _ = hh.stt_end("commit", "")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.done\",\"text\":\" World.\"}", true)
+  ck(hh.final_text() == "Hello. World." && hh.open_conns().length() == 0, "what was said: " + hh.final_text())
+}
+
+test "provider_stt_grok: a model chosen, an unusable one left for the default" {
+  let hh = fresh()
+  hh.set_config(proto::obj([("model", proto::js("grok-stt-mini"))]))
+  ck(hh.stt_start("stt-4", "pcm_s16le", "", []).is_done(), "started")
+  ck(conn1(hh).url.starts_with("wss://api.x.ai/v1/stt?model=grok-stt-mini&"), "chosen: " + conn1(hh).url)
+  let h2 = fresh()
+  h2.set_config(proto::obj([("model", proto::js("x&key=1"))]))
+  ck(h2.stt_start("stt-5", "pcm_s16le", "zh CN", []).is_done() && conn1(h2).url == URL, "default: " + conn1(h2).url)
+}
+
+test "provider_stt_grok: an error fails the op, cancel closes, wav is refused, the deadline closes, junk is let be" {
+  let hh = opened("stt-6", "")
+  let e = hh.stt_frame(1L, "{\"type\":\"error\",\"message\":\"invalid api key\"}", false)
+  ck(e.error_code() == "stt_service", "the service's failure said")
+  let h2 = opened("stt-7", "")
+  ck(h2.stt_end("cancel", "").is_done() && h2.open_conns().length() == 0, "closed at once")
+  let h3 = fresh()
+  ck(h3.stt_start("s3", "wav", "", []).error_code() == "unsupported_format" && h3.conns.length() == 0, "wav refused")
+  let h4 = opened("stt-8", "")
+  let _ = h4.stt_end("commit", "")
+  let _ = h4.advance(FLUSH_MS)
+  ck(h4.open_conns().length() == 0, "closed at the deadline")
+  let h5 = opened("stt-9", "")
+  ck(h5.stt_frame(1L, "\u{ff}", true).is_done() && h5.stt_frame(1L, "{\"type\":\"transcript\",\"text\":\"\"}", false).is_done(), "let be")
+  ck(h5.transcripts.length() == 0, "nothing said")
+}
+
+test "provider_stt_grok: a refused socket fails the start, a reflected key never reaches the plugin" {
+  let hh = fresh()
+  hh.refuse_ws(URL)
+  ck(hh.stt_start("s4", "pcm_s16le", "", []).error_code() == "stt_unavailable", "unavailable")
+  let h2 = opened("stt-10", "")
+  let o = h2.stt_frame(1L, "{\"type\":\"transcript\",\"text\":\"" + KEY + "\",\"is_final\":true}", false)
+  ck(o.error_code() == "secret_echo_blocked" && h2.transcripts.length() == 0, "withheld")
+  ck(h2.assert_no_secret_leak().is_ok(), "nothing crossed")
+}
+
+test "provider_stt_grok: an error's words read from `message`, a nested `error.message` or `error` itself" {
+  let cases : Array[(String, String)] = [
+    ("{\"type\":\"error\",\"message\":\"quota\"}", "quota"),
+    ("{\"type\":\"error\",\"error\":{\"message\":\"invalid api key\"}}", "invalid api key"),
+    ("{\"type\":\"error\",\"error\":\"rate limited\"}", "rate limited"),
+    ("{\"type\":\"error\"}", "the speech-to-text service failed"),
+  ]
+  for c in cases {
+    let (frame, words) = c
+    let hh = opened("stt-e", "")
+    match hh.stt_frame(1L, frame, false).result {
+      proto::InvokeResult::Err(code, why) => ck(code == "stt_service" && why == words, "said: " + why)
+      _ => ck(false, "failed")
+    }
+  }
+}
+
+test "provider_stt_grok: done with the session's words whole after two finals says nothing again" {
+  let hh = opened("stt-11", "en")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.partial\",\"text\":\"Hello\",\"is_final\":false}", false)
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.partial\",\"text\":\"Hello.\",\"is_final\":true}", false)
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.partial\",\"text\":\"World.\",\"is_final\":true}", false)
+  let _ = hh.stt_end("commit", "")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.done\",\"text\":\"Hello. World.\"}", false)
+  ck(hh.final_text() == "Hello.World." && hh.transcripts.length() == 3 && hh.open_conns().length() == 0, "said once: " + hh.final_text())
+}
+
+test "provider_stt_grok: done with the session's words whole after a final and a guess says the guess's words alone" {
+  let hh = opened("stt-12", "en")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.partial\",\"text\":\"Hello.\",\"is_final\":true}", false)
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.partial\",\"text\":\"Wor\",\"is_final\":false}", false)
+  let _ = hh.stt_end("commit", "")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.done\",\"text\":\"Hello. World.\"}", false)
+  let last = hh.transcripts[hh.transcripts.length() - 1]
+  ck(last.final_ && last.segment == 1L && last.text == "World.", "the rest alone: " + last.text)
+  ck(hh.final_text() == "Hello.World.", "what was said: " + hh.final_text())
+}
+
+test "provider_stt_grok: no key on this device is said as such" {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  ck(hh.stt_start("stt-nokey", "pcm_s16le", "", []).error_code() == "secret_unset" && hh.open_conns().length() == 0, "no key: secret_unset")
+}

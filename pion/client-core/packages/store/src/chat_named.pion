@@ -24,9 +24,12 @@ pub struct ChatNamed {
   pub mine : Bool
 }
 
-/// Link candidates including thread and archive mark, by id and session.
+/// Link candidates including thread and archive mark, by id and session. Each arm names what was asked by the column
+/// it matched (no `json_extract` a row), and a chat that is its own session, found by the first arm, is not read
+/// again by the second: `namedBefore` keeps the same one (a candidate never comes before itself), so the winners are
+/// those of `namedPairsSql(false)` (`chat-reads.ts`), from about half the rows.
 pub fn sql_chat_named_many() -> String {
-  "SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]')"
+  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
 }
 
 /// Job candidates only. An id that is also its own session was already found by the first arm.

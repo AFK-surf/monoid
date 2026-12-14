@@ -965,7 +965,7 @@ pub fn ClientCore::chat_opened_entries(
     }
   }
   let found = match draw {
-    Some(d) => d.named(self.db, targets, false, failed=failed_opt, opened_meta=Some(self.opened_meta))
+    Some(d) => d.named(self.db, targets, false, failed=failed_opt, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now())
     None => match store::chat_named_many(self.db, targets, archived_records, opened_meta=Some(self.opened_meta)) {
       sql::SqlResult::Ok(m) => m
       sql::SqlResult::Err(_) => {

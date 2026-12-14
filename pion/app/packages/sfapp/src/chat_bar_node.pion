@@ -301,6 +301,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
       |> ignore
       if open {
         back_in.v = true
+        e.padding(.By(fn() { if sf::comma_look() { (8.0, 0.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         // (the system's back closes the find, not the chat)
         e.takes_back(find_close) |> ignore
         sfpages::find_bar_node(e, src, r, fn() { collections::opt_bind(view(), fn(v) { v.thread }) }, sfpages::chat_find_list(r), sf::window_tips())

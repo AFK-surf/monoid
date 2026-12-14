@@ -1226,7 +1226,7 @@ pub fn web_page_held_at(url : String, owner? : String) -> Option[WebPageAt] {
 ///|
 /// Only a window opened for this chat can already have the right quote action. A tab in another
 /// chat and an address held in the shell's history keep their own views.
-fn web_from_chat(url : String, tap : WebTap, r : ChatRef) -> Bool {
+fn web_from_chat(url : String, tap : WebTap, r : ChatRef, from_window? : Int) -> Bool {
   if !web_browser_here() || web_cleartext_refused(url) { return false }
   let address = web_scheme_lowered(url)
   let key = web_url_key(address)
@@ -1241,7 +1241,7 @@ fn web_from_chat(url : String, tap : WebTap, r : ChatRef) -> Bool {
   let at = web_page_new_at(address, tap.owner, epoch=tap.epoch)
   guard web_session(at) is Some(_) else { return false }
   web_chats.set(at.id, r)
-  if open_window(.WebPage(at)) { return true }
+  if open_window(.WebPage(at), from_window?=from_window) { return true }
   web_page_left(at)
   false
 }
@@ -1281,7 +1281,8 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
       guard shell_gen_of(id) == gen && window_here_page(id) is Some(.Chat(now)) &&
       now.station == r.station && now.session == r.session && window_here_owner_matches(id, r.station) else { return }
       let leave = shell_enter(id)
-      let opened = web_from_chat(url, t, r)
+      // (said by the chat's window: opened later, from the first window's frame, it still goes on that window's display)
+      let opened = web_from_chat(url, t, r, from_window=id)
       leave()
       if !opened { open_in_system(url) }
     } else if !open_web_page(url, t.owner, epoch=t.epoch) {

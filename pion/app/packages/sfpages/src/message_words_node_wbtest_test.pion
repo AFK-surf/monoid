@@ -3,6 +3,7 @@ import "collections"
 import "dmath"
 import "glass"
 import "halt"
+import "hostapi"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -1709,5 +1710,115 @@ test "comma look: in a share's picture of the chat its time under a phone's or a
       comma_under_fail("\{w} wide at \{scale}: " + faults.join(" | "))
     }
     sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: a one-run @ chip in the primary bubble centred on its glyphs' ink within its line, in Android's tall CJK face" {
+  let page = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  for title in ["中文标题", "sample"] {
+    let words = Some(codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("text", codec::Json::String(title)),
+        ("link", codec::Json::String(page)),
+        ("ref", codec::Json::True),
+        ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)]))),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" 请核对这一步"))])),
+    ]))
+    let msg = sfbase::Message::{ ..said_msg(mine=true), text: "[\{title}](\{page}) 请核对这一步", words: words }
+    let t = said_new(390.0, platform=2, fn(v, src, here) {
+      sf::set_comma_look(true)
+      mine_said_node(v, src, here, fn() { "m:comma-chip-mid" }, fn() { 0.0 }, fn() { 0.0 }, fn() { msg }) |> ignore
+    })
+    // (Noto Sans CJK's figures, as Android measures lines by them: an ascent of 1.16 em, a descent of 0.288 em, lines
+    // 1.448 em; a cap height of 0.7 em under 700, 0.75 em at it; lines set as on a phone, not as a browser sets them;
+    // every glyph's picture 7 points high, its top 10 over the baseline, so its ink's middle is 6.5 over it)
+    let host = hostapi::host()
+    let metrics_was = host.font_metrics
+    let cap_was = host.font_cap_height
+    let glyph_was = host.glyph
+    let web_was = ui::web_lines_on()
+    host.font_metrics = fn(sz, _, _, out) {
+      out[0] = sz * 1.16
+      out[1] = sz * 0.288
+      out[2] = sz * 1.448
+      out[3] = sz * 1.16
+      out[4] = sz * 0.288
+      out[5] = 0.0
+    }
+    host.font_cap_height = Some(fn(sz, weight, _) { if weight >= 700 { sz * 0.75 } else { sz * 0.7 } })
+    host.glyph = fn(key, out) {
+      glyph_was(key, out)
+      out[2] = 6.0
+      out[3] = 7.0
+      out[5] = -10.0
+    }
+    ui::set_web_lines(false)
+    ui::reset_glyph_atlas()
+    t.run_for(ui::move_most_ms)
+    let put_back = fn() -> Unit {
+      host.font_metrics = metrics_was
+      host.font_cap_height = cap_was
+      host.glyph = glyph_was
+      ui::set_web_lines(web_was)
+      ui::reset_glyph_atlas()
+      sf::set_comma_look(false)
+    }
+    let failed = fn(what : String) -> Unit {
+      put_back()
+      panic("@\{title}: " + what)
+    }
+    let chip_bg = sf::alpha(sf::theme().p.on_primary, 0.20)
+    let chips = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == chip_bg })
+    if chips.length() != 1 {
+      failed("one chip drawn, got \{chips.length()}")
+    }
+    let (_, gy, _, gh, _) = chips[0]
+    match t.rich_of("@" + title) {
+      Some((rl, _, oy)) => {
+        // (the chip's run: the one set at 14/15 of the words beside it)
+        let mut k = -1
+        for j in 0..<rl.run_size.length() {
+          if rl.run_c0[j] < rl.run_c1[j] && (k < 0 || rl.run_size[j] < rl.run_size[k]) {
+            k = j
+          }
+        }
+        if k < 0 {
+          failed("no run laid out")
+        }
+        let l = rl.line_of[rl.run_c0[k]]
+        let top = oy + rl.line_y[l]
+        let lh = rl.line_h[l]
+        let base = top + rl.line_base[l]
+        let size = rl.run_size[k]
+        // (as high as its words' ink_middle lets it be within its line, 22/14 em at most; its middle on its glyphs'
+        // drawn ink as far as its line lets it go)
+        let rule_y = base - ui::ink_middle("@" + title, size, weight=500)
+        let room = [11.0 * size / 14.0, rule_y - top, top + lh - rule_y]
+        let mut half = room[0]
+        for r in room {
+          if r < half {
+            half = r
+          }
+        }
+        let ink_y = base - 6.5
+        if !(ink_y > top + half + 0.1 && ink_y < top + lh - half - 0.1) {
+          failed("the glyphs' ink middle \{ink_y} should leave the chip room within its line \{top}..\{top + lh}")
+        }
+        let mid = gy + gh / 2.0
+        if !((gh - 2.0 * half).abs() < 0.01) {
+          failed("chip \{gh} high, not \{2.0 * half} (its ink_middle's room within its line)")
+        }
+        if !((mid - ink_y).abs() < 0.01) {
+          failed("chip centred at \{mid}, not on its glyphs' ink middle \{ink_y} (ink_middle \{rule_y}, the face's (a - d) / 2 \{base - (rl.run_a[k] - rl.run_d[k]) / 2.0}; baseline \{base}, size \{size})")
+        }
+        if !(gy >= top - 0.01 && gy + gh <= top + lh + 0.01) {
+          failed("chip \{gy}..\{gy + gh} out of its line \{top}..\{top + lh}")
+        }
+      }
+      Option::None => failed("no paragraph holding it")
+    }
+    put_back()
   }
 }

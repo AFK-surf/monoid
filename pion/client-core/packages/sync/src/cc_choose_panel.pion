@@ -132,11 +132,13 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let value_model_str = present::cj_text(value, "model")
   // Build full borrowable options only when the user opened "other stations", a borrowable model is
   // drafted/active/lent, or a preset has no local options to fall back on; otherwise a fast O(1)-exit check suffices.
-  let need_borrowable = other_stations ||
-  (draft_model_raw.is_none() && is_preset && preset_fallback_model.is_none() && here_options.length() == 0) ||
-  (check_m.is_some() && present::option_of(here_options, check_m, lang).is_none()) ||
-  (check_lead_m.is_some() && check_lead_m != check_m && present::option_of(here_options, check_lead_m, lang).is_none()) ||
-  (value_model_str.is_some() && present::option_of(here_options, value_model_str, lang).is_none())
+  // (a Hub connect's: its stations' models alone, none lent)
+  let is_hub = choose_hub_workspace(station) != ""
+  let need_borrowable = !is_hub && (other_stations ||
+    (draft_model_raw.is_none() && is_preset && preset_fallback_model.is_none() && here_options.length() == 0) ||
+    (check_m.is_some() && present::option_of(here_options, check_m, lang).is_none()) ||
+    (check_lead_m.is_some() && check_lead_m != check_m && present::option_of(here_options, check_lead_m, lang).is_none()) ||
+    (value_model_str.is_some() && present::option_of(here_options, value_model_str, lang).is_none()))
   let borrow_ov = fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }
   let mut any_borrowable = false
   let options : Array[base_codec::Json] = if need_borrowable {
@@ -166,7 +168,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       here_options
     }
   } else {
-    any_borrowable = present::has_borrowable_options_lazy(stations, station, borrow_ov(station), own, fixed_rt, fn(st : String) -> base_codec::Json {
+    any_borrowable = !is_hub && present::has_borrowable_options_lazy(stations, station, borrow_ov(station), own, fixed_rt, fn(st : String) -> base_codec::Json {
       self.choose_borrow_overview(st)
     })
     here_options
@@ -1359,7 +1361,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   if changed && fast_available {
     save_text = save_text + " · " + speed_text(fast, speed)
   }
-  let block = self.choose_safe_mode_block(station, None)
+  let block = if choose_hub_workspace(station) != "" { base_codec::Json::Null } else { self.choose_safe_mode_block(station, None) }
   let out : Array[(String, base_codec::Json)] = [("fastAvailable", base_codec::json_bool(fast_available))]
   if claude_mode_available {
     out.push(("claudeModeAvailable", base_codec::json_bool(true)))
@@ -1372,6 +1374,17 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   if !present::cj_none(block) {
     out.push(("safeModeBlock", block))
+  }
+  // (a Hub connect's: the model picked run on its runtime by some of the stations it routes to alone)
+  if choose_hub_workspace(station) != "" {
+    match option {
+      Some(x) => {
+        let on_n = match present::cj_get(present::cj_at(x, "stationsOn"), on_name) { Some(base_codec::Json::Num(n, _)) => n; _ => 0.0 }
+        let targets = match present::cj_get(x, "targets") { Some(base_codec::Json::Num(n, _)) => n; _ => 0.0 }
+        if on_n < targets { out.push(("partial", base_codec::json_bool(true))) }
+      }
+      None => ()
+    }
   }
   let level = present::effort_default(overview, on_name, match option { Some(x) => cj_string(x, "model"); None => None }, allowed_ids)
   out.push(("effortDefault", match level { Some(l) => if present::ch_has(efforts, l) { base_codec::json_str(l) } else { base_codec::Json::Null }; None => base_codec::Json::Null }))

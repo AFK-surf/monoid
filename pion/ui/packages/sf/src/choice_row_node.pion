@@ -80,14 +80,19 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       } else {
         (text_in, wide_row_over)
       }
-      let corner = if at.small {
+      let corner = if list_row_flush(parent) {
+        0.0
+      } else if at.small {
         small_panel_inner(r_menu)
       } else if narrow {
         // (a page's row across it square; in a panel, round where it stands in from its sides: panel_row_corner)
         // (on a card, concentric with the card's corner as it is drawn: look_concentric, in Comma's look the step of its
         // scale for the card's less how far in the row stands)
         if card {
-          if parent.lent(panel_in_lent) is Some(p) && !p.small { look_concentric(dialog_card_corner, corner_inset) } else { look_concentric(card_corner, corner_inset) }
+          if comma_look_now() {
+            let (pad, outer) = list_card_in(parent)
+            look_concentric(outer, pad)
+          } else if parent.lent(panel_in_lent) is Some(p) && !p.small { look_concentric(dialog_card_corner, corner_inset) } else { look_concentric(card_corner, corner_inset) }
         } else if in_panel is Some(_) || at.sides > 0.5 {
           panel_row_corner(at, out)
         } else {

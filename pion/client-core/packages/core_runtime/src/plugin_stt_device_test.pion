@@ -40,6 +40,8 @@ fn sd_ask(text : String, b64 : String, granted? : String, alpha? : Bool) -> sync
     hints: [],
     ports: [],
     alpha: alpha.unwrap_or(true),
+    builtin: false,
+    config: base_codec::json_obj([]),
   }
 }
 

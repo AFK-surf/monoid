@@ -1066,7 +1066,7 @@ fn flush_list_card(v : view::View) -> Bool {
 /// or under the last, whichever rows are shown. None on any other card. Every row a flush card holds says it before it
 /// is made, one of a page's own making too (the row itself may cut what is past it: item_row_node).
 pub fn list_row_rule_node(parent : view::View) -> Unit {
-  if !list_row_flush(parent) {
+  if !list_row_flush(parent) || parent.lent(rows_ruled_lent) is Some(true) {
     return
   }
   parent.box(fn(at) {

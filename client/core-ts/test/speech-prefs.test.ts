@@ -59,3 +59,35 @@ test("speech_input_is_kept_on_this_device_refused_where_wrong_and_none_goes_back
   assert.equal(v(values, 1).speechPorts, undefined);
   assert.equal(v(values, 1).speechPlugin, "whisper-local");
 });
+
+test("a speech plugin's choices are kept by plugin and name, merged as said, refused where wrong", async () => {
+  const { host, core } = await started();
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "prefs" });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+  assert.deepEqual(v(values, 1).speechConfig, {});
+  assert.ok("ok" in (await ask(host, core, ui, 2, "prefs.set", { speechConfig: { "monoid.stt.dashscope.region": "intl" } })));
+  assert.ok("ok" in (await ask(host, core, ui, 3, "prefs.set", { speechConfig: { "monoid.stt.dashscope.model": "paraformer-realtime-v2" } })));
+  apply(host, values);
+  assert.deepEqual(v(values, 1).speechConfig, { "monoid.stt.dashscope.model": "paraformer-realtime-v2", "monoid.stt.dashscope.region": "intl" });
+  let id = 4;
+  const full = Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`p.k${i}`, "v"]));
+  for (const bad of [
+    { speechConfig: { "Monoid.x": "v" } },
+    { speechConfig: { "a b": "v" } },
+    { speechConfig: { ["x".repeat(81)]: "v" } },
+    { speechConfig: { "p.k": 1 } },
+    { speechConfig: { "p.k": true } },
+    { speechConfig: { "p.k": "密".repeat(43) } },
+    { speechConfig: full },
+    { speechConfig: "intl" },
+  ] as J[]) {
+    assert.equal((await ask(host, core, ui, id++, "prefs.set", bad)).error.code, "invalid_params", JSON.stringify(bad).slice(0, 60));
+  }
+  assert.ok("ok" in (await ask(host, core, ui, id++, "prefs.set", { speechConfig: { "p.k": "密".repeat(42) } })), "126 bytes fit");
+  assert.ok("ok" in (await ask(host, core, ui, id++, "prefs.set", { speechConfig: { "monoid.stt.dashscope.region": null, "p.k": null } })));
+  apply(host, values);
+  assert.deepEqual(v(values, 1).speechConfig, { "monoid.stt.dashscope.model": "paraformer-realtime-v2" });
+});

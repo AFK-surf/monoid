@@ -14,8 +14,8 @@ import { ofAddress } from "./workspace.ts";
 import { equal, isObject } from "./util.ts";
 import { isBuildStale, ownBuiltAt, setOwnBuild, setOwnBuiltAt, STALE_BUILD_MS } from "./station/oldest.ts";
 
-const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "noticeWindow", "noticeWindowOnTop", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "swipeArchive", "dht", "meshDscp", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit", "screenBrowserDesktop", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "workspacePinned", "workspaceWindows", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "monoidMixedDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "speechMode", "speechPlugin", "speechStation", "speechPorts", "moveTo", "saveTo", "webPartitions", "experimental", "reports"];
-const MAPS = ["listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "keys", "lastChat", "chatTabs", "dropFiles", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "resume", "lockNotice", "rails", "barsBy", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "moveTo", "saveTo", "webPartitions", "experimental"];
+const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "noticeWindow", "noticeWindowOnTop", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "swipeArchive", "dht", "meshDscp", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit", "screenBrowserDesktop", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "workspacePinned", "workspaceWindows", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "monoidMixedDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "speechMode", "speechPlugin", "speechStation", "speechPorts", "speechConfig", "moveTo", "saveTo", "webPartitions", "experimental", "reports"];
+const MAPS = ["listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "keys", "lastChat", "chatTabs", "dropFiles", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "resume", "lockNotice", "rails", "barsBy", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "speechConfig", "moveTo", "saveTo", "webPartitions", "experimental"];
 const TABS_KEPT = 200;
 /// At most this many jobs kept as looked at in one workspace's bell.
 const JOBS_SEEN_KEPT = 200;
@@ -266,6 +266,14 @@ function speechPortsOk(v: unknown): boolean {
   return v.split(",").every((p) => Number(p) <= 65535);
 }
 
+/// `speechConfig`: the choices a speech-to-text plugin is given, by `<plugin id>.<name>` (`[a-z0-9._-]{1,80}`), each a
+/// string of at most 128 UTF-8 bytes, 32 at most.
+function speechConfigOk(v: unknown): boolean {
+  if (!isObject(v)) return false;
+  const entries = Object.entries(v);
+  return entries.length <= 32 && entries.every(([k, x]) => /^[a-z0-9._-]{1,80}$/.test(k) && typeof x === "string" && new TextEncoder().encode(x).length <= 128);
+}
+
 export type ArchiveHint = "off" | "done" | "reviewed";
 
 /// When a done chat is offered to archive (`archiveHint`, the appearance page): off, never; reviewed, only once its
@@ -506,6 +514,7 @@ export function set(data: Data, patch: unknown, fill: boolean, now: number): voi
   if ("speechPlugin" in prefs && !(typeof prefs.speechPlugin === "string" && prefs.speechPlugin.length > 0 && prefs.speechPlugin.length <= SPEECH_NAME_MOST)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "speechPlugin" }));
   if ("speechStation" in prefs && !(typeof prefs.speechStation === "string" && prefs.speechStation.length > 0 && prefs.speechStation.length <= SPEECH_NAME_MOST)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "speechStation" }));
   if ("speechPorts" in prefs && !speechPortsOk(prefs.speechPorts)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "speechPorts" }));
+  if ("speechConfig" in prefs && !speechConfigOk(prefs.speechConfig)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "speechConfig" }));
   if ("reports" in prefs && prefs.reports !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "reports" }));
   if ("dropAs" in prefs && prefs.dropAs !== "file" && prefs.dropAs !== "path") throw CoreError.invalid(t("core-misc.params.invalid", { error: "dropAs" }));
   if ("cpuDial" in prefs && prefs.cpuDial !== "busy") throw CoreError.invalid(t("core-misc.params.invalid", { error: "cpuDial" }));

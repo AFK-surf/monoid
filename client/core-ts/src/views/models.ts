@@ -186,19 +186,32 @@ export function choices(overview: J, session: J, now: number): J[] {
 /// The most context a chat can be kept to under a model's whole window, the most first (a station's sessions/context-cap.ts).
 const CONTEXT_STEPS = [500_000, 400_000, 300_000, 200_000];
 
+/// The runtimes whose own default window may be less than a model's whole window (Codex runs gpt-6.3-astra at 272K of
+/// its 1M unless told): a chat that chose none there runs with that default, not the whole window, so the whole window is
+/// a step of its own and none chosen reads 默认.
+const RUNTIME_DEFAULT_CONTEXT: readonly string[] = ["codex"];
+
+/// The steps under `window` on `runtime`, the most first; null where its station does not say it takes a cap or the
+/// window is not known.
+function stepsUnder(overview: J, runtime: string, window: number | null): number[] | null {
+  const caps = get(overview, "contextCaps");
+  if (!arr(get(caps, "runtimes")).includes(runtime) || window === null) return null;
+  const least = typeof get(caps, "least") === "number" ? caps.least : 0;
+  return CONTEXT_STEPS.filter((s) => s >= least && s < window);
+}
+
 /// How much less context than its whole window model `m` (spelled as any of `ids`) can run with on `runtime`, the most
 /// first: the steps under its window as its station's model catalog says it (`contextCaps`), on a runtime that takes
 /// one. None from a station from before them, for a model whose window is not known, or one too short for any.
-/// Where the profiles that would run it keep chats that chose none to less (`contextDefault`), the whole window is a step
-/// of its own, first, so that a chat may still run with all of it.
+/// Where the profiles that would run it keep chats that chose none to less (`contextDefault`), or the runtime keeps them
+/// to its own default (`RUNTIME_DEFAULT_CONTEXT`), the whole window is a step of its own, first, so that a chat may
+/// still run with all of it.
 export function contextSteps(overview: J, runtime: string, ids: Iterable<string>, profiles: readonly J[] = []): number[] {
-  const caps = get(overview, "contextCaps");
-  if (!arr(get(caps, "runtimes")).includes(runtime)) return [];
-  const least = typeof get(caps, "least") === "number" ? caps.least : 0;
   const window = contextWindow(overview, ids);
-  if (window === null) return [];
-  const steps = CONTEXT_STEPS.filter((s) => s >= least && s < window);
-  return profilesContextDefault(profiles, window) === null ? steps : [window, ...steps];
+  const steps = stepsUnder(overview, runtime, window);
+  if (steps === null || window === null) return [];
+  const whole = profilesContextDefault(profiles, window) !== null || (RUNTIME_DEFAULT_CONTEXT.includes(runtime) && steps.length > 0);
+  return whole ? [window, ...steps] : steps;
 }
 
 /// The most context `profiles` (those that would run a model of whole window `window`) keep a chat that chose none to
@@ -234,13 +247,15 @@ const windowOf = (overview: J, ids: Iterable<string>): { contextWindow?: number 
 };
 
 /// What chats that chose none run with on each runtime where its profiles keep them to less (`contextDefaults`,
-/// `profilesContextDefault`): none where no runtime does.
+/// `profilesContextDefault`), or 0 where the runtime keeps them to its own default (`RUNTIME_DEFAULT_CONTEXT`) and the
+/// model offers steps: none where no runtime does.
 const defaultsOf = (overview: J, ids: Iterable<string>, byRuntime: [string, readonly J[]][]): { contextDefaults?: Record<string, number> } => {
   const window = contextWindow(overview, ids);
   const out: Record<string, number> = {};
   for (const [r, profiles] of byRuntime) {
     const d = profilesContextDefault(profiles, window);
     if (d !== null) out[r] = d;
+    else if (RUNTIME_DEFAULT_CONTEXT.includes(r) && (stepsUnder(overview, r, window)?.length ?? 0) > 0) out[r] = 0;
   }
   return Object.keys(out).length === 0 ? {} : { contextDefaults: out };
 };

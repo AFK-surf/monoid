@@ -95,6 +95,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["speechPlugin", opt("String"), { doc: "The speech-to-text plugin (its id) `speechMode` runs, on this device or on `speechStation`." }],
     ["speechStation", opt("String"), { doc: "The station (its address) a `station` `speechMode` runs `speechPlugin` on." }],
     ["speechPorts", opt("String"), { doc: "The local ports a `device` speech plugin may reach at `127.0.0.1` on this device, comma-separated (eight at\nmost); none, no local service." }],
+    ["speechConfig", map("String"), { default: true, doc: "The choices each speech-to-text plugin is given on this device (a built-in provider's region or model), by\n`<plugin id>.<name>`: each a string of at most 128 bytes, 32 at most." }],
     ["sendKey", opt("String"), { doc: "How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new\nline; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says." }],
     ["reports", opt("String"), { doc: "Device trace preference: `off`, or absent for on." }],
     ["archiveHint", opt("String"), { doc: "When a done chat is offered to archive (drawn faded): `off`, never;\n`reviewed`, only once its station's archive review recommended it; (none) `done`, whenever nothing is left in it\n(where its station's review is on, once it recommended it). Archiving with one tap is there whatever this says." }],

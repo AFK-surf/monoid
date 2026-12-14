@@ -13,7 +13,7 @@ import { after, test } from "node:test";
 import * as commaModule from "../src/comma/module.ts";
 import { type WhereIs, changedFor } from "../src/comma/module.ts";
 import { type ChangedKeys, peerChangeNotifier, workspaceRead } from "../src/comma/peer.ts";
-import { CommaStats, type MovedSaid, type RevIndex } from "../src/comma/stats.ts";
+import { CommaStats, type MovedSaid, type Read, type RevIndex, buildFrom } from "../src/comma/stats.ts";
 
 type Json = any;
 
@@ -32,8 +32,8 @@ const chat = (thread: number, state: string) => ({
   thread, surface: "stillfail", title: `Chat ${thread}`, state, creator: { ref: "ann@x", name: null, email: "ann@x", via: "cloud" },
   createdAt: FROM, lastActiveAt: FROM + thread, archived: false, agents: [{ runtime: "claude", model: null }],
 });
-const spent = (session: string, calls: number, thread = 1) => ({
-  day: day(), session, thread, person: "ann@x", account: "cc", runtime: "claude", model: "claude-opus-5-5", fast: false,
+const spent = (session: string, calls: number, thread = 1, on = day()) => ({
+  day: on, session, thread, person: "ann@x", account: "cc", runtime: "claude", model: "claude-opus-5-5", fast: false,
   calls, input: 10 * calls, cacheRead: 0, cacheWrite: 0, output: calls, cost: null,
 });
 
@@ -69,10 +69,10 @@ const rowsOf = (index: RevIndex) => new Map(index.since(0, 100_000).filter((r) =
 
 /// A stats index fed by `stations`, its timers run by hand: `spent` is this station's store saying its calls were
 /// recorded (a minute's settle), `said` another station's `comma.changed` as the module takes it.
-function rig(here: FakeStation, others = new Map<string, FakeStation>()) {
+function rig(here: FakeStation, others = new Map<string, FakeStation>(), wrap: (read: Read) => Read = (read) => read) {
   let tell: ((fast?: boolean, moved?: MovedSaid) => void) | null = null;
   const timers: { ms: number; f: () => void }[] = [];
-  const stats = CommaStats.at(tempdir(), readOf(here, others), (changed) => { tell = changed; return () => {}; }, undefined, undefined, {
+  const stats = CommaStats.at(tempdir(), wrap(readOf(here, others)), (changed) => { tell = changed; return () => {}; }, undefined, undefined, {
     after: (ms, f) => {
       const t = { ms, f };
       timers.push(t);
@@ -95,6 +95,13 @@ function rig(here: FakeStation, others = new Map<string, FakeStation>()) {
       return true;
     },
     async settle() { while (await this.step()); },
+    /// Runs the timer of `ms` (a settle or a retry's backoff) alone.
+    async run(ms: number) {
+      const i = timers.findIndex((t) => t.ms === ms);
+      assert.ok(i >= 0, `a timer of ${ms} ms, of ${timers.map((t) => t.ms)}`);
+      timers.splice(i, 1)[0]!.f();
+      await stats.settled();
+    },
     async hourly() {
       const i = timers.findIndex((t) => t.ms === HOUR);
       timers.splice(i, 1)[0]!.f();
@@ -338,12 +345,155 @@ test("this station's spending does not begin again the whole build's tries spent
     live.clear();
     live.spent();
     assert.equal(await live.step(), true, "the minute's settle");
-    // (the station not answering: its chats, kept from the whole build, are asked again; never its spending)
-    assert.deepEqual([here.ops(), there.ops()], [["outflowUsage"], ["outflowChats"]], "this station's spending");
+    // (the station not answering is kept for the whole build's retries alone: neither its chats nor its spending)
+    assert.deepEqual([here.ops(), there.ops()], [["outflowUsage"], []], "this station's spending");
     assert.equal(await live.step(), false, "no whole build tried again");
     live.clear();
     live.spent();
     await live.settle();
-    assert.deepEqual([here.ops(), there.ops()], [["outflowUsage"], ["outflowChats"]], "nor a minute later");
+    assert.deepEqual([here.ops(), there.ops()], [["outflowUsage"], []], "nor a minute later");
+  } finally { live.stats.close(); }
+});
+
+/// Asks of the usage `station` was asked from `from`: a retry reads its every day (`buildFrom`), never its last two.
+const usageFroms = (station: FakeStation) => station.asked.filter((a) => a.op === "outflowUsage").map((a) => a.args.from === buildFrom(a.args.to));
+
+test("a station a build of every station's usage left unread is retried alone, its usage of every day and all its chats; the others are not read again", async () => {
+  const here = new FakeStation();
+  const st2 = new FakeStation();
+  const st3 = new FakeStation();
+  const old = new Date(Date.now() - 20 * 24 * HOUR).toISOString().slice(0, 10);
+  here.usage = [spent("s1", 1)];
+  here.truth.set(1, chat(1, "working"));
+  st2.usage = [spent("t1", 1)];
+  st2.truth.set(1, chat(1, "working"));
+  st3.usage = [spent("u1", 1, 1, old)];
+  st3.truth.set(1, chat(1, "working"));
+  st3.truth.set(2, chat(2, "working"));
+  const live = rig(here, new Map([["st2", st2], ["st3", st3]]));
+  try {
+    await live.start();
+    const before = rowsOf(live.stats.stats);
+    const u1 = [...before.keys()].find((k) => k.includes("\u0000u1\u0000"))!;
+    assert.ok(u1 !== undefined, "st3's old usage row");
+    // The hourly build: st3 does not answer, the others do.
+    st3.down = true;
+    await live.hourly();
+    assert.deepEqual([here.ops(), st2.ops(), st3.ops()], [["outflowUsage", "outflowChats"], ["outflowUsage", "outflowChats"], ["outflowUsage"]]);
+    const kept = rowsOf(live.stats.stats);
+    const keptTasks = rowsOf(live.stats.tasks);
+    // Each retry while it does not answer: st3's usage of every day alone, none of the others.
+    for (const ms of [5_000, 10_000, 20_000]) {
+      live.clear();
+      await live.run(ms);
+      assert.deepEqual([here.ops(), st2.ops(), st3.ops()], [[], [], ["outflowUsage"]], `the retry after ${ms} ms`);
+      assert.deepEqual(usageFroms(st3), [true]);
+    }
+    // It answers again, its usage and chats changed: u1 retired, an older day's u2 new, chat 2 gone.
+    st3.down = false;
+    st3.usage = [spent("u2", 2, 1, old)];
+    st3.truth.set(1, chat(1, "all_done"));
+    st3.truth.delete(2);
+    live.clear();
+    await live.run(40_000);
+    assert.deepEqual([here.ops(), st2.ops(), st3.ops()], [[], [], ["outflowUsage", "outflowChats"]], "st3 alone, its usage and all its chats");
+    assert.deepEqual(usageFroms(st3), [true]);
+    assert.deepEqual(st3.asked.find((a) => a.op === "outflowChats")!.args.threads, undefined, "its chats whole");
+    const after = rowsOf(live.stats.stats);
+    const u2 = [...after.keys()].find((k) => k.includes("\u0000u2\u0000"))!;
+    assert.ok(u2 !== undefined && after.get(u2)!.includes(old), "its older day's usage filled");
+    assert.equal(after.has(u1), false, "its retired usage row gone");
+    for (const [k, v] of kept) if (!k.includes("@st3")) assert.equal(after.get(k), v, `${JSON.stringify(k)} as it was`);
+    assert.deepEqual([...after.keys()].filter((k) => !k.includes("@st3")), [...kept.keys()].filter((k) => !k.includes("@st3")), "no other station's row added");
+    assert.ok(live.stats.stats.since(0, 100_000).some((r) => r.removed && r.key === u1), "its retired row tombstoned");
+    const tasks = rowsOf(live.stats.tasks);
+    assert.equal(tasks.has("2@st3"), false, "its chat gone taken away");
+    assert.match(tasks.get("1@st3")!, /"status":"done"/);
+    for (const [k, v] of keptTasks) if (!k.endsWith("@st3")) assert.equal(tasks.get(k), v, `${k} as it was`);
+    assert.equal(live.timers.some((t) => t.ms < HOUR), false, "no retry left");
+  } finally { live.stats.close(); }
+});
+
+test("a chat of a station answering moved while another's usage is retried: that chat alone is read, the retry neither held up nor begun again", async () => {
+  const here = new FakeStation();
+  const st2 = new FakeStation();
+  const st3 = new FakeStation();
+  st3.down = true;
+  const live = rig(here, new Map([["st2", st2], ["st3", st3]]));
+  try {
+    await live.start();
+    await live.run(5_000);
+    assert.deepEqual(live.timers.filter((t) => t.ms < HOUR).map((t) => t.ms), [10_000], "the second retry due");
+    live.clear();
+    st2.truth.set(4, chat(4, "working"));
+    live.said("st2", { method: "comma.changed", workspace: "ws", threads: [4], sessions: [] });
+    await live.run(1_000);
+    assert.deepEqual([here.ops(), st2.ops(), st3.ops()], [[], ["outflowChats"], []], "st2's chat alone, st3 not read");
+    assert.deepEqual(st2.asked[0]!.args.threads, [4]);
+    assert.ok(rowsOf(live.stats.tasks).has("4@st2"));
+    assert.deepEqual(live.timers.filter((t) => t.ms < HOUR).map((t) => t.ms), [10_000], "the retry kept as it was");
+    // The retries go on where they were: 10 s, 20 s, then on to their end, st3 alone each time.
+    live.clear();
+    await live.run(10_000);
+    assert.deepEqual([here.ops(), st2.ops(), st3.ops()], [[], [], ["outflowUsage"]]);
+    assert.deepEqual(live.timers.filter((t) => t.ms < HOUR).map((t) => t.ms), [20_000]);
+  } finally { live.stats.close(); }
+});
+
+test("a build of every station's usage that failed whole is tried again whole; a retry of one station that failed, of that station alone", async () => {
+  const here = new FakeStation();
+  const st2 = new FakeStation();
+  const st3 = new FakeStation();
+  const asked: { usage: boolean; moved?: string[]; usageOf?: string[] }[] = [];
+  let failWhole = 1;
+  let failRetry = 1;
+  const live = rig(here, new Map([["st2", st2], ["st3", st3]]), (read) => async (from, to, options) => {
+    asked.push({ usage: options?.usage !== false, ...(options?.moved ? { moved: [...options.moved.keys()] } : {}), ...(options?.usageOf ? { usageOf: [...options.usageOf] } : {}) });
+    if (options?.usage !== false && failWhole-- > 0) throw new Error("the roster is not current");
+    if (options?.usageOf?.has("st3") === true && failRetry-- > 0) throw new Error("the roster is not current");
+    return await read(from, to, options);
+  });
+  try {
+    // The first build fails whole: its retry reads every station's usage again.
+    live.stats.start();
+    await live.stats.settled();
+    st3.down = true;
+    await live.run(5_000);
+    assert.deepEqual(asked, [{ usage: true }, { usage: true }], "the whole build again");
+    assert.deepEqual([here.ops(), st2.ops(), st3.ops()], [["outflowUsage", "outflowChats"], ["outflowUsage", "outflowChats"], ["outflowUsage"]]);
+    // st3 left unread; its retry fails whole (the roster not current): tried again for st3 alone, never every station.
+    live.clear();
+    asked.length = 0;
+    await live.run(10_000);
+    await live.run(20_000);
+    assert.deepEqual(asked, [{ usage: false, moved: ["st3"], usageOf: ["st3"] }, { usage: false, moved: ["st3"], usageOf: ["st3"] }]);
+    assert.deepEqual([here.ops(), st2.ops(), st3.ops()], [[], [], ["outflowUsage"]], "the failed retry read nothing; the next st3 alone");
+  } finally { live.stats.close(); }
+});
+
+test("rebuilt on reconnect after the retries were spent: the station left unread alone", async () => {
+  const here = new FakeStation();
+  const st2 = new FakeStation();
+  const st3 = new FakeStation();
+  st3.down = true;
+  const live = rig(here, new Map([["st2", st2], ["st3", st3]]));
+  try {
+    await live.start();
+    let tries = 0;
+    while (await live.step()) tries++;
+    assert.equal(tries, 6, "the retries spent");
+    assert.deepEqual([here.ops(), st2.ops()], [[], []], "none of them read another station");
+    st3.down = false;
+    st3.usage = [spent("u1", 1)];
+    live.clear();
+    live.stats.rebuildIfUnread();
+    await live.stats.settled();
+    assert.deepEqual([here.ops(), st2.ops(), st3.ops()], [[], [], ["outflowUsage", "outflowChats"]]);
+    assert.deepEqual(usageFroms(st3), [true]);
+    assert.ok([...rowsOf(live.stats.stats).values()].some((j) => j.includes('"session":"u1"')));
+    live.clear();
+    live.stats.rebuildIfUnread();
+    await live.stats.settled();
+    assert.deepEqual([here.ops(), st2.ops(), st3.ops()], [[], [], []], "nothing unread, nothing built");
   } finally { live.stats.close(); }
 });

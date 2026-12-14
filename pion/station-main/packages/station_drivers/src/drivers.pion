@@ -518,8 +518,13 @@ pub fn codex_thread_start_params_json(
     Some(e) => config_entries.push(("model_reasoning_effort", base_codec::json_str(e)))
     None => ()
   }
+  // Codex holds model_auto_compact_token_limit to 90% of the model's context_window (272K by default, up to its
+  // max_context_window such as 872K), so the cap sets the window and compacts at 90% of it.
   match opts.context {
-    Some(c) => config_entries.push(("model_auto_compact_token_limit", base_codec::json_int(c)))
+    Some(c) => {
+      config_entries.push(("model_context_window", base_codec::json_int(c)))
+      config_entries.push(("model_auto_compact_token_limit", base_codec::json_int(c * 9 / 10)))
+    }
     None => ()
   }
   if host_skills_off.length() > 0 {
