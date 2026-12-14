@@ -253,7 +253,7 @@ fn font_preview_v8_node(parent : view::View, ctx : FontPageCtx) -> Unit {
     // (a frame on the page's own ground, which is a chat's: what can be changed is on the cards under it, filled)
     card.padding(.By(fn() { (fp_card_in_narrow, fp_card_corner(ctx) + 1.0, fp_card_in_narrow, fp_card_corner(ctx) + 1.0) }))
     .radius(.By(fn() { fp_card_corner(ctx) }))
-    .edge(.By(fn() { (1.0, sf::theme().p.line) }))
+    .edge(.By(fn() { (if sf::comma_look_now() { sf::comma_surface_edge_w } else { 1.0 }, sf::theme().p.line) }))
     .gap(.Is(fp_chat_gap))
     |> ignore
     card.box(fn(mine) {

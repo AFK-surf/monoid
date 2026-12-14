@@ -2328,8 +2328,8 @@ pub fn read_words_node(parent : view::View, words : () -> String, style : () -> 
 }
 
 ///|
-fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String) -> view::View {
-  let corner = if comma_look_set.untracked() { if side >= pg_back_pill_h { comma_control_corner } else { 6.0 } } else { side / 2.0 }
+fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String, comma_corner? : Double) -> view::View {
+  let corner = if comma_look_set.untracked() { comma_corner.unwrap_or(if side >= pg_back_pill_h { comma_control_corner } else { comma_menu_row_corner }) } else { side / 2.0 }
   let look = fn(k : view::View, go : () -> Unit) {
     k
     .width(.Is(Some(side)), loc="src/controls/page_node.pion@ui")
@@ -2365,12 +2365,12 @@ fn round_key_node_by(parent : view::View, icon : String, label : () -> String, p
 /// ink (or `ink`) in its middle, no disc behind it (a ground while pressed: its ripple), read out a button named
 /// `label`; `press` done as it is pressed.
 
-pub fn round_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, loc~ : String = "") -> Unit {
+pub fn round_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, comma_corner? : Double, loc~ : String = "") -> Unit {
   let side = match side { Some(v) => v, None => 34.0 }
   let icon_size = match icon_size { Some(v) => v, None => 22.0 }
   let ink = match ink { Some(v) => v, None => fn() { theme().p.text } }
 
-  round_key_node_by(parent, icon, label, fn(_) { press() }, side, icon_size, ink, opener, icon_now, loc) |> ignore
+  round_key_node_by(parent, icon, label, fn(_) { press() }, side, icon_size, ink, opener, icon_now, loc, comma_corner?=comma_corner) |> ignore
 }
 
 ///|

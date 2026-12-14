@@ -683,6 +683,7 @@ fn uploads_node(parent : view::View, src : sfbase::Source, ups_here : () -> Arra
 /// size); its name taken there (替换, 保留两者), or why it failed (重试); × lets it go. Wide, how far beside its name;
 /// narrower than its columns need (row_stack_below), under it, as a list's row says what it is.
 fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUpload) -> Unit {
+  let key_inset = if sf::list_row_flush(parent) { sf::list_pad } else { 0.0 }
   let size = upload_size(u)
   let part = fn() { if size > 0.0 { sf::dmin(u.sent.get().to_double() / size, 1.0) } else { 0.0 } }
   let how_far = fn() {
@@ -716,6 +717,9 @@ fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUplo
         g.box(fn(o) {
           o.over(.Is(true), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
           sf::style_node(o, fn() { upload_keys() }, loc="src/sfpages/folder_node.pion@stillfail")
+          if key_inset > 0.0 {
+            o.padding(.Is((0.0, key_inset, key_inset, 0.0)), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+          }
           o.show(retries, at_once=true, fn(r) {
             key_in(r, fn(sq) {
               sf::icon_button_node(sq, "retry", fn() { sf::t("web-pages.drive.retry") }, fn() {
@@ -742,6 +746,9 @@ fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUplo
         |> ignore
         held.box(fn(first) {
           sf::style_node(first, fn() { upload_first() }, loc="src/sfpages/folder_node.pion@stillfail")
+          if key_inset > 0.0 {
+            first.margin(.Is((0.0, key_inset, 0.0, 0.0)), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+          }
           sf::icon_node(first, "upload", signals::untracked(fn() { sf::theme().items.mark }), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
           first.box(fn(n) {
             sf::style_node(n, fn() { upload_name() }, in_row=true, loc="src/sfpages/folder_node.pion@stillfail")
@@ -758,7 +765,7 @@ fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUplo
           |> ignore
           // (the room its keys take over its end)
           first.box(fn(k) {
-            k.shrink(.Is(0.0), loc="src/sfpages/folder_node.pion@stillfail").width(.By(fn() { Some(if retries() { 2.0 * upload_key_side } else { upload_key_side }) }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+            k.shrink(.Is(0.0), loc="src/sfpages/folder_node.pion@stillfail").width(.By(fn() { Some(key_inset + (if retries() { 2.0 * upload_key_side } else { upload_key_side })) }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/folder_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/folder_node.pion@stillfail")

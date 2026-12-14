@@ -1540,7 +1540,7 @@ fn narrow_tool_node(row : view::View, r : Reading, icon : String, label : String
     style_node(b, fn() { narrow_tool_box() }, in_row=true, loc="src/controls/reader_node.pion@ui")
     b
     .width(.By(fn() { Some(w()) }), loc="src/controls/reader_node.pion@ui")
-    .radius(.By(fn() { paint::concentric(ui::tree_theme().corner(.Xl3), narrow_foot_in) }), loc="src/controls/reader_node.pion@ui")
+    .radius(.By(fn() { paint::concentric(if comma_look_now() { comma_card_corner } else { ui::tree_theme().corner(.Xl3) }, narrow_foot_in) }), loc="src/controls/reader_node.pion@ui")
     .ground(.By(fn() { if r.panel.get() == panel { alpha(paper().ink, narrow_tool_on) } else { no_ground } }), loc="src/controls/reader_node.pion@ui")
     |> ignore
     reader_lit_over(b, s, on=fn() { r.panel.get() != panel })

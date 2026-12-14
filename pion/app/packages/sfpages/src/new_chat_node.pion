@@ -760,11 +760,14 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   sf::ripple_button_node(parent, label, fn() { if made.v is Some(b) { press(b) } }, fn(b, state) {
     made.v = Some(b)
+    sf::style_node(b, fn() {
+      if floating {
+        if marked() { glass_chooser_marked_box() } else { glass_chooser_box() }
+      } else if marked() { new_capsule_in_row_marked() } else { new_capsule_in_row() }
+    }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
     if floating {
-      sf::style_node(b, fn() { if marked() { glass_chooser_marked_box() } else { glass_chooser_box() } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
       sf::glass_capsule_node(b, interactive=true, trigger=true, keep_radius=true) |> ignore
     } else {
-      sf::style_node(b, fn() { if marked() { new_capsule_in_row_marked() } else { new_capsule_in_row() } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
       sf::hover_ground_node(b, lit=Some(fn() { state.hovered() || state.pressed() || state.focus_shown() }))
     }
     // (as wide as what it holds needs, never cut by its row: what is beside it gives way, the model's control leaving
@@ -772,7 +775,7 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
     // row says (View::drops), it as wide as what it keeps of them (View::fits))
     b.shrink(.Is(0.0), loc="src/sfpages/new_chat_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     body(b)
-    .Is(if floating { glass_chooser_corner } else { 1.0e6 })
+    .Is(if floating { glass_chooser_corner } else if sf::comma_look_now() { sf::comma_control_corner } else { 1.0e6 })
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   |> ignore
 }

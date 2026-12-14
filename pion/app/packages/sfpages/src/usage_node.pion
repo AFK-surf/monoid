@@ -37,7 +37,7 @@ fn ug_card_node(parent : view::View, body : (view::View) -> Unit, rows? : Bool) 
     k
     .padding(.Is((sf::card_pad, sf::card_pad, sf::card_pad, if rows { sf::corner_inset } else { sf::card_pad })), loc="src/sfpages/usage_node.pion@stillfail")
     .gap(.Is(ug_card_gap), loc="src/sfpages/usage_node.pion@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/sfpages/usage_node.pion@stillfail")
+    .radius(.By(fn() { if sf::comma_look_now() { sf::comma_float_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/sfpages/usage_node.pion@stillfail")
     .ground(.By(fn() { ui::tree_theme().color(.Card) }), loc="src/sfpages/usage_node.pion@stillfail")
     |> ignore
     body(k)
@@ -85,7 +85,7 @@ fn usage_none_node(parent : view::View) -> Unit {
 /// let it be; else its own (Xl2).
 fn ug_row_corner() -> Double {
   let t = ui::tree_theme()
-  paint::CornerOf::Follow(paint::CornerOf::Own(t.corner(.Xl3)), sf::corner_inset, t.corner(.Xl2)).radius(ui::tree_corner_roots_now())
+  paint::CornerOf::Follow(paint::CornerOf::Own(if sf::comma_look_now() { sf::comma_float_corner } else { t.corner(.Xl3) }), sf::corner_inset, t.corner(.Xl2)).radius(ui::tree_corner_roots_now())
 }
 
 ///|
@@ -343,7 +343,7 @@ fn ug_overview_card_node(parent : view::View, body : (view::View) -> Unit) -> Un
     k
     .padding(.Is((sf::card_pad, sf::card_pad, sf::card_pad, 0.0)), loc="src/sfpages/usage_node.pion@stillfail")
     .gap(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/sfpages/usage_node.pion@stillfail")
+    .radius(.By(fn() { if sf::comma_look_now() { sf::comma_float_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/sfpages/usage_node.pion@stillfail")
     .ground(.By(fn() { ui::tree_theme().color(.Card) }), loc="src/sfpages/usage_node.pion@stillfail")
     |> ignore
     body(k)

@@ -82,7 +82,7 @@ pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : ()
           }), loc="src/controls/viewer_frame.pion@ui")
           |> ignore
           band.box(fn(row) {
-            let outer_r = fn() { (button_height() + 2.0 * pill_pad) / 2.0 }
+            let outer_r = fn() { if comma_look_now() { comma_control_corner + pill_pad } else { (button_height() + 2.0 * pill_pad) / 2.0 } }
             // (its buttons' ends giving way alike where the row is too narrow for them all, never their words:
             // button_node's ends_give_lent)
             row
