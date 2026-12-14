@@ -337,7 +337,20 @@ fn part_text(column : String, t : OverviewTexts) -> Option[String] {
   Some(sb.to_string())
 }
 
+/// Whether an overview's `station_part.connects` is known to project as `prev`'s did without projecting it: of its
+/// inputs only `profiles` written, and whether it says any profile (all `part_connects` reads of it) the same.
+fn connects_kept(ed : Map[String, Option[base_codec::Json]], prev : Array[(String, base_codec::Json)], value : base_codec::Json) -> Bool {
+  for key in part_inputs("connects") {
+    if key != "profiles" && ed.contains(key) { return false }
+  }
+  (part_array(base_codec::json_obj_get(prev, "profiles").unwrap_or(base_codec::Json::Null)).length() > 0) ==
+  (part_array(part_get(value, "profiles")).length() > 0)
+}
+
 // Bind each projection once. The same parameter supplies the new text and both comparisons.
+// Where every input is kept (`edits`) and the overview before is known (`prev`), `connects` and `alerts` projecting as
+// they did are left out (a quota's moving moves neither): none left, no statement. Also whether `alerts` were found to
+// project as they did (`None`: not compared).
 fn write_parts(
   b : sql::Burst,
   station : String,
@@ -345,16 +358,31 @@ fn write_parts(
   cold : Bool,
   edits : Option[Map[String, Option[base_codec::Json]]],
   texts : Option[OverviewTexts],
-) -> sql::SqlResult[Int] {
+  prev : Option[Array[(String, base_codec::Json)]] = None,
+) -> (sql::SqlResult[Int], Option[Bool]) {
   let args = [sql::SqlParam::Text(station)]
   let names = ["address"]
   let values = ["?1"]
   let sets : Array[String] = []
   let changed : Array[String] = []
+  let mut alerts_same : Option[Bool] = None
   for col in part_fields(cold) {
     match edits {
       Some(ed) if !part_edited(col, ed) => continue
       _ => ()
+    }
+    if !cold {
+      match (edits, prev) {
+        (Some(ed), Some(fs)) => {
+          if col == "connects" && connects_kept(ed, fs, value) { continue }
+          if col == "alerts" && !ed.contains("connects") {
+            let same = same_part_value(part_alerts(base_codec::Json::Obj(fs)), part_alerts(value))
+            alerts_same = Some(same)
+            if same { continue }
+          }
+        }
+        _ => ()
+      }
     }
     let made = match texts { Some(t) => part_text(col, t); None => None }
     args.push(match made {
@@ -374,7 +402,7 @@ fn write_parts(
     changed.push(differs)
     if edits.is_none() { changed.push(rev + " IS NULL") }
   }
-  if sets.length() == 0 { return sql::SqlResult::Ok(0) }
+  if sets.length() == 0 { return (sql::SqlResult::Ok(0), alerts_same) }
   let where_changed = "(" + changed.join(" OR ") + ")"
   let stmt = if edits.is_some() {
     let tail = sets.join(", ") + " WHERE address = ?1 AND " + where_changed
@@ -391,7 +419,7 @@ fn write_parts(
     sql::SqlResult::Ok(_) => station_part_row_written(b.db, station, cold, before_gen)
     sql::SqlResult::Err(_) => ()
   }
-  r
+  (r, alerts_same)
 }
 
 /// Only this writer changes made. The triggers still project every write by an older core.
@@ -430,7 +458,8 @@ pub fn upsert_overview_with_parts(
     if !before.contains(col) { edits = None; break }
   }
   let texts = texts_of(value, pre)
-  let parts_written = match write_parts(b, station, value, false, edits, texts) {
+  let (hot, alerts_same) = write_parts(b, station, value, false, edits, texts, prev=prev_fields)
+  let parts_written = match hot {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(changed) => changed
   }
@@ -440,9 +469,10 @@ pub fn upsert_overview_with_parts(
   (
     (match edits { Some(ed) => !part_edited("alerts", ed); None => false }) ||
     parts_written == 0 ||
-    (match prev_fields {
-      Some(fs) => same_part_value(part_alerts(base_codec::Json::Obj(fs)), part_alerts(value))
-      None => false
+    (match (alerts_same, prev_fields) {
+      (Some(same), _) => same
+      (None, Some(fs)) => same_part_value(part_alerts(base_codec::Json::Obj(fs)), part_alerts(value))
+      (None, None) => false
     })
   )
   if alerts_kept { station_alerts_preserved(b.db, alerts_ov_gen, alerts_sp_gen) }
@@ -452,7 +482,7 @@ pub fn upsert_overview_with_parts(
       _ => ()
     }
   }
-  match write_parts(b, station, value, true, edits, texts) {
+  match write_parts(b, station, value, true, edits, texts).0 {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(n)
   }
