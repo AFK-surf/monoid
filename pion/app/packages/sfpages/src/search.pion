@@ -286,15 +286,20 @@ fn search_field_node(line : view::View, at : sf::ListAt, reveal? : () -> Double)
       search_open_from(y)
     }, fn(f) {
       field.v = Some(f)
-      match at {
-        sf::ListAt::Whole => {
-          sf::style_node(f, fn() { search_field_box().then(search_field_room(sf::theme().chat_list, at)) }, loc="src/sfpages/search.pion@stillfail")
-          sf::search_capsule_decorate(f, active=fn() { !search_read().open && reveal() > 0.001 }) |> ignore
+      // (in Comma's look its input wherever its list stands, on no glass; in still.fail's across a phone's screen on
+      // glass, beside a page on the search's grey: sf::search_field_ground. Followed, the look being told when the prefs
+      // come, which may be after the field is made)
+      sf::style_node(f, fn() {
+        let room = search_field_room(sf::theme().chat_list, at)
+        if sf::comma_look() || !(at is sf::ListAt::Whole) {
+          search_field_box().then(sf::search_field_ground()).then(room)
+        } else {
+          search_field_box().then(room)
         }
-        .Side | sf::ListAt::Tape =>
-        sf::style_node(f, fn() {
-          search_field_box().then(ui::style(bg=sf::search_ground)).then(search_field_room(sf::theme().chat_list, at))
-        }, loc="src/sfpages/search.pion@stillfail")
+      }, loc="src/sfpages/search.pion@stillfail")
+      sf::search_field_rim(f)
+      if at is sf::ListAt::Whole {
+        sf::search_capsule_decorate(f, active=fn() { !sf::comma_look() && !search_read().open && reveal() > 0.001 }) |> ignore
       }
       f
       .alpha(.By(fn() { if search_read().open { 0.0 } else { reveal() } }), loc="src/sfpages/search.pion@stillfail")
@@ -423,9 +428,10 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
       .basis(.Is(Some(0.0)), loc="src/sfpages/search.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfpages/search.pion@stillfail")
       .height(.By(fn() { Some(sf::theme().chat_list.band_h) }), loc="src/sfpages/search.pion@stillfail")
-      .radius(.By(fn() { sf::theme().chat_list.band_h / 2.0 }), loc="src/sfpages/search.pion@stillfail")
+      .radius(.By(fn() { if sf::comma_look() { sf::comma_control_corner } else { sf::theme().chat_list.band_h / 2.0 } }), loc="src/sfpages/search.pion@stillfail")
       |> ignore
-      let slot = if beside { slot } else { sf::search_capsule_decorate(slot) }
+      // (in Comma's look the field alone, on no glass: sf::search_field_ground; followed, as the list's field is)
+      let slot = if beside { slot } else { sf::search_capsule_decorate(slot, active=fn() { !sf::comma_look() }) }
       slot
       // (as wide as the list's field there, narrowing to its room as 取消 comes in with its right edge)
       .margin(.By(fn() { (0.0, 0.0, -(1.0 - u()) * cancel_w(), 0.0) }), loc="src/sfpages/search.pion@stillfail")

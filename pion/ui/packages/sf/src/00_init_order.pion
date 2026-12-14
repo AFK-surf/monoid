@@ -3160,6 +3160,10 @@ let heading_ends_lines : Double = 8.0
 // origin: page_node.mbt:1151:1:39:39
 let on_card_lent : view::Lent[Bool] = view::Lent::new()
 
+// Rows on a wide grouped list card drawn as Comma's settings card (card_piece_node's wide_group in Comma's look): each
+// across the card's whole width, square, the card's corners cutting them (list_row_flush).
+let flush_list_lent : view::Lent[Bool] = view::Lent::new()
+
 // origin: page_node.mbt:1228:1:31:31
 let row_tag : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Subtle, wrap=false)
 
@@ -6587,13 +6591,7 @@ pub let search_ground : ui::Color = .A(.Fg, .Exact(0.06))
 
 // origin: search_input_node.mbt:268:1:39:39
 fn search_input_ground() -> ui::Style {
-  style_kept(345, fn() {
-    if comma_look_set.untracked() {
-      ui::css("row w=Full gap=S2 align=ACenter bg=Raised").then(ui::style(radius=.Exact(comma_control_corner)))
-    } else {
-      ui::css("row w=Full gap=S2 align=ACenter radius=Full").then(ui::style(bg=search_ground))
-    }
-  })
+  style_kept(345, fn() { ui::css("row w=Full gap=S2 align=ACenter").then(search_field_ground()) })
 }
 
 // origin: tokens.mbt:2157:5:34:34
