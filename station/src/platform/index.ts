@@ -336,6 +336,8 @@ export type Platform = {
 };
 
 export const platform: Platform = process.platform === "win32" ? windows : unix;
+/// Maps a station OS name (`macos`, `linux`, `windows`) to runtime OS names (`darwin`, `linux`, `win32`).
+export const runtimeOsName = (os: string = platform.os): string => (os === "macos" ? "darwin" : os === "windows" ? "win32" : os);
 /// For tests and the few places that must say which: whether this is Windows.
 export const WINDOWS = process.platform === "win32";
 /// Every build a release ships, by the runtimes' name for its OS and its architecture.

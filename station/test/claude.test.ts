@@ -300,6 +300,16 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.equal(env.STILLFAIL_RUNTIME_SESSION_ID, session.id());
     assert.equal(env.CLAUDE_CODE_CERT_STORE, "bundled");
     assert.equal(env.CLAUDE_CODE_SILENT_TURN_REMINDER, "0");
+    assert.equal(env.DISABLE_ERROR_REPORTING, "1");
+    assert.equal(env.BUN_ENABLE_CRASH_REPORTING, "0");
+    assert.equal(env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+    assert.equal(env.DISABLE_BUG_COMMAND, "1");
+    assert.equal(env.DISABLE_FEEDBACK_COMMAND, "1");
+    assert.equal(env.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+    assert.equal(env.DISABLE_TELEMETRY, "1");
+    assert.equal(env.DO_NOT_TRACK, "1");
+    assert.equal(env.CLAUDE_CODE_ATTRIBUTION_HEADER, undefined);
+    assert.equal(env.DISABLE_AUTOUPDATER, undefined);
     assert.equal(env.CLAUDECODE, undefined);
     assert.equal(env.IS_SANDBOX, process.getuid?.() === 0 ? "1" : undefined, "root may skip permissions only as a sandbox");
     assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined, "not a profile's own");
@@ -333,6 +343,38 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.deepEqual(settings.hooks, SILENT_SUBAGENTS);
     assert.equal(settings.enableArtifact, undefined);
     assert.equal(started.env.CLAUDE_CODE_DISABLE_ARTIFACT, undefined);
+    await session.dispose();
+  });
+
+  test("privacy env defaults do not overwrite explicit values and never set forbidden vars on subscriptions", async () => {
+    const d = driver();
+    const o = options();
+    o.profile = {
+      ...o.profile,
+      access: { kind: "subscription" },
+      env: {
+        ...(o.profile.env ?? {}),
+        DISABLE_TELEMETRY: "0",
+        DO_NOT_TRACK: "0",
+        BUN_ENABLE_CRASH_REPORTING: "1",
+      },
+    };
+    const { push, until } = listen();
+    const session = await d.open(o, push);
+    await session.prompt("say:hi");
+    await until(ended(1));
+    const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
+    assert.equal(started.env.DISABLE_TELEMETRY, "0");
+    assert.equal(started.env.DO_NOT_TRACK, "0");
+    assert.equal(started.env.BUN_ENABLE_CRASH_REPORTING, "1");
+    assert.equal(started.env.DISABLE_ERROR_REPORTING, "1");
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+    assert.equal(started.env.DISABLE_BUG_COMMAND, "1");
+    assert.equal(started.env.DISABLE_FEEDBACK_COMMAND, "1");
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+    assert.equal(started.env.CLAUDE_CODE_ATTRIBUTION_HEADER, undefined);
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
+    assert.equal(started.env.DISABLE_AUTOUPDATER, undefined);
     await session.dispose();
   });
 

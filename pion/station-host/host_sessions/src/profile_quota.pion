@@ -642,6 +642,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         let tok_url = claude_token_url(w)
         // (the installed Claude Code's version, its User-Agent on the renewal and the usage read: quota.ts `claudeVersion`)
         let ver = installed_claude_version(w, stop, home)
+        let grove_key = claude_grove_cache_key(anthropic_origin(w), if is_machine { "" } else { home })
         return claude_quota_with_refresh_core(
           words,
           now,
@@ -654,6 +655,15 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
             match profile_http_request(w, stop, data, "GET", anthropic_origin(w) + "/api/oauth/usage", hdrs, "", 15000) {
               Ok((st, body, _)) => Ok((st, body))
               Err(e) => Err(e)
+            }
+          },
+          on_ok_token=fn(tok : String) -> Unit {
+            if !claude_grove_is_skipped(grove_key) {
+              let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver)
+              match outcome {
+                GroveRetry => ()
+                _ => claude_grove_record(grove_key, outcome)
+              }
             }
           },
         )
@@ -682,17 +692,27 @@ fn claude_quota_renew_err(err : ClaudeRenewErr, words : host_upkeep::Words, now 
   base_codec::json_obj(fs)
 }
 
-fn claude_quota_with_refresh_core(words : host_upkeep::Words, now : Int64, get_token : (String) -> Result[String, ClaudeRenewErr], ask_usage : (String) -> Result[(Int, String), String]) -> base_codec::Json {
+fn claude_quota_with_refresh_core(
+  words : host_upkeep::Words,
+  now : Int64,
+  get_token : (String) -> Result[String, ClaudeRenewErr],
+  ask_usage : (String) -> Result[(Int, String), String],
+  on_ok_token : (String) -> Unit = fn(_) { () },
+) -> base_codec::Json {
   let token = match get_token("") {
     Ok(t) if t != "" => t
     Ok(_) => return claude_quota_renew_err(RenewRefused(None, ""), words, now)
     Err(e) => return claude_quota_renew_err(e, words, now)
   }
+  let mut active_token = token
   let res1 = ask_usage(token)
   let final_res = match res1 {
     Ok((st, text)) if !quota_blocked(text) && claude_auth_status_code(st) && !(st == 403 && text.contains("oauth_scope_insufficient")) => {
       match get_token(token) {
-        Ok(renewed) if renewed != "" => ask_usage(renewed)
+        Ok(renewed) if renewed != "" => {
+          active_token = renewed
+          ask_usage(renewed)
+        }
         Ok(_) => return claude_quota_renew_err(RenewRefused(None, ""), words, now)
         Err(e) => return claude_quota_renew_err(e, words, now)
       }
@@ -701,7 +721,10 @@ fn claude_quota_with_refresh_core(words : host_upkeep::Words, now : Int64, get_t
   }
   match final_res {
     Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-      Ok(j) => claude_usage_of(j, false, now)
+      Ok(j) => {
+        on_ok_token(active_token)
+        claude_usage_of(j, false, now)
+      }
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
     Ok((403, text)) if text.contains("oauth_scope_insufficient") => base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.claudeTokenUnsupported", [])), now))

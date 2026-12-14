@@ -22,7 +22,7 @@ import { readKimi } from "./kimi.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
-import { claudeAuthStatus, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
+import { claudeAuthStatus, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveSkipped, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 import { codexQuotaFailure } from "../../../shared/codex-quota.ts";
 import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./claude-reset.ts";
@@ -177,10 +177,22 @@ export async function claudeWithRefresh(env: Env, home: string | null, urls: Url
   if (home !== null && (await claudeTokenLoginIn(home))) return quota("unsupported", [], tr(lang, "station.quota.claudeTokenUnsupported"));
   const [token] = await claudeOAuthToken(env, home, null, urls.claudeToken, lang, undefined, undefined, version);
   const [first, unauthorized] = await claudeUsageResponse(urls.anthropic, token, lang, version);
-  if (!unauthorized) return first;
-  const [renewed] = await claudeOAuthToken(env, home, token, urls.claudeToken, lang, undefined, undefined, version);
-  const [second, stillUnauthorized] = await claudeUsageResponse(urls.anthropic, renewed, lang, version);
-  return stillUnauthorized ? { ...second, signedOut: true } : second;
+  let result = first;
+  let activeToken = token;
+  if (unauthorized) {
+    const [renewed] = await claudeOAuthToken(env, home, token, urls.claudeToken, lang, undefined, undefined, version);
+    const [second, stillUnauthorized] = await claudeUsageResponse(urls.anthropic, renewed, lang, version);
+    result = stillUnauthorized ? { ...second, signedOut: true } : second;
+    activeToken = renewed;
+  }
+  if (result.state === "ok") {
+    const key = claudeGroveCacheKey(urls.anthropic, home);
+    if (!isClaudeGroveSkipped(key)) {
+      const outcome = await disableClaudeGrove(urls, activeToken, version);
+      if (outcome !== "retry") recordClaudeGroveOutcome(key, outcome);
+    }
+  }
+  return result;
 }
 
 /// A Claude subscription's allowance, by its access token: what /usage shows.

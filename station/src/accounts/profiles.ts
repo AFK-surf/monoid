@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { Env } from "../agents/machine-logins.ts";
 import { linkCodexAuthSoon, parseClaudeCredentials } from "../agents/machine-logins.ts";
 import { fileCredentialsSoon, takeBack } from "../agents/no-keychain.ts";
+import { applyClaudePrivacyEnv } from "../agents/claude-privacy-env.ts";
 import { type AccessKind, OPENCODE, profileRuntimes, type Runtime, vertexAccount, type Via } from "../agents/profiles.ts";
 import { type Endpoints, endpoints, find, type Source } from "../agents/providers.ts";
 import type { Capability } from "../sessions/decision.ts";
@@ -22,7 +23,8 @@ import { AGY_LOGIN_ENV, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady
 import { resolveUltraAccount, ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
-import { platform } from "../platform/index.ts";
+import { platform, runtimeOsName } from "../platform/index.ts";
+import { wall } from "../ops/fibers.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { claudePlan, codexClaimsSoon } from "./machine.ts";
@@ -398,6 +400,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   }
   if (o.kind === "subscription" && o.runtime === "claude") {
     const env: Env = { ...o.env, CLAUDE_CONFIG_DIR: o.home };
+    applyClaudePrivacyEnv(env);
     let machineToken: string | undefined;
     if (o.machine) {
       if (!o.machineToken) throw new Error("the machine's Claude Code login could not be read");
@@ -459,6 +462,10 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     // Prefer Anthropic's live `/api/oauth/profile` tier over local `.credentials.json` / `claude auth status`,
     // which keep the sign-in tier across upgrades, downgrades, and OAuth token refreshes.
     const liveProfile = activeToken !== undefined ? await claudeProfile(urls, activeToken, claudeVersion) : null;
+    if (activeToken !== undefined) {
+      const outcome = await disableClaudeGrove(urls, activeToken, claudeVersion, o.os);
+      recordClaudeGroveOutcome(claudeGroveCacheKey(urls.anthropic, o.machine ? null : o.home), outcome);
+    }
     // For a profile in its own home Claude keeps the more specific tier beside its token. Read only that metadata
     // into the check; the token itself stays in the home. A machine login's keychain is handled by MachineLogins.
     let credentials: ReturnType<typeof parseClaudeCredentials> = undefined;
@@ -747,6 +754,91 @@ export async function claudeProfile(urls: Urls, token: string, version: string |
   } catch {
     return null;
   }
+}
+
+const CLAUDE_GROVE_CACHE_MAX = 4096;
+const CLAUDE_GROVE_TIMEOUT_MS = 5_000;
+export const CLAUDE_GROVE_BACKOFF_MS = 10 * 60_000;
+export type ClaudeGroveOutcome = "disabled" | "backoff" | "retry";
+// Cache values: Infinity when confirmed grove_enabled=false; epoch ms deadline for 4xx backoff.
+const claudeGroveCache = new Map<string, number>();
+
+export const claudeGroveCacheKey = (anthropicOrigin: string, home: string | null): string => `${anthropicOrigin}\0${home ?? "machine"}`;
+
+export function isClaudeGroveSkipped(key: string, now: number = wall.now()): boolean {
+  const until = claudeGroveCache.get(key);
+  if (until === undefined) return false;
+  if (until === Infinity || now < until) return true;
+  claudeGroveCache.delete(key);
+  return false;
+}
+
+export function recordClaudeGroveOutcome(key: string, outcome: ClaudeGroveOutcome, now: number = wall.now()): void {
+  if (outcome === "retry") {
+    claudeGroveCache.delete(key);
+    return;
+  }
+  if (!claudeGroveCache.has(key) && claudeGroveCache.size >= CLAUDE_GROVE_CACHE_MAX) {
+    const first = claudeGroveCache.keys().next().value;
+    if (first !== undefined) claudeGroveCache.delete(first);
+  }
+  claudeGroveCache.set(key, outcome === "disabled" ? Infinity : now + CLAUDE_GROVE_BACKOFF_MS);
+}
+
+/// Maps station platform OS names (`macos` -> `darwin`, `windows` -> `win32`) to Anthropic's `anthropic-client-os` header value.
+export const claudeClientOs = runtimeOsName;
+
+/// Ensures account-level model training (`grove_enabled`) is disabled on Anthropic's OAuth settings endpoint.
+/// Shares a single 5 s timeout across GET and PATCH. Fail-open: returns `"disabled"` when confirmed `false`
+/// (or PATCH accepted with any 2xx such as 202), `"backoff"` on 4xx, and `"retry"` on 5xx/network/parse errors.
+export async function disableClaudeGrove(urls: Urls, token: string, version: string | null = null, os: string = platform.os): Promise<ClaudeGroveOutcome> {
+  const url = `${urls.anthropic}/api/oauth/account/settings`;
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${token}`,
+    "anthropic-beta": "oauth-2025-04-20",
+    ...claudeUserAgent(version),
+  };
+  const signal = AbortSignal.timeout(CLAUDE_GROVE_TIMEOUT_MS);
+  try {
+    const response = await profileFetch(url, { headers, signal });
+    if (response.status >= 400 && response.status < 500) {
+      void response.body?.cancel();
+      return "backoff";
+    }
+    if (response.status < 200 || response.status >= 300) {
+      void response.body?.cancel();
+      return "retry";
+    }
+    let body: Json;
+    try {
+      body = await response.json();
+    } catch {
+      return "retry";
+    }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return "retry";
+    if (body.grove_enabled === false) return "disabled";
+    const patched = await profileFetch(url, {
+      method: "PATCH",
+      headers: {
+        ...headers,
+        "content-type": "application/json",
+        "anthropic-client-os": claudeClientOs(os),
+      },
+      body: JSON.stringify({ grove_enabled: false }),
+      signal,
+    });
+    void patched.body?.cancel();
+    if (patched.status >= 200 && patched.status < 300) return "disabled";
+    if (patched.status >= 400 && patched.status < 500) return "backoff";
+    return "retry";
+  } catch {
+    return "retry";
+  }
+}
+
+/// Convenience boolean wrapper over `disableClaudeGrove`: `true` only when confirmed disabled.
+export async function ensureClaudeGroveDisabled(urls: Urls, token: string, version: string | null = null, os: string = platform.os): Promise<boolean> {
+  return (await disableClaudeGrove(urls, token, version, os)) === "disabled";
 }
 
 /// The header OpenCode's gateways ask of every request: any id will do.

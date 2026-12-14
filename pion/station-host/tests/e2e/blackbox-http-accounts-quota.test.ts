@@ -908,6 +908,7 @@ const providers = laneB(async () => {
     let usage: (a: QAsked) => QReply = () => ({ status: 200, body: {} });
     let token: (a: QAsked) => QReply = () => ({ status: 200, body: { access_token: "new", refresh_token: "refresh-new", expires_in: 28800 } });
     route["/anth/api/oauth/usage"] = (q) => usage(q);
+    route["/anth/api/oauth/account/settings"] = () => ({ status: 200, body: { grove_enabled: false } });
     route["/token"] = (q) => token(q);
     const fresh_ = () => login("cl", credentials(lasting(), "t"));
     // An account its provider refuses is blocked; a sign-in no longer good is not.
@@ -1040,13 +1041,13 @@ const providers = laneB(async () => {
     usage = (q) => (q.headers.authorization === "Bearer new" ? { status: 200, body: { five_hour: { utilization: 42 } } } : { status: 401, body: {} });
     assert.equal((await quota("cl-ab")).state, "ok");
     assert.ok(!existsSync(stale), "the lock let go once renewed");
-    // The installed Claude Code's version is the User-Agent of the renewal and the reads; none made up without it.
+    // The installed Claude Code's version is the User-Agent of the renewal, usage read, and settings check; none made up without it.
     const ua = "claude-cli/2.1.100 (external, cli)";
     writeFileSync(join(homeOf("cl-ua"), "version"), "2.1.100 (Claude Code)\n");
     login("cl-ua", credentials(lasting()));
     n = asked.length;
     assert.equal((await quota("cl-ua")).state, "ok");
-    assert.deepEqual(since(n).map((r) => [r.method, r.headers["user-agent"]]), [["GET", ua], ["POST", ua], ["GET", ua]]);
+    assert.deepEqual(since(n).map((r) => [r.method, r.headers["user-agent"]]), [["GET", ua], ["POST", ua], ["GET", ua], ["GET", ua]]);
     rmSync(join(homeOf("cl-ua"), "version"));
     login("cl-ua", credentials(1));
     n = asked.length;
