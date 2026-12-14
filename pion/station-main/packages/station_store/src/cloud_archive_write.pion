@@ -534,10 +534,12 @@ fn same_sorted_i64(a : Array[Int64], b : Array[Int64]) -> Bool {
   true
 }
 
-/// Evicts conversation `plan` inside a `BEGIN IMMEDIATE` transaction after re-checking its state.
-pub fn cloud_evict(db : sql_db::Db, plan : CloudEvictPlan, now : Int64) -> Result[Bool, sql_db::SqlError] {
+/// Evicts conversation `plan` inside a `BEGIN IMMEDIATE` transaction after re-checking its state; a round of upkeep's
+/// time (`cooldown_at`) kept with it in the same transaction, none for `evict_now` (store/cloud-archive.ts
+/// `cloudEvictInTx`).
+pub fn cloud_evict(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldown_at : Option[Int64] = None) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    cloud_evict_in_tx(t, plan, now)
+    cloud_evict_in_tx(t, plan, now, cooldown_at)
   })
 }
 
@@ -557,7 +559,7 @@ pub fn cmft_needs_local_evidence(db : sql_db::Db, anchor : String) -> Result[Boo
 
 /// Inner transactional eviction logic (keeps last entry/letter per thread and latest turn per session).
 /// Re-verifies members, threads, max_archived_at, max_n, cloud_evicted_at snapshots, and receipt touched_at.
-fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64) -> Result[Bool, sql_db::SqlError] {
+fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldown_at : Option[Int64]) -> Result[Bool, sql_db::SqlError] {
   // The session can qualify while the station reads the remote archive.
   if cmft_needs_local_evidence(db, plan.anchor)? { return Ok(false) }
   let conv = cloud_conversation(db, plan.anchor)?
@@ -601,6 +603,10 @@ fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64) -> Res
     "UPDATE cloud_archives SET evicted_at = ?2, touched_at = NULL WHERE conversation_key = ?1 AND target_id IN (SELECT value FROM json_each(?3))",
     [base_codec::json_str(plan.anchor), now_j, caw_json_str_list(plan.targets)],
   )?
+  match cooldown_at {
+    Some(at) => set_cloud_last_evict_at(db, at)?
+    None => ()
+  }
   Ok(true)
 }
 

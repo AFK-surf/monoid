@@ -160,8 +160,10 @@ export class CloudArchive {
   #cursor: { archivedAt: number; key: string } | null = null;
   /// Where the last round of `#derivedOnly` stopped.
   #derivedCursor: { archivedAt: number; key: string } | null = null;
-  /// When a round of upkeep last let a conversation go (`EVICT_EVERY_MS`); none since the station started.
+  /// When a round of upkeep last let a conversation go (`EVICT_EVERY_MS`), kept in the store and read from it in the
+  /// first round that holds rounds apart (`#lastEvictLoaded`), so a station started again keeps the time between them.
   #lastEvictAt: number | null = null;
+  #lastEvictLoaded = false;
 
   constructor(d: CloudArchiveDeps) {
     this.#d = d;
@@ -300,6 +302,11 @@ export class CloudArchive {
     const before = new Map<string, { archivedAt: number; key: string } | null>();
     const through = now - SEAL_AFTER_MS;
     const evictEvery = this.#d.most?.evictEveryMs ?? EVICT_EVERY_MS;
+    // (read once it is read: a read failing ends the round, and the next reads again)
+    if (evictEvery > 0 && !this.#lastEvictLoaded) {
+      if (this.#lastEvictAt === null) this.#lastEvictAt = this.#d.store.cloudLastEvictAt();
+      this.#lastEvictLoaded = true;
+    }
     // (none let go this round: a round let some go within EVICT_EVERY_MS; a clock set back holds back nothing)
     const evictHeld = evictEvery > 0 && this.#lastEvictAt !== null && now >= this.#lastEvictAt && now - this.#lastEvictAt < evictEvery;
     let toSeal = 0;
@@ -352,6 +359,7 @@ export class CloudArchive {
       }
     }
     // (a round letting none go keeps the next free to)
+    // (the store kept it with each eviction: `#evictIfDue`)
     if (done.evicted > 0) this.#lastEvictAt = now;
     return done;
   }
@@ -648,7 +656,7 @@ export class CloudArchive {
     if (usable === null) return false;
     // Brought back to be read lately: it stays a while.
     if (usable.receipt.touchedAt !== null && now - usable.receipt.touchedAt < BACK_KEEP_MS) return false;
-    return await this.#evict(anchor, conv, usable);
+    return await this.#evict(anchor, conv, usable, now);
   }
 
   /// Lets conversation `anchor` go from the disk now, whatever its age, if its archive checks out (tests, and an
@@ -662,7 +670,8 @@ export class CloudArchive {
     });
   }
 
-  async #evict(anchor: string, conv: CloudConversation, { receipt, target }: { receipt: CloudReceipt; target: Target }): Promise<boolean> {
+  /// `cooldownAt`: the round of upkeep letting it go (its time kept with the eviction); none for `evictNow`.
+  async #evict(anchor: string, conv: CloudConversation, { receipt, target }: { receipt: CloudReceipt; target: Target }, cooldownAt?: number): Promise<boolean> {
     if (this.#deleting.has(anchor) || cmftBlocksEviction(this.#d.store.db, anchor)) return false;
     let manifest: Manifest;
     let read: ArchiveRead;
@@ -708,7 +717,7 @@ export class CloudArchive {
     const now = this.#targets(true).find((t) => t.t.id === target.t.id);
     if (now === undefined || this.#scope(now) !== this.#scope(target) || now.t.encryptionKey !== target.t.encryptionKey) return false;
     read.check();
-    if (!this.#d.store.cloudEvict(plan)) return false;
+    if (!this.#d.store.cloudEvict(plan, cooldownAt)) return false;
     for (const path of [...going, ...uploads]) {
       const real = await realpath(path).catch(() => null);
       if (real === null || !within(real, realData)) continue;

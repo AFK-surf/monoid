@@ -152,8 +152,10 @@ struct CloudArchive {
   mut active_anchor : String
   recover_most : Int
   mut recovering : Bool
-  /// When a round of upkeep last let a conversation go (`evict_every_ms`); none since the station started.
+  /// When a round of upkeep last let a conversation go (`evict_every_ms`), kept in the store and read from it in the
+  /// first round that holds rounds apart (`last_evict_loaded`), so a station started again keeps the time between them.
   mut last_evict_at : Option[Int64]
+  mut last_evict_loaded : Bool
 }
 
 fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVER_MOST) -> CloudArchive {
@@ -168,6 +170,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     recover_most: if recover_most>0 && recover_most<CLOUD_RECOVER_MOST { recover_most } else { CLOUD_RECOVER_MOST },
     recovering: false,
     last_evict_at: None,
+    last_evict_loaded: false,
   }
 }
 
