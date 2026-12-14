@@ -354,8 +354,8 @@ fn ClientCore::history_slice_summaries(
         let (min_n, max_n, cnt) = span.unwrap_or((0, 0, 0))
         spans.set(id, Some((min_n, max_n, cnt)))
         // A position held under this `thread` generation costs no statement.
-        match self.thread_last_cached(st, id) {
-          Some(last) => sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n })
+        match self.thread_position_cached(st, id) {
+          Some((last, cloud_evicted)) => sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n, cloud_evicted })
           None => need_last.push(id)
         }
       }
@@ -365,20 +365,20 @@ fn ClientCore::history_slice_summaries(
       }
     }
   }
-  let lasts : Array[(Int, Int)] = []
+  let lasts : Array[(Int, Int, Bool)] = []
   if need_last.length() > 0 {
     let rows = match store::history_threads_last_batch(self.db, st, need_last) {
       sql::SqlResult::Ok(rs) => rs
       sql::SqlResult::Err(_) => return false
     }
     for row in rows {
-      let (id, last) = row
+      let (id, last, cloud_evicted) = row
       let (min_n, max_n, cnt) = match spans.get(id) {
         Some(Some(span)) => span
         _ => return false
       }
-      sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n })
-      lasts.push((id, last))
+      sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n, cloud_evicted })
+      lasts.push((id, last, cloud_evicted))
     }
   }
   if missing.length() > 0 {
@@ -399,10 +399,10 @@ fn ClientCore::history_slice_summaries(
   }
   // Positions read under one `thread` generation are held only while it stands.
   if !self.db.is_read_only() && self.db.table_generation("thread") == thread_gen {
-    for pair in lasts { self.thread_last_put(st, pair.0, thread_gen, pair.1) }
+    for row in lasts { self.thread_last_put(st, row.0, thread_gen, row.1, row.2) }
     for id in missing {
       match sums.get(id) {
-        Some(s) => self.thread_last_put(st, id, thread_gen, s.last)
+        Some(s) => self.thread_last_put(st, id, thread_gen, s.last, s.cloud_evicted)
         None => ()
       }
     }
@@ -443,8 +443,9 @@ fn ClientCore::history_tally_slice(self : ClientCore, st : String, ids : Array[I
   if !self.history_slice_summaries(st, ids, sums) { return false }
   for id in ids {
     let s = match sums.get(id) { Some(s) => s; None => return false }
-    // Empty spans have max_n = 0. Uncounted spans still have an exact, possibly negative, maximum.
-    if s.last > s.max_n { behind.set(id, true) }
+    // Empty spans have max_n = 0. Uncounted spans still have an exact, possibly negative, maximum. One let go to the
+    // cloud archive is not brought back in the background, so it is not waited on (`threadsBehindBatch`).
+    if s.last > s.max_n && !s.cloud_evicted { behind.set(id, true) }
   }
   true
 }

@@ -43,12 +43,20 @@ export const threadPut = (set: readonly string[]): string =>
 
 /// A thread's sessions as `thread_member` holds them.
 const THREAD_MEMBERS = "SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session";
+/// Whether a thread's summary says its chat is let go to the station's cloud archive (`"cloudEvicted": true`, kept in
+/// `thread.json` as the station said it, gone as a summary without it is put): `t.json` looked into only where it names
+/// the key, so a thread that does not costs no JSON parse (Pion `HISTORY_CLOUD_EVICTED`, byte for byte). A thread not
+/// held is not (`t.json` NULL).
+export const CLOUD_EVICTED = `CASE WHEN instr(t.json, '"cloudEvicted"') > 0 AND json_type(t.json, '$.cloudEvicted') = 'true' THEN 1 ELSE 0 END`;
+/// `threadCloudEvicted`'s statement (Pion `sql_thread_cloud_evicted`, byte for byte): the thread's key alone looked up.
+export const THREAD_CLOUD_EVICTED = `SELECT ${CLOUD_EVICTED} FROM thread AS t WHERE t.station = ? AND t.id = ?`;
 const LOWEST = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)";
 const HIGHEST = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)";
 /// `entriesFillBatch`'s statement (Pion `sql_history_entries_batch`, byte for byte): each thread's lowest and highest
-/// held looked up once (`MATERIALIZED`), and a thread holding none or one number (`lo = hi`, the key unique) counted
-/// without a third look.
-export const ENTRIES_FILL_BATCH = `WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, ${LOWEST} AS lo, ${HIGHEST} AS hi FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.lo IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= ${COUNTED_MOST} THEN CASE WHEN s.lo = s.hi THEN 1 ELSE (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = s.id) END ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s`;
+/// held looked up once (`MATERIALIZED`), a thread holding none or one number (`lo = hi`, the key unique) counted
+/// without a third look, and whether its chat is let go to the cloud archive (`CLOUD_EVICTED`, of the row its key
+/// already found: no look more).
+export const ENTRIES_FILL_BATCH = `WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, ${LOWEST} AS lo, ${HIGHEST} AS hi, ${CLOUD_EVICTED} AS ev FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.lo IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= ${COUNTED_MOST} THEN CASE WHEN s.lo = s.hi THEN 1 ELSE (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = s.id) END ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0), s.ev FROM s`;
 
 export class SessionsThreadsStore {
   readonly #env: DbEnv;
@@ -497,9 +505,12 @@ export class SessionsThreadsStore {
     return this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND ${older ? "NOT " : ""}${FIRST} ORDER BY sort_at DESC, created_at DESC, id DESC`, [station, station, first]).map((r) => r[0] as number);
   }
 
+  /// Of `ids`, the listed threads whose summary goes further than what is held of them, but those let go to the cloud
+  /// archive (`CLOUD_EVICTED`): those are not brought back in the background, so nothing waits on them (Pion
+  /// `history_tally_slice`).
   threadsBehindBatch(station: string, ids: readonly number[]): number[] {
     if (!ids.length) return [];
-    return this.#env.sql.all("SELECT t.id FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value WHERE t.listed = 1 AND t.last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = t.station AND entry.thread = t.id), 0)", [JSON.stringify(ids), station]).map(row => Number(row[0]));
+    return this.#env.sql.all(`SELECT t.id FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value WHERE t.listed = 1 AND t.last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = t.station AND entry.thread = t.id), 0) AND ${CLOUD_EVICTED} = 0`, [JSON.stringify(ids), station]).map(row => Number(row[0]));
   }
 
   /// Of those, the ones whose summary goes further than the entries held of them (none held, or fewer at the end): what
@@ -525,8 +536,9 @@ export class SessionsThreadsStore {
   /// Batch summary of `ids`'s `thread.last` and held `entry` span (`count`, `min`, `max`), preserving input order
   /// (1:1 with Pion `history_reads.pion` `history_entries_batch`, `ENTRIES_FILL_BATCH`). `count` is -1 for a thread
   /// past `COUNTED_MOST` (`max > 512` or `min < 0`): its holes are looked for a window at a time (`numbersBelow`), so a
-  /// 60,000-entry chat costs a few steps, not a walk of its numbers.
-  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] {
+  /// 60,000-entry chat costs a few steps, not a walk of its numbers. `cloudEvicted`: its chat let go to the station's
+  /// cloud archive (`CLOUD_EVICTED`), which the history leaves there, read only as it is opened.
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number; cloudEvicted: boolean }[] {
     if (ids.length === 0) return [];
     return this.#env.sql
       .all(ENTRIES_FILL_BATCH, [JSON.stringify(ids), station])
@@ -536,6 +548,7 @@ export class SessionsThreadsStore {
         count: r[2] as number,
         min: r[3] as number,
         max: r[4] as number,
+        cloudEvicted: r[5] === 1,
       }));
   }
 
@@ -560,6 +573,12 @@ export class SessionsThreadsStore {
       ? this.#env.sql.all("SELECT key, listed FROM session WHERE station = ? ORDER BY key ASC LIMIT ?", [station, most])
       : this.#env.sql.all("SELECT key, listed FROM session WHERE station = ? AND key > ? ORDER BY key ASC LIMIT ?", [station, after, most]);
     return rows.map((r) => [String(r[0]), r[1] as number]);
+  }
+
+  /// Whether a thread's chat is let go to the station's cloud archive (`THREAD_CLOUD_EVICTED`; Pion
+  /// `thread_cloud_evicted`): false where it is not held.
+  threadCloudEvicted(station: string, id: number): boolean {
+    return this.#env.sql.all(THREAD_CLOUD_EVICTED, [station, id])[0]?.[0] === 1;
   }
 
   /// How far a thread goes as its summary says (0 when none is held).

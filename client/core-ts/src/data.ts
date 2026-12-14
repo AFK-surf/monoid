@@ -4553,8 +4553,14 @@ export class Data {
   }
 
   /// Batch summary of `ids`'s `thread.last` and held `entry` span, preserving input order (`sessions-threads.ts` `entriesFillBatch`).
-  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] {
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number; cloudEvicted: boolean }[] {
     return this.of(station)?.entriesFillBatch(station, ids) ?? [];
+  }
+
+  /// Whether a thread's chat is let go to the station's cloud archive (`sessions-threads.ts` `threadCloudEvicted`).
+  threadCloudEvicted(station: string, id: number): boolean {
+    if (!Number.isInteger(id)) return false;
+    return this.of(station)?.threadCloudEvicted(station, id) ?? false;
   }
 
   /// Of a thread's entries at or below `top`, the highest `most` numbers (`sessions-threads.ts` `numbersBelow`).

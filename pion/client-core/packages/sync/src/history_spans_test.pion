@@ -79,7 +79,7 @@ test "history mixed slices preserve order, repeated ids, holes and current last"
   sh.ran.clear()
   hrb_must(store::history_threads_last_batch(core.db, DL_ST, []) is sql::SqlResult::Ok(_) && sh.ran.length() == 0, "empty batch skips SQL")
   match store::history_threads_last_batch(core.db, DL_ST, [5, 999, 2, 5]) {
-    sql::SqlResult::Ok(rows) => hrb_must(rows == [(5, 40), (999, 0), (2, 40), (5, 40)], "last order")
+    sql::SqlResult::Ok(rows) => hrb_must(rows == [(5, 40, false), (999, 0, false), (2, 40, false), (5, 40, false)], "last order")
     _ => panic("last query failed")
   }
   core.stop()
@@ -135,7 +135,7 @@ test "history partial hits append no reads if either SQL batch fails" {
     None
   })
   let _ = hs_paths(core, [1])
-  for query in ["SELECT k.value, COALESCE(t.last, 0) FROM", store::sql_history_entries_batch()] {
+  for query in ["SELECT k.value, COALESCE(t.last, 0), CASE WHEN", store::sql_history_entries_batch()] {
     fail[0] = query
     core.history.thread_lasts.clear()
     let reads : Array[HistoryRead] = []

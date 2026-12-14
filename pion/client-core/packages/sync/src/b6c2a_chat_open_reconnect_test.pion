@@ -410,7 +410,7 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       }
       return shell::AskResult::Ok(base_codec::json_arr(out))
     }
-    let last_only = stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each")
+    let last_only = stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json")
     if last_only || stmt == store::sql_history_entries_batch() {
       let st = p_str(p, 1)
       let out : Array[base_codec::Json] = []

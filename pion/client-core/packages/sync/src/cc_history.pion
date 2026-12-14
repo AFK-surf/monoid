@@ -378,7 +378,11 @@ fn ClientCore::history_thread_behind(self : ClientCore, st : String, id : Int) -
       sql::SqlResult::Err(_) => 0
     }
   }
-  self.thread_last_read(st, id).unwrap_or(0) > top
+  // (one let go to the cloud archive is not brought back in the background: never behind)
+  match self.thread_position_read(st, id) {
+    Some((last, evicted)) => !evicted && last > top
+    None => false
+  }
 }
 
 /// Update `catching` bookkeeping for one thread without emitting link/header notifications.
@@ -565,6 +569,8 @@ pub fn ClientCore::history_entries_read_summary(
   probes : HoleProbes,
   window : Array[Bool],
 ) -> Option[HistoryRead] {
+  // (its chat let go to the cloud archive: left there, read only as it is opened; `#threadSlice`)
+  if sum.cloud_evicted { return None }
   if sum.cnt < 0 {
     return self.history_long_read(st, sum, probes, window)
   }
@@ -596,10 +602,10 @@ fn ClientCore::history_entries_read(self : ClientCore, st : String, id : Int, wi
   self.history_sync_losses()
   match self.entry_span_cached(st, id) {
     Some(span_opt) => {
-      let last = self.thread_last_read(st, id).unwrap_or(0)
+      let (last, cloud_evicted) = self.thread_position_read(st, id).unwrap_or((0, false))
       let sum = match span_opt {
-        None => store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0 }
-        Some((lo, hi, cnt)) => store::EntryFillSummary::{ id, last, cnt, min_n: lo, max_n: hi }
+        None => store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0, cloud_evicted }
+        Some((lo, hi, cnt)) => store::EntryFillSummary::{ id, last, cnt, min_n: lo, max_n: hi, cloud_evicted }
       }
       if sum.cnt < 0 || sum.max_n <= store::HISTORY_COUNTED_MOST || (sum.min_n >= 1 && sum.cnt == sum.max_n - sum.min_n + 1) {
         return self.history_entries_read_summary(st, sum, self.history_link(st).hole_probes, window)

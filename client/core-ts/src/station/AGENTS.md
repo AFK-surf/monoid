@@ -18,6 +18,7 @@
 - Conditional validators (`sync_tag` for `overview`, `marks`, and `shared`) must commit in the same SQLite transaction as their baseline/validator source; any write path that alters or rewrites a baseline without a fresh validator from the current read must clear its `sync_tag`.
 - `CAUSES` emit keyed list events (`client/core-ts/test/real-size-asked.ts` `listTold`). Whole-list writes happen only at initial fixture load (`UNTOLD` lists exceptions).
 - Core rule 4 (`topics.ts` `start` / `#raise`): subscribing to a topic never opens an independent network channel; it only raises the priority of the existing station sync lane (`Priority.focused`). While a station is `catching` before `/threads` has tallied (`link.catching && !link.catching.tallied`), `prioritizeOpenedThread` schedules the opened thread's summary and bounded continuation pages on that same lane (deduplicated per catching epoch and thread) without altering the opening window or `unreadLine`.
+- A thread whose summary says `cloudEvicted: true` is read only while a page shows it (`sync.ts` `#threadShown`): the history, its tally, a summary come (`putThread`) and attachment corrections ask nothing of it and let go of nothing held, since any read of its log brings it back from the station's cloud archive (`client/core-ts/src/db/sessions-threads.ts` `CLOUD_EVICTED`, the same expression as Pion's).
 
 ## The usage page's reads
 

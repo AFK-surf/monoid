@@ -1684,7 +1684,8 @@ export class AccountDb {
   listedThreadForSession(station: string, session: string): number | null { return this.#sessions.listedThreadForSession(station, session); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
   threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
-  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] { return this.#sessions.entriesFillBatch(station, ids); }
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number; cloudEvicted: boolean }[] { return this.#sessions.entriesFillBatch(station, ids); }
+  threadCloudEvicted(station: string, id: number): boolean { return this.#sessions.threadCloudEvicted(station, id); }
   numbersBelow(station: string, id: number, top: number, most: number): number[] { return this.#sessions.numbersBelow(station, id, top, most); }
   priorityThreads(station: string, first: number): number[] { return this.#sessions.priorityThreads(station, first); }
   unreadPage(station: string, before: number, most: number): number[] { return this.#sessions.unreadPage(station, before, most); }
