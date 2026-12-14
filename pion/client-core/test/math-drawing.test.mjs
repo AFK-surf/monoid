@@ -1,8 +1,7 @@
 // A formula's drawing (`views`' `math_drawing.pion`, through `parity_cli`'s `math.drawing`) end to end: every glyph an
 // outline the UIs hold (`pion/ui/packages/sf_assets_data/src/math_glyphs.pion`, the table `sf`'s `math_inline` reads:
 // one it lacks draws the whole formula as its source), each outline (`client/math/font.json`, the same outlines) drawn
-// upright and inside the drawing, and, with `client/core-ts`'s packages installed, the drawing beside the TypeScript
-// core's (`math.ts`, MathJax): the same size within a third and mostly the same glyphs.
+// upright and inside the drawing.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -97,29 +96,5 @@ test("every formula is drawn, each glyph an outline the UIs hold, upright and in
       assert.ok(w > 0 && h > 0 && x >= -0.5 && y >= -0.5 && x + w <= d.width + 0.5 && y + h <= d.height + 0.5, `${source}: rect`);
     }
     for (const [words, sx, sy] of d.text) assert.ok(words && sx > 0 && sx === sy, `${source}: text`);
-  });
-});
-
-test("beside the TypeScript core's drawing: the same size within a third, mostly the same glyphs", async (t) => {
-  const math = path.join(repoRoot, "client/core-ts/src/math.ts");
-  if (!fs.existsSync(path.join(repoRoot, "client/core-ts/node_modules/@mathjax/src"))) {
-    t.skip("client/core-ts's packages are not installed");
-    return;
-  }
-  const { mathDrawing } = await import(math);
-  FORMULAS.forEach(([source, display], i) => {
-    const ts = mathDrawing(source, display);
-    const pion = drawings[i];
-    assert.ok(ts, `${source}: the TypeScript core draws it`);
-    for (const k of ["width", "height", "baseline"]) {
-      const r = pion[k] / ts[k];
-      assert.ok(r > 0.75 && r < 1.34, `${source}: ${k} ${pion[k]} against ${ts[k]}`);
-    }
-    // Stretched delimiters are made of other pieces by each; the rest are the same glyphs.
-    const ids = (d) => d.draw.map(([id]) => id);
-    const theirs = new Set(ids(ts));
-    const same = ids(pion).filter((id) => theirs.has(id)).length;
-    assert.ok(same >= 0.75 * ids(pion).length, `${source}: ${same} of ${ids(pion).length} glyphs the TypeScript core's`);
-    assert.deepEqual(pion.text.map(([w]) => w), ts.text.map(([w]) => w), `${source}: words`);
   });
 });

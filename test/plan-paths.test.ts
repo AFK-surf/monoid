@@ -54,7 +54,9 @@ test("the usage fixture the core writes runs the core's tests", () => {
 
 test("the app's and the core's sources cold start them together on a branch", () => {
   assert.equal(plan("pion/app/packages/sfbase/src/sign_in.pion").cold_start, "true");
-  assert.equal(plan("client/core-ts/src/core.ts").cold_start, "true");
+  assert.equal(plan("web/src/core/pion-worker.ts").cold_start, "true");
+  assert.equal(plan("pion/app/scripts/memory-idb.mjs").cold_start, "true");
+  assert.equal(plan("client/core-ts/src/core.ts").cold_start, "false");
   assert.equal(plan("pion/app/scripts/cold-start-web.mjs").cold_start, "true");
   assert.equal(plan("pion/client-core/packages/sync/src/client.pion").cold_start, "true");
   assert.equal(plan("pion/client-core/pion.toml").cold_start, "true");

@@ -4,12 +4,11 @@ import { legacyDatabases, openDatabases, stopOnOpen } from "./wasm-open.mjs";
 import { legacyAccounts, writeAccounts, verifyAccounts, stopOnBarrier } from "./wasm-accounts.mjs";
 import { legacyStorage, persistent, verifyIDBErrors } from "./wasm-idb.mjs";
 import { WebStorage } from "../../../web/src/core/web-idb.ts";
-import { t } from "../../../client/core-ts/src/i18n.ts";
 import { shutdownCase, takeover } from "./wasm-shutdown.mjs";
 import { stopDuringWrite } from "./wasm-stop.mjs";
 import { heavyRead } from "./wasm-budget.mjs";
-import { WebHost, WEB_METER } from "@stillfail/core-ts/web";
-import { run } from "../../../client/core-ts/test/run.ts";
+import { WEB_METER } from "../../../web/src/core/wasm-sql.ts";
+import { OldHost, idbWords } from "./wasm-old-host.mjs";
 import { CORE_LOCK, loadSqlite, setSqliteJournal } from "../../../web/src/core/sqlite.ts";
 import { pionSqliteOwner } from "../../../web/src/core/pion-sqlite.ts";
 import { instance } from "./wasm-session.mjs";
@@ -21,7 +20,7 @@ const scalar = (sql, query) => sql.all(query)[0]?.[0];
 const elapsed = from => Math.round((performance.now() - from) * 10) / 10;
 
 function web(load) {
-  return new WebHost(() => { throw new Error("Unexpected UI output") }, false, load);
+  return new OldHost(load);
 }
 
 function inspect(db, expected) {
@@ -40,7 +39,7 @@ async function legacy(seed, count) {
     let db;
     try {
       const host = web(async () => pool);
-      db = await run(host.openDb(name));
+      db = await host.openDb(name);
       const openedMs = elapsed(start);
       const storage = await legacyStorage(host, seed);
       storage.accounts = await legacyAccounts(host, seed);
@@ -116,7 +115,7 @@ async function pion({file, count, mode, role, abort}) {
     pool.memory = () => { info.memoryOpens = (info.memoryOpens ?? 0) + 1; return memory() };
     return use(pool);
   });
-  const store = new WebStorage(t);
+  const store = new WebStorage(idbWords);
   const core = await instance(module, createPionRuntime, owner.open, dir, store, reports, WEB_METER, owner, true);
   if (role === "shutdown") return shutdownCase(mode, dir, owner, core, reports[0], store);
   if (role === "db-open" || role === "db-stop") {
@@ -190,13 +189,13 @@ async function receive({ data }) {
     const host = web(async () => pool);
     let db;
     try {
-      db = await run(host.openDb(name));
+      db = await host.openDb(name);
       check(scalar(db, "PRAGMA integrity_check") === "ok", "damaged after stop");
-      check(await run(host.storageGet("stop-marker")) === null, "second operation lost");
-      const adb = await run(host.storageGet("adb-on"));
+      check(await host.storageGet("stop-marker") === null, "second operation lost");
+      const adb = await host.storageGet("adb-on");
       check(data.abort ? adb === null : new TextDecoder().decode(adb) === "false", "wrong transaction outcome");
-      await run(host.storageSet("stop-marker", new Uint8Array([2])));
-      check((await run(host.storageGet("stop-marker")))[0] === 2, "stale delete");
+      await host.storageSet("stop-marker", new Uint8Array([2]));
+      check((await host.storageGet("stop-marker"))[0] === 2, "stale delete");
       return { reopened:true, integrity:"ok", rolledBack:adb === null };
     } finally { db?.close(); pool.pause() }
   });

@@ -3,8 +3,8 @@
 // back unseen. Two parts:
 //
 // 1. Plans. Every statement `packages/store/src` writes out whole (its string literals, joined where `+` joins them) is
-//    asked `EXPLAIN QUERY PLAN` on a real database both cores made (`client/core-ts/src/db/schema.ts` `migrate`, then
-//    `store::open_account_db`), and so is every statement the store's reads below ran (those built of parts). A plan
+//    asked `EXPLAIN QUERY PLAN` on a real database both cores made (as `client/core-ts/src/db/schema.ts` `migrate` and its
+//    `ensure*` make it, `fixtures/ts-core-made.json` `full`, then `store::open_account_db`), and so is every statement the store's reads below ran (those built of parts). A plan
 //    that reads a table whole (`SCAN <table>`, including full index scans) or sorts in a temporary B-tree is a gap: never one of
 //    `chat`'s, and the rest only those `KNOWN_PLAN_GAPS` names (which only falls: a gap gone is taken off it, a new one
 //    fails). A statement that does not prepare on that database is a gap of its own (`KNOWN_UNPREPARED`).
@@ -20,7 +20,6 @@
 
 import assert from "node:assert/strict";
 import { buildPion, nodeSql, spaced } from "./parity-b6d2-budgets-support.mjs";
-import { MD_LAYOUT } from "../../../client/core-ts/src/db/md-layout.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -29,9 +28,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
-import { THREAD_UNREAD, ensureChatColumns, ensureFilesKept, ensureKept, ensureLetters, ensureLogBytes, ensureLogNumbers, ensureMdKept, ensureMoved, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
-import { SessionsThreadsStore } from "../../../client/core-ts/src/db/sessions-threads.ts";
+import { TS_MADE, tsMade, tsMadeAgain } from "./ts-core-made.mjs";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -226,7 +223,7 @@ const stationsOf = (n) => Array.from({ length: n }, (_, i) => ({ address: `${WS}
 const longText = (n) =>
   `## 第 ${n} 步\n\n见 [PR #${n}](https://github.com/x/y/pull/${n}) 与 https://example.com/${n}。\n\n\`\`\`ts\nexport const f${n} = (x: number) => x * ${n};\n\`\`\`\n\n其中 $O(n \\log n)$：\n\n$$\n\\sum_{i=1}^{${n}} i\n$$\n\n| a | b |\n| - | - |\n| ${n} | ${n * 2} |\n`;
 
-/// A database `schema.ts` made and `open_account_db` opened, holding `size`: `chats` chats spread over its stations
+/// A database `schema.ts` made (`fixtures/ts-core-made.json` `full`) and `open_account_db` opened, holding `size`: `chats` chats spread over its stations
 /// (a project, tags, unread, pinned, mine of each made of its index alone), the first station's chat 1 `messages` long
 /// (people and agents in turn, every sixth long Markdown, every eleventh an edit), every other 12, and its agent's
 /// Slack sayings (`slack_said`, 5,000 at 3×'s scale for its station alone).
@@ -234,10 +231,8 @@ async function workspaceDb(pion, dir, k) {
   const size = SIZES[k];
   const file = path.join(dir, `ws-${k}.db`);
   const sql = nodeSql(file);
-  migrate(sql);
-  ensureChatColumns(sql, () => ({ state: null, watched: false }));
-  // (what `core_runtime`'s `account_db.pion` makes beside `open_account_db`, as `schema.ts` makes them)
-  for (const ensure of [ensureLetters, ensureMoved, ensureKept, ensureLogBytes, ensureLogNumbers, ensureFilesKept, ensureMdKept, ensureSlackSaid, ensureSlackWho]) ensure(sql);
+  // (with what `core_runtime`'s `account_db.pion` makes beside `open_account_db`, as `schema.ts` makes them)
+  tsMade(sql, "full");
   await pion.call(sql, "l5real.initPionDb", {}, false);
   const stations = stationsOf(size.stations);
   sql.exec("BEGIN");
@@ -373,7 +368,7 @@ test("no store statement reads chat whole, and the others' gaps are the known on
   db.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)");
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   db.exec("SAVEPOINT md_copy_plan");
-  db.exec(MD_LAYOUT.MD_START);
+  db.exec(TS_MADE.mdStart);
   db.exec("DELETE FROM meta WHERE key = 'md_kept_copy'");
   const plan = (sql) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
   const gaps = {};
@@ -401,18 +396,7 @@ test("no store statement reads chat whole, and the others' gaps are the known on
     assert.ok(!(key in into), `two statements share the key ${key}`);
     into[key] = bad.join("; ");
   }
-  // The TypeScript core's declared chat reads (`chat-reads.ts`) on the same database, by the same measure: printed
-  // beside the Pion core's, not held here (`client/core-ts/test/chat-plans.test.ts` holds them).
-  const tsGaps = {};
-  for (const [name, decl] of Object.entries(CHAT_READS)) {
-    try {
-      const bad = badOf(plan(decl.sql));
-      if (bad.length) tsGaps[name] = bad.join("; ");
-    } catch (e) {
-      tsGaps[name] = `unprepared: ${String(e.message).slice(0, 80)}`;
-    }
-  }
-  if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ chatGaps, gaps, unprepared, tsGaps }, null, 1));
+  if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ chatGaps, gaps, unprepared }, null, 1));
   db.exec("ROLLBACK TO md_copy_plan; RELEASE md_copy_plan");
   assert.deepEqual(chatScans, KNOWN_CHAT_SCANS, "a statement reads chat whole (KNOWN_CHAT_SCANS only falls)");
   assert.deepEqual(chatGaps, KNOWN_CHAT_PLAN_GAPS, "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)");
@@ -421,8 +405,8 @@ test("no store statement reads chat whole, and the others' gaps are the known on
 });
 
 // The threads a reconnect's tally finds behind among the first of a station (`history_reads.pion`
-// `history_first_found`, byte for byte `sessions-threads.ts` `FIRST_FOUND`), by the same plan on a database the
-// TypeScript core made, one the Pion core's `open_account_db` made (whose `chat_recent` the runtime remakes later), and one from before (`chat_recent` of the first schema's three columns,
+// `history_first_found`, byte for byte `sessions-threads.ts` `FIRST_FOUND`: `fixtures/ts-core-made.json` `historySql`),
+// by the same plan on a database the TypeScript core made, one the Pion core's `open_account_db` made (whose `chat_recent` the runtime remakes later), and one from before (`chat_recent` of the first schema's three columns,
 // `thread_unread` made after the first views): each looked up by the thread's key, of those unread by `thread_unread`,
 // the latest by `thread_listed` as far as its LIMIT and the pinned by `chat_recent`. Never every listed thread of the
 // station walked (`thread_listed`, which SQLite takes without the key named), nor every chat of it (`chat_thread`, which
@@ -444,22 +428,11 @@ const FIRST_FOUND_PLAN = [
 ];
 test("the threads behind among the first are found by three small sets, by one plan on every database", async () => {
   const made = {
-    ts: async (sql) => {
-      migrate(sql);
-      ensureChatColumns(sql, () => ({ state: null, watched: false }));
-      ensureLetters(sql);
-      ensureLogNumbers(sql);
-      sql.exec(THREAD_UNREAD);
-    },
+    ts: async (sql) => tsMade(sql, "firstFound"),
     pion: async (sql) => {
       await pion.call(sql, "l5real.initPionDb", {}, false);
     },
-    before: async (sql) => {
-      migrate(sql);
-      ensureLetters(sql);
-      ensureLogNumbers(sql);
-      sql.exec(THREAD_UNREAD);
-    },
+    before: async (sql) => tsMade(sql, "before"),
   };
   const captureSql = (baseSql, bucket) => ({
     raw: baseSql.raw,
@@ -478,64 +451,49 @@ test("the threads behind among the first are found by three small sets, by one p
     if (name !== "pion") assert.equal(/WHERE archived = 0/.test(recent), name === "ts", `${name}: chat_recent ${recent}`);
     assert.equal(sql.all("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").length, 0, `${name}: no sqlite_stat1`);
 
-    const tsRan = [];
-    const tsSql = captureSql(sql, tsRan);
-    const tsStore = new SessionsThreadsStore(
-      { sql: tsSql, readOnly: false, unbuilt: new Set(), cache: new Map() },
-      { summaryCame() {}, readRows() {}, tellLog() {}, forgetEntries() {} },
-    );
-    tsStore.firstFound();
-
+    // (what the TypeScript core's `SessionsThreadsStore` runs for each, `fixtures/ts-core-made.json` `historySql`)
+    const tsSqlOf = (label) => TS_MADE.historySql[label];
     const ops = [
       {
         label: "threadsBehind",
-        runTs: () => tsStore.threadsBehind("w/a", 20),
         runPion: (s) => pion.call(s, "l5real.history", { what: "threadsBehind", station: "w/a", first: 20 }, false),
         params: ["w/a", 20],
         exactPlan: FIRST_FOUND_PLAN,
       },
       {
         label: "threadIds(false)",
-        runTs: () => tsStore.threadIds("w/a", 20, false),
         runPion: (s) => pion.call(s, "l5real.history", { what: "threadIds", station: "w/a", first: 20, older: false }, false),
         params: ["w/a", 20],
       },
       {
         label: "threadIds(true)",
-        runTs: () => tsStore.threadIds("w/a", 20, true),
         runPion: (s) => pion.call(s, "l5real.history", { what: "threadIds", station: "w/a", first: 20, older: true }, false),
         params: ["w/a", 20],
       },
       {
         label: "entriesBatch",
-        runTs: () => tsStore.entriesFillBatch("w/a", [1, 2]),
         runPion: (s) => pion.call(s, "l5real.history", { what: "entriesBatch", station: "w/a", ids: [1, 2] }, false),
         params: ["[1,2]", "w/a"],
         sameSql: false,
       },
       {
         label: "threadPage",
-        runTs: () => tsStore.threadPage("w/a", 9, 64),
         runPion: (s) => pion.call(s, "l5real.history", { what: "threadPage", station: "w/a", before: 9, most: 64 }, false),
         params: ["w/a", 9, 64],
       },
       {
         label: "sessionPage",
-        runTs: () => tsStore.sessionPage("w/a", "k", 32),
         runPion: (s) => pion.call(s, "l5real.history", { what: "sessionPage", station: "w/a", after: "k", most: 32 }, false),
         params: ["w/a", "k", 32],
       },
       {
         label: "numbersBelow",
-        runTs: () => tsStore.numbersBelow("w/a", 1, 600, 512),
         runPion: (s) => pion.call(s, "l5real.history", { what: "numbersBelow", station: "w/a", thread: 1, top: 600, most: 512 }, false),
         params: ["w/a", 1, 600, 512],
       },
     ];
     for (const op of ops) {
-      tsRan.length = 0;
-      op.runTs();
-      const tsStmt = tsRan[tsRan.length - 1];
+      const tsStmt = op.sameSql === false ? "(not compared)" : tsSqlOf(op.label);
       const pionRan = [];
       await op.runPion(captureSql(sql, pionRan));
       const pionStmt = pionRan.filter((s) => !s.includes("sqlite_master"))[0];
@@ -780,13 +738,8 @@ test("workspaceMarks reads every station's alerts in one statement cold and none
 // (`cc_thread_list.pion` `load_persisted_thread_held`, read out of its source) finds them by key.
 test("a TypeScript core's write on thread drops the digests it makes stale, and the rest survive a cold open", async () => {
   const file = path.join(dir, "thread-digest.db");
-  const make = (sql) => {
-    migrate(sql);
-    ensureChatColumns(sql, () => ({ state: null, watched: false }));
-    for (const ensure of [ensureLetters, ensureMoved, ensureKept, ensureLogBytes, ensureLogNumbers, ensureFilesKept, ensureMdKept, ensureSlackSaid, ensureSlackWho]) ensure(sql);
-  };
   let sql = nodeSql(file);
-  make(sql);
+  tsMade(sql, "full");
   await pion.call(sql, "l5real.initPionDb", {}, false);
   const triggers = sql.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'thread' AND name LIKE 'thread_digest_drop_%' ORDER BY name").map((r) => r[0]);
   assert.deepEqual(triggers, ["thread_digest_drop_del", "thread_digest_drop_ins", "thread_digest_drop_upd"]);
@@ -823,7 +776,7 @@ test("a TypeScript core's write on thread drops the digests it makes stale, and 
 
   // Both cores open it again cold: the TypeScript core's migrations, then the Pion core's `open_account_db`.
   sql = nodeSql(file);
-  make(sql);
+  tsMadeAgain(sql);
   await pion.call(sql, "l5real.initPionDb", {}, false);
   assert.deepEqual(held(), kept, "kept across a cold open of both cores");
   const source = fs.readFileSync(path.join(repoRoot, "pion/client-core/packages/sync/src/cc_thread_list.pion"), "utf8");

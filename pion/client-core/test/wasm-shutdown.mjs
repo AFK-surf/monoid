@@ -2,7 +2,6 @@
 // All faults are at the JS boundary of the original module.
 import { CORE_LOCK, loadSqlite } from "../../../web/src/core/sqlite.ts";
 import { pionSqliteOwner } from "../../../web/src/core/pion-sqlite.ts";
-import { run } from "../../../client/core-ts/test/run.ts";
 
 const check = (ok, message) => { if (!ok) throw new Error(message) };
 const rejected = async p => { try { await p } catch (e) { return e } throw new Error("expected failure") };
@@ -111,7 +110,7 @@ export async function shutdownCase(mode, dir, owner, core, report, store) {
 export function takeover(web) {
   return navigator.locks.request(CORE_LOCK, async lock => {
     const pool = await loadSqlite(true);
-    const db = await run(web(async () => pool).openDb("drive-kept"));
+    const db = await web(async () => pool).openDb("drive-kept");
     try {
       return { lock: lock.name, integrity: db.all("PRAGMA integrity_check")[0][0], value: db.all("SELECT n FROM stop_proof")[0][0] };
     } finally { db.close(); pool.pause() }

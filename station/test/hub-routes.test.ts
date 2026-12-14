@@ -22,7 +22,7 @@ import { Store, newMessage } from "../src/store/store.ts";
 import { digest } from "./reference/digest.ts";
 import { answersSince, openStore } from "./reference/store.ts";
 import { chatMarks, chatRows, chats } from "./reference/views.ts";
-import { OwnHeld, marksOf, rowsShared } from "../../client/core-ts/src/station/rows-made.ts";
+import { marksOf, ownOf, rowsShared } from "./device-rows.ts";
 import { worded } from "../../shared/chat-row.ts";
 import { isDeepStrictEqual } from "node:util";
 import { FakeDriver, settle } from "./hub-fakes.ts";
@@ -1257,7 +1257,7 @@ test("a job's chat named from the sidebar's items as they are, none of their mes
 
 test("a device makes the sidebar from the shared list and marks as the station makes it", async () => {
   // The station made every row again for every viewer at every change, 3 to 10 s each on a station (2026-11-03): a device
-  // makes it from the shared list and viewer marks (client/core-ts/src/station/rows-made.ts), by the same rules.
+  // makes it from the shared list and viewer marks (device-rows.ts, shared/chat-row.ts), by the same rules.
   const r = rig();
   try {
     const made: any[] = [];
@@ -1280,7 +1280,7 @@ test("a device makes the sidebar from the shared list and marks as the station m
     const marks = marksOf(answer);
     assert.ok(marks !== null, JSON.stringify(answer));
     const words = { untitled: tr("en", "station.chat.untitled"), directMessage: tr("en", "station.chat.directMessage"), quotedOnly: tr("en", "station.chat.quotedOnly") };
-    const device = rowsShared(shared, new OwnHeld(marks!, viewer.email), viewer.email, words);
+    const device = rowsShared(shared, ownOf(marks!, viewer.email), words);
     const byId = (rows: any[]) => Object.fromEntries(rows.map((row) => [String(row.id), row]));
     // (the station's rows leave their words to the client, which says them as it takes them: core-ts data.ts `inWords`)
     assert.deepEqual(byId(device), byId(station.map((row: any) => worded(row, words))));

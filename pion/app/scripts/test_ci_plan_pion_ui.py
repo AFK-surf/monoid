@@ -321,6 +321,15 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(plan_paths(["client/shell/src/net.rs"]), {k: (k == "ui_check") for k in ALL_KEYS})
         self.assertTrue(plan_paths(["client/core-ts/src/hosts/bridge.ts"])["client_core_test"])
 
+    def test_operations_and_shapes_run_ui_check(self) -> None:
+        """pion-ui-check's check-structure.mjs reads shared/ops.ts (rule 7) and shared/shapes (rule 8)."""
+        for p in ("shared/ops.ts", "shared/shapes/schema.ts", "shared/shapes/common.ts"):
+            for main in (False, True):
+                res = plan_paths([p], main=main)
+                self.assertTrue(res["ui_check"], msg=(p, main))
+                self.assertTrue(res["client_core_test"], msg=(p, main))
+        self.assertFalse(plan_paths(["shared/lock.ts"])["ui_check"])
+
     def test_core_api_header_runs_hosts_and_core_not_ui_suites(self) -> None:
         res = plan_paths(["pion/client-core/packages/core_abi/native/core_api.h"])
         self.assertEqual(

@@ -331,6 +331,10 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 out["client_core_test"] = True
         elif p == "scripts/native.ts":
             out["client_core_contract"] = True
+        elif p == "shared/ops.ts" or p.startswith("shared/shapes/"):
+            # (pion-ui-check's check-structure.mjs reads the operations' contracts and the clients' runtimes there)
+            out["ui_check"] = True
+            out["client_core_test"] = True
         elif p.startswith(("client/core-ts/src/", "client/i18n/", "shared/")) or p in CORE_SHARED:
             out["client_core_test"] = True
 

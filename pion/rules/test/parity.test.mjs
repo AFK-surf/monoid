@@ -1,5 +1,5 @@
-// The TS client still reads the same locks as the station and cloud. Compare every rule on
-// identical inputs, in addition to the wire vectors, TypeScript oracles and station models.
+// The rules' Wasm (what the station, cloud and web read locks with) on every export: the wire vectors, edge cases, the
+// independent TypeScript oracles and the station's fork-world models, each call counted so none goes unchecked.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -27,15 +27,28 @@ let wasm;
   }
 }
 
-// Import after checking the Wasm wrapper's first evaluation above.
-const { EXPECTED_EXPORTS, frozen, counts, paired } = await import("./paired.mjs");
+const EXPECTED_EXPORTS = [
+  "canonical_of", "entry_text_of", "lower_role",
+  "fold_js", "admit_js", "genesis_js", "apply_js", "signer_js", "admit_one_js",
+  "copied_js", "stepped_js", "fold_held_js", "person_fold_js", "admit_person_js",
+  "cert_ok_js", "vault_ok_js", "item_ok_js", "browser_listing_ok_js", "signer_of_js", "signers_of_js",
+  "vault_supersedes_js", "item_supersedes_js",
+  "tie_of_js", "fork_before_js", "lock_chain_js", "person_chain_js",
+  "roster_js", "carried_js", "roster_carried_js", "roster_moved_js",
+  "state4_js", "state4_carried_js", "state4_moved_js", "linear_js",
+  "bind_digest_js", "ws_tag_js", "body_hash_js", "body_refusal_js",
+];
+// Each export as the Wasm has it, its calls counted (the last test holds every one called).
+const counts = Object.fromEntries(EXPECTED_EXPORTS.map((name) => [name, 0]));
+const paired = Object.fromEntries(EXPECTED_EXPORTS.map((name) => [name, (...args) => {
+  counts[name]++;
+  return wasm[name](...args);
+}]));
 
-test("export surface parity (all 38 functions) and Cloudflare Worker zero-RNG load", () => {
-  assert.deepEqual(Object.keys(frozen).sort(), [...EXPECTED_EXPORTS].sort());
-  for (const name of EXPECTED_EXPORTS) {
-    assert.equal(typeof frozen[name], "function", `Frozen JS missing ${name}`);
-    assert.equal(typeof wasm[name], "function", `Pion missing ${name}`);
-  }
+test("export surface (all 38 functions) and Cloudflare Worker zero-RNG load", () => {
+  const exported = Object.keys(wasm).filter((name) => /_of$|_js$|^lower_role$/.test(name) && typeof wasm[name] === "function").sort();
+  assert.deepEqual(exported, [...EXPECTED_EXPORTS].sort());
+  for (const name of EXPECTED_EXPORTS) assert.equal(typeof wasm[name], "function", `Pion missing ${name}`);
   // Read counters before other tests or TypeScript models use the Wasm module.
   assert.equal(paired.copied_js(), 0);
   assert.equal(paired.stepped_js(), 0);
@@ -165,7 +178,7 @@ test("lock & vault random chains/certs/vaults/items against the TypeScript oracl
           kept.push(next);
           handle = rules;
         }
-        lockChecks += 2; // fold and apply each matched the frozen client independently
+        lockChecks += 2; // fold and apply each checked against the other and the oracle
       }
     }
     const state = oracle.fold(kept, null);
@@ -269,7 +282,7 @@ test("a moved workspace reads both engines’ carried handles", async () => {
   for (const body of data.bodies) paired.body_hash_js(body, c);
 });
 
-test("full rules-fork-check.ts worlds agree with frozen JS and the TypeScript models", async () => {
+test("full rules-fork-check.ts worlds agree with the TypeScript models", async () => {
   const { pool, WORKERS } = await import("../../../station/test/lock-fork-pool.ts");
   const { FAMILIES, sum } = await import("../../../station/test/rules-fork-runner.ts");
   const { VARIANTS } = await import("../../../station/test/lock-fork-choice-model.ts");
@@ -303,7 +316,7 @@ test("full rules-fork-check.ts worlds agree with frozen JS and the TypeScript mo
     console.log(`parity ${t} workers=${WORKERS} jobs=${times.length} sum_ms=${Math.round(times.reduce((a, b) => a + b, 0))} max_ms=${Math.round(Math.max(0, ...times))}`);
   }
   console.log(`parity worlds=${out.worlds} chains=${out.checks} branched=${out.branched} refused=${out.refusedSeen} statements=${out.statements} carried=${out.more.carried} dual_calls=${calls} model_diffs=${out.differ.length}`);
-  assert.ok(calls > 0, "fork checker did not use the paired rules");
+  assert.ok(calls > 0, "fork checker did not use the Wasm rules");
   assert.ok(out.worlds > 0 && out.checks > 0 && out.branched > 0 && out.refusedSeen > 0 && out.more.carried > 0);
 });
 
@@ -955,8 +968,8 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
   assert.ok(canonical({ a: 1 }) === '{"a":1}');
 });
 
-test("every rule was compared with the frozen client", () => {
-  console.log("JS/Wasm calls by function", JSON.stringify(counts));
+test("every rule was called", () => {
+  console.log("Wasm calls by function", JSON.stringify(counts));
   assert.equal(EXPECTED_EXPORTS.length, 38);
   for (const name of EXPECTED_EXPORTS) assert.ok(counts[name] > 0, `missing comparison for ${name}`);
 });

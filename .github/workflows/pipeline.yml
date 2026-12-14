@@ -2012,9 +2012,9 @@ jobs:
           fi
           du -sh "$RUNNER_TEMP/station/stillfail"
 
-  # A branch: the real client core (client/core-ts on Node, an empty data directory) cold started under the pure-Pion web
-  # app, to its sign-in page (pion/app/scripts/cold-start-web.mjs: the core's handshake and accounts, the page drawn,
-  # auth.begin asked). The bundle built as pion-ui.yml's pion-app-web-build builds it, on its CAS, without wasm-opt or
+  # A branch: the real client core (pion/client-core's core.wasm through startPionWeb, in-memory IndexedDB and OPFS, an
+  # empty data directory) cold started under the pure-Pion web app, to its sign-in page
+  # (pion/app/scripts/cold-start-web.mjs: the core's handshake and accounts, the page drawn, auth.begin asked). The bundle built as pion-ui.yml's pion-app-web-build builds it, on its CAS, without wasm-opt or
   # esbuild's minifying: what is tried is the app, not what serves it.
   check-cold-start:
     needs: plan
@@ -2074,10 +2074,10 @@ jobs:
           key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-      - name: The web app built, the core's packages beside it
+      - name: The web app built (its core.wasm), the web's packages beside it
         run: |
           set -eu
-          (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline > /dev/null) & deps=$!
+          (pnpm install --frozen-lockfile --prefer-offline > /dev/null) & deps=$!
           "$PIONC" fetch pion/app > /dev/null
           PION_NO_WASM_OPT=1 STILLFAIL_WEB_JS_MINIFY=0 STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
           wait "$deps"

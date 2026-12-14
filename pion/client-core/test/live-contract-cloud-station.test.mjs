@@ -6,8 +6,9 @@
 // `/v1/auth/logout`, `/v1/auth/password`), `cloud/src/account.ts` (`refresh`: the retry of the last rotation alone),
 // `cloud/src/password.ts` (`passwordAccounts`, `passwordIdentity`, `passwordSignIn`), `cloud/src/api.ts`
 // (`socketToken`), `cloud/src/directory/types.ts` (`EVENTS_PROTOCOLS`),
-// `station/src/api/oldest.ts` (`OLDEST_CORE`, `buildOf`, `COUNTED_FROM`) and `client/core-ts/src/station/oldest.ts`
-// (`OLDEST_STATION`). A field, name or encoding of the core's that drifts from them fails here.
+// `station/src/api/oldest.ts` (`OLDEST_CORE`, `buildOf`, `COUNTED_FROM`) and the core's own
+// `packages/sync/src/station_build.pion` (`OLDEST_STATION`, the headers it says). A field, name or encoding of the
+// core's that drifts from them fails here.
 //
 // Every wait is on what the core or the loopback servers said (no sleeps, no retries). Needs `pionc` (`PIONC`), the
 // Pion runtime (`PION_RT_DIR`) and a `libstillfail_shell` (`client/target/debug`, or `scripts/native.ts`'s prebuilt).
@@ -28,7 +29,7 @@ import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
 import { registerMultiAccountTests } from "./live-contract-multi-account.mjs";
 import { registerHubTests } from "./live-contract-hub.mjs";
-import { digest as rowDigest } from "../../../client/core-ts/src/digest.ts";
+import { digest as rowDigest } from "../../../shared/digest.ts";
 import { changed } from "../../../station/src/api/routes/changed.ts";
 import { json as stationJson } from "../../../station/src/api/request.ts";
 import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
@@ -92,8 +93,9 @@ const runtimeCompatTs = read("station/src/api/runtime-compat.ts");
 const agentRuntimeTs = read("station/src/agents/runtime.ts");
 const eventRoutesTs = read("station/src/api/routes/events.ts");
 const chatRoutes = read("station/src/api/routes/chats.ts");
-const stationRequestsTs = read("client/core-ts/src/station/requests.ts");
-const stationLinkTs = read("client/core-ts/src/station/link.ts");
+const stationBuild = read("pion/client-core/packages/sync/src/station_build.pion");
+const stationReads = read("pion/client-core/packages/sync/src/cc_station_reads.pion");
+const stationReconnect = read("pion/client-core/packages/sync/src/station_events_reconnect.pion");
 const STATION = {
   entries: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/entries$/`),
   letters: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/letters$/`),
@@ -104,8 +106,9 @@ const STATION = {
   profileServicesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "PROFILE_SERVICES_HEADER"),
   legacyRuntimes: listOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "LEGACY"),
   runtimeKinds: listOf(agentRuntimeTs, "station/src/agents/runtime.ts", "RUNTIME_KINDS"),
-  langHeader: stringOf(stationRequestsTs, "client/core-ts/src/station/requests.ts", "LANG_HEADER"),
-  readsHeader: stringOf(stationRequestsTs, "client/core-ts/src/station/requests.ts", "READS"),
+  langHeader: stringOf(stationBuild, "station_build.pion", "LANG_HEADER"),
+  // (said as it is by every read the core posts: held in SAID below)
+  readsHeader: "stillfail-reads",
 };
 const hubRoutes = read("station/src/api/routes/hub.ts");
 const sessionRoutes = read("station/src/api/routes/sessions.ts");
@@ -114,7 +117,7 @@ const movedRoute = regexAfter(hubRoutes, "station/src/api/routes/hub.ts", "patte
 const markRoutes = read("station/src/mesh/serve.ts");
 const paceRoutes = read("station/src/api/routes/accounts.ts");
 const presetRoutes = read("station/src/api/routes/presets.ts");
-const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "client/core-ts/src/station/oldest.ts", "OLDEST_STATION");
+const OLDEST_STATION = numberOf(stationBuild, "station_build.pion", "OLDEST_STATION");
 
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
@@ -163,20 +166,19 @@ const SAID = [
     'const profilePatch = overviewPatch && param(r, "profilePatch") === "1";',
     'langOf(param(r, "lang") ?? r.lang)',
   ]],
-  ["client/core-ts/src/station/requests.ts", stationRequestsTs, [
-    'export const LANG_HEADER = "stillfail-lang";',
-    'h.push(["stillfail-runtimes", RUNTIMES.join(",")]);',
-    'h.push(["stillfail-profile-services", "1"]);',
+  ["pion/client-core/packages/sync/src/station_build.pion", stationBuild, [
+    'pub let LANG_HEADER : String = "stillfail-lang"',
+    'pub let RUNTIMES_HEADER : String = "stillfail-runtimes"',
+    'pub let PROFILE_SERVICES_HEADER : String = "stillfail-profile-services"',
   ]],
-  ["client/core-ts/src/station/link.ts", stationLinkTs, [
-    'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"];',
+  ["pion/client-core/packages/sync/src/cc_station_reads.pion", stationReads, ['base_headers.push(("stillfail-reads", "1"))']],
+  ["pion/client-core/packages/sync/src/station_events_reconnect.pion", stationReconnect, [
+    'let query : Array[String] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"]',
   ]],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
 
   // (a workspace's plugins, an agent's asks and an installed plugin's module, as the Pion station's member door and
-  // syncing thread answer them: client/core-ts/src/views/plugins.ts and plugin-module.ts, pion/client-core
-  // cc_plugins.pion, cc_plugin_asks.pion and cc_plugin_module.pion)
-  ["client/core-ts/src/views/plugin-module.ts", read("client/core-ts/src/views/plugin-module.ts"), ['moduleOf(env, at, `sha256=${c.sha256}`, size, c.sha256, stands)']],
+  // syncing thread answer them: pion/client-core cc_plugins.pion, cc_plugin_asks.pion and cc_plugin_module.pion)
   ["pion/client-core/packages/sync/src/cc_plugin_module.pion", read("pion/client-core/packages/sync/src/cc_plugin_module.pion"), ['self.plugin_module_k(st, f, "sha256=" + a.sha256, size.to_int(), a.sha256,']],
   ["pion/station-host/host_sessions/src/plugins_door.pion", read("pion/station-host/host_sessions/src/plugins_door.pion"), [
     'route == ("GET", "/plugins")',
@@ -1059,9 +1061,8 @@ test("live contract: the contract read from the cloud's and station's sources", 
   assert.ok(validId("01ARZ3NDEKTSV4RRFFQ69G5FAV") && !validId("81ARZ3NDEKTSV4RRFFQ69G5FAV"));
   assert.ok(CLOUD.appRedirects.includes("stillfail://auth/callback"));
   assert.deepEqual(CLOUD.eventsProtocols, ["stillfail-events"]);
-  // The core keeps the same floor for stations as the TypeScript core (`station_build.pion` `OLDEST_STATION`).
-  const pionOldest = numberOf(read("pion/client-core/packages/sync/src/station_build.pion"), "station_build.pion", "OLDEST_STATION");
-  assert.equal(pionOldest, OLDEST_STATION, "pion/client-core OLDEST_STATION follows client/core-ts/src/station/oldest.ts");
+  // The core's floor for stations (`station_build.pion` `OLDEST_STATION`), the one the refusal below is held to: a build.
+  assert.ok(Number.isInteger(OLDEST_STATION) && OLDEST_STATION > 0, `OLDEST_STATION ${OLDEST_STATION}`);
   // The core advertises every runtime the real station runs (`station/src/agents/runtime.ts` `RUNTIME_KINDS`),
   // matching both Node and Pion stations (`runtime_compat.pion` `KNOWN_RUNTIME_KINDS`), never falling back to `LEGACY`.
   const pionRuntimes = listOf(read("pion/client-core/packages/present/src/choose_words.pion"), "choose_words.pion", "CHOOSE_RUNTIMES");
