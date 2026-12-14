@@ -141,6 +141,10 @@ fn run_smoke_sql_db(world : World, db_path : String) -> Unit {
     Ok(said) => io_println(world, said)
     Err(msg) => panic("sql schema selftest failed: " + msg)
   }
+  match run_sql_schema_shared_selftest(world, db_path + "-schema-shared") {
+    Ok(said) => io_println(world, said)
+    Err(msg) => panic("sql shared schema selftest failed: " + msg)
+  }
   match run_js_json_selftest() {
     Ok(_) => ()
     Err(msg) => panic("js_json selftest failed: " + msg)

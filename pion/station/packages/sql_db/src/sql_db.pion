@@ -183,6 +183,9 @@ fn Kept::drop_all(self : Kept) -> Unit {
 
 pub struct Db {
   raw : sqlite_ffi::Db
+  /// What it was opened by (`""` for a mock): with the file's identity, what `sqlite_master` is shared under
+  /// between connections (schema.pion's `schema_file_key`).
+  path : String
   kept : Kept
   /// How many statements this connection prepared (each a miss of `kept`).
   mut prepares : Int
@@ -632,6 +635,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
   }
   let db = Db::{
     raw: raw,
+    path: path,
     kept: Kept::new(),
     prepares: 0,
     changed: 0,
@@ -669,8 +673,11 @@ pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 }
 
 /// Open or create a SQLite database (with OPEN_CREATE; supports `:memory:`).
+/// What other connections knew of a file once at `path` is let go (a file made again there may take its inode).
 pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
-  open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)
+  let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
+  shared_schema_forget_path(path)
+  Ok(db)
 }
 
 /// Pure-Pion sentinel `Db` handle for unit tests that inject a custom `close_db` transport
@@ -678,6 +685,7 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 pub fn Db::mock_for_test(handle : Int64) -> Db {
   Db::{
     raw: sqlite_ffi::Db::{ handle: handle },
+    path: "",
     kept: Kept::new(),
     prepares: 0,
     changed: 0,
@@ -839,6 +847,7 @@ pub fn Db::backup_from(self : Db, src : Db) -> Result[Unit, SqlError] {
   self.forget_cols()
   match done {
     Ok(_) => {
+      shared_schema_forget_path(self.path)
       self.kept.drop_all()
       Ok(())
     }
