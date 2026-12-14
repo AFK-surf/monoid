@@ -40,6 +40,10 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
     }
   }, loc="src/sfpages/stations_list.pion@stillfail")
   let stations = fn() { stations_now.get() }
+  // (how many of them safe mode leaves out, for the strip over them: their rows say `unprotected`)
+  let unprotected_now : signals::Computed[Int] = signals::computed(fn(_) {
+    collections::arr_iter(stations().unwrap_or([])).filter(fn(st) { settings::flag(Some(st), "unprotected") }).count()
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
   // (station addresses in stable order—this machine first, then workspace join order—compared by value so online/offline
   // flapping and metric/name updates update in place without jumping rows or re-running other rows' card-piece bindings)
   let addresses_now : signals::Computed[Array[String]] = signals::computed(fn(_) {
@@ -117,7 +121,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         let out : Array[String] = if a.length() == 0 && rigs.is_empty() {
           ["first"]
         } else {
-          let xs : Array[String] = ["overview"]
+          let xs : Array[String] = if unprotected_now.get() > 0 { ["unprotected", "overview"] } else { ["overview"] }
           if hub() is Some(_) {
             xs.push("hub")
           }
@@ -162,6 +166,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }
       }, loc="src/sfpages/stations_list.pion@stillfail")
       "first" => stations_first_scene_node(b, core, here, add, adding)
+      "unprotected" => safe_mode_list_banner_node(b, core, here, fn() { unprotected_now.get() })
       "overview" => {
         let summed = signals::computed(fn(_) {
           stations_overview_summary(stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_view(core, here()).value)
