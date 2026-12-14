@@ -3126,5 +3126,10 @@ pub fn settings_rows_rule_node(card : view::View, side : Double) -> Unit {
   if !comma_look_set.untracked() {
     return
   }
-  card.between(.By(fn() { if comma_look() { Some(view::between_line(rule_color(), width=rule_w, inset=(-side, -side))) } else { Option::None } }), loc="src/controls/tokens.pion@ui") |> ignore
+  card.between(.By(fn() { if comma_look() { Some(view::between_line(rule_color(), width=rule_w, inset=(-side, -side))) } else { Option::None } }), loc="src/controls/tokens.pion@ui").lends(rows_ruled_lent, true) |> ignore
 }
+
+///|
+/// What a card that draws the lines between its rows itself (settings_rows_rule_node) lends what is made on it: a row
+/// rule a page puts in by hand there (card_rule_node) draws none, so no line is drawn twice.
+let rows_ruled_lent : view::Lent[Bool] = view::Lent::new()
