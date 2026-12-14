@@ -110,6 +110,20 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
       _ => Some(r)
     }
   }
+  let flush_piece = fn(card : view::View, corner : Double) {
+    card.clips(.Is(true), loc="src/controls/card_piece_node.pion@ui").lends(flush_list_lent, true).lends(rows_ruled_lent, true) |> ignore
+    held(card, fn() { 0.0 }, fn() { 0.0 })
+    // (the hairline over every row but the card's first, across all of it)
+    card.box(fn(rule) {
+      rule
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/controls/card_piece_node.pion@ui")
+      .height(.Is(Some(rule_w)), loc="src/controls/card_piece_node.pion@ui")
+      .ground(.By(fn() { if top() { 0L } else { rule_color() } }), loc="src/controls/card_piece_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/card_piece_node.pion@ui")
+    |> ignore
+    piece_rim_node(card, top, foot, corner)
+  }
   if parent.lent(panel_in_lent) is Some(p) && !p.small {
     parent.box(made_for=loc, fn(k) {
       style_node(k, fn() {
@@ -204,18 +218,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         .lends(part_at, PartAt::{ ..at, list: true, card: false })
         |> ignore
         if flush {
-          card.clips(.Is(true), loc="src/controls/card_piece_node.pion@ui").lends(flush_list_lent, true) |> ignore
-          held(card, fn() { 0.0 }, fn() { 0.0 })
-          // (the hairline over every row but the card's first, across all of it)
-          card.box(fn(rule) {
-            rule
-            .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/controls/card_piece_node.pion@ui")
-            .height(.Is(Some(rule_w)), loc="src/controls/card_piece_node.pion@ui")
-            .ground(.By(fn() { if top() { 0L } else { rule_color() } }), loc="src/controls/card_piece_node.pion@ui")
-            |> ignore
-          }, loc="src/controls/card_piece_node.pion@ui")
-          |> ignore
-          piece_rim_node(card, top, foot, corner)
+          flush_piece(card, corner)
         } else {
           if comma_made {
             card.clips(.Is(true), loc="src/controls/card_piece_node.pion@ui") |> ignore
@@ -248,20 +251,23 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
   parent.box(made_for=loc, fn(room) {
     room.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui") |> ignore
     room.box(fn(card) {
+      let flush = flush_list_card(card)
       card
       .grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui")
-      .padding(.Is((pad, 0.0, pad, 0.0)), loc="src/controls/card_piece_node.pion@ui")
+      .padding(.Is(if flush { (0.0, 0.0, 0.0, 0.0) } else { (pad, 0.0, pad, 0.0) }), loc="src/controls/card_piece_node.pion@ui")
       .min_height(.By(fn() { least(corner) }), loc="src/controls/card_piece_node.pion@ui")
       .corners(.By(fn() { corners(corner) }), loc="src/controls/card_piece_node.pion@ui")
       .ground(.By(fn() { if comma { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/card_piece_node.pion@ui")
       .clips(.Is(true), loc="src/controls/card_piece_node.pion@ui")
       .lends(on_card_lent, true)
       |> ignore
-      if comma {
-        piece_rim_node(card, top, foot, corner)
+      if flush {
+        flush_piece(card, corner)
+      } else {
+        if comma { piece_rim_node(card, top, foot, corner) }
+        corner_card_node(card, fn() { corner }, inset=fn() { pad })
+        held(card, fn() { if top() { pad } else { 0.0 } }, fn() { if foot() { pad } else { 0.0 } })
       }
-      corner_card_node(card, fn() { corner }, inset=fn() { pad })
-      held(card, fn() { if top() { pad } else { 0.0 } }, fn() { if foot() { pad } else { 0.0 } })
     }, loc="src/controls/card_piece_node.pion@ui")
     |> ignore
     under(room, fn() { if foot() { card_piece_under } else { 0.0 } })

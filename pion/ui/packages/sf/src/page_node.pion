@@ -1117,20 +1117,23 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
     room.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/controls/page_node.pion@ui") |> ignore
     room.box(fn(card) {
       let comma_made = comma_look_set.untracked()
+      let flush = flush_list_card(card)
+      let inset = if flush { 0.0 } else { pad }
       card
-      .padding(.Is((pad, pad, pad, pad)), loc="src/controls/page_node.pion@ui")
+      .padding(.Is((inset, inset, inset, inset)), loc="src/controls/page_node.pion@ui")
       .radius(.Is(look_corner(corner)), loc="src/controls/page_node.pion@ui")
       .ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui")
       .clips(.Is(true), loc="src/controls/page_node.pion@ui")
       .lends(on_card_lent, true)
       |> ignore
+      if flush { card.lends(flush_list_lent, true) |> ignore }
       if comma_made {
         card
         .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
         |> ignore
       }
       corner_card_node(card, fn() { look_corner(corner) }, inset=fn() { pad })
-      settings_rows_rule_node(card, pad)
+      settings_rows_rule_node(card, inset)
       rows(card)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1366,8 +1369,10 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   }
   // (on a card, concentric with the card's corner as it is drawn: in Comma's look the step of Comma's scale for the
   // card's (look_corner) less how far in the row stands, not the step for the row's own, which stands off its curve)
-  let corner = if in_panel is Option::None {
-    if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else { look_concentric(group_corner, list_pad) }
+  let corner = if list_row_flush(parent) {
+    0.0
+  } else if in_panel is Option::None {
+    if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else if comma_look_now() && card && in_pane_node(parent) { look_concentric(card_corner, corner_inset) } else { look_concentric(group_corner, list_pad) }
   } else if at.small {
     small_panel_inner(r_menu)
   } else {
@@ -1652,7 +1657,8 @@ pub fn row_end_button_node(parent : view::View, label : () -> String, press : ()
   let busy = match busy { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
-  button_node(loc=loc, parent, label, press, tone=tone, busy=busy, disabled=disabled).margin(.Is((0.0, 0.0, -button_padx, 0.0)), loc="src/controls/page_node.pion@ui")
+  let margin_end = if list_row_flush(parent) { 0.0 } else { -button_padx }
+  button_node(loc=loc, parent, label, press, tone=tone, busy=busy, disabled=disabled).margin(.Is((0.0, 0.0, margin_end, 0.0)), loc="src/controls/page_node.pion@ui")
 }
 
 ///|
@@ -1933,8 +1939,8 @@ pub fn control_row_node(parent : view::View, title : () -> String, control : (vi
     r
     // (at its end as far in as holds a switch on its title's line out of the row's and the card's corners, every
     // switch of a card at one edge)
-    .padding(.Is((text_in, text_in, dmax(text_in, group_corner - list_pad), text_in)), loc="src/controls/page_node.pion@ui")
-    .radius(.Is(paint::concentric(group_corner, list_pad)), loc="src/controls/page_node.pion@ui")
+    .padding(.Is((text_in, text_in, if list_row_flush(parent) { text_in } else { dmax(text_in, group_corner - list_pad) }, text_in)), loc="src/controls/page_node.pion@ui")
+    .radius(.Is(if list_row_flush(parent) { 0.0 } else { look_concentric(group_corner, list_pad) }), loc="src/controls/page_node.pion@ui")
     .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -2432,7 +2438,8 @@ pub fn corner_row_node(parent : view::View, words : () -> String, end : (view::V
   let pad = if pane { corner_inset } else { list_pad }
   let corner = if pane { card_corner } else { list_card_corner }
   let want = paint::capsule_in(corner, button_height())
-  let extra = dmax(0.0, want - pad)
+  let flush = list_row_flush(parent)
+  let extra = if flush { corner_inset } else { dmax(0.0, want - pad) }
   let ends = if wide && pane { card_pad - wide_row_over } else { pad }
   parent.box(made_for=loc, fn(row) {
     row
@@ -2444,7 +2451,7 @@ pub fn corner_row_node(parent : view::View, words : () -> String, end : (view::V
     |> ignore
     words_node(row, words, fn() { pg_row_title }, loc="src/controls/page_node.pion@ui").grow(.Is(1.0), loc="src/controls/page_node.pion@ui").shrink(.Is(1.0), loc="src/controls/page_node.pion@ui") |> ignore
     row.box(fn(e) {
-      e.margin(.Is((0.0, 0.0, want - ends, 0.0)), loc="src/controls/page_node.pion@ui") |> ignore
+      e.margin(.Is((0.0, 0.0, if flush { text_in } else { want - ends }, 0.0)), loc="src/controls/page_node.pion@ui") |> ignore
       end(e)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
