@@ -145,6 +145,10 @@ struct Copies {
   // Each kept copy's handover retry by `ws\norigin`: tries, when next, and the stations it was due to then (copies.ts
   // `#handBackoff` `shouldKey`): kept while those are the same, so a change elsewhere does not start it over.
   hand_backoff : Map[String, (Int, Int64, String)]
+  // Each kept copy's handover retries by the stations it was due to (copies.ts `#handBackoffSets`), the last
+  // HAND_BACKOFF_SETS_CAP: tries and when next, so a keeper let back in and out again flips who should keep it and back
+  // without the backoff of those it flips back to starting over. Kept while the copy is here.
+  hand_backoff_sets : Map[String, station_common::BoundedFifoMap[(Int, Int64)]]
   peer_zstd : Map[String, Bool]
   // Which stations said they take heads as patches (`heads`, copies.ts `#peerPatch`).
   peer_patch : Map[String, Bool]
@@ -177,7 +181,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let refresh = LiveRefresh::{said:said,wake:wake,woken:woken}
   let s3 = S3Backup::start(w,s,data,exports,history,refresh,plane=Some(plane))
   let h = CopiesHandle::{s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new()}
-  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
+  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
   let kept = kept_root(real_data(data))
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(data,kept,r,h,fn() -> Int64 { clock_now_ms(w) }) }; None => break } } })
   spawn(s,fn() -> Unit { h.chats.serve(w,data) })
@@ -380,6 +384,7 @@ fn Copies::said(self : Copies, w : World, item : String, now : Int64) -> Unit {
     "p" => self.gather(now)
     "c" => {
       self.read_backup(w)
+      self.hand_backoff_sets.clear()
       for target in self.backup.s3 { if target.include_transcripts { self.want_transcripts = true } }
       self.gather(now)
     }
