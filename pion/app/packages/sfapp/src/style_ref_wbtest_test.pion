@@ -72,38 +72,41 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // The wide spinner's cycle_look pivot comes from the Float instance bounds, within one ULP
   // of the former Double pivot. At 3× Metal, finding differs in 4 of 9,216,000 pixels and
   // checking in 6, by at most 1/255 per channel. Both dark frames match exactly.
+  // invar ce6dce3c (f2c5cf78): the narrow lists write each instance's 64 floats (format 10, was 4 with 32), so slots
+  // left out before (36..39) show and the rounded cut's own slots (60..63) are there; every instance where it was,
+  // and the narrow waiting page's 3× Metal picture the same to the byte as a30f124e's in light and dark.
   inspect_eq((out.to_string()).to_string(), (
-    #|waiting narrow 13618:ab4abfcc
+    #|waiting narrow 20450:b508397c
     #|waiting wide 14772:60034925
-    #|waiting-dark narrow 13540:975fd96d
+    #|waiting-dark narrow 20372:55527849
     #|waiting-dark wide 14714:f949cbf1
-    #|finding narrow 22483:47a815d8
+    #|finding narrow 29763:1d3b1bc9
     #|finding wide 23956:d7cddd6f
-    #|finding-dark narrow 22410:c8b13b20
+    #|finding-dark narrow 29690:192c7f9b
     #|finding-dark wide 23903:465ebd12
-    #|code narrow 13480:11f611a8
+    #|code narrow 20220:4034274a
     #|code wide 14749:575d0c4c
-    #|code-dark narrow 13357:d62dbed7
+    #|code-dark narrow 20097:9f6a8c27
     #|code-dark wide 14646:33136476
-    #|wrong narrow 13883:2786020e
+    #|wrong narrow 20863:55a7a0d0
     #|wrong wide 15210:4c74848b
-    #|wrong-dark narrow 13715:79daf80f
+    #|wrong-dark narrow 20695:480ad509
     #|wrong-dark wide 15062:16fbe14b
-    #|checking narrow 20506:e0beb12a
+    #|checking narrow 26998:b79b7b7f
     #|checking wide 21927:c7e22e5b
-    #|checking-dark narrow 20468:4118f69a
+    #|checking-dark narrow 26960:6e1be0ad
     #|checking-dark wide 21909:b48f368a
-    #|none narrow 15903:fa8485dc
+    #|none narrow 23851:8eae0890
     #|none wide 17281:4d1fb4a6
-    #|none-dark narrow 15789:1fec4eb5
+    #|none-dark narrow 23737:2ece42c1
     #|none-dark wide 17187:c2170198
-    #|failed narrow 8907:f288888a
+    #|failed narrow 13435:b6835342
     #|failed wide 9631:5fd441ac
-    #|failed-dark narrow 8853:e9baefe3
+    #|failed-dark narrow 13381:33fd5447
     #|failed-dark wide 9597:499c2728
-    #|nocode narrow 13618:ab4abfcc
+    #|nocode narrow 20450:b508397c
     #|nocode wide 14772:60034925
-    #|nocode-dark narrow 13540:975fd96d
+    #|nocode-dark narrow 20372:55527849
     #|nocode-dark wide 14714:f949cbf1
     #|
 
@@ -159,16 +162,19 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // invar#1021: vector shapes rasterize into A8 glyph atlas tiles (kind 11) with legacy kind 12 segment rows removed.
   // invar a30f124e: the A8 atlas packs the wide ones' icon tiles 1–3 rows higher (v 78→77, 388→385, 238→235, 275→272,
   // 442→439); every instance on screen where it was, the same to the byte but for that.
+  // invar ce6dce3c (f2c5cf78): on the narrow ones a card's rounded cut is its shape whole (60..63, every corner round
+  // where its foot passes under the window's, 26/27 and 30/31 no longer zeroed) and the square cut the parent's grown
+  // 1pt around it (16..19) so its AA ramp shows; every instance where it was, the wide ones the same to the byte.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 36980:271a559
-    #|station narrow 65679:f696bb54
-    #|me-reading narrow 30655:e23a0a8c
+    #|settings narrow 41137:68c8546
+    #|station narrow 76959:5e95b095
+    #|me-reading narrow 33776:4fa9039f
     #|settings wide 58173:1a55e216
     #|station wide 86272:1707dd31
     #|me-reading wide 51950:a5c62740
-    #|settings-dark narrow 36963:eba983bd
-    #|station-dark narrow 65387:3a4e3e3b
-    #|me-reading-dark narrow 30732:1c058303
+    #|settings-dark narrow 41120:102deba
+    #|station-dark narrow 76667:5ce61638
+    #|me-reading-dark narrow 33853:a2373410
     #|settings-dark wide 57768:c11668ef
     #|station-dark wide 85696:1e396388
     #|me-reading-dark wide 51675:376117fe
