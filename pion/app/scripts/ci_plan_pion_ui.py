@@ -11,8 +11,7 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   ui_suites            10 heavy pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins'
                        protocol and registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
-  host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links + iOS's
-                       dual-core switch's and host's C)
+  host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station;
                        the client core's web packages to wasm32)

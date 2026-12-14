@@ -50,7 +50,7 @@ C=${MBUI_CACHE:-$HOME/stillfail-ci/mbui}
 WORK=$A
 RELEASE_DIR=${RELEASE_DIR:-$C/release}
 # Which core the apps run (STILLFAIL_CORE): pion alone, the Pion core's, nothing of Hermes in any app it makes or puts
-# (check-zero-hermes.sh; iOS, the one app still carrying both cores, is not made here).
+# (check-zero-hermes.sh; iOS is not made here).
 CORE=${STILLFAIL_CORE:-pion}
 [ "$CORE" = pion ] || { echo "beta: STILLFAIL_CORE is pion alone, not $CORE" >&2; exit 1; }
 # (the platform scripts this runs build the core asked)
@@ -83,7 +83,7 @@ APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/ap
   pion/client-core pion/base pion/rules pion/sched
   pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock
   pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto
-  client/shell client/i18n client/Cargo.toml client/Cargo.lock pion/client-core/packages/core_abi/native/core_api.h pion/client-core/packages/core_runtime/native/apple_collate.h pion/client-core/packages/core_runtime/native/win_collate.h pion/client-core/packages/core_abi/native/listen_api.h
+  client/shell client/i18n client/Cargo.toml client/Cargo.lock
   libs/mesh-transport media vendor
   pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
   shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts

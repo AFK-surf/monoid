@@ -85,7 +85,7 @@ function findShellLib() {
     }
   } catch {}
   throw new Error(
-    "libstillfail_shell not found; run `sh pion/app/scripts/core.sh apple` first",
+    "libstillfail_shell not found; run `sh pion/app/scripts/core.sh shell-apple` first",
   );
 }
 
