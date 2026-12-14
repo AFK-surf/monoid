@@ -651,6 +651,11 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
     }
   }
   if to_seal > 0 { done.sealed = self.seal_groups(db,anchors)? }
+  match self.last_evict_at {
+    // (a clock set back holds back nothing)
+    Some(at) if self.cfg.evict_every_ms > 0L && now >= at && now - at < self.cfg.evict_every_ms => return Ok(done)
+    _ => ()
+  }
   for anchor in anchors {
     if self.is_stopping() || days <= 0 || done.evicted>=self.cfg.evict_most { break }
     match self.evict_if_due(db,anchor,now,days) {
@@ -659,6 +664,8 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
       Err(e) => (self.cfg.log_warn)("Archive eviction deferred: "+e)
     }
   }
+  // (a round letting none go keeps the next free to)
+  if done.evicted > 0 { self.last_evict_at = Some(now) }
   Ok(done)
 }
 

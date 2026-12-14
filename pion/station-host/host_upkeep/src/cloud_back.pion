@@ -345,6 +345,7 @@ fn worker_archive(
     check_most: CLOUD_CHECK_MOST,
     seal_most: CLOUD_SEAL_MOST,
     evict_most: CLOUD_EVICT_MOST,
+    evict_every_ms: CLOUD_EVICT_EVERY_MS,
   })
   if interactive { holder.push(archive) }
   archive
