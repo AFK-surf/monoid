@@ -55,6 +55,7 @@ fn heap_request_at(
   write_snapshot : (String, Bytes) -> Result[Unit, String] = fs_write_private_atomic_bytes,
   sample_allocator : () -> os::AllocatorStats = zero_allocator_stats,
   memory_trend : () -> String = fn() -> String { "null" },
+  sample_sqlite : () -> SqliteMemory = zero_sqlite_memory,
 ) -> Bool {
   let pid_str = pid.to_string()
   let req = dir + "/heap.request"
@@ -63,6 +64,7 @@ fn heap_request_at(
   let _ = station_sys::unlink(claimed)
   let (rss_bytes, open_fds) = sample_metrics()
   let alloc = sample_allocator()
+  let sq = sample_sqlite()
   let started = now_ms()
   let file_name = "heap-" + started.to_string() + ".pion-heap.json"
   let path = dir + "/" + file_name
@@ -93,6 +95,19 @@ fn heap_request_at(
   + uptime_ms.to_string()
   + ",\"allocator\":"
   + alloc_json
+  + ",\"sqlite\":{\"usedBytes\":"
+  + sq.used.to_string()
+  + ",\"highwaterBytes\":"
+  + sq.highwater.to_string()
+  + ",\"connections\":"
+  + sq.conns.to_string()
+  + ",\"connectionsMost\":"
+  + sq.conns_most.to_string()
+  + ",\"statements\":"
+  + sq.stmts.to_string()
+  + ",\"statementsMost\":"
+  + sq.stmts_most.to_string()
+  + "}"
   + ",\"memoryTrend\":"
   + memory_trend()
   + "}"
@@ -132,6 +147,7 @@ fn heap_request(w : World, dir : String) -> Unit {
     log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) },
     sample_allocator=fn() -> os::AllocatorStats { os::allocator_stats(w) },
     memory_trend=fn() -> String { memory_trend_summary_text(dir, getpid()) },
+    sample_sqlite=sqlite_memory_now,
   )
 }
 

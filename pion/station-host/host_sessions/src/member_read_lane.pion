@@ -75,6 +75,14 @@ pub struct ReadConn {
   memory_cache : readops_local::MemoryCache
 }
 
+/// Lets go of the clean pages both its connections' caches keep (`sql_db::Db::release_memory`), on the lane thread
+/// holding them, once it went idle.
+fn ReadConn::release_memory(self : ReadConn) -> Unit {
+  self.db.release_memory()
+  if self.same { return }
+  match self.writer { Some(w) => w.release_memory(); None => () }
+}
+
 /// Whether the lane this connection is of began to stop: what it read since may be cut short, so it is not answered.
 fn ReadConn::stopped(self : ReadConn) -> Bool {
   match self.stop { Some(p) => sql_db::stop_word_said(p); None => false }
@@ -456,6 +464,7 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
       trimmed_idle,
       fn() -> Option[LaneJob] { queue.recv() },
       fn(ms : Int64) -> Result[Option[LaneJob], Unit] { queue.recv_timeout(ms) },
+      on_idle=fn() -> Unit { match conn { Some(c) => c.release_memory(); None => () } },
     )
     trimmed_idle = idle
     match next {

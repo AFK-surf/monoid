@@ -115,6 +115,12 @@ extern int sqlite3_stmt_status(sqlite3_stmt *stmt, int op, int resetFlg);
 extern void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg);
 extern int sqlite3_busy_handler(sqlite3 *db, int (*cb)(void *, int), void *arg);
 extern int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg);
+#ifndef STQ_USE_SF_SQLITE3
+// (an app's shell exports none of these: `stq_memory_*` answer 0 there, and a release runs `PRAGMA shrink_memory`)
+extern int64_t sqlite3_memory_used(void);
+extern int64_t sqlite3_memory_highwater(int resetFlag);
+extern int sqlite3_db_release_memory(sqlite3 *db);
+#endif
 extern int sqlite3_bind_parameter_count(sqlite3_stmt *stmt);
 extern int sqlite3_bind_null(sqlite3_stmt *stmt, int i);
 extern int sqlite3_bind_int64(sqlite3_stmt *stmt, int i, int64_t v);
@@ -1105,6 +1111,38 @@ int64_t stq_cache_misses(int64_t db_h) {
     int cur = 0, hi = 0;
     sqlite3_db_status(db, STQ_DBSTATUS_CACHE_MISS, &cur, &hi, 0);
     return cur < 0 ? 0 : (int64_t)cur;
+}
+
+int64_t stq_memory_used(void) {
+#ifdef STQ_USE_SF_SQLITE3
+    return 0;
+#else
+    int64_t n = sqlite3_memory_used();
+    return n < 0 ? 0 : n;
+#endif
+}
+
+int64_t stq_memory_highwater(int32_t reset) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)reset;
+    return 0;
+#else
+    int64_t n = sqlite3_memory_highwater(reset != 0);
+    return n < 0 ? 0 : n;
+#endif
+}
+
+int32_t stq_db_release_memory(int64_t db_h) {
+    // (looked up with no lock, as every call on a connection: only the thread holding it calls this)
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return STQ_SQLITE_MISUSE;
+    }
+#ifdef STQ_USE_SF_SQLITE3
+    return (int32_t)sqlite3_exec(db, "PRAGMA shrink_memory", NULL, NULL, NULL);
+#else
+    return (int32_t)sqlite3_db_release_memory(db);
+#endif
 }
 
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {

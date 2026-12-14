@@ -33,6 +33,8 @@ struct sqlite3 {
     void *busy_arg;
     int cache_misses;
     int errcode;
+    int64_t cached; // bytes its page cache keeps (`sqlite3_db_release_memory` frees them)
+    int released;
 };
 
 struct sqlite3_stmt {
@@ -79,6 +81,35 @@ int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) {
     (void)resetFlg;
     *cur = op == 8 ? db->cache_misses : 0;
     *hiwtr = 0;
+    return 0;
+}
+
+// SQLite's allocator as the mock keeps it: bytes held now and the most held, the whole process's.
+static int64_t g_mem_used = 1024, g_mem_high = 1024;
+
+int64_t sqlite3_memory_used(void) { return g_mem_used; }
+
+int64_t sqlite3_memory_highwater(int reset) {
+    int64_t hi = g_mem_high;
+    if (reset) {
+        g_mem_high = g_mem_used;
+    }
+    return hi;
+}
+
+// A read that fills the connection's page cache with `pages` pages of 4 KiB.
+static void mock_fill_cache(sqlite3 *db, int pages) {
+    db->cached += (int64_t)pages * 4096;
+    g_mem_used += (int64_t)pages * 4096;
+    if (g_mem_used > g_mem_high) {
+        g_mem_high = g_mem_used;
+    }
+}
+
+int sqlite3_db_release_memory(sqlite3 *db) {
+    g_mem_used -= db->cached;
+    db->cached = 0;
+    db->released++;
     return 0;
 }
 
@@ -666,7 +697,37 @@ static void test_stop_word(void) {
     REQUIRE(stq_stop_on(db, &word) == 21);
 }
 
+// The allocator's bytes and its most, the whole process's, and one connection's clean pages let go on its thread: a
+// handle closed or never opened is refused, nothing freed.
+static void test_release_memory(void) {
+    int64_t db = stq_open("release.db", 2 | 64 | 32768, 250);
+    REQUIRE(db > 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    int64_t base = stq_memory_used();
+    REQUIRE(base > 0);
+    REQUIRE(stq_memory_highwater(0) >= base);
+    // (a table written and scanned whole: its pages kept by the connection's cache)
+    mock_fill_cache(conn, 256);
+    int64_t full = stq_memory_used();
+    REQUIRE(full == base + 256 * 4096);
+    REQUIRE(stq_memory_highwater(0) >= full);
+    REQUIRE(stq_db_release_memory(db) == 0);
+    REQUIRE(conn->released == 1 && conn->cached == 0);
+    int64_t after = stq_memory_used();
+    REQUIRE(after < full && after == base);
+    // (the most stays till it is reset, then it is what is held now)
+    REQUIRE(stq_memory_highwater(1) >= full);
+    REQUIRE(stq_memory_highwater(0) == after);
+    // (nothing kept: let go again, nothing more freed)
+    REQUIRE(stq_db_release_memory(db) == 0 && stq_memory_used() == after);
+    REQUIRE(stq_close(db) == 0);
+    REQUIRE(stq_db_release_memory(db) == 21);
+    REQUIRE(stq_db_release_memory(0) == 21);
+    REQUIRE(stq_db_release_memory(-1) == 21);
+}
+
 int main(void) {
+    test_release_memory();
     test_budgets();
     test_stop_word();
     test_unlocked_lookups();

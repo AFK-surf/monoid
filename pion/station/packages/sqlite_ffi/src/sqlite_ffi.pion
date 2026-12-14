@@ -41,6 +41,9 @@ extern "C" fn stq_strict() -> Int64
 extern "C" fn stq_set_meter_off(off : Int) -> Unit
 extern "C" fn stq_meter_off() -> Int
 extern "C" fn stq_cache_misses(db : Int64) -> Int64
+extern "C" fn stq_memory_used() -> Int64
+extern "C" fn stq_memory_highwater(reset : Int) -> Int64
+extern "C" fn stq_db_release_memory(db : Int64) -> Int
 extern "C" fn stq_meter_entry(db : Int64, hash : Int64, text : Ptr, len : Int) -> Int
 extern "C" fn stq_meter_note(stmt : Int64, db : Int64, idx : Int, us : Int64, ended_us : Int64, preempted : Int) -> Int64
 extern "C" fn stq_meter_note_exec(db : Int64, idx : Int, steps : Int64, us : Int64, ended_us : Int64, preempted : Int) -> Int
@@ -293,6 +296,22 @@ pub fn word_load(word : Ptr) -> Int64 {
 /// The connection's page cache misses so far (`SQLITE_DBSTATUS_CACHE_MISS`).
 pub fn Db::cache_misses(self : Db) -> Int64 {
   stq_cache_misses(self.handle)
+}
+
+/// The bytes SQLite's allocator holds now, the whole process's (`sqlite3_memory_used`): any thread, no lock.
+pub fn memory_used() -> Int64 {
+  stq_memory_used()
+}
+
+/// The most bytes SQLite's allocator has held (`sqlite3_memory_highwater`), set to what it holds now when `reset`.
+pub fn memory_highwater(reset~ : Bool = false) -> Int64 {
+  stq_memory_highwater(if reset { 1 } else { 0 })
+}
+
+/// Lets go of the clean pages the connection's caches keep (`sqlite3_db_release_memory`), on the thread holding it:
+/// `SQLITE_OK`, or `SQLITE_MISUSE` for a connection closed.
+pub fn Db::release_memory(self : Db) -> Int {
+  stq_db_release_memory(self.handle)
 }
 
 /// Where the process counts what waits for it: an aligned 64-bit word read atomically, alive while any budget is.
