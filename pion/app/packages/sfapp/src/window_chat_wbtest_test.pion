@@ -671,3 +671,125 @@ test "wide chat bar scheme A: standalone window has minimal [pin, more, dock] (m
     if first_open.v { panic("\{platform}: main window chat info popover opened unexpectedly") }
   }
 }
+
+///|
+/// The button in window `wid` whose label starts with `start`: its rect.
+fn cw_button_at(t : ui::Tester, wid : Int, start : String) -> Option[(Double, Double, Double, Double)] {
+  let found : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+  t.in_window(wid, fn() {
+    for b in t.all(.Button) {
+      if b.label.starts_with(start) {
+        found.v = Some(b.rect)
+        break
+      }
+    }
+  })
+  found.v
+}
+
+///|
+test "大屏: in a chat's window of its own, narrow (520×740) and wide (960×780), its 请求中 row opens the agent's history in that window's own panel, the first window's untouched; closed by its close and by Escape" {
+  for size in [(520.0, 740.0), (960.0, 780.0)] {
+    let (ww, wh) = size
+    let at = "\{ww}×\{wh}"
+    let calls : Array[Made] = []
+    let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, window_inset=true, before=fn(s) { made.v = Some(s) }, windows_beside=true)
+    t.set_window_beside_size(1, ww, wh)
+    t.run_for(ui::move_most_ms)
+    let src = collections::opt_unwrap(made.v)
+    sfbase::chat_window_open(src, cw_chat) |> ignore
+    t.run_for(ui::move_most_ms)
+    let (wid, _) = t.windows_beside()[0]
+    let close_label = sf::t("web-pages.chat.closePanel")
+    let nav_before = sfbase::app.nav.depth()
+    // (its row of what the agent does now, then its mark over the composer: each opens its history there)
+    // (its row of what the agent does now, twice: closed by its close, then by Escape; its mark over the composer pins
+    // the agent's card, which opens the history through the same way, sfbase's open_detail)
+    for item in [("请求中 row", "Claude：", false), ("请求中 row again", "Claude：", false)] {
+      let (how, press, _) = item
+      match cw_button_at(t, wid, press) {
+        Some((x, y, w, h)) => t.in_window(wid, fn() { t.tap(x + w / 2.0, y + h / 2.0) })
+        Option::None => panic("\{at} \{how}: no \{press} in the window")
+      }
+      t.run_for(ui::move_most_ms)
+      if cw_button_at(t, wid, close_label) is Option::None {
+        panic("\{at} \{how}: no panel in the window: \{cw_listed(cw_words(t, wid))}")
+      }
+      if !cw_finds(t, wid, "只看收发") || !cw_finds(t, wid, "详情") {
+        panic("\{at} \{how}: the panel shows no history of the agent: \{cw_listed(cw_words(t, wid))}")
+      }
+      // (the first window as it was: no tab in the chat's panel there, no page pushed)
+      if signals::untracked(fn() { sfdesk::side_now(src, cw_chat).0.length() }) != 0 {
+        panic("\{at} \{how}: a tab opened in the first window's panel")
+      }
+      if sfbase::app.nav.depth() != nav_before {
+        panic("\{at} \{how}: a page pushed in the first window")
+      }
+      // (its close clear of a Mac's three buttons, the window's tree whole)
+      match cw_button_at(t, wid, close_label) {
+        Some((x, _, w, _)) => if x < 72.0 || x + w > ww { panic("\{at} \{how}: its close under the window's buttons or past its end: x=\{x} w=\{w}") }
+        Option::None => panic("\{at} \{how}: no close")
+      }
+      t.in_window(wid, fn() {
+        let faults = t.corner_faults()
+        if !faults.is_empty() { panic("\{at} \{how}: corner faults: \{cw_listed(faults)}") }
+      })
+      // (closed: by its close, then by Escape)
+      if how == "请求中 row" {
+        if !cw_press(t, wid, close_label) { panic("\{at}: no close to press") }
+      } else {
+        t.in_window(wid, fn() { t.key_named("esc") |> ignore })
+      }
+      t.run_for(ui::move_most_ms)
+      if cw_button_at(t, wid, close_label) is Some(_) || cw_finds(t, wid, "只看收发") {
+        panic("\{at} \{how}: the panel not closed")
+      }
+    }
+  }
+}
+
+///|
+test "大屏 in Comma's look: a narrow chat window's panel a drawer in the look's corner, its close concentric in it, no corner fault" {
+  let calls : Array[Made] = []
+  let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, window_inset=true, env=[("MBUI_LOOK", "comma")], before=fn(s) { made.v = Some(s) }, windows_beside=true)
+  t.set_window_beside_size(1, 520.0, 740.0)
+  t.run_for(ui::move_most_ms)
+  let src = collections::opt_unwrap(made.v)
+  sfbase::chat_window_open(src, cw_chat) |> ignore
+  t.run_for(ui::move_most_ms)
+  let (wid, _) = t.windows_beside()[0]
+  match cw_button_at(t, wid, "Claude：") {
+    Some((x, y, w, h)) => t.in_window(wid, fn() { t.tap(x + w / 2.0, y + h / 2.0) })
+    Option::None => panic("no 请求中 row in the window")
+  }
+  t.run_for(ui::move_most_ms)
+  let want = sf::look_corner(sf::pane_corner)
+  let drawer : signals::Ref[Option[Array[Double]]] = signals::ref_new(Option::None)
+  t.in_window(wid, fn() {
+    for d in t.drawn_instances() {
+      if d[5] == 6.0 && d[2] > 300.0 && d[3] > 600.0 {
+        drawer.v = Some(d)
+      }
+    }
+    let faults = t.corner_faults()
+    if !faults.is_empty() { panic("corner faults: \{cw_listed(faults)}") }
+  })
+  let d = match drawer.v {
+    Some(d) => d
+    Option::None => panic("no drawer's glass in the window")
+  }
+  for c in [d[36], d[37], d[38], d[39]] {
+    if (c - want).abs() > 0.5 { panic("the drawer cornered \{c}, not the look's \{want}") }
+  }
+  // (its close as far in from the drawer's top as from its end)
+  match cw_button_at(t, wid, sf::t("web-pages.chat.closePanel")) {
+    Some((x, y, w, _)) => {
+      let top = y - d[1]
+      let end = d[0] + d[2] - (x + w)
+      if (top - end).abs() > 1.0 { panic("its close \{top} from the drawer's top, \{end} from its end") }
+    }
+    Option::None => panic("no close")
+  }
+}

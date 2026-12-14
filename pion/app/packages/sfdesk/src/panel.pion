@@ -434,6 +434,10 @@ fn side_put_beside(r : sfbase::ChatRef) -> Unit {
 /// when already in front and visible, closed; on the tape with the panel off screen, brought into view; else opened
 /// in front, whole (side_tab_open).
 pub fn side_toggle(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
+  // (the chat in a window of its own: that window's panel, window_side.pion)
+  if window_side_toggle(src, r, tab) {
+    return
+  }
   let (tabs, front) = side_now(src, r)
   if tabs.contains(tab) && front == tab {
     if !tape_bring_side_if_hidden(r) {
@@ -453,6 +457,10 @@ pub fn side_toggle(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
 pub fn side_tab_open(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
   // (in a window of its own: that window to the front instead, sfbase's tab_window_front)
   if sfbase::tab_window_front(r, tab) is Some(_) {
+    return
+  }
+  // (the chat in a window of its own: that window's panel, window_side.pion)
+  if window_side_open(src, r, tab) {
     return
   }
   // (asked from a chat's window of its own: the panel is the first window's, that window to the front)

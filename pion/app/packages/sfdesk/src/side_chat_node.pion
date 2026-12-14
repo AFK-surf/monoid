@@ -54,6 +54,11 @@ pub fn notice_chat_node(q : view::View, src : sfbase::Source, c : sfbase::ChatRe
 }
 
 ///|
+/// How far before the top of a side chat's list (under its panel's or drawer's head, no bar over it) what goes on past
+/// it fades out: as far as a panel's list fades (sf's panel_list_fade).
+let side_chat_top_fade : Double = 24.0
+
+///|
 /// Side chat `c` made as nodes in `p`: its own source (its reads let go with `p`) holding the chat's subscription, its
 /// words picked with the mouse and its menu, felt as it comes to need its viewer; its messages, the composer in their
 /// list's foot.
@@ -72,7 +77,7 @@ fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, ti
   p.ground(.By(ground_of), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, own, c)
-  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, composer=fn(n) {
+  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, top_fade=side_chat_top_fade, composer=fn(n) {
     n
     .box(fn(at) { sfpages::chat_composer_node(at, own, c, shows=shows, tips=tips, apart=fn() { false }) }, loc="src/sfdesk/side_chat_node.pion@stillfail")
     |> ignore

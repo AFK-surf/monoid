@@ -923,7 +923,7 @@ fn chat_table_kept(tables : collections::OrderedMap[String, (view::Scroll, view:
 /// what covers the list's top comes to be (the bar's second row measured as the bar is laid out, after the list was
 /// made, or pressed open or shut; none: never another), where the list the page put somewhere and the reader has not
 /// moved since glides on with it, what it put there not under it (chat_stand_again).
-fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]]) -> view::View {
+fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]], top_fade? : Double) -> view::View {
   let sending = match sending { Some(v2) => v2, None => fn() { [] } }
   let core = match core { Some(v2) => v2, None => Option::None }
   let cover = match cover { Some(v2) => v2, None => fn() { bar_foot } }
@@ -938,6 +938,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let read = match read { Some(v2) => v2, None => fn(_, _, _, _, _) { } }
   let shows = match shows { Some(v2) => v2, None => fn() { true } }
   let msgs = match msgs { Some(v2) => v2, None => fn() { Option::None } }
+  let top_fade = top_fade.unwrap_or(0.0)
 
   // (its rows move only for a cause said: chat_page_body_node's, @view.transition)
   v.transitions_only() |> ignore
@@ -1938,6 +1939,16 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     // (the composer, the round buttons over it, the rail), past the narrower width the list is laid out at, and was cut
     // there, the composer's ＋ and send gone from it as the panel set off)
     // (cut at rest, bound to the way only once a column has first set off on one, at that cause)
+    // (in a panel's room with no bar over its top (a notice's or a side chat's drawer): what goes on past its top
+    // fades out towards it as a panel's list does (panel_list_node), not cut there; at its top, nothing faded)
+    if top_fade > 0.0 {
+      o.fades(.By(fn() {
+        let at = scroll.drawn(o.tree)
+        let top = scroll.tuck_height()
+        (0.0, sf::dclamp(at - top, 0.0, top_fade), 0.0, 0.0)
+      }), smooth=true, loc="src/sfpages/chat_body_node.pion@stillfail")
+      |> ignore
+    }
     let chat_k = here.station + "\u{1}" + here.session
     let bind = fn() { o.clips(.By(fn() { sfbase::column_laid(chat_k, o).by <= 0.0 }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore }
     if signals::untracked(fn() { sfbase::column_set_off_count() > 0 }) {

@@ -491,40 +491,7 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
           |> ignore
         }
         tab_enter(q, agent, way, dir)
-        if agent == tab_full_mark {
-          // (over the whole window: nothing of it here meanwhile, tab_full_node.mbt)
-          ()
-        } else if agent == "" {
-          // (no tab of the tree's in front: nothing, every tab the panel shows is the tree's, side_node_tab)
-          ()
-        } else if sfbase::view_tab_file(agent) is Some(_) {
-          tab_held_beside(q, r, agent)
-          side_view_node(q, src, r, agent, fn(n) { side_whole(src, n) }, full_of(r, agent))
-        } else if tab_service(agent) is Some(job) {
-          tab_held_beside(q, r, agent)
-          service_tab_node(q, src, r, job, Option::None, full_of(r, agent), Option::None, tips)
-        } else if tab_file(agent) is Some((session, path, name)) {
-          tab_held_beside(q, r, agent)
-          file_tab_node(q, src, r, session, path, name, full_of(r, agent), tips)
-        } else if side_screen_tab(agent) is Some(_) {
-          side_screen_node(q, src, r, agent, fn() { side_shown(src, r).0 }, false, shows=pane_shows(serial))
-        } else if side_adb_tab(agent) is Some(station) {
-          side_adb_node(q, src, station)
-        } else if side_files_tab(agent) is Some(station) {
-          side_files_node(q, q_src, r, station, fn() { sf::foot_corner(sf::button_height(), ftab_side, ftab_under) }, tips)
-        } else if side_station_tab(agent) is Some(station) {
-          side_station_node(q, src, station, tips, fn() { side_whole(src, q) }, false)
-        } else if side_terminal_tab(agent) {
-          side_terminal_node(q, src, r, agent)
-        } else if web_tab(agent) is Some(_) {
-          side_web_node(q, src, r, agent)
-        } else if sfpages::side_tab(agent) {
-          side_chat_node(q, src, r, agent, tips, fn(c) { side_chat_became(r, c) }, fn(c) { side_chat_failed(r, c) })
-        } else if side_own_tab(agent) {
-          side_own_node(q, q_src, r, agent, tips, sf::pane_foot_card)
-        } else {
-          side_history_node(q, q_src, r, agent, tips)
-        }
+        side_tab_body_node(q, src, q_src, r, agent, tips, fn() { side_shown(src, r).0 }, pane_shows(serial), fn(n) { side_whole(src, n) })
       }, at_once=true, keeps_max=6, keep_if=fn(tab_key) {
         let (agent, gen) = tab_key
         // Check fullscreen/window handoff signals (`tab_full`/`window_has_tab`, never `held_full`) first so
@@ -570,6 +537,47 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
     // its edge, beside the page only
     col.show(at_once=true, fn() { !over() && open() }, fn(e) { side_edge_node(e, src, fn() { side_change(src, r, "clear", Option::None) }, tips) }, loc="src/sfdesk/panel_node.pion@stillfail")
   }, loc="src/sfdesk/panel_node.pion@stillfail")
+}
+
+///|
+/// What tab `agent` beside chat `r` shows in `q` (as large as the panel under its bar): the main window's panel's
+/// (side_panel_node) and a chat's window of its own's (window_side_node) alike. `q_src` the tab's own source, parked
+/// with it; `tabs` the panel's tabs, `shows` whether what it is in shows, `whole` how wide the panel is at rest.
+fn side_tab_body_node(q : view::View, src : sfbase::Source, q_src : sfbase::Source, r : sfbase::ChatRef, agent : String, tips : sf::TipLayer, tabs : () -> Array[String], shows : () -> Bool, whole : (view::View) -> Double) -> Unit {
+  if agent == tab_full_mark {
+    // (over the whole window: nothing of it here meanwhile, tab_full_node.mbt)
+    ()
+  } else if agent == "" {
+    // (no tab of the tree's in front: nothing, every tab the panel shows is the tree's, side_node_tab)
+    ()
+  } else if sfbase::view_tab_file(agent) is Some(_) {
+    tab_held_beside(q, r, agent)
+    side_view_node(q, src, r, agent, whole, full_of(r, agent))
+  } else if tab_service(agent) is Some(job) {
+    tab_held_beside(q, r, agent)
+    service_tab_node(q, src, r, job, Option::None, full_of(r, agent), Option::None, tips)
+  } else if tab_file(agent) is Some((session, path, name)) {
+    tab_held_beside(q, r, agent)
+    file_tab_node(q, src, r, session, path, name, full_of(r, agent), tips)
+  } else if side_screen_tab(agent) is Some(_) {
+    side_screen_node(q, src, r, agent, tabs, false, shows=shows)
+  } else if side_adb_tab(agent) is Some(station) {
+    side_adb_node(q, src, station)
+  } else if side_files_tab(agent) is Some(station) {
+    side_files_node(q, q_src, r, station, fn() { sf::foot_corner(sf::button_height(), ftab_side, ftab_under) }, tips)
+  } else if side_station_tab(agent) is Some(station) {
+    side_station_node(q, src, station, tips, fn() { whole(q) }, false)
+  } else if side_terminal_tab(agent) {
+    side_terminal_node(q, src, r, agent)
+  } else if web_tab(agent) is Some(_) {
+    side_web_node(q, src, r, agent)
+  } else if sfpages::side_tab(agent) {
+    side_chat_node(q, src, r, agent, tips, fn(c) { side_chat_became(r, c) }, fn(c) { side_chat_failed(r, c) })
+  } else if side_own_tab(agent) {
+    side_own_node(q, q_src, r, agent, tips, sf::pane_foot_card)
+  } else {
+    side_history_node(q, q_src, r, agent, tips)
+  }
 }
 
 ///|

@@ -1142,3 +1142,91 @@ test "mobile: Chat Y on top with drawer X open -> chat notice for Y closes drawe
     }
   }
 }
+
+///|
+/// The notice drawer's solid ground (docked across the window's width, `w` wide, its edge bled past the window's sides)
+/// in the last frame: (x, y, w, h).
+fn mns_drawer_ground(t : ui::Tester, w : Double) -> (Double, Double, Double, Double) {
+  let found = collections::arr_filter(t.drawn_rects(), fn(r) { r.0 < 0.0 && r.2 > w && r.3 > 300.0 && (r.4 & 0xFFL) == 0xFFL })
+  if found.length() != 1 {
+    let rs = collections::arr_map(collections::arr_filter(t.drawn_rects(), fn(r) { r.2 > 300.0 && r.3 > 300.0 }), fn(r) { "(\{r.0}, \{r.1}, \{r.2}, \{r.3})" }).join(" ")
+    panic("expected the notice drawer's one ground across the window, found \{found.length()}: \{rs}")
+  }
+  (found[0].0, found[0].1, found[0].2, found[0].3)
+}
+
+///|
+test "mobile: notice drawer -> image held -> its menu sheet over the drawer leaves the drawer docked in place, its foot past the window's, the picture lifted over the drawer's veil and clear of the menu" {
+  for platform in [1, 2] {
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = mns_tester(src, platform)
+    mns_tap_notice(t, "mns-img-menu", "带图消息", "/o/ws1/st1/s-c1\n4")
+    if !(notice_drawer_open.v is Some(_)) {
+      panic("platform \{platform}: expected notice drawer open")
+    }
+    let before = mns_drawer_ground(t, 390.0)
+    // (a picture in the drawer's upper half, then a tall one in its lower half, under where the menu rises)
+    for name in ["插画参考.png", "home-after.png"] {
+      let at = t.locate("img:" + name)
+      if at.is_empty() {
+        panic("platform \{platform}: expected \{name} drawn in the drawer")
+      }
+      let (x, y) = at[0]
+      t.press_at(x, y)
+      t.run_for(ui::long_press_ms + 20.0)
+      t.release(x, y)
+      t.draw()
+      t.run_for(sf::presented_rest() - t.time())
+      t.run_for(ui::move_most_ms)
+      if t.all(.Button, label="引用").is_empty() {
+        panic("platform \{platform}: expected \{name}'s menu with 引用")
+      }
+      let covered = mns_drawer_ground(t, 390.0)
+      if (covered.1 - before.1).abs() > 0.5 || covered.1 < 0.0 {
+        panic("platform \{platform}: drawer pushed off its place under \{name}'s menu: \{before.1} -> \{covered.1}")
+      }
+      if covered.1 + covered.3 < 844.0 {
+        panic("platform \{platform}: drawer's foot drawn up off the window's, what is under it showing: \{covered.1 + covered.3}")
+      }
+      mns_held_picture_lifted(t, platform, name, covered.1)
+      t.back()
+      t.run_for(ui::move_most_ms)
+      if !t.all(.Button, label="引用").is_empty() || !(notice_drawer_open.v is Some(_)) {
+        panic("platform \{platform}: expected back to close \{name}'s menu and keep the drawer")
+      }
+      let after = mns_drawer_ground(t, 390.0)
+      if (after.1 - before.1).abs() > 0.5 || after.1 + after.3 < 844.0 {
+        panic("platform \{platform}: drawer not back in its place: \{before.1} -> \{after.1}")
+      }
+    }
+  }
+}
+
+///|
+/// The picture held in the drawer, its menu up over it: drawn after the drawer's veil (the drawer dimmed under it, the
+/// picture not) and before the menu's glass, whole over the menu's top and under the drawer's.
+fn mns_held_picture_lifted(t : ui::Tester, platform : Int, name : String, drawer_top : Double) -> Unit {
+  let inst = t.drawn_instances()
+  let mut veil = -1
+  let mut menu = -1
+  for i, d in inst {
+    if d[5] == 0.0 && d[0] <= 0.0 && d[2] >= 389.0 && (d[1] - drawer_top).abs() <= 0.5 && d[11] > 0.05 && d[11] < 0.95 {
+      veil = i
+    } else if veil >= 0 && menu < 0 && d[5] == 6.0 {
+      menu = i
+    }
+  }
+  if veil < 0 || menu < 0 {
+    panic("platform \{platform}: \{name}: expected the drawer's veil (\{veil}) then the menu's glass (\{menu}) drawn")
+  }
+  let menu_top = inst[menu][1]
+  let lifted = collections::arr_filter(collections::array_slice_clamp(inst, veil + 1, menu), fn(d) { d[5] == 4.0 && d[11] >= 0.99 })
+  if lifted.length() != 1 {
+    panic("platform \{platform}: \{name}: expected the held picture alone drawn between the drawer's veil and the menu, found \{lifted.length()}")
+  }
+  let p = lifted[0]
+  if p[1] < drawer_top || p[1] + p[3] > menu_top + 0.5 {
+    panic("platform \{platform}: \{name}: lifted picture (\{p[1]}..\{p[1] + p[3]}) not between the drawer's top \{drawer_top} and the menu's \{menu_top}")
+  }
+}
