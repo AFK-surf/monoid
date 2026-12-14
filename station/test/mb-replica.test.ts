@@ -1142,3 +1142,145 @@ test("a replay over many passes folds its generation whole once, as it ends; a d
     s.close();
   }
 });
+
+/// The rows of `transcript_files` an export keeps, by path (what was packed of each file).
+function trRows(replica: string): Record<string, { size: number; mtime: number; chunks: string }> {
+  const d = new DatabaseSync(join(replica, "export.db"), { readOnly: true });
+  try {
+    const out: Record<string, { size: number; mtime: number; chunks: string }> = {};
+    for (const r of d.prepare("SELECT path, size, mtime, chunks_json FROM transcript_files ORDER BY ws, path").all() as { path: string; size: number; mtime: number; chunks_json: string }[]) {
+      out[r.path] = { size: r.size, mtime: r.mtime, chunks: r.chunks_json };
+    }
+    return out;
+  } finally {
+    d.close();
+  }
+}
+
+/// An AGY conversation of `key` in profile p1's home: its database, `.db-wal`, annotation and a brain note.
+function agyConversation(s: Store, data: string, key: string, id: string, at = 1_700_000_000) {
+  s.db.prepare("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?, ?, 'p1', 1, 'agy')").run(key, id);
+  const cli = join(data, "homes", "p1", "agy", ".gemini", "antigravity-cli");
+  for (const d of ["conversations", "annotations", join("brain", id)]) mkdirSync(join(cli, d), { recursive: true });
+  const paths = {
+    db: join(cli, "conversations", `${id}.db`),
+    wal: join(cli, "conversations", `${id}.db-wal`),
+    pbtxt: join(cli, "annotations", `${id}.pbtxt`),
+    note: join(cli, "brain", id, "notes.md"),
+  };
+  for (const [k, p] of Object.entries(paths)) put(p, `${k} of ${id}${k === "wal" ? " " + "w".repeat(300) : ""}`, at);
+  return paths;
+}
+
+function put(path: string, body: string, at: number) {
+  writeFileSync(path, body);
+  utimesSync(path, at, at);
+}
+
+const toldOnly = (...keys: string[]): Told => ({ ...nothingTold(), transcriptSessions: keys });
+const toldWhole = (): Told => ({ ...nothingTold(), transcripts: true });
+
+test("a .db-wal SQLite checkpointed beside its database folds nothing whole; one deleted with its database folds at once", { skip }, async () => {
+  const made = station();
+  const s = made.store;
+  const a = s.sessionThreads("chat:a")[0]!.thread.id;
+  const add = s.db.prepare("INSERT INTO entries (thread, n, ts, kind, author_kind, author, text, attachments, at) VALUES (?, ?, ?, 'message', 'person', 'lin@example.com', ?, '[]', ?)");
+  const top = Number((s.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(a) as { n: number }).n);
+  s.db.exec("BEGIN");
+  for (let i = 1; i <= 2_400; i++) add.run(a, top + i, `many.${i}`, `entry ${i} ${"x".repeat(40)}`, i);
+  s.db.exec("COMMIT");
+  const f = agyConversation(s, made.data, "chat:a", "cid-w20");
+  const both = new Both(made, { batchBytes: 16_384 });
+  await both.start();
+  try {
+    const first = await both.drain();
+    const history = first.heads[HOME].batches as string[];
+    assert.ok(history.length > 4, "a history of batches");
+    const firstBatch = history[0]!;
+    const rows = () => {
+      const ts = trRows(both.replica("ts"));
+      assert.deepEqual(trRows(both.replica("mb")), ts, "transcript_files");
+      return ts;
+    };
+    assert.ok(rows()[f.wal] && rows()[f.db], "the database and its wal exported");
+    const walChunks = JSON.parse(rows()[f.wal]!.chunks) as string[];
+    assert.ok(walChunks[0]! in (first.heads[HOME].transcriptFiles ?? {}), "the head names the wal's chunk");
+
+    // SQLite checkpoints the wal into its database and removes it: the sessions told looked at alone.
+    rmSync(f.wal);
+    put(f.db, "db of cid-w20 after a checkpoint", 1_700_000_100);
+    let p = await both.drain(toldOnly("chat:a"));
+    assert.equal(rows()[f.wal], undefined, "told alone: the wal's row gone");
+    assert.equal(rows()[f.db]!.size, "db of cid-w20 after a checkpoint".length);
+    assert.ok(!(walChunks[0]! in (p.heads[HOME].transcriptFiles ?? {})), "told alone: the head no longer names the wal's chunk");
+    assert.equal(p.heads[HOME].batches[0], firstBatch, "told alone: the history kept");
+    // A copy put back holds no wal beside the database.
+    const copy = () => [...readCopy(genDir(ownDir(both.replica("ts")), HOME, p.heads[HOME].gen)).folded.records()].join("\n");
+    assert.ok(!copy().includes("cid-w20.db-wal") && copy().includes("cid-w20.db\""), "restored: the database alone");
+
+    // The same in a whole sweep.
+    put(f.wal, `wal again ${"v".repeat(200)}`, 1_700_000_200);
+    p = await both.drain(toldOnly("chat:a"));
+    assert.ok(rows()[f.wal], "a new wal exported");
+    assert.equal(p.heads[HOME].batches[0], firstBatch);
+    rmSync(f.wal);
+    p = await both.drain(toldWhole());
+    assert.equal(rows()[f.wal], undefined, "whole: the wal's row gone");
+    assert.equal(p.heads[HOME].batches[0], firstBatch, "whole: the history kept");
+    assert.ok(!copy().includes("cid-w20.db-wal"), "restored: no wal");
+
+    // Deleted with its database (or an annotation deleted): the history lets go of it at once.
+    put(f.wal, `wal three ${"u".repeat(200)}`, 1_700_000_300);
+    await both.drain(toldOnly("chat:a"));
+    rmSync(f.wal);
+    rmSync(f.db);
+    p = await both.drain(toldWhole());
+    assert.equal(rows()[f.db], undefined);
+    assert.notEqual(p.heads[HOME].batches[0], firstBatch, "the database deleted folded whole at once");
+    const after = p.heads[HOME].batches[0];
+    rmSync(f.pbtxt);
+    p = await both.drain(toldWhole());
+    assert.equal(rows()[f.pbtxt], undefined);
+    assert.notEqual(p.heads[HOME].batches[0], after, "the annotation deleted folded whole at once");
+  } finally {
+    await both.close();
+    s.close();
+  }
+});
+
+test("transcriptSessions looks only at the sessions told, the others' changes left to the whole sweep", { skip }, async () => {
+  const made = station();
+  const s = made.store;
+  for (let i = 0; i < 200; i++) {
+    chat(s, made.data, `chat:s${i}`, null, 0);
+    agyConversation(s, made.data, `chat:s${i}`, `cid-s${i}`);
+  }
+  chat(s, made.data, "chat:active", null, 0);
+  const active = agyConversation(s, made.data, "chat:active", "cid-active");
+  const both = new Both(made);
+  await both.start();
+  try {
+    await both.drain();
+    const rows = () => {
+      const ts = trRows(both.replica("ts"));
+      assert.deepEqual(trRows(both.replica("mb")), ts, "transcript_files");
+      return ts;
+    };
+    const stale = join(made.data, "homes", "p1", "agy", ".gemini", "antigravity-cli", "brain", "cid-s5", "notes.md");
+    put(active.note, "notes of cid-active, longer now", 1_700_000_100);
+    put(active.db, "db of cid-active after a checkpoint", 1_700_000_100);
+    rmSync(active.wal);
+    put(stale, "notes of cid-s5, changed unsaid", 1_700_000_100);
+    both.take();
+    const p = await both.drain(toldOnly("chat:active"));
+    assert.equal(rows()[active.note]!.size, "notes of cid-active, longer now".length, "the session told looked at");
+    assert.equal(rows()[active.wal], undefined, "its checkpointed wal let go of");
+    assert.equal(rows()[stale]!.size, "note of cid-s5".length, "another session's change waits for the whole sweep");
+    assert.ok((p.wrote as number) > 0, "what it found written");
+    await both.drain(toldWhole());
+    assert.equal(rows()[stale]!.size, "notes of cid-s5, changed unsaid".length, "the whole sweep finds it");
+  } finally {
+    await both.close();
+    s.close();
+  }
+});

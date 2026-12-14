@@ -9,7 +9,11 @@ export type Told = {
   removedSessions: { key: string; ws: string | null; tails?: { entries: number; letters: number } }[];
   removedThreads: { id: number; ws: string | null }[];
   marks: { table: string; key: Row }[];
+  /// A whole sweep of the transcripts: every file of every session looked at, those gone let go of.
   transcripts?: boolean;
+  /// The sessions whose transcripts changed (a `session` or `conversation` change) between whole sweeps: only their
+  /// files are looked at (`transcripts` says nothing then).
+  transcriptSessions?: string[];
   /// No place wants the transcripts (no S3 target with `includeTranscripts`; keepers hold the chats alone): the export
   /// packs none and lets go of what it packed. Said each pass; a pass that does not say it keeps the last word.
   noTranscripts?: boolean;

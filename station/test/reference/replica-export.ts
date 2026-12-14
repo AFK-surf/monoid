@@ -37,6 +37,8 @@ export const CHUNK_PLAIN_BYTES = 4 * 1024 * 1024;
 export const TRANSCRIPT_PASS_FILES = 512;
 export const TRANSCRIPT_PASS_BYTES = 32 * 1024 * 1024;
 export const TRANSCRIPT_PASS_DELETES = 2000;
+/// Keys or paths a statement when the transcripts of the sessions told are read by them (`#exportTranscriptSessions`).
+const TR_KEYS_CHUNK = 200;
 export const CHUNK_GC_GRACE_MS = 10 * 60_000;
 /** How long export.db's connection waits for its lock: longer than the process before holds it at a handover (copies.ts `#close`'s 10 s budget + runner.ts `closeGraceMs` 2 s). */
 export const EXPORT_STATE_WAIT_MS = 15_000;
@@ -426,6 +428,9 @@ export class Exporter {
   /// A pass told of transcripts while a sweep was under way: what it told of may lie behind the cursor, so another
   /// sweep follows this one.
   #transcriptResweep = false;
+  /// Sessions told of (`Told.transcriptSessions`) while a sweep was under way or the logs came first: looked at alone
+  /// once it is over (what they wrote may lie behind its cursor), never a second sweep.
+  readonly #pendingTr = new Set<string>();
   /// Last observed `(gen, to)` per workspace (`-1` for `Fresh`): detects external exporter advancement.
   #seenHead = new Map<string, { gen: string; to: number }>();
   readonly #manifestCache = new Map<string, { rootHash: string; leafHashes: string[] }>();
@@ -501,6 +506,7 @@ export class Exporter {
     this.#known = false;
     this.#transcriptsPending = false;
     this.#forgetSweep();
+    this.#pendingTr.clear();
     this.#seenHead.clear();
     this.#tfCache.clear();
     this.#manifestCache.clear();
@@ -591,6 +597,7 @@ export class Exporter {
     const known = this.#known;
     const pending = this.#transcriptsPending;
     const noTranscripts = this.#noTranscripts;
+    const pendingTr = [...this.#pendingTr];
     const prevSeenHead = new Map(this.#seenHead);
     this.#state.exec("BEGIN IMMEDIATE");
     try {
@@ -608,6 +615,8 @@ export class Exporter {
       this.#known = known;
       this.#transcriptsPending = pending;
       this.#noTranscripts = noTranscripts;
+      this.#pendingTr.clear();
+      for (const k of pendingTr) this.#pendingTr.add(k);
       throw e;
     }
   }
@@ -696,13 +705,15 @@ export class Exporter {
       this.#setMeta("ended", JSON.stringify([-1, 0]));
       this.#known = false;
     }
-    const say = (ws: string, rec: Rec) => {
+    // `whole`: a `gone` or `tr_del` said folds the generation whole (the history let go of what it held); not for a
+    // `.db-wal` checkpointed into its database (the tail keeps its `tr_del`, nothing earlier to let go of).
+    const say = (ws: string, rec: Rec, whole = true) => {
       const out = outs.get(ws);
       if (out === undefined) return;
       const line = Buffer.from(JSON.stringify(rec) + "\n", "utf8");
       out.lines.push(line);
       out.bytes += line.length;
-      if ("gone" in rec || "tr_del" in rec) out.gone = true;
+      if (whole && ("gone" in rec || "tr_del" in rec)) out.gone = true;
       if ("file" in rec) out.files[rec.file] = rec.size;
     };
     /// Whether this pass has as much as a batch holds, or read as much as a pass reads: the rest is the next pass's.
@@ -1096,6 +1107,8 @@ export class Exporter {
       }
     }
     let sweepCompleted = false;
+    // (a sweep under way before this pass, or one waiting on the logs: what the sessions told wrote may lie behind it)
+    const sweptBefore = this.#inTranscriptSweep() || more;
     if (scanTranscripts) {
       if (wantTranscripts && this.#inTranscriptSweep()) this.#transcriptResweep = true;
       if (more) {
@@ -1121,6 +1134,25 @@ export class Exporter {
           } else {
             this.#transcriptsPending = false;
           }
+        }
+      }
+    }
+    // The sessions told of alone (`transcriptSessions`): looked at now where no sweep goes on, else once it is over.
+    const toldTr = told.transcriptSessions ?? [];
+    if (this.#noTranscripts) {
+      this.#pendingTr.clear();
+    } else if (scanTranscripts) {
+      if (sweptBefore) for (const k of toldTr) this.#pendingTr.add(k);
+      if (sweepCompleted && this.#pendingTr.size > 0) more = true;
+    } else {
+      for (const k of toldTr) this.#pendingTr.add(k);
+      if (this.#pendingTr.size > 0 && !more) {
+        const keys = [...this.#pendingTr];
+        this.#pendingTr.clear();
+        if (this.#exportTranscriptSessions(keys, outs, wsOfSession, say)) {
+          more = true;
+          // (cut short by the budget: the next pass looks again, finding what was packed unchanged)
+          if (!this.#transcriptsPending) for (const k of keys) this.#pendingTr.add(k);
         }
       }
     }
@@ -1542,12 +1574,91 @@ export class Exporter {
     }
   }
 
+  /// One session's transcripts as a sweep finds them (`#exportTranscripts`, `#exportTranscriptSessions`): each path into
+  /// `foundMap` with the session's room, a brain walked once in `walked`. Its AGY conversations' databases with their
+  /// `.db-wal`s, as `[db, wal]`.
+  #findSessionTranscripts(
+    sess: Row,
+    runRows: Map<string, Row[]>,
+    foundMap: Map<string, string | null>,
+    walked: Set<string>,
+    addUnreadableDir: (d: string) => void,
+    addUnreadablePath: (p: string) => void,
+  ): [string, string][] {
+    const agy: [string, string][] = [];
+    const key = typeof sess.key === "string" ? sess.key : "";
+    const sRuntime = typeof sess.runtime === "string" ? sess.runtime : "";
+    const origRuntime = typeof sess.original_runtime === "string" ? sess.original_runtime : sRuntime;
+    const sProfile = typeof sess.profile === "string" ? sess.profile : null;
+    const sWorkspace = typeof sess.workspace === "string" ? sess.workspace : "";
+    const sCwd = typeof sess.cwd === "string" && sess.cwd !== "" ? sess.cwd : null;
+    const room = sCwd ?? (sWorkspace !== "" ? sWorkspace : null);
+    const places: string[] = [];
+    if (sCwd !== null && sCwd !== sWorkspace) places.push(sCwd);
+    if (sWorkspace !== "") places.push(sWorkspace);
+    const sources: { id: string; runtime: string; profile: string | null }[] = [];
+    const seenIds = new Set<string>();
+    for (const r of runRows.get(key) ?? []) {
+      const id = typeof r.id === "string" ? r.id : "";
+      if (id === "") continue;
+      const rt = typeof r.runtime === "string" ? r.runtime : origRuntime;
+      const prof = typeof r.profile === "string" ? r.profile : sProfile;
+      sources.push({ id, runtime: rt, profile: prof });
+      seenIds.add(id);
+    }
+    if (typeof sess.runtime_session_id === "string" && sess.runtime_session_id !== "" && !seenIds.has(sess.runtime_session_id)) {
+      sources.push({ id: sess.runtime_session_id, runtime: sRuntime, profile: sProfile });
+    }
+    if (sources.length === 0) return agy;
+    const addPath = (p: string) => {
+      if (isTranscriptPath(this.#o.dataDir, p) && !foundMap.has(p)) foundMap.set(p, room);
+    };
+    const validSources = sources
+      .filter((r) => runtimeKind(r.runtime) !== null)
+      .map((r) => ({ id: r.id, runtime: runtimeKind(r.runtime)!, profile: r.profile }));
+    if (validSources.length > 0) {
+      const found = this.#lookTranscriptSources(
+        transcriptSourcesLooking(this.#o.dataDir, [], validSources, places, { anywhere: true }),
+        addUnreadableDir,
+      );
+      for (const t of found.paths) {
+        addPath(storage(t.path));
+        if (t.runtime === "claude") {
+          const id = t.path.slice(t.path.lastIndexOf(sep) + 1).replace(/\.jsonl$/, "");
+          const sub = join(dirname(t.path), id);
+          try {
+            if (this.#lstatPath(sub).isDirectory()) this.#walkTranscriptDir(sub, addPath, addUnreadableDir, addUnreadablePath);
+          } catch (e) {
+            if (!isMissingError(e)) addUnreadableDir(sub);
+          }
+        }
+      }
+    }
+    for (const r of sources) {
+      if (r.runtime !== "agy" || r.profile === null || !ONE_SEGMENT.test(r.profile) || !ONE_SEGMENT.test(r.id)) continue;
+      const cli = join(this.#o.dataDir, "homes", r.profile, "agy", ".gemini", "antigravity-cli");
+      agy.push([join(cli, "conversations", `${r.id}.db`), join(cli, "conversations", `${r.id}.db-wal`)]);
+      addPath(join(cli, "conversations", `${r.id}.db`));
+      addPath(join(cli, "conversations", `${r.id}.db-wal`));
+      addPath(join(cli, "annotations", `${r.id}.pbtxt`));
+      const brain = join(cli, "brain", r.id);
+      if (walked.has(brain)) continue;
+      walked.add(brain);
+      try {
+        if (this.#lstatPath(brain).isDirectory()) this.#walkBrainDir(brain, brain, [], addPath, addUnreadableDir, addUnreadablePath);
+      } catch (e) {
+        if (!isMissingError(e)) addUnreadableDir(brain);
+      }
+    }
+    return agy;
+  }
+
   #exportTranscripts(
     outs: Map<string, Out>,
     sessRows: Row[],
     runRows: Map<string, Row[]>,
     wsOfSession: (ws: unknown) => string,
-    say: (ws: string, rec: Rec) => void,
+    say: (ws: string, rec: Rec, whole?: boolean) => void,
   ): boolean {
     const byWs = new Map<string, Map<string, string | null>>();
     const unreadableDirsByWs = new Map<string, Set<string>>();
@@ -1565,6 +1676,8 @@ export class Exporter {
       if (foundMap === undefined) continue;
       // A workspace whose transcripts are all exported this sweep is not looked at again until the next one.
       if (this.#transcriptWsDone.has(ws)) continue;
+      let walked = walkedBrains.get(ws);
+      if (walked === undefined) walkedBrains.set(ws, (walked = new Set()));
       const unreadableDirs = unreadableDirsByWs.get(ws)!;
       const unreadablePathsWs = unreadablePathsByWs.get(ws)!;
       const addUnreadableDir = (d: string) => {
@@ -1573,77 +1686,11 @@ export class Exporter {
       const addUnreadablePath = (p: string) => {
         unreadablePathsWs.add(p);
       };
-      const key = typeof sess.key === "string" ? sess.key : "";
-      const sRuntime = typeof sess.runtime === "string" ? sess.runtime : "";
-      const origRuntime = typeof sess.original_runtime === "string" ? sess.original_runtime : sRuntime;
-      const sProfile = typeof sess.profile === "string" ? sess.profile : null;
-      const sWorkspace = typeof sess.workspace === "string" ? sess.workspace : "";
-      const sCwd = typeof sess.cwd === "string" && sess.cwd !== "" ? sess.cwd : null;
-      const room = sCwd ?? (sWorkspace !== "" ? sWorkspace : null);
-      const places: string[] = [];
-      if (sCwd !== null && sCwd !== sWorkspace) places.push(sCwd);
-      if (sWorkspace !== "") places.push(sWorkspace);
-      const sources: { id: string; runtime: string; profile: string | null }[] = [];
-      const seenIds = new Set<string>();
-      for (const r of runRows.get(key) ?? []) {
-        const id = typeof r.id === "string" ? r.id : "";
-        if (id === "") continue;
-        const rt = typeof r.runtime === "string" ? r.runtime : origRuntime;
-        const prof = typeof r.profile === "string" ? r.profile : sProfile;
-        sources.push({ id, runtime: rt, profile: prof });
-        seenIds.add(id);
-      }
-      if (typeof sess.runtime_session_id === "string" && sess.runtime_session_id !== "" && !seenIds.has(sess.runtime_session_id)) {
-        sources.push({ id: sess.runtime_session_id, runtime: sRuntime, profile: sProfile });
-      }
-      if (sources.length === 0) continue;
-      const addPath = (p: string) => {
-        if (isTranscriptPath(this.#o.dataDir, p) && !foundMap.has(p)) foundMap.set(p, room);
-      };
-      const validSources = sources
-        .filter((r) => runtimeKind(r.runtime) !== null)
-        .map((r) => ({ id: r.id, runtime: runtimeKind(r.runtime)!, profile: r.profile }));
-      if (validSources.length > 0) {
-        const found = this.#lookTranscriptSources(
-          transcriptSourcesLooking(this.#o.dataDir, [], validSources, places, { anywhere: true }),
-          addUnreadableDir,
-        );
-        for (const t of found.paths) {
-          addPath(storage(t.path));
-          if (t.runtime === "claude") {
-            const id = t.path.slice(t.path.lastIndexOf(sep) + 1).replace(/\.jsonl$/, "");
-            const sub = join(dirname(t.path), id);
-            try {
-              if (this.#lstatPath(sub).isDirectory()) this.#walkTranscriptDir(sub, addPath, addUnreadableDir, addUnreadablePath);
-            } catch (e) {
-              if (!isMissingError(e)) addUnreadableDir(sub);
-            }
-          }
-        }
-      }
-      for (const r of sources) {
-        if (r.runtime !== "agy" || r.profile === null || !ONE_SEGMENT.test(r.profile) || !ONE_SEGMENT.test(r.id)) continue;
-        const cli = join(this.#o.dataDir, "homes", r.profile, "agy", ".gemini", "antigravity-cli");
-        addPath(join(cli, "conversations", `${r.id}.db`));
-        addPath(join(cli, "conversations", `${r.id}.db-wal`));
-        addPath(join(cli, "annotations", `${r.id}.pbtxt`));
-        const brain = join(cli, "brain", r.id);
-        let walked = walkedBrains.get(ws);
-        if (walked === undefined) walkedBrains.set(ws, (walked = new Set()));
-        if (walked.has(brain)) continue;
-        walked.add(brain);
-        try {
-          if (this.#lstatPath(brain).isDirectory()) this.#walkBrainDir(brain, brain, [], addPath, addUnreadableDir, addUnreadablePath);
-        } catch (e) {
-          if (!isMissingError(e)) addUnreadableDir(brain);
-        }
-      }
+      this.#findSessionTranscripts(sess, runRows, foundMap, walked, addUnreadableDir, addUnreadablePath);
     }
-    const chunkBytes = this.#chunkBytes;
     const maxFiles = this.#transcriptPassFiles;
     const maxBytes = this.#transcriptPassBytes;
     const maxDeletes = this.#transcriptPassDeletes;
-    const chunksDir = join(this.#o.replica, "chunks");
     let doneFiles = 0;
     let doneBytes = 0;
     let doneDeletes = 0;
@@ -1696,55 +1743,14 @@ export class Exporter {
           this.#transcriptCursor.set(ws, path);
           break;
         }
-        const chunks: string[] = [];
-        let readBytes = 0;
-        let readFailed = false;
-        let fd: number | null = null;
-        try {
-          fd = openSync(path, "r"); // sync: in the export's own thread (worker.ts)
-          const buf = Buffer.allocUnsafe(Math.min(chunkBytes, Math.max(size, 1)));
-          for (let offset = 0; offset < size; ) {
-            const want = Math.min(chunkBytes, size - offset);
-            const n = this.#o.testFaults?.readShort?.(path, offset) ? 0 : readSync(fd, buf, 0, want, offset); // sync: in the export's own thread (worker.ts)
-            if (n <= 0) {
-              readFailed = true;
-              break;
-            }
-            const plain = buf.subarray(0, n);
-            const alreadyZst = path.endsWith(".zst");
-            const plainHash = createHash("sha256").update(plain).digest("hex");
-            const cacheKey = alreadyZst ? `raw:${plainHash}` : plainHash;
-            const known = this.#state.prepare("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?").get(cacheKey) as { chunk_hash: string } | undefined;
-            let ch: string;
-            if (known !== undefined && existsSync(join(chunksDir, known.chunk_hash))) { // sync: in the export's own thread (worker.ts)
-              ch = known.chunk_hash;
-            } else {
-              const stored = alreadyZst ? Buffer.from(plain) : zstdCompressSync(plain); // sync: in the export's own thread (worker.ts)
-              ch = alreadyZst ? plainHash : createHash("sha256").update(stored).digest("hex");
-              const chunkPath = join(chunksDir, ch);
-              if (!existsSync(chunkPath)) writeWhole(chunkPath, stored, false); // sync: in the export's own thread (worker.ts)
-              this.#state.prepare("INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)").run(cacheKey, ch, stored.length);
-            }
-            chunks.push(ch);
-            offset += n;
-            readBytes = offset;
-          }
-        } catch {
-          readFailed = true;
-        } finally {
-          if (fd !== null) closeSync(fd); // sync: in the export's own thread (worker.ts)
-        }
-        if (readFailed || readBytes !== size) {
+        const packed = this.#packTranscript(ws, path, room, size, mtime, mode, say);
+        if (packed === null) {
           unreadablePaths.add(path);
           continue;
         }
         active.add(path);
-        this.#state.prepare("INSERT OR REPLACE INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, ?, ?, ?, ?, ?)").run(ws, path, room, size, mtime, mode, JSON.stringify(chunks));
-        this.#tfCache.delete(ws);
-        this.#manifestCache.delete(ws);
-        say(ws, path.endsWith(".zst") ? { tr: path, room, size, mtime, mode, chunks, raw: true } : { tr: path, room, size, mtime, mode, chunks });
         doneFiles++;
-        doneBytes += readBytes;
+        doneBytes += packed;
       }
       const oldPaths = [...existingByPath.keys()].sort(byCodeUnits);
       if (wsTruncated) {
@@ -1840,7 +1846,7 @@ export class Exporter {
           }
           this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, oldPath);
           deletedInWs = true;
-          say(ws, { tr_del: oldPath });
+          say(ws, { tr_del: oldPath }, !this.#walCheckpointed(oldPath, active));
           doneDeletes++;
         }
         if (deletedInWs) {
@@ -1851,6 +1857,199 @@ export class Exporter {
       }
     }
     if (!truncated) this.#endSweep();
+    return truncated;
+  }
+
+  /// `ws`'s file at `path` packed: its chunks written (or found written), its row put, said. Its bytes, or null where it
+  /// could not be read whole.
+  #packTranscript(
+    ws: string,
+    path: string,
+    room: string | null,
+    size: number,
+    mtime: number,
+    mode: number,
+    say: (ws: string, rec: Rec) => void,
+  ): number | null {
+    const chunkBytes = this.#chunkBytes;
+    const chunksDir = join(this.#o.replica, "chunks");
+    const chunks: string[] = [];
+    let readBytes = 0;
+    let readFailed = false;
+    let fd: number | null = null;
+    try {
+      fd = openSync(path, "r"); // sync: in the export's own thread (worker.ts)
+      const buf = Buffer.allocUnsafe(Math.min(chunkBytes, Math.max(size, 1)));
+      for (let offset = 0; offset < size; ) {
+        const want = Math.min(chunkBytes, size - offset);
+        const n = this.#o.testFaults?.readShort?.(path, offset) ? 0 : readSync(fd, buf, 0, want, offset); // sync: in the export's own thread (worker.ts)
+        if (n <= 0) {
+          readFailed = true;
+          break;
+        }
+        const plain = buf.subarray(0, n);
+        const alreadyZst = path.endsWith(".zst");
+        const plainHash = createHash("sha256").update(plain).digest("hex");
+        const cacheKey = alreadyZst ? `raw:${plainHash}` : plainHash;
+        const known = this.#state.prepare("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?").get(cacheKey) as { chunk_hash: string } | undefined;
+        let ch: string;
+        if (known !== undefined && existsSync(join(chunksDir, known.chunk_hash))) { // sync: in the export's own thread (worker.ts)
+          ch = known.chunk_hash;
+        } else {
+          const stored = alreadyZst ? Buffer.from(plain) : zstdCompressSync(plain); // sync: in the export's own thread (worker.ts)
+          ch = alreadyZst ? plainHash : createHash("sha256").update(stored).digest("hex");
+          const chunkPath = join(chunksDir, ch);
+          if (!existsSync(chunkPath)) writeWhole(chunkPath, stored, false); // sync: in the export's own thread (worker.ts)
+          this.#state.prepare("INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)").run(cacheKey, ch, stored.length);
+        }
+        chunks.push(ch);
+        offset += n;
+        readBytes = offset;
+      }
+    } catch {
+      readFailed = true;
+    } finally {
+      if (fd !== null) closeSync(fd); // sync: in the export's own thread (worker.ts)
+    }
+    if (readFailed || readBytes !== size) return null;
+    this.#state.prepare("INSERT OR REPLACE INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, ?, ?, ?, ?, ?)").run(ws, path, room, size, mtime, mode, JSON.stringify(chunks));
+    this.#tfCache.delete(ws);
+    this.#manifestCache.delete(ws);
+    say(ws, path.endsWith(".zst") ? { tr: path, room, size, mtime, mode, chunks, raw: true } : { tr: path, room, size, mtime, mode, chunks });
+    return readBytes;
+  }
+
+  /// A `.db-wal` gone while its database is still a file (`active`: found so this pass): SQLite checkpointed it into the
+  /// database and removed it, which takes nothing away, so its `tr_del` needs no fold whole. Its database gone too, or
+  /// any other path, it was deleted.
+  #walCheckpointed(path: string, active: Set<string>): boolean {
+    if (!path.endsWith(".db-wal") || isPrunedBrainPath(this.#o.dataDir, path)) return false;
+    const db = path.slice(0, -"-wal".length);
+    if (active.has(db)) return true;
+    try {
+      return this.#lstatPath(db).isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  /// The transcripts of the sessions told (`Told.transcriptSessions`) alone, between whole sweeps: those sessions and
+  /// their runtime sessions read by key, their files found as a sweep finds them (`#findSessionTranscripts`), the rows
+  /// of those paths read by path, the new or changed ones packed within a pass's budget, and a `.db-wal` SQLite
+  /// checkpointed away beside its database let go of (`#walCheckpointed`: no fold whole). Nothing else is deleted and
+  /// the sweep's cursor stays: the next whole sweep reconciles the rest. True when the budget cut it short.
+  #exportTranscriptSessions(
+    keys: string[],
+    outs: Map<string, Out>,
+    wsOfSession: (ws: unknown) => string,
+    say: (ws: string, rec: Rec, whole?: boolean) => void,
+  ): boolean {
+    const sessRows: Row[] = [];
+    const runRows = new Map<string, Row[]>();
+    this.#db.exec("BEGIN");
+    try {
+      for (let at = 0; at < keys.length; at += TR_KEYS_CHUNK) {
+        const part = keys.slice(at, at + TR_KEYS_CHUNK);
+        const marks = part.map(() => "?").join(", ");
+        sessRows.push(...(this.#db.prepare(`SELECT rowid AS _rowid, * FROM sessions WHERE key IN (${marks})`).all(...part) as Row[]));
+        for (const r of this.#db.prepare(`SELECT * FROM runtime_sessions WHERE session_key IN (${marks}) ORDER BY rowid`).all(...part) as Row[]) {
+          if (typeof r.session_key !== "string") continue;
+          let xs = runRows.get(r.session_key);
+          if (xs === undefined) runRows.set(r.session_key, (xs = []));
+          xs.push(r);
+        }
+      }
+    } finally {
+      this.#db.exec("COMMIT");
+    }
+    sessRows.sort((a, b) => num(a._rowid) - num(b._rowid));
+    const byWs = new Map<string, Row[]>();
+    for (const sess of sessRows) {
+      const ws = wsOfSession(sess.ws);
+      if (!outs.has(ws)) continue;
+      let xs = byWs.get(ws);
+      if (xs === undefined) byWs.set(ws, (xs = []));
+      xs.push(sess);
+    }
+    const maxFiles = this.#transcriptPassFiles;
+    const maxBytes = this.#transcriptPassBytes;
+    let doneFiles = 0;
+    let doneBytes = 0;
+    let truncated = false;
+    const byCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    for (const ws of [...byWs.keys()].sort(byCodeUnits)) {
+      if (truncated) break;
+      const foundMap = new Map<string, string | null>();
+      const unreadablePaths = new Set<string>();
+      const walked = new Set<string>();
+      const agy: [string, string][] = [];
+      for (const sess of byWs.get(ws)!) {
+        agy.push(...this.#findSessionTranscripts(sess, runRows, foundMap, walked, () => {}, (p) => unreadablePaths.add(p)));
+      }
+      const paths = [...foundMap.keys()].sort(byCodeUnits);
+      // The rows of those paths, and of the `.db-wal`s not found beside their databases, read by path.
+      const asked = [...paths, ...agy.map(([, wal]) => wal).filter((wal) => !foundMap.has(wal))];
+      const existingByPath = new Map<string, { room: string | null; size: number; mtime: number }>();
+      for (let at = 0; at < asked.length; at += TR_KEYS_CHUNK) {
+        const part = asked.slice(at, at + TR_KEYS_CHUNK);
+        const marks = part.map(() => "?").join(", ");
+        for (const row of this.#state.prepare(`SELECT path, room, size, mtime FROM transcript_files WHERE ws = ? AND path IN (${marks})`).all(ws, ...part) as { path: string; room: string | null; size: number; mtime: number }[]) {
+          existingByPath.set(row.path, { room: row.room, size: row.size, mtime: row.mtime });
+        }
+      }
+      const active = new Set<string>();
+      for (const path of paths) {
+        let st;
+        try {
+          st = this.#lstatPath(path);
+        } catch (e) {
+          if (!isMissingError(e)) unreadablePaths.add(path);
+          continue;
+        }
+        if (!st.isFile()) continue;
+        const room = foundMap.get(path) ?? null;
+        const size = Number(st.size);
+        const mtime = Number(st.mtimeNs / 1_000_000n);
+        const mode = Number(st.mode) & 0o777;
+        const existing = existingByPath.get(path);
+        if (existing !== undefined && existing.size === size && existing.mtime === mtime && existing.room === room) {
+          active.add(path);
+          continue;
+        }
+        if (doneFiles > 0 && (doneFiles >= maxFiles || doneBytes >= maxBytes)) {
+          truncated = true;
+          break;
+        }
+        const packed = this.#packTranscript(ws, path, room, size, mtime, mode, say);
+        if (packed === null) {
+          unreadablePaths.add(path);
+          continue;
+        }
+        active.add(path);
+        doneFiles++;
+        doneBytes += packed;
+      }
+      // The `.db-wal`s checkpointed away: a row of one no longer there beside its database still a file.
+      let deletedInWs = false;
+      for (const [, wal] of agy) {
+        if (!existingByPath.has(wal) || active.has(wal) || unreadablePaths.has(wal)) continue;
+        try {
+          this.#lstatPath(wal);
+          continue;
+        } catch (e) {
+          if (!isMissingError(e)) continue;
+        }
+        if (!this.#walCheckpointed(wal, active)) continue;
+        this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, wal);
+        existingByPath.delete(wal);
+        deletedInWs = true;
+        say(ws, { tr_del: wal }, false);
+      }
+      if (deletedInWs) {
+        this.#tfCache.delete(ws);
+        this.#manifestCache.delete(ws);
+      }
+    }
     return truncated;
   }
 

@@ -15,6 +15,8 @@ import "sql_db"
 import "transcript_io"
 
 let PASS_ROWS : Int = 5000
+// Keys or paths a statement when the transcripts of the sessions told are read by them (`export_transcript_sessions`).
+let TR_KEYS_CHUNK : Int = 200
 let FOLD_RUN : Int = 4
 let FOLD_SMALL : Double = 1048576.0
 let RUNS_KEPT : Int = 512
@@ -289,6 +291,10 @@ pub struct Exporter {
   mut transcript_ws_done : Map[String, Bool]
   mut transcript_ws_done_keys : Array[String]
   mut transcript_resweep : Bool
+  // Sessions told of (`transcriptSessions`) while a sweep was under way or the logs came first: looked at alone once
+  // it is over (what they wrote may lie behind its cursor), never a second sweep.
+  mut pending_tr : Array[String]
+  mut pending_tr_set : Map[String, Bool]
   mut seen_head : Map[String, (String, Double)]
   mut seen_head_keys : Array[String]
   mut head_cache : Map[String, (String, Int64, Bool, js_json::JValue)]
@@ -300,6 +306,8 @@ pub struct Exporter {
   mut test_faults : Option[TestFaults]
   run : String
   mut read : Int
+  // Files and directories looked at for transcripts in this run (each lstat, listing and finder's ask): `looks`.
+  mut looks : Int
 }
 
 pub fn Exporter::new(
@@ -402,6 +410,8 @@ pub fn Exporter::new(
     transcript_ws_done: Map::new(),
     transcript_ws_done_keys: [],
     transcript_resweep: false,
+    pending_tr: [],
+    pending_tr_set: Map::new(),
     seen_head: Map::new(),
     seen_head_keys: [],
     head_cache: Map::new(),
@@ -413,6 +423,7 @@ pub fn Exporter::new(
     test_faults: test_faults,
     run: run_id,
     read: 0,
+    looks: 0,
   }
   // Check if source DB rolled back under its exporter.
   let at = match e.meta("entries") {
@@ -455,6 +466,11 @@ pub fn Exporter::set_test_faults(self : Exporter, faults : Option[TestFaults]) -
 }
 
 /// The busy timeout of the exporter's `export.db` connection, as SQLite says it.
+/// How many times this run looked at a file or directory for transcripts (an lstat, a listing, a finder's ask).
+pub fn Exporter::looks(self : Exporter) -> Int {
+  self.looks
+}
+
 pub fn Exporter::state_busy_timeout_ms(self : Exporter) -> Result[Int, String] {
   match self.state.all("PRAGMA busy_timeout", []) {
     Ok(rows) => if rows.length() > 0 { Ok(field_num(rows[0], "timeout").to_int()) } else { Err("no busy_timeout") }
@@ -499,6 +515,8 @@ fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
   self.known = false
   self.transcripts_pending = false
   self.forget_sweep()
+  self.pending_tr = []
+  self.pending_tr_set = Map::new()
   self.seen_head = Map::new()
   self.seen_head_keys = []
   self.tf_cache = Map::new()
@@ -1090,6 +1108,7 @@ pub fn Exporter::pass(self : Exporter, told : js_json::JValue) -> Result[js_json
   let prev_known = self.known
   let prev_transcripts_pending = self.transcripts_pending
   let prev_no_transcripts = self.no_transcripts
+  let prev_pending_tr = self.pending_tr.copy()
   let prev_seen_head : Map[String, (String, Double)] = Map::new()
   let prev_seen_head_keys : Array[String] = []
   for i in 0..<self.seen_head_keys.length() {
@@ -1121,6 +1140,9 @@ pub fn Exporter::pass(self : Exporter, told : js_json::JValue) -> Result[js_json
       self.known = prev_known
       self.transcripts_pending = prev_transcripts_pending
       self.no_transcripts = prev_no_transcripts
+      self.pending_tr = []
+      self.pending_tr_set = Map::new()
+      self.add_pending_tr(prev_pending_tr)
       self.forget_sweep()
       self.seen_head = prev_seen_head
       self.seen_head_keys = prev_seen_head_keys
@@ -1300,13 +1322,14 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       None => ()
     }
   }
-  let say = fn(ws : String, rec : js_json::JValue) -> Unit {
+  // `whole`: a `gone` or `tr_del` said folds the generation whole (the history let go of what it held).
+  let say_as = fn(ws : String, rec : js_json::JValue, whole : Bool) -> Unit {
     let out = match outs.get(ws) {
       Some(o) => o
       None => return
     }
     out_push_line(self.files, self.replica, self.run, out.ws_idx, out, js_json::stringify(rec))
-    if jval_get(rec, "gone").is_some() || jval_get(rec, "tr_del").is_some() {
+    if whole && (jval_get(rec, "gone").is_some() || jval_get(rec, "tr_del").is_some()) {
       out.gone = true
     }
     match text_of(jval_get(rec, "file")) {
@@ -1323,6 +1346,9 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       None => ()
     }
   }
+  let say = fn(ws : String, rec : js_json::JValue) -> Unit { say_as(ws, rec, true) }
+  // (a `tr_del` of a `.db-wal` checkpointed into its database: the tail keeps it, nothing earlier to let go of)
+  let say_kept = fn(ws : String, rec : js_json::JValue) -> Unit { say_as(ws, rec, false) }
   let most = self.most
   let enough = fn() -> Bool {
     if self.read >= PASS_ROWS {
@@ -3005,6 +3031,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
 
   // Transcripts (after releasing source DB snapshot).
   let mut sweep_completed = false
+  // (a sweep under way before this pass, or one waiting on the logs: what the sessions told wrote may lie behind it)
+  let swept_before = self.in_transcript_sweep() || more
   if scan_transcripts {
     if want_transcripts && self.in_transcript_sweep() {
       self.transcript_resweep = true
@@ -3021,7 +3049,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       // (none wanted: a sweep that finds nothing, so every one packed is let go of, as many a pass as ever)
       let tr_sess : Array[TrSession] = if self.no_transcripts { [] } else { sess_rows }
       let tr_runs : Map[String, Array[TrRun]] = if self.no_transcripts { Map::new() } else { run_rows }
-      let tr_more = match self.export_transcripts(out_keys, tr_sess, tr_runs, home, say) {
+      let tr_more = match self.export_transcripts(out_keys, tr_sess, tr_runs, home, say, say_kept) {
         Ok(b) => b
         Err(e) => return Err(e)
       }
@@ -3037,6 +3065,37 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         } else {
           self.transcripts_pending = false
         }
+      }
+    }
+  }
+  // The sessions told of alone (`transcriptSessions`): looked at now where no sweep goes on, else once it is over.
+  let told_tr = strings_of(jval_get(told, "transcriptSessions"))
+  if self.no_transcripts {
+    self.pending_tr = []
+    self.pending_tr_set = Map::new()
+  } else if scan_transcripts {
+    if swept_before {
+      self.add_pending_tr(told_tr)
+    }
+    if sweep_completed && self.pending_tr.length() > 0 {
+      more = true
+    }
+  } else {
+    self.add_pending_tr(told_tr)
+    if self.pending_tr.length() > 0 && !more {
+      let keys = self.pending_tr
+      self.pending_tr = []
+      self.pending_tr_set = Map::new()
+      match self.export_transcript_sessions(keys, out_keys, home, say, say_kept) {
+        Ok(true) => {
+          more = true
+          // (cut short by the budget: the next pass looks again, finding what was packed unchanged)
+          if !self.transcripts_pending {
+            self.add_pending_tr(keys)
+          }
+        }
+        Ok(false) => ()
+        Err(e) => return Err(e)
       }
     }
   }
@@ -3878,6 +3937,7 @@ fn Exporter::dir_unreadable_checked(self : Exporter, dir : String) -> Result[Boo
 }
 
 fn Exporter::lstat_checked(self : Exporter, path : String) -> Result[Option[(String, Double, Int, Double)], Unit] {
+  self.looks = self.looks + 1
   match self.test_faults {
     Some(f) => if map_has(f.lstat_err, path) { return Err(()) }
     None => ()
@@ -3894,6 +3954,7 @@ fn Exporter::lstat_faulted(self : Exporter, path : String) -> Bool {
 }
 
 fn Exporter::listing_checked(self : Exporter, dir : String) -> Result[Option[Array[(String, String)]], Option[String]] {
+  self.looks = self.looks + 1
   match self.test_faults {
     Some(f) => {
       if map_has(f.forbid_readdir, dir) {
@@ -4043,6 +4104,553 @@ fn Exporter::walk_brain_dir(
   Ok(())
 }
 
+/// A `.db-wal` gone while its database is still a file (`active`: found so this pass): SQLite checkpointed it into the
+/// database and removed it, which takes nothing away, so its `tr_del` needs no fold whole. Its database gone too, or
+/// any other path, it was deleted.
+fn Exporter::wal_checkpointed(self : Exporter, path : String, active : Map[String, Bool]) -> Bool {
+  if !path.ends_with(".db-wal") || self.files.is_pruned_brain_path(self.data_dir, path) {
+    return false
+  }
+  let db = str_slice(path, 0, path.to_bytes().length() - 4)
+  if map_has(active, db) {
+    return true
+  }
+  match self.lstat_checked(db) {
+    Ok(Some(("file", _, _, _))) => true
+    _ => false
+  }
+}
+
+fn Exporter::add_pending_tr(self : Exporter, keys : Array[String]) -> Unit {
+  for i in 0..<keys.length() {
+    if !map_has(self.pending_tr_set, keys[i]) {
+      self.pending_tr_set.set(keys[i], true)
+      self.pending_tr.push(keys[i])
+    }
+  }
+}
+
+/// A rowid as text ordered as the number: zero-padded to 20 digits.
+fn rowid_order(d : Double) -> String {
+  let t = d.to_int64().to_string()
+  let sb = StringBuilder::new()
+  for _ in t.length()..<20 {
+    sb.write_string("0")
+  }
+  sb.write_string(t)
+  sb.to_string()
+}
+
+/// The transcripts of the sessions told (`transcriptSessions`) alone, between whole sweeps: those sessions and their
+/// runtime sessions read by key, their files found as a sweep finds them (`find_session_transcripts`), the rows of those
+/// paths read by path, the new or changed ones packed within a pass's budget, and a `.db-wal` SQLite checkpointed away
+/// beside its database let go of (`wal_checkpointed`: no fold whole). Nothing else is deleted and the sweep's cursor
+/// stays: the next whole sweep reconciles the rest. True when there is more: the budget cut it short, or a store from
+/// before (a column missing) asks a whole sweep instead.
+fn Exporter::export_transcript_sessions(
+  self : Exporter,
+  keys : Array[String],
+  out_keys : Array[String],
+  home : String,
+  say : (String, js_json::JValue) -> Unit,
+  say_kept : (String, js_json::JValue) -> Unit,
+) -> Result[Bool, String] {
+  match self.chunk_refs() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let by_rowid : Map[String, TrSession] = Map::new()
+  let rowids : Array[String] = []
+  let run_rows : Map[String, Array[TrRun]] = Map::new()
+  let mut older = false
+  match self.db.deferred_tx_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Unit, String] {
+      let mut at = 0
+      while at < keys.length() {
+        let end = if at + TR_KEYS_CHUNK < keys.length() { at + TR_KEYS_CHUNK } else { keys.length() }
+        let params : Array[base_codec::Json] = []
+        for i in at..<end {
+          params.push(base_codec::json_str(keys[i]))
+        }
+        let ph = placeholders(end - at)
+        match self.db.each_row(
+          "SELECT rowid, key, ws, runtime, original_runtime, profile, workspace, cwd, runtime_session_id FROM sessions WHERE key IN (" + ph + ")",
+          params,
+          fn(c : sql_db::RowCursor) -> Unit {
+            let k = rowid_order(cursor_num(c, 0))
+            if !by_rowid.contains(k) {
+              rowids.push(k)
+            }
+            by_rowid.set(
+              k,
+              TrSession::{
+                key: cursor_text_only(c, 1).unwrap_or(""),
+                ws: cursor_text_only(c, 2),
+                runtime: cursor_text_only(c, 3),
+                original_runtime: cursor_text_only(c, 4),
+                profile: cursor_text_only(c, 5),
+                workspace: cursor_text_only(c, 6),
+                cwd: cursor_text_only(c, 7),
+                runtime_session_id: cursor_text_only(c, 8),
+              },
+            )
+          },
+        ) {
+          Ok(()) => ()
+          Err(e) => {
+            if e.message.contains("no such column") {
+              older = true
+              return Ok(())
+            }
+            return Err(e.message)
+          }
+        }
+        match self.db.each_row(
+          "SELECT session_key, id, runtime, profile FROM runtime_sessions WHERE session_key IN (" + ph + ") ORDER BY rowid",
+          params,
+          fn(c : sql_db::RowCursor) -> Unit {
+            match cursor_text_only(c, 0) {
+              Some(sk) => {
+                let run = TrRun::{ id: cursor_text_only(c, 1), runtime: cursor_text_only(c, 2), profile: cursor_text_only(c, 3) }
+                match run_rows.get(sk) {
+                  Some(xs) => xs.push(run)
+                  None => run_rows.set(sk, [run])
+                }
+              }
+              None => ()
+            }
+          },
+        ) {
+          Ok(()) => ()
+          Err(e) => {
+            if e.message.contains("no such column") {
+              older = true
+              return Ok(())
+            }
+            return Err(e.message)
+          }
+        }
+        at = end
+      }
+      Ok(())
+    },
+  ) {
+    Ok(()) => ()
+    Err(e) => return Err(e)
+  }
+  if older {
+    self.transcripts_pending = true
+    return Ok(true)
+  }
+  sort_strings_utf16(rowids)
+  let in_out : Map[String, Bool] = Map::new()
+  for i in 0..<out_keys.length() {
+    in_out.set(out_keys[i], true)
+  }
+  let sess_by_ws : Map[String, Array[TrSession]] = Map::new()
+  let ws_order : Array[String] = []
+  for i in 0..<rowids.length() {
+    let sess = match by_rowid.get(rowids[i]) {
+      Some(s) => s
+      None => continue
+    }
+    let ws = sess.ws.unwrap_or(home)
+    if !map_has(in_out, ws) {
+      continue
+    }
+    match sess_by_ws.get(ws) {
+      Some(xs) => xs.push(sess)
+      None => {
+        sess_by_ws.set(ws, [sess])
+        ws_order.push(ws)
+      }
+    }
+  }
+  sort_strings_utf16(ws_order)
+  let finder_readdir_err : Map[String, Bool] = Map::new()
+  match self.test_faults {
+    Some(f) => {
+      for i in 0..<f.readdir_err_keys.length() {
+        finder_readdir_err.set(f.readdir_err_keys[i], true)
+      }
+      for i in 0..<f.finder_readdir_err_keys.length() {
+        finder_readdir_err.set(f.finder_readdir_err_keys[i], true)
+      }
+    }
+    None => ()
+  }
+  let finder = locate::Finder::new(self.files.client, self.files.sep, cache_dirs=true)
+  finder.enable_failed_dir_tracking(finder_readdir_err)
+  let agy_dir_cache : Map[String, Result[Option[Map[String, Bool]], Unit]] = Map::new()
+  let discovered_lstat : Map[String, (String, Double, Int, Double)] = Map::new()
+  let mut done_files = 0
+  let mut done_bytes = 0
+  let mut truncated = false
+  for wi in 0..<ws_order.length() {
+    if truncated {
+      break
+    }
+    let ws = ws_order[wi]
+    let ws_sessions = match sess_by_ws.get(ws) {
+      Some(xs) => xs
+      None => continue
+    }
+    let ws_st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new() }
+    let walked : Map[String, Bool] = Map::new()
+    let agy : Array[(String, String)] = []
+    for si in 0..<ws_sessions.length() {
+      match self.find_session_transcripts(ws_sessions[si], run_rows, finder, ws_st, walked, agy_dir_cache, discovered_lstat) {
+        Ok(xs) => {
+          for xi in 0..<xs.length() {
+            agy.push(xs[xi])
+          }
+        }
+        Err(e) => return Err(e)
+      }
+    }
+    let paths = ws_st.found_keys
+    sort_strings_utf16(paths)
+    // The rows of those paths, and of the `.db-wal`s not found beside their databases, read by path.
+    let asked : Array[String] = paths.copy()
+    for ai in 0..<agy.length() {
+      let (_, wal) = agy[ai]
+      if !ws_st.found.contains(wal) {
+        asked.push(wal)
+      }
+    }
+    let existing_by_path : Map[String, (Option[String], Double, Double)] = Map::new()
+    let mut at = 0
+    while at < asked.length() {
+      let end = if at + TR_KEYS_CHUNK < asked.length() { at + TR_KEYS_CHUNK } else { asked.length() }
+      let params : Array[base_codec::Json] = [base_codec::json_str(ws)]
+      for i in at..<end {
+        params.push(base_codec::json_str(asked[i]))
+      }
+      match self.state.each_row(
+        "SELECT path, room, size, mtime FROM transcript_files WHERE ws = ? AND path IN (" + placeholders(end - at) + ")",
+        params,
+        fn(c : sql_db::RowCursor) -> Unit { existing_by_path.set(c.str(0), (cursor_text(c, 1), cursor_num(c, 2), cursor_num(c, 3))) },
+      ) {
+        Ok(()) => ()
+        Err(e) => return Err(e.message)
+      }
+      at = end
+    }
+    let active : Map[String, Bool] = Map::new()
+    let pending_tf : Array[Array[base_codec::Json]] = []
+    for pi in 0..<paths.length() {
+      let path = paths[pi]
+      let looked = match discovered_lstat.get(path) {
+        Some(st) => {
+          let _ = discovered_lstat.remove(path)
+          Ok(Some(st))
+        }
+        None => self.lstat_checked(path)
+      }
+      let (kind, size, mode, mtime) = match looked {
+        Ok(Some(st)) => st
+        Ok(None) => continue
+        Err(_) => {
+          ws_st.unreadable_paths.set(path, true)
+          continue
+        }
+      }
+      if kind != "file" {
+        continue
+      }
+      let room = match ws_st.found.get(path) {
+        Some(r) => r
+        None => None
+      }
+      let m = mode & 511 // 0o777
+      let mtime_ms = floor_double(mtime)
+      let unchanged = match existing_by_path.get(path) {
+        Some((prev_room, prev_size, prev_mtime)) => {
+          let room_eq = match (prev_room, room) {
+            (Some(a), Some(b)) => a == b
+            (None, None) => true
+            _ => false
+          }
+          prev_size == size && prev_mtime == mtime_ms && room_eq
+        }
+        None => false
+      }
+      if unchanged {
+        active.set(path, true)
+        continue
+      }
+      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes) {
+        truncated = true
+        break
+      }
+      match self.pack_transcript(ws, path, room, size, m, mtime_ms, existing_by_path.contains(path), pending_tf, say) {
+        Ok(Some(n)) => {
+          active.set(path, true)
+          done_files = done_files + 1
+          done_bytes = done_bytes + n
+        }
+        Ok(None) => ws_st.unreadable_paths.set(path, true)
+        Err(e) => return Err(e)
+      }
+    }
+    match
+    insert_rows(
+      self.state,
+      "INSERT OR REPLACE INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES ",
+      "(?, ?, ?, ?, ?, ?, ?)",
+      "",
+      pending_tf,
+      100,
+    ) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+    // The `.db-wal`s checkpointed away: a row of one no longer there beside its database still a file.
+    let mut deleted_in_ws = false
+    for ai in 0..<agy.length() {
+      let (_, wal) = agy[ai]
+      if !existing_by_path.contains(wal) || map_has(active, wal) || map_has(ws_st.unreadable_paths, wal) {
+        continue
+      }
+      match self.lstat_checked(wal) {
+        Ok(None) => ()
+        _ => continue
+      }
+      if !self.wal_checkpointed(wal, active) {
+        continue
+      }
+      let gone_chunks = match self.row_chunks(ws, wal) {
+        Ok(cs) => cs
+        Err(e) => return Err(e)
+      }
+      match self.state.run("DELETE FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(wal)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      self.row_chunks_now(ws, gone_chunks, [])
+      let _ = existing_by_path.remove(wal)
+      deleted_in_ws = true
+      say_kept(ws, jval_obj([("tr_del", jval_str(wal))]))
+    }
+    if deleted_in_ws {
+      let _ = self.tf_cache.remove(ws)
+      let _ = self.manifest_cache.remove(ws)
+    }
+  }
+  self.looks = self.looks + finder.asked()
+  Ok(truncated)
+}
+
+/// One session's transcripts as a sweep finds them (`export_transcripts`, `export_transcript_sessions`): each path into
+/// `ws_st` with the session's room, the AGY directories' names read once into `agy_dir_cache`, a brain walked once in
+/// `walked`. Its AGY conversations' databases with their `.db-wal`s, as `(db, wal)`.
+fn Exporter::find_session_transcripts(
+  self : Exporter,
+  sess : TrSession,
+  run_rows : Map[String, Array[TrRun]],
+  finder : locate::Finder,
+  ws_st : WsTrState,
+  walked : Map[String, Bool],
+  agy_dir_cache : Map[String, Result[Option[Map[String, Bool]], Unit]],
+  discovered_lstat : Map[String, (String, Double, Int, Double)],
+) -> Result[Array[(String, String)], String] {
+  let agy : Array[(String, String)] = []
+  let add_unreadable_dir = fn(d : String) -> Unit { arr_push_unique_str(ws_st.unreadable_dirs, d) }
+  let add_unreadable_path = fn(p : String) -> Unit { ws_st.unreadable_paths.set(p, true) }
+  let key = sess.key
+  let s_runtime = sess.runtime.unwrap_or("")
+  let orig_runtime = sess.original_runtime.unwrap_or(s_runtime)
+  let s_profile = sess.profile
+  let s_workspace = sess.workspace.unwrap_or("")
+  let s_cwd = sess.cwd
+  let room : Option[String] = match s_cwd {
+    Some(c) => if c != "" { Some(c) } else if s_workspace != "" { Some(s_workspace) } else { None }
+    None => if s_workspace != "" { Some(s_workspace) } else { None }
+  }
+  let places : Array[String] = []
+  match s_cwd {
+    Some(c) => if c != "" && c != s_workspace { places.push(c) }
+    None => ()
+  }
+  if s_workspace != "" {
+    places.push(s_workspace)
+  }
+  let sources : Array[locate::Source] = []
+  let seen_ids : Map[String, Bool] = Map::new()
+  let r_list = match run_rows.get(key) {
+    Some(xs) => xs
+    None => []
+  }
+  for ri in 0..<r_list.length() {
+    let r = r_list[ri]
+    let id = r.id.unwrap_or("")
+    if id == "" {
+      continue
+    }
+    let rt = r.runtime.unwrap_or(orig_runtime)
+    let prof = match r.profile {
+      Some(p) => Some(p)
+      None => s_profile
+    }
+    sources.push(locate::Source::{ id: id, runtime: rt, profile: prof })
+    seen_ids.set(id, true)
+  }
+  match sess.runtime_session_id {
+    Some(cid) => {
+      if cid != "" && !map_has(seen_ids, cid) {
+        sources.push(locate::Source::{ id: cid, runtime: s_runtime, profile: s_profile })
+      }
+    }
+    None => ()
+  }
+  if sources.length() == 0 {
+    return Ok(agy)
+  }
+  let add_path = fn(p : String) -> Unit {
+    if self.files.is_transcript_path(self.data_dir, p) {
+      match ws_st.found.get(p) {
+        Some(_) => ()
+        None => {
+          ws_st.found.set(p, room)
+          ws_st.found_keys.push(p)
+        }
+      }
+    }
+  }
+  let valid_sources : Array[locate::Source] = []
+  for i in 0..<sources.length() {
+    if locate::runtime_kind(sources[i].runtime) {
+      valid_sources.push(sources[i])
+    }
+  }
+  if valid_sources.length() > 0 {
+    let (located, _) = finder.transfer_sources(self.data_dir, [], valid_sources, places, anywhere=true)
+    let failed = finder.take_failed_dirs()
+    for fi in 0..<failed.length() {
+      let d = failed[fi]
+      if !c_dir_missing(d) {
+        add_unreadable_dir(d)
+      }
+    }
+    for li in 0..<located.length() {
+      let (path, kind) = located[li]
+      // As `fs.stat` says the path is there or not, by an lstat of this process where that settles it (kept for the
+      // scan below, which would lstat it again): a file or directory is there, nothing at all is not.
+      let actual = match self.lstat_checked(path) {
+        Ok(Some(("file", size, mode, mtime))) => {
+          discovered_lstat.set(path, ("file", size, mode, mtime))
+          path
+        }
+        Ok(Some(("dir", _, _, _))) => path
+        Ok(None) => path + ".zst"
+        _ => if self.files.exists(path) { path } else { path + ".zst" }
+      }
+      add_path(actual)
+      if kind == "claude" {
+        let sep_bytes = self.files.sep.to_bytes()
+        let sep_b = if sep_bytes.length() > 0 { sep_bytes[0].to_int() & 0xFF } else { 47 }
+        let cut = match str_rev_find_byte(path, sep_b) {
+          Some(i) => i + 1
+          None => 0
+        }
+        let name = str_slice(path, cut, path.to_bytes().length())
+        let id = if str_has_suffix(name, ".jsonl") {
+          str_slice(name, 0, name.to_bytes().length() - 6)
+        } else {
+          name
+        }
+        let sub = self.files.join([self.files.dir_of(path), id])
+        match self.lstat_checked(sub) {
+          Ok(Some(("dir", _, _, _))) => {
+            match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path) {
+              Ok(()) => ()
+              Err(e) => return Err(e)
+            }
+          }
+          Ok(_) => ()
+          Err(_) => add_unreadable_dir(sub)
+        }
+      }
+    }
+  }
+  // AGY cli_kept
+  for i in 0..<sources.length() {
+    let r = sources[i]
+    if r.runtime != "agy" {
+      continue
+    }
+    let profile = match r.profile {
+      Some(p) => if one_segment(p) && one_segment(r.id) { p } else { continue }
+      None => continue
+    }
+    let cli = self.files.join([self.data_dir, "homes", profile, "agy", ".gemini", "antigravity-cli"])
+    agy.push((self.files.join([cli, "conversations", r.id + ".db"]), self.files.join([cli, "conversations", r.id + ".db-wal"])))
+    let wanted = [("conversations", r.id + ".db"), ("conversations", r.id + ".db-wal"), ("annotations", r.id + ".pbtxt")]
+    for wk in 0..<wanted.length() {
+      let (sub, name) = wanted[wk]
+      let dir = self.files.join([cli, sub])
+      let path = self.files.join([dir, name])
+      let listed = match agy_dir_cache.get(dir) {
+        Some(l) => l
+        None => {
+          let l = match self.listing_checked(dir) {
+            Ok(Some(entries)) => {
+              let names : Map[String, Bool] = Map::new()
+              for ei in 0..<entries.length() {
+                let (n, _) = entries[ei]
+                names.set(n, true)
+              }
+              Ok(Some(names))
+            }
+            Ok(None) => Ok(None)
+            Err(Some(e)) => return Err(e)
+            Err(None) => Err(())
+          }
+          agy_dir_cache.set(dir, l)
+          l
+        }
+      }
+      let there = match listed {
+        Ok(Some(names)) => map_has(names, name)
+        Ok(None) => false
+        // A directory that cannot be read is looked through name by name, as the scan below looks at each path.
+        Err(_) => true
+      }
+      if there || self.lstat_faulted(path) {
+        add_path(path)
+      }
+    }
+    let brain = self.files.join([cli, "brain", r.id])
+    if map_has(walked, brain) {
+      continue
+    }
+    walked.set(brain, true)
+    let add_found = fn(p : String) -> Unit {
+      match ws_st.found.get(p) {
+        Some(_) => ()
+        None => {
+          ws_st.found.set(p, room)
+          ws_st.found_keys.push(p)
+        }
+      }
+    }
+    match self.lstat_checked(brain) {
+      Ok(Some(("dir", _, _, _))) => {
+        if self.files.is_transcript_path(self.data_dir, brain) {
+          match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path) {
+            Ok(()) => ()
+            Err(e) => return Err(e)
+          }
+        }
+      }
+      Ok(_) => ()
+      Err(_) => add_unreadable_dir(brain)
+    }
+  }
+  Ok(agy)
+}
+
 struct WsTrState {
   found : Map[String, Option[String]]
   found_keys : Array[String]
@@ -4057,6 +4665,7 @@ fn Exporter::export_transcripts(
   run_rows : Map[String, Array[TrRun]],
   home : String,
   say : (String, js_json::JValue) -> Unit,
+  say_kept : (String, js_json::JValue) -> Unit,
 ) -> Result[Bool, String] {
   let finder_readdir_err : Map[String, Bool] = Map::new()
   match self.test_faults {
@@ -4159,208 +4768,19 @@ fn Exporter::export_transcripts(
       Some(xs) => xs
       None => []
     }
+    let walked = match walked_brains.get(ws) {
+      Some(w) => w
+      None => {
+        let w : Map[String, Bool] = Map::new()
+        walked_brains.set(ws, w)
+        w
+      }
+    }
     for si in 0..<ws_sessions.length() {
-      let sess = ws_sessions[si]
-      let add_unreadable_dir = fn(d : String) -> Unit { arr_push_unique_str(ws_st.unreadable_dirs, d) }
-      let add_unreadable_path = fn(p : String) -> Unit { ws_st.unreadable_paths.set(p, true) }
-      let key = sess.key
-      let s_runtime = sess.runtime.unwrap_or("")
-      let orig_runtime = sess.original_runtime.unwrap_or(s_runtime)
-      let s_profile = sess.profile
-      let s_workspace = sess.workspace.unwrap_or("")
-      let s_cwd = sess.cwd
-      let room : Option[String] = match s_cwd {
-        Some(c) => if c != "" { Some(c) } else if s_workspace != "" { Some(s_workspace) } else { None }
-        None => if s_workspace != "" { Some(s_workspace) } else { None }
+      match self.find_session_transcripts(ws_sessions[si], run_rows, finder, ws_st, walked, agy_dir_cache, discovered_lstat) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
       }
-      let places : Array[String] = []
-      match s_cwd {
-        Some(c) => if c != "" && c != s_workspace { places.push(c) }
-        None => ()
-      }
-      if s_workspace != "" {
-        places.push(s_workspace)
-      }
-      let sources : Array[locate::Source] = []
-      let seen_ids : Map[String, Bool] = Map::new()
-      let r_list = match run_rows.get(key) {
-        Some(xs) => xs
-        None => []
-      }
-      for ri in 0..<r_list.length() {
-        let r = r_list[ri]
-        let id = r.id.unwrap_or("")
-        if id == "" {
-          continue
-        }
-        let rt = r.runtime.unwrap_or(orig_runtime)
-        let prof = match r.profile {
-          Some(p) => Some(p)
-          None => s_profile
-        }
-        sources.push(locate::Source::{ id: id, runtime: rt, profile: prof })
-        seen_ids.set(id, true)
-      }
-      match sess.runtime_session_id {
-        Some(cid) => {
-          if cid != "" && !map_has(seen_ids, cid) {
-            sources.push(locate::Source::{ id: cid, runtime: s_runtime, profile: s_profile })
-          }
-        }
-        None => ()
-      }
-      if sources.length() == 0 {
-        continue
-      }
-      let add_path = fn(p : String) -> Unit {
-        if self.files.is_transcript_path(self.data_dir, p) {
-          match ws_st.found.get(p) {
-            Some(_) => ()
-            None => {
-              ws_st.found.set(p, room)
-              ws_st.found_keys.push(p)
-            }
-          }
-        }
-      }
-      let valid_sources : Array[locate::Source] = []
-      for i in 0..<sources.length() {
-        if locate::runtime_kind(sources[i].runtime) {
-          valid_sources.push(sources[i])
-        }
-      }
-      if valid_sources.length() > 0 {
-        let (located, _) = finder.transfer_sources(self.data_dir, [], valid_sources, places, anywhere=true)
-        let failed = finder.take_failed_dirs()
-        for fi in 0..<failed.length() {
-          let d = failed[fi]
-          if !c_dir_missing(d) {
-            add_unreadable_dir(d)
-          }
-        }
-        for li in 0..<located.length() {
-          let (path, kind) = located[li]
-          // As `fs.stat` says the path is there or not, by an lstat of this process where that settles it (kept for the
-          // scan below, which would lstat it again): a file or directory is there, nothing at all is not.
-          let actual = match self.lstat_checked(path) {
-            Ok(Some(("file", size, mode, mtime))) => {
-              discovered_lstat.set(path, ("file", size, mode, mtime))
-              path
-            }
-            Ok(Some(("dir", _, _, _))) => path
-            Ok(None) => path + ".zst"
-            _ => if self.files.exists(path) { path } else { path + ".zst" }
-          }
-          add_path(actual)
-          if kind == "claude" {
-            let sep_bytes = self.files.sep.to_bytes()
-            let sep_b = if sep_bytes.length() > 0 { sep_bytes[0].to_int() & 0xFF } else { 47 }
-            let cut = match str_rev_find_byte(path, sep_b) {
-              Some(i) => i + 1
-              None => 0
-            }
-            let name = str_slice(path, cut, path.to_bytes().length())
-            let id = if str_has_suffix(name, ".jsonl") {
-              str_slice(name, 0, name.to_bytes().length() - 6)
-            } else {
-              name
-            }
-            let sub = self.files.join([self.files.dir_of(path), id])
-            match self.lstat_checked(sub) {
-              Ok(Some(("dir", _, _, _))) => {
-                match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path) {
-                  Ok(()) => ()
-                  Err(e) => return Err(e)
-                }
-              }
-              Ok(_) => ()
-              Err(_) => add_unreadable_dir(sub)
-            }
-          }
-        }
-      }
-      // AGY cli_kept
-      for i in 0..<sources.length() {
-        let r = sources[i]
-        if r.runtime != "agy" {
-          continue
-        }
-        let profile = match r.profile {
-          Some(p) => if one_segment(p) && one_segment(r.id) { p } else { continue }
-          None => continue
-        }
-        let cli = self.files.join([self.data_dir, "homes", profile, "agy", ".gemini", "antigravity-cli"])
-        let wanted = [("conversations", r.id + ".db"), ("conversations", r.id + ".db-wal"), ("annotations", r.id + ".pbtxt")]
-        for wk in 0..<wanted.length() {
-          let (sub, name) = wanted[wk]
-          let dir = self.files.join([cli, sub])
-          let path = self.files.join([dir, name])
-          let listed = match agy_dir_cache.get(dir) {
-            Some(l) => l
-            None => {
-              let l = match self.listing_checked(dir) {
-                Ok(Some(entries)) => {
-                  let names : Map[String, Bool] = Map::new()
-                  for ei in 0..<entries.length() {
-                    let (n, _) = entries[ei]
-                    names.set(n, true)
-                  }
-                  Ok(Some(names))
-                }
-                Ok(None) => Ok(None)
-                Err(Some(e)) => return Err(e)
-                Err(None) => Err(())
-              }
-              agy_dir_cache.set(dir, l)
-              l
-            }
-          }
-          let there = match listed {
-            Ok(Some(names)) => map_has(names, name)
-            Ok(None) => false
-            // A directory that cannot be read is looked through name by name, as the scan below looks at each path.
-            Err(_) => true
-          }
-          if there || self.lstat_faulted(path) {
-            add_path(path)
-          }
-        }
-        let brain = self.files.join([cli, "brain", r.id])
-        let walked = match walked_brains.get(ws) {
-          Some(w) => w
-          None => {
-            let w : Map[String, Bool] = Map::new()
-            walked_brains.set(ws, w)
-            w
-          }
-        }
-        if map_has(walked, brain) {
-          continue
-        }
-        walked.set(brain, true)
-        let add_found = fn(p : String) -> Unit {
-          match ws_st.found.get(p) {
-            Some(_) => ()
-            None => {
-              ws_st.found.set(p, room)
-              ws_st.found_keys.push(p)
-            }
-          }
-        }
-        match self.lstat_checked(brain) {
-          Ok(Some(("dir", _, _, _))) => {
-            if self.files.is_transcript_path(self.data_dir, brain) {
-              match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path) {
-                Ok(()) => ()
-                Err(e) => return Err(e)
-              }
-            }
-          }
-          Ok(_) => ()
-          Err(_) => add_unreadable_dir(brain)
-        }
-      }
-
     }
     match finder_over() {
       Ok(()) => ()
@@ -4448,140 +4868,15 @@ fn Exporter::export_transcripts(
         self.transcript_cursor_keys.push(ws)
         break
       }
-      let chunks : Array[String] = []
-      let total = size.to_int()
-      let mut offset = 0
-      let mut read_failed = false
-      while offset < total {
-        let want = if total - offset < self.chunk_bytes { total - offset } else { self.chunk_bytes }
-        let injected_short = match self.test_faults {
-          Some(f) => map_has(f.read_short, path) || (offset > 0 && map_has(f.read_short_after_first, path))
-          None => false
+      match self.pack_transcript(ws, path, room, size, m, mtime_ms, existing_by_path.contains(path), pending_tf, say) {
+        Ok(Some(n)) => {
+          active.set(path, true)
+          done_files = done_files + 1
+          done_bytes = done_bytes + n
         }
-        let plain_opt = if injected_short {
-          None
-        } else {
-          self.read_chunk(path, offset, want)
-        }
-        let plain = match plain_opt {
-          Some(p) => {
-            if p.length() == 0 {
-              read_failed = true
-              break
-            }
-            p
-          }
-          None => {
-            read_failed = true
-            break
-          }
-        }
-        let already_zst = path.ends_with(".zst")
-        let plain_hash = host_shim::sha256_hex(plain)
-        let cache_key = if already_zst { "raw:" + plain_hash } else { plain_hash }
-        let cached_ch = match self.state.all("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?", [base_codec::json_str(cache_key)]) {
-          Ok(rows) => {
-            if rows.length() > 0 {
-              let ch = field_text(rows[0], "chunk_hash")
-              if opt_str_is(self.files.kind(self.files.join([self.replica, "chunks", ch])), "file") {
-                Some(ch)
-              } else {
-                None
-              }
-            } else {
-              None
-            }
-          }
-          Err(e) => return Err(e.message)
-        }
-        let ch = match cached_ch {
-          Some(c) => c
-          None => {
-            let stored = if already_zst {
-              plain
-            } else {
-              let zst_args = base_codec::json_obj([
-                ("level", base_codec::json_int(3)),
-                ("window", base_codec::json_int(20)),
-              ])
-              match self.files.client.shell_call_wait("zstd.compress", zst_args, Some(plain)) {
-                Ok((_, Some(b))) => b
-                Ok((_, None)) => return Err("zstd.compress returned no bytes")
-                Err(e) => return Err(e.message)
-              }
-            }
-            let h = if already_zst { plain_hash } else { host_shim::sha256_hex(stored) }
-            let comp_size = stored.length().to_double()
-            let chunk_path = self.files.join([self.replica, "chunks", h])
-            if !opt_str_is(self.files.kind(chunk_path), "file") {
-              match self.files.client.write_atomic(chunk_path, stored, mode=420, sync=false, mkdir=true, sep=self.files.sep) {
-                Ok(()) => ()
-                Err(e) => return Err(e.message)
-              }
-            }
-            match self.state.run(
-              "INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)",
-              [base_codec::json_str(cache_key), base_codec::json_str(h), sql_db::double_to_json(comp_size)],
-            ) {
-              Ok(_) => ()
-              Err(e) => return Err(e.message)
-            }
-            self.chunk_sized(h, comp_size)
-            h
-          }
-        }
-        chunks.push(ch)
-        offset = offset + plain.length()
+        Ok(None) => ws_st.unreadable_paths.set(path, true)
+        Err(e) => return Err(e)
       }
-      if read_failed || offset != total {
-        ws_st.unreadable_paths.set(path, true)
-        // Chunks written for it that no row names go at the next GC.
-        for ci in 0..<chunks.length() {
-          self.chunk_unnamed(chunks[ci])
-        }
-        continue
-      }
-      active.set(path, true)
-      let chunks_json = js_json::stringify(strs_jval(chunks))
-      let room_param = match room {
-        Some(r) => base_codec::json_str(r)
-        None => base_codec::json_null()
-      }
-      // (a path with no row as the workspace was read names no chunk)
-      let old_chunks : Array[String] = if existing_by_path.contains(path) {
-        match self.row_chunks(ws, path) {
-          Ok(cs) => cs
-          Err(e) => return Err(e)
-        }
-      } else {
-        []
-      }
-      pending_tf.push([
-        base_codec::json_str(ws),
-        base_codec::json_str(path),
-        room_param,
-        sql_db::double_to_json(size),
-        sql_db::double_to_json(mtime_ms),
-        base_codec::json_int(m),
-        base_codec::json_str(chunks_json),
-      ])
-      self.row_chunks_now(ws, old_chunks, chunks)
-      let _ = self.tf_cache.remove(ws)
-      let _ = self.manifest_cache.remove(ws)
-      let tr_fields : Array[(String, js_json::JValue)] = [
-        ("tr", jval_str(path)),
-        ("room", jval_opt_str(room)),
-        ("size", jval_num(size)),
-        ("mtime", jval_num(mtime_ms)),
-        ("mode", jval_num(m.to_double())),
-        ("chunks", strs_jval(chunks)),
-      ]
-      if path.ends_with(".zst") {
-        tr_fields.push(("raw", jval_bool(true)))
-      }
-      say(ws, jval_obj(tr_fields))
-      done_files = done_files + 1
-      done_bytes = done_bytes + offset
     }
     match
     insert_rows(
@@ -4755,7 +5050,11 @@ fn Exporter::export_transcripts(
         }
         self.row_chunks_now(ws, gone_chunks, [])
         deleted_in_ws = true
-        say(ws, jval_obj([("tr_del", jval_str(old_path))]))
+        if self.wal_checkpointed(old_path, active) {
+          say_kept(ws, jval_obj([("tr_del", jval_str(old_path))]))
+        } else {
+          say(ws, jval_obj([("tr_del", jval_str(old_path))]))
+        }
         done_deletes = done_deletes + 1
       }
       if deleted_in_ws {
@@ -4772,10 +5071,158 @@ fn Exporter::export_transcripts(
     Ok(()) => ()
     Err(e) => return Err(e)
   }
+  self.looks = self.looks + finder.asked()
   if !truncated {
     self.end_sweep()
   }
   Ok(truncated)
+}
+
+/// `ws`'s file at `path` packed: its chunks written (or found written), its row put in `pending_tf`, said. `had_row`:
+/// a row of it was there as the workspace was read. Its bytes, or None where it could not be read whole.
+fn Exporter::pack_transcript(
+  self : Exporter,
+  ws : String,
+  path : String,
+  room : Option[String],
+  size : Double,
+  m : Int,
+  mtime_ms : Double,
+  had_row : Bool,
+  pending_tf : Array[Array[base_codec::Json]],
+  say : (String, js_json::JValue) -> Unit,
+) -> Result[Option[Int], String] {
+  let chunks : Array[String] = []
+  let total = size.to_int()
+  let mut offset = 0
+  let mut read_failed = false
+  while offset < total {
+    let want = if total - offset < self.chunk_bytes { total - offset } else { self.chunk_bytes }
+    let injected_short = match self.test_faults {
+      Some(f) => map_has(f.read_short, path) || (offset > 0 && map_has(f.read_short_after_first, path))
+      None => false
+    }
+    let plain_opt = if injected_short {
+      None
+    } else {
+      self.read_chunk(path, offset, want)
+    }
+    let plain = match plain_opt {
+      Some(p) => {
+        if p.length() == 0 {
+          read_failed = true
+          break
+        }
+        p
+      }
+      None => {
+        read_failed = true
+        break
+      }
+    }
+    let already_zst = path.ends_with(".zst")
+    let plain_hash = host_shim::sha256_hex(plain)
+    let cache_key = if already_zst { "raw:" + plain_hash } else { plain_hash }
+    let cached_ch = match self.state.all("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?", [base_codec::json_str(cache_key)]) {
+      Ok(rows) => {
+        if rows.length() > 0 {
+          let ch = field_text(rows[0], "chunk_hash")
+          if opt_str_is(self.files.kind(self.files.join([self.replica, "chunks", ch])), "file") {
+            Some(ch)
+          } else {
+            None
+          }
+        } else {
+          None
+        }
+      }
+      Err(e) => return Err(e.message)
+    }
+    let ch = match cached_ch {
+      Some(c) => c
+      None => {
+        let stored = if already_zst {
+          plain
+        } else {
+          let zst_args = base_codec::json_obj([
+            ("level", base_codec::json_int(3)),
+            ("window", base_codec::json_int(20)),
+          ])
+          match self.files.client.shell_call_wait("zstd.compress", zst_args, Some(plain)) {
+            Ok((_, Some(b))) => b
+            Ok((_, None)) => return Err("zstd.compress returned no bytes")
+            Err(e) => return Err(e.message)
+          }
+        }
+        let h = if already_zst { plain_hash } else { host_shim::sha256_hex(stored) }
+        let comp_size = stored.length().to_double()
+        let chunk_path = self.files.join([self.replica, "chunks", h])
+        if !opt_str_is(self.files.kind(chunk_path), "file") {
+          match self.files.client.write_atomic(chunk_path, stored, mode=420, sync=false, mkdir=true, sep=self.files.sep) {
+            Ok(()) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+        match self.state.run(
+          "INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)",
+          [base_codec::json_str(cache_key), base_codec::json_str(h), sql_db::double_to_json(comp_size)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        self.chunk_sized(h, comp_size)
+        h
+      }
+    }
+    chunks.push(ch)
+    offset = offset + plain.length()
+  }
+  if read_failed || offset != total {
+    // Chunks written for it that no row names go at the next GC.
+    for ci in 0..<chunks.length() {
+      self.chunk_unnamed(chunks[ci])
+    }
+    return Ok(None)
+  }
+  let chunks_json = js_json::stringify(strs_jval(chunks))
+  let room_param = match room {
+    Some(r) => base_codec::json_str(r)
+    None => base_codec::json_null()
+  }
+  // (a path with no row as the workspace was read names no chunk)
+  let old_chunks : Array[String] = if had_row {
+    match self.row_chunks(ws, path) {
+      Ok(cs) => cs
+      Err(e) => return Err(e)
+    }
+  } else {
+    []
+  }
+  pending_tf.push([
+    base_codec::json_str(ws),
+    base_codec::json_str(path),
+    room_param,
+    sql_db::double_to_json(size),
+    sql_db::double_to_json(mtime_ms),
+    base_codec::json_int(m),
+    base_codec::json_str(chunks_json),
+  ])
+  self.row_chunks_now(ws, old_chunks, chunks)
+  let _ = self.tf_cache.remove(ws)
+  let _ = self.manifest_cache.remove(ws)
+  let tr_fields : Array[(String, js_json::JValue)] = [
+    ("tr", jval_str(path)),
+    ("room", jval_opt_str(room)),
+    ("size", jval_num(size)),
+    ("mtime", jval_num(mtime_ms)),
+    ("mode", jval_num(m.to_double())),
+    ("chunks", strs_jval(chunks)),
+  ]
+  if path.ends_with(".zst") {
+    tr_fields.push(("raw", jval_bool(true)))
+  }
+  say(ws, jval_obj(tr_fields))
+  Ok(Some(offset))
 }
 
 /// `want` bytes of `path` from `offset`: read here straight from the file when the shell is this process's own and no

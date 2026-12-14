@@ -18,7 +18,8 @@ import { hearLines, type Line } from "../src/ops/log.ts";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { claudeProject, resetTranscriptLocateCache } from "../src/read/transcript.ts";
 import type { NormalizedBackupConfig, NormalizedS3Target } from "../src/replica/backup-config.ts";
-import { Copies } from "../src/replica/copies.ts";
+import { Copies, FULL_TRANSCRIPT_SWEEP_MS, RETRY_MS, TRANSCRIPT_GATHER_MS } from "../src/replica/copies.ts";
+import type { Told } from "../src/replica/export.ts";
 import { loadLocalTranscriptFiles } from "../src/replica/manifest.ts";
 import { PeerPlace, serve } from "../src/replica/peers.ts";
 import { FolderPlace, level } from "../src/replica/places.ts";
@@ -1293,6 +1294,85 @@ test("Copies pass failure strictly respects exponential backoff even when told()
   assert.ok(seenSessions.includes("s1"));
   assert.ok(seenSessions.includes("s2"));
   assert.ok(seenSessions.includes("s3"));
+});
+
+test("Copies tells a whole transcript sweep first, the sessions changed alone after, whole on a removal and every 30 minutes", async () => {
+  const data = dataDir("tr-only");
+  const clock = testClock();
+  const fibers = new Fibers("copies-only", clock);
+  closing.push(async () => fibers.close());
+  let fail = false;
+  const told: Told[] = [];
+  const runner = {
+    places: async () => {},
+    pass: async (t: Told) => {
+      if (t.transcripts === true || t.transcriptSessions !== undefined) told.push(structuredClone(t));
+      if (fail) throw new Error("database is locked");
+      return { heads: {}, more: false, wrote: 0, read: 0, empty: false };
+    },
+    newGenerations: async () => {},
+    sources: async () => ({}),
+    close: async () => {},
+  };
+  const copies = new Copies({
+    data,
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => {},
+    restart: async () => null,
+  });
+  closing.push(async () => copies.close());
+  const last = () => told[told.length - 1]!;
+
+  // None yet this run: whole.
+  copies.told({ type: "session", key: "chat:a" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(told.length, 1);
+  assert.equal(last().transcripts, true);
+  assert.equal(last().transcriptSessions, undefined);
+
+  // A burst of changes: those sessions alone, each once.
+  copies.told({ type: "session", key: "chat:a" });
+  copies.told({ type: "conversation", key: "chat:b" });
+  copies.told({ type: "session", key: "chat:a" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(told.length, 2);
+  assert.equal(last().transcripts, undefined);
+  assert.deepEqual(last().transcriptSessions, ["chat:a", "chat:b"]);
+
+  // A removal: whole at once, the gathered sessions with it, nothing told after.
+  copies.told({ type: "session", key: "chat:c" });
+  copies.told({ type: "sessionRemoved", key: "chat:d", ws: null });
+  await clock.move(1_000);
+  assert.equal(told.length, 3);
+  assert.equal(last().transcripts, true);
+  assert.equal(last().transcriptSessions, undefined);
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(told.length, 3, "the gathered sessions went with the whole sweep");
+
+  // A failed pass keeps the sessions it was told for the next.
+  copies.told({ type: "session", key: "chat:e" });
+  await clock.move(1_000);
+  fail = true;
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  assert.equal(told.length, 4);
+  assert.deepEqual(last().transcriptSessions, ["chat:e"]);
+  fail = false;
+  await clock.move(RETRY_MS);
+  assert.equal(told.length, 5);
+  assert.deepEqual(last().transcriptSessions, ["chat:e"], "told again after the failure");
+  assert.equal(last().transcripts, undefined);
+
+  // 30 minutes after the last whole sweep: whole again.
+  await clock.move(FULL_TRANSCRIPT_SWEEP_MS);
+  copies.told({ type: "session", key: "chat:f" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  assert.equal(last().transcripts, true);
+  assert.equal(last().transcriptSessions, undefined);
 });
 
 async function makeMbExportHelper(

@@ -62,6 +62,9 @@ export function estimatedPeerHeadBytes(head: Head): number {
 }
 /// Transcript scans are debounced separately so chat sync stays sub-second while active turns write transcripts.
 export const TRANSCRIPT_GATHER_MS = 30_000;
+/// Between whole sweeps of the transcripts (every file of every session looked at), a gathered burst looks only at the
+/// sessions it changed (`Told.transcriptSessions`); one whole sweep at least this often finds what changed unsaid.
+export const FULL_TRANSCRIPT_SWEEP_MS = 30 * 60_000;
 /// A place that could not be brought level is tried again after this, twice as long each time, up to RETRY_MOST_MS.
 export const RETRY_MS = 5_000;
 export const RETRY_MOST_MS = 10 * 60_000;
@@ -364,6 +367,14 @@ export class Copies {
   readonly #manifestMemo = new Map<string, Promise<Record<string, number>>>();
   #retrying: (() => void) | null = null;
   #wantTranscripts = false;
+  /// The sessions changed since the transcripts were last told of, and whether the next telling is a whole sweep
+  /// anyway (what places want changed).
+  readonly #transcriptSessions = new Set<string>();
+  #wholeTranscripts = false;
+  /// When the last whole sweep of the transcripts ended (-1: none yet this run, so the first is whole), and whether one
+  /// told is still going on over passes.
+  #fullTranscriptsAt = -1;
+  #sweeping = false;
   /// What the last `configChanged` found of `#wantsTranscripts`.
   #transcriptsWanted = false;
   #passing: Promise<void> | null = null;
@@ -786,6 +797,7 @@ export class Copies {
       this.#wantTranscripts = false;
       this.#told.transcripts = true;
     } else if (change.type === "session" || change.type === "conversation") {
+      this.#transcriptSessions.add(change.key);
       this.#gatherTranscripts();
     }
   }
@@ -805,10 +817,23 @@ export class Copies {
     if (this.#transcriptGathering !== null || this.#retrying !== null || this.#closed) return;
     this.#transcriptGathering = this.#d.fibers.after(TRANSCRIPT_GATHER_MS, () => { // timer: a debounce of a burst of transcript writes
       this.#transcriptGathering = null;
-      this.#wantTranscripts = false;
-      this.#told.transcripts = true;
+      this.#transcriptsDue();
       void this.#pass();
     });
+  }
+
+  /// The transcripts told of as gathered: the sessions changed alone, or a whole sweep where none was this run, it is
+  /// `FULL_TRANSCRIPT_SWEEP_MS` since the last, what places want changed, or no session says what to look at.
+  #transcriptsDue(): void {
+    this.#wantTranscripts = false;
+    const now = this.#d.fibers.now();
+    if (this.#wholeTranscripts || this.#transcriptSessions.size === 0 || this.#fullTranscriptsAt < 0 || now - this.#fullTranscriptsAt >= FULL_TRANSCRIPT_SWEEP_MS) {
+      this.#told.transcripts = true;
+    } else {
+      (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
+    }
+    this.#transcriptSessions.clear();
+    this.#wholeTranscripts = false;
   }
 
   /// One pass at a time; what is told meanwhile goes in the next.
@@ -824,6 +849,15 @@ export class Copies {
     const told = this.#told;
     this.#told = nothingTold();
     told.noTranscripts = !this.#wantsTranscripts();
+    if (told.transcripts === true) {
+      // (a whole sweep looks at every session: those gathered meanwhile too)
+      delete told.transcriptSessions;
+      this.#transcriptGathering?.();
+      this.#transcriptGathering = null;
+      this.#wantTranscripts = false;
+      this.#transcriptSessions.clear();
+      this.#wholeTranscripts = false;
+    }
     this.#again = false;
     const reason = told.transcripts === true
       ? "transcripts"
@@ -868,6 +902,11 @@ export class Copies {
         }
         if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", passed.wrote]], false, { alwaysKeep: true });
         this.#passed = passed;
+        if (told.transcripts === true) this.#sweeping = true;
+        if (!passed.more && this.#sweeping) {
+          this.#sweeping = false;
+          this.#fullTranscriptsAt = this.#d.fibers.now();
+        }
         if (!passed.more) {
           for (const [ws, before] of this.#removalBases) {
             const h = passed.heads[ws];
@@ -949,6 +988,7 @@ export class Copies {
     t.removedThreads.push(...told.removedThreads);
     t.marks.push(...told.marks);
     if (told.transcripts === true) t.transcripts = true;
+    if (told.transcriptSessions?.length) (t.transcriptSessions ??= []).push(...told.transcriptSessions);
   }
 
   /// The export done now, and the places levelled: what a test waits for (it does not wait on a timer).
@@ -957,10 +997,7 @@ export class Copies {
     this.#gathering = null;
     this.#transcriptGathering?.();
     this.#transcriptGathering = null;
-    if (this.#wantTranscripts) {
-      this.#wantTranscripts = false;
-      this.#told.transcripts = true;
-    }
+    if (this.#wantTranscripts) this.#transcriptsDue();
     do {
       await this.#pass();
       while (this.#passing !== null) await this.#passing;
@@ -1065,6 +1102,7 @@ export class Copies {
     // (an export told whether the transcripts are wanted now: packed again, or let go of)
     if (this.#wantsTranscripts() !== this.#transcriptsWanted) {
       this.#transcriptsWanted = this.#wantsTranscripts();
+      this.#wholeTranscripts = true;
       this.#gatherTranscripts();
     }
     const s3ById = new Map(cfg.s3.map((t) => [t.id, t]));
