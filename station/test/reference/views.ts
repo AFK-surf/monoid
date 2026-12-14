@@ -648,6 +648,10 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     if (a !== x.key) groupedAnchors.add(a);
   }
   const shown = new Map(sessions.filter((x) => (x.archivedAt !== null) === archived).map((x) => [x.key, x]));
+  const soleSession = (key: string) => {
+    const x = all.get(key);
+    return !archived && x !== undefined && !groupedAnchors.has(key) && convOf(x) === key;
+  };
   if (scope !== null) {
     for (const x of sessions) {
       if (scope.rows.has(x.key)) scope.rows.add(convOf(x));
@@ -798,6 +802,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       people: people_,
     };
     row.ws = (all.get(key) ?? all.get(agents[0].key))?.ws ?? null;
+    if (t.thread.home === key && t.sessions.length === 1 && t.sessions[0].session === key && soleSession(key)) row.ownsSession = true;
     const project = t.thread.project !== undefined ? t.thread.project : from?.thread.project;
     if (project !== undefined) row.project = project;
     const tags = t.thread.tags !== undefined && t.thread.tags.length > 0 ? t.thread.tags : from?.thread.tags;
@@ -965,6 +970,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     row.named = named;
     row.mineOf = mineOf.filter((p) => p !== null);
     if (archived) row.archived = archivedOf(x);
+    else if (ms.length === 1 && ms[0] === anchor && soleSession(anchor)) row.ownsSession = true;
     external.push(row);
   }
   external.sort((a, b) => b.lastActiveAt - a.lastActiveAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
