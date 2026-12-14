@@ -484,6 +484,7 @@ fn ClientCore::answer_chat_view(
   let reads = with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, chat_ident(topic), host.lang, part))
   let station_name = if online { "" } else { self.chat_station_name(final_st) }
   self.spent_end("chat.project.reads", reads_from)
+  let (refused_held, refusal_freed) = self.chat_refusals(final_st, eff_th)
   let projected = views::project_chat_by_params(
     self.db,
     final_st,
@@ -496,6 +497,7 @@ fn ClientCore::answer_chat_view(
     page_entries=entries,
     message_memo=Some(page.messages),
     settle=Some(fn(st : String, th : Int, result : views::SettledOutbox) -> sql::SqlResult[Unit] { settlements.push((st, th, result)); sql::SqlResult::Ok(()) }),
+    refused_keys=refused_held,
     newer=page.last.is_some() || page.has_gap,
     at=page.at,
     at_offset=page.at_offset,
@@ -594,6 +596,7 @@ fn ClientCore::answer_chat_view(
         // A failed write leaves the FIFO and its disk row for the next draw.
         let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2)
       }
+      if refusal_freed && eff_th is Some(th) { self.local_outbox.pump_thread(self.rt, final_st, th) }
       self.spent_end("chat.attend", attend_from)
       let shown = match page.older {
         ChatOlder::Reading => j_set_field(final_view, "older", base_codec::json_str("reading"))
