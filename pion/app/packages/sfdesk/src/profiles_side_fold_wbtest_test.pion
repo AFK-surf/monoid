@@ -35,7 +35,9 @@ fn fold_item(key : String, name : String, left : Int) -> codec::Json {
 
 ///|
 /// The sidebar over `items`, the workspace's prefs saying `closed` of the switch or nothing, in a window `h` high.
-fn fold_tester(items : Array[codec::Json], closed : Bool, h : Double) -> ui::Tester {
+fn fold_tester(items : Array[codec::Json], closed : Bool, h : Double, tape? : Bool, online? : Bool) -> ui::Tester {
+  let tape = tape.unwrap_or(false)
+  let online = online.unwrap_or(true)
   sfbase::reset()
   sf::set_words(sfbase::fill)
   let ws = "ws-side-fold"
@@ -46,7 +48,7 @@ fn fold_tester(items : Array[codec::Json], closed : Bool, h : Double) -> ui::Tes
       Some(codec::Json::Array([fold_json([("loaded", codec::Json::True), ("account", fold_json([("email", fold_s("a@b.c"))])), ("workspaces", codec::Json::Array([fold_json([("id", fold_s(ws)), ("name", fold_s("W"))])]))])]))
       "prefs" => Some(prefs)
       "profiles" => Some(fold_json([("items", codec::Json::Array(items)), ("manages", codec::Json::True)]))
-      "stations" => Some(codec::Json::Array([fold_json([("station", fold_s("st1")), ("name", fold_s("g1")), ("emoji", fold_s("")), ("icon", fold_s("")), ("online", codec::Json::True)])]))
+      "stations" => Some(codec::Json::Array([fold_json([("station", fold_s("st1")), ("name", fold_s("g1")), ("emoji", fold_s("")), ("icon", fold_s("")), ("online", if online { codec::Json::True } else { codec::Json::False })])]))
       _ => Option::None
     }
   })
@@ -57,7 +59,7 @@ fn fold_tester(items : Array[codec::Json], closed : Bool, h : Double) -> ui::Tes
     let tips = sf::TipLayer::new(fn() { Some(popup) })
     root.box(fn(b) {
       b.width(.Is(Some(280.0)), loc="src/sfdesk/profiles_side_fold_wbtest_test.pion:fold@stillfail").height(.Is(Some(h)), loc="src/sfdesk/profiles_side_fold_wbtest_test.pion:fold@stillfail") |> ignore
-      profiles_side_node(b, src, tips, fn() { test_side_at(280.0, false) })
+      profiles_side_node(b, src, tips, fn() { test_side_at(280.0, tape) })
     }, loc="src/sfdesk/profiles_side_fold_wbtest_test.pion:fold@stillfail")
     |> ignore
   })
@@ -91,19 +93,103 @@ test "profiles_side_node: the accounts spent whole are folded away under the swi
 }
 
 ///|
+/// Where the rows held over the list are drawn: each one's words' box, and the band from the first one's top to the
+/// last one's foot.
+fn pinned_band(t : ui::Tester, words : Array[String], label : String) -> (Array[(Double, Double, Double, Double)], Double, Double) {
+  let boxes : Array[(Double, Double, Double, Double)] = []
+  for w in words {
+    match t.rect_of(w) {
+      Some(r) => boxes.push(r)
+      Option::None => panic("\{label}: the pinned \{w} not shown")
+    }
+  }
+  let mut top = boxes[0].1
+  let mut foot = boxes[0].1 + boxes[0].3
+  for b in boxes {
+    if b.1 < top { top = b.1 }
+    if b.1 + b.3 > foot { foot = b.1 + b.3 }
+  }
+  (boxes, top, foot)
+}
+
+///|
+/// What of the words a person can read in the pinned band and is none of the pinned rows' own: the list's, drawn over
+/// them (glyphs_seen's boxes are corners: x0, y0, x1, y1).
+fn seen_over_pinned(t : ui::Tester, boxes : Array[(Double, Double, Double, Double)], top : Double, foot : Double) -> Array[(Double, Double)] {
+  let out : Array[(Double, Double)] = []
+  for g in t.glyphs_seen() {
+    let cx = (g.0 + g.2) / 2.0
+    let cy = (g.1 + g.3) / 2.0
+    if cy >= top && cy < foot {
+      let mut own = false
+      for b in boxes {
+        if cx >= b.0 - 1.0 && cx <= b.0 + b.2 + 1.0 && cy >= b.1 - 1.0 && cy <= b.1 + b.3 + 1.0 { own = true }
+      }
+      if !own { out.push((cx, cy)) }
+    }
+  }
+  out
+}
+
+///|
+fn fold_lines(a : Array[String]) -> String {
+  let mut out = ""
+  for x in a {
+    out = out + x + "; "
+  }
+  out
+}
+
+///|
+fn fold_points(a : Array[(Double, Double)]) -> String {
+  let mut out = ""
+  for p in a {
+    out = out + "(\{p.0}, \{p.1}) "
+  }
+  out
+}
+
+///|
+fn assert_side_clean(t : ui::Tester, label : String) -> Unit {
+  let scroll = t.scroll_faults()
+  if !(scroll == []) { panic("\{label}: scroll faults \{fold_lines(scroll)}") }
+  let audit = t.audit()
+  if !(audit == []) { panic("\{label}: audit faults \{fold_lines(audit)}") }
+  let over = t.words_over_faults()
+  if !(over == []) { panic("\{label}: words over \{fold_lines(over)}") }
+}
+
+///|
 test "profiles_side_node: the collection and 添加 stay where they are as the accounts scroll" {
   let items : Array[codec::Json] = []
   for i in 0..<30 {
     items.push(fold_item("a\{i}", "acc\{i}@example.com", 50))
   }
-  let t = fold_tester(items, false, 400.0)
-  let before = collections::arr_map(["概览", "批量管理", "添加 Profile"], fn(w) { t.rect_of(w) })
-  for b in before {
-    if b is Option::None { panic("a pinned row not shown before scrolling") }
+  for tape in [false, true] {
+    for online in [true, false] {
+      let label = "tape=\{tape} add=\{online}"
+      let t = fold_tester(items, false, 400.0, tape=tape, online=online)
+      let pinned = if online { ["概览", "批量管理", "30 个未分享", "添加 Profile"] } else { ["概览", "批量管理", "30 个未分享"] }
+      if !online && !(t.find("添加 Profile") is Option::None) { panic("\{label}: 添加 Profile shown with no station online") }
+      let (before, top, foot) = pinned_band(t, pinned, label)
+      // (the list begins under the last pinned row, never over it)
+      for w in ["Claude 订阅", "acc0@example.com"] {
+        match t.rect_of(w) {
+          Some(r) => if r.1 < foot { panic("\{label}: \{w} at \{r.1} over the pinned rows ending at \{foot}") }
+          Option::None => panic("\{label}: \{w} not shown before scrolling")
+        }
+      }
+      let seen = seen_over_pinned(t, before, top, foot)
+      if !(seen == []) { panic("\{label}: the list's words seen over the pinned rows before scrolling: \{fold_points(seen)}") }
+      assert_side_clean(t, label + " before scrolling")
+      t.wheel(100.0, 300.0, 600.0)
+      t.run_for(ui::move_most_ms)
+      let (after, _, _) = pinned_band(t, pinned, label)
+      if after != before { panic("\{label}: the pinned rows moved as the list scrolled") }
+      if !(t.find("acc0@example.com") is Option::None) { panic("\{label}: the list did not scroll") }
+      assert_side_clean(t, label + " after scrolling")
+      let seen = seen_over_pinned(t, before, top, foot)
+      if !(seen == []) { panic("\{label}: the list's words seen over the pinned rows after scrolling: \{fold_points(seen)}") }
+    }
   }
-  t.wheel(100.0, 300.0, 600.0)
-  t.run_for(ui::move_most_ms)
-  let after = collections::arr_map(["概览", "批量管理", "添加 Profile"], fn(w) { t.rect_of(w) })
-  if after != before { panic("the pinned rows moved as the list scrolled") }
-  if !(t.find("acc0@example.com") is Option::None) { panic("the list did not scroll") }
 }
