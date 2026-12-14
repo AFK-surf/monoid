@@ -210,47 +210,7 @@ fn pick_targeted_chat_update(
     _ => return None
   }
   // 1:1 mirror of `store::chat_columns` (chat_tag.pion:9-24).
-  let derived_hidden : Int64 = match base_codec::json_get(merged, "hidden") {
-    Some(base_codec::Json::Bool(true)) => 1L
-    _ => 0L
-  }
-  let derived_led : Int64 = match base_codec::json_get(merged, "opener") {
-    Some(opener) => match base_codec::json_get(opener, "led") {
-      Some(base_codec::Json::Bool(true)) => 1L
-      _ => 0L
-    }
-    None => 0L
-  }
-  let derived_title : Option[String] = match base_codec::json_get(merged, "title") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-  let derived_archived_mark : Int64 = match base_codec::json_get(merged, "archived") {
-    Some(base_codec::Json::Obj(_)) => 1L
-    _ => 0L
-  }
-  let derived_archived_at : Option[Double] = match base_codec::json_get(merged, "archived") {
-    Some(arch_obj) if arch_obj is base_codec::Json::Obj(_) => match base_codec::json_get(arch_obj, "at") {
-      None | Some(base_codec::Json::Null) => match base_codec::json_get(merged, "lastActiveAt") {
-        Some(base_codec::Json::Num(n, _)) => Some(n)
-        _ => None
-      }
-      Some(base_codec::Json::Num(n, _)) => Some(n)
-      _ => None
-    }
-    _ => None
-  }
-  let derived_project : Option[String] = match base_codec::json_get(merged, "project") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-  let derived_origin_thread : Option[Double] = match base_codec::json_get(merged, "origin") {
-    Some(orig) => match base_codec::json_get(orig, "thread") {
-      Some(base_codec::Json::Num(n, _)) => Some(n)
-      _ => None
-    }
-    None => None
-  }
+  let d = chat_made_cols(merged)
   // All 15 stable columns must match strictly.
   let watched_i64 : Int64 = if watched { 1L } else { 0L }
   if t.ord != Some(Some(ord)) ||
@@ -261,13 +221,13 @@ fn pick_targeted_chat_update(
   t.session != Some(session) ||
   t.client_key != Some(client_key) ||
   t.watched != Some(Some(watched_i64)) ||
-  t.hidden != Some(Some(derived_hidden)) ||
-  t.led != Some(Some(derived_led)) ||
-  t.title != Some(derived_title) ||
-  t.archived_mark != Some(Some(derived_archived_mark)) ||
-  t.archived_at != Some(derived_archived_at) ||
-  t.project != Some(derived_project) ||
-  t.origin_thread != Some(derived_origin_thread) {
+  t.hidden != Some(Some(d.hidden)) ||
+  t.led != Some(Some(d.led)) ||
+  t.title != Some(d.title) ||
+  t.archived_mark != Some(Some(d.archived_mark)) ||
+  t.archived_at != Some(d.archived_at) ||
+  t.project != Some(d.project) ||
+  t.origin_thread != Some(d.origin_thread) {
     return None
   }
   // Strict type check on dynamic columns before diffing.
@@ -535,6 +495,22 @@ fn chats_listed_in_burst(b : sql::Burst, station : String) -> sql::SqlResult[Boo
   }
 }
 
+/// The row of `station`'s `chat` a put writes over, read alone (`counted` its old count columns, `count_active`'s):
+/// with its kept key where it is listed and kept.
+fn read_chat_alone(db : sql::Sql, station : String, archived : Int, cid : String, counted : views::CountRead) -> sql::SqlResult[Option[ChatExistingRow]] {
+  let count_active = !(counted is views::CountRead::Skip)
+  let read = if archived == 0 && db.verified_tables.contains("chat_row") {
+    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key" + count_columns(counted) + chat_target_columns_c + " FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=? AND c.archived=? AND c.id=?"
+  } else if count_active {
+    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(counted) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = ? AND id = ?"
+  } else {
+    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + chat_target_columns + " FROM chat WHERE station = ? AND archived = ? AND id = ?"
+  }
+  store::row_typed(db, read, [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(cid)], fn(r : sql::SqlRow) -> ChatExistingRow {
+    read_chat_existing_row(r, cid, counted, 0, 8, 9, 10)
+  })
+}
+
 /// Upsert a `chat` row (`upsert_chat_in_burst`), saying it as it was and as it is now.
 fn upsert_chat_change_in_burst(
   b : sql::Burst,
@@ -547,8 +523,11 @@ fn upsert_chat_change_in_burst(
   known : Option[ChatRowsKnown] = None,
   need_counts : views::CountRead = views::CountRead::Skip,
   prior_row : Option[ChatExistingRow] = None,
+  hot : Option[HotChatRows] = None,
 ) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
+  // (rows held across bursts only where this put reads its row alone)
+  let hot = if prior.is_none() && prior_row.is_none() && known.is_none() { hot } else { None }
   let archived = if replace { 1 } else { match base_codec::json_get(payload, "archived") {
     Some(base_codec::Json::Bool(true)) => 1
     Some(base_codec::Json::Obj(_)) => 1
@@ -562,21 +541,40 @@ fn upsert_chat_change_in_burst(
     (None, None, Some(k)) if k.holds(archived, cid) => k.take(archived, cid)
     _ => {
       let counted = if count_active { need_counts } else { views::CountRead::Skip }
-      let read = if archived == 0 && b.db.verified_tables.contains("chat_row") {
-        "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key" + (if count_active { count_columns(need_counts) } else { "" }) + chat_target_columns_c + " FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=? AND c.archived=? AND c.id=?"
-      } else if count_active {
-        "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(need_counts) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = ? AND id = ?"
-      } else {
-        "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + chat_target_columns + " FROM chat WHERE station = ? AND archived = ? AND id = ?"
+      let held = match hot {
+        Some(h) => match h.take(b, station, archived, cid, counted) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(row) => row
+        }
+        None => None
       }
-      match store::row_typed(b.db, read, [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(cid)], fn(r : sql::SqlRow) -> ChatExistingRow {
-        read_chat_existing_row(r, cid, counted, 0, 8, 9, 10)
-      }) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(found) => found
+      match held {
+        Some(row) => row
+        None => match read_chat_alone(b.db, station, archived, cid, counted) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(found) => found
+        }
       }
     }
   }
+  finish_chat_change(b, station, payload, docs, archived, cid, existing, place, replace, need_counts, count_active, hot)
+}
+
+/// `upsert_chat_change_in_burst` of the row it writes over (`existing`), read or held.
+fn finish_chat_change(
+  b : sql::Burst,
+  station : String,
+  payload : base_codec::Json,
+  docs : StationSearches,
+  archived : Int,
+  cid : String,
+  existing : Option[ChatExistingRow],
+  place : Option[Double],
+  replace : Bool,
+  need_counts : views::CountRead,
+  count_active : Bool,
+  hot : Option[HotChatRows],
+) -> sql::SqlResult[ChatPut] {
   let inherited = if replace { None } else { existing }
   let mut merged = payload
   match inherited {
@@ -716,10 +714,11 @@ fn upsert_chat_change_in_burst(
     _ => match inherited { Some(r) => r.desk; None => 0 }
   }
   // Strictly strip `"unread"` from `chat.json` (1:1 with `client/core-ts/src/db/chats.ts:128-129`).
-  let raw = base_codec::json_stringify(j_without_keys(merged, ["unread"]))
+  let clean = j_without_keys(merged, ["unread"])
+  let raw = base_codec::json_stringify(clean)
   let after = match unread {
     Some(u) => j_set_field(merged, "unread", base_codec::json_bool(u == 1L))
-    None => j_without_keys(merged, ["unread"])
+    None => clean
   }
   let same_row = match existing {
     Some(r) =>
@@ -733,6 +732,8 @@ fn upsert_chat_change_in_burst(
     r.desk == desk
     None => false
   }
+  // (what `chat` and `chat_row` had been written as this put began, for the rows held across bursts)
+  let gens = (b.db.table_generation("chat"), b.db.table_generation("chat_row"))
   if same_row {
     let mut changed = false
     let mut chat_writes = 0
@@ -764,6 +765,14 @@ fn upsert_chat_change_in_burst(
         None => None
       }
       _ => None
+    }
+    match hot {
+      Some(h) => {
+        // (a row read with its tags never held)
+        let tags = count_reads_tags(if count_active { need_counts } else { views::CountRead::Skip })
+        h.settle(b.db, gens, chat_writes, 0, archived, cid, if chat_writes == 0 && !tags { existing } else { None })
+      }
+      None => ()
     }
     return sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed, chat_writes, before, after, counts })
   }
@@ -813,14 +822,30 @@ fn upsert_chat_change_in_burst(
   match write_res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(writes) => {
+      let mut kept_wrote = false
       if writes > 0 {
         match existing {
           Some(r) if archived == 0 && b.db.verified_tables.contains("chat_row") && r.kept_key.is_some() => match views::rewrite_kept_chat(b.db, station, cid, r.kept_key.unwrap_or(""), merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            _ => ()
+            sql::SqlResult::Ok(n) => kept_wrote = n > 0
           }
           _ => ()
         }
+      }
+      match hot {
+        Some(h) => {
+          let written = if writes == 1 {
+            // (a write of a chat drops its kept row (`chat_row_put`, `chat_row_set`): kept again only by
+            // `rewrite_kept_chat`, under the key it was read with)
+            let kept_key = if kept_wrote { match existing { Some(r) => r.kept_key; None => None } } else { Some("") }
+            let counted = if count_active { need_counts } else { views::CountRead::Skip }
+            chat_row_written(existing, cid, counted, merged, raw, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting, kept_key, clean)
+          } else {
+            None
+          }
+          h.settle(b.db, gens, 1, if kept_wrote { 1 } else { 0 }, archived, cid, written)
+        }
+        None => ()
       }
       sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: writes > 0, chat_writes: 1, before, after, counts })
     }

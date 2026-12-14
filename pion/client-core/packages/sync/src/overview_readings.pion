@@ -53,10 +53,14 @@ pub struct StationReadings {
   // Each profile's borrow projection as last made here (`project_borrow_overview_memo`): read only while the borrow
   // projection it made is held (`last_borrow_overview`), so letting that go lets it go too.
   mut borrow_memo : Option[BorrowMemo]
+  // What the station's live bursts read again of what they wrote (`station_chat_hot.pion`).
+  hot_chats : HotChatRows
+  marks_memo : SharedMarksMemo
+  mut shared_tag_gone : Option[(Int, Int64, Int64)]
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None, kept_json: None, borrow_memo: None }
+  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
