@@ -76,13 +76,16 @@ fn presenting_view(open : (Anchor) -> Unit, at? : ui::Justify) -> (ui::Ctx) -> U
 
 ///|
 /// A test host with one button, 打开 (`at` its top, its middle, or its foot as a composer's choices are), that opens
-/// what `open` presents (given what opened it), and `presented_nodes` over it.
-fn presenting_tester(at : (Int, Double, Double), open : (Anchor) -> Unit, button_at? : ui::Justify) -> ui::Tester {
+/// what `open` presents (given what opened it), and `presented_nodes` over it; the window's corners `window_corner`
+/// round, the display's `display_corner` (0: none said).
+fn presenting_tester(at : (Int, Double, Double), open : (Anchor) -> Unit, button_at? : ui::Justify, window_corner? : Double, display_corner? : Double) -> ui::Tester {
   let button_at = match button_at { Some(v) => v, None => .JStart }
+  let window_corner = window_corner.unwrap_or(0.0)
+  let display_corner = display_corner.unwrap_or(0.0)
 
   presenters_reset()
   let (platform, w, h) = at
-  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, platform=platform, loc="src/controls/presenters_wbtest.mbt:82:11-82:75@ui")
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, platform=platform, window_corner=window_corner, display_corners=FixedArray::make(4, display_corner), loc="src/controls/presenters_wbtest.mbt:82:11-82:75@ui")
   // (the words their keys, as these tests press them (`common.cancel`): set after Tester::new so ui::on_reset
   // restores built-in default_words for subsequent tests in the same shared batch)
   set_words(fn(key, _) { key })
