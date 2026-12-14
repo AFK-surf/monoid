@@ -747,12 +747,13 @@ pub fn project_chats(
   // (one list for every station that let none go: none made a row)
   let no_gone : Array[String] = []
   let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint + fails_gone_sig(stations, fails_gone_by_station)
-  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,window_limit,local_day_index(now_ms,tz_offset_ms),paging_key=match paging { Some(pg) => pg.key; None => "" })
+  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms))
   let list = memo.list_for(body_key)
   if list.db_id != db.id {
     list.drop_reads()
     list.db_id = db.id
   }
+  list.shape_for(window_limit, match paging { Some(pg) => pg.key; None => "" })
   let gen = db.table_generation("chat")
   let tag_gen = if filter.tag.is_some() { db.table_generation("chat_tag") } else { -1L }
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0

@@ -441,8 +441,8 @@ pub let GROUP_PREVIEW_ROWS : Int = 0
 /// (`GROUP_PREVIEW_ROWS`, or as many as `chats.window` told of it), in the order its groups are shown, until the list's
 /// window is spent; a collapsed group (`groupCollapsed`: all as `collapsed_all` but those in `except`) takes none of it,
 /// showing only the chat open in it (`open_*`). `key` says all of it but the chat open, for the list's kept reads
-/// (`list_body_key`): the chat open moving keeps them, its row read apart from the window (`ListReads::open_cand`) and
-/// a body made whole asked again only where it shows otherwise (`ListReads::open_holds`).
+/// (`ListReads::shape_for`): the chat open moving keeps them, its row read apart from the window
+/// (`ListReads::open_cand`) and a body made whole asked again only where it shows otherwise (`ListReads::open_holds`).
 pub struct GroupPaging {
   pub collapsed_all : Bool
   pub except : Array[String]
