@@ -165,11 +165,12 @@ fn fixture_api_credits(p : Option[codec::Json]) -> Option[codec::Json] {
     _ => return Option::None
   }
   let (title, claim, text, url) = match maker {
-    "gemini" => ("Gemini API 赠金", "领取赠金", "在 Google Developer Program 权益页选择 Billing 账号领取，勾选「Always use this billing account」后每月自动到账。", "https://me.developers.google.com/benefits")
-    "claude" => ("Claude API 赠金", "在 claude.ai 领取", "在 claude.ai 的 Settings > Billing 绑定一个 Console 组织领取。", "https://claude.ai/settings/billing")
-    _ => ("OpenAI API 赠金", "在 ChatGPT 领取", "在 ChatGPT 的 Settings > Billing 绑定一个 API 组织领取。", "https://chatgpt.com/settings/billing")
+    "gemini" => ("Google Cloud 赠金", "查看与领取", "经 Google Developer Program 发到 GCP 结算账户，可用于付费 Gemini API 和 GCP 服务。", "https://me.developers.google.com/benefits")
+    "claude" => ("Claude API 赠金", "查看与领取", "发到绑定的 Claude Console 组织，仅用于 Claude API，不含 Claude Code。", "https://claude.ai/settings/billing")
+    _ => ("OpenAI API 赠金", "查看与领取", "发到绑定的 OpenAI API 组织，仅用于 OpenAI API，不含 Codex。", "https://chatgpt.com/settings/billing")
   }
   Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("maker", codec::Json::String(maker)),
     ("title", codec::Json::String(title)),
     ("claim", codec::Json::String(claim)),
     ("amount", codec::Json::String("$" + n + "/月")),
