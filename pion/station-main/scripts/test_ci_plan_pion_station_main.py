@@ -120,8 +120,20 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "client/i18n/catalog/en/web-main.json",
                 "cloud/test/foo.test.ts",
                 "client/web/src/app.ts",
+                "pion/plugin_sdk/examples/view_main_page_demo/manifest.json",
+                "pion/plugin_sdk/packages/plugin_sdk/src/lib.pion",
+                "pion/plugin_registry/scripts/check.sh",
             ]),
             {},
+        )
+        # Station-host-referenced plugin_sdk example manifests and plugin_proto/plugin_registry stay mapped.
+        self.assertEqual(
+            set(planner._input_changes(["pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"])),
+            {"host_unit", "host_upkeep", "host_e2e"},
+        )
+        self.assertEqual(
+            set(planner._input_changes(["pion/plugin_sdk/examples/tool_linear_demo/manifest.json"])),
+            set(planner.HOST_RUNTIME_KEYS),
         )
 
         # Known zero-job test sources under CORE_E2E_PREFIXES / HOST_ONLY_SHARED_PREFIXES do not fail open.
@@ -1149,6 +1161,101 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             pr_trees={mg_sha: head_tree},
         )
         self.assertEqual(got, {"test_harness"}, logs)
+
+    def test_main_reuses_ancestor_merge_group_tree_evidence(self) -> None:
+        # MQ wave: base (shas[1]) -> C1 (shas[2], touches test_harness, MG 91 passed) -> HEAD (unrelated docs, MG 92 skipped test_harness).
+        c1_sha = self.shas[2]
+        c1_tree = self.git("rev-parse", f"{c1_sha}^{{tree}}")
+        head_sha = self.commit("docs/tail-pr.md")
+        head_tree = self.git("rev-parse", f"{head_sha}^{{tree}}")
+        mg_c1_sha = "1" * 40
+        mg_head_sha = "2" * 40
+        mg_c1 = self.base(mg_c1_sha, id=91, run_number=91, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
+        mg_head = self.base(mg_head_sha, id=92, run_number=92, event="merge_group", head_branch="gh-readonly-queue/main/pr-2")
+        mg_head_skipped = _station_api_jobs(*planner.ALL_BOOL_KEYS)
+
+        # 1. Ancestor C1 passed test_harness and C1..HEAD changed no test_harness input -> skips test_harness!
+        got, logs = self.run_main(
+            [self.base(self.shas[1], updated_at="2027-01-15T07:00:00Z")],
+            jobs={50: _station_api_jobs(), 91: _station_api_jobs(), 92: mg_head_skipped},
+            mg_runs=[mg_head, mg_c1],
+            pr_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertTrue(any(f"at ancestor {c1_sha[:8]}" in line for line in logs), logs)
+
+        # 2. 4h CAS freshness counter-example: ancestor-reused group with stale (> 4h) main CAS still refreshes!
+        got, logs = self.run_main(
+            [self.base(self.shas[1], updated_at="2027-01-15T03:00:00Z")],
+            jobs={50: _station_api_jobs(), 91: _station_api_jobs(), 92: mg_head_skipped},
+            mg_runs=[mg_head, mg_c1],
+            pr_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, {"test_harness"}, logs)
+        self.assertTrue(any("refreshing main CAS cache" in line for line in logs), logs)
+
+        # 3. head_disqualified counter-example: HEAD's own MG failed test_harness -> ancestor C1 NEVER overrides!
+        mg_head_failed = _station_api_jobs(*planner.ALL_BOOL_KEYS)
+        for j in mg_head_failed:
+            if j["name"] == "launcher-guards-and-harness":
+                j["conclusion"] = "failure"
+        got, logs = self.run_main(
+            [self.base(self.shas[1], updated_at="2027-01-15T07:00:00Z")],
+            jobs={50: _station_api_jobs(), 91: _station_api_jobs(), 92: mg_head_failed},
+            mg_runs=[mg_head, mg_c1],
+            pr_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, {"test_harness"}, logs)
+
+        # 4. Shallow history / git rev-list error: safe fail-open (falls back to running test_harness).
+        orig_git = planner._git
+
+        def flaky_git(*args: str) -> bytes:
+            if args and args[0] == "rev-list":
+                raise subprocess.CalledProcessError(128, ["git", *args])
+            return orig_git(*args)
+
+        planner._git = flaky_git
+        try:
+            got, logs = self.run_main(
+                [self.base(self.shas[1], updated_at="2027-01-15T07:00:00Z")],
+                jobs={50: _station_api_jobs(), 91: _station_api_jobs(), 92: mg_head_skipped},
+                mg_runs=[mg_head, mg_c1],
+                pr_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+                now_epoch=1800000000.0,
+            )
+        finally:
+            planner._git = orig_git
+        self.assertEqual(got, {"test_harness"}, logs)
+
+        # 5. Correctness counter-example: C2 after C1 modifies test_harness without MG -> NEVER skips test_harness!
+        self.commit("pion/station-test-harness/packages/station_test_harness/src/extra.pion")
+        head2_sha = self.commit("docs/tail-pr-2.md")
+        head2_tree = self.git("rev-parse", f"{head2_sha}^{{tree}}")
+        got, logs = self.run_main(
+            [self.base(self.shas[1], updated_at="2027-01-15T07:00:00Z")],
+            jobs={50: _station_api_jobs(), 91: _station_api_jobs(), 92: mg_head_skipped},
+            mg_runs=[mg_head, mg_c1],
+            pr_trees={mg_c1_sha: c1_tree, mg_head_sha: head2_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, {"test_harness"}, logs)
+
+        # 6. Unmapped fail-open counter-example: C1..HEAD includes unmapped path -> NEVER skips work keys!
+        self.commit("unknown_dir/foo.txt")
+        head3_sha = self.git("rev-parse", "HEAD")
+        head3_tree = self.git("rev-parse", f"{head3_sha}^{{tree}}")
+        got, logs = self.run_main(
+            [self.base(self.shas[1], updated_at="2027-01-15T07:00:00Z")],
+            jobs={50: _station_api_jobs(), 91: _station_api_jobs(), 92: mg_head_skipped},
+            mg_runs=[mg_head, mg_c1],
+            pr_trees={mg_c1_sha: c1_tree, mg_head_sha: head3_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, set(planner.ALL_WORK_KEYS), logs)
 
     def test_main_baseline_diff_and_fail_open(self) -> None:
         # shas[1] -> shas[2] touched only station-test-harness: only test_harness runs.
