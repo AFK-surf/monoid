@@ -146,6 +146,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
   AgentCardNote: struct([
     ["text", "String", { said: true }],
     ["level", "Level"],
+    ["kind", opt("String"), { skipNone: true, doc: "Optional category for actionable notes (e.g. account or compaction)." }],
   ]),
   AgentWait: struct([
     ["since", "i64", { client: "I54" }],

@@ -19,7 +19,6 @@ pub fn open_station_peek(
   address : String,
   from~ : sf::Anchor,
   offline_note? : () -> String,
-  side? : view::Side,
 ) -> Unit {
   let offline_note = match offline_note { Some(x) => x, None => fn() { "" } }
 
@@ -32,7 +31,7 @@ pub fn open_station_peek(
         _ => ()
       }
     }, loc="src/sfapp/settings/station_peek.pion@stillfail")
-  }, from=from, w=348.0, side?=side, live=fn() {
+  }, from=from, w=348.0, live=fn() {
     match panels_core_now() {
       Some(core) => (peek_name(core, address), "", "")
       Option::None => ("", "", "")
@@ -250,18 +249,6 @@ fn peek_screen_items(core : Core, address : String, screens : Option[codec::Json
     if headed {
       screen_items.push(Some(sf::menu_item_of(tr("web-pages.screen.browser"), heading=true, fn() { })))
     }
-    for screen in agent_tabs {
-      let sc = Some(screen)
-      let sid = text(sc, "id")
-      screen_items.push(Some(sf::menu_item_of(text(sc, "title"), icon="web", fn() {
-        let sr = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) })).get()
-        if !sr.is_confirmed_known() || !has_active_item(items(sr.value, "screens"), sid, "opening") {
-          return
-        }
-        close()
-        (core.open_screen)(address, sid)
-      })))
-    }
     if has_user {
       screen_items.push(Some(sf::menu_item_of(tr("web-pages.screen.openBrowserRow"), icon="web", fn() {
         let sr = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) })).get()
@@ -270,6 +257,27 @@ fn peek_screen_items(core : Core, address : String, screens : Option[codec::Json
         }
         close()
         open_station_browser(core, address)
+      })))
+    }
+    for screen in agent_tabs {
+      let sc = Some(screen)
+      let sid = text(sc, "id")
+      let parts : Array[String] = [text(sc, "title")]
+      let chat_title = text(field(sc, "chat"), "title")
+      if chat_title != "" {
+        parts.push(chat_title)
+      }
+      if flag(sc, "agent") {
+        parts.push(tr("web-pages.chat.screenAgent"))
+      }
+      let label = parts.join(" · ")
+      screen_items.push(Some(sf::menu_item_of(label, icon="web", fn() {
+        let sr = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) })).get()
+        if !sr.is_confirmed_known() || !has_active_item(items(sr.value, "screens"), sid, "opening") {
+          return
+        }
+        close()
+        (core.open_screen)(address, sid)
       })))
     }
   }

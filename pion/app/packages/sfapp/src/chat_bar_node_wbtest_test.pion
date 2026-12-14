@@ -796,6 +796,8 @@ test "小屏输入框上方合并胶囊：单模型与多模型（390 与 320 �
   t.tap(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(ui::move_most_ms)
   if !(sf::presenting()) { panic("assertion failed: tapping left station segment opens station peek") }
+  if !(t.find("机器详情") is Some(_)) { panic("assertion failed: left station segment must show 机器详情") }
+  if !(t.find("Gemini 4 Neon") is Option::None) { panic("assertion failed: left station segment must not open agent list") }
   sf::presenters_reset()
   let (cx, cy, cw, ch) = ag_caps[0].rect
   t.tap(cx + cw / 2.0, cy + ch / 2.0)

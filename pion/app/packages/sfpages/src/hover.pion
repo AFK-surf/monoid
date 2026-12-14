@@ -71,8 +71,22 @@ fn line_entry(key : String) -> Option[Int] {
 // moved to 00_init_order.pion: context_calls
 
 ///|
+/// Confirm starting afresh (clear context with readBack=true) for agent `key` in `r`.
+pub fn confirm_afresh_context(src : sfbase::Source, r : sfbase::ChatRef, key : String, doing_key? : String, haptic? : Bool) -> Unit {
+  let doing_key = match doing_key { Some(v) => v, None => "" }
+  let haptic = match haptic { Some(v) => v, None => false }
+  guard !sfbase::chat_moving_refused(src, r) else { return }
+  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key)), ("readBack", codec::Json::True)]))
+  sf::confirm(sf::t("web-pages.chat.afreshConfirm"), sf::t("web-pages.chat.afreshBody"), sf::t("web-main.chat.afresh"), danger=false, fn() {
+    guard !sfbase::chat_moving_refused(src, r) else { return }
+    if haptic { ui::haptic(.Confirm) }
+    sfbase::act(src, sf::t("web-main.chat.afresh"), doing_key, "session.clear", params)
+  })
+}
+
+///|
 /// What can be done to agent `key`'s context on `station` (useContextActions; `s` its session as its chat's view has
-/// it), a menu beside `from`: 压缩上下文 at once, 清空上下文 (in red) asked first; neither while one is under way.
+/// it), a menu beside `from`: 压缩上下文 at once, 换新上下文 (readBack=true) and 清空上下文 (in red) asked first; neither while one is under way.
 pub fn open_context_actions(src : sfbase::Source, r : sfbase::ChatRef, key : String, s : Option[codec::Json], from : sf::Beside) -> Unit {
   guard !sfbase::chat_moving_refused(src, r) else { return }
   let station = r.station
@@ -86,10 +100,13 @@ pub fn open_context_actions(src : sfbase::Source, r : sfbase::ChatRef, key : Str
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.compact"), fn() { run(sf::t("web-pages.chat.compact"), "session.compact", params) }, icon="shrink", disabled=busy),))
   }
   if settings::flag(s, "canClear") {
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.afresh"), fn() {
+      confirm_afresh_context(src, r, key)
+    }, icon="refresh", danger=false, disabled=busy),))
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.clear"), fn() {
       // asked as the web asks it
       sf::confirm(sf::t("web-pages.chat.clearConfirm"), sf::t("web-pages.chat.clearBody"), sf::t("web-pages.chat.clear"), danger=true, fn() { run(sf::t("web-pages.chat.clear"), "session.clear", params) })
-    }, icon="refresh", danger=true, disabled=busy),))
+    }, icon="trash", danger=true, disabled=busy),))
   }
   if items.length() > 0 {
     sf::menu(items, from=from)
@@ -355,7 +372,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
   let name_look = fn() { if roomy { usage_roomy_name } else { agent_card_tile_name } }
   // (a tile in `t`: its ground, its figure over its name (a roomy one read out 「name figure」); `more` what stands after
   // its name)
-  let tile = fn(t : view::View, figure : () -> String, name : () -> String, level : () -> String, press : Option[(view::View) -> Unit], more : Option[(view::View) -> Unit], sub : Option[(view::View) -> Unit]) -> view::View {
+  let tile = fn(t : view::View, figure : () -> String, name : () -> String, level : () -> String, press : Option[(view::View) -> Unit], more : Option[(view::View) -> Unit]) -> view::View {
     let made = fn(b : view::View, room : () -> Double) {
       sf::style_node(b, fn() {
         match (roomy, press) {
@@ -387,10 +404,6 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
         Option::None if roomy => sf::words_node(b, name, fn() { usage_roomy_name_wrap }, loc="src/sfpages/hover.pion@stillfail") |> ignore
         Option::None => sf::words_node(b, name, name_look, loc="src/sfpages/hover.pion@stillfail") |> ignore
       }
-      match sub {
-        Some(s) => s(b)
-        Option::None => ()
-      }
     }
     // (a roomy figure is as large as its tile's room: the tile made by the room it is given; a hover card's at its
     // size, the tile a box)
@@ -416,11 +429,11 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
     sf::style_node(r, fn() { if roomy { usage_tiles_roomy().then(ui::style(pt=sf::room_of(top))) } else { agent_card_tiles_row() } }, loc="src/sfpages/hover.pion@stillfail")
     r.show(at_once=true, fn() { cost() != "" }, fn(t) {
       across(t)
-      tile(t, cost, fn() { sf::t("web-main.chat.agentCard.cost") }, fn() { "" }, Option::None, Option::None, Option::None) |> ignore
+      tile(t, cost, fn() { sf::t("web-main.chat.agentCard.cost") }, fn() { "" }, Option::None, Option::None) |> ignore
     }, loc="src/sfpages/hover.pion@stillfail")
     r.show(at_once=true, fn() { cache() is Some(codec::Json::Object(_)) }, fn(t) {
       across(t)
-      tile(t, fn() { settings::text(cache(), "text") }, fn() { sf::t("web-main.chat.agentCard.cache") }, fn() { "" }, Option::None, Option::None, Option::None)
+      tile(t, fn() { settings::text(cache(), "text") }, fn() { sf::t("web-main.chat.agentCard.cache") }, fn() { "" }, Option::None, Option::None)
       |> ignore
     }, loc="src/sfpages/hover.pion@stillfail")
     let figure = fn() {
@@ -463,7 +476,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
                 _ => sf::icon_node(i, "chevron-right", usage_more_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/hover.pion@stillfail") |> ignore
               }
             }, loc="src/sfpages/hover.pion@stillfail")
-          }), Option::None)
+          }))
           if show_tip {
             sf::tip_node(tips, shown, ctx_tip) |> ignore
           }
@@ -471,7 +484,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
         Option::None =>
         t.pick(at_once=true, has_ctx_tip, fn(k, show_tip) {
           k.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail") |> ignore
-          let shown = tile(k, figure, fn() { sf::t("web-main.chat.agentCard.context") }, level, Option::None, Option::None, Option::None)
+          let shown = tile(k, figure, fn() { sf::t("web-main.chat.agentCard.context") }, level, Option::None, Option::None)
           if show_tip {
             sf::tip_node(tips, shown, ctx_tip) |> ignore
           }

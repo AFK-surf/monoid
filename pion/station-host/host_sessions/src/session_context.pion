@@ -338,6 +338,17 @@ fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row :
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Ok(false) }
   let settings = context_view(config_now(w,owner.data))
+  let limit = afresh_after_compactions_of(prop(settings,"afreshAfterCompactions"))
+  if limit > 0 && count_number(row,"compactions") >= limit.to_double() {
+    let said = host_upkeep::config_lang(w,owner.data).tr("station.notice.afreshCompactions",[])
+    let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+      recheck_compactions_context_in_tx(t,key,left,limit,now.to_int64(),said)
+    })?
+    if cleared {
+      context_cleared(db,owner,key,true)
+      return Ok(true)
+    }
+  }
   // (nothing set to go afresh, by the chat or either switch: its usage not read)
   if sql_db::row_val(row,"afresh") is Null && !(prop(settings,"afreshWhenCold") is Bool(true)) && !(prop(settings,"agyColdAfterHour") is Bool(true)) { return Ok(false) }
   let ctx = usage_context(db,key,fn(_model : String) -> Option[readops_local::Price] { None })?
@@ -350,6 +361,14 @@ fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row :
   })?
   if cleared { context_cleared(db,owner,key,true) }
   Ok(cleared)
+}
+
+fn recheck_compactions_context_in_tx(db : sql_db::Db, key : String, left : String, limit : Int, now : Int64, said : String) -> Result[Bool,sql_db::SqlError] {
+  match db.first("SELECT runtime_session_id,running,compactions FROM sessions WHERE key=?1",[base_codec::json_str(key)])? {
+    Some(r) if text_column(r,"runtime_session_id") == left && count_number(r,"running") == 0.0 && count_number(r,"compactions") >= limit.to_double() =>
+    clear_context_in_tx(db,key,left,"station.notice.afreshCompactions",said,now)
+    _ => Ok(false)
+  }
 }
 
 // The counter commits from a different connection. Verify the same conversation and its latest call under the write lock.

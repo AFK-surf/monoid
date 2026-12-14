@@ -135,6 +135,7 @@ let fx : SettingsFixture = SettingsFixture::{
   congestion: "cubic",
   afresh: false,
   afresh_above: 1.0,
+  afresh_after_compactions: 0,
   agy_hour: false,
   logs: true,
   accept_auto_chats: false,
@@ -2937,6 +2938,7 @@ let words_keys : String =
 "web-pages.automaticDecisions.title\u{1e}" +
 "web-pages.automaticDecisions.unavailable\u{1e}" +
 "web-pages.automaticDecisions.upgrade\u{1e}" +
+"web-pages.chat.screenAgent\u{1e}" +
 "web-pages.connect.effects.mentionOnly.feishu\u{1e}" +
 "web-pages.connect.effects.noMention.feishu\u{1e}" +
 "web-pages.connect.effects.threadsRestart.feishu\u{1e}" +
@@ -5467,6 +5469,7 @@ let en_packed : String =
 "Automatic decisions\u{1e}" +
 "{model} · Unavailable\u{1e}" +
 "Update this station to use automatic decisions\u{1e}" +
+"An agent is using it\u{1e}" +
 "From now on only groups where it is mentioned go to the session; messages in groups already in it still arrive.\u{1e}" +
 "No @ needed: every message in every group and chat it is in goes to the agent, which uses noticeably more.\u{1e}" +
 "To go on in a group, mention it again: that starts a new session without the earlier context.\u{1e}" +
@@ -7985,6 +7988,7 @@ let ja_packed : String =
 "自動判断\u{1e}" +
 "{model} · 利用不可\u{1e}" +
 "この station をアップデートすると自動判断を利用できます\u{1e}" +
+"agent が操作中\u{1e}" +
 "今後は @メンションされたグループのみセッションに入ります。すでにセッションに入っているグループのメッセージは引き続き届きます。\u{1e}" +
 "@メンション不要：参加しているすべてのグループと個別チャットのメッセージが agent に送られるため、利用量が大幅に増加します。\u{1e}" +
 "グループで会話を続けるには再度 @メンションが必要です。以前のコンテキストを含まない新しいセッションが開始されます。\u{1e}" +
@@ -10503,6 +10507,7 @@ let ko_packed : String =
 "자동 결정\u{1e}" +
 "{model} · 사용할 수 없음\u{1e}" +
 "자동 결정을 사용하려면 이 station을 업데이트하세요\u{1e}" +
+"agent가 조작 중\u{1e}" +
 "앞으로 @멘션된 그룹만 세션으로 전달되며, 이미 세션에 포함된 그룹의 메시지는 계속 전달됩니다.\u{1e}" +
 "@멘션 불필요: 참여 중인 모든 그룹과 1:1 채팅의 모든 메시지가 agent에게 전달되어 사용량이 크게 늘어납니다.\u{1e}" +
 "그룹에서 대화를 이어가려면 다시 @멘션해야 하며, 이전 맥락 없이 새 세션이 시작됩니다.\u{1e}" +
@@ -13021,6 +13026,7 @@ let zh_packed : String =
 "自动决策\u{1e}" +
 "{model} · 暂不可用\u{1e}" +
 "更新此 station 后可使用自动决策\u{1e}" +
+"agent 正在操作\u{1e}" +
 "此后仅被 @ 的群会进入会话；已进入会话的群中的消息仍会送达。\u{1e}" +
 "无需 @：它所在的所有群和私聊中的每条消息都会发送给 agent，用量会明显增加。\u{1e}" +
 "如需在群里继续，须重新 @，这将开启一个新会话，不含之前的上下文。\u{1e}" +
@@ -15539,6 +15545,7 @@ let zh_tw_packed : String =
 "自動決策\u{1e}" +
 "{model} · 暫不可用\u{1e}" +
 "更新此 station 後可使用自動決策\u{1e}" +
+"agent 正在操作\u{1e}" +
 "此後僅被 @ 的群組會進入會話；已進入會話的群組中的訊息仍會送達。\u{1e}" +
 "無需 @：它所在的所有群組與私訊中的每則訊息都會傳送給 agent，用量會明顯增加。\u{1e}" +
 "如需在群組裡繼續，須重新 @，這將開啟一個新會話，不含先前的上下文。\u{1e}" +

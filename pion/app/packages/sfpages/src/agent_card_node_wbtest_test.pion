@@ -579,3 +579,121 @@ test "desktop agent hover card usage tiles stay compact 2-row and move compactio
   }
   sf::presenters_reset()
 }
+
+///|
+test "desktop agent card compaction attention note and context menu offer non-destructive 换新上下文 (readBack=true)" {
+  sf::presenters_reset()
+  let same = fn(j : codec::Json) { j }
+  let calls : Array[(String, codec::Json)] = []
+  let base_src = agent_src(same, fn(s) {
+    agent_said_as(s, [("canCompact", codec::Json::True), ("canClear", codec::Json::True)])
+  }, fn(v) {
+    match v {
+      Some(codec::Json::Object(o)) => {
+        let copy = o.copy()
+        copy.set("context", codec::Json::Object(collections::ordered_map_from_array([
+          ("percent", codec::Json::Number(31.0, Option::None)),
+          ("text", codec::Json::String("62K / 200K")),
+          ("level", codec::Json::String("ok")),
+          ("compactionLevel", codec::Json::String("amber")),
+          ("compactionText", codec::Json::String("压缩 6 次")),
+        ])))
+        copy.set("attention", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("text", codec::Json::String("上下文已压缩 6 次，建议交接新对话")),
+            ("level", codec::Json::String("amber")),
+            ("kind", codec::Json::String("compaction")),
+          ])),
+        ]))
+        Some(codec::Json::Object(copy))
+      }
+      _ => v
+    }
+  })
+  let src = sfbase::Source::{ ..base_src, call: fn(name, params, cb) {
+    calls.push((name, params))
+    cb(Ok(codec::Json::Object(collections::ordered_map_new())))
+  } }
+  let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  // 1) Clicking compaction attention note opens non-destructive afresh confirm dialog -> session.clear { readBack: true }
+  //    and quiet footer does NOT duplicate compactionText while compaction attention is shown
+  let note_text = "上下文已压缩 6 次，建议交接新对话"
+  if t.find(note_text) is Option::None { panic("missing compaction attention note") }
+  let quiet_lines = t.lines_of("共工作 1 小时 12 分")
+  if quiet_lines.is_empty() { panic("missing quiet footer line") }
+  if collections::arr_any(quiet_lines, fn(l) { l.contains("压缩 6 次") }) {
+    panic("compactionText must not duplicate in quiet footer when compaction attention is shown: " + quiet_lines.join(" | "))
+  }
+  t.tap_text(note_text)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.chat.afreshConfirm")) is Option::None { panic("clicking compaction note must open afresh confirm dialog") }
+  t.tap_text(sf::t("web-main.chat.afresh"))
+  t.run_for(ui::move_most_ms)
+  if !(calls.length() == 1 && calls[0].0 == "session.clear" && settings::flag(Some(calls[0].1), "readBack")) {
+    panic("confirming afresh must call session.clear with readBack=true")
+  }
+  // 2) Context actions menu shows 压缩上下文, 换新上下文, and 清空上下文 in order
+  sf::presenters_reset()
+  let s_json = Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("canCompact", codec::Json::True),
+    ("canClear", codec::Json::True),
+  ])))
+  open_context_actions(src, agent_ref(), agent_at, s_json, .At(20.0, 20.0, 40.0, 20.0))
+  t.run_for(ui::move_most_ms)
+  let y_compact = match t.find(sf::t("web-pages.chat.compact")) { Some((_, y)) => y, Option::None => panic("missing compact item") }
+  let y_afresh = match t.find(sf::t("web-main.chat.afresh")) { Some((_, y)) => y, Option::None => panic("missing afresh item") }
+  let y_clear = match t.find(sf::t("web-pages.chat.clear")) { Some((_, y)) => y, Option::None => panic("missing clear item") }
+  if !(y_compact < y_afresh && y_afresh < y_clear) {
+    panic("expected compact < afresh < clear in context menu")
+  }
+  sf::presenters_reset()
+}
+
+///|
+test "desktop agent card wraps long jobs and attention lines inside card width without right clipping" {
+  sf::presenters_reset()
+  let same = fn(j : codec::Json) { j }
+  let long_jobs = "服务在线: invar-site-preview · 正在监控: Invar 每小时巡检"
+  let long_note = "上下文已压缩 6 次（近 3 小时 3 次），建议交接新对话"
+  let src = agent_src(same, fn(s) {
+    agent_said_as(s, [("canCompact", codec::Json::True), ("canClear", codec::Json::True)])
+  }, fn(v) {
+    match v {
+      Some(codec::Json::Object(o)) => {
+        let copy = o.copy()
+        copy.set("jobs", codec::Json::String(long_jobs))
+        copy.set("attention", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("text", codec::Json::String(long_note)),
+            ("level", codec::Json::String("amber")),
+            ("kind", codec::Json::String("compaction")),
+          ])),
+        ]))
+        Some(codec::Json::Object(copy))
+      }
+      _ => v
+    }
+  })
+  let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  // agent_card_box width is 288pt inside a 320pt card container (placed starting at x >= 0)
+  let card_w = 288.0
+  let card_left = match t.rect_of("共工作 1 小时 12 分") {
+    Some(r) => r.0
+    Option::None => panic("missing quiet footer line")
+  }
+  let card_right = card_left + card_w + 1.0
+  for target in [("jobs", long_jobs), ("attention", long_note)] {
+    let (label, text) = target
+    let lines = t.lines_of(text)
+    if lines.length() < 2 {
+      panic("\{label} should wrap into >=2 lines, got \{lines.length()}: " + lines.join(" | "))
+    }
+    match t.rect_of(text) {
+      Some((x, _, w, _)) => if x + w > card_right {
+        panic("\{label} overflows right edge: x+w=\{x + w} > \{card_right}")
+      }
+      Option::None => panic("missing \{label} rect")
+    }
+  }
+  sf::presenters_reset()
+}

@@ -3035,6 +3035,22 @@ pub fn ActorsGen::start_turn_body_k(
                           },
                         )
                       }
+                      effect::Exit::Succeeded(base_codec::Json::Str("compactions")) => {
+                        self.clear_now_k(
+                          a,
+                          true,
+                          "station.notice.afreshCompactions",
+                          "after repeated compactions",
+                          true,
+                          fn(ex_cl : effect::Exit[Option[(String, base_codec::Json)]]) -> Unit {
+                            match ex_cl {
+                              effect::Exit::Succeeded(_) => after_cold_afresh(effect::Exit::Succeeded(()))
+                              effect::Exit::Failed(e) => after_cold_afresh(effect::Exit::Failed(e))
+                              effect::Exit::Interrupted => after_cold_afresh(effect::Exit::Interrupted)
+                            }
+                          },
+                        )
+                      }
                       effect::Exit::Succeeded(_) => after_cold_afresh(effect::Exit::Succeeded(()))
                     }
                   },

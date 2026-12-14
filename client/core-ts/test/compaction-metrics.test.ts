@@ -106,6 +106,7 @@ test("brief.card and present.session project compaction tile, tooltip, badge, an
   assert.equal(amber.context.compactionText, "压缩 6 次");
   assert.equal(amber.attention.length, 1);
   assert.equal(amber.attention[0].level, "amber");
+  assert.equal(amber.attention[0].kind, "compaction");
   assert.match(amber.attention[0].text, /建议交接新对话/);
   const amberSess = presentSession(makeAgent(6, amberTimes).session, NOW);
   assert.equal(amberSess.compactionLevel, "amber");
@@ -120,6 +121,7 @@ test("brief.card and present.session project compaction tile, tooltip, badge, an
   assert.match(red.context.compactionTip, /Compacted 12 times, 6 in last 3h/);
   assert.equal(red.attention.length, 1);
   assert.equal(red.attention[0].level, "red");
+  assert.equal(red.attention[0].kind, "compaction");
   assert.match(red.attention[0].text, /handing off to a new chat/);
   const redSess = presentSession(makeAgent(12, redTimes).session, NOW);
   assert.equal(redSess.compactionLevel, "red");
