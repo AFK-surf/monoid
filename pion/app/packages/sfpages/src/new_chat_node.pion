@@ -62,6 +62,7 @@ pub struct NewChatStays {
   pub fresh : sfbase::FreshChat
   pub sends : NewChatSends
   pub failed : (sfbase::ChatRef) -> Unit
+  pub committed : () -> Unit
 }
 
 ///|
@@ -182,10 +183,10 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
     }
   }
   if frame.stays is Some(_) {
-    v.owns(fn() { side_send_signal(draft).set(false) }) |> ignore
+    v.owns(fn() { side_send_signal(draft).set(Option::None) }) |> ignore
     v.reacts(kind, fn(k) {
       if k != NewKind::On {
-        side_send_signal(draft).set(false)
+        side_send_signal(draft).set(Option::None)
       }
     })
   }
@@ -326,8 +327,17 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
   if on.frame.stays is Some(_) {
     let armed = side_send_signal(draft)
     let auto_state = fn() {
-      if !armed.get() || (on.going)() {
-        return 0
+      let snap = armed.get()
+      guard snap is Some((armed_seq, expected_text)) && !(on.going)() else { return 0 }
+      // Subscribe to draft content signals so any local edit while waiting disarms auto-send immediately.
+      let _ = w_draft.text.get()
+      let files = w_draft.files.get()
+      let quotes = w_draft.quotes.get()
+      if sfbase::writing_local_seq(w_draft) != armed_seq ||
+      sfbase::refs_serialized(w_draft.key, w_draft.field) != expected_text ||
+      !files.is_empty() ||
+      !quotes.is_empty() {
+        return -1
       }
       let addr = on.address()
       let nv = (on.view)()
@@ -346,7 +356,6 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
       if settings::text(nv, "next") == "" {
         return 0
       }
-      let _ = w_draft.text.get()
       if !composer_ready(w_draft, locked=false) {
         return 0
       }
@@ -354,11 +363,18 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
     }
     v.reacts(auto_state, fn(st) {
       if st < 0 {
-        armed.set(false)
+        armed.set(Option::None)
       } else if st > 0 {
-        armed.set(false)
+        let snap = signals::untracked(fn() { armed.get() })
+        armed.set(Option::None)
         ui::after_frame(fn() {
           guard v.alive() && !signals::untracked(on.going) else { return }
+          guard snap is Some((armed_seq, expected_text)) else { return }
+          if sfbase::writing_local_seq(w_draft) != armed_seq ||
+          sfbase::refs_serialized(w_draft.key, w_draft.field) != expected_text ||
+          !signals::untracked(fn() { w_draft.files.get().is_empty() && w_draft.quotes.get().is_empty() }) {
+            return
+          }
           let addr = signals::untracked(fn() { on.address() })
           guard addr != "" else { return }
           let name = signals::untracked(fn() { settings::text((on.station)(), "name") })

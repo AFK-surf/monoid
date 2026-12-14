@@ -1,4 +1,5 @@
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -133,6 +134,7 @@ pub fn side_chat_reset() -> Unit {
   side_fresh.clear()
   side_sends.clear()
   side_active_drafts.clear()
+  side_btw_parent.clear()
   side_send_armed.clear()
   side_btw_seq.v = 0
 }
@@ -140,14 +142,22 @@ pub fn side_chat_reset() -> Unit {
 ///|
 /// Draft key currently shown by chat `r`'s `side:new` tab (normally `side_draft_key(r)`, or a dedicated `-btw-N` key
 /// while an auto-sent `/btw <question>` avoids clobbering unsent text/files/quotes already in `side_draft_key(r)`).
+// monoid-process-global: active side:new draft key per parent chat draft key (alongside side_fresh/side_sends), cleared by side_chat_reset
 let side_active_drafts : collections::OrderedMap[String, signals::Signal[String]] = collections::ordered_map_new()
 
 ///|
+// monoid-process-global: parent draft key to restore when an isolated -btw-* draft is released, cleared by side_chat_reset
+let side_btw_parent : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+///|
+// monoid-process-global: monotonic sequence counter for unique -btw-* draft keys, reset by side_chat_reset
 let side_btw_seq : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
-/// Per-draft signal armed when `side_ask(..., send=true)` wants `new_chat_node` to submit once ready.
-let side_send_armed : collections::OrderedMap[String, signals::Signal[Bool]] = collections::ordered_map_new()
+/// Per-draft signal armed when `side_ask(..., send=true)` wants `new_chat_node` to submit once ready, recording
+/// `(writing_local_seq, expected_text)` at arm time so any subsequent user edit disarms auto-send.
+// monoid-process-global: per-draft auto-send arming state keyed by draft key (alongside side_fresh/side_sends), cleared by side_chat_reset
+let side_send_armed : collections::OrderedMap[String, signals::Signal[Option[(Int, String)]]] = collections::ordered_map_new()
 
 ///|
 fn side_active_draft_signal(base : String) -> signals::Signal[String] {
@@ -167,11 +177,11 @@ fn side_active_draft(r : sfbase::ChatRef) -> String {
 }
 
 ///|
-fn side_send_signal(draft : String) -> signals::Signal[Bool] {
+fn side_send_signal(draft : String) -> signals::Signal[Option[(Int, String)]] {
   match collections::ordered_map_get_mapkey(side_send_armed, draft) {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(false, same=fn(a, b) { a == b })
+      let s = signals::signal(Option::None, same=fn(a, b) { a == b })
       side_send_armed.set(draft, s)
       s
     }
@@ -179,9 +189,64 @@ fn side_send_signal(draft : String) -> signals::Signal[Bool] {
 }
 
 ///|
+/// Returns whether isolated `-btw-*` draft `draft` holds no user-owned edits (empty, or still armed for auto-send
+/// and completely untouched since arming) and can be safely cleared and released.
+fn side_btw_can_discard(src : sfbase::Source, draft : String) -> Bool {
+  let w = signals::untracked(fn() { sfbase::writing(src, draft) })
+  let files_empty = signals::untracked(fn() { w.files.get() }).is_empty()
+  let quotes_empty = signals::untracked(fn() { w.quotes.get() }).is_empty()
+  let cur = sfbase::refs_serialized(w.key, w.field)
+  let txt = if cur != "" { cur } else { signals::untracked(fn() { w.text.get() }) }
+  if !sfbase::writing_waiting(src, w) && utf16::trim(txt, chars=" \t\n\r") == "" && files_empty && quotes_empty {
+    return true
+  }
+  match collections::ordered_map_get_mapkey(side_send_armed, draft) {
+    Some(sig) => match sig.untracked() {
+      Some((armed_seq, expected_text)) =>
+      sfbase::writing_local_seq(w) == armed_seq &&
+      cur == expected_text &&
+      files_empty &&
+      quotes_empty
+      Option::None => false
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// Releases an isolated `-btw-*` draft once its send has committed or it is discarded untouched/empty: disarms
+/// auto-send, optionally clears untouched text so no orphan draft persists, prunes per-draft map entries, and
+/// restores `side_active_drafts[base]` back to its parent draft (`base` or a preserved user-edited draft).
+fn side_btw_release(src : sfbase::Source, base : String, draft : String, clear_draft~ : Bool = false) -> Unit {
+  guard draft != base else { return }
+  match collections::ordered_map_get_mapkey(side_send_armed, draft) {
+    Some(s) => s.set(Option::None)
+    Option::None => ()
+  }
+  if clear_draft {
+    sfbase::writing_set_text(src, draft, "")
+  }
+  let restore = match collections::ordered_map_get_mapkey(side_btw_parent, draft) {
+    Some(p) => p
+    Option::None => base
+  }
+  side_btw_parent.remove(draft)
+  side_send_armed.remove(draft)
+  side_fresh.remove(draft)
+  side_sends.remove(draft)
+  let active_sig = side_active_draft_signal(base)
+  if active_sig.untracked() == draft {
+    active_sig.set(restore)
+  }
+}
+
+///|
 fn side_draft_has_content(src : sfbase::Source, draft : String) -> Bool {
   let w = signals::untracked(fn() { sfbase::writing(src, draft) })
   let adopted = signals::untracked(fn() { w.text.get() })
+  if sfbase::writing_waiting(src, w) {
+    return true
+  }
   let cur_ser = sfbase::refs_serialized(w.key, w.field)
   let prev = if cur_ser != "" { cur_ser } else { adopted }
   utf16::trim(prev, chars=" \t\n\r") != "" ||
@@ -199,17 +264,20 @@ fn side_ask_now(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
   }
   let base = side_draft_key(r)
   let prev_active = signals::untracked(fn() { side_active_draft_signal(base).get() })
-  if prev_active != base {
-    side_send_signal(prev_active).set(false)
+  if prev_active != base && side_btw_can_discard(src, prev_active) {
+    side_btw_release(src, base, prev_active, clear_draft=true)
   }
-  let draft = if send && side_draft_has_content(src, base) {
+  let keep = signals::untracked(fn() { side_active_draft_signal(base).get() })
+  let draft = if send && (keep != base || side_draft_has_content(src, base)) {
     side_btw_seq.v += 1
-    base + "-btw-" + side_btw_seq.v.to_string()
+    let key = base + "-btw-" + hostapi::wall_ms().to_int64().to_string() + "-" + side_btw_seq.v.to_string()
+    side_btw_parent.set(key, keep)
+    key
   } else {
-    base
+    keep
   }
   side_active_draft_signal(base).set(draft)
-  side_send_signal(draft).set(false)
+  side_send_signal(draft).set(Option::None)
   // (a side chat begun anew: its own, nothing of the new chat page's touched)
   sfbase::fresh_chat_reset(side_fresh_of(draft))
   new_chat_sends_reset(side_sends_of(draft))
@@ -225,6 +293,9 @@ fn side_ask_now(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
   (sfbase::side_chat_open.v)(src, r, side_new_tab(), w)
   let target = signals::untracked(fn() { sfbase::writing(src, draft) })
   let prefill = fn(mark : String) {
+    if draft != base && signals::untracked(fn() { side_active_draft_signal(base).get() }) != draft {
+      return
+    }
     // Read `target.text.get()` first so `writing_adopt` loads any persisted core draft before we prepend `lead`.
     let adopted = signals::untracked(fn() { target.text.get() })
     let cur_ser = sfbase::refs_serialized(target.key, target.field)
@@ -242,7 +313,7 @@ fn side_ask_now(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     let next = if send || utf16::trim(prev, chars=" \t\n\r") == "" { lead } else { lead + "\n" + prev }
     sfbase::writing_set_text(src, target.key, next, caret=sfbase::refs_editor_len(lead))
     if send {
-      side_send_signal(draft).set(true)
+      side_send_signal(draft).set(Some((sfbase::writing_local_seq(target), next)))
     }
   }
   sfbase::refs_make_mark(src, ws, r.station, r.session, title, fn(mark) { prefill(mark) }, fn(why) {
@@ -332,9 +403,23 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   .basis(.Is(Some(0.0)), loc="src/sfpages/side_chat.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfpages/side_chat.pion@stillfail")
   |> ignore
+  let base = side_draft_key(r)
   let ground_of = side_ground_of(v)
   v.pick(fn() { side_active_draft(r) }, at_once=true, fn(holder, draft) {
     let fresh = side_fresh_of(draft)
+    holder.owns(fn() {
+      let can_discard = draft != base && !signals::untracked(fn() { fresh.starting.get() }) && side_btw_can_discard(src, draft)
+      match collections::ordered_map_get_mapkey(side_send_armed, draft) {
+        Some(s) => s.set(Option::None)
+        Option::None => ()
+      }
+      if can_discard {
+        let w = signals::untracked(fn() { sfbase::writing(src, draft) })
+        let cur = sfbase::refs_serialized(w.key, w.field)
+        let txt = if cur != "" { cur } else { signals::untracked(fn() { w.text.get() }) }
+        side_btw_release(src, base, draft, clear_draft=txt != "")
+      }
+    }) |> ignore
     holder
     .grow(.Is(1.0), loc="src/sfpages/side_chat.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfpages/side_chat.pion@stillfail")
@@ -358,7 +443,13 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         over: fn(_, _) { },
         foot: fn() { 0.0 },
         in_place: false,
-        stays: Some(NewChatStays::{ draft, fresh, sends: side_sends_of(draft), failed }),
+        stays: Some(NewChatStays::{
+          draft,
+          fresh,
+          sends: side_sends_of(draft),
+          failed,
+          committed: fn() { side_btw_release(src, base, draft, clear_draft=false) },
+        }),
         sent: became,
       }, tips)
     }, loc="src/sfpages/side_chat.pion@stillfail")
