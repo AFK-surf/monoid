@@ -92,6 +92,16 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertEqual(set(unmapped), set(planner.ALL_WORK_KEYS), (p, unmapped))
         # client/core-ts/src/** is mapped (never ignored) and enables host_portable_x64 + host_token.
         self.assertEqual(set(planner._input_changes(["client/core-ts/src/a.ts"])), {"host_portable_x64", "host_token"})
+        # The Pion core the side scripts drive (e2e/pion-core-driver.ts, what it imports and builds) runs the real-binary
+        # gate and the token check, never ignored as pion/client-core/scripts/ or e2e/ are.
+        for p in ("e2e/pion-core-driver.ts", "client/client-auth.ts", "client/delta-apply.ts",
+                  "pion/client-core/scripts/build-e2e-stdio.sh",
+                  "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c",
+                  "pion/client-core/packages/core_runtime/native/core_secure_e2e.c"):
+            self.assertEqual(set(planner._input_changes([p])), {"host_portable_x64", "host_token"}, p)
+            self.assertEqual({k for k, v in planner.plan_paths([p]).items() if v}, {"host_portable_x64", "host_token"}, p)
+            # (a PR touching it alone runs both too: the portable job's gate drives this core directly)
+            self.assertEqual({k for k, v in planner.plan_paths([p], pr=True).items() if v}, {"host_portable_x64", "host_token"}, p)
 
         # Pure docs and non-station subpaths not matched by MAIN_INPUTS remain no-ops on push: main.
         self.assertEqual(
@@ -104,6 +114,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "client/core-ts/test/core.test.ts",
                 "pion/client-core/test/foo.test.mjs",
                 "pion/client-core/scripts/check.mjs",
+                "e2e/locks.ts",
+                "e2e/fake/claude.mjs",
                 "pion/fullstack/packages/sffullstack/src/main.pion",
                 "client/i18n/catalog/en/web-main.json",
                 "cloud/test/foo.test.ts",

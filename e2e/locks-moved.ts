@@ -52,7 +52,7 @@
 import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MOVED_FROM_BUILD, ROOT_OUT_FROM_BUILD } from "../../../shared/moved-from.ts";
+import { MOVED_FROM_BUILD, ROOT_OUT_FROM_BUILD } from "../shared/moved-from.ts";
 import { check, Device, dir, fail, failures, type J, log, must, stationDo, stationSays, whenChanged, within } from "./device.ts";
 
 const auto = process.env.E2E_HANDOVER !== "call";
@@ -565,7 +565,7 @@ try {
     await vDev.until({ topic: "vaults", workspace: three }, (v) => (v?.vaults ?? []).find((x: J) => x.id === threeVaults.get(vDev)!.vault && x.keyed && x.devices < held), 60_000);
   });
   // (no topic says who took a device out: views/lock.ts `outOf` covers a member taken out, and no page reads it yet. What
-  // P holds is read where its host keeps alice's own log, a file of its storage, as the app holds it: hosts/node.ts)
+  // P holds is read where its host keeps alice's own log, a file of its storage, as the app holds it)
   await check("P, taken off alice's own lock, holds who took it off and when: the removal on the log it keeps, signed by A's key there", async () => {
     const pBase = await baseOf(pDev);
     const file = join(dir, "P", "core", `personal-lock-${Buffer.from(vDev.sub).toString("hex")}`);

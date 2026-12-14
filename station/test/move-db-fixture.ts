@@ -1,4 +1,4 @@
-// Minimal SQLite writer for the move drill's offline database helpers (client/core-ts/e2e/move-{live,seed,stale}.ts,
+// Minimal SQLite writer for the move drill's offline database helpers (e2e/move-{live,seed,stale}.ts,
 // through its e2e/move-db.ts).
 // Opens an existing station database (`stillfail.db`) using Node's built-in `node:sqlite`, matching the schema and
 // write semantics of `Store` without importing station runtime code.

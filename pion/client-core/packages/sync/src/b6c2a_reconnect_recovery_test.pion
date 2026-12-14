@@ -497,6 +497,10 @@ test "b6c2a reconnect-recovery [4]-[6]: costly brief streams back off to 60s and
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"reads\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}".to_bytes() }))
         return
       }
+      if path == "/overview" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{}".to_bytes() }))
+        return
+      }
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
     },
     stream_k: fn(_p, _h, on_chunk, k) -> Unit {

@@ -3066,7 +3066,7 @@ try {
     // of B, is taken out by hand while it is closed, as move-stale.ts does to a station's store. Else B's stream,
     // resumed, tells it again what it missed, Node's events with their `from`, and the list read is never the one asked.
     const { DatabaseSync } = await import("node:sqlite");
-    /// The device's account databases (hosts/node.ts `dbPath`: `databases/<name>.db` in its core's data), each with the
+    /// The device's account databases (`databases/<name>.db` in its core's data, where both cores keep them), each with the
     /// rows of its workspace's records keyed `key`: what it keeps of B's stream.
     const heardIn = (name: string, key: string, drop: boolean): string[] => {
       const at = join(dir, name, "core", "databases");

@@ -1,29 +1,28 @@
-// A device of the end-to-end runs that need no app (e2e/locks.ts, e2e/rigs.ts): still.fail's TS core in Node in a
-// process of its own (client/core-ts hosts/node.ts, on the station's mesh addon: one core a process, as its calls'
-// handlers are the module's), signed in with the dev cloud's mock account and keeping its keys in a file (a sealer
-// that asks no one, though it notes each time it would have asked: `Device.asked`), as a person uses the app; or, as
-// a device from before the update to a lock of one's own for everyone, with no sealer at all (`{ sealed: false }`:
-// the core then keeps its signing key in a plain file and makes no key of a person's lock); or a web page in a desktop
-// browser (`{ page: true }`: hosts/node.ts `page`, keeping no keys of an app and sealing nothing, as hosts/web.ts; it
+// A device of the end-to-end runs that need no app (e2e/locks.ts, e2e/rigs.ts): still.fail's Pion core
+// (`core_runtime_e2e_stdio`, e2e/pion-core-driver.ts) in a process of its own, driven from a Node process of its own
+// that passes its messages on, signed in with the dev cloud's mock account (`dev.signIn`) and keeping its keys in files
+// (core_secure_e2e.c: a sealer that asks no one, though it notes each time it would have asked: `Device.asked`), as a
+// person uses the app; or, as a device from before the update to a lock of one's own for everyone, with no sealer at
+// all (`{ sealed: false }`: the core then keeps its signing key in a plain file and makes no key of a person's lock); or
+// a web page in a desktop browser (`{ page: true }`: keeping no keys of an app and sealing nothing, as the web's; it
 // signs nothing, keeps no vault, approves no one). This file run as `device NAME` is that process; imported, it gives
 // the run its devices and its checks (PASS or FAIL each, counted).
-// Each device keeps the core's record of what its connections do (record.ts: dials, waits, what woke a link) in its
-// data, `record.log`, across its restarts, with a line for each request of a station answered (`asked: …`, this file's:
-// `watchRequests`); a failed run keeps it (scripts/e2e-local.sh `kept`). What a device prints
-// to stderr (its core's, its mesh addon's) comes out with its name before each line, `E| …`: the native mesh does not
-// say whose its lines are, and the stations' say the same words.
-// E2E_SF_SRC, E2E_ORIGIN, E2E_PEER_DATA as peer.ts.
-import { type ChildProcess, execFileSync, fork, spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+// Each device keeps its core's record of what its connections do in its data, `record.log`, across its restarts, with
+// a line for each request of a station answered (`asked: …`, from the core's trace of them,
+// `STILLFAIL_E2E_TRACE_REQUESTS`); a failed run keeps it (scripts/e2e-local.sh `kept`). What a device prints to stderr
+// (its core's, its shell's) comes out with its name before each line, `E| …`: the native mesh does not say whose its
+// lines are, and the stations' say the same words.
+// E2E_SF_SRC, E2E_ORIGIN, E2E_PEER_DATA as peer.ts; E2E_PION_CORE_BIN as pion-core-driver.ts.
+import { type ChildProcess, execFileSync, fork } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, watch } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
-import { brotliDecompressSync, gunzipSync, inflateSync, zstdDecompressSync } from "node:zlib";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { apply, coreBinary, start } from "./pion-core-driver.ts";
 
 export const src = process.env.E2E_SF_SRC!;
 export const origin = process.env.E2E_ORIGIN!;
 export const dir = process.env.E2E_PEER_DATA!;
-const { apply } = await import(pathToFileURL(join(src, "client/core-ts/src/delta.ts")).href);
 
 export type J = any;
 
@@ -132,362 +131,65 @@ export function whenChanged<T>(dirs: string[], ok: () => T | undefined | null | 
 /// Where a device notes each time its sealer was asked with the person present (`Device.asked`), in its data.
 const askedFile = (data: string) => join(data, "asked.log");
 
-/// The mesh addon the core is given, its requests watched (`Device.answered`). hosts/node-iroh.ts loads it with
-/// process.dlopen; wrapped as it is loaded, every request the core makes of a station is seen where it goes: on a stream
-/// of its own, its first write the head line (client/core-ts/src/mesh.ts `#open`: `{"method","path",…}`), its answer
-/// read to its end as that stream reads null, the station the connection's (`remoteId`, a station's id). `told` hears
-/// each such answer; nothing the core sends or reads is changed.
-/// For paths selected by `bodyOf`, pass the full reply to the same observer as its status.
-function watchRequests(told: (station: string, method: string, path: string, status: number | null, ms: number, raw?: Buffer) => void, bodyOf?: (path: string) => boolean): void {
-  // (the object as it is, but for `own`: the native one's methods called on it)
-  const over = <T extends object>(target: T, own: Record<string, unknown>): T =>
-    new Proxy(target, {
-      get: (t, k) => {
-        if (typeof k === "string" && k in own) return own[k];
-        const v = Reflect.get(t, k);
-        return typeof v === "function" ? v.bind(t) : v;
-      },
-    });
-  const stream = (s: J, station: string): J => {
-    let first = true;
-    let head: { method: string; path: string } | null = null;
-    // (the answer's head as it is read: its status where it says one)
-    let answered: number | null = null;
-    let chunks: Buffer[] | null = null;
-    // (when its head was written: how long the station took to answer it, read to its end)
-    let began = 0;
-    return over(s, {
-      write: (b: Buffer) => {
-        if (first) {
-          first = false;
-          began = Date.now();
-          const end = b.indexOf(10);
-          try {
-            const h = end > 0 ? JSON.parse(b.subarray(0, end).toString("utf8")) : null;
-            if (typeof h?.method === "string" && typeof h.path === "string") {
-              head = { method: h.method, path: h.path };
-              if (bodyOf?.(h.path) === true) chunks = [];
-            }
-          } catch {}
-        }
-        return s.write(b);
-      },
-      read: async () => {
-        const b = await s.read();
-        if (answered === null && b != null) {
-          const status = /"status"\s*:\s*(\d{3})/.exec(Buffer.from(b).subarray(0, 400).toString("utf8"))?.[1];
-          if (status !== undefined) answered = Number(status);
-        }
-        if (chunks !== null && b !== null && b !== undefined) chunks.push(Buffer.from(b));
-        if ((b === null || b === undefined) && head !== null) {
-          const h = head;
-          head = null;
-          const raw = chunks === null ? undefined : Buffer.concat(chunks);
-          chunks = null;
-          told(station, h.method, h.path, answered, Date.now() - began, raw);
-        }
-        return b;
-      },
-    });
-  };
-  const connection = (c: J): J => over(c, { openBi: async () => stream(await c.openBi(), c.remoteId()) });
-  const endpoint = (e: J): J => over(e, { connect: async (...a: J[]) => connection(await e.connect(...a)) });
-  const dlopen = process.dlopen.bind(process);
-  process.dlopen = ((module: { exports: J }, filename: string, ...rest: J[]) => {
-    (dlopen as (...x: J[]) => void)(module, filename, ...rest);
-    const addon = module.exports;
-    if (typeof addon?.bind !== "function") return;
-    module.exports = over(addon, { bind: async (o: J) => endpoint(await addon.bind(o)) });
-  }) as typeof process.dlopen;
-}
-
-const lockReadPath = (path: string) => path.replace(/^\/admin\/api/, "").startsWith("/lock?after=");
-
-/// A successful JSON answer read off its mesh wire: a head line, then a body with the advertised encoding.
-function successfulAnswer(raw: Buffer): { status: 200; value: J } | undefined {
-  const end = raw.indexOf(10);
-  if (end < 0) return undefined;
-  try {
-    const head = JSON.parse(raw.subarray(0, end).toString("utf8"));
-    if (head?.status !== 200) return undefined;
-    const headers: [string, unknown][] = Array.isArray(head.headers) ? head.headers : Object.entries(head.headers ?? {});
-    const enc = String(headers.find(([k]) => k.toLowerCase() === "content-encoding")?.[1] ?? "").toLowerCase();
-    const b = raw.subarray(end + 1);
-    const body = enc === "zstd" ? zstdDecompressSync(b) : enc === "gzip" ? gunzipSync(b) : enc === "br" ? brotliDecompressSync(b) : enc === "deflate" ? inflateSync(b) : b;
-    return { status: 200, value: JSON.parse(body.toString("utf8")) };
-  } catch {
-    return undefined;
-  }
-}
-
 // A device: this file run as `device NAME again|new sealed|plain|page`, its core's messages passed to and from the
 // parent as they are.
 if (process.argv[2] === "device") {
   const data = join(dir, process.argv[3]);
-  // (its record: what its links do, the core's lines; and each request of a station answered, this file's)
+  // (its record: what its links do, the core's lines; and each request of a station answered, its core's own trace)
   const record = join(data, "record.log");
-  if (process.env.STILLFAIL_CORE === "pion") {
-    const bin = process.env.E2E_PION_CORE_BIN;
-    if (!bin) throw new Error("STILLFAIL_CORE=pion requires E2E_PION_CORE_BIN");
-    if (process.argv[4] !== "again") rmSync(data, { recursive: true, force: true });
-    mkdirSync(join(data, "core"), { recursive: true });
-    const kind = process.argv[5] ?? "sealed";
-    appendFileSync(record, `${new Date().toISOString()} pion-core: ${bin} (${kind}, ${process.argv[4]})\n`);
-    const { ClientAuthTracker } = await import(pathToFileURL(join(src, "client/core-ts/src/client-auth.ts")).href);
-    const auth = new ClientAuthTracker();
-    const pendingCalls: Record<string, unknown>[] = [];
-    const shellLibDir = process.env.E2E_PION_SHELL_LIB_DIR ?? "";
-    const libPath = [shellLibDir, process.env.LD_LIBRARY_PATH ?? ""].filter(Boolean).join(":");
-    const dyldPath = [shellLibDir, process.env.DYLD_LIBRARY_PATH ?? ""].filter(Boolean).join(":");
-    const proc = spawn(bin, [join(data, "core"), origin], {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        ...(libPath ? { LD_LIBRARY_PATH: libPath } : {}),
-        ...(dyldPath ? { DYLD_LIBRARY_PATH: dyldPath } : {}),
-        STILLFAIL_E2E_DEVICE_MODE: kind,
-        STILLFAIL_E2E_ASKED_LOG: kind === "sealed" ? askedFile(data) : "",
-        STILLFAIL_E2E_HANDOVER_AUTO: process.env.E2E_HANDOVER === "call" ? "0" : "1",
-        STILLFAIL_E2E_TRACE_REQUESTS: "1",
-        STILLFAIL_E2E_USE_MESH: "1",
-        STILLFAIL_E2E_BETA: "0",
-      },
-    });
-    const writeLine = (s: string) => {
-      if (!proc.stdin.destroyed && proc.stdin.writable) proc.stdin.write(`${s}\n`);
-    };
-    // (calls stamped here, by the auth this process last heard of the core: the core is another process, so an auth it
-    // moved can be on its way while a call goes out stamped with the one before, which the TypeScript core, in this
-    // very process, never meets. Such a call answered `auth_stale` is sent once more stamped with the auth heard since,
-    // where it did move: what the person told 请重试 does)
-    const stamped = new Map<unknown, { msg: Record<string, unknown>; sent: string; again: boolean }>();
-    const sendCall = (msg: Record<string, unknown>, again = false) => {
-      const name = msg.call as string;
-      if (msg.auth === undefined && auth.needsAuth(name)) {
-        if (!auth.ready) {
-          pendingCalls.push(msg);
-          return;
-        }
-        const callAuth = auth.callAuth(name, msg.params);
-        if (callAuth !== undefined) {
-          stamped.set(msg.id, { msg, sent: JSON.stringify(callAuth), again });
-          msg = { ...msg, auth: callAuth };
-        }
-      }
-      writeLine(JSON.stringify(msg));
-    };
-    /// Whether an answer is to a call stamped with an auth that moved since, sent again in its place (nothing forwarded).
-    const sentAgain = (line: string): boolean => {
-      if (!line.includes('"auth_stale"')) return false;
-      let answer: J;
-      try {
-        answer = JSON.parse(line);
-      } catch {
-        return false;
-      }
-      const s = stamped.get(answer?.id);
-      if (s === undefined || answer?.error?.code !== "auth_stale" || s.again) return false;
-      const now = auth.callAuth(s.msg.call as string, s.msg.params);
-      if (now === undefined || JSON.stringify(now) === s.sent) return false;
-      sendCall(s.msg, true);
-      return true;
-    };
-    let outBuf = "";
-    proc.stdout.setEncoding("utf8");
-    proc.stdout.on("data", (chunk: string) => {
-      outBuf += chunk;
-      let nl: number;
-      while ((nl = outBuf.indexOf("\n")) >= 0) {
-        const line = outBuf.slice(0, nl).trim();
-        outBuf = outBuf.slice(nl + 1);
-        if (!line) continue;
-        if (line.startsWith('{"id":0,"auth":')) {
-          try {
-            const parsed = JSON.parse(line);
-            if (auth.takeMessage(parsed) && auth.ready && pendingCalls.length > 0) {
-              for (const queued of pendingCalls.splice(0)) sendCall(queued);
-            }
-          } catch {}
-        } else if (sentAgain(line)) {
-          continue;
-        }
-        if (line.startsWith('{"id":')) {
-          const id = line.slice(6, line.indexOf(",", 6));
-          if (/^\d+$/.test(id)) stamped.delete(Number(id));
-        }
-        if (process.connected) process.send!(line);
-      }
-    });
-    let errBuf = "";
-    proc.stderr.setEncoding("utf8");
-    proc.stderr.on("data", (chunk: string) => {
-      errBuf += chunk;
-      let nl: number;
-      while ((nl = errBuf.indexOf("\n")) >= 0) {
-        const line = errBuf.slice(0, nl);
-        errBuf = errBuf.slice(nl + 1);
-        if (line.startsWith("__E2E_REQ__ ")) {
-          try {
-            const ev = JSON.parse(line.slice(12));
-            const st = String(ev.station ?? "");
-            const method = String(ev.method ?? "");
-            const p = String(ev.path ?? "");
-            const status = typeof ev.status === "number" ? ev.status : null;
-            const ms = Number(ev.ms ?? 0);
-            appendFileSync(record, `asked: ${new Date().toISOString().slice(11, 23)} ${st.slice(0, 8)} ${method} ${p} -> answered${status !== null ? ` ${status}` : ""} in ${ms} ms\n`);
-            if (process.connected) process.send!({ answered: { station: st, method, path: p, ms, status, headNull: ev.headNull === true } });
-            if (Array.isArray(ev.stopped) && process.connected) {
-              process.send!({ moveSaid: { station: st, path: p, stopped: ev.stopped } });
-            }
-          } catch {}
-          continue;
-        }
-        process.stderr.write(`${line}\n`);
-      }
-    });
-    proc.stderr.on("end", () => {
-      if (errBuf !== "" && !errBuf.startsWith("__E2E_REQ__ ")) process.stderr.write(`${errBuf}\n`);
-      errBuf = "";
-    });
-    let closing = false;
-    const exited = new Promise<void>((resolve) => proc.once("close", (code, sig) => {
-      resolve();
-      if (!closing) {
-        process.stderr.write(`pion-core exited unexpectedly (code=${code}, signal=${sig})\n`);
-        process.exit(code && code !== 0 ? code : 1);
-      }
-    }));
-    heldProbe((ms) => appendFileSync(record, `${new Date().toISOString()} held: this device's process did nothing else for ${ms} ms\n`));
-    process.on("message", (m: J) => {
-      if (m === "close") {
-        closing = true;
-        pendingCalls.length = 0;
-        proc.stdin.end();
-        void within(exited, 4000).then(() => {
-          if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
-          process.exit(0);
-        });
-        return;
-      }
-      if (typeof m === "string") {
-        try {
-          const parsed = JSON.parse(m);
-          if (parsed && typeof parsed === "object" && typeof parsed.call === "string") {
-            sendCall(parsed as Record<string, unknown>);
-            return;
-          }
-        } catch {}
-        writeLine(m);
-      }
-    });
-    process.on("disconnect", () => {
-      if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
-      process.exit(0);
-    });
-    await new Promise(() => {});
-  }
-  // (before the core is loaded: it loads the addon as its host is made)
-  watchRequests((station, method, path, status, ms, raw) => {
-    const answer = raw === undefined ? undefined : successfulAnswer(raw);
-    const code = answer?.status ?? status;
-    const value = answer?.value;
-    const headNull = method === "GET" && lockReadPath(path) && value?.head === null;
-    appendFileSync(record, `asked: ${new Date().toISOString().slice(11, 23)} ${station.slice(0, 8)} ${method} ${path} -> answered${code !== null ? ` ${code}` : ""} in ${ms} ms\n`);
-    if (process.connected) {
-      process.send!({ answered: { station, method, path, ms, status: code, headNull } });
-      if (Array.isArray(value?.stopped) && Array.isArray(value?.modules)) {
-        process.send!({ moveSaid: { station, path, stopped: value.stopped } });
-      }
-    }
-  }, (path) => lockReadPath(path) || /^(\/admin\/api)?\/move(\?|$)/.test(path));
+  // (`again`: the same device started anew, its data and what it sealed kept)
+  if (process.argv[4] !== "again") rmSync(data, { recursive: true, force: true });
+  mkdirSync(join(data, "core"), { recursive: true });
+  const kind = (process.argv[5] ?? "sealed") as "sealed" | "plain" | "page";
+  const { bin } = coreBinary();
+  appendFileSync(record, `${new Date().toISOString()} pion-core: ${bin} (${kind}, ${process.argv[4]})\n`);
+  // (its stderr: each request of a station answered, as its core traces it (`__E2E_REQ__`), noted in its record and
+  // told the driver (`Device.answered`, `moveSaid`); every other line passed on)
+  const traced = (line: string) => {
+    if (!line.startsWith("__E2E_REQ__ ")) return void process.stderr.write(`${line}\n`);
+    try {
+      const ev = JSON.parse(line.slice(12));
+      const st = String(ev.station ?? "");
+      const method = String(ev.method ?? "");
+      const p = String(ev.path ?? "");
+      const status = typeof ev.status === "number" ? ev.status : null;
+      const ms = Number(ev.ms ?? 0);
+      appendFileSync(record, `asked: ${new Date().toISOString().slice(11, 23)} ${st.slice(0, 8)} ${method} ${p} -> answered${status !== null ? ` ${status}` : ""} in ${ms} ms\n`);
+      if (process.connected) process.send!({ answered: { station: st, method, path: p, ms, status, headNull: ev.headNull === true } });
+      if (Array.isArray(ev.stopped) && process.connected) process.send!({ moveSaid: { station: st, path: p, stopped: ev.stopped } });
+    } catch {}
+  };
+  // (`plain`: a device from before, whose host seals nothing; `page`: a web page's host, no app's keys and nothing
+  // sealed. The core offers `lock.handOver` to this driver, as no app's host does; with E2E_HANDOVER=call a chain is
+  // not handed over by itself as it is from HAND_OVER_FROM, e2e/locks-moved.ts)
+  const core = start(join(data, "core"), origin, (_c, json) => {
+    if (process.connected) process.send!(json);
+  }, undefined, {
+    mode: kind,
+    askedLog: kind === "sealed" ? askedFile(data) : "",
+    env: { STILLFAIL_E2E_HANDOVER_AUTO: process.env.E2E_HANDOVER === "call" ? "0" : "1", STILLFAIL_E2E_TRACE_REQUESTS: "1" },
+    stderr: traced,
+    exited: (code, sig) => {
+      process.stderr.write(`pion-core exited unexpectedly (code=${code}, signal=${sig})\n`);
+      process.exit(code && code !== 0 ? code : 1);
+    },
+  });
+  const client = core.connect();
   // (how long this process's own loop was held, where over a second: drill 24 saw a turn's end minutes late and could not
   // tell whose loop it was)
   heldProbe((ms) => appendFileSync(record, `${new Date().toISOString()} held: this device's process did nothing else for ${ms} ms\n`));
-  const { start, ClientAuthTracker } = await import(pathToFileURL(join(src, "client/core-ts/src/hosts/node.ts")).href);
-  // (`again`: the same device started anew, its data and what it sealed kept)
-  if (process.argv[4] !== "again") rmSync(data, { recursive: true, force: true });
-  mkdirSync(data, { recursive: true });
-  // What it seals, in a file of its own (the system's secure storage, as it outlives the app).
-  const sealedAt = join(data, "sealed.json");
-  // Store plain Uint8Arrays (never Node Buffers, whose `.slice()` returns a shared view rather than a copy).
-  const kept = new Map<string, Uint8Array>(existsSync(sealedAt) ? Object.entries(JSON.parse(readFileSync(sealedAt, "utf8")) as Record<string, string>).map(([k, v]) => [k, new Uint8Array(Buffer.from(v, "hex"))]) : []);
-  const save = () => writeFileSync(sealedAt, JSON.stringify(Object.fromEntries([...kept].map(([k, v]) => [k, Buffer.from(v).toString("hex")]))));
-  // Each time the person would have been asked (a value sealed for their presence read, or they asked to say yes),
-  // a line, written as it happens: it outlives the process, as the driver reads it after a restart. Its time and the
-  // reason the core gave, so a check that finds someone asked says what asked (the side run of 2026-11-13: "asked the
-  // person 7 times" and nothing of why).
-  const noteAsked = (what: string, reason: string) => appendFileSync(askedFile(data), `${new Date().toISOString()} ${what} ${reason.replace(/\s+/g, " ")}\n`);
-  const sealer = {
-    // Copy bytes in and out with `new Uint8Array(...)` (matching FakeHost in client/core-ts/src/testing.ts): callers
-    // zero unsealed key buffers (`boxPriv.fill(0)` in views/pair.ts, `priv.fill(0)` in views/vault.ts) after use, which
-    // would otherwise wipe `kept`'s in-memory buffers for the rest of the process lifetime.
-    get: async (key: string, user: boolean, reason: string) => {
-      if (user) noteAsked(`get ${key}`, reason);
-      const v = kept.get(key);
-      return v ? new Uint8Array(v) : null;
-    },
-    getMany: async (keys: readonly string[], user: boolean, reason: string) => {
-      if (user && keys.length > 0) noteAsked(`get ${keys.join(",")}`, reason);
-      return keys.map((key) => {
-        const v = kept.get(key);
-        return v ? new Uint8Array(v) : null;
-      });
-    },
-    set: async (key: string, value: Uint8Array, _user: boolean) => void (kept.set(key, new Uint8Array(value)), save()),
-    delete: async (key: string) => void (kept.delete(key), save()),
-    ask: async (reason: string) => noteAsked("ask", reason),
-  };
-  // (`plain`: a device from before, whose host seals nothing: hosts/node.ts gives it no `secure*`; `page`: a web page's
-  // host, no app's keys and nothing sealed)
-  // (its record goes on in the same file when started `again`, as its data does)
-  // (`handOverByTests`: the core offers `lock.handOver` to this driver, as no app's host does: views/lock.ts `handOver`;
-  // `handOverAuto` but with E2E_HANDOVER=call, a chain handed over by itself as it is from HAND_OVER_FROM, e2e/locks-moved.ts)
-  const options = { handOverByTests: true, handOverAuto: process.env.E2E_HANDOVER !== "call", ...(process.argv[5] === "page" ? { page: true, record } : process.argv[5] === "plain" ? { record } : { sealer, record }) };
-  const auth = new ClientAuthTracker();
-  const pendingCalls: Record<string, unknown>[] = [];
-  const sendCall = (msg: Record<string, unknown>) => {
-    const name = msg.call as string;
-    if (msg.auth === undefined && auth.needsAuth(name)) {
-      if (!auth.ready) {
-        pendingCalls.push(msg);
-        return;
-      }
-      const callAuth = auth.callAuth(name, msg.params);
-      if (callAuth !== undefined) msg = { ...msg, auth: callAuth };
-    }
-    core.receive(client, JSON.stringify(msg));
-  };
-  const core = start(join(data, "core"), origin, (_c: number, json: string) => {
-    if (json.startsWith('{"id":0,"auth":')) {
-      try {
-        const parsed = JSON.parse(json);
-        if (auth.takeMessage(parsed) && auth.ready && pendingCalls.length > 0) {
-          for (const queued of pendingCalls.splice(0)) sendCall(queued);
-        }
-      } catch {}
-    }
-    process.send!(json);
-  }, undefined, options);
-  const client = core.connect();
   process.on("message", (m: J) => {
     if (m === "close") {
-      pendingCalls.length = 0;
-      void within(core.close(), 4000).then(() => process.exit(0));
+      void within(core.close(), 5000).then(() => process.exit(0));
       return;
     }
-    if (typeof m === "string") {
-      try {
-        const parsed = JSON.parse(m);
-        if (parsed && typeof parsed === "object" && typeof parsed.call === "string") {
-          sendCall(parsed as Record<string, unknown>);
-          return;
-        }
-      } catch {}
-    }
-    core.receive(client, m);
+    if (typeof m === "string") core.receive(client, m);
   });
-  // (the driver gone without closing it, as when it fell: this device does not stay behind, holding its output open)
-  process.on("disconnect", () => process.exit(0));
+  // (the driver gone without closing it, as when it fell: this device does not stay behind, its core with it)
+  process.on("disconnect", () => {
+    if (core.child.exitCode === null && core.child.signalCode === null) core.child.kill("SIGKILL");
+    process.exit(0);
+  });
   await new Promise(() => {});
 }
 const t0 = Date.now();
@@ -555,6 +257,9 @@ export class Device {
     this.child = this.#fork(false);
   }
   #fork(again: boolean): ChildProcess {
+    // (the core's program built here once, before any device's process asks for it, which then all take it from the
+    // environment: E2E_PION_CORE_BIN, pion-core-driver.ts)
+    coreBinary();
     const kind = this.page ? "page" : this.sealed ? "sealed" : "plain";
     const child = fork(fileURLToPath(import.meta.url), ["device", this.name, again ? "again" : "new", kind], { stdio: ["ignore", "inherit", "pipe", "ipc"] });
     // (its core's messages are its JSON; what watchRequests tells, an object)
@@ -703,22 +408,18 @@ export class Device {
   }
   async signIn(): Promise<{ workspace: string; station: string }> {
     await this.call("client.device", this.#about());
-    if (process.env.STILLFAIL_CORE === "pion") {
+    // (the dev cloud's sign-in, asked by the core: one over the account's requests a minute is a finding, not tried
+    // again)
+    try {
       await this.call("dev.signIn", { user: this.user });
-      try {
-        const raw = JSON.parse(readFileSync(join(dir, this.name, "core", "accounts"), "utf8"));
-        const first = Array.isArray(raw) ? raw[0] : null;
-        if (typeof first?.access === "string") this.tokenTail = first.access.slice(-6);
-      } catch {}
-    } else {
-      // (the dev cloud's sign-in: one over the account's requests a minute is a finding, not tried again)
-      const r = await fetch(`${origin}/__dev/account?user=${this.user}`);
-      const text = await r.text();
-      if (!r.ok) throw new SignInFailed(`${this.name} dev sign-in: ${r.status} ${text.slice(0, 200)}`);
-      const account = JSON.parse(text);
-      this.tokenTail = String(account.access ?? "").slice(-6);
-      await this.call("migrate", { accounts: [account] });
+    } catch (e) {
+      throw new SignInFailed(`${this.name} dev sign-in: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400));
     }
+    try {
+      const raw = JSON.parse(readFileSync(join(dir, this.name, "core", "accounts"), "utf8"));
+      const first = Array.isArray(raw) ? raw[0] : null;
+      if (typeof first?.access === "string") this.tokenTail = first.access.slice(-6);
+    } catch {}
     const accounts = await this.until({ topic: "accounts" }, (v) => (Array.isArray(v) && v.length > 0 ? v : undefined));
     this.sub = accounts[0].sub;
     const workspace = await this.until({ topic: "workspaces" }, (v) => {

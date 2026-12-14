@@ -1272,7 +1272,6 @@ fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[Str
 }
 
 fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, attempt : Int, force_whole : Bool = false) -> Unit {
-  let req_fn = self.transport.request_k
   let want_scope = self.overview_sync_scope()
   let held_tag = if !force_whole && read.whole.is_none() && read.edits.length() == 0 && read.profile_edits.length() == 0 && !read.profile_patch_failed && self.has_overview_doc() {
     match self.read_sync_tag("overview") {
@@ -1288,7 +1287,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
     Some(tag) => hdrs.push(("if-none-match", tag))
     None => ()
   }
-  req_fn("GET", "/overview", hdrs, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+  self.overview_get_k(read, hdrs, fn(ex : effect::Exit[HttpReply]) -> Unit {
     if !read.stands(self) { return }
     match ex {
       effect::Exit::Succeeded(reply) if reply.status == 304 && held_tag.is_some() => {

@@ -1,8 +1,7 @@
 // The locks end to end against the local still.fail (scripts/e2e-local.sh locks, after up; locks-all, the side run's):
-// alice's devices and bob's, each still.fail's TS core in Node in a process of its own (client/core-ts hosts/node.ts,
-// on the station's mesh addon: one core a process, as its calls' handlers are the module's), each signed in with the
-// dev cloud's mock account and keeping its keys in a file (a sealer that asks no one, counting what it would have
-// asked), as a person uses the app (round 13's first three devices and round 14's two as apps from before, sealing
+// alice's devices and bob's, each still.fail's Pion core in a process of its own (e2e/device.ts, on
+// e2e/pion-core-driver.ts), each signed in with the dev cloud's mock account and keeping its keys in files (a sealer
+// that asks no one, counting what it would have asked), as a person uses the app (round 13's first three devices and round 14's two as apps from before, sealing
 // nothing; round 16's a web page, keeping no keys):
 //   1-3 A turns safe mode on: alice's own lock begun by A by itself and bound, nobody asked; A keeps an item in a
 //     vault; C, asking from its waiting page with A showing the code, lands on alice's own lock and is given the

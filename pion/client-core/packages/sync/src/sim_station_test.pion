@@ -3720,6 +3720,8 @@ struct SimStation {
   mut active_sse_chunk : Option[(Bytes) -> Unit]
   mut active_sse_done : Option[effect::Deferred[Unit]]
   mut cancel_count : Int
+  // what it answers `GET /overview` (its stream opening reads it, `sync.ts` `#first`)
+  mut overview_json : String
   requests_seen : Array[String]
   // what each request carried, beside `requests_seen`
   bodies_seen : Array[String]
@@ -3752,6 +3754,7 @@ fn SimStation::new(rt : effect::Runtime) -> SimStation {
     active_sse_chunk: None,
     active_sse_done: None,
     cancel_count: 0,
+    overview_json: "{}",
     requests_seen: [],
     bodies_seen: [],
   }
@@ -3814,6 +3817,10 @@ fn SimStation::transport(self : SimStation) -> StationTransport {
           }
         }
         None => ()
+      }
+      if method_name == "GET" && path == "/overview" {
+        sleep_reply_k(10, effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: self.overview_json.to_bytes() }), k)
+        return
       }
       if method_name == "GET" && path == "/chats?shared=1" {
         let out = base_codec::json_stringify(self.snapshot_json).to_bytes()
@@ -5253,6 +5260,8 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
     "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude\",\"email\":\"alice@still.fail\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"enabled\":true,\"access\":{\"kind\":\"subscription\",\"token\":\"DO_NOT_LEAK\",\"apiKey\":\"sk-leak\"}}]}",
     confirmed=Some(1000.to_int64()),
   )
+  // (and the station says the same of itself as its stream opens and its overview is read)
+  station.overview_json = "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude\",\"email\":\"alice@still.fail\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"enabled\":true,\"access\":{\"kind\":\"subscription\",\"token\":\"DO_NOT_LEAK\",\"apiKey\":\"sk-leak\"}}]}"
   let _ = store::upsert_station_doc(
     db,
     "ws-b3/st1",

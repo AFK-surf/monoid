@@ -42,7 +42,7 @@ test("the words for other parts do not make a commit reach Android", () => {
   // The core's logic and its words: every app.
   assert.deepEqual(partsOf(["client/core-ts/src/history.ts", ...words("core-logic")]), ["android", "web"]);
   // The core's end-to-end runs ship in no app: a desktop change beside them reaches the desktop alone.
-  assert.deepEqual(partsOf(["pion/app/packages/sfdesk/src/x.pion", "client/core-ts/e2e/locks.ts"]), ["desktop"]);
+  assert.deepEqual(partsOf(["pion/app/packages/sfdesk/src/x.pion", "e2e/locks.ts"]), ["desktop"]);
   // Words alone: the parts they are named for.
   assert.deepEqual(partsOf(words("android-settings")), ["android"]);
   assert.deepEqual(partsOf(words("web-main")), ["web"]);

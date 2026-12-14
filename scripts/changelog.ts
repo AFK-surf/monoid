@@ -80,11 +80,11 @@ const PARTS: [RegExp, Part[]][] = [
 
 // What changes no app by itself: tests, the lists of what the Android app carries, and the types the clients read
 // (client/core-ts/src/shapes/schema.ts, and the bindings made from it), which change with the code that fills them;
-// the core's scripts (what they make is in its src/); mbui's tests, fixtures, tapes, kept answers, films, demos, tools
+// the core's scripts (what they make is in its src/) and the end-to-end runs (e2e/); mbui's tests, fixtures, tapes, kept answers, films, demos, tools
 // and docs.
 const CHANGES_NOTHING = new RegExp(
   [
-    /^client\/core-ts\/(test|bench|harness|side|scripts|e2e)\//,
+    /^client\/core-ts\/(test|bench|harness|side|scripts)\/|^e2e\//,
     /^apps\/android\/[^/]+\/src\/(androidTest|test)\/|^apps\/android\/(carries\.sh|not-carried\.txt)$/,
     /^client\/core-ts\/src\/shapes\/schema\.ts$|^shared\/shapes\/schema\.ts$|^web\/src\/core\/(shapes|operations)\.ts$|^apps\/android\/.*\/data\/(Shapes|Operations)\.kt$/,
     /^pion\/(app|ui)\/(e2e|screens|scripts|tools)\/|^pion\/(app|ui)\/packages\/(sffilm|sfreplay|sfreplay_flows|sfkept|sfscreens|sfapptest|sfapp_realsize|sfapp_pages_test|sfrealsize|sffixture|sfstorybook|sf_smoke|sf_test)\/|_test\.pion$/,

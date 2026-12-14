@@ -401,6 +401,8 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
   }
   if resource_key == "chats:" + station {
     self.schedule_marks_read(station, sy, [], [], true, at_once=true)
+    // (and its overview, which its stream opening held back for the confirmation as its lists: `cc_station_hooks.pion`)
+    match self.station_events(station) { Some(ev) => ev.read_overview_again(); None => () }
     let heard_epoch = match self.station_events(station) { Some(ev) => ev.heard_epoch(); None => 0 }
     let _ = self.rt.fork_quiet_named("confirm-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {

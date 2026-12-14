@@ -66,7 +66,9 @@ test("the app's and the core's sources cold start them together on a branch", ()
 });
 
 test("the core's end to end runs run on a branch", () => {
-  assert.equal(plan("client/core-ts/e2e/locks.ts").side_core, "true");
+  assert.equal(plan("e2e/locks.ts").side_core, "true");
+  assert.equal(plan("e2e/pion-core-driver.ts").side_core, "true");
+  assert.equal(plan("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c").side_core, "true");
   assert.equal(plan("scripts/e2e-local.sh").side_core, "true");
 });
 
