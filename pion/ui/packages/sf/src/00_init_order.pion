@@ -6292,6 +6292,28 @@ pub let medium_from : Double = 600.0
 pub let large_from : Double = 840.0
 
 // origin: tokens.mbt:915:1:31:31
+///|
+/// How far a dark theme's hovered ground must stand off the lightest ground it lies on (WCAG contrast ratio, lit_grounds).
+/// No higher: past it the accent's ink on a hovered chosen option (a pick's) falls under 4.5 (glass_floating_menu_wbtest).
+let hover_floor : Double = 1.3
+
+///|
+/// The most opaque a dark theme's hover wash is lifted to meet hover_floor (0..255).
+let hover_most : Int64 = 80L
+
+///|
+/// How far a dark theme's chosen ground (`selected`) must stand off the lightest ground it lies on (lit_grounds).
+let chosen_floor : Double = 1.4
+
+///|
+/// The most a dark theme's chosen ground is turned toward white to meet chosen_floor (a share).
+let chosen_most : Double = 0.6
+
+///|
+/// A press's ink in a dark theme, the words' ink at this share of its opacity (a light theme's is black at Material's
+/// pressed alpha, motion::ripple_ink: black over a dark ground shows nothing).
+let press_share_dark : Double = 0.14
+
 let light_palette : Palette = Palette::{ ..web_light, code_ground: 0xFFFFFFFFL, bg: 0xF6F4F0FFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, list: 0xFAF8F5FFL, text: 0x16181CFFL, muted: 0x494E58FFL, subtle: 0x535862FFL, line: 0x2B272023L, line_strong: 0xC3BEB3FFL, accent: 0xC44418FFL, accent_text: 0x8C2904FFL, accent_bg: alpha(0x8C2904FFL, tone_light), green: 0x237D4DFFL, green_ink: 0x045B33FFL, red: 0x991302FFL, red_bg: alpha(0x991302FFL, tone_light), green_bg: alpha(0x045B33FFL, tone_light), neutral_bg: 0x2B272013L, secondary_bg: 0x26231C1BL, card: 0xFFFFFFFFL, chip: 0xE6E1D7FFL, hover: 0x16181C0FL, sidebar: 0xEDE9E2FFL, selected: 0xE1DCD3FFL }
 
 // origin: tokens.mbt:949:1:30:30

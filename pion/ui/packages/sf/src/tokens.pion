@@ -1334,6 +1334,37 @@ fn plain_grounds(p : Palette) -> Palette {
 }
 
 ///|
+/// `p`'s hovered (`hover`) and chosen (`selected`) grounds held to the floors every dark theme shares (hover_floor,
+/// chosen_floor): each lifted just far enough that, laid on the lightest grounds they stand on (list, raised, card,
+/// card2, canvas), it stands off them by the floor's WCAG ratio, however the accent's grounds, Comma's look or the
+/// plain grey tint came to be: the hover's opacity up, the chosen ground toward white (its hue, or its grey, kept). A light
+/// theme is as it is: its washes darken what is already bright and clear.
+fn lit_grounds(p : Palette, dark : Bool) -> Palette {
+  guard dark else { return p }
+  let grounds = [p.list, p.raised, p.card, p.card2, p.canvas]
+  let seen = fn(c : Int64, floor : Double, lay : (Int64, Int64) -> Int64) -> Bool {
+    let mut clear = true
+    for g in grounds {
+      if ui::contrast_ratio(g, lay(g, c)) < floor {
+        clear = false
+      }
+    }
+    clear
+  }
+  let mut hover = p.hover
+  while (hover & 0xFFL) < hover_most && !seen(hover, hover_floor, over) {
+    hover += 1L
+  }
+  let mut share = 0.0
+  let mut selected = p.selected
+  while share < chosen_most && !seen(selected, chosen_floor, fn(_, c) { c }) {
+    share += 0.01
+    selected = mix(0xFFFFFFFFL, share, p.selected)
+  }
+  Palette::{ ..p, hover: hover, selected: selected }
+}
+
+///|
 /// `p` in the colour theme `key` (light or dark as `dark`), its accent and its grounds: the orange's palette as it is.
 /// With `plain`, the grounds the orange's own in no hue (plain_grounds) whatever the theme: the accent alone is its.
 fn accented(p : Palette, dark : Bool, key : String, plain? : Bool) -> Palette {
@@ -1384,7 +1415,7 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
   let t : Theme = Theme::{
     dark: dark,
     touch: touch,
-    p: contrasted(if comma { comma_palette(dark) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more),
+    p: lit_grounds(contrasted(if comma { comma_palette(dark) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more), dark),
     t: if touch { narrow_type } else if comma { comma_wide_type } else { wide_type },
     rows: if touch { narrow_rows } else { wide_rows },
     control_h: if touch { narrow_control_h } else { wide_control_h },
@@ -1535,7 +1566,7 @@ fn comma_palette(dark : Bool) -> Palette {
 /// The palette, light or dark (what a page drawn apart from the frame's own is told: a visualization's, viz_file.mbt).
 pub fn palette_of(dark : Bool) -> Palette {
   if comma_look_set.get() {
-    return comma_palette(dark)
+    return lit_grounds(comma_palette(dark), dark)
   }
   let a = accent_set.get()
   let key = if a == rainbow_accent_key {
@@ -1543,7 +1574,7 @@ pub fn palette_of(dark : Bool) -> Palette {
   } else {
     a
   }
-  accented(if dark { dark_palette } else { light_palette }, dark, key, plain=grounds_plain.get())
+  lit_grounds(accented(if dark { dark_palette } else { light_palette }, dark, key, plain=grounds_plain.get()), dark)
 }
 
 // ---------------------------------------------------------------------------
