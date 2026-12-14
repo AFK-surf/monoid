@@ -234,6 +234,8 @@ pub fn resolve_chat_now(
 /// once per starting pair. A cycle has no terminal station, as in resolve_chat_now.
 /// The walk starts at each pair's first move (`moved` by its key), so a pair never moved, as most are, costs one
 /// lookup and no row: its start would only have been dropped as its own station.
+/// Before it, `moved` is read once by its key (`SEARCH moved USING PRIMARY KEY`): with no row of it, no pair is looked
+/// up at all.
 pub fn moved_stations_for(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, String]] {
   let out : Map[String, String] = Map::new()
   if targets.length() == 0 { return sql::SqlResult::Ok(out) }
@@ -259,7 +261,7 @@ pub fn moved_stations_for(db : sql::Sql, targets : Array[(String, String)]) -> s
 /// left out.
 pub fn sql_moved_stations_for() -> String {
   "WITH RECURSIVE opened_path(origin, session, station) AS (" +
-  "SELECT m.station, m.session, m.there_station FROM json_each(?) AS k CROSS JOIN moved AS m WHERE m.station = k.value ->> 0 AND m.session = k.value ->> 1 UNION " +
+  "SELECT m.station, m.session, m.there_station FROM (SELECT 1 FROM moved WHERE station >= '' LIMIT 1) CROSS JOIN json_each(?) AS k CROSS JOIN moved AS m WHERE m.station = k.value ->> 0 AND m.session = k.value ->> 1 UNION " +
   "SELECT opened_path.origin, opened_path.session, m.there_station FROM opened_path JOIN moved m ON m.station=opened_path.station AND m.session=opened_path.session) " +
   "SELECT origin, session, station FROM opened_path WHERE origin<>station AND NOT EXISTS " +
   "(SELECT 1 FROM moved m WHERE m.station=opened_path.station AND m.session=opened_path.session)"

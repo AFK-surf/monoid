@@ -30,6 +30,8 @@ fn DrawReads::new() -> DrawReads {
 /// from it, never read again where it says the same: the opened list's every one for the links (its record let go
 /// of), and the links' none or archived one for the opened list (its columns are all that list reads of it), never a
 /// listed one, whose record the links never read.
+/// Both read `chat_opened_named` first (`opened_meta`): the links keep there only a none or an archived one, the
+/// opened list a listed one with its record too.
 fn DrawReads::named(
   self : DrawReads,
   db : sql::Sql,
@@ -68,7 +70,7 @@ fn DrawReads::named(
   }
   let mut read_all = true
   if missing.length() > 0 {
-    match store::chat_named_many(db, missing, false, columns_only=links, opened_meta=if links { None } else { opened_meta }) {
+    match store::chat_named_many(db, missing, false, columns_only=links, opened_meta=opened_meta) {
       sql::SqlResult::Ok(read) => { for pair in missing {
         let (st, id) = pair
         let k = st + "\u{1}" + id
@@ -423,7 +425,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
       }
     }
   }
-  let found = memo.named(self.db, parts, true, chat_gen=self.chat_gen_now())
+  let found = memo.named(self.db, parts, true, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now())
   let asked = self.draw_files_kept(view, station, memo, owner_of)
   let held : Map[String, Bool] = Map::new()
   let mut out = view
