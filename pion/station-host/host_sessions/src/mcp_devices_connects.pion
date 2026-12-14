@@ -205,7 +205,7 @@ fn call_devices_or_connects_tool(
           None => ()
         }
       }
-      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box))))
+      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=comma_sink(owner.comma_bridge))))
     }
     if name == "adb_devices" {
       return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
@@ -513,14 +513,16 @@ fn write_unique_upload_excl(dir : String, name : String, bytes : Bytes) -> Resul
   Err("too many files with the same name")
 }
 
-fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64) -> Int {
+fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Int {
   let mut closed = 0
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let moved : Array[base_codec::Json] = []
+  let committed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let rows = t.all(
       "SELECT thread, n FROM entries WHERE kind='message' AND author_kind='agent' AND author=?1 AND card LIKE '%\"adb\":%' AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",
       [base_codec::json_str(session)],
     )?
     for r in rows {
+      moved.push(comma_thread_row(sql_db::row_val(r, "thread")))
       let _ = t.run(
         "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
         [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), base_codec::json_str(session), sql_db::int64_to_json(now)],
@@ -529,6 +531,7 @@ fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64) -> In
     }
     Ok(())
   })
+  if committed.is_ok() && moved.length() > 0 { if let Some(tell) = on_rows { tell(moved) } }
   closed
 }
 
@@ -594,7 +597,7 @@ fn phone_ask_after_latest_prep(
 
 // P1-5 R3: Reuse host_devices' single `adb.request` card format (never post a second card on fresh ask)
 // and NEVER swallow `release_phone_grants` failures on `done`.
-fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None) -> base_codec::Json {
+fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> base_codec::Json {
   let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
   let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
   let now = clock_now_ms(w)
@@ -638,7 +641,7 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
       Ok(n) => n
       Err(e) => return text_result("failed to release phone grants: " + e, true)
     }
-    let closed = if owner_filter.is_none() { close_session_adb_cards(db, session, now) } else { 0 }
+    let closed = if owner_filter.is_none() { close_session_adb_cards(db, session, now, on_rows~) } else { 0 }
     if released == 0 && closed == 0 {
       return text_result("This chat holds no phone grant or request: nothing to hand back.", false)
     }

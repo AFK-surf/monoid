@@ -111,8 +111,6 @@ pub struct CommaBridge {
   // sessions}`, `{ws, station, whole: true}` (any chat of that station) or `{all: true}` (any chat of any station);
   // another station's with `usage: true` when its spending changed too.
   index_moved : Mutex[Map[String, Int]]
-  // How many times what moved here was told by key since the sessions actor last looked (`take_keyed`).
-  pub index_keyed : AtomicInt
   workers : Mutex[Map[String, Channel[CommaOutboundCmd]]]
   auth_failed : Mutex[Map[String, String]]
   pub relayed_out : Channel[CommaRelayedOut]
@@ -129,7 +127,6 @@ pub fn CommaBridge::new() -> CommaBridge {
     index_fast: AtomicInt::new(0),
     index_usage: AtomicInt::new(0),
     index_moved: Mutex::new(Map::new()),
-    index_keyed: AtomicInt::new(0),
     workers: Mutex::new(Map::new()),
     auth_failed: Mutex::new(Map::new()),
     relayed_out: Channel::new(64),
@@ -147,7 +144,6 @@ pub fn CommaBridge::clone(self : CommaBridge) -> CommaBridge {
     index_fast: self.index_fast,
     index_usage: self.index_usage,
     index_moved: self.index_moved,
-    index_keyed: self.index_keyed,
     workers: self.workers,
     auth_failed: self.auth_failed,
     relayed_out: self.relayed_out,

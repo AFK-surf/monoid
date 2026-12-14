@@ -456,10 +456,11 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       if r.unread {
         r.clear_unread()
         cancel_mid_turn_wait(owner, key)
-        let _ = db.run(
+        let updated = db.run(
           "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
           [base_codec::json_str(turn), base_codec::json_str(key)],
         )
+        if updated is Ok(n) && n > 0 { owner.comma_bridge.nudge_rows([comma_session_row(key)]) }
       }
       should_deliver_after_turn_ack(db, owner, key, r)
     }

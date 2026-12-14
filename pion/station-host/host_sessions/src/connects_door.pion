@@ -568,12 +568,13 @@ fn single_serves(db : sql_db::Db, data : String, cfg : base_codec::Json, runtime
   for p in string_items(prop(bind,"profiles")) { if !bound.contains(p) { bound.push(p) } }
   let mut any = false
   let xs = match prop(cfg,"profiles") { Arr(xs) => xs; _ => [] }
+  let snap = ProfileStatusSnapshot::load(db)
   for x in xs {
     let id = field(x,"id")
     if bound.length() > 0 && !bound.contains(id) { continue }
     let p = match parse_profile_config(cfg,data,id,runtime) { Ok(p) => p; Err(_) => continue }
     any = true
-    let live = live_catalog(db,p)
+    let live = snap.live_catalog(p)
     let serves = if live.allowed_models is Some(_) {
       station_drivers::profile_serves_model(live,model)
     } else {
