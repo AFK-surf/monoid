@@ -1571,12 +1571,17 @@ export class Store {
     const first = hasRuntimeOrderIndex(this.db)
       ? "(SELECT runtime FROM runtime_sessions INDEXED BY runtime_sessions_ordered WHERE session_key = ?9 ORDER BY at, rowid LIMIT 1), " : "";
     const reset = resetTranscript ? ", runtime_session_id = NULL, compactions = NULL, context_before = NULL" : "";
-    this.#with((changes) => {
+    const write = () => {
       this.#run(`UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8${reset} WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
       if (resetTranscript) {
         this.#run("DELETE FROM session_compactions WHERE session = ?", key);
         this.#run("DELETE FROM session_read_back WHERE session = ?", key);
       }
+    };
+    this.#with((changes) => {
+      // (a reset is the row and what is kept beside it, written together or not at all)
+      if (resetTranscript) this.#tx(write);
+      else write();
       changes.push({ type: "session", key });
     });
   }
@@ -1644,10 +1649,13 @@ export class Store {
   /// handovers, in `session_read_back`); any id written lets that go.
   setRuntimeSessionId(key: string, id: string | null, readBack = false): void {
     this.#with((changes) => {
-      this.#run("DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)", id, key);
-      this.#run("UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2", id, key);
-      if (id === null && readBack) this.#run("INSERT OR IGNORE INTO session_read_back (session) SELECT key FROM sessions WHERE key = ?", key);
-      else this.#run("DELETE FROM session_read_back WHERE session = ?", key);
+      // (one transaction: a rotation whose read-back cannot be kept leaves the old context as it was, told nothing)
+      this.#tx(() => {
+        this.#run("DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)", id, key);
+        this.#run("UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2", id, key);
+        if (id === null && readBack) this.#run("INSERT OR IGNORE INTO session_read_back (session) SELECT key FROM sessions WHERE key = ?", key);
+        else this.#run("DELETE FROM session_read_back WHERE session = ?", key);
+      });
       changes.push({ type: "session", key }, { type: "conversation", key });
     });
   }

@@ -2663,6 +2663,31 @@ test("a context rotated to go on afresh keeps read_back beside its row until its
   assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM session_read_back").get() as { n: number }).n, 0, "gone with its session");
 });
 
+test("a rotation whose read-back cannot be kept is rolled back whole, told nothing, and goes through once it can", () => {
+  const store = memory();
+  session(store, "a");
+  store.setRuntimeSessionId("a", "r1");
+  store.db.prepare("INSERT INTO session_compactions (session, times) VALUES ('a', '[1]')").run();
+  store.db.prepare("UPDATE sessions SET compactions = 1 WHERE key = 'a'").run();
+  store.db.exec("CREATE TRIGGER no_read_back BEFORE INSERT ON session_read_back BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  const told: unknown[] = [];
+  const stop = store.subscribe((c) => told.push(c));
+  assert.throws(() => store.setRuntimeSessionId("a", null, true), /injected/);
+  const row = () => store.db.prepare("SELECT runtime_session_id AS id, compactions FROM sessions WHERE key = 'a'").get() as { id: string | null; compactions: number | null };
+  const times = () => store.db.prepare("SELECT COUNT(*) AS n FROM session_compactions WHERE session = 'a'").get() as { n: number };
+  assert.deepEqual({ ...row() }, { id: "r1", compactions: 1 }, "its old context as it was");
+  assert.equal(times().n, 1, "its compaction times kept");
+  assert.equal(store.getSession("a")!.readBack, undefined);
+  assert.deepEqual(told, [], "nothing told");
+  store.db.exec("DROP TRIGGER no_read_back");
+  store.setRuntimeSessionId("a", null, true);
+  stop();
+  assert.deepEqual({ ...row() }, { id: null, compactions: null }, "rotated once it can");
+  assert.equal(times().n, 0);
+  assert.equal(store.getSession("a")!.readBack, true, "and reads its work back");
+  assert.ok(told.length > 0, "told as it went through");
+});
+
 test("a database from before session_read_back gains it on open, its sessions never widened", () => {
   const path = join(tempdir(), "before-read-back.db");
   const db = new DatabaseSync(path);

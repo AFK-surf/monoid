@@ -592,6 +592,36 @@ test("gone on afresh, its row keeps read_back so a process after a restart reads
   await r.close();
 });
 
+test("an afresh whose read-back cannot be kept leaves its old context and compactions as they were, told nothing, and goes through when asked again", async () => {
+  const r = new Rig();
+  const { m, key } = await done(r);
+  const left = r.store.getSession(key)!.runtimeSessionId;
+  assert.ok(left);
+  r.store.db.prepare("INSERT OR REPLACE INTO session_compactions (session, times) VALUES (?, '[1]')").run(key);
+  r.store.db.prepare("UPDATE sessions SET compactions = 1 WHERE key = ?").run(key);
+  r.store.db.exec("CREATE TRIGGER no_read_back BEFORE INSERT ON session_read_back BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  const told: unknown[] = [];
+  const stop = r.store.subscribe((c) => { if (c.type === "conversation" && (c as { key?: string }).key === key) told.push(c); });
+  // (asked of its actor, whose store refuses the rotation: what it answers the asker is the actor's, its store as it was)
+  try { await r.hub.clear(key, true); } catch {}
+  await settle();
+  const row = () => r.store.db.prepare("SELECT runtime_session_id AS id, compactions, (SELECT COUNT(*) FROM session_compactions WHERE session = s.key) AS times FROM sessions s WHERE key = ?").get(key) as { id: string | null; compactions: number | null; times: number };
+  assert.deepEqual({ ...row() }, { id: left, compactions: 1, times: 1 }, "its old context and compactions as they were");
+  assert.equal(r.store.getSession(key)!.readBack, undefined);
+  assert.deepEqual(told, [], "no rotation told");
+  assert.notEqual(r.chat.lastText(), "已换新上下文，下一条消息将先读回需要的内容再接着做", "never said gone afresh");
+  r.store.db.exec("DROP TRIGGER no_read_back");
+  assert.equal(await r.hub.clear(key, true), null, "asked again, it goes through");
+  await settle();
+  stop();
+  assert.deepEqual({ ...row() }, { id: null, compactions: null, times: 0 });
+  assert.equal(r.store.getSession(key)!.readBack, true);
+  await r.accept(reply(m, "9999.3", "<@UBOT> go on", { addressed: true }));
+  await settle();
+  assert.ok(untimed(r.claude.last().prompts[0]!).startsWith("This is a new conversation"), r.claude.last().prompts[0]);
+  await r.close();
+});
+
 test("gone on afresh by a person while it waits on its watch: its watch, its wait and its jobs go on, only its process ends", async () => {
   const r = new Rig();
   r.hub.setJobs({

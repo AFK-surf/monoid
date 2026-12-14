@@ -275,3 +275,64 @@ test "clear while waiting: a turn's wait said or left is told as its session's c
   assert_run(told(sessions_core::jstr("need_human")), "waiting, then need_human")
   assert_run(told(base_codec::json_null()), "a state let go")
 }
+
+test "an afresh rotation is one transaction: a read-back that cannot be kept rolls it back whole and tells nothing" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 0)
+  let actors = Actors::new_with_store_provider(host, gen, "/", ActorRunHandlers::real(), no_store_db)
+  // (what the transaction wrote, and whether it was committed: a write outside it is a failure of its own)
+  let wrote : Array[String] = []
+  let outside : Array[String] = []
+  let committed : Array[Bool] = [false]
+  let fail_read_back : Array[Bool] = [true]
+  let sdb = StoreDb::{
+    all: fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { Ok([]) },
+    run: fn(sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+      outside.push(sql)
+      Ok(1)
+    },
+    tx_err: fn(body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+      wrote.clear()
+      let scoped = StoreDb::{
+        all: fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { Ok([]) },
+        run: fn(s : String, _p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+          if fail_read_back[0] && s.contains("INSERT OR IGNORE INTO session_read_back") {
+            return Err(sql_db::sql_error(19, "injected"))
+          }
+          wrote.push(s)
+          Ok(1)
+        },
+        tx_err: fn(_n : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+          Err(sql_db::sql_error(1, "nested"))
+        },
+      }
+      match body(scoped) {
+        Ok(v) => {
+          committed[0] = true
+          Ok(v)
+        }
+        Err(e) => Err(e)
+      }
+    },
+  }
+  let told = fn() -> Bool {
+    let mut seen = false
+    for line in mem.stdout_lines {
+      if line.contains("\"changes\"") && line.contains("\"s1\"") { seen = true }
+    }
+    seen
+  }
+  let args = [sessions_core::jstr("s1"), base_codec::json_null(), sessions_core::jbool(true)]
+  let failed = actors.current.local_store_with_db(sdb, "setRuntimeSessionId", args)
+  assert_run(failed is Err(_), "refused")
+  assert_run(!committed[0], "nothing committed")
+  assert_run(wrote.length() == 2, "the rotation's writes were in the transaction rolled back: " + wrote.length().to_string())
+  assert_run(outside.length() == 0, "nothing written outside it: " + outside.length().to_string())
+  assert_run(!told(), "nothing told")
+  fail_read_back[0] = false
+  let ok = actors.current.local_store_with_db(sdb, "setRuntimeSessionId", args)
+  assert_run(ok is Ok(Some(_)), "goes through once it can")
+  assert_run(committed[0] && wrote.length() == 3 && outside.length() == 0, "all three in one transaction, committed")
+  assert_run(told(), "told once committed")
+}
