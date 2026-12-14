@@ -1184,19 +1184,19 @@ fn comma_side_bubble(t : ui::Tester) -> (Double, Double, Double, Double) {
 }
 
 ///|
-/// Where `words` are drawn and how opaque, if they are.
+/// Where `words` are drawn and how opaque, if they are: made once only, never a copy unseen beside the one seen.
 fn comma_side_words(t : ui::Tester, words : String) -> Option[(Double, Double, Double, Double, Double)] {
-  // (the most opaque of them: one said beside the bubble is still made, unseen, where it is said under it)
-  let mut best : Option[(Double, Double, Double, Double, Double)] = Option::None
+  let mut found : Option[(Double, Double, Double, Double, Double)] = Option::None
   for w in t.words() {
     if w.0 == words {
-      match best {
-        Some(b) if b.4 >= w.5 => ()
-        _ => best = Some((w.1, w.2, w.3, w.4, w.5))
+      if found is Some(_) {
+        sf::set_comma_look(false)
+        panic("\{words} made twice")
       }
+      found = Some((w.1, w.2, w.3, w.4, w.5))
     }
   }
-  best
+  found
 }
 
 ///|
@@ -1247,8 +1247,38 @@ test "comma look: its agents yet to take it said beside a wide column's bubble, 
       sf::set_comma_look(false)
       panic("long \{long}: taken, the bubble went \{b.0},\{b.2}x\{b.3} to \{b2.0},\{b2.2}x\{b2.3}, waiting still \{still}, time seen \{time_seen}")
     }
+    // (a pointer on the bubble: its time where 等待 agent 接收 was, at its left)
+    t.move_to(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    match comma_side_words(t, "2 分钟前") {
+      Some((x, _, w, _, a)) =>
+      if !(a > 0.99 && x + w <= b.0 + 0.5) {
+        sf::set_comma_look(false)
+        panic("long \{long}: its time under a pointer not beside the bubble: \{x} \{w} a=\{a}, bubble \{b.0}")
+      }
+      Option::None => {
+        sf::set_comma_look(false)
+        panic("long \{long}: its time not made")
+      }
+    }
     sf::set_comma_look(false)
   }
+  // (a file sent with no words, a wide column's: nothing to be beside, said under it as ever)
+  let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("notes.txt")), ("path", codec::Json::String("/w/uploads/notes.txt")), ("size", codec::Json::Number(1200.0, Option::None)), ("owner", codec::Json::String("ag"))])))
+  let t = said_new(760.0, fn(v, src, here) {
+    sf::set_comma_look(true)
+    mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { sfbase::Message::{ ..said_msg(mine=true, waiting=true), text: "", words: Option::None, attachments: [file] } })
+    |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  match comma_side_words(t, waiting) {
+    Some((x, _, _, _, a)) if a > 0.99 && x >= 0.0 => ()
+    _ => {
+      sf::set_comma_look(false)
+      panic("a file with no words: waiting not said under it")
+    }
+  }
+  sf::set_comma_look(false)
   // (a phone's column, 390 and 320 wide: under the bubble, on the screen, its time too)
   for w in [390.0, 320.0] {
     for long in [false, true] {

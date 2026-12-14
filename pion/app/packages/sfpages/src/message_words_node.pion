@@ -1169,7 +1169,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // under the bubble as the default look says it, never drawn off the screen's left or over the bubble)
       let comma_side_fits = fn() {
         let pane = (here.width)()
-        pane - 2.0 * row_side(pane) - sf::dmin(500.0, mine_most_of(pane)) >= comma_side_time_room
+        pane - 2.0 * side() - sf::dmin(500.0, mine_most_of(pane)) >= comma_side_time_room
       }
       let comma_side_time = fn() { has_comma_side_time && sf::comma_look() && m().text != "" && comma_side_fits() }
       // (on its way and nothing more to say of it than 正在发送: no hold, no wait of its own, no upload going)
@@ -1204,68 +1204,72 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             .height(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
             .shrink(.Is(0.0), loc="src/sfpages/message_words_node.pion@stillfail")
             |> ignore
-            anchor.box(fn(t_wrap) {
-              time_box_ref.v = Some(t_wrap)
-              t_wrap
-              .over(.Is(true), edges=(Option::None, Option::None, Some(comma_side_time_gap), Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
-              .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
-              .alpha(.By(fn() {
-                if !comma_side_time() {
-                  return 0.0
-                }
-                let flying_now = match lead_view.get() {
-                  Some(lv) => lv.flying_now()
-                  Option::None => false
-                }
-                if flying_now {
-                  return 0.0
-                }
-                match under() {
-                  // (its agents yet to take it: said all the while, as it is under it in the default look)
-                  MineWaiting => 1.0
-                  MineSending => if plain_sending() && late() { 1.0 } else { 0.0 }
-                  MineTime => {
-                    if sf::more_held() {
-                      return 1.0
-                    }
-                    let on_bubble = match bubble_box_ref.v {
-                      Some(bb) if bb.alive() => ui::pointing() is .Mouse && bb.pointed_in()
-                      _ => false
-                    }
-                    let on_time = match time_box_ref.v {
-                      Some(tb) if tb.alive() => ui::pointing() is .Mouse && tb.pointed_in()
-                      _ => false
-                    }
-                    if on_bubble || on_time { 1.0 } else { 0.0 }
+            // (made only where it is said beside the bubble: a phone's says all of it under the bubble, and a copy
+            // here unseen would still be measured, and its spinner still turn, at every frame)
+            anchor.show(at_once=true, comma_side_time, fn(s) {
+              s.box(fn(t_wrap) {
+                time_box_ref.v = Some(t_wrap)
+                t_wrap
+                .over(.Is(true), edges=(Option::None, Option::None, Some(comma_side_time_gap), Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+                .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+                .alpha(.By(fn() {
+                  if !comma_side_time() {
+                    return 0.0
                   }
-                  _ => 0.0
-                }
-              }), loc="src/sfpages/message_words_node.pion@stillfail")
-              |> ignore
-              // (one of the three at a time: its agents yet to take it, on its way, its time)
-              t_wrap.pick(at_once=true, fn() {
-                match under() {
-                  MineWaiting => 1
-                  MineSending => 2
-                  _ => 0
-                }
-              }, fn(p, said_now) {
-                if said_now == 1 {
-                  agent_waiting_node(p) |> ignore
-                } else if said_now == 2 {
-                  sf::words_node(p, fn() { sf::t("web-main.chat.sending") }, fn() { msg_time }, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
-                } else {
-                  message_time_node(p, here.tips, fn() {
-                    match out() {
-                      Some(o) => o.time
-                      Option::None => m().time
+                  let flying_now = match lead_view.get() {
+                    Some(lv) => lv.flying_now()
+                    Option::None => false
+                  }
+                  if flying_now {
+                    return 0.0
+                  }
+                  match under() {
+                    // (its agents yet to take it: said all the while, as it is under it in the default look)
+                    MineWaiting => 1.0
+                    MineSending => if plain_sending() && late() { 1.0 } else { 0.0 }
+                    MineTime => {
+                      if sf::more_held() {
+                        return 1.0
+                      }
+                      let on_bubble = match bubble_box_ref.v {
+                        Some(bb) if bb.alive() => ui::pointing() is .Mouse && bb.pointed_in()
+                        _ => false
+                      }
+                      let on_time = match time_box_ref.v {
+                        Some(tb) if tb.alive() => ui::pointing() is .Mouse && tb.pointed_in()
+                        _ => false
+                      }
+                      if on_bubble || on_time { 1.0 } else { 0.0 }
                     }
-                  })
-                }
+                    _ => 0.0
+                  }
+                }), loc="src/sfpages/message_words_node.pion@stillfail")
+                |> ignore
+                // (one of the three at a time: its agents yet to take it, on its way, its time)
+                t_wrap.pick(at_once=true, fn() {
+                  match under() {
+                    MineWaiting => 1
+                    MineSending => 2
+                    _ => 0
+                  }
+                }, fn(p, said_now) {
+                  if said_now == 1 {
+                    agent_waiting_node(p) |> ignore
+                  } else if said_now == 2 {
+                    sf::words_node(p, fn() { sf::t("web-main.chat.sending") }, fn() { msg_time }, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+                  } else {
+                    message_time_node(p, here.tips, fn() {
+                      match out() {
+                        Some(o) => o.time
+                        Option::None => m().time
+                      }
+                    })
+                  }
+                }, loc="src/sfpages/message_words_node.pion@stillfail")
+                |> ignore
               }, loc="src/sfpages/message_words_node.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/message_words_node.pion@stillfail")
-            |> ignore
           }, loc="src/sfpages/message_words_node.pion@stillfail")
           |> ignore
           b.box(fn(bb) {
