@@ -1,0 +1,354 @@
+import "base_codec"
+import "crypto"
+import "form"
+import "host_runtime"
+import "lock"
+import "sql_db"
+import "station_cloud"
+import "station_vault"
+
+// The agents' tools outside security mode on a station enrolled in its workspace (secrets.ts with Cloud `vaultLock`'s
+// personal lock, `genesis` ""): every tool goes by the members' own locks and the encrypted vault, never the plain
+// library, which only a station enrolled nowhere keeps; a lock that cannot be read fails closed.
+
+let PA_WS : String = "01HPAPAPAPAPAPAPAPAPAPAPAP"
+let PA_STATION : String = "abababababababababababababababababababababababababababababababab"
+let PA_NOW_MS : Int64 = 1700001000000L
+
+struct PaEnv {
+  dir : String
+  path : String
+  files : Map[String, String]
+  door : VaultDoor
+  caller : Caller
+  seed : Bytes
+  dev : String
+}
+
+fn pa_ok[T, E](r : Result[T, E], label : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(_) => panic("unexpected error in " + label)
+  }
+}
+
+fn pa_env(tag : String, enrolled : Bool) -> PaEnv {
+  let (dir, path) = p3_wal_dir("personal_agent_" + tag)
+  let db = pa_ok(sql_db::Db::create(path), "create db")
+  pa_ok(db.exec("PRAGMA journal_mode=WAL"), "wal")
+  pa_ok(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)"), "sessions")
+  pa_ok(db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)"), "threads")
+  pa_ok(db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)"), "thread_sessions")
+  pa_ok(db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)"), "entries")
+  pa_ok(ensure_vault_use_index_schema(db), "vault schema")
+  let _ = pa_ok(station_vault::VaultStore::new(db), "vault store")
+  let _ = pa_ok(db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1',?,'tok1','alice@x.com',NULL)", [text(PA_WS)]), "session")
+  // (an item of the plain library kept before the station was enrolled)
+  let plain_item = "{\"ws\":\"" + PA_WS + "\",\"id\":\"i_plain\",\"owner\":\"alice@x.com\",\"version\":0,\"kind\":\"token\",\"name\":\"Old Plain\",\"fields\":{\"value\":\"plain-value-1\"},\"notes\":\"\",\"listing\":{\"name\":\"Old Plain\",\"kind\":\"token\",\"modes\":[\"env\"],\"hosts\":[]},\"at\":1000}"
+  let _ = pa_ok(db.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?,'i_plain','alice@x.com',0,?)", [text(PA_WS), text(plain_item)]), "plain item")
+  db.close()
+  let files : Map[String, String] = Map::new()
+  if enrolled {
+    files.set(station_cloud::state_path(dir), "{\"origin\":\"https://stillfail.test\",\"station\":\"" + PA_STATION + "\",\"workspace\":\"" + PA_WS + "\",\"workspace_name\":\"W\",\"name\":\"studio\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
+    files.set(dir + "/mesh/seen-devices.json", "[{\"workspace\":\"" + PA_WS + "\",\"sub\":\"alice\",\"email\":\"alice@x.com\",\"role\":\"owner\",\"last_seen\":1000}]")
+  }
+  let actor = deep_actor(path)
+  let seed = test_seed32(121)
+  PaEnv::{
+    dir, path, files,
+    door: VaultDoor::{ actor, station: PA_STATION, stop: actor.stop, data: dir },
+    caller: Caller::{ token: "tok1", workspace: PA_WS },
+    seed,
+    dev: cg_ed_pub_hex(seed),
+  }
+}
+
+fn pa_view(e : PaEnv, now_ms : Int64 = PA_NOW_MS, plain_held : Bool = true) -> VaultView {
+  let files = e.files
+  view_with(e.dir, PA_STATION, deep_cloud_fs(files), fn() -> Int64 { now_ms }, fn(_ws : String) -> Bool { plain_held }, fn(p : String) -> Bool { !files.contains(p) })
+}
+
+fn pa_db(e : PaEnv) -> sql_db::Db { pa_ok(sql_db::Db::attach(e.path, wait_ms=2000), "attach") }
+
+fn pa_close(e : PaEnv) -> Unit { p3_wal_cleanup(e.dir, e.path) }
+
+// Alice's own lock (`person:alice`) with device `dev` kept here, a box certificate of that device, and her personal
+// vault keyed to it holding item `i_gh`.
+fn pa_alice_vault(e : PaEnv) -> Unit {
+  let (g, entry) = pr_make_person_genesis("alice", e.dev, e.seed, e.seed, 1000.0)
+  e.files.set(station_cloud::person_chains_path(e.dir), form::json_stringify(form::Json::Obj([("chains", form::Json::Obj([(g, form::Json::Arr([entry]))]))])))
+  let db = pa_db(e)
+  let cert = test_make_box_cert(PA_WS, e.dev, deep_x25519_pub(test_seed32(122)), e.seed)
+  let _ = pa_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES(?1,?2,json_extract(?3,'$.sig.key'),?3)", [text(PA_WS), text(e.dev), text(base_codec::json_stringify(cert))]), "box cert")
+  let vault = "{\"id\":\"v_alice\",\"owner\":\"alice\",\"name\":\"Alice\",\"scope\":\"personal\",\"members\":[\"alice\"],\"epoch\":0,\"keys\":[{\"cert\":" + base_codec::json_stringify(cert) + ",\"wrapped\":\"x\"}],\"sig\":{\"key\":\"ed25519:" + e.dev + "\"}}"
+  let _ = pa_ok(db.run("INSERT INTO vaults(ws,id,seq,body) VALUES(?,'v_alice',0,?)", [text(PA_WS), text(vault)]), "vault")
+  let item = "{\"epoch\":0,\"listing\":{\"name\":\"GH Token\",\"kind\":\"token\",\"modes\":[\"env\"],\"hosts\":[],\"about\":\"the GitHub token\"}}"
+  let _ = pa_ok(db.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES(?,'v_alice','i_gh',0,?)", [text(PA_WS), text(item)]), "item")
+  db.close()
+}
+
+fn pa_mode(e : PaEnv, v : VaultView) -> AgentVaultMode {
+  let db = pa_db(e)
+  let m = (v.mode)(PA_WS, db)
+  db.close()
+  m
+}
+
+fn pa_request(e : PaEnv, id : String) -> base_codec::Json {
+  let db = pa_db(e)
+  let row = match db.first("SELECT body FROM vault_requests WHERE ws=? AND id=?", [text(PA_WS), text(id)]) {
+    Ok(Some(r)) => r
+    _ => panic("no request " + id)
+  }
+  db.close()
+  deep_parse_json(row_text(row, "body"), "request " + id)
+}
+
+fn pa_count(e : PaEnv, sql : String) -> Int {
+  let db = pa_db(e)
+  let n = match db.first(sql, []) { Ok(Some(r)) => sql_db::row_int(r, "n"); _ => -1 }
+  db.close()
+  n
+}
+
+fn pa_unavailable[T](r : Result[T, String]) -> Bool {
+  match r { Err(m) => m == "workspace authorization unavailable"; Ok(_) => false }
+}
+
+fn pa_save_args(value : String) -> base_codec::Json {
+  let fields = [("kind", text("token")), ("name", text("New Token")), ("about", text("CI token")), ("reason", text("keep it"))]
+  if value != "" { fields.push(("value", text(value))) }
+  base_codec::json_obj(fields)
+}
+
+// A lease of the vault's held here for the chat, as an approved `POST /vault/grants` leaves it.
+fn pa_lease(e : PaEnv, id : String, item : String, mode : String, exp : Int64, hosts : Array[String] = [], uses : Int = 0) -> Unit {
+  let leased = Lease::{
+    vault: "v_alice", item, cross_ws: "", cross_owner: "", scope_name: "hour", session: "s1", mode,
+    hosts: hosts.to_imm(), signer: "alice", device: e.dev, sign_key: "ed25519:" + e.dev, filename: "",
+    secret: "lease-secret-1", username: "", once: false, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L,
+  }
+  let entries = e.door.actor.held.lock()
+  e.door.actor.store_held_grant(entries, held_key(PA_WS, id), leased, exp, uses)
+  e.door.actor.held.unlock()
+}
+
+test "personal vault (no security mode): a station enrolled nowhere keeps the plain library, an enrolled one never does" {
+  let local = pa_env("local", false)
+  let lv = pa_view(local)
+  debug_assert(pa_mode(local, lv) is PlainLocal, "a station enrolled nowhere keeps the plain library")
+  let listed = pa_ok(local.door.list_in(lv, local.caller, PA_WS, ""), "local list")
+  debug_assert(listed.contains("Old Plain") && listed.contains("unencrypted"), "plain library listed: " + listed)
+  pa_close(local)
+
+  let e = pa_env("unopened", true)
+  let v = pa_view(e)
+  match pa_mode(e, v) {
+    Encrypted(st) => debug_assert(st.genesis == "" && st.devices.length() == 0, "personal lock, no log of alice's heard yet")
+    _ => panic("an enrolled station goes by the members' own locks")
+  }
+  // secret_list: nothing of the plain library, the vault not turned on.
+  let empty = pa_ok(e.door.list_in(v, e.caller, PA_WS, ""), "empty list")
+  debug_assert(!empty.contains("Old Plain") && !empty.contains("unencrypted"), "plain library never listed once enrolled: " + empty)
+  debug_assert(empty.contains("No secrets may be asked for here") && empty.contains("Their vault is not turned on"), "vault off words: " + empty)
+  // secret_use of the plain item: not found.
+  let asked = e.door.ask_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("Old Plain")), ("reason", text("deploy"))]))
+  debug_assert(match asked { Err(m) => m.contains("No secret named"); Ok(_) => false }, "plain item not asked for once enrolled")
+  // secret_save: a request for the encrypted vault, nothing sealed yet and no plaintext kept anywhere but memory.
+  let saved = pa_ok(e.door.save_in(v, e.caller, PA_WS, pa_save_args("sk-new-123")), "save")
+  let req = pa_request(e, saved.request_id)
+  debug_assert(field(req, "vault") == "" && field(req, "box").starts_with("x25519:"), "encrypted save request: " + base_codec::json_stringify(req))
+  debug_assert(match base_codec::json_get(req, "sealed") { Some(Arr(xs)) => xs.length() == 0; _ => false }, "nothing sealed before a device is set up")
+  debug_assert(!base_codec::json_stringify(req).contains("sk-new-123"), "no plaintext in the request row")
+  debug_assert(pa_count(e, "SELECT COUNT(*) AS n FROM vault_plain") == 1, "nothing new in the plain library")
+  debug_assert(unsaved_get(Some(e.door.actor.unsaved), PA_WS, saved.request_id).is_some(), "value kept in memory for the rebox")
+  // A typed save is asked too, with no sealed box at all.
+  let typed = pa_ok(e.door.save_in(v, e.caller, PA_WS, pa_save_args("")), "typed save")
+  debug_assert(base_codec::json_get(pa_request(e, typed.request_id), "sealed").is_none(), "typed save seals nothing")
+  // secret_describe / secret_delete: no such item in the encrypted vaults (404), never a security-mode refusal.
+  for which in ["describe", "delete"] {
+    let args = base_codec::json_obj([("item", text("Old Plain")), ("name", text("Renamed")), ("reason", text("tidy"))])
+    let r = if which == "describe" { e.door.describe_in(v, e.caller, PA_WS, args) } else { e.door.delete_in(v, e.caller, PA_WS, args) }
+    debug_assert(match r { Err(m) => m.contains("found in your encrypted vaults"); Ok(_) => false }, which + " finds no plain item")
+  }
+
+  // Alice sets up her device: `PUT /vault/boxes` seals the waiting save to it.
+  let (g, entry) = pr_make_person_genesis("alice", e.dev, e.seed, e.seed, 1000.0)
+  e.files.set(station_cloud::person_chains_path(e.dir), form::json_stringify(form::Json::Obj([("chains", form::Json::Obj([(g, form::Json::Arr([entry]))]))])))
+  let cert = test_make_box_cert(PA_WS, e.dev, deep_x25519_pub(test_seed32(122)), e.seed)
+  let alice = Member::{ sub: "alice", email: "alice@x.com", workspace: PA_WS, role: "owner", device: e.dev, lock_base: None, lock_proof: None }
+  let lock_fn = fn(ws : String) -> Option[lock::LockState] {
+    let db = pa_db(e)
+    let l = vault_lock_with(e.dir, PA_STATION, ws, deep_cloud_fs(e.files), PA_NOW_MS, db=Some(db))
+    db.close()
+    l
+  }
+  let (st, body) = e.door.member_with(alice, "PUT", "/boxes", "", base_codec::json_stringify(cert), PA_NOW_MS, PA_WS, fn() -> Bool { false }, lock_fn)
+  debug_assert(st == 200, "PUT /vault/boxes: " + st.to_string() + " " + body)
+  let reboxed = pa_request(e, saved.request_id)
+  debug_assert(match base_codec::json_get(reboxed, "sealed") { Some(Arr(xs)) => xs.length() == 1 && field(xs[0], "device") == e.dev; _ => false }, "waiting save reboxed to the new device: " + base_codec::json_stringify(reboxed))
+  pa_close(e)
+}
+
+test "personal vault (no security mode): list, use, save, describe and delete go by the member's own lock and vault" {
+  let e = pa_env("opened", true)
+  pa_alice_vault(e)
+  let v = pa_view(e)
+  let listed = pa_ok(e.door.list_in(v, e.caller, PA_WS, ""), "list")
+  let page = deep_parse_json(listed, "list page")
+  let secrets = match base_codec::json_get(page, "secrets") { Some(Arr(xs)) => xs; _ => panic("secrets: " + listed) }
+  debug_assert(secrets.length() == 1 && field(secrets[0], "item") == "i_gh" && field(secrets[0], "vault") == "v_alice", "encrypted item listed alone: " + listed)
+  debug_assert(field(page, "vault") == "Their vault is on: secret_save keeps a credential in it once they approve.", "vault on: " + listed)
+
+  let asked = pa_ok(e.door.ask_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("GH Token")), ("reason", text("deploy"))])), "ask")
+  let ask_req = pa_request(e, asked.request)
+  debug_assert(field(ask_req, "vault") == "v_alice" && field(ask_req, "item") == "i_gh" && field(ask_req, "box").starts_with("x25519:"), "use asked of the encrypted vault")
+
+  let saved = pa_ok(e.door.save_in(v, e.caller, PA_WS, pa_save_args("sk-sealed-456")), "save")
+  let save_req = pa_request(e, saved.request_id)
+  debug_assert(field(save_req, "vault") == "v_alice", "saved into alice's vault")
+  debug_assert(match base_codec::json_get(save_req, "sealed") { Some(Arr(xs)) => xs.length() == 1 && field(xs[0], "device") == e.dev; _ => false }, "sealed to alice's device")
+  debug_assert(!base_codec::json_stringify(save_req).contains("sk-sealed-456"), "no plaintext in the request row")
+  // A vault named that is not hers is refused as in security mode; the plain library is never one.
+  let plain_named = e.door.save_in(v, e.caller, PA_WS, base_codec::json_obj([("kind", text("token")), ("name", text("x")), ("about", text("x")), ("reason", text("x")), ("vault", text("plain"))]))
+  debug_assert(match plain_named { Err(m) => m.contains("encrypted vault"); Ok(_) => false }, "vault plain refused")
+
+  let described = pa_ok(e.door.describe_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("GH Token")), ("name", text("GitHub")), ("reason", text("tidy"))])), "describe")
+  debug_assert(field(pa_request(e, described.request_id), "vault") == "v_alice", "describe asked of the encrypted item")
+  // An about given empty clears it, one left out stays; nothing changed is refused.
+  let cleared = pa_ok(e.door.describe_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("GH Token")), ("about", text("")), ("reason", text("say less"))])), "describe about")
+  let cleared_said = base_codec::json_get(pa_request(e, cleared.request_id), "describe").unwrap_or(base_codec::json_null())
+  debug_assert(field(cleared_said, "name") == "GH Token" && field(cleared_said, "about") == "" && base_codec::json_get(cleared_said, "about") is Some(Str(_)), "about cleared, name left out stays: " + base_codec::json_stringify(cleared_said))
+  let unchanged = e.door.describe_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("GH Token")), ("name", text("GH Token")), ("reason", text("again"))]))
+  debug_assert(match unchanged { Err(m) => m.contains("nothing to change"); Ok(_) => false }, "the same name, the about left out: nothing to change")
+  let neither = e.door.describe_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("GH Token")), ("reason", text("x"))]))
+  debug_assert(match neither { Err(m) => m.contains("name or about is required"); Ok(_) => false }, "neither given")
+  let empty_name = e.door.describe_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("GH Token")), ("name", text(" ")), ("reason", text("x"))]))
+  debug_assert(match empty_name { Err(m) => m.contains("not empty"); Ok(_) => false }, "an empty name refused")
+  let deleted = pa_ok(e.door.delete_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("i_gh")), ("reason", text("obsolete"))])), "delete")
+  debug_assert(field(pa_request(e, deleted.request_id), "item") == "i_gh", "delete asked of the encrypted item")
+  // (`person` names who it is for, as secret_list's does)
+  let other = e.door.describe_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("GH Token")), ("name", text("x")), ("reason", text("x")), ("person", text("bob@x.com"))]))
+  debug_assert(match other { Err(m) => m.contains("has not written in this chat"); Ok(_) => false }, "describe for another person checks who they are")
+
+  // secret_run, its liveness and renewal, through the lease the app's grant leaves.
+  pa_lease(e, asked.request, "i_gh", "env", PA_NOW_MS / 1000L + 3600L)
+  // secret_list says when each grant held ends alike, a lease's and a plain library's given before: ISO-8601 times.
+  let gdb = pa_db(e)
+  let gbody = "{\"request\":{\"id\":\"r_old\",\"ws\":\"" + PA_WS + "\",\"vault\":\"plain\",\"item\":\"i_plain\",\"session\":\"s1\",\"owner\":\"alice@x.com\",\"mode\":\"env\",\"at\":1000,\"status\":\"granted\"},\"grant\":{\"v\":1,\"ws\":\"" + PA_WS + "\",\"request\":\"r_old\",\"vault\":\"plain\",\"item\":\"i_plain\",\"mode\":\"env\",\"hosts\":[],\"scope\":\"hour\",\"exp\":1800000000,\"at\":900},\"uses\":0}"
+  let _ = pa_ok(gdb.run("INSERT INTO vault_grants(ws,id,session,body) VALUES(?,'r_old','s1',?)", [text(PA_WS), text(gbody)]), "plain grant")
+  gdb.close()
+  let held_page = deep_parse_json(pa_ok(e.door.list_in(v, e.caller, PA_WS, ""), "list held"), "held page")
+  let held = match base_codec::json_get(held_page, "grants") { Some(Arr(xs)) => xs; _ => panic("grants") }
+  debug_assert(held.length() == 2, "a lease and a plain grant held: " + base_codec::json_stringify(held_page))
+  for g in held {
+    let until = field(g, "until")
+    debug_assert(until.length() == 24 && until.slice(10, 11) == "T" && until.ends_with("Z"), "until an ISO-8601 time: " + base_codec::json_stringify(g))
+  }
+  let mut lease_until = ""
+  for g in held { if field(g, "grant") == asked.request { lease_until = field(g, "until") } }
+  debug_assert(lease_until == "2023-11-14T23:30:00.000Z", "the lease's end, as toISOString says it: " + lease_until)
+  let grant = match e.door.run_claim(v, e.caller, PA_WS, asked.request) { Ok(g) => g; Err(m) => panic("run_claim: " + m) }
+  debug_assert(grant.locked && grant.secret == "lease-secret-1", "lease claimed")
+  debug_assert(e.door.active_in(v, e.caller, PA_WS, grant), "lease active under the personal lock")
+  let remote = Remote::{ station: "st2", name: "other", request: "", timed: false, caller: e.caller, home: PA_WS, grant }
+  debug_assert(e.door.used_in(v, remote).is_some(), "lease renewed under the personal lock")
+  // Without the lock (it could not be read) the lease is off.
+  let no_lock = VaultView::{ ..v, lock: fn(_ws : String, _db : sql_db::Db) -> Option[lock::LockState] { None } }
+  debug_assert(!e.door.active_in(no_lock, e.caller, PA_WS, grant) && e.door.used_in(no_lock, remote).is_none(), "no lock, no lease")
+  pa_close(e)
+}
+
+test "personal vault (no security mode): a browser lease's renewed sign-in is sealed to the members' devices" {
+  let e = pa_env("renewal", true)
+  pa_alice_vault(e)
+  let db = pa_db(e)
+  let item = "{\"epoch\":0,\"listing\":{\"name\":\"Site\",\"kind\":\"browser\",\"modes\":[\"browser\"],\"hosts\":[\"signin.example.test\"]}}"
+  let _ = pa_ok(db.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES(?,'v_alice','i_web',0,?)", [text(PA_WS), text(item)]), "browser item")
+  db.close()
+  pa_lease(e, "r_web", "i_web", "browser", 200L, hosts=["signin.example.test"], uses=1)
+  let claimed = match e.door.actor.claim_locked(e.caller, PA_WS, "r_web", "browser", 190L, browser_resume=true) { Ok(g) => g; Err(err) => panic(grant_error(err)) }
+  let buse = BrowserUse::{ use: claimed, caller: e.caller, home: PA_WS, grant_ws: PA_WS }
+  e.door.keep_browser_renewal_in(pa_view(e, now_ms=200000L), buse, 200L, "refreshed-cookies")
+  let rdb = pa_db(e)
+  let kept = match renewal_row(rdb, PA_WS, "i_web") { Ok(Some(row)) => row; _ => panic("expected a renewal sealed under the personal lock") }
+  rdb.close()
+  debug_assert(match base_codec::json_get(kept, "sealed") { Some(Arr(xs)) => xs.length() == 1; _ => false }, "sealed once to alice's device")
+  pa_close(e)
+}
+
+test "personal vault (no security mode): the vault's own records choose among a member's logs" {
+  let e = pa_env("multichain", true)
+  // Log A (older) signed the vault and the box certificate; log B is newer with another device.
+  pa_alice_vault(e)
+  let (ga, ea) = pr_make_person_genesis("alice", e.dev, e.seed, e.seed, 1000.0)
+  let seed_b = test_seed32(131)
+  let dev_b = cg_ed_pub_hex(seed_b)
+  let (gb, eb) = pr_make_person_genesis("alice", dev_b, seed_b, seed_b, 2000.0)
+  e.files.set(station_cloud::person_chains_path(e.dir), form::json_stringify(form::Json::Obj([("chains", form::Json::Obj([(ga, form::Json::Arr([ea])), (gb, form::Json::Arr([eb]))]))])))
+  match pa_mode(e, pa_view(e)) {
+    Encrypted(st) => debug_assert(st.devices.get(e.dev).is_some() && st.devices.get(dev_b).is_none(), "log A chosen by its vault")
+    _ => panic("personal lock expected")
+  }
+  let bare = deep_some(vault_lock_with(e.dir, PA_STATION, PA_WS, deep_cloud_fs(e.files), PA_NOW_MS), "bare lock")
+  debug_assert(bare.devices.get(dev_b).is_some(), "without the vault's records the newest log is taken")
+  let listed = pa_ok(e.door.list_in(pa_view(e), e.caller, PA_WS, ""), "list")
+  debug_assert(listed.contains("i_gh"), "the vault keyed to log A is listed: " + listed)
+  pa_close(e)
+}
+
+test "personal vault (no security mode): a lock waiting, broken, refused or unreadable fails closed, never to the plain library" {
+  let cases = ["pending", "broken", "unadmitted", "removed", "unreadable"]
+  for c in cases {
+    let e = pa_env("closed_" + c, true)
+    let mut absent = fn(p : String) -> Bool { !e.files.contains(p) }
+    match c {
+      "pending" => e.files.set(station_cloud::pending_lock_path(e.dir), "{\"entries\":[]}")
+      "broken" => e.files.set(station_cloud::lock_path(e.dir), "{not json")
+      "unadmitted" => e.files.set(station_cloud::state_path(e.dir), deep_some(e.files.get(station_cloud::state_path(e.dir)), "cloud").replace("\"station\":\"" + PA_STATION + "\"", "\"station\":\"other\""))
+      "removed" => e.files.set(station_cloud::state_path(e.dir), deep_some(e.files.get(station_cloud::state_path(e.dir)), "cloud").replace("\"revocations\":[]", "\"revocations\":[],\"removed_at\":1000"))
+      _ => {
+        // cloud.json there but unreadable (EACCES): not absent, and nothing read.
+        let _ = e.files.remove(station_cloud::state_path(e.dir))
+        absent = fn(p : String) -> Bool { p != station_cloud::state_path(e.dir) && !e.files.contains(p) }
+      }
+    }
+    let files = e.files
+    let v = view_with(e.dir, PA_STATION, deep_cloud_fs(files), fn() -> Int64 { PA_NOW_MS }, fn(_ws : String) -> Bool { true }, absent)
+    debug_assert(pa_mode(e, v) is Unavailable, c + ": unavailable")
+    debug_assert(pa_unavailable(e.door.list_in(v, e.caller, PA_WS, "")), c + ": list refused")
+    debug_assert(pa_unavailable(e.door.ask_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("Old Plain")), ("reason", text("x"))]))), c + ": use refused")
+    debug_assert(pa_unavailable(e.door.save_in(v, e.caller, PA_WS, pa_save_args("v"))), c + ": save refused")
+    debug_assert(pa_unavailable(e.door.describe_in(v, e.caller, PA_WS, base_codec::json_obj([("item", text("Old Plain")), ("name", text("x")), ("reason", text("x"))]))), c + ": describe refused")
+    debug_assert(pa_unavailable(e.door.run_claim(v, e.caller, PA_WS, "r_any")), c + ": run refused")
+    debug_assert(pa_count(e, "SELECT COUNT(*) AS n FROM vault_requests") == 0, c + ": nothing asked")
+    pa_close(e)
+  }
+}
+
+test "personal vault (no security mode): a plain library's grant given before still runs until security mode is on" {
+  let e = pa_env("held", true)
+  let gbody = "{\"request\":{\"id\":\"r_old\",\"ws\":\"" + PA_WS + "\",\"vault\":\"plain\",\"item\":\"i_plain\",\"session\":\"s1\",\"owner\":\"alice@x.com\",\"mode\":\"env\",\"at\":1000,\"status\":\"granted\"},\"grant\":{\"v\":1,\"ws\":\"" + PA_WS + "\",\"request\":\"r_old\",\"vault\":\"plain\",\"item\":\"i_plain\",\"mode\":\"env\",\"hosts\":[],\"scope\":\"hour\",\"exp\":1800000000,\"at\":900},\"uses\":0}"
+  let db = pa_db(e)
+  let _ = pa_ok(db.run("INSERT INTO vault_grants(ws,id,session,body) VALUES(?,'r_old','s1',?)", [text(PA_WS), text(gbody)]), "plain grant")
+  db.close()
+  let v = pa_view(e)
+  let listed = pa_ok(e.door.list_in(v, e.caller, PA_WS, ""), "list")
+  debug_assert(listed.contains("\"grant\":\"r_old\"") && !listed.contains("Old Plain"), "the grant held is listed, the plain item is not: " + listed)
+  let grant = match e.door.run_claim(v, e.caller, PA_WS, "r_old") { Ok(g) => g; Err(m) => panic("held plain grant: " + m) }
+  debug_assert(!grant.locked && grant.secret == "plain-value-1", "plain grant claimed")
+  debug_assert(e.door.active_in(v, e.caller, PA_WS, grant), "plain grant active")
+  // Security mode on (no plain library held any more): refused at once.
+  let safe = pa_view(e, plain_held=false)
+  debug_assert(e.door.run_claim(safe, e.caller, PA_WS, "r_old") is Err(_), "refused once security mode is on")
+  debug_assert(!e.door.active_in(safe, e.caller, PA_WS, grant), "inactive once security mode is on")
+  // The workspace's pinned lock (genesis set) never takes a plain grant, whatever is said of the library.
+  let (_, genesis_raw, _, _) = test_make_signed_genesis(PA_WS, "alice", "alice@x.com", PA_STATION, test_seed32(141))
+  e.files.set(station_cloud::lock_path(e.dir), "{\"entries\":[" + genesis_raw + "]}")
+  match pa_mode(e, v) {
+    Encrypted(st) => debug_assert(st.genesis != "", "security mode lock")
+    _ => panic("security mode lock expected")
+  }
+  debug_assert(e.door.run_claim(v, e.caller, PA_WS, "r_old") is Err(_), "security mode refuses the plain grant")
+  pa_close(e)
+}

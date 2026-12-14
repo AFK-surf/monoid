@@ -1,0 +1,87 @@
+import "lock"
+import "sql_db"
+import "station_cloud"
+import "host_native"
+
+// Which vault the agents' tools go by in `ws` (secrets.ts `#d.lock`, Cloud `vaultLock`): the plain library only on a
+// station enrolled nowhere with no lock file of the workspace's (`PlainLocal`); else the lock `vault_lock_with` gives,
+// the workspace's in security mode or its members' own (`Encrypted`), and none (`Unavailable`) where that fails closed.
+// A cloud file or lock file that cannot be looked at is never taken for none: `absent_fn` is true only for ENOENT.
+enum AgentVaultMode {
+  PlainLocal
+  Encrypted(lock::LockState)
+  Unavailable
+}
+
+fn agent_vault_mode_with(
+  data : String,
+  id : String,
+  ws : String,
+  files : station_cloud::CloudFs,
+  now_ms : Int64,
+  db : Option[sql_db::Db] = None,
+  absent_fn : (String) -> Bool = absent,
+) -> AgentVaultMode {
+  if !valid_workspace(ws) { return Unavailable }
+  let unenrolled = absent_fn(station_cloud::state_path(data)) &&
+  absent_fn(station_cloud::lock_path(data)) &&
+  absent_fn(station_cloud::pending_lock_path(data)) &&
+  absent_fn(station_cloud::joined_lock_path(data, ws)) &&
+  absent_fn(station_cloud::joined_pending_path(data, ws))
+  if unenrolled { return PlainLocal }
+  match vault_lock_with(data, id, ws, files, now_ms, db=db) {
+    Some(st) => Encrypted(st)
+    None => Unavailable
+  }
+}
+
+fn agent_vault_mode(w : World, data : String, id : String, ws : String, db : Option[sql_db::Db] = None) -> AgentVaultMode {
+  agent_vault_mode_with(data, id, ws, host_native::cloud_files(w), clock_now_ms(w), db=db)
+}
+
+// Whether a vault lock read again is the one read before: the same chain head, and outside security mode (no head of
+// its own) the same personal log for each member and the same devices, each its member's with its key.
+fn same_vault_lock(a : lock::LockState, b : lock::LockState) -> Bool {
+  if a.ws != b.ws || a.genesis != b.genesis || a.seq != b.seq || a.head != b.head { return false }
+  if a.genesis != "" { return true }
+  if a.persons.length() != b.persons.length() || a.devices.length() != b.devices.length() { return false }
+  for k in a.persons.keys() {
+    if a.persons.get(k) != b.persons.get(k) { return false }
+  }
+  for k in a.devices.keys() {
+    match (a.devices.get(k), b.devices.get(k)) {
+      (Some(x), Some(y)) if x.sub == y.sub && x.sign_key == y.sign_key => ()
+      _ => return false
+    }
+  }
+  a.extra_devices.length() == b.extra_devices.length()
+}
+
+// How the agents' tools read the vault's place (`VaultDoor::view`): which vault goes for a workspace, the lock a grant
+// of the vault's goes by, whether a plain library's grant given before still holds (secrets.ts `#plainHeld`), and the
+// clock. Tests give their own files and clock.
+pub struct VaultView {
+  mode : (String, sql_db::Db) -> AgentVaultMode
+  lock : (String, sql_db::Db) -> Option[lock::LockState]
+  plain_held : (String) -> Bool
+  now_ms : () -> Int64
+}
+
+fn VaultDoor::view(self : VaultDoor, w : World) -> VaultView {
+  VaultView::{
+    mode: fn(ws : String, db : sql_db::Db) -> AgentVaultMode { agent_vault_mode(w, self.data, self.station, ws, db=Some(db)) },
+    lock: fn(ws : String, db : sql_db::Db) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws, db=Some(db)) },
+    plain_held: fn(ws : String) -> Bool { plain_library(w, self.data, ws) },
+    now_ms: fn() -> Int64 { clock_now_ms(w) },
+  }
+}
+
+// The same over a station's files given, read as `absent_fn` says (tests: an in-memory `CloudFs`).
+fn view_with(data : String, id : String, files : station_cloud::CloudFs, now_ms : () -> Int64, plain_held : (String) -> Bool, absent_fn : (String) -> Bool) -> VaultView {
+  VaultView::{
+    mode: fn(ws : String, db : sql_db::Db) -> AgentVaultMode { agent_vault_mode_with(data, id, ws, files, now_ms(), db=Some(db), absent_fn=absent_fn) },
+    lock: fn(ws : String, db : sql_db::Db) -> Option[lock::LockState] { vault_lock_with(data, id, ws, files, now_ms(), db=Some(db)) },
+    plain_held,
+    now_ms,
+  }
+}

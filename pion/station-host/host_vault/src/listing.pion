@@ -75,6 +75,26 @@ fn listed(id : String,listing : base_codec::Json) -> Array[(String,base_codec::J
   fields
 }
 
+// The chat's grants of a plain library item still in force (secrets.ts `#plainHeld`: kept and used while the workspace
+// has no security mode).
+fn plain_held(db : sql_db::Db,ws : String,session : String,now : Int64) -> Result[Array[base_codec::Json],GrantError] {
+  let held : Array[base_codec::Json] = []
+  let grants = match db.all("SELECT g.id,g.body,strftime('%Y-%m-%dT%H:%M:%fZ',COALESCE(json_extract(g.body,'$.until'),json_extract(g.body,'$.grant.exp')),'unixepoch') AS deadline FROM vault_grants g INDEXED BY vault_grants_session LEFT JOIN vault_requests r ON r.ws=g.ws AND r.id=g.id WHERE g.ws=? AND g.session=? AND (r.id IS NULL OR (r.status='granted' AND r.session=g.session)) ORDER BY g.id",[text(ws),text(session)]) {
+    Ok(rs) => rs; Err(_) => return Err(Storage)
+  }
+  for row in grants {
+    let stored = from_row(row,"body")?
+    let grant = base_codec::json_get(stored,"grant").unwrap_or(base_codec::json_null())
+    if field(grant,"vault") != "plain" || integer(stored,"until").unwrap_or(integer(grant,"exp").unwrap_or(0L)) <= now { continue }
+    if field(grant,"scope") == "once" && integer(stored,"uses").unwrap_or(0L) != 0L { continue }
+    let id = row_text(row,"id")
+    let fields = [("grant",text(id)),("item",text(field(grant,"item"))),("mode",text(field(grant,"mode"))),("hosts",strings(arr(grant,"hosts"))),("scope",text(field(grant,"scope"))),("until",text(row_text(row,"deadline")))]
+    if field(grant,"mode") == "proxy" { fields.push(("placeholder",text(station_vault::placeholder(id)))) }
+    held.push(base_codec::json_obj(fields))
+  }
+  Ok(held)
+}
+
 fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now : Int64) -> Result[String,GrantError] {
   let session = authenticate(db,caller,home)?
   let owner = listing_owner(db,session,person)?
@@ -91,20 +111,7 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
   }
   // (then the personal secrets of other workspaces granted this chat: secrets.ts `listings`)
   for c in cross_listed(db,caller.workspace,session,owner=owner) { items.push(c) }
-  let held : Array[base_codec::Json] = []
-  let grants = match db.all("SELECT g.id,g.body,strftime('%Y-%m-%dT%H:%M:%fZ',COALESCE(json_extract(g.body,'$.until'),json_extract(g.body,'$.grant.exp')),'unixepoch') AS deadline FROM vault_grants g INDEXED BY vault_grants_session LEFT JOIN vault_requests r ON r.ws=g.ws AND r.id=g.id WHERE g.ws=? AND g.session=? AND (r.id IS NULL OR (r.status='granted' AND r.session=g.session)) ORDER BY g.id",[text(caller.workspace),text(session)]) {
-    Ok(rs) => rs; Err(_) => return Err(Storage)
-  }
-  for row in grants {
-    let stored = from_row(row,"body")?
-    let grant = base_codec::json_get(stored,"grant").unwrap_or(base_codec::json_null())
-    if field(grant,"vault") != "plain" || integer(stored,"until").unwrap_or(integer(grant,"exp").unwrap_or(0L)) <= now { continue }
-    if field(grant,"scope") == "once" && integer(stored,"uses").unwrap_or(0L) != 0L { continue }
-    let id = row_text(row,"id")
-    let fields = [("grant",text(id)),("item",text(field(grant,"item"))),("mode",text(field(grant,"mode"))),("hosts",strings(arr(grant,"hosts"))),("scope",text(field(grant,"scope"))),("until",text(row_text(row,"deadline")))]
-    if field(grant,"mode") == "proxy" { fields.push(("placeholder",text(station_vault::placeholder(id)))) }
-    held.push(base_codec::json_obj(fields))
-  }
+  let held = plain_held(db,caller.workspace,session,now)?
   let status = if owner == "" {
     "No one started this chat who could keep a credential."
   } else if is_platform_starter(owner) {
@@ -160,32 +167,64 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
         match leases.get(key) {
           Some(Granted(g,until,uses)) if g.session == session && until > now && (!g.once || uses == 0) && current_listing(db,caller.workspace,g).is_ok() => {
             let id = key.slice(prefix.length(),key.length())
-            let f = [("grant",text(id)),("item",text(g.item)),("mode",text(g.mode)),("hosts",strings(g.hosts.to_array())),("scope",text(g.scope_name)),("until",base_codec::json_int64(until))]
+            // (when it ends as an ISO-8601 time, as the plain library's grants say it: tool.ts `toISOString()`)
+            let at = match db.first("SELECT strftime('%Y-%m-%dT%H:%M:%fZ',?1,'unixepoch') AS t",[base_codec::json_int64(until)]) { Ok(Some(r)) => row_text(r,"t"); _ => return Err(Storage) }
+            let f = [("grant",text(id)),("item",text(g.item)),("mode",text(g.mode)),("hosts",strings(g.hosts.to_array())),("scope",text(g.scope_name)),("until",text(at))]
             if g.mode == "proxy" { f.push(("placeholder",text(station_vault::placeholder(id)))) }
             held.push(base_codec::json_obj(f))
           }
           _ => ()
         }
       }
-      Ok(base_codec::json_stringify(base_codec::json_obj([("secrets",base_codec::json_arr(shown)),("grants",base_codec::json_arr(held))])))
+      // (no security mode: a plain library's grant given before is still held, secrets.ts `#plainHeld`)
+      if state.genesis == "" { for g in plain_held(db,caller.workspace,session,now)? { held.push(g) } }
+      let status = locked_status(db,state,owner,member)
+      if shown.length() == 0 && held.length() == 0 {
+        let whom = if person.trim() != "" { person.trim() } else { "whoever started this chat" }
+        return Ok("No secrets may be asked for here: this station holds none of the vault's items open to agents for " + whom + ". One kept on another station of the workspace reaches this one once a device of its owner's still.fail app has been online with both. " + status)
+      }
+      Ok(base_codec::json_stringify(base_codec::json_obj([("secrets",base_codec::json_arr(shown)),("grants",base_codec::json_arr(held)),("vault",text(status))])))
     })
   })
 }
 
-pub fn VaultDoor::list(self : VaultDoor,w : World,caller : Caller,home : String,person : String) -> Result[String,String] {
-  let now = clock_now_ms(w)/1000L
-  if !plain_library(w,self.data,caller.workspace) {
-    let state = match workspace_lock(w,self.data,self.station,caller.workspace) { Some(v) => v; None => return Err("workspace authorization unavailable") }
-    let page = list_locked(self.actor,caller,home,person,now,state)
-    match workspace_lock(w,self.data,self.station,caller.workspace) {
-      Some(current) if current.head == state.head => ()
-      _ => return Err("vault authorization changed")
-    }
-    return match page { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
+// What secret_list says of the vault of whoever the listing is for (secrets.ts `status`, tool.ts `VAULT_WORDS`).
+fn locked_status(db : sql_db::Db,state : lock::LockState,owner : String,member : String) -> String {
+  if owner == "" { return "No one started this chat who could keep a credential (secret_save is refused)." }
+  if is_platform_starter(owner) { return "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here yet: their vault was not looked in. Try again in a moment (the platform is being asked), or pass person (their email) once they have written in this chat from the still.fail app." }
+  let off = "Their vault is not turned on: secret_save's card offers them to turn it on in the still.fail app, then keeps the credential."
+  // (no security mode: a member whose own lock this station has not heard yet turns their vault on as they keep it)
+  if member == "" { return if state.genesis == "" { off } else { "No one started this chat who could keep a credential (secret_save is refused)." } }
+  match choose_owner_vault(db,state,member,locked_member_devices(state,member)) {
+    Ok(v) if v != "" => "Their vault is on: secret_save keeps a credential in it once they approve."
+    _ => off
   }
+}
+
+pub fn VaultDoor::list(self : VaultDoor,w : World,caller : Caller,home : String,person : String) -> Result[String,String] {
+  self.list_in(self.view(w),caller,home,person)
+}
+
+fn VaultDoor::list_in(self : VaultDoor,v : VaultView,caller : Caller,home : String,person : String) -> Result[String,String] {
+  let now = (v.now_ms)()/1000L
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let result = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] { list_plain(db,caller,home,person,now) })
+  let result = match (v.mode)(caller.workspace,db) {
+    Unavailable => Err("workspace authorization unavailable")
+    PlainLocal => {
+      let page = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] { list_plain(db,caller,home,person,now) })
+      match (v.mode)(caller.workspace,db) {
+        PlainLocal => match page { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
+        _ => Err("vault authorization changed")
+      }
+    }
+    Encrypted(state) => {
+      let page = list_locked(self.actor,caller,home,person,now,state)
+      match (v.mode)(caller.workspace,db) {
+        Encrypted(cur) if same_vault_lock(state,cur) => match page { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
+        _ => Err("vault authorization changed")
+      }
+    }
+  }
   db.close()
-  if !plain_library(w,self.data,caller.workspace) { return Err("vault authorization changed") }
-  match result { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
+  result
 }

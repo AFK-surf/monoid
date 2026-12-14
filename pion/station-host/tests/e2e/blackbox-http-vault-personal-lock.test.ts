@@ -3,15 +3,19 @@
 // GET /vault/plain/item, PUT /vault/plain/lasts, viewer 403 RBAC on writes, secret round-trip
 // + deletion, and strict workspace isolation between w1 and w2) against `stillfail-station-pion`; and, without security
 // mode, the members' roles GET /vault/boxes says (vault-personal-lock.test.ts "non-security mode personalVaultLock
-// preserves member roles"), each admitted hello kept.
+// preserves member roles"), each admitted hello kept; and the agents' tools there (secret_list, secret_save, secret_use,
+// secret_run) going by each member's own lock and vault, never the plain library ("a secret to keep for someone whose own
+// lock is not heard here yet ... sealed to their device as its certificate comes; nothing written to the plain library").
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { personalApp } from "./vault-personal-app.ts";
 
 setupRetireHarness();
 
@@ -178,6 +182,89 @@ test("blackbox HTTP: a workspace not in security mode: GET /vault/boxes says its
     assert.deepEqual((await boxes(alice)).roles, { alice: "owner", bob: "member" });
   } finally {
     await Promise.all(eps.map((e) => e.close()));
+    await station.stop();
+  }
+});
+
+test("blackbox HTTP: without security mode an agent's secret waits sealed to nothing until its owner's device is set up, is kept in their own vault, and is used and run from there; nothing in the plain library", { skip, timeout: 60000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({ language: "en", profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const alice = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner", { sub: "alice", email: "alice@x.com" }));
+    assert.ok(alice.helloReply.ok);
+    const ask = async (method: string, path: string, body?: unknown) => {
+      const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+      const r = await adminRaw(alice.conn, method, path, { "content-type": "application/json", "stillfail-lang": "en", ...(bytes ? { "content-length": String(bytes.length) } : {}) }, bytes);
+      const text = r.body.toString("utf8");
+      let json: any = null;
+      try { json = JSON.parse(text); } catch {}
+      return { status: r.status, text, json };
+    };
+    const made = await ask("POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Vault" });
+    assert.equal(made.status, 200, made.text);
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    const token = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(made.json.key) as { token: string }).token;
+    db.close();
+    const mcp = await given("mcp.json written", () => readJson(join(a.data, "run", "mcp.json")), station.err);
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      const res = await fetch(`http://127.0.0.1:${mcp.port}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+      const r = ((await res.json()) as any).result;
+      return { text: String(r?.content?.[0]?.text ?? ""), isError: r?.isError === true };
+    };
+    const requestOf = (said: string) => /\b(r_[0-9A-Z]+)\b/.exec(said)?.[1] ?? assert.fail(said);
+
+    // 1. Her own lock not heard here yet: her vault is off, nothing of the plain library offered.
+    const none = await tool("secret_list", {});
+    assert.equal(none.isError, false, none.text);
+    assert.match(none.text, /^No secrets may be asked for here: .*Their vault is not turned on/s);
+    assert.ok(!none.text.includes("unencrypted"), none.text);
+
+    // 2. A secret to keep: it waits for her vault, sealed to nothing, its value nowhere but this process.
+    const saved = await tool("secret_save", { name: "Deploy token", about: "CI deploys", kind: "token", reason: "deploys", value: "tok_personal_4242", env: "DEPLOY_TOKEN" });
+    assert.equal(saved.isError, false, saved.text);
+    const saveId = requestOf(saved.text);
+    const waiting = ((await ask("GET", "/vault/requests")).json.requests as any[]).find((r) => r.id === saveId);
+    assert.equal(waiting?.vault, "", JSON.stringify(waiting));
+    assert.deepEqual(waiting?.sealed, []);
+    assert.ok(!JSON.stringify(waiting).includes("tok_personal_4242"));
+    assert.deepEqual((await ask("GET", "/vault/plain")).json.items, [], "nothing in the plain library");
+
+    // 3. Her app sets up her own lock, its box key (the save sealed to it as it comes) and her vault, then keeps it.
+    const app = personalApp("w1", "alice", ep.id(), ask);
+    await app.setUp();
+    const sealed = ((await ask("GET", "/vault/requests")).json.requests as any[]).find((r) => r.id === saveId);
+    assert.deepEqual((sealed?.sealed as any[]).map((x) => x.device), [ep.id()], "sealed to her device as its certificate came");
+    const kept = await app.keep(saveId);
+    assert.equal(kept.status, 200, kept.text);
+    assert.deepEqual(kept.fields, { value: "tok_personal_4242" });
+    const page = JSON.parse((await tool("secret_list", {})).text);
+    const listed = (page.secrets as any[]).find((x) => x.name === "Deploy token");
+    assert.equal(listed?.vault, app.vault, JSON.stringify(page));
+    assert.equal(page.vault, "Their vault is on: secret_save keeps a credential in it once they approve.");
+    assert.deepEqual((await ask("GET", "/vault/plain")).json.items, [], "still nothing in the plain library");
+
+    // 4. Used: asked, granted by her app, run with the value hidden.
+    const used = await tool("secret_use", { item: "Deploy token", reason: "deploy", command: "deploy.sh" });
+    assert.equal(used.isError, false, used.text);
+    assert.match(used.text, /alice@x\.com/);
+    const useId = requestOf(used.text);
+    const granted = await app.grant(useId, "hour");
+    assert.equal(granted.status, 200, granted.text);
+    const ran = await given("the grant held", async () => { const r = await tool("secret_run", { grant: useId, command: 'echo "len=${#DEPLOY_TOKEN} v=$DEPLOY_TOKEN"' }); return r.isError ? null : r; }, station.err);
+    assert.match(ran.text, /^exit code 0/);
+    assert.ok(ran.text.includes("len=17") && !ran.text.includes("tok_personal_4242"), ran.text);
+  } finally {
+    await ep.close();
     await station.stop();
   }
 });

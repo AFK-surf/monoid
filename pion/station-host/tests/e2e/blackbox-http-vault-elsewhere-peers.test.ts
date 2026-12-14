@@ -97,8 +97,14 @@ test("blackbox: only the station a command was sent to says how it ended; one fr
     assert.equal(req.grant, id);
     assert.equal(req.secret.fields.value, TOKEN);
     assert.deepEqual(req.grantTimeout, { kind: "idle", seconds: 3600 });
-    const untilOf = () => { const b = JSON.parse((s!.db.prepare("SELECT body FROM vault_grants WHERE id = ?").get(id) as { body: string }).body); return (b.until ?? b.grant.exp) as number; };
-    assert.equal(req.expires, untilOf());
+    // (the grant held here, as secret_list says it, an ISO-8601 time: a vault's lease is the station's to keep, in memory)
+    const untilOf = async () => {
+      const until = (JSON.parse((await s!.mcp("secret_list", {})).text).grants as any[]).find((g) => g.grant === id).until;
+      assert.equal(typeof until, "string");
+      assert.equal(new Date(Date.parse(until)).toISOString(), until, `an ISO-8601 time: ${until}`);
+      return Math.floor(Date.parse(until) / 1000);
+    };
+    assert.equal(req.expires, await untilOf());
 
     // Only the station a command was sent to says how it ended, or renews it.
     await assert.rejects(rogue.ask(a.id, { method: "vault.done", id: req.id, result: { code: 0, signal: null, output: "forged", cut: false, timedOut: false } }), /no such command/);
@@ -110,7 +116,7 @@ test("blackbox: only the station a command was sent to says how it ended; one fr
     const used = await elm.ask(a.id, { method: "vault.used", id: req.id });
     const after = Math.floor(Date.now() / 1000);
     assert.ok(used.until > sent0 && used.until >= before + 3600 && used.until <= after + 3600, `renewed to an idle hour from now: ${JSON.stringify(used)} (sent with ${sent0})`);
-    assert.equal(untilOf(), used.until, "the grant kept here renewed");
+    assert.equal(await untilOf(), used.until, "the grant kept here renewed");
     // And how it ended.
     assert.deepEqual(await elm.ask(a.id, { method: "vault.done", id: req.id, result: { code: 0, signal: null, output: "ran on elm\n", cut: false, timedOut: false, used: true } }), { ok: true });
     const out = await running;

@@ -1,0 +1,58 @@
+import "base_codec"
+import "jscase"
+import "lock"
+import "sql_db"
+
+// secret_save, secret_describe and secret_delete outside security mode, where the vault goes by its members' own locks
+// (secrets.ts `save`, `describe`, `remove` with a lock of `genesis` ""): a member this station has not heard of yet has
+// no vault here, which is no refusal.
+
+// Where a save goes outside security mode (the members' own locks): the starter's vault and what is sealed to their
+// devices now, none of either while they have not turned it on here. A vault named is checked as in security mode.
+fn personal_save_target(
+  tx : sql_db::Db,
+  ws : String,
+  wanted : String,
+  req_id : String,
+  staged_fields : base_codec::Json,
+  is_typed : Bool,
+  st : lock::LockState,
+  starter : String,
+) -> Result[(String, Option[Array[base_codec::Json]]), GrantError] {
+  let mut owner_sub = ""
+  for s in st.members.keys() {
+    match st.members.get(s) {
+      Some(m) if jscase::lower(m.email) == starter => { owner_sub = s; break }
+      _ => ()
+    }
+  }
+  if owner_sub == "" {
+    if wanted == "plain" { return Err(Refused(403, "secrets now go into the encrypted vault")) }
+    if wanted != "" { return Err(Refused(403, "owner is not a member of that vault")) }
+    return Ok(("", if is_typed { None } else { Some([]) }))
+  }
+  let devs = locked_member_devices(st, owner_sub)
+  let vid = resolve_encrypted_vault_id(tx, ws, wanted, owner_sub, st, devs)?
+  if is_typed { return Ok((vid, None)) }
+  Ok((vid, Some(seal_save_for_devices(tx, ws, req_id, staged_fields, st, owner_sub, devs, none_yet=true)?)))
+}
+
+// The member a describe or delete is for: outside security mode one whose own lock is not heard here yet has none, and
+// so no item (404 in `resolve_item_for_mutation`), never a refusal for the workspace's lock.
+fn mutation_owner_sub(lock_state : Option[lock::LockState], ws : String, starter : String) -> Result[String, GrantError] {
+  match lock_state {
+    Some(st) if st.ws == ws && st.genesis == "" => {
+      for s in st.members.keys() {
+        match st.members.get(s) {
+          Some(m) if jscase::lower(m.email) == jscase::lower(starter.trim()) => return Ok(s)
+          _ => ()
+        }
+      }
+      Ok("")
+    }
+    _ => {
+      let (_, sub, _) = require_security_lock_owner(lock_state, ws, starter)?
+      Ok(sub)
+    }
+  }
+}

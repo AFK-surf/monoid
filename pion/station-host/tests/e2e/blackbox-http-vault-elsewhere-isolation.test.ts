@@ -1,5 +1,6 @@
 // Black-box parity of station/test/vault-elsewhere.test.ts: the plain library's workspace isolation on one station,
-// then a use's command run here with its value scrubbed, and one asked for a station of no roster refused, never run here.
+// then a use's command run here with its value scrubbed, and one asked for a station of no roster refused, never run here
+// (the workspace has no security mode: what the agent keeps and uses is its owner's own vault, encrypted for their app).
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -9,6 +10,7 @@ import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { personalApp } from "./vault-personal-app.ts";
 
 setupRetireHarness();
 
@@ -145,6 +147,8 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
       return { status: r.status, text, json };
     };
 
+    const app = personalApp("w1", "u-o", epA.id(), askA);
+    await app.setUp();
     const sA = await askA("POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Vault Run Scrub" });
     assert.equal(sA.status, 200, sA.text);
     const dbA = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
@@ -175,10 +179,12 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     });
     const saveReqId = /\(request (r_[A-Z0-9]+)\)/.exec(saveOut)?.[1];
     assert.ok(saveReqId, `expected save request id: ${saveOut}`);
-    assert.equal((await askA("POST", "/vault/plain/saves", { request: saveReqId })).status, 200);
-    const plainList = await askA("GET", "/vault/plain");
-    const itemId = (plainList.json?.items ?? []).find((x: any) => x.name === "remote-token")?.id as string;
-    assert.ok(itemId, `expected saved remote-token: ${plainList.text}`);
+    // (no security mode: kept in the owner's own vault, encrypted for their device, by their app)
+    const kept = await app.keep(saveReqId!);
+    assert.equal(kept.status, 200, kept.text);
+    const itemId = kept.item;
+    const listed = await callMcp("secret_list", {});
+    assert.ok(listed.includes(itemId) && listed.includes("remote-token"), `expected saved remote-token: ${listed}`);
 
     // 1. Requesting remote station fails closed rather than running locally.
     const remoteRefused = await callMcp("secret_use", {
@@ -195,9 +201,9 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     const reqId = /\(request (r_[A-Z0-9]+)\)/.exec(useOut)?.[1];
     assert.ok(reqId, `expected request id from secret_use: ${useOut}`);
 
-    const grant = await askA("POST", "/vault/plain/grants", { request: reqId, scope: "once" });
+    const grant = await app.grant(reqId!, "once");
     assert.equal(grant.status, 200, grant.text);
-    const grantId = (grant.json?.grant?.id ?? grant.json?.id ?? reqId) as string;
+    const grantId = reqId!;
 
     const runOut = await callMcp("secret_run", {
       grant: grantId,

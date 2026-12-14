@@ -55,11 +55,19 @@ fn record_browser_renewal(tx : sql_db::Db, ws : String, at : Int64, request : St
 }
 
 pub fn VaultDoor::keep_browser_renewal(self : VaultDoor, w : World, use : BrowserUse, until : Int64, state : String) -> Unit {
+  self.keep_browser_renewal_in(self.view(w),use,until,state)
+}
+
+fn VaultDoor::keep_browser_renewal_in(self : VaultDoor, v : VaultView, use : BrowserUse, until : Int64, state : String) -> Unit {
   if state == "" || state == use.use.secret || state.to_bytes().length() > 65536 { return }
-  let now = clock_now_ms(w)/1000L
-  if now < until || !self.active(w,use.caller,use.home,use.use,at=until-1L,grant_ws=use.grant_ws) { return }
+  let now = (v.now_ms)()/1000L
+  if now < until || !self.active_in(v,use.caller,use.home,use.use,at=until-1L,grant_ws=use.grant_ws) { return }
   if use.use.locked {
-    if let Some(lock) = workspace_lock(w,self.data,self.station,use.caller.workspace) {
+    let target_ws = if use.grant_ws != "" { use.grant_ws } else { use.caller.workspace }
+    let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return }
+    let lock = (v.lock)(target_ws,db)
+    db.close()
+    if let Some(lock) = lock {
       let _ = self.actor.keep_sealed_browser_renewal(use,until,state,lock,now*1000L)
     }
     return

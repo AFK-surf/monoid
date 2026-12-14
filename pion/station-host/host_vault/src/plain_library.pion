@@ -25,7 +25,6 @@ fn plain_library(w : World,data : String,ws : String) -> Bool {
   let home = match state {
     Err(_) => return false
     Ok(None) => {
-      if !absent(station_cloud::state_path(data)) { return false }
       if !absent(station_cloud::joined_lock_path(data,ws)) || !absent(station_cloud::joined_pending_path(data,ws)) { return false }
       true
     }

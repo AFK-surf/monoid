@@ -3,7 +3,9 @@
 // validate unknown request IDs with 409 vault_refused & bad scope/timeout, POST /vault/{grants,denials,saves,described,removed}
 // enforce 409 vault_needs_lock in unlocked workspace, and viewer 403 RBAC) against `stillfail-station-pion`. The rest
 // asks as an agent at the agents' door (secret_save, secret_list, secret_cancel) in a workspace without security mode
-// and decides as members at the member door: whose a secret is, what waits and what a restart forgets, a withdrawal.
+// and decides as members' apps at the member door: whose a secret is, what waits and what a restart forgets, a
+// withdrawal. Without security mode an enrolled station keeps what agents ask in each member's own vault, encrypted for
+// their devices (`vaultLock`'s members' own locks), never in the plain library.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -13,6 +15,7 @@ import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { personalApp } from "./vault-personal-app.ts";
 
 setupRetireHarness();
 
@@ -80,7 +83,10 @@ test("blackbox HTTP: /vault/plain/{saves,grants,denials,described,removed} & loc
       assert.equal(r.json?.code, "vault_refused");
     }
 
-    // 4. End-to-end unlocked MCP secret_save -> POST /vault/plain/saves -> secret_describe -> POST /vault/plain/described -> secret_delete -> POST /vault/plain/removed.
+    // 4. End-to-end without security mode: MCP secret_save -> the owner's app keeps it in their vault (POST /vault/saves)
+    //    -> secret_describe -> POST /vault/described -> secret_delete -> POST /vault/removed.
+    const app = personalApp("w1", "u-o", eps[0]!.id(), (method, path, body) => ask(owner, method, path, body));
+    await app.setUp();
     const mcpInfo = await given("mcp.json written", () => readJson(join(a.data, "run", "mcp.json")), station.err);
     const mcpUrl = `http://127.0.0.1:${mcpInfo.port}/mcp`;
     const sess = await ask(owner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Vault Save Chat" });
@@ -102,7 +108,15 @@ test("blackbox HTTP: /vault/plain/{saves,grants,denials,described,removed} & loc
       assert.equal(res.status, 200, `${name} HTTP ${res.status}`);
       const json: any = await res.json();
       assert.ok(!json.error, `${name} JSON-RPC error: ${JSON.stringify(json)}`);
-      return String(json.result?.content?.[0]?.text ?? "");
+      const text = String(json.result?.content?.[0]?.text ?? "");
+      assert.notEqual(json.result?.isError, true, `${name} refused: ${text}`);
+      assert.ok(text.length > 0, `${name} said nothing`);
+      return text;
+    };
+    // (none: said in words, secret_list's "No secrets may be asked for here")
+    const listed = async () => {
+      const said = await callMcp("secret_list", {});
+      return said.startsWith("No secrets may be asked for here") ? [] : (JSON.parse(said).secrets as any[]);
     };
 
     const saveOut = await callMcp("secret_save", {
@@ -119,43 +133,46 @@ test("blackbox HTTP: /vault/plain/{saves,grants,denials,described,removed} & loc
     const saveReqId = /\(request (r_[A-Z0-9]+)\)/.exec(saveOut)?.[1];
     assert.ok(saveReqId, `expected request id in secret_save reply: ${saveOut}`);
 
-    const approveSave = await ask(owner, "POST", "/vault/plain/saves", { request: saveReqId });
+    const approveSave = await app.keep(saveReqId);
     assert.equal(approveSave.status, 200, approveSave.text);
+    assert.deepEqual(approveSave.fields, { value: "tok_fixture_secret_999" }, "sealed to the owner's device");
+    const savedItem = (await listed()).find((x) => x.name === "Staging Token");
+    assert.equal(savedItem?.item, approveSave.item, "kept in the owner's vault");
+    assert.equal(savedItem?.vault, app.vault);
+    assert.equal(((await ask(owner, "GET", "/vault/plain")).json?.items ?? []).length, 0, "nothing in the plain library");
 
-    const listPlain = await ask(owner, "GET", "/vault/plain");
-    assert.equal(listPlain.status, 200, listPlain.text);
-    const savedItem = (listPlain.json?.items ?? []).find((x: any) => x.name === "Staging Token");
-    assert.ok(savedItem?.id, `expected saved plain item: ${listPlain.text}`);
-
-    // secret_describe -> POST /vault/plain/described
-    const descOut = await callMcp("secret_describe", { item: savedItem.id, owner: "o@example.com", name: "Staging Token v2", about: "Updated token description", reason: "Clarify token scope", notes: "updated note" });
+    // secret_describe -> POST /vault/described
+    const descOut = await callMcp("secret_describe", { item: savedItem.item, owner: "o@example.com", name: "Staging Token v2", about: "Updated token description", reason: "Clarify token scope", notes: "updated note" });
     const descReqId = /\(request (r_[A-Z0-9]+)\)/.exec(descOut)?.[1];
     assert.ok(descReqId, `expected request id in secret_describe reply: ${descOut}`);
-    const approveDesc = await ask(owner, "POST", "/vault/plain/described", { request: descReqId });
+    const approveDesc = await app.describe(descReqId);
     assert.equal(approveDesc.status, 200, approveDesc.text);
+    const updatedItem = (await listed()).find((x) => x.item === savedItem.item);
+    assert.equal(updatedItem?.name, "Staging Token v2");
 
-    const listAfterDesc = await ask(owner, "GET", "/vault/plain");
-    const updatedItem = (listAfterDesc.json?.items ?? []).find((x: any) => x.id === savedItem.id);
-    assert.equal(updatedItem?.name, "Staging Token v2", listAfterDesc.text);
-
-    // secret_delete -> POST /vault/plain/removed
-    const delOut = await callMcp("secret_delete", { item: savedItem.id, owner: "o@example.com", reason: "no longer needed" });
+    // secret_delete -> POST /vault/removed
+    const delOut = await callMcp("secret_delete", { item: savedItem.item, owner: "o@example.com", reason: "no longer needed" });
     const delReqId = /\(request (r_[A-Z0-9]+)\)/.exec(delOut)?.[1];
     assert.ok(delReqId, `expected request id in secret_delete reply: ${delOut}`);
-    const approveDel = await ask(owner, "POST", "/vault/plain/removed", { request: delReqId });
+    const approveDel = await app.remove(delReqId);
     assert.equal(approveDel.status, 200, approveDel.text);
-
-    const listAfterDel = await ask(owner, "GET", "/vault/plain");
-    const tombItem = (listAfterDel.json?.items ?? []).find((x: any) => x.id === savedItem.id);
-    assert.equal(tombItem?.deleted, true, listAfterDel.text);
+    assert.equal((await listed()).some((x) => x.item === savedItem.item), false, "no longer listed");
+    const vdb = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const row = vdb.prepare("SELECT json_extract(body,'$.deleted') AS deleted FROM vault_items WHERE vault = ? AND id = ?").get(app.vault, savedItem.item) as { deleted: number } | undefined;
+      assert.equal(row?.deleted, 1, "its deleted version kept in the vault");
+    } finally {
+      vdb.close();
+    }
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
   }
 });
 
-/// A workspace without security mode: its owner (who starts chats) and another member at the member door, the agents' door.
-async function plainStation(a = stationDir({
+/// A workspace without security mode: its owner (who starts chats) and another member at the member door, each with
+/// their app's own lock and vault, the agents' door.
+async function plainStation(apps = true, a = stationDir({
   language: "en",
   profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
 })) {
@@ -183,6 +200,12 @@ async function plainStation(a = stationDir({
     try { json = JSON.parse(text); } catch {}
     return { status: r.status, text, json };
   };
+  const ownerApp = personalApp("w1", "u-o", eps[0]!.id(), (method, path, body) => ask(owner, method, path, body));
+  const bobApp = personalApp("w1", "u-b", eps[1]!.id(), (method, path, body) => ask(bob, method, path, body));
+  if (apps) {
+    await ownerApp.setUp();
+    await bobApp.setUp();
+  }
   const mcp = await given("mcp.json written", () => readJson(join(a.data, "run", "mcp.json")), station.err);
   /// A chat the owner starts, and its agent's tools (`tool` answers the text or throws with the tool's words).
   const chat = async (title: string) => {
@@ -215,12 +238,12 @@ async function plainStation(a = stationDir({
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
   };
-  return { a, station, owner, bob, ask, chat, pending, stop };
+  return { a, station, owner, bob, ownerApp, bobApp, ask, chat, pending, stop };
 }
 
 const requestOf = (said: string) => /\b(r_[A-Za-z0-9]+)\b/.exec(said)?.[1];
 
-test("blackbox HTTP: a secret is kept for the person the agent names who wrote in the chat, else its starter; decided by them alone, in their library alone", { skip, timeout: 60000 }, async () => {
+test("blackbox HTTP: a secret is kept for the person the agent names who wrote in the chat, else its starter; decided by them alone, in their vault alone", { skip, timeout: 60000 }, async () => {
   const s = await plainStation();
   try {
     const c = await s.chat("Keys chat");
@@ -239,19 +262,22 @@ test("blackbox HTTP: a secret is kept for the person the agent names who wrote i
     const r = requestOf(forBob)!;
     assert.match(forBob, /bob@example\.com/);
     const bobs = await s.pending(s.bob);
-    assert.deepEqual(bobs.map((x) => [x.id, x.owner, x.vault, x.status]), [[r, "bob@example.com", "plain", "pending"]]);
+    assert.deepEqual(bobs.map((x) => [x.id, x.owner, x.vault, x.status]), [[r, "bob@example.com", s.bobApp.vault, "pending"]]);
     assert.ok(!JSON.stringify(bobs).includes("test-key"), "the secret is never shown waiting");
     assert.deepEqual(await s.pending(s.owner), [], "not the starter's");
-    const notYours = await s.ask(s.owner, "POST", "/vault/plain/saves", { request: r });
+    const notYours = await s.ask(s.owner, "POST", "/vault/saves", { request: r, vault: s.ownerApp.vault });
     assert.equal(notYours.status, 409, notYours.text);
     assert.equal(notYours.json?.code, "vault_refused");
     assert.match(notYours.text, /only the person it is kept for decides it/);
-    const kept = await s.ask(s.bob, "POST", "/vault/plain/saves", { request: r });
+    const kept = await s.bobApp.keep(r);
     assert.equal(kept.status, 200, kept.text);
-    assert.ok(((await s.ask(s.bob, "GET", "/vault/plain")).json.items as any[]).some((x) => x.name === "Kimi key"));
-    assert.ok(!((await s.ask(s.owner, "GET", "/vault/plain")).json.items as any[]).some((x) => x.name === "Kimi key"), "bob's library, not the starter's");
+    assert.deepEqual(kept.fields, { value: "test-key" }, "sealed to bob's device");
     // His, listed in the chat only by naming him.
-    const listed = async (args: Record<string, unknown>) => JSON.parse(await c.tool("secret_list", args)).secrets.map((x: { name: string }) => x.name);
+    // (none: said in words, secret_list's "No secrets may be asked for here")
+    const listed = async (args: Record<string, unknown>) => {
+      const said = await c.tool("secret_list", args);
+      return said.startsWith("No secrets may be asked for here") ? [] : JSON.parse(said).secrets.map((x: { name: string }) => x.name);
+    };
     assert.deepEqual(await listed({}), []);
     assert.deepEqual(await listed({ person: "bob@example.com" }), ["Kimi key"]);
 
@@ -264,7 +290,7 @@ test("blackbox HTTP: a secret is kept for the person the agent names who wrote i
   }
 });
 
-test("blackbox HTTP: a secret to keep without security mode: waits unsealed, kept in its owner's plain library once approved (its about too), the chat holding its grant; a restart forgets one still waiting", { skip, timeout: 90000 }, async () => {
+test("blackbox HTTP: a secret to keep without security mode: waits sealed to its owner's device, kept in their vault once approved (its about too), the chat holding its grant; one sealed to their device waits through a restart", { skip, timeout: 90000 }, async () => {
   const s = await plainStation();
   let second: Awaited<ReturnType<typeof plainStation>> | null = null;
   try {
@@ -274,29 +300,30 @@ test("blackbox HTTP: a secret to keep without security mode: waits unsealed, kep
     const [waiting] = await s.pending(s.owner);
     assert.equal(waiting.id, r);
     assert.ok(!JSON.stringify(waiting).includes("xoxb-1"));
-    const bobsTry = await s.ask(s.bob, "POST", "/vault/plain/saves", { request: r });
+    const bobsTry = await s.ask(s.bob, "POST", "/vault/saves", { request: r, vault: s.bobApp.vault });
     assert.equal(bobsTry.status, 409, bobsTry.text);
-    const ok = await s.ask(s.owner, "POST", "/vault/plain/saves", { request: r });
+    const ok = await s.ownerApp.keep(r, { grant: true });
     assert.equal(ok.status, 200, ok.text);
-    const item = ((await s.ask(s.owner, "GET", "/vault/plain")).json.items as any[]).find((x) => x.name === "Slack");
-    assert.ok(item, "kept");
-    const whole = await s.ask(s.owner, "GET", `/vault/plain/item?id=${encodeURIComponent(item.id)}`);
-    assert.equal(whole.status, 200, whole.text);
-    const kept = whole.json.item ?? whole.json;
-    assert.equal(kept.owner, "o@example.com");
-    assert.deepEqual(kept.fields, { value: "xoxb-1" });
-    assert.equal(kept.notes, about);
-    assert.deepEqual(kept.listing?.hosts, ["slack.com"]);
-    const list = JSON.parse(await c.tool("secret_list", {})).secrets;
-    assert.equal(list.find((x: any) => x.name === "Slack")?.about, about);
+    assert.deepEqual(ok.fields, { value: "xoxb-1" });
+    const page = JSON.parse(await c.tool("secret_list", {}));
+    const item = (page.secrets as any[]).find((x) => x.name === "Slack");
+    assert.equal(item?.item, ok.item, "kept");
+    assert.equal(item.vault, s.ownerApp.vault, "in its owner's vault");
+    assert.equal(item.about, about);
+    assert.deepEqual(item.hosts, ["slack.com"]);
+    assert.ok((page.grants as any[]).some((g) => g.grant === r), `the chat holds its grant: ${JSON.stringify(page.grants)}`);
+    assert.equal(((await s.ask(s.owner, "GET", "/vault/plain")).json.items as any[]).length, 0, "nothing in the plain library");
 
-    // One waiting through a restart: gone.
+    // One waiting through a restart: sealed to their device, it waits on (vault-save.test.ts "a restart forgets one sealed
+    // to none; one sealed to a device stays").
     const other = requestOf(await c.tool("secret_save", { name: "Other", about: "x", kind: "token", reason: "x", value: "v" }))!;
     assert.deepEqual((await s.pending(s.owner)).map((x) => x.id), [other]);
     await s.stop();
-    second = await plainStation(s.a);
-    assert.deepEqual(await second.pending(second.owner), []);
-    assert.ok(((await second.ask(second.owner, "GET", "/vault/plain")).json.items as any[]).some((x) => x.name === "Slack"), "what was kept stays");
+    // (the same station started again, its members' devices new: their own locks and vaults as kept)
+    second = await plainStation(false, s.a);
+    assert.deepEqual((await second.pending(second.owner)).map((x) => x.id), [other]);
+    const again = await second.chat("After restart");
+    assert.ok((JSON.parse(await again.tool("secret_list", {})).secrets as any[]).some((x) => x.name === "Slack"), "what was kept stays");
   } finally {
     if (second) await second.stop();
     else await s.stop();
@@ -317,11 +344,11 @@ test("blackbox HTTP: a request withdrawn by the agent that asked: gone from its 
     assert.equal(await c.tool("secret_cancel", { request: r }), `Withdrew request ${r}: its card is closed and its owner no longer sees it waiting.`);
     assert.deepEqual(await s.pending(s.owner), []);
     await assert.rejects(c.tool("secret_cancel", { request: r }), new RegExp(`^Error: Request ${r} is no longer pending \\(withdrawn\\): nothing to withdraw\\.$`));
-    const late = await s.ask(s.owner, "POST", "/vault/plain/saves", { request: r, fields: { username: "u", password: "p" } });
+    const late = await s.ask(s.owner, "POST", "/vault/saves", { request: r, vault: s.ownerApp.vault });
     assert.equal(late.status, 409, late.text);
     assert.equal(late.json?.code, "vault_refused");
     assert.equal(late.json?.error, "the request is withdrawn");
-    assert.ok(!((await s.ask(s.owner, "GET", "/vault/plain")).json.items as any[]).some((x) => x.name === "Office-Host-2 admin login"), "nothing kept");
+    assert.ok(!(await c.tool("secret_list", {})).includes("Office-Host-2 admin login"), "nothing kept");
   } finally {
     await s.stop();
   }

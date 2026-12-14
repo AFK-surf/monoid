@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { pair, toldAgent, type Launched } from "./fault-replica-retire-harness.ts";
+import { personalApp } from "./vault-personal-app.ts";
 
 export const TOKEN = "tok-elsewhere-0123456789abcdef";
 
@@ -41,7 +42,7 @@ export async function stations(orchardEnv: Record<string, string> = {}) {
   return { two, ...chat, close: async () => { await chat.close(); for (const s of two.stations) await s.stop().catch(() => {}); } };
 }
 
-/// bob, a member on the member door of `cedar` (station `id`, its data `data`, its agents' `FAKE_OUT` `out`), with a chat there.
+/// bob, a member on the member door of `cedar` with his own lock and vault there, (station `id`, its data `data`, its agents' `FAKE_OUT` `out`), with a chat there.
 export async function chatOn(cedar: Launched, id: string, data: string, signMemberJwt: ReturnType<typeof makeGrantKeysAndSigner>["signMemberJwt"], out?: string) {
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
@@ -62,25 +63,31 @@ export async function chatOn(cedar: Launched, id: string, data: string, signMemb
   const told = (re: RegExp) => out === undefined ? null : toldAgent(out, re);
   const requestOf = (text: string) => /request (r_[0-9A-Z]+)/.exec(text)?.[1] ?? assert.fail(`no request in: ${text}`);
   const pending = async () => (await call(bob, "GET", "/vault/requests")).json.requests as any[];
-  /// bob's token kept on cedar's plain library.
+  // (bob's app: the workspace has no security mode, so his vault goes by his own lock, encrypted for his device)
+  const app = personalApp("w1", "u_bob", ep.id(), async (method, path, body) => {
+    const r = await call(bob, method, path, body);
+    return { status: r.status, text: r.body, json: r.json };
+  });
+  await app.setUp();
+  /// bob's token kept in his vault on cedar.
   const keepToken = async () => {
     const saved = await mcp("secret_save", { name: "Router", about: "the router", kind: "token", reason: "keep", value: TOKEN, env: "ROUTER_TOKEN" });
     assert.equal(saved.isError, false, saved.text);
-    const kept = await call(bob, "POST", "/vault/plain/saves", { request: requestOf(saved.text) });
-    assert.equal(kept.status, 200, kept.body);
+    const kept = await app.keep(requestOf(saved.text));
+    assert.equal(kept.status, 200, kept.text);
   };
   /// A use asked (`args`), granted for an hour by bob (`timed`: one an idle hour ends): its request.
   const granted = async (args: Record<string, unknown>, timed = false) => {
     const asked = await mcp("secret_use", { item: "Router", reason: "read the router's counters", ...args });
     assert.equal(asked.isError, false, asked.text);
     const id = requestOf(asked.text);
-    const grant = await call(bob, "POST", "/vault/plain/grants", { request: id, scope: "hour", ...(timed ? { timeout: { kind: "idle", seconds: 3600 } } : {}) });
-    assert.equal(grant.status, 200, grant.body);
+    const grant = await app.grant(id, "hour", timed ? { kind: "idle", seconds: 3600 } : undefined);
+    assert.equal(grant.status, 200, grant.text);
     return id;
   };
   const close = async () => {
     db.close();
     await ep.close();
   };
-  return { bob, call, key, db, workspace, mcp, cardOf, told, requestOf, pending, keepToken, granted, close };
+  return { bob, app, call, key, db, workspace, mcp, cardOf, told, requestOf, pending, keepToken, granted, close };
 }

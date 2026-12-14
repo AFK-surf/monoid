@@ -1,6 +1,7 @@
 import "base_codec"
 import "jscase"
 import "sql_db"
+import "station_store"
 import "station_vault"
 import "vault"
 
@@ -8,6 +9,16 @@ import "vault"
 //   POST /vault/saves      (secrets.ts `saved`)
 //   POST /vault/described  (secrets.ts `described`)
 //   POST /vault/removed    (secrets.ts `removed`)
+
+// A decided request's card closed: through the card outbox where the store keeps one (its devices told the card no longer
+// waits, as `approve_locked`'s), else in place.
+fn settle_vault_card_in_tx(tx : sql_db::Db, now_ms : Int64, ws : String, session : String, req_id : String, outcome_status : String) -> Result[Unit, GrantError] {
+  match station_store::has_card_outbox(tx) {
+    Ok(true) => enqueue_vault_outcome_in_tx(tx, now_ms, ws, req_id, session, base_codec::json_obj([("status", text(outcome_status))]))
+    Ok(false) => close_vault_card_in_tx(tx, now_ms, session, req_id, outcome_status)
+    Err(_) => Err(Storage)
+  }
+}
 
 fn close_vault_card_in_tx(tx : sql_db::Db, now_ms : Int64, session : String, req_id : String, outcome_status : String) -> Result[Unit, GrantError] {
   let rows = match tx.all(
@@ -108,7 +119,7 @@ pub fn VaultActor::settle_locked_save(
         [text(ws), text(req_id), text(home)],
       ) {
         Ok(Some(r)) => r
-        Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
+        Ok(None) => return Err(absent_plain_request(tx, ws, req_id, "request is no longer pending"))
         Err(_) => return Err(Storage)
       }
       let r = from_row(row, "body")?
@@ -191,7 +202,7 @@ pub fn VaultActor::settle_locked_save(
         Ok(1) => ()
         _ => return Err(Storage)
       }
-      close_vault_card_in_tx(tx, now * 1000L, session, req_id, "granted")?
+      settle_vault_card_in_tx(tx, now * 1000L, ws, session, req_id, "granted")?
       Ok((iid, built_lease))
     }, storage)?
     match maybe_lease {
@@ -229,7 +240,7 @@ pub fn VaultActor::settle_locked_describe(
       [text(ws), text(req_id), text(home)],
     ) {
       Ok(Some(r)) => r
-      Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
+      Ok(None) => return Err(absent_plain_request(tx, ws, req_id, "request is no longer pending"))
       Err(_) => return Err(Storage)
     }
     let r = from_row(row, "body")?
@@ -260,7 +271,7 @@ pub fn VaultActor::settle_locked_describe(
       Ok(1) => ()
       _ => return Err(Storage)
     }
-    close_vault_card_in_tx(tx, now * 1000L, session, req_id, "granted")?
+    settle_vault_card_in_tx(tx, now * 1000L, ws, session, req_id, "granted")?
     Ok("{\"ok\":true}")
   }, storage)
   db.close()
@@ -288,7 +299,7 @@ pub fn VaultActor::settle_locked_remove(
         [text(ws), text(req_id), text(home)],
       ) {
         Ok(Some(r)) => r
-        Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
+        Ok(None) => return Err(absent_plain_request(tx, ws, req_id, "request is no longer pending"))
         Err(_) => return Err(Storage)
       }
       let r = from_row(row, "body")?
@@ -332,7 +343,7 @@ pub fn VaultActor::settle_locked_remove(
         Ok(1) => ()
         _ => return Err(Storage)
       }
-      close_vault_card_in_tx(tx, now * 1000L, session, req_id, "granted")?
+      settle_vault_card_in_tx(tx, now * 1000L, ws, session, req_id, "granted")?
       Ok((vid, iid))
     }, storage)?
     let prefix = ws + ":"

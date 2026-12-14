@@ -100,15 +100,25 @@ fn VaultDoor::lasts_of(self : VaultDoor, ws : String, vault : String, item : Str
 }
 
 pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, browser : () -> Bool = fn() -> Bool { false }) -> Result[UseAsked, String] {
-  self.ask_with(
+  self.ask_in(self.view(w), caller, home, args, browser=browser)
+}
+
+fn VaultDoor::ask_in(self : VaultDoor, v : VaultView, caller : Caller, home : String, args : base_codec::Json, browser : () -> Bool = fn() -> Bool { false }) -> Result[UseAsked, String] {
+  // (one connection the lock is read again through, so a member's personal logs are chosen by the vault's own records)
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let mode = fn() -> AgentVaultMode { (v.mode)(caller.workspace, db) }
+  if mode() is Unavailable { db.close(); return Err("workspace authorization unavailable") }
+  let asked = self.ask_with(
     caller,
     home,
     args,
-    clock_now_ms(w),
-    fn() -> Bool { plain_library(w, self.data, caller.workspace) },
-    fn() -> Option[lock::LockState] { workspace_lock(w, self.data, self.station, caller.workspace) },
+    (v.now_ms)(),
+    fn() -> Bool { mode() is PlainLocal },
+    fn() -> Option[lock::LockState] { match mode() { Encrypted(st) => Some(st); _ => None } },
     browser=browser,
   )
+  db.close()
+  asked
 }
 
 fn VaultDoor::ask_with(
@@ -171,7 +181,7 @@ fn VaultDoor::ask_with(
     if !plain_fn() { return Err("vault authorization changed") }
   } else {
     match (lock_state, lock_fn()) {
-      (Some(before), Some(after)) if before.head == after.head => ()
+      (Some(before), Some(after)) if same_vault_lock(before, after) => ()
       _ => return Err("vault authorization changed")
     }
   }
@@ -236,7 +246,7 @@ fn VaultDoor::ask_with(
   } else if vault == "plain" {
     self.plain_owner(caller.workspace, item)
   } else {
-    ""
+    self.vault_decider(caller.workspace, vault, resolved_owner, member_of(lock_fn(), resolved_owner), field(args, "person").trim() != "", lock_fn())
   }
   let decider = if owner != "" { owner } else { "the vault's owner" }
   let given_hosts = if hosts.length() > 0 { hosts } else { found.hosts }
@@ -306,6 +316,30 @@ fn cancel_request_in_db(
     Ok(msg) => Ok(msg)
     Err(e) => Err(grant_error(e))
   }
+}
+
+// The sub of the member `email` is in `lock`, "" for none.
+fn member_of(lock : Option[lock::LockState], email : String) -> String {
+  let st = match lock { Some(st) if email != "" => st; _ => return "" }
+  for sub in st.members.keys() {
+    match st.members.get(sub) { Some(m) if jscase::lower(m.email) == email => return sub; _ => () }
+  }
+  ""
+}
+
+// Who decides a use of an item in `vault` (secrets.ts `#deciderFor`): the person named, else the chat's starter where
+// they are a member of that vault (a workspace vault shared with them), else the vault's owner; "" where none is known.
+fn VaultDoor::vault_decider(self : VaultDoor, ws : String, vault : String, starter : String, starter_sub : String, named : Bool, lock : Option[lock::LockState]) -> String {
+  if named { return starter }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return "" }
+  let row = db.first("SELECT json_extract(body,'$.owner') AS owner, body FROM vaults WHERE ws=? AND id=?", [text(ws), text(vault)])
+  db.close()
+  let (owner, members) = match row {
+    Ok(Some(r)) => match base_codec::json_parse(row_text(r, "body")) { Ok(b) => (row_text(r, "owner"), arr(b, "members")); Err(_) => return "" }
+    _ => return ""
+  }
+  if starter != "" && starter_sub != "" && members.contains(starter_sub) { return starter }
+  match lock { Some(st) => match st.members.get(owner) { Some(m) => jscase::lower(m.email); None => "" }; None => "" }
 }
 
 fn VaultDoor::plain_owner(self : VaultDoor, ws : String, item : String) -> String {

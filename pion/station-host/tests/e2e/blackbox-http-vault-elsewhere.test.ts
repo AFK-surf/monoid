@@ -53,7 +53,8 @@ test("blackbox: a grant asked for another station runs its commands there, in th
     const card = s.cardOf(id)!;
     assert.ok(card.text.includes("curl …"), card.text);
     assert.equal(JSON.parse(card.card).assignee, "bob@x.com");
-    assert.equal((await s.call(s.bob, "POST", "/vault/plain/grants", { request: id, scope: "hour" })).status, 200);
+    const approved = await s.app.grant(id);
+    assert.equal(approved.status, 200, approved.text);
     assert.match(await given("the agent told it is granted", () => s.told(new RegExp(`^Granted: [\\s\\S]*${id}`)), s.two.stations[0].err), new RegExp(`Run with secret_run \\{grant: "${id}"`));
 
     // Run there: in the chat's directory on orchard, the value in its variable, hidden in what comes back.
@@ -107,7 +108,8 @@ test("blackbox: the card of a use asked for another station says where its comma
     assert.equal(JSON.parse(card.card).vault.station, "orchard", card.card);
     assert.match(card.text, /运行在：orchard/);
     // And the agent told, once granted, where its commands run.
-    assert.equal((await s.call(s.bob, "POST", "/vault/plain/grants", { request: id, scope: "hour" })).status, 200);
+    const approved = await s.app.grant(id);
+    assert.equal(approved.status, 200, approved.text);
     assert.match(await given("the agent told it is granted", () => s.told(new RegExp(`^Granted: [\\s\\S]*${id}`)), s.two.stations[0].err), /Its commands run on orchard/);
   } finally {
     await s.close();
@@ -125,12 +127,12 @@ test("blackbox: a secret to keep read on another station: its command runs there
     assert.equal(JSON.parse(s.cardOf(id)!.card).vault.station, "orchard");
     assert.ok(!JSON.stringify(r).includes(TOKEN));
     assert.ok(!JSON.stringify(s.cardOf(id)).includes(TOKEN));
-    const kept = await s.call(s.bob, "POST", "/vault/plain/saves", { request: id });
-    assert.equal(kept.status, 200, kept.body);
-    const items = (await s.call(s.bob, "GET", "/vault/plain")).json.items as any[];
-    const item = items.find((i) => i.name === "1Password item");
-    const whole = await s.call(s.bob, "GET", `/vault/plain/item?id=${item.id}`);
-    assert.equal(whole.json.item.fields.value, TOKEN);
+    // (sealed to bob's device as it came back: his app opens it and keeps it in his vault)
+    const kept = await s.app.keep(id);
+    assert.equal(kept.status, 200, kept.text);
+    assert.equal(kept.fields.value, TOKEN);
+    const item = s.db.prepare("SELECT json_extract(body,'$.listing.name') AS name FROM vault_items WHERE vault = ? AND id = ?").get(s.app.vault, kept.item) as { name: string } | undefined;
+    assert.equal(item?.name, "1Password item");
     // One whose command fails there says so, the value hidden.
     const bad = await s.mcp("secret_save", { name: "Bad", about: "bad", kind: "token", reason: "x", command: `printf '${TOKEN}'; echo "oops ${TOKEN}" >&2; exit 2`, station: "orchard" });
     assert.equal(bad.isError, true, bad.text);

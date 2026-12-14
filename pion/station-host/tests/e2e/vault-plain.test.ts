@@ -1,10 +1,11 @@
-// The vault's plain library on a host of a workspace without security mode (vault/plain.ts, api/routes/vault-requests.ts,
-// vault/tool.ts; station/test/vault.test.ts's and vault-plain-read.test.ts's cases over the member door): an agent asks
-// to keep a token and to use it, each asked on a card in its chat; the owner's decision closes the card and tells the
-// agent in its session; the owner reads and edits their items (`GET`/`PUT /vault/plain`, `/vault/plain/item`,
-// `/vault/plain/lasts`) and their uses (`GET /vault/uses`); a card that stopped waiting is asked again by
-// `secret_reask`; `secret_list` with `other_workspaces` asks the person on a card. Under scripts/native.ts run (mesh
-// runner), as ways-told.test.ts.
+// A host of a workspace without security mode (vault/plain.ts, api/routes/vault-requests.ts, vault/tool.ts;
+// station/test/vault.test.ts's and vault-plain-read.test.ts's cases over the member door): an agent asks to keep a
+// token and to use it, each asked on a card in its chat, kept in the owner's own vault (their own lock, encrypted for
+// their app's device: Cloud `vaultLock`'s members' own locks); the owner's app's decision closes the card and tells the
+// agent in its session; the owner reads and edits the plain library kept from before (`GET`/`PUT /vault/plain`,
+// `/vault/plain/item`, `/vault/plain/lasts`), which no agent asks of any more, and their uses (`GET /vault/uses`); a card
+// that stopped waiting is asked again by `secret_reask`; `secret_list` with `other_workspaces` asks the person on a card.
+// Under scripts/native.ts run (mesh runner), as ways-told.test.ts.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -15,6 +16,7 @@ import { test } from "node:test";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { adminCall, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir, toldAgent } from "./fault-replica-retire-harness.ts";
+import { personalApp } from "./vault-personal-app.ts";
 
 setupRetireHarness();
 
@@ -34,7 +36,7 @@ function mcpCall(port: number, token: string, id: number, name: string, args: Re
 const json = (o: unknown) => Buffer.from(JSON.stringify(o));
 const profile = { id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] };
 
-test("the plain library: cards for an agent's asks, decided by their owner, the agent told; items, lasts and uses read and edited", { skip, timeout: 90_000 }, async () => {
+test("without security mode: cards for an agent's asks, decided by their owner's app in their own vault, the agent told; the plain library's items and lasts, and uses, read and edited", { skip, timeout: 90_000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({ language: "en", profiles: [profile], connects: [] });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
@@ -56,6 +58,12 @@ test("the plain library: cards for an agent's asks, decided by their owner, the 
       const r = await adminCall(conn, method, path, body === undefined ? {} : { "content-type": "application/json" }, body === undefined ? undefined : json(body));
       return { status: r.status, body: r.body, json: (() => { try { return JSON.parse(r.body); } catch { return null; } })() };
     };
+    // (lin's app: their own lock, box key and personal vault)
+    const app = personalApp("w1", "user-lin", device.id(), async (method, path, body) => {
+      const r = await call(lin, method, path, body);
+      return { status: r.status, text: r.body, json: r.json };
+    });
+    await app.setUp();
     const made = await call(lin, "POST", "/sessions", { runtime: "claude", profile: "p", title: "Vault" });
     assert.equal(made.status, 200, made.body);
     const key = made.json.key as string;
@@ -90,24 +98,33 @@ test("the plain library: cards for an agent's asks, decided by their owner, the 
     const saveId = requestOf(saved.content[0].text);
     const saveCard = cardOf(saveId)!;
     assert.ok(saveCard, "a card in the chat");
-    const keep = await call(lin, "POST", "/vault/plain/saves", { request: saveId });
-    assert.equal(keep.status, 200, keep.body);
+    const keep = await app.keep(saveId);
+    assert.equal(keep.status, 200, keep.text);
+    assert.deepEqual(keep.fields, { value: "ghp_secret_1" }, "sealed to lin's device");
     assert.ok(closed(saveCard.thread, saveCard.n), "its card no longer waits");
     await given("its card told to the device as it was posted", () => threadEvents().some((e) => e.id === saveCard.thread && e.entries.some((x: any) => x.n === saveCard.n && x.card?.vault !== undefined)), () => events.text.slice(-800));
     await given("and as it stopped waiting", () => threadEvents().some((e) => e.id === saveCard.thread && e.entries.length === 0), () => events.text.slice(-800));
     assert.match(await given("the agent told it is kept", () => told("Kept: "), detail), /Kept: 「GitHub」 is in lin@example\.com's vault now/);
     assert.equal(inChat("Kept: "), 0, "nothing in its chat");
 
-    // 2. The owner's items: shown without their fields, one read whole; another's none.
+    // 2. The owner's plain library kept from before (`PUT /vault/plain` alone writes it now): shown without its fields,
+    //    one read whole; another's none; what the agent kept is not in it.
+    const items0 = await call(lin, "GET", "/vault/plain");
+    assert.equal(items0.status, 200, items0.body);
+    assert.equal(items0.json.locked, false);
+    assert.deepEqual(items0.json.items, [], "nothing the agent asked to keep");
+    const old = { id: "i_01J00000000000000000000001", version: 0, at: Math.floor(Date.now() / 1000), kind: "token", name: "GitHub old", notes: "", fields: { value: "ghp_old_1" } };
+    const put = await call(lin, "PUT", "/vault/plain", old);
+    assert.equal(put.status, 200, put.body);
     const items = await call(lin, "GET", "/vault/plain");
-    assert.equal(items.status, 200, items.body);
-    assert.equal(items.json.locked, false);
     const item = items.json.items[0];
-    assert.equal(item.name, "GitHub");
+    assert.equal(item.name, "GitHub old");
     assert.equal(item.fields, undefined, "no fields in the list");
     const whole = await call(lin, "GET", `/vault/plain/item?id=${item.id}`);
-    assert.equal(whole.json.item.fields.value, "ghp_secret_1");
+    assert.equal(whole.json.item.fields.value, "ghp_old_1");
     assert.equal((await call(bob, "GET", `/vault/plain/item?id=${item.id}`)).status, 404, "another's is none");
+    const listedNow = await mcpCall(port, token, 9, "secret_list", {});
+    assert.ok(listedNow.content[0].text.includes(keep.item) && !listedNow.content[0].text.includes(item.id), listedNow.content[0].text);
 
     // 3. The agent asks to use it: a card with how long it may last, granted for an hour, the agent told how to run it.
     const asked = await mcpCall(port, token, 2, "secret_use", { item: "GitHub", reason: "list PRs", command: "gh pr list" });
@@ -124,20 +141,21 @@ test("the plain library: cards for an agent's asks, decided by their owner, the 
     // A card a message stopped: asked again by secret_reask, the very same request.
     const already = await mcpCall(port, token, 3, "secret_reask", { request: useId });
     assert.match(already.content[0].text, /is already pending in the chat/);
-    const grant = await call(lin, "POST", "/vault/plain/grants", { request: useId, scope: "hour" });
-    assert.equal(grant.status, 200, grant.body);
+    const grant = await app.grant(useId, "hour");
+    assert.equal(grant.status, 200, grant.text);
     assert.ok(closed(useCard.thread, useCard.n), "the use's card no longer waits");
-    assert.match(await given("the agent told it is granted", () => told("Granted: "), detail), new RegExp(`Granted: 「GitHub」, grant ${useId}, until \\S+\\. Run with secret_run \\{grant: "${useId}"`));
+    assert.match(await given("the agent told it is granted", () => told("Granted: "), detail), new RegExp(`Granted: 「GitHub」, grant ${useId}, until idle for 3600 seconds \\(currently until \\S+\\)\\. Run with secret_run \\{grant: "${useId}"`));
     const reaskAfter = await mcpCall(port, token, 4, "secret_reask", { request: useId });
     assert.equal(reaskAfter.isError, true);
     assert.match(reaskAfter.content[0].text, /no longer pending \(granted\)/);
 
-    // 4. The uses of the owner's plain library, theirs alone.
-    const uses = await call(lin, "GET", "/vault/uses?vault=plain");
+    // 4. The uses of the owner's vault, theirs alone; none of the plain library.
+    const uses = await call(lin, "GET", `/vault/uses?vault=${app.vault}`);
     assert.equal(uses.status, 200, uses.body);
     assert.equal(uses.json.uses.length, 1, uses.body);
-    assert.equal(uses.json.uses[0].item, item.id);
-    assert.equal((await call(bob, "GET", "/vault/uses?vault=plain")).json.uses.length, 0);
+    assert.equal(uses.json.uses[0].item, keep.item);
+    assert.equal((await call(bob, "GET", `/vault/uses?vault=${app.vault}`)).json.uses.length, 0);
+    assert.equal((await call(lin, "GET", "/vault/uses?vault=plain")).json.uses.length, 0);
     assert.deepEqual((await call(lin, "GET", "/vault/cross-uses")).json, { uses: [] });
 
     // 5. A version of the item and the longest grant, by the owner alone.
@@ -147,6 +165,7 @@ test("the plain library: cards for an agent's asks, decided by their owner, the 
     const renamed = await call(lin, "PUT", "/vault/plain", { ...whole.json.item, version: whole.json.item.version + 1, name: "GitHub bot", at: whole.json.item.at + 1 });
     assert.equal(renamed.status, 200, renamed.body);
     assert.equal(renamed.json.item.name, "GitHub bot");
+    assert.ok(!(await mcpCall(port, token, 10, "secret_list", {})).content[0].text.includes("GitHub bot"), "never offered to agents");
     assert.equal((await call(bob, "PUT", "/vault/plain", { ...whole.json.item, version: whole.json.item.version + 2 })).status, 404);
     assert.equal((await call(lin, "PUT", "/vault/plain/lasts", { lasts: "hour", at: 5 })).status, 200);
     const after = await call(lin, "GET", "/vault/plain");
