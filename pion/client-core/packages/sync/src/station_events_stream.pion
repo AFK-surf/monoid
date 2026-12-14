@@ -633,7 +633,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
             _ => ()
           }
         }
-        if removed_peek_threads.length() == 0 && numbers.length() > 0 { (self.on_entry_numbers)(before_entry, after_entry, numbers) }
+        if numbers.length() > 0 || removed_peek_threads.length() > 0 { (self.on_entry_numbers)(before_entry, after_entry, numbers, removed_peek_threads) }
         if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
       }
       self.burst_committed()

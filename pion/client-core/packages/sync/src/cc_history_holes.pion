@@ -250,7 +250,7 @@ fn ClientCore::history_probe_step(self : ClientCore, st : String, probes : HoleP
   let id = probes.take()
   match self.entry_span_cached(st, id) {
     Some(span_opt) => {
-      let last = match store::history_thread_last_read(self.db, st, id) {
+      let last = match self.thread_last_read(st, id) {
         Some(v) => v
         None => {
           probes.failed = true

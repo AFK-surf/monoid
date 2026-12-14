@@ -993,7 +993,7 @@ fn ClientCore::run_chat_open_batch_k(
         Some(ev) => match ev.apply_thread_entries(th, b_json, quiet=true, cut=cut) {
           sql::SqlResult::Ok(_) => {
             match base_codec::json_get(b_json, "last") {
-              Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+              Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
               _ => ()
             }
             entries_ok[0] = true
@@ -1272,7 +1272,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
         }
         if applied {
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
             _ => ()
           }
           entries_ok[0] = true
@@ -1403,7 +1403,7 @@ fn ClientCore::schedule_chat_open_range(
         }
         if applied {
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
             _ => ()
           }
           cur.cancel_retry()

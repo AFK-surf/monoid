@@ -268,7 +268,7 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
         }
         if ok {
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
             _ => ()
           }
           // (had all of it: caught up; a part: the rest asked now; none: not asked again till the stream opens again or
