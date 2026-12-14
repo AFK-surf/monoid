@@ -19,7 +19,8 @@ fn ses_count_shared_mark_selects(sh : sqlite_shell::SqliteShell, from : Int) -> 
   let mut n = 0
   for i in from..<sh.ran.length() {
     let s = sh.ran[i]
-    if s.contains("SELECT") && s.contains("FROM shared_mark") {
+    // (the station's marks read whole, or a burst's rows' marks read by key: `shared_mark_points_sql`)
+    if s.contains("SELECT") && (s.contains("FROM shared_mark") || s.contains("JOIN shared_mark")) {
       n += 1
     }
   }

@@ -28,6 +28,7 @@ pub fn StationEvents::apply_marks_to_db(
   journal : Map[String, SharedMarkChange] = Map::new(),
   shared_fence : String = "",
   marks_tag : Option[(String, String)] = None,
+  kept_gen : Option[Int64] = None,
 ) -> sql::SqlResult[Array[String]] {
   if !valid_station_marks(answer) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_chat_marks" })
@@ -64,7 +65,7 @@ pub fn StationEvents::apply_marks_to_db(
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(SharedViewer, Bool)] {
     let (was_hidden_known, was_muted_known) = self.shared_visibility_in_burst(b)
     let targets = if is_whole {
-      match self.apply_whole_marks_in_burst(b, payload, affected, seen) {
+      match self.apply_whole_marks_in_burst(b, payload, affected, seen, kept_gen=if journal.length() == 0 && !floor_raises_reads(answer, self.woke.reads_confirmed) { kept_gen } else { None }) {
         sql::SqlResult::Ok(value) => value
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
@@ -311,6 +312,7 @@ pub fn StationEvents::apply_marks_to_db(
     }
     sql::SqlResult::Ok((viewer, refetch)) => {
       self.burst_committed()
+      if is_whole { if refetch { self.woke.marks_kept = None } else { self.keep_whole_marks(payload, viewer, marks_tag) } }
       self.shared_viewer = Some(viewer)
       self.shared_refetch = refetch
       if is_whole {
@@ -427,9 +429,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   }
   let told = if already_coalesced {
     let direct : Array[Option[ParsedSseEvent]] = []
-    for i in 0..<valid_events.length() {
-      direct.push(Some(valid_events[i]))
-    }
+    for item in valid_events { direct.push(Some(item)) }
     direct
   } else {
     coalesce_sse_burst_parsed(valid_events)
@@ -437,7 +437,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let burst_wrote = [false]
   let mirror_losses_before = self.mirror.soon_losses
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    let held_marks = HeldMarksCache::new()
+    let held_marks = HeldMarksCache::for_told(told)
     let mut applied = 0
     for i in 0..<told.length() {
       let item = match told[i] {
